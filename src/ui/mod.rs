@@ -114,3 +114,22 @@ mod tests {
         assert_eq!(cursor, Position::new(8, 0));
     }
 }
+#[cfg(test)]
+mod probe {
+    use super::*;
+    use crate::{app::{App,AppEvent}, core::{layout::PaneId, pty::PtyEvent}};
+    use ratatui::{backend::TestBackend, Terminal};
+    #[test]
+    fn probe() {
+        for (c,r) in [(0u16,0u16),(1,1),(1,5),(5,1),(5,0),(80,1),(80,2)] {
+            let mut app = App::new(c,r);
+            app.update(AppEvent::Pty(PaneId::FIRST, PtyEvent::Output(b"hi".to_vec())));
+            let mut t = Terminal::new(TestBackend::new(c,r)).unwrap();
+            t.draw(|f| render(f,&app,&theme::LazaroboxTheme::default())).unwrap();
+            let cur = t.get_cursor_position().unwrap();
+            let b = t.backend().buffer().clone();
+            let rows: Vec<String> = (0..r).map(|y| (0..c.min(12)).map(|x| b[(x,y)].symbol().to_string()).collect()).collect();
+            println!("{c}x{r} cursor={cur:?} rows={rows:?}");
+        }
+    }
+}
