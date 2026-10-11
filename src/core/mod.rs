@@ -11,3 +11,4 @@ pub mod osc7;
 pub mod pane;
 pub mod prefix;
 pub mod pty;
+#[cfg(test)] mod scratch_tests;
