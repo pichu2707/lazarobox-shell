@@ -848,7 +848,8 @@ fn stage_as(
 }
 
 /// Ends the call of `propose_batch` with the user's answer. Only `Sent` on a
-/// reviewable batch applies it, by the id it was sealed with; any other answer
+/// reviewable batch, or `Preapproved` on a reviewable batch of the pane
+/// itself, applies it, by the id it was sealed with; any other answer
 /// drops the batch, and so does an apply that wrote nothing, so the model can
 /// stage again.
 pub(super) async fn answered(
@@ -868,9 +869,18 @@ pub(super) async fn answered(
     let paths = std::mem::take(&mut sealed.paths);
     // `sealed` discards the batch when it goes out of scope.
     let denied = |reason: &str| ended(ToolStatus::Denied, format!("denied: {reason}"), reason);
+    // A pane's own batch: staged under the pane's key by a plain chat turn,
+    // never a worker's (code-write W10).
+    let own = matches!(scope.stage_key, Some(StageKey::Pane(_))) && scope.read_scope.is_none();
     match decision {
         Decision::Sent if reviewable => {}
         Decision::Sent => return denied(TOO_LARGE),
+        // Auto-apply (openspec `chat-write-grant`): the user's earlier key
+        // stands for this `y`, for a pane's own batch only, and never for a
+        // batch the user could not have reviewed.
+        Decision::Preapproved if !own => return denied(NOT_APPROVED),
+        Decision::Preapproved if reviewable => {}
+        Decision::Preapproved => return denied(TOO_LARGE),
         Decision::Denied(reason) => return denied(reason),
         // A batch is only ever sent or denied by the user, never typed, busy
         // or answered by the approval mode.

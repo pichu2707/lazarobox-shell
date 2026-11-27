@@ -431,13 +431,19 @@ fn skip_item(t: &[Tok], mut i: usize) -> usize {
     i
 }
 
-/// The names that carry the approval mode. The model must never be able to
-/// reach them, so no runtime code may name them (design D19).
+/// The names that carry the approval mode and the run auto-apply flag. The
+/// model must never be able to reach them, so no runtime code may name them
+/// (design D19).
 const MODE_NAMES: &[&str] = &[
     "ApprovalMode",
     "set_approval_mode",
     "approval_mode",
     "set_approval",
+    // Run auto-apply (openspec `chat-write-grant`): the flag a chat pane
+    // holds in memory, which no tool, result or model text may reach.
+    "auto_apply",
+    "set_auto_apply",
+    "AutoApply",
 ];
 
 /// Every use of a mode name in the non-test code of `src`.
@@ -449,6 +455,57 @@ pub fn mode_violations(src: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The variant of `Decision` that applies a pane's batch without its review
+/// (openspec `chat-write-grant`). Only the app builds it; the runtime may
+/// only match it, in `files::answered`, where the host judges it.
+const PREAPPROVED: &str = "Preapproved";
+
+/// Every use of the auto-apply answer in the non-test code of `src` that is
+/// not a match pattern of `Decision` inside `fn answered`. `in_answered` says
+/// whether `src` is the host's file module, the one place it may be matched;
+/// in any other file every naming of the variant is reported.
+pub fn preapproved_violations(src: &str, in_answered: bool) -> Vec<String> {
+    let t = non_test_tokens(src);
+    let body = in_answered.then(|| fn_body(&t, "answered")).flatten();
+    let pattern = |k: usize| {
+        k >= 2
+            && t[k - 1] == Tok::Path
+            && t[k - 2] == Tok::Ident("Decision".into())
+            && match (t.get(k + 1), t.get(k + 2)) {
+                (Some(Tok::Ident(kw)), _) => kw == "if",
+                (Some(Tok::Punct('=')), Some(Tok::Punct('>'))) => true,
+                (Some(Tok::Punct('|')), _) => true,
+                _ => false,
+            }
+    };
+    (t.iter().enumerate())
+        .filter(|(_, tok)| matches!(tok, Tok::Ident(name) if name == PREAPPROVED))
+        .filter(|(k, _)| !(body.as_ref().is_some_and(|b| b.contains(k)) && pattern(*k)))
+        .map(|_| format!("`{PREAPPROVED}`"))
+        .collect()
+}
+
+/// The tokens of the body of the first `fn name`, braces included.
+fn fn_body(t: &[Tok], name: &str) -> Option<std::ops::Range<usize>> {
+    let start = (0..t.len().saturating_sub(1))
+        .find(|&k| t[k] == Tok::Ident("fn".into()) && t[k + 1] == Tok::Ident(name.into()))?;
+    let open = (start..t.len()).find(|&k| t[k] == Tok::Punct('{'))?;
+    let mut depth = 0usize;
+    for (k, tok) in t.iter().enumerate().skip(open) {
+        match tok {
+            Tok::Punct('{') => depth += 1,
+            Tok::Punct('}') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open..k + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Every banned use in the non-test code of `src` under the read-side rules.
@@ -947,6 +1004,138 @@ mod tests {
             "fn approval() {}",
         ] {
             assert_eq!(mode_violations(good), Vec::<String>::new(), "{good}");
+        }
+    }
+
+    // Openspec chat-write-grant, task 1.5: the auto-apply flag is guarded
+    // like the mode, so no tool, tool result or model text can reach it.
+    #[test]
+    fn each_auto_apply_name_is_seen() {
+        for bad in [
+            "fn f(c: &mut Chat) { c.set_auto_apply(x) }",
+            "fn f(c: &Chat) { let _ = c.auto_apply(); }",
+            "fn f() { let _ = crate::core::ai::chat::AutoApply::On; }",
+            "use crate::core::ai::chat::AutoApply;",
+        ] {
+            assert!(!mode_violations(bad).is_empty(), "{bad}");
+        }
+        for good in [
+            "// auto_apply\nfn f() {}",
+            "fn f() { let _ = \"AutoApply\"; }",
+            "#[cfg(test)]\nmod tests { fn t() { c.set_auto_apply(x) } }",
+        ] {
+            assert_eq!(mode_violations(good), Vec::<String>::new(), "{good}");
+        }
+    }
+
+    /// The non-test runtime files: `src/runtime.rs` and every file under
+    /// `src/runtime/`, without the out-of-line modules declared
+    /// `#[cfg(test)]`, which never ship.
+    fn shipped_runtime_files() -> Vec<std::path::PathBuf> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("runtime.rs")];
+        rust_files(&src.join("runtime"), &mut files);
+        let mut test_only = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+            let base = if stem == "mod" {
+                file.parent().unwrap().to_path_buf()
+            } else {
+                file.with_extension("")
+            };
+            test_only.extend(
+                test_only_mods(&text)
+                    .into_iter()
+                    .map(|name| base.join(format!("{name}.rs"))),
+            );
+        }
+        files.retain(|file| !test_only.contains(file));
+        files
+    }
+
+    // Openspec chat-write-grant, task 1.11: the runtime only matches the
+    // auto-apply answer, inside `files::answered`, and never builds it. The
+    // lexical mode guard cannot see a variant renamed or reached through a
+    // `use`; this one sees every naming of the variant itself.
+    #[test]
+    fn the_runtime_matches_the_auto_apply_answer_only_in_answered() {
+        let files = shipped_runtime_files();
+        assert!(files.len() > 20, "the walk found {} files", files.len());
+        let answered = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/runtime/tools/host/files.rs");
+        assert!(files.contains(&answered), "{answered:?} not walked");
+        let mut matched = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let in_answered = file == answered;
+            assert_eq!(
+                preapproved_violations(&text, in_answered),
+                Vec::<String>::new(),
+                "{file:?}"
+            );
+            if in_answered {
+                matched += non_test_tokens(&text)
+                    .iter()
+                    .filter(|t| **t == Tok::Ident("Preapproved".into()))
+                    .count();
+            }
+        }
+        // The host still judges it: the walk did look at real matches.
+        assert!(matched > 0, "`answered` no longer matches the answer");
+    }
+
+    #[test]
+    fn a_sample_that_builds_or_names_the_auto_apply_answer_is_reported() {
+        for (bad, in_answered) in [
+            ("fn f() -> Decision { Decision::Preapproved }", false),
+            ("fn f() { send(Decision::Preapproved) }", false),
+            (
+                "use crate::core::ai::chat::engine::Decision::Preapproved as P;",
+                false,
+            ),
+            (
+                "use crate::core::ai::chat::engine::Decision::{Sent, Preapproved};",
+                false,
+            ),
+            (
+                "fn f(d: Decision) { match d { Decision::Preapproved => {} _ => {} } }",
+                false,
+            ),
+            // In the host's file module, only `answered` may match it ...
+            (
+                "fn other(d: Decision) { match d { Decision::Preapproved => {} _ => {} } }",
+                true,
+            ),
+            // ... and only as a pattern, never as a value.
+            ("fn answered() { let d = Decision::Preapproved; }", true),
+            ("fn answered() { apply(Decision::Preapproved) }", true),
+            ("fn answered() { let d = Preapproved; }", true),
+        ] {
+            assert!(
+                !preapproved_violations(bad, in_answered).is_empty(),
+                "{bad}"
+            );
+        }
+        for (good, in_answered) in [
+            (
+                "fn answered(d: Decision) { match d { Decision::Preapproved if !own => {} \
+                 Decision::Preapproved if ok => {} Decision::Preapproved => {} \
+                 Decision::Sent | Decision::Preapproved => {} _ => {} } }",
+                true,
+            ),
+            ("// Decision::Preapproved\nfn f() {}", false),
+            ("fn f() { let _ = \"Preapproved\"; }", false),
+            (
+                "#[cfg(test)]\nmod tests { fn t() { let _ = Decision::Preapproved; } }",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                preapproved_violations(good, in_answered),
+                Vec::<String>::new(),
+                "{good}"
+            );
         }
     }
 

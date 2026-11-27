@@ -1310,6 +1310,14 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         _ => files::run(&host, &scope, call).await,
                     }
                 }
+                // Any other answer allows nothing: the one that applies a
+                // batch without its review is judged by `files::answered`
+                // alone, and is named nowhere else in the runtime.
+                _ => ended(
+                    ToolStatus::Denied,
+                    format!("denied: {NOT_APPROVED}"),
+                    NOT_APPROVED,
+                ),
             }
         }
     };

@@ -241,9 +241,10 @@ async fn ask_user(
         // Cancelled or expired: nobody declined, and it is not recorded so.
         Answer::Decided(Decision::Denied(reason)) => Answered::Unanswered(reason.to_owned()),
         Answer::Decided(Decision::Busy(_)) => Answered::Unanswered("busy".to_owned()),
-        Answer::Decided(Decision::Typed(_) | Decision::SentNotRun(_) | Decision::Unprompted)
-        | Answer::Ran(_)
-        | Answer::Screen(_) => Answered::Unanswered("no user answer".to_owned()),
+        // Any other answer is no user's `y` on this ask.
+        Answer::Decided(_) | Answer::Ran(_) | Answer::Screen(_) => {
+            Answered::Unanswered("no user answer".to_owned())
+        }
     };
     match &answered {
         Answered::Granted | Answered::Mandatory | Answered::Judges => {

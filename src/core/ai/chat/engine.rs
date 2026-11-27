@@ -223,6 +223,12 @@ pub enum Decision {
     /// it allows nothing else in the turn, and the host takes it only where
     /// its own ask allowed it, keeping a read in the root as it opens the file.
     Unprompted,
+    /// A pane's batch approved without its review, because the user gave
+    /// auto-apply with a key in an earlier review of that chat pane (openspec
+    /// `chat-write-grant`). Only the app builds it, and only for a batch its
+    /// own conditions cover; the host takes it for a pane's own reviewable
+    /// batch and nothing else (`files::answered`), never for a worker's.
+    Preapproved,
 }
 
 /// What a waiting call is finally told: the user's `Decision`, or, for a

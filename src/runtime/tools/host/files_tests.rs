@@ -2174,3 +2174,87 @@ async fn a_propose_dropped_before_its_ask_is_announced_keeps_the_staged_work() {
         "the kept batch is not a reviewable orphan"
     );
 }
+
+// -- run auto-apply (openspec chat-write-grant, PR1 task 1.1) --
+
+// Spec (code-write, Nothing writes without approval): the auto-apply answer
+// applies a pane's own reviewable batch through the same apply step as `y`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_auto_apply_answer_applies_a_pane_batch() {
+    let w = world();
+    let approver = Script::new(Decision::Preapproved);
+    let (d, mut rx) = w.turn(approver.clone());
+    assert!(!d.call(write("a.txt", "hello")).await.is_error);
+    let _ = events(&mut rx);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(!out.is_error, "{out:?}");
+    let (_, _, status, _) = pair(&events(&mut rx));
+    assert_eq!(status, ToolStatus::Ok);
+    assert_eq!(approver.asks().len(), 1, "the app is still asked");
+    assert_eq!(
+        std::fs::read_to_string(w.proj.join("a.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(w.staged(), 0);
+}
+
+// Scenario "A forged answer writes nothing": the auto-apply answer is never
+// taken for a worker's batch.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_auto_apply_answer_is_refused_for_a_worker_batch() {
+    let w = world();
+    let owner = worker_key(1);
+    let approver = Script::new(Decision::Preapproved);
+    let (d, mut rx) = w.turn_with(approver.clone(), on(), Some(owner));
+    assert!(!d.call(write("a.txt", "hello")).await.is_error);
+    let _ = events(&mut rx);
+    let out = d.call(Call::ProposeBatch).await;
+    assert_eq!(out.text, format!("denied: {NOT_APPROVED}"), "{out:?}");
+    let (_, _, status, _) = pair(&events(&mut rx));
+    assert_eq!(status, ToolStatus::Denied);
+    assert!(!w.proj.join("a.txt").exists());
+    assert_eq!(w.staged_of(owner), 0);
+}
+
+// Scenario "An unreviewable batch is refused the auto-apply answer".
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_auto_apply_answer_is_refused_for_an_unreviewable_batch() {
+    let w = world();
+    let lines = "x\n".repeat(3000);
+    let (d, mut rx) = w.turn(Script::new(Decision::Preapproved));
+    assert!(!d.call(write("long.txt", &lines)).await.is_error);
+    let _ = events(&mut rx);
+    let out = d.call(Call::ProposeBatch).await;
+    assert_eq!(out.text, format!("denied: {TOO_LARGE}"), "{out:?}");
+    let (_, _, status, _) = pair(&events(&mut rx));
+    assert_eq!(status, ToolStatus::Denied);
+    assert!(!w.proj.join("long.txt").exists());
+    assert_eq!(w.staged(), 0);
+}
+
+// Scenario "A forged answer writes nothing": the other answers that are not
+// the user's still apply nothing, with auto-apply added.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn answers_that_are_not_the_user_still_apply_no_pane_batch() {
+    for answer in [
+        Decision::Unprompted,
+        Decision::Typed(2),
+        Decision::Busy(2),
+        Decision::SentNotRun("why"),
+    ] {
+        let w = world();
+        let (d, mut rx) = w.turn(Script::new(answer));
+        assert!(!d.call(write("a.txt", "hello")).await.is_error);
+        let _ = events(&mut rx);
+        let out = d.call(Call::ProposeBatch).await;
+        assert_eq!(out.text, format!("denied: {NOT_APPROVED}"), "{answer:?}");
+        let (_, _, status, _) = pair(&events(&mut rx));
+        assert_eq!(status, ToolStatus::Denied, "{answer:?}");
+        assert!(!w.proj.join("a.txt").exists(), "{answer:?}");
+        assert_eq!(w.staged(), 0, "{answer:?}");
+    }
+}
