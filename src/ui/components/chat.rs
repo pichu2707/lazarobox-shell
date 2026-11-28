@@ -18,6 +18,7 @@ use crate::{
         chat::{
             BATCH_BADGE_ROOM, ChatState,
             approval::ApprovalPrompt,
+            auto_apply::AutoApply,
             composer::ComposerPlan,
             copy::ChatMarks,
             guidance::guidance_rows,
@@ -294,7 +295,7 @@ impl Widget for ChatView<'_> {
 }
 
 impl ChatView<'_> {
-    /// ` RUN ` (red) over the top-right cells of the
+    /// ` RUN ` (red; ` RUN+A ` while auto-apply is held) over the top-right cells of the
     /// pane, `R` when it is narrower than that: an exception marker,
     /// drawn in every view. Returns the column it starts at.
     fn draw_mode_badge(&self, mode: ApprovalMode, area: Rect, buf: &mut Buffer) -> u16 {
@@ -303,6 +304,10 @@ impl ChatView<'_> {
             // look like the active one. ASCII, for a Linux console.
             ApprovalMode::Run if self.chat.github_read() => {
                 (" RUN OFF ", "r", self.theme.warning_orange)
+            }
+            // Auto-apply is held: the pane applies its own batches unreviewed.
+            ApprovalMode::Run if self.chat.auto_apply() == AutoApply::On => {
+                (" RUN+A ", "R", self.theme.error_red)
             }
             ApprovalMode::Run => (" RUN ", "R", self.theme.error_red),
             // `mode_badge` never yields `ask`.
@@ -409,7 +414,11 @@ impl ChatView<'_> {
         }
         if let Some(view) = self.chat.approvals().review() {
             let now = self.now.unwrap_or_else(Instant::now);
-            review::render(view, now, self.folder, self.theme, area, buf);
+            let keys = review::Keys {
+                auto_apply: self.chat.offers_auto_apply(),
+                enter: self.chat.reviews_batch(),
+            };
+            review::render(view, keys, now, self.folder, self.theme, area, buf);
             return;
         }
         if self.chat.run_view().is_some() {

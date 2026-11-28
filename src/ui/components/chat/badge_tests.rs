@@ -343,3 +343,67 @@ fn a_blocked_chat_in_run_wears_a_marker_that_promises_no_run() {
         .join("\n");
     insta::assert_snapshot!("blocked_run_marker_80x6", shot);
 }
+
+// ---- chat-write-grant D12: ` RUN+A ` while auto-apply is held -----------------
+
+/// A chat in `run` mode that holds auto-apply, as after the `Ok` of its `a`.
+fn auto_applying() -> ChatState {
+    let mut chat = chat_in(ApprovalMode::Run);
+    chat.give_auto_apply(1, crate::core::ai::chat::engine::CallId(1));
+    chat.auto_apply_over(
+        1,
+        crate::core::ai::chat::engine::CallId(1),
+        crate::core::ai::chat::engine::ToolStatus::Ok,
+        "applied",
+    );
+    assert_eq!(
+        chat.auto_apply(),
+        crate::core::ai::chat::auto_apply::AutoApply::On
+    );
+    chat
+}
+
+#[test]
+fn a_held_auto_apply_draws_a_red_run_plus_a_badge() {
+    let chat = auto_applying();
+    assert_badge_of(&draw(&chat, 30, 6), " RUN+A ", theme().error_red);
+    assert_badge_of(&draw(&chat, 80, 6), " RUN+A ", theme().error_red);
+    assert_badge_of(&draw(&chat, 40, 8), " RUN+A ", theme().error_red);
+    let shot = (0..2)
+        .map(|y| row(&draw(&chat, 30, 6), y).trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!("run_plus_a_badge_30x6", shot);
+}
+
+#[test]
+fn run_without_the_grant_keeps_the_plain_run_badge() {
+    assert_badge_of(
+        &draw(&chat_in(ApprovalMode::Run), 30, 6),
+        " RUN ",
+        theme().error_red,
+    );
+}
+
+#[test]
+fn below_seven_columns_the_run_plus_a_badge_is_one_letter() {
+    let chat = auto_applying();
+    let six = draw(&chat, 6, 4);
+    assert_eq!(six[(5, 0)].symbol(), "R");
+    assert_eq!(six[(5, 0)].bg, theme().error_red);
+    assert!(!row(&six, 0).contains("RUN"));
+    for width in 1..=10 {
+        draw(&chat, width, 2);
+    }
+}
+
+#[test]
+fn a_blocked_chat_holding_the_grant_shows_run_off_and_tools_off_nothing() {
+    let mut blocked = auto_applying();
+    blocked.note_github_read();
+    assert_badge_of(&draw(&blocked, 30, 6), " RUN OFF ", theme().warning_orange);
+    let mut off = auto_applying();
+    off.set_run_hint(false);
+    let buf = draw(&off, 30, 6);
+    assert!(!row(&buf, 0).contains("RUN"), "{:?}", row(&buf, 0));
+}

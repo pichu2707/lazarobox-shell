@@ -24,13 +24,47 @@ use crate::{
 };
 
 // The way out first: a narrow pane cuts the row from the right, so `n` is the
-// last key to go, then `y`, then the scroll hints.
-const KEYS_READY: &str = "n reject · y approve · ↑↓ PgUp PgDn scroll";
-const KEYS_LOCKED: &str = "n reject · y after scrolling · ↑↓ PgUp PgDn scroll";
+// last key to go, then `y`, then the scroll hints, then Esc and Ctrl+C.
+const KEYS_READY: &str = "n reject · y approve";
+const KEYS_LOCKED: &str = "n reject · y after scrolling";
 // Where `y after scrolling` no longer fits, `y locked` still says what it is.
-const KEYS_LOCKED_NARROW: &str = "n reject · y locked · ↑↓ PgUp PgDn scroll";
-const KEYS_LOCKED_HEAD: &str = "n reject · y after scrolling";
-const KEYS_DISCARD: &str = "n discard · ↑↓ PgUp PgDn scroll";
+const KEYS_LOCKED_NARROW: &str = "n reject · y locked";
+const KEYS_DISCARD: &str = "n discard";
+const KEYS_SCROLL: &str = "↑↓ PgUp PgDn scroll";
+
+/// The optional keys the row names: they depend on the pending ask.
+#[derive(Clone, Copy, Default)]
+pub struct Keys {
+    /// `a` approves and gives run auto-apply (`ChatState::offers_auto_apply`).
+    pub auto_apply: bool,
+    /// Enter approves like `y` (a batch review only).
+    pub enter: bool,
+}
+
+/// The last row: the keys the review answers to now.
+fn keys_row(view: &ReviewView, now: Instant, width: usize, keys: Keys) -> String {
+    let ready = view.reviewable() && view.can_approve(now);
+    let (head, esc) = if !view.reviewable() {
+        (KEYS_DISCARD, "Esc discard")
+    } else if ready {
+        (KEYS_READY, "Esc reject")
+    } else if width >= KEYS_LOCKED.chars().count() {
+        (KEYS_LOCKED, "Esc reject")
+    } else {
+        (KEYS_LOCKED_NARROW, "Esc reject")
+    };
+    let auto = if ready && keys.auto_apply {
+        " · a approve+auto-apply"
+    } else {
+        ""
+    };
+    let enter = if ready && keys.enter {
+        " · Enter approve"
+    } else {
+        ""
+    };
+    format!("{head}{auto} · {KEYS_SCROLL} · {esc} · Ctrl+C cancel{enter}")
+}
 
 /// `0.4s`, rounded up to a tenth.
 fn seconds(left: Duration) -> String {
@@ -139,6 +173,7 @@ fn style_of(kind: LineKind, theme: &LazaroboxTheme) -> Style {
 /// is the last to go.
 pub fn render(
     view: &ReviewView,
+    keys: Keys,
     now: Instant,
     folder: Option<&str>,
     theme: &LazaroboxTheme,
@@ -173,16 +208,8 @@ pub fn render(
             );
         }
     }
-    let keys = if !view.reviewable() {
-        KEYS_DISCARD
-    } else if view.can_approve(now) {
-        KEYS_READY
-    } else if width >= KEYS_LOCKED_HEAD.chars().count() {
-        KEYS_LOCKED
-    } else {
-        KEYS_LOCKED_NARROW
-    };
-    put(buf, area.height - 1, keys, base.fg(theme.text_muted));
+    let keys = keys_row(view, now, width, keys);
+    put(buf, area.height - 1, &keys, base.fg(theme.text_muted));
 }
 
 #[cfg(test)]
@@ -258,6 +285,7 @@ mod label_tests {
         let later = Instant::now() + Duration::from_secs(3600);
         render(
             view,
+            Keys::default(),
             later,
             None,
             &LazaroboxTheme::default(),
@@ -277,7 +305,15 @@ mod label_tests {
         let mut buf = Buffer::empty(area);
         let later = Instant::now() + Duration::from_secs(3600);
         let theme = LazaroboxTheme::default();
-        render(view, later, Some(folder), &theme, area, &mut buf);
+        render(
+            view,
+            Keys::default(),
+            later,
+            Some(folder),
+            &theme,
+            area,
+            &mut buf,
+        );
         (0..width)
             .map(|x| buf[(x, 0)].symbol().to_owned())
             .collect::<String>()
