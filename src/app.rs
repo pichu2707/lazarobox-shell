@@ -60,6 +60,7 @@ use crate::core::{
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
+mod applied;
 mod auto_apply;
 mod auto_run;
 mod chat;
@@ -9562,6 +9563,9 @@ mod app_tests {
     /// The `/cost` command and its overlay (ai-cost 1c).
     mod chat_cost;
     mod chat_feedback;
+
+    /// The `/applied` command and its read-only view (chat-write-grant D13).
+    mod chat_applied;
 
     /// Worker usage records and the coordinator's usage line (ai-cost 5).
     mod orchestra_usage;

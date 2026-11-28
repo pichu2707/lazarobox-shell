@@ -299,6 +299,7 @@ impl App {
             && !self.tag_editor_open(id)
             && !self.list_open(id)
             && !self.cost_open(id)
+            && !self.applied_open(id)
             && let Some(effects) = self.answer_server_offer(offered)
         {
             return effects;
@@ -334,6 +335,7 @@ impl App {
             && !self.summary_draft_open(id)
             && !self.list_open(id)
             && !self.cost_open(id)
+            && !self.applied_open(id)
             && let Some(effects) = self.answer_gates_off(id, &key, repeat)
         {
             return effects;
@@ -344,6 +346,7 @@ impl App {
             && !self.summary_draft_open(id)
             && !self.list_open(id)
             && !self.cost_open(id)
+            && !self.applied_open(id)
             && let Some(effects) = self.answer_delegate(id, &key, repeat)
         {
             return effects;
@@ -365,6 +368,9 @@ impl App {
         }
         if self.cost_open(id) {
             return self.on_cost_key(id, &key);
+        }
+        if self.applied_open(id) {
+            return self.on_applied_key(id, &key, repeat);
         }
         let one_shot = |effects: fn(&mut App, PaneId) -> Vec<Effect>, app: &mut App| {
             if repeat { Vec::new() } else { effects(app, id) }
@@ -437,7 +443,7 @@ impl App {
             return;
         }
         // The list and the cost view take keys only: a paste is not one.
-        if self.list_open(id) || self.cost_open(id) {
+        if self.list_open(id) || self.cost_open(id) || self.applied_open(id) {
             return;
         }
         if self.note_editor_open(id) {
@@ -535,6 +541,11 @@ impl App {
             Command::Cost => return self.cost_submit(id),
             Command::CostArgs => {
                 self.cost_refused(id);
+                return Vec::new();
+            }
+            Command::Applied => return self.applied_submit(id),
+            Command::AppliedArgs => {
+                self.applied_refused(id);
                 return Vec::new();
             }
             Command::Github => return self.github_submit(id),

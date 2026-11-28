@@ -135,6 +135,7 @@ impl ChatState {
     pub fn end_auto_apply_for_conversation(&mut self, why: &str) {
         self.end_auto_apply(why);
         self.applied.clear();
+        self.applied_view = None;
         if let Some(sent) = self.inflight.as_mut() {
             sent.earlier = true;
             sent.stale = true;

@@ -51,6 +51,7 @@ impl App {
             && !self.run_view_open(id)
             && !self.list_open(id)
             && !self.cost_open(id)
+            && !self.applied_open(id)
             && !self.memory_view_open(id)
             && !self.tag_editor_open(id)
             // Whatever else answers keys, or says the chat cannot send yet,

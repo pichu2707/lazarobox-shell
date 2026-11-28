@@ -154,7 +154,7 @@ fn header(view: &ReviewView, now: Instant, width: usize) -> (String, bool) {
     )
 }
 
-fn style_of(kind: LineKind, theme: &LazaroboxTheme) -> Style {
+pub(in crate::ui::components) fn style_of(kind: LineKind, theme: &LazaroboxTheme) -> Style {
     let base = Style::default().bg(theme.bg_base);
     match kind {
         LineKind::Summary => base.fg(theme.primary_cyan).add_modifier(Modifier::BOLD),
