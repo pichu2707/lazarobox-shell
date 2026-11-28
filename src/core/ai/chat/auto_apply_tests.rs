@@ -1,0 +1,287 @@
+//! Run auto-apply (chat-write-grant D2, D4, D7, D8): the state of one pane,
+//! how it ends, which batches it covers and the chat line of an applied one.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use super::{
+    approval::{ApprovalAsk, Origin},
+    auto_apply::{AutoApply, applied_line},
+    engine::{CallId, ToolStatus},
+    review::{BatchReview, ReviewDoc},
+    review_view::testing::{coarse_of, numbered, review_of},
+    state_tests::{chat, sent, systems},
+    *,
+};
+use crate::core::ai::config::ApprovalMode;
+use crate::core::ai::orchestra::{RunId, WorkerKey};
+
+const ON: &str = "Auto-apply is on for this conversation";
+
+/// A chat in `run` mode holding auto-apply, given by call 1 of `turn`.
+fn holding(turn: u64) -> ChatState {
+    let mut c = chat();
+    c.set_approval_mode(ApprovalMode::Run);
+    c.give_auto_apply(turn, CallId(1));
+    c.auto_apply_over(turn, CallId(1), ToolStatus::Ok, "applied");
+    c
+}
+
+fn offs(c: &ChatState) -> Vec<String> {
+    let all = systems(c);
+    all.iter()
+        .filter(|l| l.starts_with("Auto-apply is "))
+        .map(|l| (*l).to_owned())
+        .collect()
+}
+
+fn plain() -> Arc<BatchReview> {
+    review_of(&[("a.txt", "x\n", false)])
+}
+
+// D7: only an `Ok` result of the call that was answered gives the grant.
+#[test]
+fn only_an_ok_result_of_the_given_call_turns_it_on() {
+    let mut c = chat();
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+    c.give_auto_apply(4, CallId(2));
+    assert_eq!(c.auto_apply(), AutoApply::Given { turn: 4, call: CallId(2) });
+    // Another call, or another turn, says nothing about this one.
+    c.auto_apply_over(4, CallId(3), ToolStatus::Ok, "applied");
+    c.auto_apply_over(5, CallId(2), ToolStatus::Ok, "applied");
+    assert_eq!(c.auto_apply(), AutoApply::Given { turn: 4, call: CallId(2) });
+    c.auto_apply_over(4, CallId(2), ToolStatus::Ok, "applied");
+    assert_eq!(c.auto_apply(), AutoApply::On);
+    assert_eq!(offs(&c), [ON]);
+}
+
+#[test]
+fn a_result_that_is_not_ok_gives_nothing_and_says_nothing() {
+    for status in [ToolStatus::Error, ToolStatus::Denied] {
+        let mut c = chat();
+        c.give_auto_apply(1, CallId(1));
+        c.auto_apply_over(1, CallId(1), status, "drifted");
+        assert_eq!(c.auto_apply(), AutoApply::Off, "{status:?}");
+        assert!(offs(&c).is_empty(), "{status:?}");
+    }
+}
+
+// The state machine: every end gives its own line, and only when it held it.
+#[test]
+fn an_end_says_why_once_and_only_when_it_was_not_off() {
+    let mut c = holding(1);
+    c.end_auto_apply("the folder changed");
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+    c.end_auto_apply("tools were turned off");
+    assert_eq!(
+        offs(&c),
+        [ON, "Auto-apply is off because the folder changed"]
+    );
+}
+
+#[test]
+fn a_mode_change_ends_it_with_its_own_line() {
+    for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
+        let mut c = holding(1);
+        c.set_approval_mode(mode);
+        assert_eq!(c.auto_apply(), AutoApply::Off, "{mode:?}");
+        assert_eq!(
+            offs(&c).last().map(String::as_str),
+            Some("Auto-apply is off because the approval mode changed"),
+            "{mode:?}"
+        );
+    }
+    // Given, not yet on: the same end, and the late `Ok` gives nothing.
+    let mut c = chat();
+    c.set_approval_mode(ApprovalMode::Run);
+    c.give_auto_apply(1, CallId(1));
+    c.set_approval_mode(ApprovalMode::Run);
+    c.auto_apply_over(1, CallId(1), ToolStatus::Ok, "applied");
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+}
+
+// D6: what auto-apply covers, one row per condition.
+#[test]
+fn a_plain_reviewable_batch_is_covered_and_each_exception_is_not() {
+    let c = holding(1);
+    assert!(c.auto_applies(&plain()));
+    let long = "x\n".repeat(3000);
+    let worker = {
+        let doc = ReviewDoc::build(&{
+            use crate::core::ai::tools::stage::{Batch, BatchId, StageKey};
+            Batch::new(BatchId {
+                key: StageKey::Pane(crate::core::layout::PaneId::for_test(3)),
+                generation: 1,
+            })
+        });
+        Arc::new(BatchReview::labelled(
+            doc,
+            "1/1 review".into(),
+            WorkerKey::for_test(1, 1),
+        ))
+    };
+    for (what, review) in [
+        ("build row", review_of(&[("build.rs", "x\n", true)])),
+        ("env template", review_of(&[(".env.example", "K=\n", false)])),
+        ("coarse row", coarse_of()),
+        ("not reviewable", review_of(&[("long.txt", &long, false)])),
+        ("worker", worker),
+    ] {
+        assert!(!c.auto_applies(&review), "{what}");
+    }
+}
+
+#[test]
+fn the_state_of_the_pane_decides_too() {
+    let review = plain();
+    // Not held, only given, or the mode is not `run`.
+    let mut c = chat();
+    c.set_approval_mode(ApprovalMode::Run);
+    assert!(!c.auto_applies(&review), "off");
+    c.give_auto_apply(1, CallId(1));
+    assert!(!c.auto_applies(&review), "given");
+    c.auto_apply_over(1, CallId(1), ToolStatus::Ok, "applied");
+    assert!(c.auto_applies(&review));
+    c.set_orch_run(Some(RunId(1)));
+    assert!(!c.auto_applies(&review), "orchestration run");
+    c.set_orch_run(None);
+    assert!(c.auto_applies(&review));
+    c.set_drive_grant(Some("/mnt/c/Users/x/app".into()));
+    assert!(!c.auto_applies(&review), "drive grant");
+    c.set_drive_grant(None);
+    c.note_github_read();
+    assert!(!c.auto_applies(&review), "GitHub text read");
+}
+
+#[test]
+fn a_pending_approval_or_a_batch_in_flight_is_not_covered() {
+    let mut c = holding(1);
+    c.start_auto_apply(1, CallId(5), plain());
+    assert!(!c.auto_applies(&plain()), "a batch in flight");
+    c.auto_apply_over(1, CallId(5), ToolStatus::Ok, "applied");
+    assert!(c.auto_applies(&plain()));
+    let ask = ApprovalAsk::read("a.txt");
+    c.approvals_mut().request(ask, Origin::Tool).unwrap();
+    assert!(!c.auto_applies(&plain()), "a pending approval");
+}
+
+// D7: the applied batch.
+#[test]
+fn an_applied_batch_adds_its_line_and_a_failed_one_ends_the_grant() {
+    let mut c = holding(1);
+    c.start_auto_apply(1, CallId(5), review_of(&[("src/a.rs", "x\n", false)]));
+    assert_eq!(c.inflight().map(|f| f.call), Some(CallId(5)));
+    c.auto_apply_over(1, CallId(5), ToolStatus::Ok, "applied 1 path");
+    assert_eq!(c.auto_apply(), AutoApply::On);
+    assert!(c.inflight().is_none());
+    assert_eq!(offs(&c), [ON], "the applied line is no state line");
+    assert!(
+        systems(&c).contains(&"applied without review: /home/u/proj/src/a.rs (create +1 -0)"),
+        "{:?}",
+        systems(&c)
+    );
+    c.start_auto_apply(1, CallId(6), plain());
+    c.auto_apply_over(1, CallId(6), ToolStatus::Error, "drifted: a.txt changed");
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+    assert_eq!(
+        offs(&c).last().map(String::as_str),
+        Some("Auto-apply is off because the batch did not apply: drifted: a.txt changed")
+    );
+    assert!(c.inflight().is_none());
+}
+
+// D8: fails closed when the turn ends before the result.
+#[test]
+fn a_turn_that_ends_without_the_result_of_its_batch_ends_the_grant() {
+    let over = "Auto-apply is off because the turn ended before the batch's result";
+    // An answer that was sent and never reported.
+    let mut c = chat();
+    c.set_approval_mode(ApprovalMode::Run);
+    c.give_auto_apply(3, CallId(1));
+    c.auto_apply_turn_over(3);
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+    assert_eq!(offs(&c), [over]);
+    // A batch applied under the grant with no result.
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.auto_apply_turn_over(3);
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+    assert!(c.inflight().is_none());
+    assert_eq!(offs(&c).last().map(String::as_str), Some(over));
+}
+
+#[test]
+fn a_turn_that_ends_cleanly_or_another_turn_leaves_the_grant_alone() {
+    let mut c = holding(3);
+    c.auto_apply_turn_over(3);
+    assert_eq!(c.auto_apply(), AutoApply::On, "nothing was in flight");
+    c.start_auto_apply(4, CallId(2), plain());
+    c.auto_apply_turn_over(3);
+    assert_eq!(c.auto_apply(), AutoApply::On, "another turn's batch");
+    assert!(c.inflight().is_some());
+}
+
+// Cancel is a turn end too (D8): the state ends before the turn counter moves.
+#[test]
+fn cancelling_the_turn_ends_a_grant_without_a_result() {
+    let mut c = chat();
+    c.set_approval_mode(ApprovalMode::Run);
+    let (turn, _) = sent(&mut c, "write it");
+    c.give_auto_apply(turn, CallId(1));
+    c.cancel();
+    assert_eq!(c.auto_apply(), AutoApply::Off);
+    assert_eq!(
+        offs(&c),
+        ["Auto-apply is off because the turn ended before the batch's result"]
+    );
+}
+
+// 1.12: the chat line names ten paths, then how many more.
+#[test]
+fn the_applied_line_names_ten_paths_then_the_rest() {
+    let files = |n: usize| -> Arc<BatchReview> {
+        let owned: Vec<(String, &str, bool)> =
+            (0..n).map(|i| (format!("f{i}.txt"), "x\n", false)).collect();
+        let rows: Vec<(&str, &str, bool)> =
+            owned.iter().map(|(p, t, b)| (p.as_str(), *t, *b)).collect();
+        review_of(&rows)
+    };
+    let origin = Path::new("/home/u/proj");
+    let line = |n: usize| applied_line(files(n).doc().entries(), Some(origin));
+    let ten: Vec<String> = (0..10).map(|i| format!("f{i}.txt (create +1 -0)")).collect();
+    assert_eq!(
+        line(10),
+        format!("applied without review: {}", ten.join(", "))
+    );
+    assert_eq!(
+        line(11),
+        format!("applied without review: {}, +1 more", ten.join(", "))
+    );
+    assert!(line(50).ends_with(", +40 more"), "{}", line(50));
+    assert_eq!(line(50).matches("(create").count(), 10);
+    // The kept document still holds every entry.
+    let mut c = holding(1);
+    c.start_auto_apply(1, CallId(9), files(50));
+    assert_eq!(
+        c.inflight().map(|f| f.review.doc().entries().len()),
+        Some(50)
+    );
+}
+
+#[test]
+fn the_line_shows_a_path_below_the_folder_without_it_and_others_whole() {
+    let doc = review_of(&[("a.txt", "x\n", false)]);
+    let entries = doc.doc().entries();
+    assert_eq!(
+        applied_line(entries, Some(Path::new("/home/u/proj"))),
+        "applied without review: a.txt (create +1 -0)"
+    );
+    assert_eq!(
+        applied_line(entries, Some(Path::new("/home/u/other"))),
+        "applied without review: /home/u/proj/a.txt (create +1 -0)"
+    );
+    assert_eq!(
+        applied_line(numbered(2).doc().entries(), None),
+        "applied without review: /home/u/proj/a.txt (create +2 -0)"
+    );
+}
