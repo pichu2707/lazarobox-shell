@@ -21,6 +21,8 @@ use crate::core::ai::{config::ApprovalMode, sanitize::clean, tools::diff::escape
 /// How many paths the chat line of an applied batch names.
 const LINE_PATHS: usize = 10;
 
+const MAYBE_APPLIED: &str = "A batch sent before may have been applied: its result is not known";
+
 /// The grant of one pane.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AutoApply {
@@ -44,6 +46,9 @@ pub struct Inflight {
     /// Its turn or conversation is over: the apply cannot be stopped, so its
     /// result is unknown until it comes in (D8). It never blocks a new grant.
     pub earlier: bool,
+    /// The chat already says its result is not known: said once per call. A
+    /// cancel makes a call `earlier` without saying it, so it is its own flag.
+    pub announced: bool,
 }
 
 /// The chat line of an applied batch: its first ten paths relative to the
@@ -93,9 +98,9 @@ impl ChatState {
         self.end_auto_apply(why);
         if let Some(sent) = self.inflight.as_mut() {
             sent.earlier = true;
-            self.push_system_line(
-                "A batch sent before may have been applied: its result is not known".to_owned(),
-            );
+            if !std::mem::replace(&mut sent.announced, true) {
+                self.push_system_line(MAYBE_APPLIED.to_owned());
+            }
         }
     }
 
@@ -119,16 +124,15 @@ impl ChatState {
     /// `review` was answered `Standing` as call `call` of `turn`.
     pub fn start_auto_apply(&mut self, turn: u64, call: CallId, review: Arc<BatchReview>) {
         // One call is followed at a time: an unknown one is said, not dropped.
-        if self.inflight.is_some() {
-            self.push_system_line(
-                "A batch sent before may have been applied: its result is not known".to_owned(),
-            );
+        if self.inflight.as_ref().is_some_and(|sent| !sent.announced) {
+            self.push_system_line(MAYBE_APPLIED.to_owned());
         }
         self.inflight = Some(Inflight {
             turn,
             call,
             review,
             earlier: false,
+            announced: false,
         });
     }
 
@@ -172,7 +176,9 @@ impl ChatState {
     pub fn auto_apply_turn_over(&mut self, turn: u64) {
         let given = matches!(self.auto_apply, AutoApply::Given { turn: t, .. } if t == turn);
         let mut sent = false;
-        if let Some(inflight) = self.inflight.as_mut().filter(|sent| sent.turn == turn) {
+        // An already `earlier` call never ends a grant again.
+        let call = (self.inflight.as_mut()).filter(|sent| sent.turn == turn && !sent.earlier);
+        if let Some(inflight) = call {
             // Kept: its apply cannot be stopped, and its late result is said.
             inflight.earlier = true;
             sent = true;

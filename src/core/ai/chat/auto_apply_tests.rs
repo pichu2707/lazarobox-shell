@@ -395,3 +395,55 @@ fn the_line_shows_a_path_below_the_folder_without_it_and_others_whole() {
         "applied without review: /home/u/proj/a.txt (create +2 -0)"
     );
 }
+
+// 1.13 (review): a call that is already `earlier` never ends a grant again.
+#[test]
+fn a_stale_turn_end_never_ends_a_later_grant() {
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.auto_apply_turn_over(3); // the cancel: the call is earlier now
+    c.give_auto_apply(4, CallId(1));
+    c.auto_apply_over(4, CallId(1), ToolStatus::Ok, "applied");
+    assert_eq!(c.auto_apply(), AutoApply::On);
+    let before = systems(&c).len();
+    c.auto_apply_turn_over(3); // the stale `finished` of the old turn
+    assert_eq!(c.auto_apply(), AutoApply::On, "the new grant stays");
+    assert_eq!(systems(&c).len(), before, "no extra line");
+}
+
+// 1.13 (review): the "may have been applied" line is said once per call.
+const MAYBE: &str = "A batch sent before may have been applied";
+
+fn maybes(c: &ChatState) -> usize {
+    systems(c).iter().filter(|l| l.starts_with(MAYBE)).count()
+}
+
+#[test]
+fn a_cancelled_call_is_announced_once_by_a_conversation_then_a_new_batch() {
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.auto_apply_turn_over(3); // cancel: earlier, not announced
+    assert_eq!(maybes(&c), 0);
+    c.end_auto_apply_for_conversation("a new conversation was started");
+    assert_eq!(maybes(&c), 1);
+    c.start_auto_apply(1, CallId(1), plain());
+    assert_eq!(maybes(&c), 1, "already announced");
+}
+
+#[test]
+fn two_conversations_in_a_row_announce_an_unknown_call_once() {
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.end_auto_apply_for_conversation("a new conversation was started");
+    c.end_auto_apply_for_conversation("a new conversation was started");
+    assert_eq!(maybes(&c), 1);
+}
+
+#[test]
+fn a_cancelled_call_replaced_by_a_new_batch_is_announced_once() {
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.auto_apply_turn_over(3);
+    c.start_auto_apply(4, CallId(1), plain());
+    assert_eq!(maybes(&c), 1);
+}
