@@ -503,6 +503,22 @@ fn a_is_offered_only_for_the_chats_own_batch_in_run_mode() {
     assert!(!offering(worker).offers_auto_apply(), "worker batch");
 }
 
+// A batch that always opens the review (build file, env template, coarse
+// diff) still offers `a`; one that cannot be reviewed cannot be approved.
+#[test]
+fn a_is_offered_on_a_build_template_or_coarse_batch() {
+    for (what, review) in [
+        ("build row", review_of(&[("build.rs", "x\n", true)])),
+        (
+            "env template",
+            review_of(&[(".env.example", "K=\n", false)]),
+        ),
+        ("coarse row", coarse_of()),
+    ] {
+        assert!(offering(review).offers_auto_apply(), "{what}");
+    }
+}
+
 #[test]
 fn a_commit_or_a_screen_is_not_a_batch_and_never_offers_a() {
     let mut c = chat();

@@ -581,6 +581,7 @@ fn a_tool_result_or_model_text_cannot_give_auto_apply() {
 
 // ---- PR2: the keys `a` and Enter -------------------------------------------
 
+const ANSWER_FIRST: &str = "Answer the pending confirm first";
 const NOT_OFFERED: &str = "a works only for this chat's own batch in run mode";
 
 /// A chat in `run` mode with a batch review open and drawn at t = 0.
@@ -725,18 +726,97 @@ fn enter_stays_swallowed_in_a_commit_and_a_screen_review() {
         diff.as_bytes(),
     )));
     let (mut a, _) = reviewing_in_run(commit);
-    assert_eq!(
-        at(&mut a, 10_000, super::chat_live::plain(KeyCode::Enter)),
-        vec![]
-    );
-    assert!(pending(&a).is_some(), "Enter does not approve a commit");
-    assert_eq!(
-        at(&mut a, 10_000, key('a')),
-        vec![],
-        "a is not offered either"
-    );
-    assert_eq!(a.notice(), Some(NOT_OFFERED));
-    assert!(pending(&a).is_some());
+    // The screen read is frozen from the shell pane when its ask arrives.
+    let (mut b, turn) = live();
+    chat_mut(&mut b).set_approval_mode(ApprovalMode::Run);
+    chat_mut(&mut b).set_run_hint(true);
+    super::tool_approval::shell_output(&mut b, b"$ ls\r\nREADME.md\r\n");
+    let screen = ApprovalAsk::Screen {
+        pane: 1,
+        scrollback: None,
+        review: None,
+    };
+    announce_now(&mut b, turn, 1, screen);
+    NOW_MS.with(|n| n.set(0));
+    paint(&mut b);
+    assert!(matches!(
+        pending(&b),
+        Some((
+            ApprovalAsk::Screen {
+                review: Some(_),
+                ..
+            },
+            _
+        ))
+    ));
+    for (what, app) in [("commit", &mut a), ("screen", &mut b)] {
+        assert_eq!(
+            at(app, 10_000, super::chat_live::plain(KeyCode::Enter)),
+            vec![],
+            "{what}"
+        );
+        assert!(pending(app).is_some(), "Enter does not approve a {what}");
+        assert_eq!(app.notice(), Some(ANSWER_FIRST), "{what}");
+        assert_eq!(state(app), AutoApply::Off, "{what}");
+    }
+    for (what, app) in [("commit", &mut a), ("screen", &mut b)] {
+        assert_eq!(
+            at(app, 10_000, key('a')),
+            vec![],
+            "a is not offered: {what}"
+        );
+        assert_eq!(app.notice(), Some(NOT_OFFERED), "{what}");
+        assert!(pending(app).is_some(), "{what}");
+    }
+}
+
+// `a` on a batch that always opens the review (build file, env template,
+// coarse diff): it is offered, approves it and gives auto-apply for the
+// later plain batches; the next batch of that kind still opens the review.
+#[test]
+fn a_on_a_build_template_or_coarse_batch_approves_it_and_gives_auto_apply() {
+    type Make = fn() -> std::sync::Arc<BatchReview>;
+    let rows: [(&str, Make); 3] = [
+        ("build row", || review_of(&[("build.rs", "x\n", true)])),
+        ("env template", || {
+            review_of(&[(".env.example", "K=\n", false)])
+        }),
+        ("coarse row", coarse_of),
+    ];
+    for (what, make) in rows {
+        let (mut a, turn) = reviewing_in_run(ApprovalAsk::Batch(make()));
+        assert!(chat(&a, id2()).offers_auto_apply(), "{what}");
+        assert_eq!(
+            at(&mut a, 10_000, key('a')),
+            vec![decision(turn, 1, Decision::Sent)],
+            "{what}"
+        );
+        assert_eq!(
+            state(&a),
+            AutoApply::Given {
+                turn,
+                call: CallId(1)
+            },
+            "{what}"
+        );
+        result(&mut a, turn, 1, ToolStatus::Ok);
+        assert_eq!(state(&a), AutoApply::On, "{what}");
+        // A plain batch now applies without a review.
+        assert_eq!(
+            announce_now(&mut a, turn, 2, plain()),
+            vec![decision(turn, 2, Decision::Standing)],
+            "{what}"
+        );
+        result(&mut a, turn, 2, ToolStatus::Ok);
+        // A batch of the same kind still opens the review and waits.
+        assert_eq!(
+            announce_now(&mut a, turn, 3, ApprovalAsk::Batch(make())),
+            vec![],
+            "{what}"
+        );
+        assert!(chat(&a, id2()).approvals().review().is_some(), "{what}");
+        assert_eq!(state(&a), AutoApply::On, "{what}");
+    }
 }
 
 // An orphan review: Enter approves it like `y`, `a` is not offered.
