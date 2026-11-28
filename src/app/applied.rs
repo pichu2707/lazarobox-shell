@@ -57,7 +57,8 @@ impl App {
         match chat.applied_key(key, size) {
             AppliedKey::Handled => {}
             AppliedKey::Close => chat.close_applied(),
-            AppliedKey::ReadOnly => self.ignored_key(key, READ_ONLY),
+            // A refusal replaces any notice: the key must never fail unseen.
+            AppliedKey::ReadOnly => self.notice = Some(READ_ONLY.to_owned()),
         }
         self.dirty = true;
         Vec::new()

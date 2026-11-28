@@ -6,6 +6,7 @@ use super::chat_history::*;
 use super::*;
 use crate::core::ai::chat::{
     applied::{NONE_APPLIED, READ_ONLY},
+    approval::{ApprovalAsk, Origin},
     engine::{CallId, ToolStatus},
     review_view::testing::review_of,
 };
@@ -28,6 +29,10 @@ fn apply(a: &mut App, call: u64, files: &[(&str, &str, bool)]) {
     }
     c.start_auto_apply(1, CallId(call), review_of(files));
     c.auto_apply_over(1, CallId(call), ToolStatus::Ok, "applied");
+}
+
+fn plain_key(k: KeyCode) -> KeyEvent {
+    KeyEvent::new(k, KeyModifiers::NONE)
 }
 
 /// A key press and its release, so the next press is not read as held.
@@ -173,4 +178,40 @@ fn it_is_refused_with_text_after_it_and_a_double_slash_is_a_message() {
     let mut b = conversation();
     assert_eq!(sends(&ask(&mut b, "//applied")), 1);
     assert_eq!(chat_of(&b).messages().last().unwrap().text, "/applied");
+}
+
+#[test]
+fn the_read_only_refusal_replaces_a_notice_already_on_screen() {
+    let mut a = conversation();
+    apply(&mut a, 2, &[("first.txt", "x\n", false)]);
+    open(&mut a);
+    tap(&mut a, KeyCode::Enter);
+    // A notice already up when the key is handled (the key press itself
+    // clears the older one, so the handler is called directly).
+    a.notice = Some("something else".to_owned());
+    a.on_applied_key(chat_id(), &plain_key(KeyCode::Char('y')), false);
+    assert_eq!(a.notice.as_deref(), Some(READ_ONLY));
+}
+
+#[test]
+fn an_approval_opened_under_the_view_is_not_answered_by_y_esc_or_enter() {
+    let mut a = conversation();
+    apply(&mut a, 2, &[("first.txt", "x\n", false)]);
+    open(&mut a);
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ApprovalAsk::read("a.rs"), Origin::Block)
+        .unwrap();
+    for k in [KeyCode::Char('y'), KeyCode::Esc, KeyCode::Enter] {
+        let before = chat_of(&a).approvals().pending().is_some();
+        assert!(before);
+        tap(&mut a, k);
+        assert!(
+            chat_of(&a).approvals().pending().is_some(),
+            "{k:?} answered the hidden prompt"
+        );
+        if !shown(&a) {
+            open(&mut a);
+        }
+    }
 }
