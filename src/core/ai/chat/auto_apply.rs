@@ -17,7 +17,11 @@ use super::{
     engine::{CallId, ToolStatus},
     review::{BatchReview, DocEntry},
 };
-use crate::core::ai::{config::ApprovalMode, sanitize::clean, tools::diff::escape};
+use crate::core::ai::{
+    config::{ApprovalMode, ReviewAlways},
+    sanitize::clean,
+    tools::diff::escape,
+};
 
 /// How many paths the chat line of an applied batch names.
 const LINE_PATHS: usize = 10;
@@ -63,14 +67,25 @@ pub struct Applied {
     pub review: Arc<BatchReview>,
 }
 
+/// `path` relative to the chat's folder `origin`, as the user reads it; a path
+/// elsewhere stays whole.
+fn relative<'a>(path: &'a str, origin: Option<&Path>) -> &'a str {
+    below(path, origin).unwrap_or(path)
+}
+
+/// `path` below the folder `origin`, when it is.
+fn below<'a>(path: &'a str, origin: Option<&Path>) -> Option<&'a str> {
+    let base = (origin.and_then(Path::to_str))
+        .map(|folder| format!("{}/", escape(folder.trim_end_matches('/'))))?;
+    path.strip_prefix(&base)
+}
+
 /// The chat line of an applied batch: its first ten paths relative to the
 /// chat's folder `origin` (a path elsewhere stays whole), then `+N more`.
 pub fn applied_line(entries: &[DocEntry], origin: Option<&Path>) -> String {
-    let base = (origin.and_then(Path::to_str))
-        .map(|folder| format!("{}/", escape(folder.trim_end_matches('/'))));
     let mut parts: Vec<String> = (entries.iter().take(LINE_PATHS))
         .map(|e| {
-            let path = (base.as_deref().and_then(|b| e.path.strip_prefix(b))).unwrap_or(&e.path);
+            let path = relative(&e.path, origin);
             format!("{path} ({} +{} -{})", e.kind.as_str(), e.added, e.removed)
         })
         .collect();
@@ -160,6 +175,18 @@ impl ChatState {
             && review.worker().is_none()
             && doc.reviewable()
             && !(doc.has_build_row() || doc.has_env_template_row() || doc.has_coarse_row())
+    }
+
+    /// Whether a row of `review` matches the user's `review_always` (D11): the
+    /// batch opens the review whatever the grant, which stays held.
+    pub fn asks_always(&self, review: &BatchReview, always: &ReviewAlways) -> bool {
+        let origin = self.origin_cwd.as_deref();
+        // A row the folder does not hold has no relative path to match: with
+        // any pattern set it asks, never the other way round.
+        (review.doc().entries().iter()).any(|e| match below(&e.path, origin) {
+            Some(rel) => always.matches(rel),
+            None => !always.is_empty(),
+        })
     }
 
     /// `review` was answered `Standing` as call `call` of `turn`.

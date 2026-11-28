@@ -846,3 +846,62 @@ fn enter_applies_an_orphan_review_and_a_is_not_offered() {
         "{effects:?}"
     );
 }
+
+// ---- 3.3: `[ai.tools] review_always` ----------------------------------------
+
+fn always_in(a: &mut App, patterns: &[&str]) {
+    let list: Vec<String> = patterns.iter().map(|p| format!("{p:?}")).collect();
+    let text = format!("[ai.tools]\nreview_always = [{}]\n", list.join(", "));
+    let table: toml::Table = text.parse().unwrap();
+    let config = crate::core::ai::config::read_with_port_env(&table, &mut Vec::new(), None);
+    a.ai.set_review_always(config.review_always().clone());
+}
+
+#[test]
+fn a_row_matching_a_user_pattern_opens_the_review_and_the_grant_stays_held() {
+    let (mut a, turn) = holding();
+    chat_mut(&mut a).set_folder("/home/u/proj".into());
+    always_in(&mut a, &["DOCS/*.md"]);
+    let batch = review_of(&[("src/a.rs", "x\n", false), ("docs/plan.md", "x\n", false)]);
+    assert_eq!(
+        announce_now(&mut a, turn, 2, ApprovalAsk::Batch(batch)),
+        vec![]
+    );
+    assert!(chat(&a, id2()).approvals().review().is_some());
+    assert!(chat(&a, id2()).inflight().is_none());
+    assert_eq!(state(&a), AutoApply::On, "the grant is still held");
+    paint(&mut a);
+    assert_eq!(
+        at(&mut a, 10_000, key('n')),
+        vec![decision(turn, 2, Decision::Denied(DECLINED))]
+    );
+    // The next batch with no matching row applies without a review.
+    assert_eq!(
+        announce_now(&mut a, turn, 3, plain()),
+        vec![decision(turn, 3, Decision::Standing)]
+    );
+}
+
+#[test]
+fn the_user_patterns_only_extend_the_built_in_classes() {
+    let (mut a, turn) = holding();
+    chat_mut(&mut a).set_folder("/home/u/proj".into());
+    always_in(&mut a, &["nothing-matches-this"]);
+    let build = ApprovalAsk::Batch(review_of(&[("build.rs", "x\n", true)]));
+    assert_eq!(
+        announce_now(&mut a, turn, 2, build),
+        vec![],
+        "a build row still asks"
+    );
+    assert!(chat(&a, id2()).approvals().review().is_some());
+}
+
+#[test]
+fn without_a_user_pattern_nothing_changes() {
+    let (mut a, turn) = holding();
+    let batch = ApprovalAsk::Batch(review_of(&[("docs/plan.md", "x\n", false)]));
+    assert_eq!(
+        announce_now(&mut a, turn, 2, batch),
+        vec![decision(turn, 2, Decision::Standing)]
+    );
+}

@@ -56,6 +56,15 @@ impl Glob {
     /// `[a-z]` / `[!a-z]` a class, and a whole `**` segment any number of
     /// segments (none included). A leading `./` is dropped.
     pub fn new(pattern: &str) -> Result<Glob, GlobError> {
+        Self::build(pattern, false)
+    }
+
+    /// [`Glob::new`] that ignores case, as the user's `review_always` does.
+    pub fn new_insensitive(pattern: &str) -> Result<Glob, GlobError> {
+        Self::build(pattern, true)
+    }
+
+    fn build(pattern: &str, insensitive: bool) -> Result<Glob, GlobError> {
         let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
         if pattern.is_empty() {
             return Err(GlobError::Empty);
@@ -68,6 +77,7 @@ impl Glob {
         }
         let re = RegexBuilder::new(&translate(pattern)?)
             .size_limit(SIZE_LIMIT)
+            .case_insensitive(insensitive)
             .build()
             .map_err(|_| GlobError::TooComplex)?;
         Ok(Glob { re })
@@ -183,6 +193,23 @@ mod tests {
 
     fn matches(pattern: &str, path: &str) -> bool {
         Glob::new(pattern).unwrap().is_match(path)
+    }
+
+    // Spec (configuration, `review_always`): the user's patterns ignore case.
+    #[test]
+    fn the_insensitive_constructor_ignores_case_and_keeps_the_rest() {
+        let ci = |p: &str, path: &str| Glob::new_insensitive(p).unwrap().is_match(path);
+        assert!(ci("docs/*.md", "DOCS/Readme.MD"));
+        assert!(!ci("docs/*.md", "docs/x/readme.md"));
+        assert!(ci("**/secrets.txt", "A/B/Secrets.TXT"));
+        assert!(matches!(
+            Glob::new_insensitive("/x"),
+            Err(GlobError::Absolute)
+        ));
+        assert!(
+            !matches("docs/*.md", "DOCS/readme.md"),
+            "the default stays exact"
+        );
     }
 
     // Spec (code-search, glob): `**/*.rs` lists nested files, not other kinds.

@@ -272,6 +272,7 @@ impl App {
         if let ApprovalAsk::Batch(review) = &ask
             && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
             && chat.auto_applies(review)
+            && !chat.asks_always(review, self.ai.review_always())
         {
             chat.start_auto_apply(turn, call, review.clone());
             self.dirty = true;
