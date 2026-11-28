@@ -11,6 +11,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use super::applied::{APPLIED_CAPPED, MAX_APPLIED};
 use super::{
     ChatState,
     approval::ApprovalAsk,
@@ -150,6 +151,7 @@ impl ChatState {
     pub fn end_auto_apply_for_conversation(&mut self, why: &str) {
         self.end_auto_apply(why);
         self.applied.clear();
+        self.applied_capped = false;
         self.applied_view = None;
         if let Some(sent) = self.inflight.as_mut() {
             sent.earlier = true;
@@ -236,6 +238,12 @@ impl ChatState {
                     line,
                     review: sent.review,
                 });
+                if self.applied.len() > MAX_APPLIED {
+                    self.applied.remove(0);
+                    if !std::mem::replace(&mut self.applied_capped, true) {
+                        self.push_system_line(APPLIED_CAPPED.to_owned());
+                    }
+                }
             }
         } else if sent.earlier {
             let line = format!("did not apply: {}", clean(summary));

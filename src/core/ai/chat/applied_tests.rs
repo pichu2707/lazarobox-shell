@@ -2,9 +2,11 @@
 //! D13): in memory, for this conversation only.
 
 use super::{
+    applied::{APPLIED_CAPPED, MAX_APPLIED},
     auto_apply_tests::holding,
     engine::{CallId, ToolStatus},
     review_view::testing::{numbered, review_of},
+    state_tests::systems,
     *,
 };
 
@@ -62,4 +64,25 @@ fn a_new_or_resumed_conversation_drops_them_and_a_late_result_of_the_old_one_sta
     assert!(c.applied().is_empty());
     c.auto_apply_over(1, CallId(6), ToolStatus::Ok, "applied");
     assert!(c.applied().is_empty(), "it belongs to the old conversation");
+}
+
+#[test]
+fn only_the_last_fifty_are_kept_and_the_cap_is_said_once() {
+    let mut c = holding(1);
+    for n in 0..52u64 {
+        let name = format!("f{n}.txt");
+        c.start_auto_apply(
+            1,
+            CallId(n + 10),
+            review_of(&[(name.as_str(), "x\n", false)]),
+        );
+        c.auto_apply_over(1, CallId(n + 10), ToolStatus::Ok, "applied");
+    }
+    assert_eq!(c.applied().len(), MAX_APPLIED);
+    assert!(c.applied()[0].line.contains("f2.txt"), "oldest two dropped");
+    assert!(c.applied()[MAX_APPLIED - 1].line.contains("f51.txt"));
+    let said = systems(&c).iter().filter(|l| **l == APPLIED_CAPPED).count();
+    assert_eq!(said, 1, "said once");
+    c.end_auto_apply_for_conversation("a new conversation was started");
+    assert_eq!(c.applied().len(), 0);
 }

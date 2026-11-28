@@ -15,6 +15,11 @@ use super::{
 pub const NONE_APPLIED: &str = "no batch was applied without review in this conversation";
 /// The notice of a key that would approve or write.
 pub const READ_ONLY: &str = "applied batches are read-only: Esc goes back";
+/// How many applied batches are kept; the oldest go first.
+pub const MAX_APPLIED: usize = 50;
+/// The line said once when the first batch is dropped for the cap.
+pub const APPLIED_CAPPED: &str =
+    "only the last 50 batches applied without review are kept for /applied";
 /// The notice for `/applied` followed by text.
 pub const NO_ARGUMENTS: &str = "/applied takes no arguments";
 

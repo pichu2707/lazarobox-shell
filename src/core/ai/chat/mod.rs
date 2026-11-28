@@ -552,6 +552,8 @@ pub struct ChatState {
     /// The batches applied without review, for `/applied`.
     /// Memory only, dropped with the conversation.
     applied: Vec<auto_apply::Applied>,
+    /// Whether the cap on `applied` was already said.
+    applied_capped: bool,
     applied_view: Option<applied::AppliedView>,
     /// What the workers of the run streamed, and the view open on one (S9).
     traces: run_trace::Traces,
@@ -690,6 +692,7 @@ impl ChatState {
             auto_apply: auto_apply::AutoApply::Off,
             inflight: None,
             applied: Vec::new(),
+            applied_capped: false,
             applied_view: None,
             traces: Default::default(),
             run_view: None,
