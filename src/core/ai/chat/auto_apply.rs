@@ -28,7 +28,10 @@ pub enum AutoApply {
     Off,
     /// The user's `a` answered call `call` of turn `turn`; the grant comes
     /// only with that call's `Ok` result.
-    Given { turn: u64, call: CallId },
+    Given {
+        turn: u64,
+        call: CallId,
+    },
     On,
 }
 

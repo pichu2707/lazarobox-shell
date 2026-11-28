@@ -45,11 +45,23 @@ fn only_an_ok_result_of_the_given_call_turns_it_on() {
     let mut c = chat();
     assert_eq!(c.auto_apply(), AutoApply::Off);
     c.give_auto_apply(4, CallId(2));
-    assert_eq!(c.auto_apply(), AutoApply::Given { turn: 4, call: CallId(2) });
+    assert_eq!(
+        c.auto_apply(),
+        AutoApply::Given {
+            turn: 4,
+            call: CallId(2)
+        }
+    );
     // Another call, or another turn, says nothing about this one.
     c.auto_apply_over(4, CallId(3), ToolStatus::Ok, "applied");
     c.auto_apply_over(5, CallId(2), ToolStatus::Ok, "applied");
-    assert_eq!(c.auto_apply(), AutoApply::Given { turn: 4, call: CallId(2) });
+    assert_eq!(
+        c.auto_apply(),
+        AutoApply::Given {
+            turn: 4,
+            call: CallId(2)
+        }
+    );
     c.auto_apply_over(4, CallId(2), ToolStatus::Ok, "applied");
     assert_eq!(c.auto_apply(), AutoApply::On);
     assert_eq!(offs(&c), [ON]);
@@ -122,7 +134,10 @@ fn a_plain_reviewable_batch_is_covered_and_each_exception_is_not() {
     };
     for (what, review) in [
         ("build row", review_of(&[("build.rs", "x\n", true)])),
-        ("env template", review_of(&[(".env.example", "K=\n", false)])),
+        (
+            "env template",
+            review_of(&[(".env.example", "K=\n", false)]),
+        ),
         ("coarse row", coarse_of()),
         ("not reviewable", review_of(&[("long.txt", &long, false)])),
         ("worker", worker),
@@ -240,15 +255,18 @@ fn cancelling_the_turn_ends_a_grant_without_a_result() {
 #[test]
 fn the_applied_line_names_ten_paths_then_the_rest() {
     let files = |n: usize| -> Arc<BatchReview> {
-        let owned: Vec<(String, &str, bool)> =
-            (0..n).map(|i| (format!("f{i}.txt"), "x\n", false)).collect();
+        let owned: Vec<(String, &str, bool)> = (0..n)
+            .map(|i| (format!("f{i}.txt"), "x\n", false))
+            .collect();
         let rows: Vec<(&str, &str, bool)> =
             owned.iter().map(|(p, t, b)| (p.as_str(), *t, *b)).collect();
         review_of(&rows)
     };
     let origin = Path::new("/home/u/proj");
     let line = |n: usize| applied_line(files(n).doc().entries(), Some(origin));
-    let ten: Vec<String> = (0..10).map(|i| format!("f{i}.txt (create +1 -0)")).collect();
+    let ten: Vec<String> = (0..10)
+        .map(|i| format!("f{i}.txt (create +1 -0)"))
+        .collect();
     assert_eq!(
         line(10),
         format!("applied without review: {}", ten.join(", "))

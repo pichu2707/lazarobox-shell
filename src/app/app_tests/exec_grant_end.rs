@@ -25,7 +25,7 @@ fn count(a: &App, line: &str) -> usize {
 }
 
 /// Saves a menu that differs from the live one in `toggle` only.
-fn save_toggle(a: &mut App, toggle: ToolToggle) -> Vec<Effect> {
+pub(super) fn save_toggle(a: &mut App, toggle: ToolToggle) -> Vec<Effect> {
     let mut draft = a.ai.clone();
     draft.set_toggle(toggle, true);
     a.menu = Some(MenuState::open(&a.config).with_ai(draft, a.engines.clone()));

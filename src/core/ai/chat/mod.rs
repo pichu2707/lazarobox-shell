@@ -8,9 +8,9 @@ pub mod approval;
 #[cfg(test)]
 mod approval_batch_tests;
 pub mod approval_rows;
-pub mod auto_apply;
 #[cfg(test)]
 mod approval_y_tests;
+pub mod auto_apply;
 pub mod budget;
 pub mod claude;
 pub mod cli;

@@ -81,6 +81,7 @@ impl App {
         self.resume_folders.remove(&id);
         self.end_grant_for_folder(id);
         let lowered = self.end_write_for_folder(id);
+        self.end_auto_apply(id, super::write::WHY_FOLDER);
         self.forget_github_repo(id);
         let history = self.history && !restore;
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
@@ -452,6 +453,7 @@ impl App {
             if grants && chat.origin_cwd() == Some(folder.as_path()) {
                 chat.push_system_line(drive_granted_line(&folder));
                 chat.set_drive_grant(Some(folder));
+                chat.end_auto_apply("a Windows drive folder was granted");
             } else {
                 chat.push_system_line(drive_declined_line(&folder));
             }

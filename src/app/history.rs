@@ -156,6 +156,8 @@ impl App {
                 let mode = self.ai.approval();
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                     chat.close_list();
+                    // Auto-apply belongs to the conversation that was given it.
+                    chat.end_auto_apply("a new conversation was started");
                     // A mode chosen with the toggle lasts for one conversation.
                     chat.set_approval_mode(mode);
                 }
@@ -572,6 +574,7 @@ impl App {
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
+        chat.end_auto_apply(super::write::WHY_RESUME);
         chat.set_approval_mode(mode);
         // A profile this build does not know (a newer one stored it) keeps the
         // current one, and the pane says so.
