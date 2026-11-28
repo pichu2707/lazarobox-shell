@@ -31,6 +31,7 @@ pub use screen::ScreenReview;
 use crate::core::ai::chat::wrap::{clusters, expand_tabs, row_end, text_width};
 use crate::core::ai::orchestra::WorkerKey;
 use crate::core::ai::tools::diff::{self, Diff, Kind, escape};
+use crate::core::ai::tools::paths::is_env_template;
 use crate::core::ai::tools::stage::{Batch, BatchId, Entry};
 
 /// What a line of the review is.
@@ -68,9 +69,38 @@ impl DocLine {
     }
 }
 
+/// What a batch does to one path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EntryKind {
+    Dir,
+    Create,
+    Modify,
+}
+
+impl EntryKind {
+    /// The word the review and the chat line use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dir => "create dir",
+            Self::Create => "create",
+            Self::Modify => "modify",
+        }
+    }
+}
+
+/// One path of a batch with its counts. `path` is the safe display text of
+/// the real path, like the review's row.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DocEntry {
+    pub path: String,
+    pub kind: EntryKind,
+    pub added: usize,
+    pub removed: usize,
+}
+
 /// The whole batch as lines. Built once; the layout and the coverage count
 /// work on its lines.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct ReviewDoc {
     /// Identifies the doc, so a [`Layout`] is only used with its own doc.
     id: u64,
@@ -80,6 +110,12 @@ pub struct ReviewDoc {
     removed: usize,
     /// A diff left rows out: the user cannot see the whole batch.
     truncated: bool,
+    /// A row is a build file, an environment template or a coarse diff: what
+    /// auto-apply never covers.
+    build_row: bool,
+    env_template_row: bool,
+    coarse_row: bool,
+    entries: Vec<DocEntry>,
 }
 
 impl fmt::Debug for ReviewDoc {
@@ -109,11 +145,8 @@ impl ReviewDoc {
     pub fn build_with(batch: &Batch, diff: impl Fn(Option<&str>, &str) -> Diff) -> ReviewDoc {
         let mut doc = ReviewDoc {
             id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
-            lines: Vec::new(),
             files: batch.entries().len(),
-            added: 0,
-            removed: 0,
-            truncated: false,
+            ..ReviewDoc::default()
         };
         let mut body = Vec::new();
         for staged in batch.entries() {
@@ -129,10 +162,26 @@ impl ReviewDoc {
                     Some(diff(base.as_deref(), text))
                 }
             };
+            let kind = match &staged.entry {
+                Entry::Dir => EntryKind::Dir,
+                Entry::File { base: None, .. } => EntryKind::Create,
+                Entry::File { .. } => EntryKind::Modify,
+            };
+            let (added, removed) = diff.as_ref().map_or((0, 0), |d| (d.added, d.removed));
+            doc.entries.push(DocEntry {
+                path,
+                kind,
+                added,
+                removed,
+            });
+            doc.env_template_row |= (staged.target.real.file_name())
+                .is_some_and(|name| is_env_template(&name.to_string_lossy()));
             if staged.target.build_file {
+                doc.build_row = true;
                 push(&mut body, LineKind::Warning, WARN_BUILD.to_owned());
             }
             if let Some(d) = diff {
+                doc.coarse_row |= d.coarse;
                 doc.add_diff(&mut body, &d);
             }
         }
@@ -185,6 +234,26 @@ impl ReviewDoc {
     /// only be rejected.
     pub fn reviewable(&self) -> bool {
         !self.truncated && self.files > 0
+    }
+
+    /// Whether a row is a build file (the warning of the review).
+    pub fn has_build_row(&self) -> bool {
+        self.build_row
+    }
+
+    /// Whether a row is an environment template (`.env.example`...).
+    pub fn has_env_template_row(&self) -> bool {
+        self.env_template_row
+    }
+
+    /// Whether a row has a coarse diff.
+    pub fn has_coarse_row(&self) -> bool {
+        self.coarse_row
+    }
+
+    /// Every path of the batch with its kind and counts, in order.
+    pub fn entries(&self) -> &[DocEntry] {
+        &self.entries
     }
 
     /// Entries of the batch, folders included.
@@ -744,6 +813,83 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("coarse"), "{}", w[0]);
         assert!(texts(&ReviewDoc::build(&b), LineKind::Warning).is_empty());
+    }
+
+    // chat-write-grant 1.3: what auto-apply asks of a review, by row.
+    #[test]
+    fn the_accessors_tell_a_build_row_from_a_plain_one() {
+        let mut b = batch();
+        b.stage_file(&target("a.txt", false), "x\n", Existing::Absent)
+            .unwrap();
+        let plain = ReviewDoc::build(&b);
+        assert!(!plain.has_build_row());
+        b.stage_file(&target("build.rs", true), "x\n", Existing::Absent)
+            .unwrap();
+        let doc = ReviewDoc::build(&b);
+        assert!(doc.has_build_row());
+        assert!(!doc.has_env_template_row() && !doc.has_coarse_row());
+    }
+
+    #[test]
+    fn an_environment_template_row_is_seen_by_its_name_only() {
+        for (name, template) in [
+            (".env.example", true),
+            ("sub/.env.local.sample", true),
+            (".ENV.DIST", true),
+            (".env.template", true),
+            ("env.example", false),
+            (".env.example.rs", false),
+            ("a.txt", false),
+        ] {
+            let mut b = batch();
+            b.stage_file(&target(name, false), "K=\n", Existing::Absent)
+                .unwrap();
+            assert_eq!(
+                ReviewDoc::build(&b).has_env_template_row(),
+                template,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_coarse_row_is_seen_and_a_precise_one_is_not() {
+        let mut b = batch();
+        b.stage_file(&target("a.txt", false), "b\n", disk("a\n"))
+            .unwrap();
+        let coarse =
+            |base: Option<&str>, new: &str| -> Diff { diff_within(base, new, Duration::ZERO) };
+        let doc = ReviewDoc::build_with(&b, coarse);
+        assert!(doc.has_coarse_row());
+        assert!(!ReviewDoc::build(&b).has_coarse_row());
+    }
+
+    #[test]
+    fn the_entries_list_every_row_with_its_kind_and_counts() {
+        let mut b = batch();
+        b.stage_dir(&target("sub", false)).unwrap();
+        b.stage_file(&target("sub/a.txt", false), "one\ntwo\n", Existing::Absent)
+            .unwrap();
+        b.stage_file(&target("b.txt", false), "keep\nnew\n", disk("keep\nold\n"))
+            .unwrap();
+        let doc = ReviewDoc::build(&b);
+        let got: Vec<_> = doc
+            .entries()
+            .iter()
+            .map(|e| (e.path.as_str(), e.kind, e.added, e.removed))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("/home/u/proj/sub", EntryKind::Dir, 0, 0),
+                ("/home/u/proj/sub/a.txt", EntryKind::Create, 2, 0),
+                ("/home/u/proj/b.txt", EntryKind::Modify, 1, 1),
+            ]
+        );
+        assert_eq!(
+            [EntryKind::Dir, EntryKind::Create, EntryKind::Modify].map(EntryKind::as_str),
+            ["create dir", "create", "modify"]
+        );
     }
 
     #[test]

@@ -35,11 +35,8 @@ impl ScreenReview {
     pub fn new(pane: u32, screen: &Screen) -> Self {
         let mut doc = ReviewDoc {
             id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
-            lines: Vec::new(),
             files: 1,
-            added: 0,
-            removed: 0,
-            truncated: false,
+            ..ReviewDoc::default()
         };
         let s = if screen.lines == 1 { "" } else { "s" };
         let summary = format!("pane {pane} screen, {} line{s}", screen.lines);
