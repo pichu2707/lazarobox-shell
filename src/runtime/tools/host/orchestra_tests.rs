@@ -3053,3 +3053,24 @@ async fn declining_the_lens_consent_leaves_the_judge_consent_to_its_own_answer()
         ]
     );
 }
+
+// chat-write-grant D1: a worker's batch is never applied on the app's
+// standing answer, only on the user's `y`; nothing reaches the disk.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_worker_batch_is_refused_the_standing_answer() {
+    let (_dir, home, host) = fixture();
+    project(&home);
+    let handle = Scoped::over(&home, &["~/dev/app"]);
+    let standing = Scripted::new(Decision::Standing);
+    let d = writer(&host, Locality::Cloud, &home, handle.clone(), standing);
+    assert!(!d.call(write_call("new.rs", "fn x() {}")).await.is_error);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert_eq!(out.text, format!("denied: {NOT_APPROVED}"));
+    assert!(!home.join("dev/app/new.rs").exists());
+    assert_eq!(
+        paths_of(&handle.ledger.lock().unwrap()),
+        [("new.rs".into(), Some(9), false)]
+    );
+}

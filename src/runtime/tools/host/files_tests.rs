@@ -2174,3 +2174,82 @@ async fn a_propose_dropped_before_its_ask_is_announced_keeps_the_staged_work() {
         "the kept batch is not a reviewable orphan"
     );
 }
+
+// chat-write-grant D1 (code-write, Nothing writes without approval): the
+// app's standing answer applies a pane's own reviewable batch, like `y`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_standing_answer_applies_a_pane_batch() {
+    let w = world();
+    let approver = Script::new(Decision::Standing);
+    let (d, _rx) = w.turn(approver.clone());
+    d.call(folder("sub")).await;
+    d.call(write("sub/a.txt", "one\n")).await;
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.starts_with("applied 2 paths:"), "{}", out.text);
+    assert_eq!(
+        std::fs::read_to_string(w.proj.join("sub/a.txt")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(w.staged(), 0);
+}
+
+// An unreviewable batch is never applied on the standing answer: it is
+// refused as too large, as `Sent` is.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_unreviewable_batch_is_refused_the_standing_answer() {
+    let w = world();
+    let (d, _rx) = w.turn(Script::new(Decision::Standing));
+    assert!(
+        !d.call(write("long.txt", &"x\n".repeat(3000)))
+            .await
+            .is_error
+    );
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error && out.text.contains(TOO_LARGE), "{out:?}");
+    assert!(!w.proj.join("long.txt").exists());
+    assert_eq!(w.staged(), 0);
+}
+
+// Every other answer that is not the user's `y` still writes nothing, and the
+// standing answer is no exception to it for a pane without a batch to apply.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_other_answers_still_write_nothing() {
+    for answer in [
+        Decision::Unprompted,
+        Decision::Typed(1),
+        Decision::Busy(1),
+        Decision::SentNotRun("why"),
+    ] {
+        let w = world();
+        let (d, _rx) = w.turn(Script::new(answer));
+        assert!(!d.call(write("a.txt", "hello")).await.is_error);
+        let out = d.call(Call::ProposeBatch).await;
+        assert!(out.is_error, "{answer:?}: {out:?}");
+        assert!(!w.proj.join("a.txt").exists(), "{answer:?}");
+        assert_eq!(w.staged(), 0, "{answer:?}");
+    }
+}
+
+// A granted Windows drive folder always asks: the standing answer writes
+// nothing there, while the user's `y` still applies.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_standing_answer_writes_nothing_in_a_granted_drive_folder() {
+    let w = world();
+    let (_, app) = drive_app(&w);
+    let (d, _rx) = drive_turn(&w, &app, Some(app.clone()), Decision::Standing);
+    assert!(!d.call(write("main.py", "print(1)\n")).await.is_error);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains(NOT_APPROVED), "{out:?}");
+    assert!(!app.join("main.py").exists());
+    assert_eq!(w.staged(), 0);
+    let (y, _rx) = drive_turn(&w, &app, Some(app.clone()), Decision::Sent);
+    assert!(!y.call(write("main.py", "print(1)\n")).await.is_error);
+    assert!(!y.call(Call::ProposeBatch).await.is_error);
+    assert!(app.join("main.py").exists());
+}

@@ -1187,7 +1187,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     Decision::Sent
                     | Decision::SentNotRun(_)
                     | Decision::Typed(_)
-                    | Decision::Unprompted,
+                    | Decision::Unprompted
+                    | Decision::Standing,
                     Call::ReadPane { .. },
                 ) => ended(
                     ToolStatus::Denied,
@@ -1277,7 +1278,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 {
                     files::run(&host, &scope, call).await
                 }
-                (Decision::Unprompted, _) => ended(
+                // The standing answer is for a pane's batch, which took the first
+                // arm: for any other call it is no one's consent.
+                (Decision::Unprompted | Decision::Standing, _) => ended(
                     ToolStatus::Denied,
                     format!("denied: {NOT_APPROVED}"),
                     NOT_APPROVED,
