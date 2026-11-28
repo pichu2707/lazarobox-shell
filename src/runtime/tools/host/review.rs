@@ -242,10 +242,10 @@ async fn ask_user(
         Answer::Decided(Decision::Denied(reason)) => Answered::Unanswered(reason.to_owned()),
         Answer::Decided(Decision::Busy(_)) => Answered::Unanswered("busy".to_owned()),
         Answer::Decided(
-            Decision::Typed(_)
+            Decision::Standing
+            | Decision::Typed(_)
             | Decision::SentNotRun(_)
-            | Decision::Unprompted
-            | Decision::Standing,
+            | Decision::Unprompted,
         )
         | Answer::Ran(_)
         | Answer::Screen(_) => Answered::Unanswered("no user answer".to_owned()),

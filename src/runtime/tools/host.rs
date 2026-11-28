@@ -1184,11 +1184,11 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 // Only the frozen text releases a screen, never a plain `y` or
                 // a mode's answer.
                 (
-                    Decision::Sent
+                    Decision::Standing
+                    | Decision::Sent
                     | Decision::SentNotRun(_)
                     | Decision::Typed(_)
-                    | Decision::Unprompted
-                    | Decision::Standing,
+                    | Decision::Unprompted,
                     Call::ReadPane { .. },
                 ) => ended(
                     ToolStatus::Denied,
@@ -1280,7 +1280,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 }
                 // The standing answer is for a pane's batch, which took the first
                 // arm: for any other call it is no one's consent.
-                (Decision::Unprompted | Decision::Standing, _) => ended(
+                (Decision::Standing | Decision::Unprompted, _) => ended(
                     ToolStatus::Denied,
                     format!("denied: {NOT_APPROVED}"),
                     NOT_APPROVED,
