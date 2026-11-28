@@ -499,3 +499,28 @@ fn a_turn_carries_the_grant_of_its_chat() {
     assert_eq!(off.tools, Tools::Off);
     assert_eq!(off.drive_grant, None);
 }
+
+// chat-write-grant 1.4: granting the drive folder ends auto-apply, with its
+// own line (a drive folder always asks).
+#[test]
+fn granting_a_drive_folder_ends_auto_apply() {
+    use crate::core::ai::chat::{auto_apply::AutoApply, engine::ToolStatus};
+    let mut a = prompted();
+    let c = a
+        .panes
+        .get_mut(&id2())
+        .and_then(PaneState::chat_mut)
+        .unwrap();
+    c.set_approval_mode(crate::core::ai::config::ApprovalMode::Run);
+    c.give_auto_apply(1, CallId(1));
+    c.auto_apply_over(1, CallId(1), ToolStatus::Ok, "applied");
+    assert_eq!(c.auto_apply(), AutoApply::On);
+    a.update(key('y'));
+    assert_eq!(grant_of(&a), Some(PathBuf::from(APP)));
+    assert_eq!(chat(&a, id2()).auto_apply(), AutoApply::Off);
+    assert!(
+        lines(&a).contains(&"Auto-apply is off because a Windows drive folder was granted".into()),
+        "{:?}",
+        lines(&a)
+    );
+}

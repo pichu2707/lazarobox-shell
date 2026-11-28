@@ -10,6 +10,7 @@ mod approval_batch_tests;
 pub mod approval_rows;
 #[cfg(test)]
 mod approval_y_tests;
+pub mod auto_apply;
 pub mod budget;
 pub mod claude;
 pub mod cli;
@@ -543,6 +544,10 @@ pub struct ChatState {
     orch_turn: Option<u64>,
     /// The pane's run, from its first event until its `Ended`.
     orch_run: Option<RunId>,
+    /// Run auto-apply of this pane and the batch applied under it that has
+    /// no result yet (see `auto_apply`). Memory only.
+    auto_apply: auto_apply::AutoApply,
+    inflight: Option<auto_apply::Inflight>,
     /// What the workers of the run streamed, and the view open on one (S9).
     traces: run_trace::Traces,
     run_view: Option<run_trace::RunView>,
@@ -677,6 +682,8 @@ impl ChatState {
             orch: false,
             orch_turn: None,
             orch_run: None,
+            auto_apply: auto_apply::AutoApply::Off,
+            inflight: None,
             traces: Default::default(),
             run_view: None,
             run_view_drawn: Default::default(),
@@ -1138,6 +1145,7 @@ impl ChatState {
     }
 
     pub fn set_approval_mode(&mut self, mode: ApprovalMode) {
+        self.end_auto_apply("the approval mode changed");
         self.approval_mode = mode;
     }
 
@@ -2304,6 +2312,7 @@ impl ChatState {
         if self.summarizing.is_some() {
             return self.cancel_summary();
         }
+        self.auto_apply_turn_over(self.turn);
         self.finish(MsgStatus::Cancelled, None, now);
         self.turn += 1;
         self.generation += 1;
@@ -2313,6 +2322,8 @@ impl ChatState {
 
 #[cfg(test)]
 mod anchor_tests;
+#[cfg(test)]
+mod auto_apply_tests;
 #[cfg(test)]
 mod compact_tests;
 #[cfg(test)]

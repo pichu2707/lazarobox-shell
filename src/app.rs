@@ -60,6 +60,7 @@ use crate::core::{
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
+mod auto_apply;
 mod auto_run;
 mod chat;
 mod chat_copy;
@@ -2660,6 +2661,10 @@ impl App {
                         if before != self.ai.toggle(toggle) {
                             let why = write::toggle_why(toggle);
                             lowered.extend(self.end_all_tool_grants(&[toggle], &why));
+                            // The Write family is what auto-apply rides on.
+                            if toggle == crate::core::ai::config::ToolToggle::Write {
+                                self.end_all_auto_apply(&why);
+                            }
                         }
                     }
                     // Turning the saved toggle off takes the tools from every chat.
@@ -3494,7 +3499,8 @@ impl App {
                 tool,
                 Some(ToolEvent::Over(
                     _,
-                    crate::core::ai::chat::engine::ToolStatus::Error
+                    crate::core::ai::chat::engine::ToolStatus::Error,
+                    _
                 ))
             );
         // A tool step of the live turn goes to the run's trail (#771).
@@ -9419,6 +9425,8 @@ mod app_tests {
     /// Tool calls that need the user, answered through the same overlay.
     mod tool_approval;
 
+    /// Run auto-apply of a chat pane (chat-write-grant).
+    mod auto_apply;
     /// A clean end of a turn opens the review of the batch it left (local-model-writes D1).
     mod batch_auto_review;
     /// The review view of a proposed write batch.

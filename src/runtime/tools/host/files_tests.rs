@@ -2174,3 +2174,235 @@ async fn a_propose_dropped_before_its_ask_is_announced_keeps_the_staged_work() {
         "the kept batch is not a reviewable orphan"
     );
 }
+
+// chat-write-grant D1 (code-write, Nothing writes without approval): the
+// app's standing answer applies a pane's own reviewable batch, like `y`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_standing_answer_applies_a_pane_batch() {
+    let w = world();
+    let approver = Script::new(Decision::Standing);
+    let (d, _rx) = w.turn(approver.clone());
+    d.call(folder("sub")).await;
+    d.call(write("sub/a.txt", "one\n")).await;
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.starts_with("applied 2 paths:"), "{}", out.text);
+    assert_eq!(
+        std::fs::read_to_string(w.proj.join("sub/a.txt")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(w.staged(), 0);
+}
+
+// An unreviewable batch is never applied on the standing answer: it is
+// refused as too large, as `Sent` is.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_unreviewable_batch_is_refused_the_standing_answer() {
+    let w = world();
+    let (d, _rx) = w.turn(Script::new(Decision::Standing));
+    assert!(
+        !d.call(write("long.txt", &"x\n".repeat(3000)))
+            .await
+            .is_error
+    );
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error && out.text.contains(TOO_LARGE), "{out:?}");
+    assert!(!w.proj.join("long.txt").exists());
+    assert_eq!(w.staged(), 0);
+}
+
+// Every other answer that is not the user's `y` still writes nothing, and the
+// standing answer is no exception to it for a pane without a batch to apply.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_other_answers_still_write_nothing() {
+    for answer in [
+        Decision::Unprompted,
+        Decision::Typed(1),
+        Decision::Busy(1),
+        Decision::SentNotRun("why"),
+    ] {
+        let w = world();
+        let (d, _rx) = w.turn(Script::new(answer));
+        assert!(!d.call(write("a.txt", "hello")).await.is_error);
+        let out = d.call(Call::ProposeBatch).await;
+        assert!(out.is_error, "{answer:?}: {out:?}");
+        assert!(!w.proj.join("a.txt").exists(), "{answer:?}");
+        assert_eq!(w.staged(), 0, "{answer:?}");
+    }
+}
+
+// Defence in depth: the standing answer covers a chat pane's own batch only.
+// A scope with no read scope but a non-pane stage key (an orchestrator-like
+// one) is refused and writes nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_standing_answer_is_refused_for_a_scope_that_is_not_a_pane() {
+    let w = world();
+    let key = worker_key(1);
+    let (d, _rx) = w.turn_with(Script::new(Decision::Standing), on(), Some(key));
+    assert!(!d.call(write("a.txt", "hello")).await.is_error);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains(NOT_APPROVED), "{out:?}");
+    assert!(!w.proj.join("a.txt").exists());
+    assert_eq!(w.staged_of(key), 0);
+}
+
+// A folder that cannot be placed (no real origin) refuses the standing
+// answer and writes nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_standing_answer_with_no_real_origin_writes_nothing() {
+    let w = world();
+    let (d, _rx) = w.turn(Script::new(Decision::Standing));
+    assert!(!d.call(write("a.txt", "hello")).await.is_error);
+    std::fs::remove_dir_all(&w.proj).unwrap();
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains(NOT_APPROVED), "{out:?}");
+    assert!(!w.proj.join("a.txt").exists());
+}
+
+// A granted Windows drive folder always asks: the standing answer writes
+// nothing there, while the user's `y` still applies.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_standing_answer_writes_nothing_in_a_granted_drive_folder() {
+    let w = world();
+    let (_, app) = drive_app(&w);
+    let (d, _rx) = drive_turn(&w, &app, Some(app.clone()), Decision::Standing);
+    assert!(!d.call(write("main.py", "print(1)\n")).await.is_error);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains(NOT_APPROVED), "{out:?}");
+    assert!(!app.join("main.py").exists());
+    assert_eq!(w.staged(), 0);
+    let (y, _rx) = drive_turn(&w, &app, Some(app.clone()), Decision::Sent);
+    assert!(!y.call(write("main.py", "print(1)\n")).await.is_error);
+    assert!(!y.call(Call::ProposeBatch).await.is_error);
+    assert!(app.join("main.py").exists());
+}
+
+/// A turn of the pane with a channel for the rows of more than 100 calls.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn roomy_turn(
+    w: &World,
+    answer: Decision,
+    origin: &Path,
+) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
+    let (tx, rx) = mpsc::channel(512);
+    let mut scope = TurnScope::new(tx, Locality::Local, origin.to_path_buf());
+    scope.approver = Script::new(answer);
+    scope.families = on();
+    scope.stage_key = Some(key());
+    (w.host.dispatch(scope), rx)
+}
+
+/// What staging says to each of `calls` in a turn whose asks are answered
+/// `answer`, as text, in order.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn staging_says(w: &World, answer: Decision, origin: &Path, calls: &[Call]) -> Vec<String> {
+    let (d, _rx) = roomy_turn(w, answer, origin);
+    let mut said = Vec::new();
+    for call in calls {
+        let out = d.call(call.clone()).await;
+        said.push(format!("{}:{}", out.is_error, out.text));
+    }
+    said
+}
+
+// chat-write-grant 1.9 (code-write, The caps, protected folders, secret names
+// and root rules still refuse under auto-apply): staging does not know who
+// answers the batch, so each refusal is the same text whichever answer will
+// come, and nothing is staged.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_staging_refusals_are_the_same_under_the_standing_answer() {
+    let secrets = [
+        ".env",
+        ".envrc",
+        ".npmrc",
+        ".netrc",
+        ".git-credentials",
+        "token.json",
+        "server.pem",
+        "server.key",
+        "client_secret.json",
+        "service-account.json",
+    ];
+    let protected = [
+        ".git/hooks/pre-commit",
+        "node_modules/x/index.js",
+        ".lzr/x",
+        "../x.txt",
+    ];
+    let mut calls: Vec<Call> = secrets
+        .iter()
+        .chain(&protected)
+        .map(|p| write(p, "t"))
+        .collect();
+    calls.push(write("ok.txt", "t"));
+    let mut outcomes = Vec::new();
+    for answer in [Decision::Sent, Decision::Standing] {
+        let w = world();
+        outcomes.push(staging_says(&w, answer, &w.proj, &calls).await);
+        let said = outcomes.last().unwrap();
+        // Every one but the last (a plain file) is the one refusal text.
+        for (call, text) in calls.iter().zip(said).take(calls.len() - 1) {
+            assert_eq!(*text, format!("true:{HINTED}"), "{call:?}");
+        }
+        assert!(said.last().unwrap().starts_with("false:staged ok.txt"));
+        assert_eq!(w.staged(), 1, "only the plain file is staged");
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn the_caps_are_the_same_under_the_standing_answer() {
+    // What staging says at the cap today (the spec scenario quotes the text
+    // of `StageError::TooLarge`, which only a whole batch reaches).
+    const CAP: &str = "batch is full: propose it, then stage the rest";
+    for answer in [Decision::Sent, Decision::Standing] {
+        // 51 entries: the 51st is refused.
+        let w = world();
+        let (d, _rx) = roomy_turn(&w, answer, &w.proj);
+        for i in 0..50 {
+            assert!(!d.call(write(&format!("f{i}.txt"), "x")).await.is_error);
+        }
+        let over = d.call(write("f50.txt", "x")).await;
+        assert!(over.is_error && over.text.contains(CAP), "{over:?}");
+        assert_eq!(w.staged(), 50);
+        // Over 1 MiB in total: 32 files of 32 KiB fit, the 33rd does not.
+        let w = world();
+        let (d, _rx) = roomy_turn(&w, answer, &w.proj);
+        let big = "y".repeat(32 * 1024);
+        for i in 0..32 {
+            assert!(!d.call(write(&format!("b{i}.txt"), &big)).await.is_error);
+        }
+        let over = d.call(write("b32.txt", &big)).await;
+        assert!(over.is_error && over.text.contains(CAP), "{over:?}");
+        assert_eq!(w.staged(), 32);
+    }
+}
+
+// D3: no app-side HOME check, because no batch can exist outside HOME: a
+// folder that is HOME, outside it or not a real folder stages nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_root_that_is_not_below_home_stages_nothing_under_the_standing_answer() {
+    let w = world();
+    let home = w.proj.parent().unwrap().to_path_buf();
+    let outside = home.parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let missing = home.join("missing");
+    for origin in [home, outside, missing] {
+        let said = staging_says(&w, Decision::Standing, &origin, &[write("a.txt", "t")]).await;
+        assert!(said[0].starts_with("true:"), "{origin:?}: {said:?}");
+        assert!(!origin.join("a.txt").exists(), "{origin:?}");
+    }
+    assert_eq!(w.staged(), 0);
+}

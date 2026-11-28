@@ -848,9 +848,10 @@ fn stage_as(
 }
 
 /// Ends the call of `propose_batch` with the user's answer. Only `Sent` on a
-/// reviewable batch applies it, by the id it was sealed with; any other answer
-/// drops the batch, and so does an apply that wrote nothing, so the model can
-/// stage again.
+/// reviewable batch applies it, by the id it was sealed with, and so does
+/// `Standing` for a chat pane's own reviewable batch outside a Windows drive
+/// folder; any other answer drops the batch, and so does an apply that wrote
+/// nothing, so the model can stage again.
 pub(super) async fn answered(
     host: &ToolHost,
     scope: &TurnScope,
@@ -868,9 +869,20 @@ pub(super) async fn answered(
     let paths = std::mem::take(&mut sealed.paths);
     // `sealed` discards the batch when it goes out of scope.
     let denied = |reason: &str| ended(ToolStatus::Denied, format!("denied: {reason}"), reason);
+    let mut standing = false;
     match decision {
         Decision::Sent if reviewable => {}
         Decision::Sent => return denied(TOO_LARGE),
+        // The app's standing consent covers a pane's own batch only, never a
+        // worker's or the orchestrator's.
+        Decision::Standing
+            if scope.read_scope.is_some()
+                || !matches!(scope.stage_key, Some(StageKey::Pane(_))) =>
+        {
+            return denied(NOT_APPROVED);
+        }
+        Decision::Standing if reviewable => standing = true,
+        Decision::Standing => return denied(TOO_LARGE),
         Decision::Denied(reason) => return denied(reason),
         // A batch is only ever sent or denied by the user, never typed, busy
         // or answered by the approval mode.
@@ -882,13 +894,20 @@ pub(super) async fn answered(
     let stages = host.stages.clone();
     let done = tokio::task::spawn_blocking(move || {
         let roots = load_roots(&env).map_err(|_| refused_in(&env))?;
+        // A Windows drive folder always asks: the standing answer writes
+        // nothing there, and nothing that cannot be placed.
+        if standing && real_origin(&env).is_none_or(|origin| roots.on_drive(&origin)) {
+            return Ok(None);
+        }
         lock(&stages)
             .apply(id, &roots)
+            .map(Some)
             .map_err(|why| why.to_string())
     })
     .await;
     let result = match done {
-        Ok(Ok(result)) => result,
+        Ok(Ok(Some(result))) => result,
+        Ok(Ok(None)) => return denied(NOT_APPROVED),
         Ok(Err(why)) => return ended(ToolStatus::Error, why.clone(), &why),
         Err(_) => return ended(ToolStatus::Error, COULD_NOT.to_owned(), COULD_NOT),
     };

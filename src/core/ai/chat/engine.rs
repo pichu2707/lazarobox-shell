@@ -223,6 +223,11 @@ pub enum Decision {
     /// it allows nothing else in the turn, and the host takes it only where
     /// its own ask allowed it, keeping a read in the root as it opens the file.
     Unprompted,
+    /// The app's answer for a pane's own batch while the user holds
+    /// auto-apply: the standing consent of an earlier `a`. The host takes it
+    /// for a reviewable batch of a chat pane that is not on a Windows drive
+    /// folder, and nowhere else; every other call denies it.
+    Standing,
 }
 
 /// What a waiting call is finally told: the user's `Decision`, or, for a

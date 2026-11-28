@@ -446,6 +446,67 @@ pub fn mode_violations(src: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|tok| match tok {
             Tok::Ident(name) if MODE_NAMES.contains(&name.as_str()) => Some(format!("`{name}`")),
+            // The auto-apply flag under any accessor name (design D9).
+            Tok::Ident(name) if names_the_flag(&name) => Some(format!("`{name}`")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether an identifier names the run flag, in any case or spelling
+/// (`end_` plus its snake case name, its camel case name, its upper case one...).
+fn names_the_flag(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .replace('_', "")
+        .contains("autoapply")
+}
+
+/// Every use of the `Standing` answer in the non-test code of `src` that is
+/// not a pattern (design D10). Only the app builds it, so the runtime may
+/// match it: `Decision::Standing` followed by `=>`, `|` or `if`. A bare
+/// `Standing`, `Self::Standing`, `Decision::*`, `Decision::{..}` and an `as`
+/// on `Decision` hide a construction, so they are reported too.
+pub fn standing_violations(src: &str) -> Vec<String> {
+    let t = non_test_tokens(src);
+    let ident = |k: usize| match t.get(k) {
+        Some(Tok::Ident(name)) => Some(name.as_str()),
+        _ => None,
+    };
+    let mut found = Vec::new();
+    for (k, tok) in t.iter().enumerate() {
+        let Tok::Ident(name) = tok else { continue };
+        let of_decision = k >= 2 && t[k - 1] == Tok::Path && ident(k - 2) == Some("Decision");
+        match name.as_str() {
+            "Standing" if of_decision => {
+                let arrow = t.get(k + 1) == Some(&Tok::Punct('='))
+                    && t.get(k + 2) == Some(&Tok::Punct('>'));
+                let or = t.get(k + 1) == Some(&Tok::Punct('|'))
+                    && t.get(k + 2) != Some(&Tok::Punct('|'));
+                if !(arrow || or || ident(k + 1) == Some("if")) {
+                    found.push("`Decision::Standing` outside a pattern".to_owned());
+                }
+            }
+            "Standing" => found.push("`Standing` not named as `Decision::Standing`".to_owned()),
+            "Decision"
+                if t.get(k + 1) == Some(&Tok::Path)
+                    && matches!(t.get(k + 2), Some(Tok::Punct('*' | '{'))) =>
+            {
+                found.push("`Decision::*` or `Decision::{..}`".to_owned());
+            }
+            "Decision" if ident(k + 1) == Some("as") => found.push("`Decision` aliased".to_owned()),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Every `Standing` in the non-test code of `src`: `src/core` names it only
+/// in the engine, where it is declared.
+pub fn standing_named(src: &str) -> Vec<String> {
+    non_test_tokens(src)
+        .into_iter()
+        .filter_map(|tok| match tok {
+            Tok::Ident(name) if name == "Standing" => Some(name),
             _ => None,
         })
         .collect()
@@ -655,12 +716,9 @@ mod tests {
         out
     }
 
-    /// Every file under `root` with its problems, and how many files were
-    /// walked and how many were skipped as test-only modules (they never ship).
-    fn tree_problems(root: &std::path::Path) -> (usize, usize, Vec<String>) {
-        let mut files = Vec::new();
-        rust_files(root, &mut files);
-        files.sort();
+    /// The files of `files` that ship, and how many were left out as test-only
+    /// modules (`#[cfg(test)] mod x;` in another of them: they never ship).
+    fn shipped(files: Vec<std::path::PathBuf>) -> (Vec<std::path::PathBuf>, usize) {
         let mut test_only = Vec::new();
         for file in &files {
             let src = std::fs::read_to_string(file).unwrap();
@@ -676,11 +734,25 @@ mod tests {
                     .map(|name| base.join(format!("{name}.rs"))),
             );
         }
+        let kept: Vec<_> = files
+            .iter()
+            .filter(|f| !test_only.contains(f))
+            .cloned()
+            .collect();
+        let left_out = files.len() - kept.len();
+        (kept, left_out)
+    }
+
+    /// Every file under `root` with its problems, and how many files were
+    /// walked and how many were skipped as test-only modules (they never ship).
+    fn tree_problems(root: &std::path::Path) -> (usize, usize, Vec<String>) {
+        let mut files = Vec::new();
+        rust_files(root, &mut files);
+        files.sort();
+        let walked = files.len();
+        let (files, skipped) = shipped(files);
         let mut found = Vec::new();
         for file in &files {
-            if test_only.contains(file) {
-                continue;
-            }
             let rel = file.strip_prefix(root).unwrap().to_string_lossy();
             let src = std::fs::read_to_string(file).unwrap();
             // A tokenizer gone wrong would pass everything: it must see code.
@@ -691,7 +763,7 @@ mod tests {
                     .map(|problem| format!("{rel}: {problem}")),
             );
         }
-        (files.len(), test_only.len(), found)
+        (walked, skipped, found)
     }
 
     #[test]
@@ -947,6 +1019,86 @@ mod tests {
             "fn approval() {}",
         ] {
             assert_eq!(mode_violations(good), Vec::<String>::new(), "{good}");
+        }
+    }
+
+    // chat-write-grant D9: the auto-apply flag is as unreachable as the mode,
+    // under any accessor name.
+    #[test]
+    fn every_name_of_the_auto_apply_flag_is_seen_in_runtime_code() {
+        for bad in [
+            "fn f(c: &mut Chat) { c.set_auto_apply(true) }",
+            "fn f() { let _ = AutoApply::On; }",
+            "fn f(c: &mut Chat) { c.end_auto_apply(why) }",
+            "fn f(c: &Chat) -> bool { c.offers_auto_apply() }",
+            "const AUTO_APPLY: bool = true;",
+            "fn f() { let autoApply = 1; }",
+        ] {
+            assert!(!mode_violations(bad).is_empty(), "{bad}");
+        }
+        for good in [
+            "// auto_apply AutoApply\nfn f() {}",
+            "fn f() { let _ = \"set_auto_apply\"; }",
+            "#[cfg(test)]\nmod tests { fn auto_apply() {} }",
+            "fn apply() { let auto = 1; }",
+        ] {
+            assert_eq!(mode_violations(good), Vec::<String>::new(), "{good}");
+        }
+    }
+
+    // chat-write-grant D10: the standing answer may be matched, never built.
+    #[test]
+    fn the_standing_answer_may_be_matched_but_never_constructed() {
+        for bad in [
+            "fn f() -> Decision { Decision::Standing }",
+            "fn f() { let _ = Decision::Standing; }",
+            "fn f() { let _ = Decision::Standing as u8; }",
+            "fn f(d: Decision) -> bool { d == Decision::Standing }",
+            "fn f() { send(Decision::Standing) }",
+            "fn f() { let _ = Self::Standing; }",
+            "fn f() { send(Standing) }",
+            "use engine::Decision::*;",
+            "use engine::Decision::{Sent, Standing};",
+            "use engine::Decision as D; fn f() { let _ = D::Standing; }",
+            "fn f() { match d { _ => Decision::Standing } }",
+        ] {
+            assert!(!standing_violations(bad).is_empty(), "{bad}");
+        }
+        for good in [
+            "fn f(d: Decision) { match d { Decision::Standing => 1, _ => 0 }; }",
+            "fn f(d: Decision) { match d { Decision::Standing | Decision::Sent => 1, _ => 0 }; }",
+            "fn f(d: Decision) { match d { Decision::Standing if ok => 1, _ => 0 }; }",
+            "fn f(d: Decision) { match d { (Decision::Standing | Decision::Sent, _) => 1 } }",
+            "// Decision::Standing\nfn f() {}",
+            "fn f() { let _ = \"Decision::Standing\"; }",
+            "#[cfg(test)]\nmod tests { fn t() -> Decision { Decision::Standing } }",
+        ] {
+            assert_eq!(standing_violations(good), Vec::<String>::new(), "{good}");
+        }
+    }
+
+    #[test]
+    fn the_runtime_never_builds_the_standing_answer_and_core_names_it_only_in_the_engine() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![src.join("runtime.rs")];
+        rust_files(&src.join("runtime"), &mut files);
+        let (files, left_out) = shipped(files);
+        assert!(
+            files.len() > 20 && left_out > 5,
+            "{} files, {left_out} left out",
+            files.len()
+        );
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(standing_violations(&text), Vec::<String>::new(), "{file:?}");
+        }
+        let mut core = Vec::new();
+        rust_files(&src.join("core"), &mut core);
+        let (core, _) = shipped(core);
+        assert!(core.len() > 20, "the walk found {} files", core.len());
+        for file in core.iter().filter(|f| !f.ends_with("chat/engine.rs")) {
+            let text = std::fs::read_to_string(file).unwrap();
+            assert_eq!(standing_named(&text), Vec::<String>::new(), "{file:?}");
         }
     }
 

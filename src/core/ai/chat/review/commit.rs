@@ -37,11 +37,8 @@ impl CommitReview {
     pub fn new(message: &str, hooks: Option<&str>, running: &[&str], diff: &[u8]) -> Self {
         let mut doc = ReviewDoc {
             id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
-            lines: Vec::new(),
             files: 0,
-            added: 0,
-            removed: 0,
-            truncated: false,
+            ..ReviewDoc::default()
         };
         let mut body = Vec::new();
         push(&mut body, LineKind::Warning, SIGNING_NOTICE.to_owned());

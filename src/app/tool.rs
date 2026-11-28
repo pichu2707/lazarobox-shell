@@ -63,7 +63,7 @@ pub(super) enum ToolEvent {
     /// The call is announced and needs the user.
     Ask(CallId, ApprovalAsk),
     /// The call ended: whatever waited for it is stale.
-    Over(CallId, ToolStatus),
+    Over(CallId, ToolStatus, String),
 }
 
 impl ToolEvent {
@@ -74,7 +74,11 @@ impl ToolEvent {
                 approval: Some(ask),
                 ..
             } => Some(Self::Ask(*id, (**ask).clone())),
-            StreamEvent::ToolResult { id, status, .. } => Some(Self::Over(*id, *status)),
+            StreamEvent::ToolResult {
+                id,
+                status,
+                summary,
+            } => Some(Self::Over(*id, *status, summary.clone())),
             _ => None,
         }
     }
@@ -142,8 +146,14 @@ impl App {
             self.withdraw_tool_approval(id, |(t, _)| t == turn);
             self.drop_run_slots(|slot| slot.chat == id && slot.turn == turn);
         }
-        match event {
-            Some(ToolEvent::Over(call, status)) => {
+        let effects = match event {
+            Some(ToolEvent::Over(call, status, summary)) => {
+                // The result of the batch the app answered itself, or the one
+                // the user's `a` answered: auto-apply follows it (D7).
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                    chat.auto_apply_over(turn, call, status, &summary);
+                    self.dirty = true;
+                }
                 // A screen the turn gave up on (a timeout, a cancel) was not
                 // released: said, not dropped.
                 let waiting = (self.panes.get(&id).and_then(PaneState::chat_state))
@@ -180,7 +190,12 @@ impl App {
                 Self::deny_for(id, ask.worker(), turn, call, TURN_OVER)
             }
             None => Vec::new(),
+        };
+        // After the event: a batch of this turn with no result is unknown (D8).
+        if finished && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            chat.auto_apply_turn_over(turn);
         }
+        effects
     }
 
     /// A tool call needs the user: opens the approval overlay for it, or
@@ -249,6 +264,23 @@ impl App {
                 turn,
                 call,
                 decision,
+            }];
+        }
+        // The user's standing consent: a pane's own batch that auto-apply
+        // covers is answered here and never opens the review (D6). Anything
+        // else falls through and asks as without it.
+        if let ApprovalAsk::Batch(review) = &ask
+            && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+            && chat.auto_applies(review)
+        {
+            chat.start_auto_apply(turn, call, review.clone());
+            self.dirty = true;
+            return vec![Effect::ToolDecision {
+                pane: id,
+                worker: None,
+                turn,
+                call,
+                decision: Decision::Standing,
             }];
         }
         let target = match &ask {
