@@ -1094,6 +1094,7 @@ mod tests {
         }
         let mut core = Vec::new();
         rust_files(&src.join("core"), &mut core);
+        let (core, _) = shipped(core);
         assert!(core.len() > 20, "the walk found {} files", core.len());
         for file in core.iter().filter(|f| !f.ends_with("chat/engine.rs")) {
             let text = std::fs::read_to_string(file).unwrap();

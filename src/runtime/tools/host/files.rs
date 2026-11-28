@@ -874,8 +874,13 @@ pub(super) async fn answered(
         Decision::Sent if reviewable => {}
         Decision::Sent => return denied(TOO_LARGE),
         // The app's standing consent covers a pane's own batch only, never a
-        // worker's.
-        Decision::Standing if scope.read_scope.is_some() => return denied(NOT_APPROVED),
+        // worker's or the orchestrator's.
+        Decision::Standing
+            if scope.read_scope.is_some()
+                || !matches!(scope.stage_key, Some(StageKey::Pane(_))) =>
+        {
+            return denied(NOT_APPROVED);
+        }
         Decision::Standing if reviewable => standing = true,
         Decision::Standing => return denied(TOO_LARGE),
         Decision::Denied(reason) => return denied(reason),

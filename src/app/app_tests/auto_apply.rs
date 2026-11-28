@@ -212,11 +212,15 @@ fn the_ask_over_an_existing_template_is_no_review_and_stands_in_for_none() {
 #[test]
 fn the_state_of_the_chat_decides_which_batch_opens_the_review() {
     type Setup = fn(&mut ChatState);
-    let rows: [(&str, Setup); 3] = [
+    let rows: [(&str, Setup); 4] = [
         ("GitHub text read", |c| {
             c.note_github_read();
         }),
         ("orchestration run", |c| c.set_orch_run(Some(RunId(1)))),
+        ("coordinator turn in flight", |c| {
+            c.set_orch_turn(c.turn());
+            assert!(c.orch_turn_in_flight());
+        }),
         ("granted drive folder", |c| {
             c.set_drive_grant(Some(PathBuf::from("/mnt/c/Users/ana/app")));
         }),
@@ -362,10 +366,19 @@ fn a_turn_that_ends_before_the_result_ends_auto_apply() {
     finish(&mut a, turn);
     assert_eq!(state(&a), AutoApply::Off);
     assert_eq!(count(&a, TURN_OVER), 1);
-    // A late result changes nothing: no applied line for a batch unknown.
+    // A late result is said as from an earlier turn, and gives nothing.
     result(&mut a, turn, 2, ToolStatus::Ok);
     assert!(applied_lines(&a).is_empty());
+    assert_eq!(
+        lines(&a)
+            .iter()
+            .filter(|l| l.starts_with("A batch of an earlier turn applied without review: "))
+            .count(),
+        1
+    );
     assert_eq!(state(&a), AutoApply::Off);
+    // The next batch opens the review.
+    assert!(!chat(&a, id2()).auto_applies(&review_of(&[("b.txt", "x\n", false)])));
 }
 
 #[test]
@@ -375,7 +388,15 @@ fn a_cancelled_turn_ends_auto_apply_and_the_next_batch_asks() {
     a.chat_cancel_key(id2());
     assert_eq!(state(&a), AutoApply::Off);
     assert_eq!(count(&a, TURN_OVER), 1);
+    assert!(chat(&a, id2()).inflight().is_some_and(|f| f.earlier));
+    // The apply could not be stopped: its late failure is said.
+    result(&mut a, turn, 2, ToolStatus::Error);
     assert!(chat(&a, id2()).inflight().is_none());
+    assert!(
+        lines(&a)
+            .iter()
+            .any(|l| l.starts_with("A batch of an earlier turn did not apply"))
+    );
 }
 
 #[test]

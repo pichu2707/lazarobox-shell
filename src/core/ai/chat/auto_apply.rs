@@ -41,6 +41,9 @@ pub struct Inflight {
     pub turn: u64,
     pub call: CallId,
     pub review: Arc<BatchReview>,
+    /// Its turn or conversation is over: the apply cannot be stopped, so its
+    /// result is unknown until it comes in (D8). It never blocks a new grant.
+    pub earlier: bool,
 }
 
 /// The chat line of an applied batch: its first ten paths relative to the
@@ -76,10 +79,23 @@ impl ChatState {
         self.auto_apply = AutoApply::Given { turn, call };
     }
 
-    /// Auto-apply ends, with its own line when it was not off.
+    /// Auto-apply ends, with its own line when it was not off. A batch still
+    /// in flight stays: its result says what it did when it comes in.
     pub fn end_auto_apply(&mut self, why: &str) {
         if std::mem::take(&mut self.auto_apply) != AutoApply::Off {
             self.push_system_line(format!("Auto-apply is off because {why}"));
+        }
+    }
+
+    /// A new or resumed conversation: auto-apply ends, and a batch with no
+    /// result yet is said, not dropped.
+    pub fn end_auto_apply_for_conversation(&mut self, why: &str) {
+        self.end_auto_apply(why);
+        if let Some(sent) = self.inflight.as_mut() {
+            sent.earlier = true;
+            self.push_system_line(
+                "A batch sent before may have been applied: its result is not known".to_owned(),
+            );
         }
     }
 
@@ -89,11 +105,12 @@ impl ChatState {
         let doc = review.doc();
         self.auto_apply == AutoApply::On
             && self.approval_mode == ApprovalMode::Run
-            && self.inflight.is_none()
+            && self.inflight.as_ref().is_none_or(|sent| sent.earlier)
             && self.approvals().pending().is_none()
             && self.drive_grant().is_none()
             && self.block_why().is_none()
             && self.orch_run().is_none()
+            && !self.orch_turn_in_flight()
             && review.worker().is_none()
             && doc.reviewable()
             && !(doc.has_build_row() || doc.has_env_template_row() || doc.has_coarse_row())
@@ -101,7 +118,18 @@ impl ChatState {
 
     /// `review` was answered `Standing` as call `call` of `turn`.
     pub fn start_auto_apply(&mut self, turn: u64, call: CallId, review: Arc<BatchReview>) {
-        self.inflight = Some(Inflight { turn, call, review });
+        // One call is followed at a time: an unknown one is said, not dropped.
+        if self.inflight.is_some() {
+            self.push_system_line(
+                "A batch sent before may have been applied: its result is not known".to_owned(),
+            );
+        }
+        self.inflight = Some(Inflight {
+            turn,
+            call,
+            review,
+            earlier: false,
+        });
     }
 
     /// The result of call `call` of `turn` came in (D7).
@@ -113,18 +141,29 @@ impl ChatState {
                 self.push_system_line("Auto-apply is on for this conversation".to_owned());
             }
         }
-        if let Some(sent) = self
+        let Some(sent) = self
             .inflight
             .take_if(|sent| (sent.turn, sent.call) == (turn, call))
-        {
-            if ok {
+        else {
+            return;
+        };
+        // A late result: the line says it is not of the turn on screen, and
+        // it never ends a grant that is not its own.
+        if sent.earlier {
+            let line = if ok {
                 let origin = self.origin_cwd.clone();
-                let line = applied_line(sent.review.doc().entries(), origin.as_deref());
-                self.push_system_line(line);
+                applied_line(sent.review.doc().entries(), origin.as_deref())
             } else {
-                let why = format!("the batch did not apply: {}", clean(summary));
-                self.end_auto_apply(&why);
-            }
+                format!("did not apply: {}", clean(summary))
+            };
+            self.push_system_line(format!("A batch of an earlier turn {line}"));
+        } else if ok {
+            let origin = self.origin_cwd.clone();
+            let line = applied_line(sent.review.doc().entries(), origin.as_deref());
+            self.push_system_line(line);
+        } else {
+            let why = format!("the batch did not apply: {}", clean(summary));
+            self.end_auto_apply(&why);
         }
     }
 
@@ -132,7 +171,12 @@ impl ChatState {
     /// cannot be known to have applied, so the grant ends.
     pub fn auto_apply_turn_over(&mut self, turn: u64) {
         let given = matches!(self.auto_apply, AutoApply::Given { turn: t, .. } if t == turn);
-        let sent = self.inflight.take_if(|sent| sent.turn == turn).is_some();
+        let mut sent = false;
+        if let Some(inflight) = self.inflight.as_mut().filter(|sent| sent.turn == turn) {
+            // Kept: its apply cannot be stopped, and its late result is said.
+            inflight.earlier = true;
+            sent = true;
+        }
         if given || sent {
             self.end_auto_apply("the turn ended before the batch's result");
         }

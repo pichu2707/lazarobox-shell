@@ -221,7 +221,7 @@ fn a_turn_that_ends_without_the_result_of_its_batch_ends_the_grant() {
     c.start_auto_apply(3, CallId(2), plain());
     c.auto_apply_turn_over(3);
     assert_eq!(c.auto_apply(), AutoApply::Off);
-    assert!(c.inflight().is_none());
+    assert!(c.inflight().is_some_and(|sent| sent.earlier), "unknown");
     assert_eq!(offs(&c).last().map(String::as_str), Some(over));
 }
 
@@ -249,6 +249,98 @@ fn cancelling_the_turn_ends_a_grant_without_a_result() {
         offs(&c),
         ["Auto-apply is off because the turn ended before the batch's result"]
     );
+}
+
+// 1.13 (D8, a late result): the apply of a batch cannot be stopped, so one
+// whose turn ended stays "result unknown" and says what it did when it ends.
+const EARLIER: &str = "A batch of an earlier turn";
+
+#[test]
+fn a_cancel_with_a_batch_in_flight_still_reports_its_late_result() {
+    let mut c = holding(1);
+    let (turn, _) = sent(&mut c, "write it");
+    c.start_auto_apply(turn, CallId(7), review_of(&[("src/a.rs", "x\n", false)]));
+    c.cancel();
+    assert_eq!(c.auto_apply(), AutoApply::Off, "fail closed");
+    assert!(c.inflight().is_some(), "the result is unknown, not dropped");
+    c.auto_apply_over(turn, CallId(7), ToolStatus::Ok, "applied 1 path");
+    assert!(c.inflight().is_none());
+    assert!(
+        systems(&c)
+            .iter()
+            .any(|l| l.starts_with(EARLIER) && l.contains("src/a.rs") && l.contains("applied")),
+        "{:?}",
+        systems(&c)
+    );
+    assert_eq!(
+        c.auto_apply(),
+        AutoApply::Off,
+        "a late result gives nothing"
+    );
+}
+
+#[test]
+fn a_turn_end_with_a_batch_in_flight_still_reports_a_late_failure() {
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.auto_apply_turn_over(3);
+    assert!(c.inflight().is_some());
+    c.auto_apply_over(3, CallId(2), ToolStatus::Error, "drifted: a.txt changed");
+    assert!(c.inflight().is_none());
+    assert!(
+        systems(&c)
+            .iter()
+            .any(|l| l.starts_with(EARLIER) && l.contains("drifted: a.txt changed")),
+        "{:?}",
+        systems(&c)
+    );
+}
+
+#[test]
+fn a_new_conversation_with_a_batch_unknown_says_so_and_is_not_stuck() {
+    let mut c = holding(3);
+    c.start_auto_apply(3, CallId(2), plain());
+    c.auto_apply_turn_over(3);
+    c.end_auto_apply_for_conversation("a new conversation was started");
+    assert!(
+        systems(&c)
+            .iter()
+            .any(|l| l.contains("may have been applied")),
+        "{:?}",
+        systems(&c)
+    );
+    // The next batch opens the review, and a new grant covers batches again
+    // whatever the old call does.
+    assert!(!c.auto_applies(&plain()));
+    c.set_approval_mode(ApprovalMode::Run);
+    c.give_auto_apply(1, CallId(1));
+    c.auto_apply_over(1, CallId(1), ToolStatus::Ok, "applied");
+    assert!(c.auto_applies(&plain()), "a stale call does not block");
+    // The old call's late result says it is from before.
+    c.auto_apply_over(3, CallId(2), ToolStatus::Ok, "applied");
+    assert!(systems(&c).iter().any(|l| l.starts_with(EARLIER)));
+    assert_eq!(c.auto_apply(), AutoApply::On, "the new grant is untouched");
+}
+
+// D6, the approval mode: the grant alone is not enough outside `run`.
+#[test]
+fn the_grant_does_not_cover_a_batch_outside_the_run_mode() {
+    let mut c = chat();
+    c.set_approval_mode(ApprovalMode::Run);
+    c.auto_apply = AutoApply::On;
+    assert!(c.auto_applies(&plain()));
+    c.approval_mode = ApprovalMode::Ask;
+    assert!(!c.auto_applies(&plain()));
+}
+
+// Defence in depth: the coordinator never auto-applies.
+#[test]
+fn a_coordinator_turn_in_flight_is_not_covered() {
+    let mut c = holding(1);
+    let (turn, _) = sent(&mut c, "plan it");
+    c.set_orch_turn(turn);
+    assert!(c.orch_turn_in_flight());
+    assert!(!c.auto_applies(&plain()));
 }
 
 // 1.12: the chat line names ten paths, then how many more.

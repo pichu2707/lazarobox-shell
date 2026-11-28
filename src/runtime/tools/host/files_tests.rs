@@ -2234,6 +2234,38 @@ async fn the_other_answers_still_write_nothing() {
     }
 }
 
+// Defence in depth: the standing answer covers a chat pane's own batch only.
+// A scope with no read scope but a non-pane stage key (an orchestrator-like
+// one) is refused and writes nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_standing_answer_is_refused_for_a_scope_that_is_not_a_pane() {
+    let w = world();
+    let key = worker_key(1);
+    let (d, _rx) = w.turn_with(Script::new(Decision::Standing), on(), Some(key));
+    assert!(!d.call(write("a.txt", "hello")).await.is_error);
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains(NOT_APPROVED), "{out:?}");
+    assert!(!w.proj.join("a.txt").exists());
+    assert_eq!(w.staged_of(key), 0);
+}
+
+// A folder that cannot be placed (no real origin) refuses the standing
+// answer and writes nothing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_standing_answer_with_no_real_origin_writes_nothing() {
+    let w = world();
+    let (d, _rx) = w.turn(Script::new(Decision::Standing));
+    assert!(!d.call(write("a.txt", "hello")).await.is_error);
+    std::fs::remove_dir_all(&w.proj).unwrap();
+    let out = d.call(Call::ProposeBatch).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains(NOT_APPROVED), "{out:?}");
+    assert!(!w.proj.join("a.txt").exists());
+}
+
 // A granted Windows drive folder always asks: the standing answer writes
 // nothing there, while the user's `y` still applies.
 #[cfg(target_os = "linux")]
