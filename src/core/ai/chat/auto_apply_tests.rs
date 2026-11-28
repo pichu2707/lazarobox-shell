@@ -447,3 +447,74 @@ fn a_cancelled_call_replaced_by_a_new_batch_is_announced_once() {
     c.start_auto_apply(4, CallId(1), plain());
     assert_eq!(maybes(&c), 1);
 }
+
+// ---- D4: the offer of `a` ---------------------------------------------------
+
+/// A chat in `run` mode with the tools on and `review` pending as call 1.
+fn offering(review: Arc<BatchReview>) -> ChatState {
+    let mut c = chat();
+    c.set_run_hint(true);
+    c.set_approval_mode(ApprovalMode::Run);
+    c.approvals_mut()
+        .request_call(ApprovalAsk::Batch(review), 1, CallId(1), None)
+        .unwrap();
+    c
+}
+
+#[test]
+fn a_is_offered_only_for_the_chats_own_batch_in_run_mode() {
+    assert!(offering(plain()).offers_auto_apply());
+    assert!(offering(plain()).reviews_batch());
+    assert!(!chat().offers_auto_apply(), "nothing pending");
+    type Setup = fn(&mut ChatState);
+    let rows: [(&str, Setup); 7] = [
+        ("ask mode", |c| c.set_approval_mode(ApprovalMode::Ask)),
+        ("tools off", |c| c.set_run_hint(false)),
+        ("drive grant", |c| {
+            c.set_drive_grant(Some("/mnt/c/Users/ana/app".into()));
+        }),
+        ("GitHub text", |c| {
+            c.note_github_read();
+        }),
+        ("orchestration run", |c| c.set_orch_run(Some(RunId(1)))),
+        ("coordinator turn", |c| {
+            let (turn, _) = sent(c, "go");
+            c.set_orch_turn(turn);
+        }),
+        ("orphan", |c| {
+            c.set_orphan(Some(crate::core::ai::tools::stage::BatchId {
+                key: crate::core::ai::tools::stage::StageKey::Pane(
+                    crate::core::layout::PaneId::for_test(3),
+                ),
+                generation: 1,
+            }));
+        }),
+    ];
+    for (what, setup) in rows {
+        let mut c = offering(plain());
+        setup(&mut c);
+        assert!(!c.offers_auto_apply(), "{what}");
+    }
+    let worker = Arc::new(BatchReview::labelled(
+        plain().doc().clone(),
+        "1/1 review".into(),
+        WorkerKey::for_test(1, 1),
+    ));
+    assert!(!offering(worker).offers_auto_apply(), "worker batch");
+}
+
+#[test]
+fn a_commit_or_a_screen_is_not_a_batch_and_never_offers_a() {
+    let mut c = chat();
+    c.set_run_hint(true);
+    c.set_approval_mode(ApprovalMode::Run);
+    let ask = ApprovalAsk::GitAdd {
+        paths: "a.txt".into(),
+        files: Some(1),
+    };
+    c.approvals_mut()
+        .request_call(ask, 1, CallId(1), None)
+        .unwrap();
+    assert!(!c.offers_auto_apply());
+    assert!(!c.reviews_batch());
+}
