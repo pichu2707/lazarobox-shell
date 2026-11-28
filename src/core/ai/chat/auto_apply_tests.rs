@@ -19,7 +19,7 @@ use crate::core::ai::orchestra::{RunId, WorkerKey};
 const ON: &str = "Auto-apply is on for this conversation";
 
 /// A chat in `run` mode holding auto-apply, given by call 1 of `turn`.
-fn holding(turn: u64) -> ChatState {
+pub(super) fn holding(turn: u64) -> ChatState {
     let mut c = chat();
     c.set_approval_mode(ApprovalMode::Run);
     c.give_auto_apply(turn, CallId(1));

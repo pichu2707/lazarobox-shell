@@ -548,6 +548,9 @@ pub struct ChatState {
     /// no result yet (see `auto_apply`). Memory only.
     auto_apply: auto_apply::AutoApply,
     inflight: Option<auto_apply::Inflight>,
+    /// The batches applied without review, for `/applied`.
+    /// Memory only, dropped with the conversation.
+    applied: Vec<auto_apply::Applied>,
     /// What the workers of the run streamed, and the view open on one (S9).
     traces: run_trace::Traces,
     run_view: Option<run_trace::RunView>,
@@ -684,6 +687,7 @@ impl ChatState {
             orch_run: None,
             auto_apply: auto_apply::AutoApply::Off,
             inflight: None,
+            applied: Vec::new(),
             traces: Default::default(),
             run_view: None,
             run_view_drawn: Default::default(),
@@ -2322,6 +2326,8 @@ impl ChatState {
 
 #[cfg(test)]
 mod anchor_tests;
+#[cfg(test)]
+mod applied_tests;
 #[cfg(test)]
 mod auto_apply_tests;
 #[cfg(test)]

@@ -50,6 +50,17 @@ pub struct Inflight {
     /// The chat already says its result is not known: said once per call. A
     /// cancel makes a call `earlier` without saying it, so it is its own flag.
     pub announced: bool,
+    /// Its conversation ended: the batch is not of the one on screen, so its
+    /// late result never lands in `/applied`.
+    pub stale: bool,
+}
+
+/// A batch applied without review: its chat line and its review document,
+/// kept in memory for `/applied` (D13).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Applied {
+    pub line: String,
+    pub review: Arc<BatchReview>,
 }
 
 /// The chat line of an applied batch: its first ten paths relative to the
@@ -95,6 +106,11 @@ impl ChatState {
             && !self.orch_turn_in_flight()
     }
 
+    /// The batches applied without review in this conversation, oldest first.
+    pub fn applied(&self) -> &[Applied] {
+        &self.applied
+    }
+
     /// The batch answered `Standing` that has no result yet.
     pub fn inflight(&self) -> Option<&Inflight> {
         self.inflight.as_ref()
@@ -118,8 +134,10 @@ impl ChatState {
     /// result yet is said, not dropped.
     pub fn end_auto_apply_for_conversation(&mut self, why: &str) {
         self.end_auto_apply(why);
+        self.applied.clear();
         if let Some(sent) = self.inflight.as_mut() {
             sent.earlier = true;
+            sent.stale = true;
             if !std::mem::replace(&mut sent.announced, true) {
                 self.push_system_line(MAYBE_APPLIED.to_owned());
             }
@@ -155,6 +173,7 @@ impl ChatState {
             review,
             earlier: false,
             announced: false,
+            stale: false,
         });
     }
 
@@ -175,18 +194,24 @@ impl ChatState {
         };
         // A late result: the line says it is not of the turn on screen, and
         // it never ends a grant that is not its own.
-        if sent.earlier {
-            let line = if ok {
-                let origin = self.origin_cwd.clone();
-                applied_line(sent.review.doc().entries(), origin.as_deref())
-            } else {
-                format!("did not apply: {}", clean(summary))
-            };
-            self.push_system_line(format!("A batch of an earlier turn {line}"));
-        } else if ok {
+        if ok {
             let origin = self.origin_cwd.clone();
             let line = applied_line(sent.review.doc().entries(), origin.as_deref());
-            self.push_system_line(line);
+            let said = if sent.earlier {
+                format!("A batch of an earlier turn {line}")
+            } else {
+                line.clone()
+            };
+            self.push_system_line(said);
+            if !sent.stale {
+                self.applied.push(Applied {
+                    line,
+                    review: sent.review,
+                });
+            }
+        } else if sent.earlier {
+            let line = format!("did not apply: {}", clean(summary));
+            self.push_system_line(format!("A batch of an earlier turn {line}"));
         } else {
             let why = format!("the batch did not apply: {}", clean(summary));
             self.end_auto_apply(&why);
