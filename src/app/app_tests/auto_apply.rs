@@ -10,6 +10,7 @@ use super::github_grant::{finish, tools_app};
 use super::tool_approval::{announce_now, chat, decision, live, pending, result};
 use super::write_grant::lines;
 use super::*;
+use crate::app::tool::DECLINED;
 use crate::core::ai::chat::{
     approval::{ANOTHER_PENDING, ApprovalAsk},
     auto_apply::AutoApply,
@@ -18,6 +19,16 @@ use crate::core::ai::chat::{
     review_view::testing::{coarse_of, review_of},
 };
 use crate::core::ai::{config::ApprovalMode, config::ToolToggle, orchestra::RunId};
+
+/// Draws the app as the event loop does, then lets the review take the rows.
+fn paint(a: &mut App) {
+    let theme = crate::ui::theme::LazaroboxTheme::default();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 25)).unwrap();
+    terminal
+        .draw(|frame| crate::ui::render(frame, a, &theme))
+        .unwrap();
+    a.frame_drawn();
+}
 
 fn chat_mut(a: &mut App) -> &mut ChatState {
     a.panes
@@ -90,6 +101,33 @@ fn a_plain_batch_applies_without_a_review_and_shows_its_line() {
     assert_eq!(again, vec![decision(turn, 3, Decision::Standing)]);
 }
 
+// 1.12: the chat line of a big batch names ten paths and counts the rest; the
+// kept document still has every entry.
+#[test]
+fn the_chat_line_of_a_big_batch_names_ten_paths_then_the_rest() {
+    for (n, rest) in [(10, None), (11, Some(1)), (50, Some(40))] {
+        let (mut a, turn) = holding();
+        let owned: Vec<String> = (0..n).map(|i| format!("f{i}.txt")).collect();
+        let rows: Vec<(&str, &str, bool)> =
+            owned.iter().map(|p| (p.as_str(), "x\n", false)).collect();
+        announce_now(&mut a, turn, 2, ApprovalAsk::Batch(review_of(&rows)));
+        assert_eq!(
+            chat(&a, id2())
+                .inflight()
+                .map(|f| f.review.doc().entries().len()),
+            Some(n)
+        );
+        result(&mut a, turn, 2, ToolStatus::Ok);
+        let [line] = applied_lines(&a).try_into().expect("one applied line");
+        assert_eq!(line.matches("(create +1 -0)").count(), 10, "{n}");
+        assert_eq!(
+            line.ends_with(&format!(", +{} more", rest.unwrap_or(0))),
+            rest.is_some(),
+            "{n}: {line}"
+        );
+    }
+}
+
 fn unreviewable() -> std::sync::Arc<BatchReview> {
     review_of(&[("long.txt", &"x\n".repeat(3000), false)])
 }
@@ -129,6 +167,46 @@ fn these_batches_still_open_the_review_and_the_grant_stays_held() {
         assert!(chat(&a, id2()).inflight().is_none(), "{what}");
         assert_eq!(state(&a), AutoApply::On, "{what}");
     }
+}
+
+// 1.10 (decision A): a template reaches the disk only through the user's
+// review; the grant stays held and the next batch without such a row applies.
+#[test]
+fn an_env_template_batch_waits_for_the_user_and_the_next_plain_one_applies() {
+    let (mut a, turn) = holding();
+    let template = ApprovalAsk::Batch(review_of(&[(".env.example", "K=\n", false)]));
+    assert_eq!(announce_now(&mut a, turn, 2, template), vec![]);
+    assert!(chat(&a, id2()).approvals().review().is_some());
+    assert_eq!(state(&a), AutoApply::On, "the grant is still held");
+    paint(&mut a);
+    // The user rejects it; the next batch applies without a review.
+    assert_eq!(
+        at(&mut a, 10_000, key('n')),
+        vec![decision(turn, 2, Decision::Denied(DECLINED))]
+    );
+    assert_eq!(
+        announce_now(&mut a, turn, 3, plain()),
+        vec![decision(turn, 3, Decision::Standing)]
+    );
+}
+
+// The ask of `write_file` over a template that exists is an ask of its own:
+// it opens no review, and a batch that comes while it waits is refused.
+#[test]
+fn the_ask_over_an_existing_template_is_no_review_and_stands_in_for_none() {
+    let (mut a, turn) = holding();
+    assert_eq!(
+        announce_now(&mut a, turn, 2, ApprovalAsk::read("/etc/.env.example")),
+        vec![]
+    );
+    assert!(pending(&a).is_some());
+    assert!(chat(&a, id2()).approvals().review().is_none());
+    let template = ApprovalAsk::Batch(review_of(&[(".env.example", "K=\n", false)]));
+    assert_eq!(
+        announce_now(&mut a, turn, 3, template),
+        vec![decision(turn, 3, Decision::Denied(ANOTHER_PENDING))]
+    );
+    assert_eq!(state(&a), AutoApply::On);
 }
 
 #[test]
