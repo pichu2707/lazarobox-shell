@@ -239,7 +239,8 @@ fn scrolling_keys_mark_rows_seen_and_other_keys_do_nothing() {
 #[test]
 fn a_key_the_review_swallows_says_to_answer_first() {
     let (mut a, _) = asked(100);
-    for other in [key('a'), plain(KeyCode::Enter), key(' ')] {
+    // `a` and Enter have their own answers (auto_apply tests); the rest waits.
+    for other in [key('Y'), key(' ')] {
         assert_eq!(at(&mut a, 8, other.clone()), vec![], "{other:?}");
         assert_eq!(
             a.notice(),

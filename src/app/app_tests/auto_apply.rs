@@ -16,7 +16,7 @@ use crate::core::ai::chat::{
     auto_apply::AutoApply,
     engine::{CallId, Decision, Finish, ToolStatus},
     review::{BatchReview, ReviewDoc},
-    review_view::testing::{coarse_of, review_of},
+    review_view::testing::{coarse_of, numbered, review_of},
 };
 use crate::core::ai::{config::ApprovalMode, config::ToolToggle, orchestra::RunId};
 
@@ -577,4 +577,272 @@ fn a_tool_result_or_model_text_cannot_give_auto_apply() {
     assert_eq!(state(&a), AutoApply::Off);
     assert_eq!(announce_now(&mut a, turn, 2, plain()), vec![]);
     assert!(chat(&a, id2()).approvals().review().is_some());
+}
+
+// ---- PR2: the keys `a` and Enter -------------------------------------------
+
+const ANSWER_FIRST: &str = "Answer the pending confirm first";
+const NOT_OFFERED: &str = "a works only for this chat's own batch in run mode";
+
+/// A chat in `run` mode with a batch review open and drawn at t = 0.
+fn reviewing_in_run(ask: ApprovalAsk) -> (App, u64) {
+    let (mut a, turn) = live();
+    chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+    chat_mut(&mut a).set_run_hint(true);
+    announce_now(&mut a, turn, 1, ask);
+    NOW_MS.with(|n| n.set(0));
+    paint(&mut a);
+    (a, turn)
+}
+
+#[test]
+fn a_applies_after_the_delay_and_the_grant_comes_with_the_ok_result() {
+    let (mut a, turn) = reviewing_in_run(plain());
+    // Before the arm delay nothing applies and nothing is given.
+    assert_eq!(at(&mut a, 10, key('a')), vec![]);
+    assert_eq!(state(&a), AutoApply::Off);
+    assert!(pending(&a).is_some());
+    let effects = at(&mut a, 10_000, key('a'));
+    assert_eq!(effects, vec![decision(turn, 1, Decision::Sent)]);
+    assert_eq!(
+        state(&a),
+        AutoApply::Given {
+            turn,
+            call: CallId(1)
+        }
+    );
+    result(&mut a, turn, 1, ToolStatus::Ok);
+    assert_eq!(state(&a), AutoApply::On);
+}
+
+#[test]
+fn an_unfinished_gate_refuses_a_with_the_y_hint_and_gives_nothing() {
+    let (mut a, _) = reviewing_in_run(ApprovalAsk::Batch(numbered(200)));
+    assert_eq!(at(&mut a, 10_000, key('a')), vec![]);
+    assert_eq!(state(&a), AutoApply::Off);
+    let view = chat(&a, id2()).approvals().review().unwrap();
+    assert!(view.locked_hint((a.clock)()).is_some());
+}
+
+#[test]
+fn a_failed_result_a_mode_change_or_a_new_conversation_gives_nothing() {
+    for end in 0..3 {
+        let (mut a, turn) = reviewing_in_run(plain());
+        at(&mut a, 10_000, key('a'));
+        match end {
+            0 => {}
+            1 => chat_mut(&mut a).set_approval_mode(ApprovalMode::Ask),
+            _ => chat_mut(&mut a).end_auto_apply("a new conversation was started"),
+        }
+        let status = if end == 0 {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Ok
+        };
+        result(&mut a, turn, 1, status);
+        assert_eq!(state(&a), AutoApply::Off, "end {end}");
+    }
+}
+
+#[test]
+fn a_that_is_not_offered_says_so_and_never_approves() {
+    type Setup = fn(&mut ChatState);
+    let rows: [(&str, Setup); 5] = [
+        ("ask mode", |c| c.set_approval_mode(ApprovalMode::Ask)),
+        ("tools off", |c| c.set_run_hint(false)),
+        ("GitHub text", |c| {
+            c.note_github_read();
+        }),
+        ("orchestration run", |c| c.set_orch_run(Some(RunId(1)))),
+        ("drive grant", |c| {
+            c.set_drive_grant(Some(PathBuf::from("/mnt/c/Users/ana/app")));
+        }),
+    ];
+    for (what, setup) in rows {
+        let (mut a, _) = reviewing_in_run(plain());
+        setup(chat_mut(&mut a));
+        assert_eq!(at(&mut a, 10_000, key('a')), vec![], "{what}");
+        assert_eq!(a.notice(), Some(NOT_OFFERED), "{what}");
+        assert!(pending(&a).is_some(), "{what}");
+        assert_eq!(state(&a), AutoApply::Off, "{what}");
+    }
+    // A worker batch and an orphan review.
+    let (mut a, _) = reviewing_in_run(ApprovalAsk::Batch(worker_batch()));
+    assert_eq!(at(&mut a, 10_000, key('a')), vec![]);
+    assert_eq!(a.notice(), Some(NOT_OFFERED));
+    assert!(pending(&a).is_some());
+}
+
+#[test]
+fn a_held_a_never_approves() {
+    let (mut a, _) = reviewing_in_run(plain());
+    let held = super::chat_live::repeat(KeyCode::Char('a'), KeyModifiers::NONE);
+    NOW_MS.with(|n| n.set(10_000));
+    assert_eq!(a.update(held), vec![]);
+    assert!(pending(&a).is_some());
+    assert_eq!(state(&a), AutoApply::Off);
+}
+
+#[test]
+fn enter_approves_a_batch_like_y_and_never_gives_auto_apply() {
+    let enter = || super::chat_live::plain(KeyCode::Enter);
+    let held = || super::chat_live::repeat(KeyCode::Enter, KeyModifiers::NONE);
+    for pane_or_worker in 0..2 {
+        let ask = if pane_or_worker == 0 {
+            plain()
+        } else {
+            let doc = review_of(&[("a.txt", "x\n", false)]).doc().clone();
+            let key = crate::core::ai::orchestra::WorkerKey::for_test(1, 1);
+            ApprovalAsk::Batch(std::sync::Arc::new(BatchReview::labelled(
+                doc,
+                "1/1 review".into(),
+                key,
+            )))
+        };
+        let (mut a, turn) = reviewing_in_run(ask);
+        assert_eq!(at(&mut a, 10, enter()), vec![], "before the delay");
+        assert!(pending(&a).is_some());
+        assert_eq!(at(&mut a, 10_000, held()), vec![], "a held Enter");
+        assert!(pending(&a).is_some());
+        let effects = at(&mut a, 20_000, enter());
+        assert_eq!(effects.len(), 1, "{pane_or_worker}");
+        assert!(
+            matches!(&effects[0], Effect::ToolDecision { turn: t, decision, .. }
+                if *t == turn && *decision == Decision::Sent),
+            "{effects:?}"
+        );
+        assert_eq!(state(&a), AutoApply::Off);
+    }
+}
+
+#[test]
+fn enter_stays_swallowed_in_a_commit_and_a_screen_review() {
+    use crate::core::ai::chat::review::CommitReview;
+    let diff = "diff --git a/a.txt b/a.txt\n@@ -0,0 +1,1 @@\n+x\n";
+    let commit = ApprovalAsk::Commit(std::sync::Arc::new(CommitReview::new(
+        "feat: x",
+        None,
+        &[],
+        diff.as_bytes(),
+    )));
+    let (mut a, _) = reviewing_in_run(commit);
+    // The screen read is frozen from the shell pane when its ask arrives.
+    let (mut b, turn) = live();
+    chat_mut(&mut b).set_approval_mode(ApprovalMode::Run);
+    chat_mut(&mut b).set_run_hint(true);
+    super::tool_approval::shell_output(&mut b, b"$ ls\r\nREADME.md\r\n");
+    let screen = ApprovalAsk::Screen {
+        pane: 1,
+        scrollback: None,
+        review: None,
+    };
+    announce_now(&mut b, turn, 1, screen);
+    NOW_MS.with(|n| n.set(0));
+    paint(&mut b);
+    assert!(matches!(
+        pending(&b),
+        Some((
+            ApprovalAsk::Screen {
+                review: Some(_),
+                ..
+            },
+            _
+        ))
+    ));
+    for (what, app) in [("commit", &mut a), ("screen", &mut b)] {
+        assert_eq!(
+            at(app, 10_000, super::chat_live::plain(KeyCode::Enter)),
+            vec![],
+            "{what}"
+        );
+        assert!(pending(app).is_some(), "Enter does not approve a {what}");
+        assert_eq!(app.notice(), Some(ANSWER_FIRST), "{what}");
+        assert_eq!(state(app), AutoApply::Off, "{what}");
+    }
+    for (what, app) in [("commit", &mut a), ("screen", &mut b)] {
+        assert_eq!(
+            at(app, 10_000, key('a')),
+            vec![],
+            "a is not offered: {what}"
+        );
+        assert_eq!(app.notice(), Some(NOT_OFFERED), "{what}");
+        assert!(pending(app).is_some(), "{what}");
+    }
+}
+
+// `a` on a batch that always opens the review (build file, env template,
+// coarse diff): it is offered, approves it and gives auto-apply for the
+// later plain batches; the next batch of that kind still opens the review.
+#[test]
+fn a_on_a_build_template_or_coarse_batch_approves_it_and_gives_auto_apply() {
+    type Make = fn() -> std::sync::Arc<BatchReview>;
+    let rows: [(&str, Make); 3] = [
+        ("build row", || review_of(&[("build.rs", "x\n", true)])),
+        ("env template", || {
+            review_of(&[(".env.example", "K=\n", false)])
+        }),
+        ("coarse row", coarse_of),
+    ];
+    for (what, make) in rows {
+        let (mut a, turn) = reviewing_in_run(ApprovalAsk::Batch(make()));
+        assert!(chat(&a, id2()).offers_auto_apply(), "{what}");
+        assert_eq!(
+            at(&mut a, 10_000, key('a')),
+            vec![decision(turn, 1, Decision::Sent)],
+            "{what}"
+        );
+        assert_eq!(
+            state(&a),
+            AutoApply::Given {
+                turn,
+                call: CallId(1)
+            },
+            "{what}"
+        );
+        result(&mut a, turn, 1, ToolStatus::Ok);
+        assert_eq!(state(&a), AutoApply::On, "{what}");
+        // A plain batch now applies without a review.
+        assert_eq!(
+            announce_now(&mut a, turn, 2, plain()),
+            vec![decision(turn, 2, Decision::Standing)],
+            "{what}"
+        );
+        result(&mut a, turn, 2, ToolStatus::Ok);
+        // A batch of the same kind still opens the review and waits.
+        assert_eq!(
+            announce_now(&mut a, turn, 3, ApprovalAsk::Batch(make())),
+            vec![],
+            "{what}"
+        );
+        assert!(chat(&a, id2()).approvals().review().is_some(), "{what}");
+        assert_eq!(state(&a), AutoApply::On, "{what}");
+    }
+}
+
+// An orphan review: Enter approves it like `y`, `a` is not offered.
+#[test]
+fn enter_applies_an_orphan_review_and_a_is_not_offered() {
+    use crate::core::ai::chat::review::BatchEvent;
+    use crate::core::ai::tools::stage::{BatchId, StageKey};
+    let (mut a, _) = live();
+    chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+    chat_mut(&mut a).set_run_hint(true);
+    let batch = BatchId {
+        key: StageKey::Pane(id2()),
+        generation: 7,
+    };
+    a.update(AppEvent::Batch(
+        id2(),
+        BatchEvent::Review(batch, review_of(&[("a.txt", "x\n", false)])),
+    ));
+    NOW_MS.with(|n| n.set(0));
+    paint(&mut a);
+    assert_eq!(at(&mut a, 10_000, key('a')), vec![]);
+    assert_eq!(a.notice(), Some(NOT_OFFERED));
+    assert!(chat(&a, id2()).approvals().review().is_some());
+    let effects = at(&mut a, 20_000, super::chat_live::plain(KeyCode::Enter));
+    assert!(
+        matches!(effects.as_slice(), [Effect::BatchApply { id, .. }] if *id == batch),
+        "{effects:?}"
+    );
 }

@@ -22,6 +22,9 @@ use crate::core::ai::chat::{
 };
 use crate::core::ai::tools::stage::BatchId;
 
+/// What `a` says when the review does not offer auto-apply.
+const NO_AUTO_APPLY: &str = "a works only for this chat's own batch in run mode";
+
 impl App {
     /// What the runtime reports about a batch outside a model turn. A closed
     /// chat and an answered orphan show a line; a review opens the batch view.
@@ -196,12 +199,31 @@ impl App {
             self.scroll_review(id, by);
             return Vec::new();
         }
-        let answers = matches!(
-            (key.code, key.modifiers),
-            (KeyCode::Char('y' | 'n') | KeyCode::Esc, KeyModifiers::NONE)
-        );
-        // A `y` the gate will refuse says why; the gate itself is untouched.
-        if !repeat && key.code == KeyCode::Char('y') && key.modifiers == KeyModifiers::NONE {
+        let (batch, offers) = (self.panes.get(&id).and_then(PaneState::chat_state))
+            .map_or((false, false), |c| {
+                (c.reviews_batch(), c.offers_auto_apply())
+            });
+        // `Some(give)`: the keys that approve, and whether one gives auto-apply.
+        // Enter is `y` for a batch only; a commit or a screen keeps it swallowed.
+        let approve = match (key.code, key.modifiers) {
+            (KeyCode::Char('y'), KeyModifiers::NONE) => Some(false),
+            (KeyCode::Enter, KeyModifiers::NONE) if batch => Some(false),
+            (KeyCode::Char('a'), KeyModifiers::NONE) if offers => Some(true),
+            _ => None,
+        };
+        if !repeat && !offers && matches!(key.code, KeyCode::Char('a')) && key.modifiers.is_empty()
+        {
+            self.notice = Some(NO_AUTO_APPLY.to_owned());
+            self.dirty = true;
+            return Vec::new();
+        }
+        let answers = approve.is_some()
+            || matches!(
+                (key.code, key.modifiers),
+                (KeyCode::Char('n') | KeyCode::Esc, KeyModifiers::NONE)
+            );
+        // A key the gate will refuse says why; the gate itself is untouched.
+        if !repeat && approve.is_some() {
             let now = (self.clock)();
             if let Some(view) = self.review_mut(id)
                 && view.y_pressed(now)
@@ -213,14 +235,16 @@ impl App {
             return Vec::new();
         }
         if answers && !self.review_answerable(id) {
-            // A `y` has its own hint in the view.
-            if key.code != KeyCode::Char('y') {
+            // An approving key has its own hint in the view.
+            if approve.is_none() {
                 self.ignored_key(&key, JUST_OPENED);
             }
             return Vec::new();
         }
+        if let Some(give) = approve {
+            return self.approve_batch(id, size, give);
+        }
         match (key.code, key.modifiers) {
-            (KeyCode::Char('y'), KeyModifiers::NONE) => self.approve_batch(id, size),
             (KeyCode::Char('n') | KeyCode::Esc, KeyModifiers::NONE) => self.reject_batch(id),
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 let mut effects = self.decline(id, CANCELLED);
@@ -258,9 +282,9 @@ impl App {
             .review_mut()
     }
 
-    /// `y`: the batch goes ahead only if the gate is open for the pane as it
+    /// `y`, Enter or `a` (`give`): the batch goes ahead only if the gate is open for the pane as it
     /// is now. Otherwise nothing happens and the view says what is missing.
-    fn approve_batch(&mut self, id: PaneId, size: (usize, usize)) -> Vec<Effect> {
+    fn approve_batch(&mut self, id: PaneId, size: (usize, usize), give: bool) -> Vec<Effect> {
         let now = (self.clock)();
         let open = self.review_mut(id).is_some_and(|view| {
             view.fit(size);
@@ -276,6 +300,13 @@ impl App {
             .and_then(PaneState::chat_mut)
             .and_then(|chat| chat.drive_grant().map(std::path::Path::to_path_buf));
         let closed = self.close_approval(id, Reply::Approve);
+        // `a`: the call is marked; only its `Ok` result turns auto-apply on.
+        if give
+            && let Some((turn, call)) = closed.as_ref().and_then(|approval| approval.call())
+            && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+        {
+            chat.give_auto_apply(turn, call);
+        }
         if let Some(batch) = orphan {
             return vec![Effect::BatchApply {
                 pane: id,

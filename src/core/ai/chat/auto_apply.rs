@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use super::{
     ChatState,
+    approval::ApprovalAsk,
     engine::{CallId, ToolStatus},
     review::{BatchReview, DocEntry},
 };
@@ -71,6 +72,27 @@ pub fn applied_line(entries: &[DocEntry], origin: Option<&Path>) -> String {
 impl ChatState {
     pub fn auto_apply(&self) -> AutoApply {
         self.auto_apply
+    }
+
+    /// Whether the pending ask is a batch review (pane, worker or orphan):
+    /// the only review Enter approves.
+    pub fn reviews_batch(&self) -> bool {
+        (self.approvals().pending()).is_some_and(|p| matches!(p.ask(), ApprovalAsk::Batch(_)))
+    }
+
+    /// Whether `a` is offered in the review now (D4). Pure: the key and the
+    /// footer both ask it, as `Prefix a` can change the mode while it is open.
+    pub fn offers_auto_apply(&self) -> bool {
+        let own = (self.approvals().pending()).is_some_and(
+            |p| matches!(p.ask(), ApprovalAsk::Batch(review) if review.worker().is_none()),
+        );
+        own && self.orphan().is_none()
+            && self.approval_mode == ApprovalMode::Run
+            && self.run_hint
+            && self.drive_grant().is_none()
+            && self.block_why().is_none()
+            && self.orch_run().is_none()
+            && !self.orch_turn_in_flight()
     }
 
     /// The batch answered `Standing` that has no result yet.

@@ -459,3 +459,78 @@ fn the_chat_view_passes_its_folder_to_the_review_header() {
     assert!(!plain.contains("~/app"), "{plain}");
     assert_eq!(draw_with(Some("~/app")), format!("~/app · {plain}"));
 }
+
+// ---- chat-write-grant: the keys row names a, Enter, Esc and Ctrl+C ----------
+
+/// The keys row of a review that is ready to answer, in a pane `w` wide.
+fn ready_keys(mut chat: ChatState, w: u16, name: &str) -> String {
+    let size = (usize::from(w), 8);
+    page_to_the_end(&mut chat, size);
+    let now = at(ARM_DELAY.as_millis() as u64 + 1);
+    let shown = draw(&mut chat, now, w, 8);
+    insta::assert_snapshot!(format!("review_keys_{name}_{w}"), flat(&shown));
+    rows(&shown).remove(7)
+}
+
+#[test]
+fn a_batch_review_names_enter_esc_and_ctrl_c() {
+    let keys = ready_keys(reviewing(numbered(3), 120, 8), 120, "batch");
+    assert_eq!(
+        keys,
+        "n reject · y approve · ↑↓ PgUp PgDn scroll · Esc reject · Ctrl+C cancel · Enter approve"
+    );
+}
+
+#[test]
+fn a_is_in_the_footer_only_while_it_is_offered() {
+    use crate::core::ai::config::ApprovalMode;
+    let mut run = reviewing(numbered(3), 140, 8);
+    run.set_run_hint(true);
+    run.set_approval_mode(ApprovalMode::Run);
+    assert!(run.offers_auto_apply());
+    let keys = ready_keys(run, 140, "run");
+    assert_eq!(
+        keys,
+        "n reject · y approve · a approve+auto-apply · ↑↓ PgUp PgDn scroll · Esc reject · Ctrl+C cancel · Enter approve"
+    );
+    // The mode changed under an open review: the same chat stops offering it.
+    let mut ask = reviewing(numbered(3), 140, 8);
+    ask.set_run_hint(true);
+    assert!(!ask.offers_auto_apply());
+    assert!(!ready_keys(ask, 140, "ask").contains("a approve"));
+}
+
+#[test]
+fn a_commit_review_has_no_enter_in_its_footer() {
+    use crate::core::ai::chat::review::CommitReview;
+    let review = review_of(&[("a.txt", "one\n", false)]);
+    let diff = "diff --git a/a.txt b/a.txt\n@@ -0,0 +1,1 @@\n+x\n";
+    let commit = CommitReview::new("feat: x", None, &[], diff.as_bytes());
+    let mut chat = ChatState::new(None);
+    chat.approvals_mut()
+        .request_call(ApprovalAsk::Commit(Arc::new(commit)), 1, CallId(1), None)
+        .unwrap();
+    chat.approvals_mut()
+        .set_review(ReviewView::new(review, (120, 8)));
+    let keys = ready_keys(chat, 120, "commit");
+    assert_eq!(
+        keys,
+        "n reject · y approve · ↑↓ PgUp PgDn scroll · Esc reject · Ctrl+C cancel"
+    );
+}
+
+#[test]
+fn a_locked_gate_and_a_discard_name_esc_and_ctrl_c_too() {
+    let mut locked = reviewing(numbered(30), 120, 8);
+    let last = rows(&draw(&mut locked, at(0), 120, 8)).remove(7);
+    assert_eq!(
+        last,
+        "n reject · y after scrolling · ↑↓ PgUp PgDn scroll · Esc reject · Ctrl+C cancel"
+    );
+    let mut big = reviewing(numbered(2100), 120, 8);
+    let last = rows(&draw(&mut big, at(0), 120, 8)).remove(7);
+    assert_eq!(
+        last,
+        "n discard · ↑↓ PgUp PgDn scroll · Esc discard · Ctrl+C cancel"
+    );
+}
