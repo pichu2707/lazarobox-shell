@@ -214,6 +214,7 @@ const CLIP_MARK_FROM: usize = 40;
 const REQUIRED_MARK: &str = " · download required";
 const NOT_RECOMMENDED_MARK: &str = " · not recommended";
 const NOT_SERVED_MARK: &str = " · not served";
+const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
 
 /// The label a limit being typed gives way to when its value needs the room.
 const EDIT_LABEL: &str = "Edit";
@@ -228,13 +229,18 @@ fn tail(value: &str, room: usize) -> String {
 }
 
 /// `value` within `room` cells: a long model name is clipped, its trailing
-/// ` · download required`, ` · not served` and ` · not recommended` marks are kept whole.
+/// ` · download required`, ` · not served`, ` · off: local only` and ` · not recommended` marks are kept whole.
 fn fit(value: &str, room: usize) -> String {
     if cells(value) <= room {
         return value.to_owned();
     }
     let mut head = value;
-    for mark in [NOT_RECOMMENDED_MARK, REQUIRED_MARK, NOT_SERVED_MARK] {
+    for mark in [
+        NOT_RECOMMENDED_MARK,
+        REQUIRED_MARK,
+        NOT_SERVED_MARK,
+        OFF_LOCAL_ONLY_MARK,
+    ] {
         head = head.strip_suffix(mark).unwrap_or(head);
     }
     let marks = &value[head.len()..];
@@ -1108,6 +1114,17 @@ mod tests {
         let out = fit(value, 22);
         assert!(out.ends_with(" · not served"), "{out}");
         assert_eq!(cells(&out), 22);
+        assert_eq!(fit(value, cells(value)), value);
+    }
+
+    #[test]
+    fn fit_keeps_the_off_local_only_mark_whole_on_a_long_opencode_model() {
+        let value = "opencode › anthropic/claude-3-5-sonnet-20241022-extra-long · off: local only";
+        let room = 62usize.saturating_sub(24);
+        let out = fit(value, room);
+        assert!(out.ends_with(" · off: local only"), "{out}");
+        assert!(out.contains('…'), "{out}");
+        assert_eq!(cells(&out), room);
         assert_eq!(fit(value, cells(value)), value);
     }
 

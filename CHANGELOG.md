@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **Local-only mode, menu row.** The Models tab ends with a `Local only` row (`off`/`on`) that edits `ai.local_only`; `s` writes only that key. While it is on in the menu, task rows whose engine is a cloud one end with ` · off: local only`, and the engine picker hides the cloud engines and ends with the note `cloud engines hidden: local only is on`. The popup is one row taller.
+- **Local-only mode, menu row.** The Models tab ends with a `Local only` row (`off`/`on`) that edits `ai.local_only`; `s` writes only that key. While it is on in the menu, task rows whose engine is a cloud one end with ` · off: local only`, and the engine picker hides the cloud engines and ends with the note `cloud engines hidden: local only is on`. The popup is one row taller and the minimum height is now 18 rows.
 
 ## [1.42.0] - 2026-11-29
 

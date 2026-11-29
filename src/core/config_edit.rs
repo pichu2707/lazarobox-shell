@@ -702,6 +702,40 @@ other = 1
         (ai, notice)
     }
 
+    fn local_only(value: &'static str) -> [ConfigEdit; 1] {
+        [ConfigEdit {
+            table: "ai",
+            key: "local_only",
+            value: std::borrow::Cow::Borrowed(value),
+        }]
+    }
+
+    #[test]
+    fn local_only_is_added_to_an_existing_ai_table_and_the_rest_stays_identical() {
+        let existing = "# mine\n[ai]\nengine = \"claude\"  # main\n";
+        let out = apply_edit(Some(existing), &local_only("true")).unwrap();
+        assert_eq!(
+            out,
+            "# mine\n[ai]\nengine = \"claude\"  # main\nlocal_only = true\n"
+        );
+    }
+
+    #[test]
+    fn a_string_local_only_toggled_off_is_written_as_a_boolean() {
+        let existing = "[ai]\nlocal_only = \"yes\"  # was a string\n";
+        let out = apply_edit(Some(existing), &local_only("false")).unwrap();
+        assert_eq!(out, "[ai]\nlocal_only = false  # was a string\n");
+    }
+
+    #[test]
+    fn an_unparseable_file_that_mentions_local_only_is_refused() {
+        let broken = "[ai\nlocal_only = true\n";
+        assert_eq!(
+            apply_edit(Some(broken), &local_only("false")),
+            Err(EditError::Unparseable)
+        );
+    }
+
     #[test]
     fn a_missing_ai_table_is_appended_after_the_existing_bytes() {
         let existing = "# mine\n[statusline]\nposition = \"bottom\"\n";

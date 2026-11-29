@@ -151,3 +151,48 @@ fn the_task_rows_follow_the_draft_before_saving() {
     assert_eq!(value_of(&m, "chat"), "(default) · off: local only");
     assert_eq!(selected_label(&m), ROW);
 }
+
+#[test]
+fn set_all_tasks_is_marked_when_the_shared_engine_is_refused() {
+    let mut ai = AiConfig::default();
+    ai.set(
+        Task::General,
+        Assignment {
+            engine: Some("claude".into()),
+            model: Some("sonnet".into()),
+        },
+    );
+    ai.set_local_only(true);
+    let m = open_with(ai.clone());
+    assert_eq!(
+        value_of(&m, "Set all tasks"),
+        "claude › sonnet · off: local only"
+    );
+    ai.set_local_only(false);
+    assert_eq!(value_of(&open_with(ai), "Set all tasks"), "claude › sonnet");
+}
+
+#[test]
+fn set_all_tasks_is_not_marked_for_a_local_engine_or_mixed_tasks() {
+    let mut ai = AiConfig::default();
+    ai.set(
+        Task::General,
+        Assignment {
+            engine: Some("ollama".into()),
+            model: Some("llama3:8b".into()),
+        },
+    );
+    ai.set_local_only(true);
+    assert_eq!(
+        value_of(&open_with(ai.clone()), "Set all tasks"),
+        "ollama › llama3:8b"
+    );
+    ai.set(
+        Task::Code,
+        Assignment {
+            engine: Some("claude".into()),
+            model: None,
+        },
+    );
+    assert_eq!(value_of(&open_with(ai), "Set all tasks"), "(mixed)");
+}

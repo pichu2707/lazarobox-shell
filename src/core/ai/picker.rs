@@ -694,6 +694,19 @@ pub fn task_label(config: &AiConfig, task: Task, detection: Option<&Detection>) 
     }
 }
 
+/// The `Set all tasks` value under `config`: the shared assignment or
+/// `(mixed)`, with ` · off: local only` when the shared engine is a cloud CLI
+/// that local-only mode refuses.
+pub fn aggregate_label(config: &AiConfig) -> String {
+    let label = config.aggregate();
+    match config.resolve(Task::General).0.engine.as_deref() {
+        Some(id) if label != "(mixed)" && config.local_only() && is_cloud_cli(id) => {
+            format!("{label} · {OFF_LOCAL_ONLY}")
+        }
+        _ => label,
+    }
+}
+
 /// The mark of a task whose effective engine local-only mode refuses.
 pub const OFF_LOCAL_ONLY: &str = "off: local only";
 
