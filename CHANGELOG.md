@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **Local-only mode, first slice.** `[ai] local_only = true` in `config.toml` makes every task refuse the cloud engines (claude, codex, gemini, opencode): chat, compaction, `Prefix s`, the orchestrator and its workers, and resuming a run. Nothing else is used in their place and no assignment changes. The status bar starts its right-hand side with `local only · `. A value that is not `true` or `false` counts as `true` and is reported at start. It is a setting you choose, not a lock; the menu row and the other outbound calls follow in later changes.
+
 ## [1.41.4] - 2026-11-29
 
 ### Changed

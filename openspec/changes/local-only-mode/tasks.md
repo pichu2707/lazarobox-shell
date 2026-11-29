@@ -4,15 +4,15 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## S1 Key, engine refusal, status segment (Q5, Q6) — 170-240 lines
 
-- [ ] 1.1 RED/GREEN: `[ai] local_only` read: missing is off, `true`/`false`, a wrong value fails closed with `ai.local_only: expected true or false (local only is on until this is fixed)` (configuration, The local-only key).
-- [ ] 1.2 RED/GREEN: `local_only` in the known list of `note_unknown_ai_keys` (src/core/ai/config.rs:1531-1551); the every-known-key test stays silent.
-- [ ] 1.3 RED/GREEN: one accessor `AiConfig::local_only()` (and `local_only_source()` returning `User`), read nowhere else (local-only-mode, The switch is the user's; design D8).
-- [ ] 1.4 RED/GREEN: `Availability::LocalOnly` in `availability_for_with` (src/core/ai/chat/engine.rs:479-560), right after `Unassigned`, for every `Kind::Cli` engine, `opencode` included (chat-engines, Engine resolution for chat).
-- [ ] 1.5 RED/GREEN: guidance text (src/core/ai/chat/guidance.rs:79-111): `{engine}: cloud engine, not used while local only is on: pick a local engine in the menu (Ctrl+Space m)`.
-- [ ] 1.6 RED/GREEN: every task through the app: chat send (composer kept), ORCH turn, compaction, `Prefix s`, worker roster and its refusal reason, run resume (local-only-mode, Cloud engines are refused for every task).
-- [ ] 1.7 RED/GREEN: status bar prefix `local only · ` in chat and shell panes, drop order at widths 0-120 (statusline, Local-only segment).
-- [ ] 1.8 Characterization: with the mode off, local-engine requests byte-identical; existing availability, guidance and statusline snapshots unchanged.
-- [ ] 1.9 Docs: README "🛡️ Tus datos" (README.md:36-54): the mode is a choice, not a lock (#659 planned); first version that enforces it and what an older build does; what local means (127.0.0.1, forwarded ports, Q2); what stays on. Remove #657 from "Planificado". Row in "Seguridad / modelo de amenazas" (README.md:1551-1560). CHANGELOG.
+- [x] 1.1 RED/GREEN: `[ai] local_only` read: missing is off, `true`/`false`, a wrong value fails closed with `ai.local_only: expected true or false (local only is on until this is fixed)` (configuration, The local-only key).
+- [x] 1.2 RED/GREEN: `local_only` in the known list of `note_unknown_ai_keys` (src/core/ai/config.rs:1531-1551); the every-known-key test stays silent.
+- [x] 1.3 RED/GREEN: one accessor `AiConfig::local_only()` (and `local_only_source()` returning `User`), read nowhere else (local-only-mode, The switch is the user's; design D8).
+- [x] 1.4 RED/GREEN: `Availability::LocalOnly` in `availability_for_with` (src/core/ai/chat/engine.rs:479-560), right after `Unassigned`, for every `Kind::Cli` engine, `opencode` included (chat-engines, Engine resolution for chat).
+- [x] 1.5 RED/GREEN: guidance text (src/core/ai/chat/guidance.rs:79-111): `{engine}: cloud engine, not used while local only is on: pick a local engine in the menu (Ctrl+Space m)`.
+- [x] 1.6 RED/GREEN: every task through the app: chat send (composer kept), ORCH turn, compaction, `Prefix s`, worker roster and its refusal reason, run resume (local-only-mode, Cloud engines are refused for every task).
+- [x] 1.7 RED/GREEN: status bar prefix `local only · ` in chat and shell panes, drop order at widths 0-120 (statusline, Local-only segment).
+- [x] 1.8 Characterization: with the mode off, local-engine requests byte-identical; existing availability, guidance and statusline snapshots unchanged.
+- [x] 1.9 Docs: README "🛡️ Tus datos" (README.md:36-54): the mode is a choice, not a lock (#659 planned); first version that enforces it and what an older build does; what local means (127.0.0.1, forwarded ports, Q2); what stays on. Remove #657 from "Planificado". Row in "Seguridad / modelo de amenazas" (README.md:1551-1560). CHANGELOG.
 
 ## S2 Menu row, task-row marks, picker — 150-230 lines
 
