@@ -127,6 +127,9 @@ const DENIED_ON_MOVE: &str = "a tool approval was refused when the orchestrator 
 
 /// What a call of a run that ended, or was replaced, answers.
 const ENDED: &str = "run ended";
+/// The summary of a run the user finished from the held close, when the
+/// orchestrator never wrote one.
+const NO_SUMMARY: &str = "finished by the user; the orchestrator wrote no summary";
 
 /// What opens a continuation turn's message; the ledger follows, wrapped.
 const CONTINUE_HEAD: &str = "Your previous turn ended while the run is still open. Below is the run ledger: \
@@ -556,6 +559,8 @@ struct Live {
     waiting: bool,
     /// The app was told the run is undelegated (once per run).
     told_undelegated: bool,
+    /// The run's tests line was said (once per run).
+    told_tests: bool,
     /// The local engines the pane was told two workers share (once each).
     told_shared: HashSet<String>,
     /// What the run keeps for its receipt-driven reviews (S7b).
@@ -776,6 +781,7 @@ impl RunManager {
             turn_over: false,
             waiting: false,
             told_undelegated: false,
+            told_tests: false,
             told_shared: HashSet::new(),
             clock: self.start_clock(pane, run, scope.limits.wall),
         };
@@ -963,6 +969,34 @@ impl RunManager {
         self.turn_ended_as(pane, run, TurnEnd::default());
     }
 
+    /// Tells the pane, once, how the tests stand for a run that closes: a
+    /// pass, the docs-only exemption or the user's choice (S4, J15).
+    fn say_tests(&self, pane: PaneId, live: &mut Live) {
+        if let Some(text) = live.run.tests_note().filter(|_| !live.told_tests) {
+            live.told_tests = true;
+            self.send(pane, OrchestraEvent::Notice { text });
+        }
+    }
+
+    /// The user pressed Enter on the held close of run `run`: the run
+    /// finishes with the orchestrator's summary, the choice in its report, and
+    /// ends. A run that is gone is said (`Dropped`), never ignored.
+    pub fn close(self: &Arc<Self>, pane: PaneId, run: RunId) {
+        let kept = self.on_run(pane, run, |live| live.run.confirm_close());
+        let Some(summary) = kept else {
+            self.send(pane, OrchestraEvent::Dropped { run });
+            return;
+        };
+        let out = self.finish_run(pane, run, summary.as_deref().unwrap_or(NO_SUMMARY));
+        if out.is_error {
+            let text = format!("run not finished: {}", out.text);
+            self.send(pane, OrchestraEvent::Notice { text });
+            return;
+        }
+        self.on_run(pane, run, |live| live.waiting = false);
+        self.settle(pane, run);
+    }
+
     /// Tells the app, once, that `live` answered with no worker (D27).
     fn tell_undelegated(&self, pane: PaneId, live: &mut Live) {
         if live.run.undelegated() && !live.told_undelegated {
@@ -978,6 +1012,10 @@ impl RunManager {
         let max = live.run.limits().turns;
         match live.run.next_turn_after(end) {
             NextTurn::Settle => Next::Settle,
+            NextTurn::Hold => Next::Wait(OrchestraEvent::CloseWait {
+                run: live.run.id(),
+                text: live.run.hold_line().unwrap_or_default(),
+            }),
             NextTurn::Wait(step) => Next::Wait(OrchestraEvent::Waits {
                 run: live.run.id(),
                 step,
@@ -1069,7 +1107,8 @@ impl RunManager {
             });
             if over { runs.remove(&pane) } else { None }
         };
-        if let Some(live) = done {
+        if let Some(mut live) = done {
+            self.say_tests(pane, &mut live);
             self.end(pane, live);
         }
     }
@@ -1611,7 +1650,12 @@ impl RunManager {
                 self.announce_built(pane, run, built);
                 self.tell_undelegated(pane, live);
                 let ledger = live.run.run_ledger(&live.goal).render();
-                let summary = live.run.summary().unwrap_or(summary).to_owned();
+                let summary = live.run.summary().unwrap_or(summary);
+                let summary = match live.run.tests_note() {
+                    Some(note) => format!("{summary}\n{note}"),
+                    None => summary.to_owned(),
+                };
+                self.say_tests(pane, live);
                 self.send(
                     pane,
                     OrchestraEvent::Closed {
@@ -1631,6 +1675,9 @@ impl RunManager {
             Err(FinishError::Missing(ids)) => {
                 error(format!("handoffs missing: {}", ids_text(&ids)))
             }
+            Err(FinishError::Evidence(line)) => error(format!(
+                "the run waits for the user, who decides whether to finish without passing tests: {line}"
+            )),
         });
         finished.unwrap_or_else(|| error(ENDED))
     }

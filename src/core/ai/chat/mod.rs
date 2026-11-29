@@ -110,6 +110,12 @@ pub struct GateOffer {
     pub step: Step,
 }
 
+/// The held close of a run the `Enter finish anyway` key can end (S4, J13).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CloseOffer {
+    pub run: RunId,
+}
+
 /// Why the last answer to the alert did not go through.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum OrchNote {
@@ -575,6 +581,7 @@ pub struct ChatState {
     /// The gate refusal the `Enter gates off` key can act on, while it can
     /// (agent-orchestrator [W3], D24). Ends with the run it was about.
     gate_offer: Option<GateOffer>,
+    close_offer: Option<CloseOffer>,
     /// The run that waits for the user's reply after a spawn gate refusal; the
     /// next message of the pane attaches to it (W3, option B).
     waiting_run: Option<RunId>,
@@ -701,6 +708,7 @@ impl ChatState {
             orch_undelegated: None,
             delegate: None,
             gate_offer: None,
+            close_offer: None,
             waiting_run: None,
             last_turn_clean: true,
             orch_cancelled: None,
@@ -755,6 +763,9 @@ impl ChatState {
         // A refusal belongs to its live run: another run, or none, ends it.
         if self.gate_offer.is_some_and(|offer| Some(offer.run) != run) {
             self.gate_offer = None;
+        }
+        if self.close_offer.is_some_and(|offer| Some(offer.run) != run) {
+            self.close_offer = None;
         }
         self.orch_run = run;
         self.prune_traces();
@@ -896,11 +907,28 @@ impl ChatState {
     }
 
     pub fn set_waiting_run(&mut self, run: Option<RunId>) {
+        // The reply, the end or the cancel of the wait ends the close offer.
+        if run.is_none() {
+            self.close_offer = None;
+        }
         self.waiting_run = run;
     }
 
     pub fn drop_gate_offer(&mut self) {
         self.gate_offer = None;
+    }
+
+    /// The run's close is held: Enter finishes it anyway, Esc keeps it open.
+    pub fn offer_close(&mut self, offer: CloseOffer) {
+        self.close_offer = Some(offer);
+    }
+
+    pub fn close_offer(&self) -> Option<CloseOffer> {
+        self.close_offer
+    }
+
+    pub fn take_close_offer(&mut self) -> Option<CloseOffer> {
+        self.close_offer.take()
     }
 
     /// The user's last message that is not `skip`: the request an undelegated
@@ -927,6 +955,7 @@ impl ChatState {
         self.orch_undelegated = None;
         self.delegate = None;
         self.gate_offer = None;
+        self.close_offer = None;
         self.waiting_run = None;
         self.orch_cancelled = Some(run);
     }

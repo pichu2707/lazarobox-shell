@@ -158,6 +158,8 @@ mod claims_tests;
 #[cfg(test)]
 mod clarify_tests;
 #[cfg(test)]
+mod close_tests;
+#[cfg(test)]
 mod feature_tests;
 #[cfg(test)]
 mod gate_tests;

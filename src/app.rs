@@ -552,6 +552,12 @@ pub enum Effect {
         pane: PaneId,
         run: RunId,
     },
+    /// `Enter finish anyway` on a held close (S4, J13): run `run` of `pane`
+    /// finishes with the tests gap standing, the choice in its report.
+    OrchClose {
+        pane: PaneId,
+        run: RunId,
+    },
     /// Ctrl+C with a worker row selected (S3): cancels that worker of run
     /// `run` and nothing else. A worker that ended meanwhile is a no-op; its
     /// row events (and `withdraw_worker`) do the rest.
@@ -9442,6 +9448,7 @@ mod app_tests {
 
     /// Selecting a worker row and the escalating Ctrl+C (S3).
     mod orchestra_cancel;
+    mod orchestra_close;
     mod orchestra_consent;
     /// The delegate key and Esc after an undelegated reply.
     mod orchestra_delegate;

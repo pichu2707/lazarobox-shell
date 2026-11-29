@@ -617,6 +617,7 @@ fn status_of(event: &OrchestraEvent) -> Option<WorkerStatus> {
         | OrchestraEvent::GateRefused { .. }
         | OrchestraEvent::Undelegated { .. }
         | OrchestraEvent::Waits { .. }
+        | OrchestraEvent::CloseWait { .. }
         | OrchestraEvent::Ended { .. } => None,
     }
 }
@@ -1666,6 +1667,7 @@ fn story(events: &[OrchestraEvent]) -> Vec<(u32, Option<WorkerStatus>)> {
             | OrchestraEvent::GateRefused { .. }
             | OrchestraEvent::Undelegated { .. }
             | OrchestraEvent::Waits { .. }
+            | OrchestraEvent::CloseWait { .. }
             | OrchestraEvent::Unavailable => None,
         })
         .collect()
@@ -6624,6 +6626,7 @@ mod answer_gate;
 mod cheap;
 mod claims;
 mod clock;
+mod close;
 #[cfg(target_os = "linux")]
 mod commands;
 mod gate_wait;

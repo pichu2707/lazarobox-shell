@@ -336,7 +336,9 @@ impl App {
             && !self.list_open(id)
             && !self.cost_open(id)
             && !self.applied_open(id)
-            && let Some(effects) = self.answer_gates_off(id, &key, repeat)
+            && let Some(effects) = self
+                .answer_close(id, &key, repeat)
+                .or_else(|| self.answer_gates_off(id, &key, repeat))
         {
             return effects;
         }

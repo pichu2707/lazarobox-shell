@@ -268,6 +268,12 @@ pub enum OrchestraEvent {
         /// The steps already closed, so the notice says nothing was lost.
         closed: Vec<Step>,
     },
+    /// The run would end but a batch was applied and no test passed after it
+    /// (S4, J13): `text` is the line to show, with the two keys. The run stays
+    /// open for the user's Enter (finish anyway) or Esc (keep working). The
+    /// text comes from lazarobox and a command the user approved. Never sent
+    /// to a model.
+    CloseWait { run: RunId, text: String },
     /// The run is over: cancelled, replaced by a new run of the pane, or
     /// ended by quitting. Its last rows came before; nothing of it follows.
     Ended { run: RunId },

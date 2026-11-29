@@ -75,6 +75,18 @@ pub fn gates_hint(cols: usize, gate: Gate, step: Step) -> String {
         .unwrap_or(last)
 }
 
+/// The line offered while the held close of a run can be answered, in `cols`
+/// columns, ASCII and one line with two columns of margin (S4, J13). Both keys
+/// first; Esc goes as the width shrinks.
+pub fn close_hint(cols: usize) -> String {
+    let full = "Enter finish anyway | Esc keep working";
+    if full.len() + 2 <= cols {
+        full.to_owned()
+    } else {
+        "Enter finish anyway".to_owned()
+    }
+}
+
 /// The most served ids the not-served guidance lists, and the most characters of each.
 const MAX_SERVED_SHOWN: usize = 3;
 const SERVED_ID_CHARS: usize = 48;
@@ -250,6 +262,23 @@ mod tests {
             assert!(
                 text.len() + 2 <= cols || text == "Enter gates off",
                 "{cols}: {text}"
+            );
+        }
+    }
+
+    // S4, J13: both keys while they fit, ASCII, two columns of margin.
+    #[test]
+    fn the_close_hint_names_both_keys_and_sheds_esc_by_width() {
+        let full = "Enter finish anyway | Esc keep working";
+        assert_eq!(close_hint(200), full);
+        assert_eq!(close_hint(full.len() + 2), full);
+        assert_eq!(close_hint(full.len() + 1), "Enter finish anyway");
+        for cols in 1..=60 {
+            let text = close_hint(cols);
+            assert!(text.is_ascii() && text.starts_with("Enter finish anyway"));
+            assert!(
+                text.len() + 2 <= cols || text == "Enter finish anyway",
+                "{cols}"
             );
         }
     }
