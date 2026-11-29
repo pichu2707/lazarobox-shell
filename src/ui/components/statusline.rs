@@ -43,6 +43,7 @@ pub struct StatusLine<'a> {
     context: Option<u8>,
     update: Option<&'a str>,
     download: Option<&'a str>,
+    local_only: bool,
 }
 
 impl<'a> StatusLine<'a> {
@@ -62,6 +63,7 @@ impl<'a> StatusLine<'a> {
             context: None,
             update: None,
             download: None,
+            local_only: false,
         }
     }
 
@@ -87,6 +89,7 @@ impl<'a> StatusLine<'a> {
             context: None,
             update: None,
             download: None,
+            local_only: false,
         }
     }
 
@@ -173,6 +176,14 @@ impl<'a> StatusLine<'a> {
         self
     }
 
+    /// Local-only mode is on: the right segment starts with `local only · `.
+    /// Marks go first when the line is narrow, then the engine text, and the
+    /// prefix last, whole.
+    pub fn local_only(mut self, on: bool) -> Self {
+        self.local_only = on;
+        self
+    }
+
     /// The thinking indicator of the stream being shown, if any.
     pub fn thinking(mut self, view: Option<ThinkingView>) -> Self {
         self.thinking = view;
@@ -200,8 +211,16 @@ impl<'a> StatusLine<'a> {
     /// text goes before all of them.
     fn fit_right(&self, width: u16) -> (Line<'a>, usize) {
         let fits = |line: &Line| line.width() + self.mode_block_width() <= usize::from(width);
-        let plain = self.right_line(Marks::default());
-        let plain_width = if fits(&plain) { plain.width() } else { 0 };
+        let mut plain = self.right_line(Marks::default());
+        let mut plain_width = if fits(&plain) { plain.width() } else { 0 };
+        // Local only keeps its prefix, alone, after the engine text is gone.
+        if plain_width == 0 && self.local_only {
+            let alone = self.prefix_line();
+            if fits(&alone) {
+                plain_width = alone.width();
+                plain = alone;
+            }
+        }
         let indicator = |right: usize| Line::from(self.indicator(width, right)).width();
         // Every set of the marks there are, the most kept first: the download
         // mark weighs most, then the context fill, the update mark and, least,
@@ -273,17 +292,37 @@ impl<'a> StatusLine<'a> {
         ])
     }
 
+    /// The prefix of local-only mode, alone, when the line has no room for
+    /// the engine text next to it.
+    fn prefix_line(&self) -> Line<'a> {
+        let t = self.theme;
+        Line::from(vec![
+            Span::styled(SLANT_LEFT, Style::new().fg(t.bg_panel).bg(t.bg_base)),
+            Span::styled(
+                " local only ",
+                Style::new().fg(t.warning_orange).bg(t.bg_panel),
+            ),
+        ])
+    }
+
     /// The right segment: the engine (or shell) text, then the `marks` asked
     /// for: the update mark, the memory state and the download mark.
     fn right_line(&self, marks: Marks) -> Line<'a> {
         let t = self.theme;
-        let mut spans = vec![
-            Span::styled(SLANT_LEFT, Style::new().fg(t.bg_panel).bg(t.bg_base)),
-            Span::styled(
-                format!(" {}", self.right),
-                Style::new().fg(t.primary_cyan).bg(t.bg_panel),
-            ),
-        ];
+        let mut spans = vec![Span::styled(
+            SLANT_LEFT,
+            Style::new().fg(t.bg_panel).bg(t.bg_base),
+        )];
+        if self.local_only {
+            spans.push(Span::styled(
+                " local only \u{b7}",
+                Style::new().fg(t.warning_orange).bg(t.bg_panel),
+            ));
+        }
+        spans.push(Span::styled(
+            format!(" {}", self.right),
+            Style::new().fg(t.primary_cyan).bg(t.bg_panel),
+        ));
         if let Some(text) = self.usage.filter(|_| marks.usage) {
             spans.push(Span::styled(
                 format!(" \u{b7} {text}"),
@@ -861,6 +900,8 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod local_only_tests;
 #[cfg(test)]
 mod update_tests;
 #[cfg(test)]

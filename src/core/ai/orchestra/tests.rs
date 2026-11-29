@@ -1781,7 +1781,7 @@ fn a_worker_refused_by_local_only_carries_the_engine_guidance() {
         engine: "codex".into(),
         model: None,
     };
-    let mut run = Run::new(RunId(1), roster(local_only), Duration::from_secs(600));
+    let run = Run::new(RunId(1), roster(local_only), Duration::from_secs(600));
     let refusal = run.judge_refusal(Task::Review).expect("a reason");
     assert_eq!(
         refusal,
