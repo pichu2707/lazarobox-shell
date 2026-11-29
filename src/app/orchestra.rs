@@ -8,9 +8,9 @@ use super::*;
 use crate::core::ai::tools::registry::Family;
 use crate::core::ai::{
     chat::{
-        Entry, GateOffer, OrchAlert, OrchNote,
+        CloseOffer, Entry, GateOffer, OrchAlert, OrchNote,
         engine::{Availability, OrchSend, Tools, availability_for, tools_for},
-        guidance::{delegate_hint, gates_hint, undelegated_hint},
+        guidance::{close_blocked_hint, close_hint, delegate_hint, gates_hint, undelegated_hint},
         transcript::{kind_label, worker_label},
     },
     config::Assignment,
@@ -467,6 +467,17 @@ impl App {
                     chat.offer_gates(GateOffer { run, gate, step });
                 }
             }
+            // The run would end but no test passed after its applied change:
+            // its line stays, the run waits, Enter or Esc answers (S4, J13).
+            OrchestraEvent::CloseWait { run, text } => {
+                if chat.orch_run().is_none_or(|current| current == run) && !chat.run_cancelled(run)
+                {
+                    chat.set_orch_run(Some(run));
+                    chat.set_waiting_run(Some(run));
+                    chat.push_system_line(text);
+                    chat.offer_close(CloseOffer { run });
+                }
+            }
             // A worker turn that runs as text: said before it starts.
             OrchestraEvent::Degraded {
                 run,
@@ -542,6 +553,7 @@ impl App {
             } => {
                 // The run finished: its gates passed or no longer matter.
                 chat.drop_gate_offer();
+                chat.take_close_offer();
                 store = Some((run, Item::of_ledger(run, &ledger, &summary)));
             }
             // Never a silent fallback: say which handoffs lazarobox wrote.
@@ -1008,6 +1020,8 @@ impl App {
             (Some(notice), Some(alert)) => Some(format!("{notice} | {alert}")),
             (notice, alert) => notice
                 .or(alert)
+                .or_else(|| self.close_line(id))
+                .or_else(|| self.close_blocked_line(id))
                 .or_else(|| self.gates_line(id))
                 .or_else(|| self.worker_keys(chat))
                 .or_else(|| self.run_hint(id)),
@@ -1029,6 +1043,71 @@ impl App {
             && chat.composer().text().is_empty()
             && chat.orch_alert().is_none()
             && self.server_offer_prompt(id).is_none()
+    }
+
+    /// Whether the held close can be answered in pane `id` now: it is offered,
+    /// the composer is empty and nothing that answers Enter before it is on
+    /// screen (S4, D17).
+    fn close_ready(&self, id: PaneId) -> bool {
+        let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
+            return false;
+        };
+        chat.close_offer().is_some()
+            && self.orchestrating(id)
+            && self.orch_run_active(id)
+            && chat.composer().text().is_empty()
+            && chat.orch_alert().is_none()
+            && self.server_offer_prompt(id).is_none()
+    }
+
+    /// The footer line that names the two keys of the held close.
+    fn close_line(&self, id: PaneId) -> Option<String> {
+        let cols = usize::from(self.panes.get(&id)?.size.cols);
+        self.close_ready(id).then(|| close_hint(cols))
+    }
+
+    /// While a message is being typed the held close cannot be answered: Enter
+    /// sends the message and Esc cancels the run, so the footer says so
+    /// instead of promising the two keys. A notice or alert on screen is named
+    /// first by `orch_guidance`.
+    fn close_blocked_line(&self, id: PaneId) -> Option<String> {
+        let pane = self.panes.get(&id)?;
+        let chat = pane.chat_state()?;
+        let typing = !chat.composer().text().is_empty();
+        let held = chat.close_offer().is_some() && self.orchestrating(id);
+        (held && typing && self.orch_run_active(id))
+            .then(|| close_blocked_hint(usize::from(pane.size.cols)))
+    }
+
+    /// Enter or Esc on the held close: only a fresh, plain press on an empty
+    /// composer. It comes before the cancel, so Esc keeps the run open instead
+    /// of ending it (D17). Enter asks the runtime to finish; Esc says the run
+    /// stays. `None` leaves the key to the chat.
+    pub(super) fn answer_close(
+        &mut self,
+        id: PaneId,
+        key: &KeyEvent,
+        repeat: bool,
+    ) -> Option<Vec<Effect>> {
+        let fresh = !repeat && key.kind == KeyEventKind::Press;
+        let asked = matches!(key.code, KeyCode::Enter | KeyCode::Esc);
+        if !fresh || !asked || key.modifiers != KeyModifiers::NONE || !self.close_ready(id) {
+            return None;
+        }
+        let chat = self.panes.get_mut(&id).and_then(PaneState::chat_mut)?;
+        let offer = chat.take_close_offer()?;
+        self.dirty = true;
+        if key.code == KeyCode::Esc {
+            chat.push_system_line(
+                "run kept open: the next close asks again; Esc or Ctrl+C cancels the run"
+                    .to_owned(),
+            );
+            return Some(Vec::new());
+        }
+        Some(vec![Effect::OrchClose {
+            pane: id,
+            run: offer.run,
+        }])
     }
 
     /// The line that names the override key, only while it can act (D24).

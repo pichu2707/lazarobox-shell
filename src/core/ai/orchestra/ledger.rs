@@ -249,6 +249,9 @@ pub enum FinishError {
     Missing(Vec<WorkerId>),
     /// The run was granted `implement` and no code worker ever ran (W3).
     Gate,
+    /// A batch was applied and no test passed after it: the close waits for
+    /// the user. Holds the line to show (S4, J13).
+    Evidence(String),
 }
 
 /// One worker of the ledger.

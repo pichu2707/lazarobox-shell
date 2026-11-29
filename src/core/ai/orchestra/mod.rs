@@ -8,6 +8,7 @@ pub mod claims;
 pub mod commands;
 pub mod errors;
 pub mod event;
+pub mod evidence;
 pub mod feature;
 pub mod judge;
 pub mod ledger;
@@ -156,6 +157,8 @@ mod ceiling_tests;
 mod claims_tests;
 #[cfg(test)]
 mod clarify_tests;
+#[cfg(test)]
+mod close_tests;
 #[cfg(test)]
 mod feature_tests;
 #[cfg(test)]

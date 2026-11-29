@@ -75,6 +75,30 @@ pub fn gates_hint(cols: usize, gate: Gate, step: Step) -> String {
         .unwrap_or(last)
 }
 
+/// The line offered while the held close of a run can be answered, in `cols`
+/// columns, ASCII and one line with two columns of margin (S4, J13). Both keys
+/// first; Esc goes as the width shrinks.
+pub fn close_hint(cols: usize) -> String {
+    let full = "Enter finish anyway | Esc keep working";
+    if full.len() + 2 <= cols {
+        full.to_owned()
+    } else {
+        "Enter finish anyway".to_owned()
+    }
+}
+
+/// The line offered while the held close waits for the composer to be empty:
+/// Enter sends the message and Esc is the cancel then (S4, J13). One line in
+/// `cols` columns, ASCII; the cancel goes as the width shrinks.
+pub fn close_blocked_hint(cols: usize) -> String {
+    let full = "Clear the message to answer the held close | Esc cancels the run";
+    if full.len() + 2 <= cols {
+        full.to_owned()
+    } else {
+        "Clear the message to answer the held close".to_owned()
+    }
+}
+
 /// The most served ids the not-served guidance lists, and the most characters of each.
 const MAX_SERVED_SHOWN: usize = 3;
 const SERVED_ID_CHARS: usize = 48;
@@ -252,6 +276,32 @@ mod tests {
                 "{cols}: {text}"
             );
         }
+    }
+
+    // S4, J13: both keys while they fit, ASCII, two columns of margin.
+    #[test]
+    fn the_close_hint_names_both_keys_and_sheds_esc_by_width() {
+        let full = "Enter finish anyway | Esc keep working";
+        assert_eq!(close_hint(200), full);
+        assert_eq!(close_hint(full.len() + 2), full);
+        assert_eq!(close_hint(full.len() + 1), "Enter finish anyway");
+        for cols in 1..=60 {
+            let text = close_hint(cols);
+            assert!(text.is_ascii() && text.starts_with("Enter finish anyway"));
+            assert!(
+                text.len() + 2 <= cols || text == "Enter finish anyway",
+                "{cols}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_blocked_close_hint_names_the_way_out_and_the_cancel() {
+        let full = "Clear the message to answer the held close | Esc cancels the run";
+        assert_eq!(close_blocked_hint(200), full);
+        assert_eq!(close_blocked_hint(full.len() + 2), full);
+        assert!(close_blocked_hint(full.len() + 1).is_ascii());
+        assert!(!close_blocked_hint(full.len() + 1).contains("Esc"));
     }
 
     #[test]

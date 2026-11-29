@@ -1222,6 +1222,14 @@ impl Chats {
         }
     }
 
+    /// The user finished the held close of `pane`'s run anyway
+    /// (`RunManager::close`).
+    pub fn close(&self, pane: PaneId, run: RunId) {
+        if let Some(orchestra) = self.orchestra.as_ref() {
+            orchestra.close(pane, run);
+        }
+    }
+
     /// Cancels worker `worker` of run `run` of `pane` (the cancel tool's
     /// path, `RunManager::cancel_worker`); a run or a worker that is gone is
     /// a no-op, its rows having said so.

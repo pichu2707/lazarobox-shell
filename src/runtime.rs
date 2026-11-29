@@ -2100,6 +2100,11 @@ impl Panes {
                         chats.gates_off(pane, run);
                     }
                 }
+                Effect::OrchClose { pane, run } => {
+                    if let Some(chats) = self.chats.as_ref() {
+                        chats.close(pane, run);
+                    }
+                }
                 Effect::OrchCancelWorker { pane, run, worker } => {
                     if let Some(chats) = self.chats.as_ref() {
                         if chats.orchestrates() {

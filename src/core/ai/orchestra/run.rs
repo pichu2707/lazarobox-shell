@@ -9,6 +9,7 @@ use super::brief::{Brief, BriefError};
 use super::changes::{Change, ChangeLedger, Disclosure};
 use super::claims::Audit;
 use super::commands::{Commands, Ran};
+use super::evidence::{CLOSE_KEYS, Evidence as Tests, evidence as tests_of, is_test};
 use super::feature::{FeatureDoc, FeatureError};
 use super::judge::{self, Standard, standard};
 use super::ledger::{
@@ -113,6 +114,10 @@ pub enum NextTurn {
         step: Step,
         written: Option<&'static str>,
     },
+    /// Nothing is pending but the run applied a change and no test passed
+    /// after it: the run stays open for the user's Enter or Esc (J13). It
+    /// spends no turn; [`Run::hold_line`] says why.
+    Hold,
 }
 
 /// What the runtime knows about how an orchestrator turn ended.
@@ -226,6 +231,9 @@ const CALLS_AS_TEXT: &str = "lazarobox: this worker changed no file, and its rep
 pub const EXTRA_PREFIX: &str = "lazarobox: brief extra fields: ";
 
 /// What lazarobox says before the check of a handoff, outside the wrapper.
+/// Most test commands the run keeps.
+const MAX_TESTS: usize = 8;
+
 const CHECK_PREFIX: &str = "lazarobox: handoff check: ";
 
 /// What lazarobox says before the result of a worker that called
@@ -335,6 +343,20 @@ pub struct Run {
     /// The steps already re-asked once (the answer gate): a user reply never
     /// clears it, so a spent step waits instead of looping.
     reasked: Vec<Step>,
+    /// Counts the commands run and the batches applied, so their order is
+    /// known (S4, D15).
+    seq: u64,
+    /// The `seq` of the last batch the user applied.
+    last_apply: Option<u64>,
+    /// The test commands of the run, newest last, apart from each worker's
+    /// own `Commands` so a busy worker cannot push a test out.
+    tests: VecDeque<(u64, Ran)>,
+    /// Every path the user applied, once each.
+    applied_paths: Vec<String>,
+    /// The summary of a `finish` the tests gap refused, kept for the user's Enter.
+    pending_summary: Option<String>,
+    /// The user chose to finish with the tests gap standing.
+    confirmed: bool,
 }
 
 impl Run {
@@ -360,6 +382,12 @@ impl Run {
             last_gate: None,
             spawn_target: Step::Implement,
             reasked: Vec::new(),
+            seq: 0,
+            last_apply: None,
+            tests: VecDeque::new(),
+            applied_paths: Vec::new(),
+            pending_summary: None,
+            confirmed: false,
         }
     }
 
@@ -719,6 +747,13 @@ impl Run {
     /// Worker `id` called a command that reached the user's ask, and it
     /// ended as `ran` says (W6).
     pub fn ran(&mut self, id: WorkerId, ran: Ran) {
+        self.seq += 1;
+        if is_test(&ran.command) {
+            self.tests.push_back((self.seq, ran.clone()));
+            if self.tests.len() > MAX_TESTS {
+                self.tests.pop_front();
+            }
+        }
         if let Some(slot) = self.slots.get_mut(index(id)) {
             slot.commands.ran(ran);
         }
@@ -851,6 +886,17 @@ impl Run {
     /// The user's batch review applied a batch holding `paths` that worker
     /// `id` proposed.
     pub fn applied(&mut self, id: WorkerId, paths: &[String]) {
+        if !paths.is_empty() {
+            self.seq += 1;
+            self.last_apply = Some(self.seq);
+            // The user's choice covered the batches before this one.
+            self.confirmed = false;
+            for path in paths {
+                if !self.applied_paths.contains(path) {
+                    self.applied_paths.push(path.clone());
+                }
+            }
+        }
         if let Some(slot) = self.slots.get_mut(index(id)) {
             slot.ledger.applied(paths);
             for (path, count) in std::mem::take(&mut slot.counted) {
@@ -1671,10 +1717,44 @@ impl Run {
             self.finish_warned.extend(missing.iter().copied());
             return Err(FinishError::Missing(missing));
         }
+        if let Some(line) = self.hold_line() {
+            self.pending_summary = Some(summary.to_owned());
+            return Err(FinishError::Evidence(line));
+        }
         let built = self.fallbacks();
         self.summary = Some(summary.to_owned());
         self.state = RunState::Finished;
         Ok(built)
+    }
+
+    fn tests_evidence(&self) -> Tests {
+        tests_of(self.last_apply, &self.tests, &self.applied_paths)
+    }
+
+    /// The line that holds the close while a batch was applied and no test
+    /// passed after it, with the two keys; `None` when nothing holds it or the
+    /// user finished anyway (J13, J15).
+    pub fn hold_line(&self) -> Option<String> {
+        let hold = self.tests_evidence().hold().filter(|_| !self.confirmed)?;
+        Some(format!("{hold} \u{b7} {CLOSE_KEYS}"))
+    }
+
+    /// The user pressed Enter on the held close: the run finishes anyway.
+    /// Returns the summary the refused `finish` kept.
+    pub fn confirm_close(&mut self) -> Option<String> {
+        self.confirmed = true;
+        self.pending_summary.take()
+    }
+
+    /// The close the user confirmed did not finish the run: it holds again.
+    pub fn unconfirm_close(&mut self) {
+        self.confirmed = false;
+    }
+
+    /// The tests line of the close report: a pass, the docs-only exemption,
+    /// or what the user finished without. `None` when nothing was applied.
+    pub fn tests_note(&self) -> Option<String> {
+        self.tests_evidence().note(self.confirmed)
     }
 
     /// The orchestrator turn ended. A run still `Open` with a worker queued or
@@ -1735,6 +1815,9 @@ impl Run {
                 step,
                 written: end.written,
             };
+        }
+        if self.state == RunState::Open && !pending && self.hold_line().is_some() {
+            return NextTurn::Hold;
         }
         if self.state != RunState::Open || !pending {
             return NextTurn::Settle;
