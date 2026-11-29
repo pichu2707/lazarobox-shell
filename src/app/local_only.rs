@@ -28,7 +28,7 @@ impl App {
             {
                 compactions.push((id, engine.to_owned()));
             }
-            if chat.orch_run().is_some() {
+            if chat.orch_run().is_some() || chat.orch_turn_in_flight() {
                 runs.push(id);
             }
         }
@@ -72,15 +72,22 @@ impl App {
             return Vec::new();
         };
         chat.set_usage_config(self.ai.usage().clone());
-        let run = chat.orch_run().is_some();
+        let run = chat.orch_run().is_some() || chat.orch_turn_in_flight();
+        let engine = chat.in_flight_target().0.to_owned();
         if chat.cancel() != Follow::CancelEngine {
             return Vec::new();
         }
         let mut effects = self.store_effects(id);
-        if run {
-            effects.push(Effect::ChatStopTurn(id));
-        } else {
-            effects.extend(self.cancel_chat(id));
+        // As a cancel ends the turn: the tool session and the auto-run slots
+        // go. With a run the turn stops alone and the run goes on.
+        for effect in self.cancel_chat(id) {
+            effects.push(match effect {
+                Effect::ChatCancel(pane) if run => Effect::ChatStopTurn {
+                    pane,
+                    engine: engine.clone(),
+                },
+                effect => effect,
+            });
         }
         effects
     }

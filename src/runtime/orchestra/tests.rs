@@ -999,6 +999,85 @@ async fn a_retry_after_the_save_on_a_cloud_worker_is_refused() {
     assert_eq!(status, Some(Some(WorkerStatus::Refused)));
 }
 
+const KEPT: &str = "run kept: its local workers go on; it ends when they finish, because the coordinator claude is off while local only is on";
+const ENDED_LINE: &str = "run ended: the coordinator claude is off while local only is on; the worker results are in the transcript";
+
+fn said_notice(events: &[OrchestraEvent], line: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, OrchestraEvent::Notice { text } if text == line))
+}
+
+// local-only-mode [S4]: a stopped coordinator turn leaves the run waiting for
+// its local workers only, then it ends and says so.
+#[tokio::test]
+async fn a_run_whose_coordinator_was_stopped_ends_when_its_workers_finish() {
+    let mut lab = lab(Script::Hang);
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    lab.manager.coordinator_stopped(pane(), "claude");
+    let events = lab.sent();
+    assert!(said_notice(&events, KEPT), "{events:?}");
+    assert!(lab.manager.is_live(pane(), run), "the worker still runs");
+    let key = WorkerKey {
+        run,
+        worker: WorkerId(1),
+    };
+    let done = WorkerEvent::Done { text: "ok".into() };
+    lab.manager.finish(pane(), key, Some(vec![done]));
+    let events = lab.sent();
+    assert!(said_notice(&events, ENDED_LINE), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, OrchestraEvent::Ended { .. })),
+        "{events:?}"
+    );
+    assert!(!lab.manager.is_live(pane(), run));
+}
+
+#[tokio::test]
+async fn a_run_with_no_worker_left_ends_at_once_when_its_coordinator_is_stopped() {
+    let mut lab = lab(Script::Hang);
+    let (run, _handle) = lab.start_open(codex_review());
+    lab.manager.coordinator_stopped(pane(), "claude");
+    let events = lab.sent();
+    assert!(said_notice(&events, ENDED_LINE), "{events:?}");
+    assert!(!said_notice(&events, KEPT), "{events:?}");
+    assert!(!lab.manager.is_live(pane(), run));
+}
+
+// local-only-mode [S4]: the sweep never launches a queued cloud worker just
+// before cancelling it.
+#[tokio::test]
+async fn the_sweep_launches_no_queued_cloud_worker() {
+    let mut lab = lab(Script::Hang);
+    let scope = OrchScope {
+        limits: RunLimits {
+            parallel: 1,
+            ..RunLimits::default()
+        },
+        ..lab.scope(codex_review(), &[])
+    };
+    let (_run, handle) = lab.begin(scope).unwrap();
+    handle.call(spawn(Task::Review, "one")).await;
+    handle.call(spawn(Task::Review, "two")).await;
+    lab.seen.first().await;
+    let _ = lab.sent();
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = lab.sent().into_iter().any(|e| {
+        matches!(&e, OrchestraEvent::Worker(row)
+            if row.id == WorkerId(2) && row.status == WorkerStatus::Running)
+    });
+    assert!(
+        !started,
+        "the queued worker was promoted before it was cancelled"
+    );
+}
+
 /// The nonce of a wrapped text.
 fn nonce_of(text: &str) -> String {
     let start = text.find("id=\"").unwrap() + 4;

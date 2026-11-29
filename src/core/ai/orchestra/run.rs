@@ -1915,7 +1915,9 @@ impl Run {
         // does not run a cloud worker the mode turned off.
         let barred = matches!(
             self.roster.get(slot.spec.task),
-            Availability::LocalOnly { .. }
+            Availability::LocalOnly { engine, model }
+                if *engine == slot.spec.engine
+                    && model.as_ref().is_none_or(|m| slot.spec.model.as_deref() == Some(m.as_str()))
         );
         let refusal = if reresolve || barred || slot.status == WorkerStatus::Refused {
             let (task, prompt) = (slot.spec.task, slot.spec.prompt.clone());

@@ -554,6 +554,9 @@ struct Live {
     /// The orchestrator turn that started the run is over: the run ends once
     /// it has nothing left to do (see [`RunManager::turn_ended`]).
     turn_over: bool,
+    /// The engine of a coordinator turn that local only stopped: the run ends
+    /// when its workers do, and says why.
+    coordinator_off: Option<String>,
     /// The run waits for the user's reply: a spawn gate refusal stood when its
     /// turn ended with nothing pending (W3, option B). Cleared by the reply.
     waiting: bool,
@@ -779,6 +782,7 @@ impl RunManager {
             review: review::State::default(),
             judges: None,
             turn_over: false,
+            coordinator_off: None,
             waiting: false,
             told_undelegated: false,
             told_tests: false,
@@ -830,6 +834,7 @@ impl RunManager {
             live.approver = scope.approver;
             live.pending = scope.pending;
             live.turn_over = false;
+            live.coordinator_off = None;
             // The reply starts clean: a refusal that stood is not carried, and
             // a new one makes the run wait again.
             if std::mem::take(&mut live.waiting) {
@@ -1110,6 +1115,12 @@ impl RunManager {
         };
         if let Some(mut live) = done {
             self.say_tests(pane, &mut live);
+            if let Some(engine) = live.coordinator_off.take() {
+                let text = format!(
+                    "run ended: the coordinator {engine} is off while local only is on; the worker results are in the transcript"
+                );
+                self.send(pane, OrchestraEvent::Notice { text });
+            }
             self.end(pane, live);
         }
     }
@@ -1748,6 +1759,30 @@ impl RunManager {
         outcome
     }
 
+    /// The orchestrator turn of `pane` was stopped (local only refuses its
+    /// engine) and its task aborted, so it never reports its end. The run is
+    /// driven as a turn that ended with no continuation: it ends once its
+    /// workers have, and says so; a new turn on a local engine takes it over.
+    pub fn coordinator_stopped(self: &Arc<Self>, pane: PaneId, engine: &str) {
+        let run = {
+            let mut runs = lock(&self.runs);
+            let Some(live) = runs.get_mut(&pane) else {
+                return;
+            };
+            live.turn_over = true;
+            live.waiting = false;
+            live.coordinator_off = Some(engine.to_owned());
+            live.run.id()
+        };
+        self.settle(pane, run);
+        if self.is_live(pane, run) {
+            let text = format!(
+                "run kept: its local workers go on; it ends when they finish, because the coordinator {engine} is off while local only is on"
+            );
+            self.send(pane, OrchestraEvent::Notice { text });
+        }
+    }
+
     /// Local only was turned on: the live run of `pane` takes `roster` for
     /// every worker, retry and judge it starts from now on, and its queued and
     /// running workers on an engine `refused` names are cancelled, each with a
@@ -1763,7 +1798,7 @@ impl RunManager {
             return;
         };
         live.run.set_roster(roster);
-        let stale: Vec<WorkerId> = (1..)
+        let mut stale: Vec<(WorkerId, bool)> = (1..)
             .map_while(|n| live.run.status(WorkerId(n)).map(|s| (WorkerId(n), s)))
             .filter(|(_, status)| matches!(status, WorkerStatus::Queued | WorkerStatus::Running))
             .filter(|(id, _)| {
@@ -1771,9 +1806,12 @@ impl RunManager {
                     .spec(*id)
                     .is_some_and(|spec| refused(&spec.engine, spec.model.as_deref()))
             })
-            .map(|(id, _)| id)
+            .map(|(id, status)| (id, status == WorkerStatus::Running))
             .collect();
-        for id in stale {
+        // Queued ones first: ending a running worker promotes the next queued
+        // one, which must not be a worker about to be cancelled.
+        stale.sort_by_key(|&(_, running)| running);
+        for (id, _) in stale {
             if self.cancel_in(pane, live, id) == CancelOutcome::Cancelled {
                 let text = format!("worker {}: stopped: local only is on", id.0);
                 self.send(pane, OrchestraEvent::Notice { text });

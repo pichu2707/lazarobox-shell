@@ -234,7 +234,10 @@ fn a_cloud_coordinator_turn_stops_alone_and_the_run_with_its_local_worker_lives(
     assert!(chat_of(&a).orch_run().is_some());
     let effects = save(&mut a, true);
     assert!(
-        effects.contains(&Effect::ChatStopTurn(chat_id())),
+        effects.contains(&Effect::ChatStopTurn {
+            pane: chat_id(),
+            engine: "claude".into()
+        }),
         "{effects:?}"
     );
     assert!(
@@ -295,4 +298,22 @@ fn a_summary_on_a_cloud_model_is_stopped() {
     );
     assert_eq!(chat_of(&a).phase(), Phase::Idle);
     assert!(said(&a, NOTICE));
+}
+
+// S2: an orchestrator turn whose first run event has not reached the app is
+// refreshed and stopped as a run turn too: the run manager may already hold it.
+#[test]
+fn an_orchestrator_turn_with_no_run_event_yet_is_refreshed_and_stopped_alone() {
+    let (mut a, _turn) = super::orchestra_run::running();
+    assert!(chat_of(&a).orch_run().is_none());
+    let effects = save(&mut a, true);
+    assert_eq!(refreshed(&effects).len(), 1, "{effects:?}");
+    assert!(
+        effects.contains(&Effect::ChatStopTurn {
+            pane: chat_id(),
+            engine: "claude".into()
+        }),
+        "{effects:?}"
+    );
+    assert!(!effects.contains(&Effect::ChatCancel(chat_id())));
 }
