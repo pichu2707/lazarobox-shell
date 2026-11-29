@@ -110,6 +110,10 @@ pub fn guidance(availability: &Availability) -> Option<String> {
         Availability::Unassigned => {
             "No engine assigned to chat: open the menu with Ctrl+Space m".to_owned()
         }
+        Availability::LocalOnly { engine, .. } => format!(
+            "{engine}: cloud engine, not used while local only is on: \
+             pick a local engine in the menu (Ctrl+Space m)"
+        ),
         Availability::Checking => "checking engines…".to_owned(),
         Availability::Undetected { engine, status } => format!(
             "{engine}: {status}; start or install it, then refresh from the menu \
@@ -422,6 +426,20 @@ mod tests {
                  the sandbox did not block a test action; \
                  on this system use claude or Ollama for chat"
             )
+        );
+    }
+
+    #[test]
+    fn local_only_is_the_exact_line_and_never_says_how_to_turn_it_off() {
+        let text = guidance(&Availability::LocalOnly {
+            engine: s("claude"),
+            model: None,
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "claude: cloud engine, not used while local only is on: \
+             pick a local engine in the menu (Ctrl+Space m)"
         );
     }
 

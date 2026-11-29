@@ -720,3 +720,43 @@ fn a_compaction_run_that_reported_usage_is_recorded_with_history_on() {
         .collect();
     assert_eq!(roles, vec!["compaction".to_owned()]);
 }
+
+// local-only-mode, Compaction and summary: a cloud `summarize` engine is
+// refused, so no run goes out and the chat turns still end.
+#[test]
+fn local_only_refuses_a_cloud_summarize_engine_and_starts_no_run() {
+    let cloud = |local_only: bool| {
+        let mut config = ai(true);
+        config.set(
+            Task::Summarize,
+            Assignment {
+                engine: Some("claude".into()),
+                model: Some("sonnet".into()),
+            },
+        );
+        config.set_local_only(local_only);
+        let mut a = app(true, None).with_ai(config);
+        a.update(AppEvent::EnginesDetected(Detection {
+            engines: ["ollama", "claude"]
+                .map(|id| EngineState {
+                    id,
+                    status: Status::Available,
+                    models: vec!["llama3:8b".to_owned()],
+                    version: None,
+                    model_labels: Vec::new(),
+                    diagnostics: Default::default(),
+                    binary: None,
+                })
+                .to_vec(),
+            ..Default::default()
+        }));
+        a
+    };
+    let (_, request) = until_compaction(&mut cloud(false));
+    assert_eq!(request.engine, "claude", "control: the run goes to claude");
+    let mut a = cloud(true);
+    for _ in 0..14 {
+        let (end, _) = exchange(&mut a, 1_000);
+        assert!(compaction_of(&end).is_none(), "{end:?}");
+    }
+}

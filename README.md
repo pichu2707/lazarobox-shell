@@ -43,11 +43,11 @@ Built for teams that care where their data goes. **Today it is a choice, not a l
 - **No telemetry:** lazarobox does not send usage data. On its own it makes few network calls: the version check on crates.io and, when installing llama-server, the search for a newer build; `[updates] check = false` turns off both (see "Update notices"). In addition, when detecting engines, if you have `codex` or `claude` installed it asks them for the list of models on your account, and that query may connect to their provider. Only when you link Search Console with the lazarobox client, a `GET` to `www.javilazaro.es` that reveals your IP address and the lazarobox version (`User-Agent` header); nothing else. After five days of chat use, if you have `gh` signed in, a query with your `gh` to the GitHub API to find out whether you have already starred the repository; the star is only sent if you press `g`, and `[notices] star = false` turns it off (see "Asking for a star").
 - **Tools off until you turn them on:** the model only reads files, panes or Git if you enable that family of tools. With a cloud engine, reading a file, a diff or the list of panes asks for permission first; reading a pane's screen or running a command always asks, with any engine. Known secrets (`sk-…` keys, `Bearer …`) are redacted in what the tools return.
 - **CLIs in the jail:** codex and gemini are only launched inside the jail (Landlock on Linux, Seatbelt on macOS). claude uses it when available and warns once when it runs without it.
+- **Local-only mode (`[ai] local_only = true`):** a choice you make by editing `config.toml`, not a lock: nobody but you turns it on or off, and a system policy that locks it is planned ([#659](https://github.com/pichu2707/lazarobox-shell/issues/659)). While it is on, every task (chat, compaction, `Prefix s`, the orchestrator and its workers, resuming a run) refuses the cloud engines (claude, codex, gemini, opencode) and says so; it never picks another engine and never changes your assignments. The status bar starts its right-hand side with `local only · `. A value that is not `true` or `false` counts as `true`, and so does a `config.toml` that fails to parse but mentions `local_only`; both are reported at start, so a typo never opens the cloud. A `local_only` key outside `[ai]` is reported and does nothing, and a config file that cannot be read at all (a permissions error, for example) starts with the mode off. "Local" means an engine that answers on `127.0.0.1`; a port you forward to another machine still counts as local, and that is your decision. This first version only refuses the cloud engines: the other calls above (update check, model listings of `codex` and `claude`, GitHub tools, your MCP servers) still run, and later changes turn the automatic ones off. It is read from 1.42.0; a build from 1.11.0 up to that one reports `config: unknown key: ai.local_only` and does not enforce it, and older builds ignore it in silence.
 - **The right model for each task:** each task (chat, summaries, orchestrator) can have its own engine and model, local or commercial, and they are changed from the menu.
 
 **Planned, not available yet:**
 
-- a strict local mode that prevents using cloud engines ([#657](https://github.com/pichu2707/lazarobox-shell/issues/657));
 - a per-project engine policy, "local only" or "cloud allowed" ([#658](https://github.com/pichu2707/lazarobox-shell/issues/658));
 - settings that an administrator can lock so the user cannot change them ([#659](https://github.com/pichu2707/lazarobox-shell/issues/659));
 - team sync with your company's cloud ([#570](https://github.com/pichu2707/lazarobox-shell/issues/570)).
@@ -760,6 +760,7 @@ Picker and `Tab` notices in `/cd`: `still looking for folders` (candidates are s
 ```toml
 [ai]
 notify = "auto"
+# local_only = false
 ```
 
 The old values still work: `true` is equivalent to `"auto"` and `false` to `"off"`. The bell alone depends on each terminal (yours may have the sound off, or tmux / zellij may filter it), which is why the desktop notification exists.
@@ -1724,6 +1725,7 @@ An index of what each feature can do and where it is explained. To report a vuln
 | The AI CLIs' jail | Landlock (Linux): limits reading, writing, execution and ports of claude, codex and gemini | [CLI engines](#cli-engines-claude-codex-and-gemini) |
 | Your own MCP servers | Your code with your variables; each call asks for `y` | [Your own MCP servers](#your-own-mcp-servers-aimcpservers) |
 | engram memory | Optional; notes leave `chat.db` and any local process reads them | [Project memory (engram)](#project-memory-engram) |
+| Cloud engines | In local-only mode (`[ai] local_only = true`, your choice) every task refuses claude, codex, gemini and opencode; other outbound calls are not covered yet | [Your data](#-your-data-what-leaves-your-machine) |
 | Update check | One HTTPS request to crates.io; turned off with `check = false` | [Update notices](#-update-notices-updates) |
 | Star notice | One read to the GitHub API with your `gh`; the star only with your `g`; turned off with `[notices] star = false` | [Asking for a star](#-asking-for-a-star-notices) |
 

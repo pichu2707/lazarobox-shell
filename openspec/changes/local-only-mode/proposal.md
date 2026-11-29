@@ -207,9 +207,13 @@ They are processes the user declared, outside the jail (spawn.rs:8-12, per opens
 
 **Recommendation: (a).** The menu row follows in S2.
 
+**Decided (owner, 2026-11-29): (a).** S1 as listed, with the status segment.
+
 ### Q6 A wrong value of `local_only`
 
 - **(a) Fail closed:** `local_only = "yes"` or `1` counts as on, with the problem `ai.local_only: expected true or false (local only is on until this is fixed)`. + The user clearly meant on; a privacy switch must not open by a typo. − Unlike the other boolean keys, which fall back to their default.
 - **(b) Default (off), with the problem.** + Consistent with `ai.notify`. − A typo silently allows the cloud (only the notice warns).
 
 **Recommendation: (a).**
+
+**Decided (owner, 2026-11-29): (a).** A wrong value fails closed.

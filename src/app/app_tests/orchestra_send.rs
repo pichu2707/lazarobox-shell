@@ -474,3 +474,44 @@ fn a_draft_in_an_orchestrator_turn_opens_the_filled_form_at_its_end() {
     let form = a.menu().and_then(|m| m.feedback_form());
     assert_eq!(form.map(|f| f.title()), Some("A title".to_owned()));
 }
+
+const CLAUDE_REFUSED: &str = "claude: cloud engine, not used while local only is on: \
+     pick a local engine in the menu (Ctrl+Space m)";
+
+// local-only-mode, Chat on a cloud CLI: nothing starts, the text stays in the
+// composer and the guidance names the engine.
+#[test]
+fn local_only_keeps_a_cloud_chat_message_in_the_composer() {
+    let mut ai = orch_ai();
+    assign(&mut ai, Task::Chat, "claude", Some("sonnet"));
+    ai.set_local_only(true);
+    let before = ai.clone();
+    let mut a = orch_app_with(ai);
+    let effects = ask(&mut a, "hello");
+    assert_eq!(sends(&effects), 0, "{effects:?}");
+    assert_eq!(a.chat_guidance(chat_id()).as_deref(), Some(CLAUDE_REFUSED));
+    assert_eq!(composer(&a), "hello");
+    assert_eq!(chat_of(&a).messages().count(), 0);
+    assert_eq!(a.ai(), &before, "assignments unchanged");
+}
+
+// local-only-mode, Orchestrator: the ORCH turn on claude is refused.
+#[test]
+fn local_only_refuses_the_orchestrator_turn_on_a_cloud_engine() {
+    let mut ai = orch_ai();
+    ai.set_local_only(true);
+    let mut a = orch_app_with(ai);
+    toggle(&mut a);
+    let effects = ask(&mut a, "plan it");
+    assert_eq!(sends(&effects), 0, "{effects:?}");
+    assert_eq!(a.chat_guidance(chat_id()).as_deref(), Some(CLAUDE_REFUSED));
+    assert_eq!(composer(&a), "plan it");
+}
+
+// Off by default: the same setup sends.
+#[test]
+fn local_only_off_sends_the_orchestrator_turn_as_before() {
+    let mut a = orch_app_with(orch_ai());
+    toggle(&mut a);
+    assert_eq!(sends(&ask(&mut a, "plan it")), 1);
+}

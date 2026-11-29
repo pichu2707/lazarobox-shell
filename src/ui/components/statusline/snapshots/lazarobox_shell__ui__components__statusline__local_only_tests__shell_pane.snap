@@ -1,0 +1,5 @@
+---
+source: src/ui/components/statusline/local_only_tests.rs
+expression: shell
+---
+ ◐ TERMINAL  /srv/app                                                local only · zsh · today: 1234 tok · mem: ready

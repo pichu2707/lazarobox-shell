@@ -43,11 +43,11 @@ Pensado para equipos a los que les importa dónde van sus datos. **Hoy es una el
 - **Sin telemetría:** lazarobox no envía datos de uso. Por su cuenta hace pocas llamadas de red: la comprobación de versión en crates.io y, al instalar llama-server, la búsqueda de una compilación más nueva; `[updates] check = false` apaga las dos (ver «Avisos de actualización»). Además, al detectar los motores, si tienes `codex` o `claude` instalados les pide la lista de modelos de tu cuenta, y esa consulta puede conectar con su proveedor. Solo cuando enlazas Search Console con el cliente de lazarobox, un `GET` a `www.javilazaro.es` que revela tu dirección IP y la versión de lazarobox (cabecera `User-Agent`); nada más. Tras cinco días de uso del chat, si tienes `gh` con sesión iniciada, una consulta con tu `gh` a la API de GitHub para saber si ya diste una estrella al repositorio; la estrella solo se envía si pulsas `g`, y `[notices] star = false` lo apaga (ver «Pedir una estrella»).
 - **Herramientas apagadas hasta que las activas:** el modelo solo lee archivos, paneles o Git si activas esa familia de herramientas. Con un motor en la nube, leer un archivo, un diff o la lista de paneles pide permiso antes; leer la pantalla de un panel o ejecutar un comando lo pide siempre, con cualquier motor. Los secretos conocidos (claves `sk-…`, `Bearer …`) se redactan en lo que devuelven las herramientas.
 - **CLIs en la jaula:** codex y gemini solo se lanzan dentro de la jaula (Landlock en Linux, Seatbelt en macOS). claude la usa cuando está disponible y avisa una vez cuando corre sin ella.
+- **Modo solo local (`[ai] local_only = true`):** una elección que haces editando `config.toml`, no un bloqueo: solo tú lo activas o lo desactivas, y una política de sistema que lo bloquee está planificada ([#659](https://github.com/pichu2707/lazarobox-shell/issues/659)). Mientras está activo, cada tarea (chat, compactación, `Prefix s`, el orquestador y sus trabajadores, reanudar una ejecución) rechaza los motores en la nube (claude, codex, gemini, opencode) y lo dice; nunca elige otro motor ni cambia tus asignaciones. La barra de estado empieza su lado derecho con `local only · `. Un valor que no sea `true` ni `false` cuenta como `true`, y también un `config.toml` que no se puede interpretar pero menciona `local_only`; ambos se avisan al arrancar, así que un error de escritura nunca abre la nube. Una clave `local_only` fuera de `[ai]` se avisa y no hace nada, y un archivo de configuración que no se puede leer en absoluto (un error de permisos, por ejemplo) arranca con el modo desactivado. «Local» es un motor que responde en `127.0.0.1`; un puerto que reenvías a otra máquina sigue contando como local, y esa decisión es tuya. Esta primera versión solo rechaza los motores en la nube: las demás llamadas de arriba (comprobación de versión, lista de modelos de `codex` y `claude`, herramientas de GitHub, tus servidores MCP) siguen activas, y cambios posteriores apagan las automáticas. Se lee desde la 1.42.0; una versión desde la 1.11.0 hasta esa avisa `config: unknown key: ai.local_only` y no lo aplica, y las anteriores lo ignoran sin avisar.
 - **El modelo adecuado para cada tarea:** cada tarea (chat, resúmenes, orquestador) puede tener su propio motor y modelo, locales o comerciales, y se cambian desde el menú.
 
 **Planificado, todavía no disponible:**
 
-- un modo local estricto que impide usar motores en la nube ([#657](https://github.com/pichu2707/lazarobox-shell/issues/657));
 - una política de motor por proyecto, «solo local» o «nube permitida» ([#658](https://github.com/pichu2707/lazarobox-shell/issues/658));
 - ajustes que un administrador puede bloquear para que el usuario no los cambie ([#659](https://github.com/pichu2707/lazarobox-shell/issues/659));
 - sincronización de equipo con la nube de tu empresa ([#570](https://github.com/pichu2707/lazarobox-shell/issues/570)).
@@ -760,6 +760,7 @@ Avisos del selector y de `Tab` en `/cd`: `still looking for folders` (aún se bu
 ```toml
 [ai]
 notify = "auto"
+# local_only = false
 ```
 
 Los valores antiguos siguen valiendo: `true` equivale a `"auto"` y `false` a `"off"`. La campana sola depende de cada terminal (el tuyo puede tener el sonido apagado, o tmux / zellij pueden filtrarla), por eso existe la notificación de escritorio.
@@ -1724,6 +1725,7 @@ Un índice de qué puede hacer cada función y dónde está explicado. Para avis
 | La jaula de los CLIs de IA | Landlock (Linux): limita lectura, escritura, ejecución y puertos de claude, codex y gemini | [Motores CLI](#motores-cli-claude-codex-y-gemini) |
 | Servidores MCP propios | Código tuyo con tus variables; cada llamada pide `y` | [Tus propios servidores MCP](#tus-propios-servidores-mcp-aimcpservers) |
 | Memoria de engram | Opcional; las notas salen de `chat.db` y las lee cualquier proceso local | [Memoria del proyecto (engram)](#memoria-del-proyecto-engram) |
+| Motores en la nube | En modo solo local (`[ai] local_only = true`, tu elección) cada tarea rechaza claude, codex, gemini y opencode; las demás llamadas de salida aún no están cubiertas | [Tus datos](#-tus-datos-qué-sale-de-tu-máquina) |
 | Comprobación de actualizaciones | Una petición HTTPS a crates.io; se apaga con `check = false` | [Avisos de actualización](#-avisos-de-actualización-updates) |
 | Aviso de estrella | Una lectura a la API de GitHub con tu `gh`; la estrella solo con tu `g`; se apaga con `[notices] star = false` | [Pedir una estrella](#-pedir-una-estrella-notices) |
 

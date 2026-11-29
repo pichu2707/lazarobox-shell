@@ -567,3 +567,17 @@ fn the_next_send_reserves_the_external_tools_the_last_turn_reported() {
     let expected = format!("context {}%", (4 + tools_reserve() + 5_000) * 100 / 10_000);
     assert!(line.contains(&expected), "{line}");
 }
+
+#[test]
+fn local_only_starts_the_right_side_of_the_real_status_row() {
+    let mut ai = ollama();
+    ai.set_local_only(true);
+    let mut app = App::new(COLS, ROWS)
+        .with_env(Some("/bin/zsh"), None, "/srv/app".into())
+        .with_ai(ai);
+    app.update(AppEvent::EnginesDetected(ready_detection()));
+    prefixed(&mut app, "c");
+    let line = status(&app);
+    assert!(line.contains("local only · ollama › llama3:8b"), "{line}");
+    assert!(!status(&chat_app()).contains("local only"));
+}

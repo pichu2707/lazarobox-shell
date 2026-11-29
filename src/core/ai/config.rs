@@ -509,6 +509,12 @@ impl ReviewAlways {
     }
 }
 
+/// Who decides the value of `local_only`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LocalOnlySource {
+    User,
+}
+
 /// The saved AI choice of every task. `None` means unset (a missing key or
 /// `""`). The profile, the context flag and the memory table ride along:
 /// they live under `[ai]` too.
@@ -519,6 +525,7 @@ pub struct AiConfig {
     context: bool,
     notify: NotifyMode,
     notify_sound: bool,
+    local_only: bool,
     tool_mark: GlyphMode,
     usage: UsageConfig,
     tools: bool,
@@ -638,6 +645,7 @@ impl Default for AiConfig {
             context: true,
             notify: NotifyMode::Off,
             notify_sound: true,
+            local_only: false,
             tool_mark: GlyphMode::Auto,
             usage: UsageConfig::default(),
             tools: true,
@@ -706,6 +714,23 @@ impl AiConfig {
 
     pub fn set_notify_sound(&mut self, sound: bool) {
         self.notify_sound = sound;
+    }
+
+    /// Whether local-only mode is on (`[ai] local_only`): no cloud engine is
+    /// used for any task. The one place the rest of the code reads the mode,
+    /// so a later system policy can decide its value.
+    pub fn local_only(&self) -> bool {
+        self.local_only
+    }
+
+    /// Where the value of [`Self::local_only`] comes from. Always the user
+    /// today; a system policy adds a second source.
+    pub fn local_only_source(&self) -> LocalOnlySource {
+        LocalOnlySource::User
+    }
+
+    pub fn set_local_only(&mut self, on: bool) {
+        self.local_only = on;
     }
 
     /// What is shown about token use and how dollars are labelled
@@ -1043,6 +1068,22 @@ fn read_notify_sound(section: &Table, problems: &mut Vec<String>) -> bool {
     }
 }
 
+/// Reads `local_only`: a missing key is `false`; a value that is not a
+/// boolean fails closed to `true` with a problem.
+fn read_local_only(section: &Table, problems: &mut Vec<String>) -> bool {
+    match section.get("local_only") {
+        None => false,
+        Some(Value::Boolean(on)) => *on,
+        Some(_) => {
+            problems.push(
+                "ai.local_only: expected true or false (local only is on until this is fixed)"
+                    .to_owned(),
+            );
+            true
+        }
+    }
+}
+
 /// Reads `tool_mark`: a missing key is `auto`; anything that is not an exact
 /// id falls back to `auto` with a problem.
 fn read_tool_mark(section: &Table, problems: &mut Vec<String>) -> GlyphMode {
@@ -1076,6 +1117,7 @@ fn read_tasks(table: &Table, problems: &mut Vec<String>) -> AiConfig {
     config.context = read_context(section, problems);
     config.notify = read_notify(section, problems);
     config.notify_sound = read_notify_sound(section, problems);
+    config.local_only = read_local_only(section, problems);
     config.tool_mark = read_tool_mark(section, problems);
     config.usage = usage::read(section, problems);
     let tasks = match section.get("tasks") {
@@ -1743,6 +1785,7 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
             "context",
             "notify",
             "notify_sound",
+            "local_only",
             "tool_mark",
             "tasks",
             "usage",
@@ -3140,6 +3183,52 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    // Spec (configuration): The local-only key.
+    #[test]
+    fn local_only_is_off_by_default_and_reads_a_boolean() {
+        assert!(!AiConfig::default().local_only());
+        for (text, want) in [
+            ("", false),
+            ("[ai]\n", false),
+            ("[ai]\nlocal_only = true\n", true),
+            ("[ai]\nlocal_only = false\n", false),
+        ] {
+            let (config, problems) = read_text(text);
+            assert_eq!(config.local_only(), want, "{text:?}");
+            assert_eq!(problems, Vec::<String>::new(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_local_only_fails_closed_with_the_exact_problem() {
+        for value in ["\"yes\"", "1", "0", "[false]", "{ a = 1 }"] {
+            let (config, problems) = read_text(&format!("[ai]\nlocal_only = {value}\n"));
+            assert!(config.local_only(), "{value}");
+            assert_eq!(
+                problems,
+                vec![
+                    "ai.local_only: expected true or false (local only is on until this is fixed)"
+                        .to_owned()
+                ],
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_only_is_a_known_key_and_its_source_is_the_user() {
+        let (config, problems) = read_text("[ai]\nlocal_only = true\n");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.local_only_source(), LocalOnlySource::User);
+        let mut table = Table::new();
+        let mut ai = Table::new();
+        ai.insert("local_only".to_owned(), Value::Boolean(true));
+        table.insert("ai".to_owned(), Value::Table(ai));
+        let mut problems = Vec::new();
+        note_unknown_ai_keys(&table, &mut problems);
+        assert_eq!(problems, Vec::<String>::new());
     }
 
     // Spec (configuration): `[ai.tools] enabled`, default and parse.

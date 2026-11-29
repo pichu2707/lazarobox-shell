@@ -751,3 +751,60 @@ fn the_model_rules_hold_for_every_task() {
         ready("claude", Some("custom-x"))
     );
 }
+
+fn local_only_cfg(task: Task, engine: Option<&str>, model: Option<&str>) -> AiConfig {
+    let mut c = cfg(task, engine, model);
+    c.set_local_only(true);
+    c
+}
+
+fn refused(engine: &str) -> Availability {
+    Availability::LocalOnly {
+        engine: engine.to_owned(),
+        model: None,
+    }
+}
+
+// Spec (local-only-mode): every cloud CLI is refused for every task, right
+// after `Unassigned`, before the adapter and detection checks.
+#[test]
+fn local_only_refuses_every_cloud_cli_for_every_task() {
+    for task in Task::ALL {
+        for engine in ["claude", "codex", "gemini", "opencode"] {
+            let c = local_only_cfg(task, Some(engine), Some("m"));
+            assert_eq!(
+                availability_for(task, &c, None, JAIL),
+                refused(engine),
+                "{task:?} {engine}"
+            );
+            let d = detected(vec![state(
+                CATALOG.iter().find(|e| e.id == engine).unwrap().id,
+                Status::Available,
+                &[],
+            )]);
+            assert_eq!(
+                availability_for(task, &c, Some(&d), NO_JAIL),
+                refused(engine),
+                "{task:?} {engine} detected"
+            );
+        }
+    }
+}
+
+#[test]
+fn local_only_keeps_unassigned_first_and_inherits_from_general() {
+    let c = local_only_cfg(Task::Chat, None, None);
+    assert_eq!(availability(&c, None, JAIL), Availability::Unassigned);
+    let c = local_only_cfg(Task::General, Some("codex"), Some("default"));
+    assert_eq!(availability(&c, None, JAIL), refused("codex"));
+}
+
+#[test]
+fn local_only_leaves_local_servers_as_they_are() {
+    let mut c = cfg(Task::Chat, Some("ollama"), Some("llama3:8b"));
+    let d = detected(vec![state("ollama", Status::Available, &["llama3:8b"])]);
+    let off = availability(&c, Some(&d), JAIL);
+    c.set_local_only(true);
+    assert_eq!(availability(&c, Some(&d), JAIL), off);
+    assert_eq!(off, ready("ollama", Some("llama3:8b")));
+}
