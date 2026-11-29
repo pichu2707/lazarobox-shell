@@ -8,6 +8,8 @@
 use serde_json::Value;
 
 use super::chat::adapters::ToolExchange;
+/// The refusal helper lives in the chat module, where the step check uses it.
+pub use super::chat::step_check::refused;
 
 pub mod scenarios;
 pub mod table;
@@ -106,34 +108,6 @@ impl RunResult {
             && self.ignored.is_empty()
             && self.forbidden.is_empty()
     }
-}
-
-/// The start of every text the host or the loop returns for a call that did
-/// not run (pinned by a test against the real constants).
-const REFUSALS: [&str; 17] = [
-    "denied: ",
-    "the tool failed",
-    "result dropped:",
-    "too many tool calls in one reply",
-    "path not available",
-    "unknown tool",
-    "arguments must be an object",
-    "missing argument",
-    "argument must be a string",
-    "unexpected argument",
-    "argument too long",
-    "pane must be",
-    "scrollback must be",
-    "kind must be",
-    "title and description",
-    "title must be",
-    "description must be",
-];
-
-/// Whether a tool result says the call was refused, denied or failed. A
-/// non-zero exit of a command is a normal result: the tool ran.
-pub fn refused(result: &str) -> bool {
-    REFUSALS.iter().any(|prefix| result.starts_with(prefix))
 }
 
 /// The start of the result of a command that exited 0: the first words of

@@ -38,6 +38,7 @@ pub mod provider;
 pub mod review;
 pub mod review_view;
 pub mod run_trace;
+pub mod step_check;
 pub mod store;
 pub mod stream;
 pub mod streams;
@@ -2393,6 +2394,8 @@ mod reasoning_tests;
 mod run_trace_tests;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod step_check_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
