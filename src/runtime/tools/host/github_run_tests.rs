@@ -1207,3 +1207,34 @@ async fn a_github_call_is_refused_while_local_only_is_on() {
     let (out, _) = one(&rig, list()).await;
     assert!(!out.is_error, "the mode off again lets it run");
 }
+
+/// Says `y` after turning local-only mode on: the user was still reading the
+/// ask when the mode came on.
+struct ModeComesOn(Arc<ToolHost>);
+
+impl Approver for ModeComesOn {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> futures::future::BoxFuture<'static, Answer> {
+        self.0.set_local_only(true);
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+// local-only-mode: a GitHub call that waited for `y` while the mode came on
+// is refused when it is answered, and `gh` never runs.
+#[tokio::test]
+async fn a_github_call_asked_before_local_only_came_on_is_refused_at_the_send() {
+    let rig = rig(Some(ORIGIN), LIST);
+    let (dispatch, mut rx) = rig.turn(Locality::Cloud, Arc::new(ModeComesOn(rig.host.clone())));
+    let out = dispatch.call(list()).await;
+    assert!(out.is_error, "{}", out.text);
+    assert!(
+        out.text
+            .contains("GitHub tools are off while local only is on"),
+        "{}",
+        out.text
+    );
+    assert!(rig.calls().is_empty(), "gh did not run: {:?}", rig.calls());
+    let (_, result) = shape(&drain(&mut rx));
+    let (status, _) = result.expect("a visible result");
+    assert_ne!(status, ToolStatus::Ok);
+}

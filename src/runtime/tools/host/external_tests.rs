@@ -681,3 +681,38 @@ async fn a_call_to_a_cloud_server_is_refused_while_local_only_is_on() {
         }
     }
 }
+
+/// Says `y` after turning local-only mode on.
+struct ModeComesOn(Arc<ToolHost>);
+
+impl Approver for ModeComesOn {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> futures::future::BoxFuture<'static, Answer> {
+        self.0.set_local_only(true);
+        futures::FutureExt::boxed(async { Decision::Sent.into() })
+    }
+}
+
+// local-only-mode: a call that waited for `y` while the mode came on is
+// refused when it is answered, and never reaches the cloud server.
+#[tokio::test]
+async fn a_call_asked_before_local_only_came_on_is_refused_at_the_send() {
+    let lab = lab();
+    let server = lab.server("fake", "echo", "pong");
+    let set = Arc::new(ExternalSet::start(&[&server], &lab.home, host_env, timeouts(WAIT)).await);
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
+    let host = ToolHost::new(Some(lab.home.clone().into()), None, None, Limits::default());
+    scope.approver = Arc::new(ModeComesOn(host.clone()));
+    assert!(scope.external.set(set).is_ok());
+    let out = host.dispatch(scope).call(call()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(
+        out.text
+            .contains("fake: MCP server not called: local only is on"),
+        "{}",
+        out.text
+    );
+    assert!(!lab.received("fake").contains("\"name\":\"echo\""));
+    let (_, _, status, _) = pair(&events(&mut rx));
+    assert_ne!(status, ToolStatus::Ok);
+}
