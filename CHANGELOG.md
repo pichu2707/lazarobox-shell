@@ -13,6 +13,7 @@ baseline.
 ### Added
 
 - **Local-only mode, menu row.** The Models tab ends with a `Local only` row (`off`/`on`) that edits `ai.local_only`; `s` writes only that key. While it is on in the menu, task rows whose engine is a cloud one end with ` · off: local only`, and the engine picker hides the cloud engines and ends with the note `cloud engines hidden: local only is on`. The popup is one row taller and the minimum height is now 18 rows.
+- **Local-only mode refuses Ollama cloud models.** While it is on, a task whose engine is `ollama` with a cloud model (a name ending in `-cloud` or tagged `cloud`, or a model the daemon lists with a `remote_host`) is refused like a cloud engine, with `ollama: <model> runs in Ollama's cloud, not used while local only is on: pick a local model in the menu (Ctrl+Space m)`. The Ollama model picker hides those models and ends with the note `Ollama cloud models hidden: local only is on`. A task with no model keeps its "no model" message, and other engines are never judged by a model name.
 
 ## [1.42.0] - 2026-11-29
 
