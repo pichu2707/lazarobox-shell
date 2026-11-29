@@ -797,7 +797,7 @@ A proposed write batch, and a `git_commit` review, MUST open as a full-pane view
 - THEN the screen is redrawn once more and the header reads `y ready`
 
 #### Scenario: The review owns the pane [auto, TestBackend]
-- GIVEN an open review in a pane with the AUTO badge or a scrolled transcript
+- GIVEN an open review in a pane with the RUN badge or a scrolled transcript
 - WHEN the pane renders and the wheel turns over it
 - THEN the badges do not cover the counter row, the wheel scrolls the review and never the transcript, and other mouse events do nothing
 - AND the keys row cuts from the right with `n reject` first, then `y`, then the scroll hints
@@ -834,22 +834,28 @@ Closing a chat pane that holds a staged or orphan batch MUST discard the batch a
 - THEN both batches are discarded and a notice is shown
 
 ### Requirement: Approval mode badge and system lines
-A chat pane with tools on in `auto` mode MUST show the badge ` AUTO ` in amber, and in `run` mode the badge ` RUN ` in red, both high contrast, in every chat view, focused or not; `ask` shows none. When the pane is narrower than the badge (below 6 columns for ` AUTO `, below 5 for ` RUN `) the badge MUST shrink to `A` or `R`; the badge text is bold on the base background colour. The badge is system-drawn: never stored, yanked or sent to the model. Changing the mode (see modal-input) MUST add a system line naming the new mode and saying what it does: `ask` asks for each command; `auto` types commands without Enter; `run` types and runs a short list of navigation commands (`cd`, `pwd`, `ls`, `tree`, `mkdir`) and sends their output to the model; the `run` line reads `approval: run (cd, pwd, ls, tree, mkdir run at once and their output goes to the model; other commands ask)`. System lines are never stored or sent to the model. After a `cd` ran under pane-execution the transcript MUST show the system line `pane N: <exact command> → <cwd>`.
+A chat pane with tools on in `run` mode MUST show the badge ` RUN ` in red, high contrast, in every chat view, focused or not; `ask` shows none; there is no ` AUTO ` badge. When the pane is narrower than the badge (below 5 columns for ` RUN `) the badge MUST shrink to `R`; the badge text is bold on the base background colour. The badge is system-drawn: never stored, yanked or sent to the model. Changing the mode (see modal-input) MUST add a system line naming the new mode and saying what it does. The `ask` line reads `approval: ask (every command asks for y; y runs it and the chat reads the output)`. The `run` line reads `approval: run (read-only commands run at once; every other command asks for y; y runs it and the chat reads the output)`. System lines are never stored or sent to the model. After a `cd` ran under pane-execution the transcript MUST show the system line `pane N: <exact command> → <cwd>`.
+(Previously: three modes with an ` AUTO ` badge in amber; the `ask` line said it asks for each command; the `run` line named `cd, pwd, ls, tree, mkdir`.)
 
 #### Scenario: Badges [auto, TestBackend + insta]
-- GIVEN chats in `auto`, `run` and `ask` with tools on
+- GIVEN chats in `run` and `ask` with tools on
 - WHEN rendered
-- THEN ` AUTO ` is amber, ` RUN ` is red and `ask` has no badge
+- THEN ` RUN ` is red and `ask` has no badge
 
 #### Scenario: Narrow pane [auto, TestBackend + insta]
-- GIVEN a chat in `run` rendered at 4 columns, and one in `auto` at 5 columns
+- GIVEN a chat in `run` rendered at 4 columns, and another at 5 columns
 - WHEN rendered
-- THEN the badges read `R` and `A`, a `run` chat at 5 columns still reads ` RUN `, and nothing panics
+- THEN the badges read `R` and ` RUN `, and nothing panics
 
-#### Scenario: System line on change [auto]
-- GIVEN a chat in `auto`
+#### Scenario: System line on change to run [auto]
+- GIVEN a chat in `ask`
 - WHEN the mode changes to `run`
-- THEN the system line reads `approval: run (cd, pwd, ls, tree, mkdir run at once and their output goes to the model; other commands ask)`; it is not in the store or the next request
+- THEN the system line reads `approval: run (read-only commands run at once; every other command asks for y; y runs it and the chat reads the output)`; it is not in the store or the next request
+
+#### Scenario: System line on change to ask [auto]
+- GIVEN a chat in `run`
+- WHEN the mode changes to `ask`
+- THEN the system line reads `approval: ask (every command asks for y; y runs it and the chat reads the output)`
 
 #### Scenario: Cd line shows the exact command [auto]
 - GIVEN `cd ~/dev/curso-rust` run and settled
@@ -860,6 +866,47 @@ A chat pane with tools on in `auto` mode MUST show the badge ` AUTO ` in amber, 
 - GIVEN tools off and `approval = "run"`
 - WHEN rendered
 - THEN no badge appears and the snapshot equals the one without this change
+
+### Requirement: Run prompt keys, notices and resume
+The prompt of a model's `run_in_pane` call MUST show the keys `RUN_KEYS` exactly as `y run it · n cancel · p next pane`. When `y` can only type the command (see agent-tools, A `y` runs the model's command) the prompt MUST show `TYPE_KEYS` exactly as `y type it (no Enter) · n cancel · p next pane` and the reason on its own line before `y` is pressed; a prompt the user opened with the run action (`Prefix e`) MUST show `TYPE_KEYS`. The former constant `RUN_NOW_KEYS` is merged into `RUN_KEYS`. The arming delay of 400 ms for prompts the model opened is unchanged. Every refusal and every fallback MUST have a visible line, from this list and no other text for the same case:
+- `sent to pane N; press Enter there to run it (not run: <reason>)` for any typed-only result, with `<reason>` one of: `auto-run is off: this conversation read GitHub text`, `the pane has a half-typed line`, `pane N is running a program`, `the command has more than one line`, `the command has non-ASCII text and the locale is not UTF-8`, `commands are not run in this chat (policy)`, `the pane refused the write`, `the pane's directory cannot be read on this system` (macOS: `y` only types there);
+- the prompt reason `5 unprompted runs already made in this turn`;
+- the prompt reason `the pane's directory cannot be read on this system`;
+- the system line `pane N: waiting for your input in the pane; type it there (it is never sent to the chat)`;
+- the system line `pane N: <exact command> is still running after 30 s; the chat goes on with the output so far`;
+- the system line `pane N: no input after 5 min; the chat goes on (the command still waits in the pane)`;
+- the continuation note `lazarobox: the command you approved in pane N finished.` when a cut command ends and the chat resumes again with its final output.
+A run MUST resume the chat by itself: when the run ends, settles or is cut, the tool result continues the same turn and the model's next request is built with no user message; no `continue` message, `output is ready` message or key is asked of the user. The `RUN_HINT` text is the UI hint the user sees (`src/core/ai/chat/transcript.rs`) and MUST read exactly `Ctrl+Space e  type in pane` (see agent-tools, Model guidance); no UI hint or hint line of the chat pane may tell the user to run a command the model proposed by hand or to tell the chat when its output is ready.
+
+#### Scenario: Run keys [auto, TestBackend + insta]
+- GIVEN a model prompt for `brew install jq` in `ask`
+- WHEN rendered
+- THEN the keys line reads `y run it · n cancel · p next pane`
+
+#### Scenario: Type keys with reason [auto, TestBackend + insta]
+- GIVEN a model prompt in a GitHub-blocked conversation, and in another run one for a pane with a half-typed line
+- WHEN rendered
+- THEN each shows `y type it (no Enter) · n cancel · p next pane` and its reason line before `y`
+
+#### Scenario: Prefix e shows type keys [auto, TestBackend + insta]
+- GIVEN the run action on a bash block
+- WHEN rendered
+- THEN the keys line reads `y type it (no Enter) · n cancel · p next pane`
+
+#### Scenario: Chat resumes with no user message [auto]
+- GIVEN an approved run that settles
+- WHEN it ends
+- THEN the next request holds the tool result and no new user message, and the transcript has no row asking the user to report the output
+
+#### Scenario: Every refusal has a line [auto]
+- GIVEN each typed-only reason, the cap, the unknown cwd, the waiting state and the 30 s cut
+- WHEN each case happens
+- THEN exactly the line listed above is shown for it, and none is silent
+
+#### Scenario: Waiting state is visible [auto]
+- GIVEN a `sudo` run that reaches a password prompt
+- WHEN the wait starts
+- THEN the transcript shows `pane N: waiting for your input in the pane; type it there (it is never sent to the chat)`
 
 ### Requirement: Run result rows
 Within the Tool rows rules, the result row of a `run_in_pane` call MUST start with the exact command and then read `ran in pane N` (with the cwd or the line count), `ran in pane N — still running`, `ran — output not available`, `typed into pane N — no Enter` or `denied`, with at most a short sanitized preview of the output; the full bounded output goes to the model only and is never stored in the transcript.
@@ -1146,7 +1193,7 @@ Threshold notes (see `ai-usage`, Thresholds) MUST appear as dim system lines aft
 - THEN the system line `Answer the pending confirm first` appears, the composer is kept and no dialog opens
 
 ### Requirement: The grant dialog
-The dialog MUST be state of the chat pane drawn over its composer, like the pending confirm, and MUST name the sanitized `owner/name` of `origin` and say what is being allowed (the model may read this repository's issues and pull requests for this chat). Only an unmodified lowercase `y` MUST grant. Only `n` and Esc MUST decline. `Y`, Enter, Space, a modified `y`, Repeat and Release events and every other key MUST NOT answer: they are swallowed and the dialog stays open with the notice of Approval types, never executes (pane-commands). An answer key that arrives before the dialog is armed MUST NOT answer, and the dialog arms again when its pane gains the focus, so a key typed for the pane just left does not answer. Ctrl+C MUST work at once, armed or not, as in every confirm: it declines the dialog and cancels a running stream. `y` MUST grant only when the prompt shows the repository in full (a pane too small shows the notice `Pane too small to show it all: enlarge it or press n`, and the dialog stays) and only while the chat is still in the folder the dialog was read for; otherwise the dialog is withdrawn with a visible line. A folder change and a resume MUST withdraw an open dialog with a visible line, and a declined or withdrawn dialog MUST NOT add the generic `cancelled` line. No timer, no mode (`ask`, `auto`, `run`) and no model output can answer it; a closed pane and an app quit end it as declined. At most one dialog MUST be open per pane. The dialog MUST fit 80 columns and `TERM=linux` (ASCII only, wrapped without cutting the repository name). A decline MUST show a visible notice that the GitHub tools stay off; a grant MUST show a visible notice that the tools are on for this chat from the next message, that cloud engines still ask before each turn's first read, and that after the first read the commands of this conversation are typed and never run. The grant ends with a folder change (see github-tools, The chat grant). The notices are system lines: not stored and not sent to an engine.
+The dialog MUST be state of the chat pane drawn over its composer, like the pending confirm, and MUST name the sanitized `owner/name` of `origin` and say what is being allowed (the model may read this repository's issues and pull requests for this chat). Only an unmodified lowercase `y` MUST grant. Only `n` and Esc MUST decline. `Y`, Enter, Space, a modified `y`, Repeat and Release events and every other key MUST NOT answer: they are swallowed and the dialog stays open with the notice of Approval types, never executes (pane-commands). An answer key that arrives before the dialog is armed MUST NOT answer, and the dialog arms again when its pane gains the focus, so a key typed for the pane just left does not answer. Ctrl+C MUST work at once, armed or not, as in every confirm: it declines the dialog and cancels a running stream. `y` MUST grant only when the prompt shows the repository in full (a pane too small shows the notice `Pane too small to show it all: enlarge it or press n`, and the dialog stays) and only while the chat is still in the folder the dialog was read for; otherwise the dialog is withdrawn with a visible line. A folder change and a resume MUST withdraw an open dialog with a visible line, and a declined or withdrawn dialog MUST NOT add the generic `cancelled` line. No timer, no mode (`ask`, `run`) and no model output can answer it; a closed pane and an app quit end it as declined. At most one dialog MUST be open per pane. The dialog MUST fit 80 columns and `TERM=linux` (ASCII only, wrapped without cutting the repository name). A decline MUST show a visible notice that the GitHub tools stay off; a grant MUST show a visible notice that the tools are on for this chat from the next message, that cloud engines still ask before each turn's first read, and that after the first read the commands of this conversation are typed and never run. The grant ends with a folder change (see github-tools, The chat grant). The notices are system lines: not stored and not sent to an engine.
 
 #### Scenario: y grants [auto]
 - GIVEN the dialog for `o/r`

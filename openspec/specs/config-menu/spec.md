@@ -42,7 +42,7 @@ The menu MUST open only from TERMINAL through the prefix: `Ctrl+Space` then `m`,
 - THEN the task list shows on the Settings tab, the picker is closed and the draft equals the current values
 
 ### Requirement: Sections and items are data
-Sections, items and tabs MUST come from static descriptor tables; adding a section, a tab or a setting MUST NOT require changing the popup drawing or navigation code. Each setting item MUST declare its label and its `config.toml` key path where one exists, and either an ordered list of allowed values (static item) or a task kind (assignment item, whose value is an `engine › model` chosen in the picker). Each row MUST belong to exactly one tab, as in the Tab map: `Settings` (`Statusline position` `statusline.position`: top, bottom; `Tab bar position` `tabbar.position`: top, bottom; `Mouse` `mouse`: on, off, written as the booleans `true` and `false`; `Notify`: auto, desktop, bell, off; `Sound`: off, on; `llama-server idle` `ai.servers.llamacpp.idle_minutes`: 5 min, 15 min, 30 min, never, written as a TOML integer, never = 0; `Updates`: the running version, or the newer one when known; `Feedback`: `bug report or idea`, no key path), `Models` (`Set all tasks` aggregate over the five tasks, no single key path; `general` `ai`; `code` `ai.tasks.code`; `chat` `ai.tasks.chat`; `review` `ai.tasks.review`; `summarize` `ai.tasks.summarize`; `orchestrate` its task table; `Hugging Face`, no key path), `Tools` (`Tools` `ai.tools.enabled`: off, on; `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft` (on by default): off, on, each with its own `ai.tools.<key>`; `Approval` `ai.tools.approval`: ask, auto, run; `Orchestrator` `ai.orchestrator.enabled`: off, on), `Connectors` (`Connectors`, no key path; see Connectors row) and `Chat` (`Profile` `ai.profile`: analyst, programmer; `Context` `ai.context`: off, on; `Memory` `ai.memory.enabled`: off, on). `Notify`, `Sound` and `llama-server idle` edit the AI draft, so they MUST NOT be shown (and MUST NOT be selectable) when the AI section is not attached; then `Settings` holds `Statusline position`, `Tab bar position`, `Mouse`, `Updates` and `Feedback`, and no other tab exists. Moving a row between tabs MUST NOT change its key path, its values or the config edit it produces.
+Sections, items and tabs MUST come from static descriptor tables; adding a section, a tab or a setting MUST NOT require changing the popup drawing or navigation code. Each setting item MUST declare its label and its `config.toml` key path where one exists, and either an ordered list of allowed values (static item) or a task kind (assignment item, whose value is an `engine › model` chosen in the picker). Each row MUST belong to exactly one tab, as in the Tab map: `Settings` (`Statusline position` `statusline.position`: top, bottom; `Tab bar position` `tabbar.position`: top, bottom; `Mouse` `mouse`: on, off, written as the booleans `true` and `false`; `Notify`: auto, desktop, bell, off; `Sound`: off, on; `llama-server idle` `ai.servers.llamacpp.idle_minutes`: 5 min, 15 min, 30 min, never, written as a TOML integer, never = 0; `Updates`: the running version, or the newer one when known; `Feedback`: `bug report or idea`, no key path), `Models` (`Set all tasks` aggregate over the five tasks, no single key path; `general` `ai`; `code` `ai.tasks.code`; `chat` `ai.tasks.chat`; `review` `ai.tasks.review`; `summarize` `ai.tasks.summarize`; `orchestrate` its task table; `Hugging Face`, no key path), `Tools` (`Tools` `ai.tools.enabled`: off, on; `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft` (on by default): off, on, each with its own `ai.tools.<key>`; `Approval` `ai.tools.approval`: ask, run; `Orchestrator` `ai.orchestrator.enabled`: off, on), `Connectors` (`Connectors`, no key path; see Connectors row) and `Chat` (`Profile` `ai.profile`: analyst, programmer; `Context` `ai.context`: off, on; `Memory` `ai.memory.enabled`: off, on). `Notify`, `Sound` and `llama-server idle` edit the AI draft, so they MUST NOT be shown (and MUST NOT be selectable) when the AI section is not attached; then `Settings` holds `Statusline position`, `Tab bar position`, `Mouse`, `Updates` and `Feedback`, and no other tab exists. Moving a row between tabs MUST NOT change its key path, its values or the config edit it produces.
 
 #### Scenario: Descriptor integrity [auto]
 - GIVEN the descriptor tables
@@ -1081,14 +1081,15 @@ The Tools tab MUST hold a static row `Tools` as its first row, before the family
 - THEN no tool row, no run hint and no confirm ever appears, and turning it on again restores them
 
 ### Requirement: Approval row
-The Tools tab MUST hold a static row `Approval` after the family rows and before `Orchestrator` (key path `ai.tools.approval`, values `ask`, `auto`, `run`; it reads `ask` by default). It is found by its own `ItemKind`, never by position. `h`, `l`, Left, Right, Space and Enter cycle the draft `ask`, `auto`, `run`, `ask` (an Enter repeat is ignored); the footer is the Settings-row hint `j/k move · h/l change · s save · Esc cancel`; detection cues and `r` do not apply. Entering `run` needs no confirmation. Changing the draft MUST have no live effect: no relayout, no ResizePty or WritePty, no change to the mode of any open chat pane, a pending approval or a running tool; after a successful save it applies to chat panes opened afterwards and at the next conversation switch inside an open pane. Esc at the top level restores the draft; `s` saves `ai.tools.approval` through config-persistence only when it differs, and the value is written explicitly even when it equals the default. The row is shown whatever the `Tools` draft. With the row selected, the tab's caution line shows its own ASCII hint, `auto types; run runs safe reads only; per chat` (at most 52 characters), within the popup width. The popup keeps its size (16 rows and a 24x15 minimum then, 17 and 24x16 with the Usage row; see Popup height is fixed); the descriptor integrity rules extend to the row.
+The Tools tab MUST hold a static row `Approval` after the family rows and before `Orchestrator` (key path `ai.tools.approval`, values `ask`, `run`; it reads `ask` by default, and when the file holds `auto` it reads `ask`). It is found by its own `ItemKind`, never by position. `h`, `l`, Left, Right, Space and Enter cycle the draft `ask`, `run`, `ask` (an Enter repeat is ignored); the footer is the Settings-row hint `j/k move · h/l change · s save · Esc cancel`; detection cues and `r` do not apply. Entering `run` needs no confirmation. Changing the draft MUST have no live effect: no relayout, no ResizePty or WritePty, no change to the mode of any open chat pane, a pending approval or a running tool; after a successful save it applies to chat panes opened afterwards and at the next conversation switch inside an open pane. Esc at the top level restores the draft; `s` saves `ai.tools.approval` through config-persistence only when it differs, and the value is written explicitly even when it equals the default. The row is shown whatever the `Tools` draft. With the row selected, the tab's caution line shows its own ASCII hint, `ask: y runs; run: safe reads alone, rest y; per chat` (52 characters, the maximum), within the popup width. The popup keeps its size (16 rows and a 24x15 minimum then, 17 and 24x16 with the Usage row; see Popup height is fixed); the descriptor integrity rules extend to the row.
+(Previously: values `ask`, `auto`, `run`, and the hint `auto types; run runs safe reads only; per chat`.)
 
-Note: when the file holds a bad value (for example `approval = "AUTO"`), the row opens on `ask` and choosing `ask` writes nothing, so the bad value stays in the file until `auto` or `run` is saved. `Tools` behaves the same way. This is accepted (design D18); no force flag exists.
+Note: when the file holds a bad value (for example `approval = "AUTO"`), the row opens on `ask` and choosing `ask` writes nothing, so the old value stays in the file, and its notice stays at each start, until `run` is saved or the user edits the file. This is accepted (design D18); no force flag exists. The removed value `auto` is different: load rewrites it to `"ask"` once (see configuration, Approval mode key), so the file holds `ask` before the menu opens; only if that rewrite failed does the old value stay.
 
 #### Scenario: Cycle [auto]
 - GIVEN `Approval` selected with the draft `ask`
-- WHEN `l` is pressed three times
-- THEN the draft is `auto`, then `run`, then `ask`, no save is requested and no file is touched
+- WHEN `l` is pressed twice
+- THEN the draft is `run`, then `ask`, no save is requested and no file is touched, and `auto` is never shown
 
 #### Scenario: Enter repeat ignored [auto]
 - GIVEN `Approval` selected
@@ -1105,6 +1106,11 @@ Note: when the file holds a bad value (for example `approval = "AUTO"`), the row
 - WHEN Esc is pressed on the task list
 - THEN the saved mode is still `ask` and no file is read or written
 
+#### Scenario: Config holding auto opens on ask [auto]
+- GIVEN a file with `approval = "auto"`
+- WHEN the Tools tab opens
+- THEN the row reads `ask`, the file holds `approval = "ask"`, and the startup notice was `config: ai.tools.approval: "auto" was removed; the file now says "ask"` (or, when the rewrite failed, the failure notice of configuration)
+
 #### Scenario: Footer [auto, TestBackend + insta]
 - GIVEN `Approval` selected
 - WHEN rendered
@@ -1113,7 +1119,7 @@ Note: when the file holds a bad value (for example `approval = "AUTO"`), the row
 #### Scenario: The Approval row has its own hint [auto, TestBackend]
 - GIVEN the Tools tab with `Approval` selected, at 62 and at 80 columns
 - WHEN it is rendered
-- THEN the caution line reads `auto types; run runs safe reads only; per chat` once, the text "Can change files or run code" is not shown, and the popup keeps its size
+- THEN the caution line reads `ask: y runs; run: safe reads alone, rest y; per chat` once, the text "Can change files or run code" is not shown, and the popup keeps its size
 
 #### Scenario: Run value rendered [auto, TestBackend + insta]
 - GIVEN the draft is `run`
@@ -1128,7 +1134,7 @@ Note: when the file holds a bad value (for example `approval = "AUTO"`), the row
 #### Scenario: Descriptor integrity [auto]
 - GIVEN the descriptor table
 - WHEN it is validated
-- THEN `Approval` exists with key path `ai.tools.approval` and values `ask`, `auto`, `run`, and no key path is duplicated
+- THEN `Approval` exists with key path `ai.tools.approval` and values `ask`, `run`, and no key path is duplicated
 
 #### Scenario: Approval row in Kitty [manual, Kitty]
 - GIVEN the menu in Kitty
