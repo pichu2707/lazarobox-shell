@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- A gemini turn with tools no longer runs in `plan` mode, which told the model it could only write `.md` plan files and made it refuse to stage files (chat and orchestrator workers). It runs in `default`, with the same deny-all policy; text-only turns keep `plan`.
+
 ## [1.41.2] - 2026-11-29
 
 ### Fixed

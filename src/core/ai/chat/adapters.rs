@@ -188,8 +188,12 @@ impl Adapter {
             let mut with_tools = request.clone();
             with_tools.system = prompts::with_tools(&request.system, request.families);
             if let Invocation::Process(other) = self.build_text(&with_tools, verified) {
+                let args = match self {
+                    Adapter::Gemini => gemini_wired_args(other.args),
+                    _ => other.args,
+                };
                 job.tools = Some(Box::new(ToolsText {
-                    args: other.args,
+                    args,
                     stdin: other.stdin,
                 }));
             }
@@ -698,10 +702,20 @@ const GEMINI_PROMPT: &str = "Answer the last user message of the conversation gi
 /// empirically that it works (zero tool calls, and `exit_plan_mode` is not
 /// offered to the model); precedence over every other rule is not guaranteed
 /// by the CLI's docs, so the decoder (it ends the turn on any tool event) and
-/// the jail remain the backstops. `plan` mode alone is not enough (the model
-/// can leave it), and neither is `tools.core` (the system settings file is
+/// the jail remain the backstops. The approval mode is not what keeps tools
+/// out: `plan` alone is not enough (the model can leave it), and neither is `tools.core` (the system settings file is
 /// skipped unless root owns it). `--allowed-mcp-server-names none` would let a
 /// server literally named "none" through; this rule covers it.
+///
+/// The approval mode is `plan` for a text turn and `default` for a turn with
+/// tools. In gemini 0.63.0 `plan` adds an "Execution Constraints" block and a
+/// plan-mode prompt saying the model may only write `.md` files in the plans
+/// folder, so a wired turn refused to stage files. `default` adds nothing of
+/// the kind. Headless, an `ask_user` decision is turned into a denial, and the
+/// built-in rules that ask in `default` sit below this rule anyway; the admin
+/// allow for the `lazarobox` server sits above it. Every built-in is also
+/// removed from the model's tool list by this rule, `enter_plan_mode` and
+/// `exit_plan_mode` included. `yolo` and `auto_edit` are never used.
 const GEMINI_POLICY: &str = "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"This chat has no tools.\"\n";
 
 /// The gemini run: the pinned argv (text only, no extension, no MCP server, no
@@ -729,6 +743,9 @@ fn gemini_invocation(request: &ChatRequest, mcp: Option<McpWire>) -> Invocation 
         "-o",
         "stream-json",
         "--approval-mode",
+        // The argv of the text-only job, which is also what a wired turn
+        // runs if its wiring fails. The turn that really runs wired swaps
+        // `plan` for `default` (`gemini_wired_args`).
         "plan",
         "-e",
         "none",
@@ -765,6 +782,20 @@ fn gemini_invocation(request: &ChatRequest, mcp: Option<McpWire>) -> Invocation 
         mcp,
         tools: None,
     })
+}
+
+/// The argv of a gemini turn that really runs wired: the text-only one with
+/// `--approval-mode default` in place of `plan`. See [`GEMINI_POLICY`] for why
+/// `default` is safe and `plan` is not wanted here.
+fn gemini_wired_args(mut args: Vec<String>) -> Vec<String> {
+    let mode = args
+        .iter()
+        .position(|a| a == "--approval-mode")
+        .and_then(|at| args.get_mut(at + 1));
+    if let Some(mode) = mode {
+        "default".clone_into(mode);
+    }
+    args
 }
 
 /// What a CLI without a system-prompt flag reads on stdin: the profile prompt
