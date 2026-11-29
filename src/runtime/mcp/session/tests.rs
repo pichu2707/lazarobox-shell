@@ -50,6 +50,22 @@ impl Dispatch for Fake {
     }
 }
 
+/// Answers every call with the text and flag it was made with.
+struct Says(&'static str, bool);
+
+impl Dispatch for Says {
+    fn call(&self, _: Call) -> BoxFuture<'static, Outcome> {
+        let (text, is_error) = (self.0, self.1);
+        async move {
+            Outcome {
+                text: text.into(),
+                is_error,
+            }
+        }
+        .boxed()
+    }
+}
+
 /// Never answers; says when a call starts and when it is dropped.
 struct Hang {
     called: mpsc::UnboundedSender<()>,
@@ -427,6 +443,59 @@ async fn a_connection_that_asks_for_the_gemini_names_gets_them() {
     let hello = json!({"lazarobox": 1, "token": s.token.reveal(), "names": "x"});
     send(&mut bad, &hello.to_string()).await;
     assert_eq!(recv(&mut bad).await, None);
+}
+
+// An error of ours that names a tool must name it as the engine knows it. A
+// result that is not an error may be file content: it is left as it is.
+#[tokio::test]
+async fn a_gemini_connection_reads_our_errors_with_the_names_it_was_given() {
+    let call = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"edit_file","arguments":{"path":"a","old":"","new":"x"}}}"#;
+    for (names, is_error, want) in [
+        (
+            Some("gemini"),
+            true,
+            "the file does not exist: use write_text_file to create it",
+        ),
+        (
+            Some("gemini"),
+            false,
+            "the file does not exist: use write_file to create it",
+        ),
+        (
+            None,
+            true,
+            "the file does not exist: use write_file to create it",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = hub(tmp.path());
+        let dispatch = Arc::new(Says(
+            "the file does not exist: use write_file to create it",
+            is_error,
+        ));
+        let s = hub
+            .open(pane(1), dispatch, Slot::default(), FamilySet::ALL)
+            .unwrap();
+        let mut c = connect(&s.socket).await;
+        let mut hello = json!({"lazarobox": 1, "token": s.token.reveal()});
+        if let Some(n) = names {
+            hello["names"] = n.into();
+        }
+        send(&mut c, &hello.to_string()).await;
+        assert_eq!(recv(&mut c).await, Some(json!({"ok": true})));
+        send(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        )
+        .await;
+        recv(&mut c).await.unwrap();
+        send(&mut c, call).await;
+        let got = recv(&mut c).await.unwrap();
+        assert_eq!(
+            got["result"]["content"][0]["text"], want,
+            "{names:?} {is_error}"
+        );
+    }
 }
 
 #[tokio::test]

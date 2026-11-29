@@ -217,6 +217,37 @@ pub const GEMINI_RENAMES: &[(&str, &str)] = &[
     ("glob", "glob_files"),
 ];
 
+/// `text` with the names of renamed tools replaced by the names served, where
+/// the word names the tool: a whole identifier (`my_write_file` is not it).
+/// A name that is also an English word (`glob`) counts only quoted as code
+/// (`` `glob` ``) or after `call `, `use ` or `with `, so "a glob pattern"
+/// stays. Meant for lazarobox's own texts, never for a file's or a user
+/// server's.
+pub fn rename_tool_words(renames: &[(&str, &str)], text: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = text.to_owned();
+    for (from, to) in renames {
+        let plain = !from.contains('_');
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(from) {
+            let (head, tail) = rest.split_at(at);
+            let after = &tail[from.len()..];
+            let mut hit = !head.ends_with(word) && !after.starts_with(word);
+            if hit && plain {
+                hit = (head.ends_with('`') && after.starts_with('`'))
+                    || ["call ", "use ", "with "].iter().any(|p| head.ends_with(p));
+            }
+            done.push_str(head);
+            done.push_str(if hit { to } else { from });
+            rest = after;
+        }
+        done.push_str(rest);
+        out = done;
+    }
+    out
+}
+
 /// The value of the shim's `--names=` argument that asks for
 /// [`GEMINI_RENAMES`].
 pub const NAMES_GEMINI: &str = "gemini";
@@ -508,6 +539,16 @@ mod tests {
     const GEMINI_BUILT_INS: &[&str] = &[
         "activate_skill",
         "ask_user",
+        "browser_agent",
+        "cli_help",
+        "codebase_investigator",
+        "generalist",
+        "tracker_add_dependency",
+        "tracker_create_task",
+        "tracker_get_task",
+        "tracker_list_tasks",
+        "tracker_update_task",
+        "tracker_visualize",
         "complete_task",
         "enter_plan_mode",
         "exit_plan_mode",
@@ -546,6 +587,59 @@ mod tests {
         for (_, to) in GEMINI_RENAMES {
             assert!(!GEMINI_BUILT_INS.contains(to));
         }
+    }
+
+    #[test]
+    fn a_rename_changes_the_word_that_names_the_tool_and_no_other() {
+        let r = |text: &str| rename_tool_words(GEMINI_RENAMES, text);
+        assert_eq!(
+            r("call write_file or edit_file; write_file takes 32 KiB."),
+            "call write_text_file or edit_file; write_text_file takes 32 KiB."
+        );
+        assert_eq!(
+            r("use write_file to create it"),
+            "use write_text_file to create it"
+        );
+        assert_eq!(r("before read_file."), "before read_text_file.");
+        // A longer identifier or a file name is not the tool.
+        assert_eq!(
+            r("my_write_file write_files read_file_x"),
+            "my_write_file write_files read_file_x"
+        );
+        // The English word is not the tool: `glob` only when it is quoted as
+        // code or asked for as a call.
+        assert_eq!(
+            r("matches a glob pattern (`*`, `**`)"),
+            "matches a glob pattern (`*`, `**`)"
+        );
+        assert_eq!(
+            r("search with `glob` first"),
+            "search with `glob_files` first"
+        );
+        assert_eq!(r("call glob for names"), "call glob_files for names");
+        assert_eq!(r("use glob to list"), "use glob_files to list");
+    }
+
+    #[test]
+    fn claude_and_codex_are_not_asked_for_other_names() {
+        let c = claude(
+            Path::new("/opt/lb/bin/lazarobox-shell"),
+            Path::new("/data/mcp.json"),
+            &wire(),
+        )
+        .unwrap();
+        assert!(!c.config.contains("--names"), "{}", c.config);
+        assert!(
+            c.args.iter().all(|a| !a.contains("--names")),
+            "{:?}",
+            c.args
+        );
+        let x = codex(Path::new("/opt/lb/bin/lazarobox-shell"), &wire()).unwrap();
+        assert!(
+            x.args.iter().all(|a| !a.contains("--names")),
+            "{:?}",
+            x.args
+        );
     }
 
     #[test]

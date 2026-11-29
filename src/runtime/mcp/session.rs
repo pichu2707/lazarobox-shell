@@ -69,12 +69,12 @@ use crate::{
     core::{
         ai::orchestra::WorkerKey,
         ai::tools::{
-            ToolSpec,
+            Call, ToolSpec,
             mcp::{Action, Frame, MAX_LINE_BYTES, Server, tool_result},
             registry,
             registry::FamilySet,
             registry_with,
-            wiring::{GEMINI_RENAMES, NAMES_GEMINI, Unwire},
+            wiring::{GEMINI_RENAMES, NAMES_GEMINI, Unwire, rename_tool_words},
         },
         layout::PaneId,
     },
@@ -582,6 +582,8 @@ async fn serve(stream: UnixStream, conn: Conn, pending: OwnedSemaphorePermit) {
                         Some(refusal_for(id, TOO_BUSY, "too many calls in flight"))
                     } else {
                         // A panic in the dispatch must still answer the call.
+                        let renamed =
+                            names == Names::Gemini && !matches!(call, Call::External { .. });
                         let work =
                             catch_unwind(AssertUnwindSafe(|| guarded_call(&*conn.dispatch, call)))
                                 .unwrap_or_else(|_| async { failed() }.boxed());
@@ -591,8 +593,15 @@ async fn serve(stream: UnixStream, conn: Conn, pending: OwnedSemaphorePermit) {
                                 .catch_unwind()
                                 .await
                                 .unwrap_or_else(|_| failed());
+                            // Only an error of ours names tools: a result
+                            // may be a file's text, a user server's its own.
+                            let text = if renamed && done.is_error {
+                                rename_tool_words(GEMINI_RENAMES, &done.text)
+                            } else {
+                                done.text
+                            };
                             let _ = out
-                                .send(wire(&tool_result(&id, &done.text, done.is_error)))
+                                .send(wire(&tool_result(&id, &text, done.is_error)))
                                 .await;
                         });
                         in_flight.insert(key, handle);
