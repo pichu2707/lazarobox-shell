@@ -565,6 +565,9 @@ pub struct Lister<'a> {
     pub cache: &'a ListingCache,
     /// Bypass the cache (the menu's `r`).
     pub force: bool,
+    /// Local-only mode: the listings are not run, they can reach the
+    /// providers. The version probe stays.
+    pub local_only: bool,
 }
 
 /// Runs `codex debug models` and returns its stdout. `Err` is the reason on
@@ -735,8 +738,14 @@ pub async fn detect_all(
     force: bool,
     ports: &ServerPorts,
     model_dirs: &[PathBuf],
+    local_only: bool,
 ) -> Detection {
-    let lister = Lister { env, cache, force };
+    let lister = Lister {
+        env,
+        cache,
+        force,
+        local_only,
+    };
     let mut detection = detect_in(&ports.catalog(), &env.path, Some(lister)).await;
     // `env.data` is `<data home>/lazarobox`.
     detection.data_home = env
@@ -822,7 +831,16 @@ pub fn spawn_detection(
     spawn_detection_of(tx, async move {
         // The ports as the menu has them now.
         let ports = live.ports();
-        let mut detection = detect_all(&env, &cache, &show, force, &ports, &model_dirs).await;
+        let mut detection = detect_all(
+            &env,
+            &cache,
+            &show,
+            force,
+            &ports,
+            &model_dirs,
+            live.local_only(),
+        )
+        .await;
         // A probe that failed this run must not make a known window unknown:
         // the model would be asked for another `num_ctx` and reload.
         detection.carry_windows(&live.ollama_windows());
@@ -878,6 +896,7 @@ async fn probe(target: &Target, path: &OsStr, lister: Option<&Lister<'_>>) -> Pr
                 Some(file) => {
                     let list = async {
                         match (lister, target.id) {
+                            (Some(l), _) if l.local_only => None,
                             (Some(l), "codex") => Some(l.cache.listing(l.env, l.force).await),
                             (Some(l), "claude") if lists_claude(Os::CURRENT) => {
                                 Some(l.cache.listing_of(l.env, Cli::Claude, l.force).await)
@@ -1832,6 +1851,7 @@ mod tests {
             false,
             &ServerPorts::default(),
             &[],
+            false,
         )
         .await;
         let claude = d.engines.iter().find(|e| e.id == "claude").unwrap();
@@ -1856,6 +1876,7 @@ mod tests {
             false,
             &ports,
             &[],
+            false,
         )
         .await;
         let llamacpp = d.engines.iter().find(|e| e.id == "llamacpp").unwrap();
@@ -1895,6 +1916,7 @@ mod tests {
             false,
             &ports,
             &[],
+            false,
         )
         .await;
         assert_eq!(d.window("llamacpp"), Some(8_192));
@@ -1916,6 +1938,7 @@ mod tests {
             false,
             &ports,
             &[],
+            false,
         )
         .await;
         assert_eq!(d.window("llamacpp"), None);
@@ -1939,6 +1962,7 @@ mod tests {
             false,
             &ports,
             &dirs,
+            false,
         )
         .await;
         assert_eq!(d.local_models, Vec::<PathBuf>::new(), "no llama-server");
@@ -1950,6 +1974,7 @@ mod tests {
             false,
             &ports,
             &dirs,
+            false,
         )
         .await;
         let llamacpp = d.engines.iter().find(|e| e.id == "llamacpp").unwrap();
@@ -2001,7 +2026,12 @@ mod tests {
     }
 
     fn lister<'a>(env: &'a CliEnv, cache: &'a ListingCache, force: bool) -> Lister<'a> {
-        Lister { env, cache, force }
+        Lister {
+            env,
+            cache,
+            force,
+            local_only: false,
+        }
     }
 
     /// A clock the test moves by hand.
@@ -2535,6 +2565,7 @@ mod tests {
     }
 
     mod claude_listing;
+    mod local_only_listing;
 }
 
 #[cfg(test)]

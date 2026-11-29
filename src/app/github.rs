@@ -31,6 +31,7 @@ const STILL_CHECKING: &str = "/github refused: still checking the origin";
 /// The line of a dialog that was withdrawn, or an answer that was dropped.
 const CANCELLED: &str = "/github cancelled: ";
 const REFUSED: &str = "/github refused: ";
+use crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY as LOCAL_ONLY;
 /// Why `/github` does not apply to a chat now.
 pub(super) const R_TOOLS_OFF: &str = "tools are off";
 const R_ORCHESTRATING: &str = "this chat is orchestrating";
@@ -50,6 +51,7 @@ impl App {
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
         let saved = self.orch_ceiling(id);
         let granted = self.ai.tools_enabled()
+            && !self.ai.local_only()
             && (self.panes.get(&id).and_then(PaneState::chat_state))
                 .is_some_and(ChatState::github_granted);
         if granted {
@@ -110,7 +112,9 @@ impl App {
         }
         chat.composer_mut().clear();
         let folder = chat.origin_cwd().map(Path::to_path_buf);
-        let refusal = if let Some(why) = blocker {
+        let refusal = if self.ai.local_only() {
+            Some(LOCAL_ONLY.to_owned())
+        } else if let Some(why) = blocker {
             Some(format!("{REFUSED}{why}"))
         } else if probing {
             Some(STILL_CHECKING.to_owned())
@@ -250,6 +254,7 @@ impl App {
         let repo = self.github_repos.get(&id)?;
         let offers = self.offers_tools(id);
         (self.ai.tools_enabled()
+            && !self.ai.local_only()
             && !self.ai.toggle(ToolToggle::Github)
             && !chat.github_granted()
             && offers
@@ -269,7 +274,7 @@ impl App {
     /// Asks the runtime for the `origin` of chat `id`'s folder when the hint
     /// could show there and it was not asked for that folder yet.
     pub(super) fn probe_hint(&mut self, id: PaneId) -> Option<Effect> {
-        if !self.ai.tools_enabled() || self.ai.toggle(ToolToggle::Github) {
+        if !self.ai.tools_enabled() || self.ai.local_only() || self.ai.toggle(ToolToggle::Github) {
             return None;
         }
         let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;

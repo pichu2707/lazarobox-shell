@@ -10,11 +10,11 @@ use crate::core::ai::picker::{InstallAsk, InstallReply};
 
 impl App {
     /// The effects of an install ask. The newer build check goes out once per
-    /// run, and never when `[updates] check = false`: the runtime would make
-    /// a network call the user turned off.
+    /// run, and never when `[updates] check = false` or local-only mode is on:
+    /// the runtime would make a network call the user turned off.
     pub(super) fn install_effects(&mut self, ask: InstallAsk) -> Vec<Effect> {
         if ask == InstallAsk::CheckNewer {
-            if !install::should_check_newer(self.config.update_check, self.newer_checked) {
+            if !install::should_check_newer(self.update_check_on(), self.newer_checked) {
                 return Vec::new();
             }
             self.newer_checked = true;

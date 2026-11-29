@@ -903,6 +903,22 @@ pub const CHROME: u16 = 4;
 pub const TAB_BAR: usize = 1;
 /// The caution under the Tools tab for a family that can change files or run code.
 const CAUTION: &str = "Can change files or run code";
+/// What the footer says on `r` while local-only mode is on.
+const UPDATES_OFF: &str = "update checks are off while local only is on";
+/// The end of the Updates value while local-only mode is on.
+const UPDATES_OFF_SUFFIX: &str = " · checks off: local only";
+
+/// Whether `kind` is the GitHub switch of the Tools tab.
+fn is_github_row(kind: Option<&ItemKind>) -> bool {
+    matches!(
+        kind,
+        Some(ItemKind::Draft(AiChoice {
+            value: DraftValue::Flag(flag),
+            ..
+        })) if flag.key == "github"
+    )
+}
+
 /// The line of the GitHub row: it only reads, so the caution above would be
 /// untrue; what enabling does is the block it starts in a chat. ASCII.
 const GITHUB_HINT: &str = "Reads issues and PRs; locks auto-run in that chat";
@@ -1850,12 +1866,24 @@ impl MenuState {
     /// Whether `r` may ask for a check: update checks are on and nothing was
     /// installed in this run (the running binary is already the old one).
     fn can_check_update(&self) -> bool {
-        self.original.update_check && self.installed.is_none()
+        self.original.update_check && !self.local_only() && self.installed.is_none()
+    }
+
+    /// Whether local-only mode is on, saved or in the draft: the update
+    /// checks stay off until a save turns the mode off, and the GitHub row
+    /// follows the draft like the task rows.
+    fn local_only(&self) -> bool {
+        self.ai
+            .as_ref()
+            .is_some_and(|ai| ai.original().local_only() || ai.draft().local_only())
     }
 
     /// `r` on the Updates row: one check at a time.
     fn check_update(&mut self, repeat: bool) -> MenuCommand {
         if repeat || self.checking_update || !self.can_check_update() {
+            if !repeat && self.local_only() && self.original.update_check {
+                self.notice = Some(UPDATES_OFF.to_owned());
+            }
             return MenuCommand::None;
         }
         self.checking_update = true;
@@ -2366,6 +2394,11 @@ impl MenuState {
             (None, None) if self.checking_update => ("Updates", "checking…".to_owned()),
             (None, None) => ("Updates", self.current.clone()),
         };
+        let value = if self.local_only() {
+            format!("{value}{UPDATES_OFF_SUFFIX}")
+        } else {
+            value
+        };
         Row::Item {
             label,
             value: Some(Cow::Owned(value)),
@@ -2428,6 +2461,9 @@ impl MenuState {
                                     &choice.value,
                                     DraftValue::Flag(flag) if (flag.get)(ai.draft()) == 1
                                 );
+                                if self.local_only() && is_github_row(Some(&item.kind)) {
+                                    return Cow::Borrowed("off: local only");
+                                }
                                 match choice.badge {
                                     Some(Badge::NeedsSandbox) if self.no_sandbox && on => {
                                         Cow::Borrowed("on · needs Linux sandbox")
@@ -3032,6 +3068,10 @@ impl MenuState {
             // A draft row only changes the AI draft: no relayout and no other
             // effect until the save.
             let kind = self.selected_kind();
+            if self.local_only() && is_github_row(kind) {
+                self.notice = Some(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.to_owned());
+                return MenuCommand::None;
+            }
             if let (Some(ai), Some(ItemKind::Draft(choice))) = (&mut self.ai, kind) {
                 ai.step_draft(choice, forward);
             }
