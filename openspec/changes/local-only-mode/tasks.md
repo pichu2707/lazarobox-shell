@@ -24,12 +24,12 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## S3 Ollama cloud models (Q1) — 80-140 lines
 
-- [ ] 3.1 Verify (U) whether Ollama's `/api/show` marks a cloud model; if it does, add that field to the rule and record it in the spec.
-- [ ] 3.2 RED/GREEN: move `forwards_off_machine` (src/core/ai/tools/github.rs:232-249) to a neutral module; GitHub tools tests unchanged.
-- [ ] 3.3 RED/GREEN: `LocalOnly` for an `ollama` assignment with a set cloud model; `NoModel` stays first for an empty one; never by name on other engines (local-only-mode, Ollama cloud models are refused).
-- [ ] 3.4 RED/GREEN: guidance `ollama: {model} runs in Ollama's cloud, not used while local only is on: pick a local model in the menu (Ctrl+Space m)`.
-- [ ] 3.5 RED/GREEN: Ollama model level hides cloud models with the note row `Ollama cloud models hidden: local only is on`.
-- [ ] 3.6 Docs: README "Tus datos" and the `*-cloud` paragraphs (README.md:1162, 1196, 1212) say the mode refuses them.
+- [x] 3.1 Verify (U) whether Ollama's `/api/show` marks a cloud model; if it does, add that field to the rule and record it in the spec.
+- [x] 3.2 RED/GREEN: move `forwards_off_machine` (src/core/ai/tools/github.rs:232-249) to a neutral module; GitHub tools tests unchanged.
+- [x] 3.3 RED/GREEN: `LocalOnly` for an `ollama` assignment with a set cloud model; `NoModel` stays first for an empty one; never by name on other engines (local-only-mode, Ollama cloud models are refused).
+- [x] 3.4 RED/GREEN: guidance `ollama: {model} runs in Ollama's cloud, not used while local only is on: pick a local model in the menu (Ctrl+Space m)`.
+- [x] 3.5 RED/GREEN: Ollama model level hides cloud models with the note row `Ollama cloud models hidden: local only is on`.
+- [x] 3.6 Docs: README "Tus datos" and the `*-cloud` paragraphs (README.md:1162, 1196, 1212) say the mode refuses them.
 
 ## S4 Work in flight — 120-200 lines
 

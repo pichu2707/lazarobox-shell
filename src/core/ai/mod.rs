@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub mod catalog;
 pub mod chat;
+pub mod cloud;
 pub mod codex_install;
 pub mod config;
 pub mod eval;
@@ -334,6 +335,9 @@ pub struct ModelFacts {
     /// The model's own maximum context window in tokens, from the same
     /// `POST /api/show` reply as `tools`; `None` when the probe did not say.
     pub window: Option<usize>,
+    /// The daemon says the model runs on a remote host (`remote_host` in
+    /// its listing): Ollama's cloud, whatever the model is called.
+    pub cloud: bool,
 }
 
 impl Detection {
@@ -351,6 +355,18 @@ impl Detection {
         self.model_facts
             .iter()
             .find(|f| f.engine == engine && f.name == name)
+    }
+
+    /// Whether the daemon lists model `name` of engine `engine` as running on
+    /// a remote host. Matches with the `:latest` rule of
+    /// [`catalog::same_model`], ASCII case-insensitive.
+    pub fn cloud(&self, engine: &str, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        self.model_facts.iter().any(|f| {
+            f.engine == engine
+                && f.cloud
+                && catalog::same_model(engine, &f.name.to_ascii_lowercase(), &name)
+        })
     }
 
     /// The maximum context window of model `name` of engine `engine`, with
@@ -780,6 +796,7 @@ mod tests {
             digest: None,
             tools: marks::Tools::Unknown,
             window,
+            cloud: false,
         }
     }
 

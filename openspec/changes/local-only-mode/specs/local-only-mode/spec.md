@@ -60,7 +60,14 @@ While the mode is on, the availability of any task (see chat-engines, Availabili
 - THEN the requests are byte-identical to the ones with the mode off
 
 ### Requirement: Ollama cloud models are refused [S3]
-While the mode is on, an `ollama` task whose model is a cloud model (Q1, recommended option a) MUST be refused by local only like a cloud CLI, with the guidance `ollama: <model> runs in Ollama's cloud, not used while local only is on: pick a local model in the menu (Ctrl+Space m)`. An `ollama` task with no model keeps its existing "no model" result. The rule MUST be the one already used by the GitHub tools (`forwards_off_machine`), and MUST NOT be applied to another engine by name.
+While the mode is on, an `ollama` task whose model is a cloud model (Q1, recommended option a) MUST be refused by local only like a cloud CLI, with the guidance `ollama: <model> runs in Ollama's cloud, not used while local only is on: pick a local model in the menu (Ctrl+Space m)`. An `ollama` task with no model keeps its existing "no model" result. The name rule MUST be the one already used by the GitHub tools (`forwards_off_machine`, now in `src/core/ai/cloud.rs`), and MUST NOT be applied to another engine by name. A model that the daemon's listing marks with a non-empty `remote_host` MUST be refused too, whatever its name, when the daemon sends that field (this closes the rename gap of `ollama cp`); a daemon that does not send it falls back to the name rule alone. The listed name matches the configured model with the `:latest` rule, ASCII case-insensitive.
+
+Verification of the field (task 3.1, 2026-11-29): Ollama's source (`api/types.go`, branch `main`) declares `remote_model` and `remote_host` (both `omitempty`) in `ShowResponse` (`/api/show`) and in `ListModelResponse` (`/api/tags`). Confirmed from source only: the local daemon (0.30.10) has no cloud model, so no live reply carrying the field was observed, and no model was pulled and no account was signed in. Implementation reads `remote_host` from the `/api/tags` listing that detection already fetches (no extra call); the `/api/show` reply carries the same field. Where the listing lacks the field (an older daemon) the name rule alone applies; that case is unverified.
+
+#### Scenario: A cloud model under another name [auto]
+- GIVEN the mode on, `chat` `ollama` / `mine`, and the daemon's listing gives `mine` a `remote_host`
+- WHEN availability is computed
+- THEN it is refused by local only and the guidance names `mine`
 
 #### Scenario: A cloud model [auto]
 - GIVEN the mode on and `chat` `ollama` / `gpt-oss:120b-cloud`, listed by Ollama

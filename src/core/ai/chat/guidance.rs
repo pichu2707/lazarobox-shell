@@ -110,6 +110,13 @@ pub fn guidance(availability: &Availability) -> Option<String> {
         Availability::Unassigned => {
             "No engine assigned to chat: open the menu with Ctrl+Space m".to_owned()
         }
+        Availability::LocalOnly {
+            engine,
+            model: Some(model),
+        } => format!(
+            "{engine}: {model} runs in Ollama's cloud, not used while local only is on: \
+             pick a local model in the menu (Ctrl+Space m)"
+        ),
         Availability::LocalOnly { engine, .. } => format!(
             "{engine}: cloud engine, not used while local only is on: \
              pick a local engine in the menu (Ctrl+Space m)"
@@ -440,6 +447,20 @@ mod tests {
             text,
             "claude: cloud engine, not used while local only is on: \
              pick a local engine in the menu (Ctrl+Space m)"
+        );
+    }
+
+    #[test]
+    fn local_only_on_an_ollama_cloud_model_names_the_model() {
+        let text = guidance(&Availability::LocalOnly {
+            engine: s("ollama"),
+            model: Some(s("gpt-oss:120b-cloud")),
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "ollama: gpt-oss:120b-cloud runs in Ollama's cloud, not used while local only \
+             is on: pick a local model in the menu (Ctrl+Space m)"
         );
     }
 

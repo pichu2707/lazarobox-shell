@@ -348,6 +348,7 @@ fn windowed_app(window: Option<usize>) -> App {
         digest: None,
         tools: crate::core::ai::marks::Tools::Yes,
         window,
+        cloud: false,
     }];
     app.update(AppEvent::EnginesDetected(detection));
     prefixed(&mut app, "c");

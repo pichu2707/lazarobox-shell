@@ -169,6 +169,8 @@ Ollama serves these models from its cloud through the local daemon; lazarobox al
 - **(b) Allowed, as today.** + No change. − The mode's name would be false for the one engine people think of as local.
 - **(c) Ask once per conversation.** + Flexible. − A strict mode that asks is not strict; one more prompt.
 
+**Decided (a), owner, 2026-11-29.** Ollama cloud models are refused like a cloud CLI.
+
 **Recommendation: (a).** Also verify (U) whether Ollama's `/api/show` reply marks a cloud model (for example a remote host field); if it does, refuse by that field too, which closes the rename gap. lazarobox already calls `/api/show` for each model (`ShowCache`, src/runtime/ai_detect.rs:729-740).
 
 ### Q2 A local engine on another host, or through an SSH tunnel
