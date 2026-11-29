@@ -53,7 +53,7 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 - [x] 6.2 RED/GREEN: in the mode, the chat set (src/runtime/chat/external.rs:132-150) starts only `local = true` servers, and the notice names the others once per set (local-only-mode, MCP servers stay off unless declared local).
 - [x] 6.3 RED/GREEN: with the mode off, `local` changes nothing; the menu save tests that keep `ai.mcp.*` byte for byte pass unchanged.
 - [x] 6.4 Coordinate with openspec/changes/mcp-connectors/: no catalog snippet carries `local = true`.
-- [x] 6.6 Review fixes: the Connectors probe and the Google link refuse a non-local server with the notice; a call to one is refused at dispatch (`ToolHost.local_only`); the "once per set" notice survives a tools-off turn and clears on pane close or a turn with the mode off; turning the mode on stops only the unwanted servers; refusal notices are sent before they are remembered, and duplicates collapse.
+- [x] 6.6 Review fixes: the Connectors probe and the Google link refuse a non-local server with the notice; a call to one is refused at dispatch (`ToolHost.local_only`); the "once per set" notice survives a tools-off turn and clears on pane close or a turn with the mode off; turning the mode on restarts the chat's servers at its next turn (only `local = true` ones start); a call answered after the mode came on is refused at the send (MCP and GitHub); turning the mode off forgets what each chat was told; refusal notices are sent before they are remembered, and duplicates collapse.
 - [x] 6.5 Docs: README "Tus propios servidores MCP" (README.md:1266) documents `local` and what it claims.
 
 ## Later (other goals)

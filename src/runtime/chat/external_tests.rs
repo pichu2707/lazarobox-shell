@@ -280,7 +280,7 @@ async fn local_only_with_no_local_server_starts_none_and_says_so_once() {
 }
 
 #[tokio::test]
-async fn turning_local_only_on_keeps_the_local_server_running() {
+async fn turning_local_only_on_restarts_the_local_server_and_announces_it() {
     let lab = lab();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut fs = lab.fake.server("fs", "search", "found");
@@ -292,13 +292,33 @@ async fn turning_local_only_on_keeps_the_local_server_running() {
     let fs_pid = server_pid(&lab, "fs").expect("fs started");
     let ga4_pid = server_pid(&lab, "ga4").expect("ga4 started");
     chats.send(pane(1), 2, turn_local(true));
-    assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
+    assert_eq!(
+        notices(&mut rx).await,
+        ["mcp: started fs", &refusal("ga4")],
+        "the set is started again for the mode"
+    );
     assert!(gone(ga4_pid).await, "the cloud server stops");
-    assert_eq!(server_pid(&lab, "fs"), Some(fs_pid), "fs was not restarted");
-    assert!(!crate::runtime::proc::stopped(fs_pid), "fs still runs");
+    assert!(gone(fs_pid).await, "the old local process stops");
+    assert_ne!(server_pid(&lab, "fs"), Some(fs_pid), "fs was restarted");
     assert_eq!(external_names(&seen.lock().unwrap()[1]), ["fs__search"]);
     chats.end_session(pane(1));
-    assert!(gone(fs_pid).await);
+}
+
+// Turning the mode off forgets what the chats were told, even when the next
+// turn has no tools.
+#[tokio::test]
+async fn the_refusal_comes_again_after_the_mode_was_turned_off() {
+    let lab = lab();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let servers = vec![lab.fake.server("ga4", "report", "rows")];
+    let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
+    chats.send(pane(1), 1, turn_local(true));
+    assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
+    chats.local_only_off();
+    chats.send(pane(1), 2, request(""));
+    notices(&mut rx).await;
+    chats.send(pane(1), 3, turn_local(true));
+    assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
 }
 
 #[tokio::test]

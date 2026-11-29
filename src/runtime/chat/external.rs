@@ -141,6 +141,13 @@ impl Externals {
         }
     }
 
+    /// Every chat forgets what it was told about refused servers.
+    pub fn forget_all_refusals(&self) {
+        if let Ok(mut state) = self.sets.lock() {
+            state.refused.clear();
+        }
+    }
+
     /// Whether `names`, what local-only mode refuses for `pane`, differ from
     /// what its chat was last told.
     fn refusal_is_new(&self, pane: PaneId, names: &[String]) -> bool {
@@ -173,10 +180,10 @@ impl Externals {
     }
 
     /// The set of `pane` for `active`: the running one, or a new one (the old
-    /// one stops) announced to the chat through `events`. When `active` is
-    /// only some of what runs (local-only mode came on), the others stop and
-    /// those that stay keep their processes. The flag says whether the set
-    /// is kept for the chat: `false` when the chat closed meanwhile.
+    /// one stops) announced to the chat through `events`. A change of the
+    /// list, as when local-only mode comes on, starts the whole set again. The
+    /// flag says whether the set is kept for the chat: `false` when the chat
+    /// closed meanwhile.
     async fn set_for(
         &self,
         pane: PaneId,
@@ -195,18 +202,10 @@ impl Externals {
         }
         let old = self.take_running(pane);
         let epoch = self.sets.lock().map_or(0, |state| state.epoch(pane));
-        let (set, problems, fresh) = match old {
-            Some((list, old)) if active.iter().all(|server| list.contains(server)) => {
-                (Arc::new(old.narrowed(&active).await), Vec::new(), false)
-            }
-            old => {
-                if let Some((_, old)) = old {
-                    old.shutdown().await;
-                }
-                let (set, problems) = self.start_set(&active).await;
-                (set, problems, true)
-            }
-        };
+        if let Some((_, old)) = old {
+            old.shutdown().await;
+        }
+        let (set, problems) = self.start_set(&active).await;
         let kept = self.sets.lock().is_ok_and(|mut state| {
             let open = state.epoch(pane) == epoch;
             if open {
@@ -220,11 +219,9 @@ impl Externals {
             set.shutdown().await;
             return (set, false);
         }
-        if fresh {
-            let problems = problems.into_iter().map(|p| format!("mcp: {p}"));
-            for line in problems.chain(set.announcements()) {
-                let _ = events.send(StreamEvent::Notice(line)).await;
-            }
+        let problems = problems.into_iter().map(|p| format!("mcp: {p}"));
+        for line in problems.chain(set.announcements()) {
+            let _ = events.send(StreamEvent::Notice(line)).await;
         }
         (set, true)
     }
