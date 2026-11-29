@@ -221,4 +221,4 @@ Files: `src/core/ai/orchestra/judge.rs` or `orchestra/evidence.rs` (`is_test`, `
 
 ## Overall acceptance (after S4)
 
-- [ ] 17.1 Walk the proposal's Success Criteria against the merged slices: one judge small, two multi-file or `medium`+, none read-only; every finding and correction line has a location or `at: unknown`; disagreement, exhausted rounds and no verdict always visible; no recorded test shows a line before finishing; nothing approves a batch; gates green on each slice.
+- [x] 17.1 Walk the proposal's Success Criteria against the merged slices: one judge small, two multi-file or `medium`+, none read-only; every finding and correction line has a location or `at: unknown`; disagreement, exhausted rounds and no verdict always visible; no recorded test shows a line before finishing; nothing approves a batch; gates green on each slice. **Result 2026-11-29 (sdd-verify on main 521cec13, v1.41.4):** all six criteria met with tests named in the verify report (engram sdd/acceptance-judges/verify-report); cargo test 12479 passed, clippy and fmt clean; 0 CRITICAL.

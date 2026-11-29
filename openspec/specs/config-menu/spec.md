@@ -57,15 +57,15 @@ Sections, items and tabs MUST come from static descriptor tables; adding a secti
 #### Scenario: Every row is on its tab [auto, TestBackend + insta]
 - GIVEN the AI section attached
 - WHEN each of Models, Tools, Connectors and Chat is rendered
-- THEN Models reads `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `Hugging Face`; Tools reads `Tools`, `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft`, `Approval`, `Orchestrator`; Connectors reads `Connectors`; Chat reads `Profile`, `Context`, `Memory`; and no `Notify`, `Sound`, `Updates` or `Feedback` row exists on them
+- THEN Models reads `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, the title `ODD + RDD roles`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`; Tools reads `Tools`, `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft`, `Approval`, `Orchestrator`; Connectors reads `Connectors`; Chat reads `Profile`, `Context`, `Memory`; and no `Notify`, `Sound`, `Updates` or `Feedback` row exists on them
 
 #### Scenario: No AI keeps one tab [auto]
 - GIVEN the menu without the AI section
 - WHEN the rows are built
 - THEN the Settings tab holds `Statusline position`, `Tab bar position`, `Mouse`, `Updates` and `Feedback`, and there is no other tab
 
-### Requirement: Navigation
-`j`, `k`, Down and Up MUST move the selection between the selectable rows of the ACTIVE tab only, in display order, and MUST wrap around at the ends of that tab (from its last row to its first and back); they MUST NOT cross to another tab, because Tab, Shift+Tab and the jump keys are the only way across tabs. No row is skipped (picker disabled rows are different, see Task picker). Repeat events MUST be handled like Press. The order of each tab is the one in the Tab map: `Settings` ends with `Updates`, `Feedback`; `Models` ends with `orchestrate`, `simple`, `Hugging Face`; `Tools` ends with `Approval`, `Orchestrator`; `Chat` is `Profile`, `Context`, `Memory`.
+### Requirement: Navigation [S3]
+`j`, `k`, Down and Up MUST move the selection between the selectable rows of the ACTIVE tab only, in display order, and MUST wrap around at the ends of that tab (from its last row to its first and back); they MUST NOT cross to another tab, because Tab, Shift+Tab and the jump keys are the only way across tabs. Title rows are not selectable and are passed over; no other row is skipped (picker disabled rows are different, see Task picker). Repeat events MUST be handled like Press. The order of each tab is the one in the Tab map: `Settings` ends with `Updates`, `Feedback`; `Models` ends with `orchestrate`, `simple`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`; `Tools` ends with `Approval`, `Orchestrator`; `Chat` is `Profile`, `Context`, `Memory`.
 
 #### Scenario: Move down and up [auto]
 - GIVEN MENU with the first row selected
@@ -89,8 +89,8 @@ Sections, items and tabs MUST come from static descriptor tables; adding a secti
 
 #### Scenario: Task rows in order [auto]
 - GIVEN the Models tab active with `Set all tasks` selected
-- WHEN `j` is pressed eight times
-- THEN the selection visits `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, `Hugging Face` in that order and the ninth press wraps to `Set all tasks`
+- WHEN `j` is pressed eleven times
+- THEN the selection visits `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face` in that order and the twelfth press wraps to `Set all tasks`
 
 #### Scenario: Tools tab in order [auto]
 - GIVEN the Tools tab active with `Tools` selected
@@ -396,13 +396,14 @@ The AI draft (the five task assignments) is captured at open with the other menu
 - WHEN the picker is opened at level 2 for ollama and `j` is pressed through the whole list
 - THEN the 8 downloaded models show `✓` and can be chosen, the curated ones show `download required`, are muted, the cursor reaches them (the list scrolls), the footer reads `download required · not selectable`, and Enter on them does nothing and never starts a download
 
-### Requirement: Models tab
-The Models tab MUST show, as its rows (with no section title row while the tab bar is shown), exactly seven task rows in this order: `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, and then the static row `Hugging Face` (see Hugging Face account row). Each task row shows its label and its value (see ai-task-models): `<engine> › <model>`, `(default)` for an unassigned non-general task, `(not set)` for an unset `general` or an unset aggregate, `(mixed)` for the aggregate when the tasks it covers differ, and the marks `· download required`, `(not detected)` and, on `orchestrate` only, `· not recommended` as defined there. The `Hugging Face` row shows its account state. The number of rows MUST never change because of a detection result. The popup MUST show every row of the active tab without clipping on a normal terminal, MUST keep the same size across all tabs and the picker, and the minimum terminal size below which only the one-line fallback is drawn (see Tiny terminals) MUST follow the popup. The detection cues, the `r` refresh key and the task hint apply on the task rows only; on the `Hugging Face` row, on Tools and on Chat rows `r` requests no detection run.
+### Requirement: Models tab [S3]
+The Models tab MUST show, as its rows (with no section title row for the tab itself while the tab bar is shown), `Set all tasks` followed by exactly seven task rows in this order: `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`; then the section `ODD + RDD roles`, made of a non-selectable title row `ODD + RDD roles`, the row `Set all ODD + RDD roles` and the two rows `judge-a` and `judge-b`; and then the static row `Hugging Face` (see Hugging Face account row). Each task row and each role row shows its label and its value (see ai-task-models): `<engine> › <model>`, `(default)` for an unassigned non-general task or role, `(not set)` for an unset `general` or an unset aggregate, `(mixed)` for an aggregate when the tasks or roles it covers differ, and the marks `· download required`, `(not detected)` and, on `orchestrate` only, `· not recommended` as defined there. The `Hugging Face` row shows its account state. The number of rows MUST never change because of a detection result. The popup MUST show every row of the active tab without clipping on a normal terminal, MUST keep the same size across all tabs and the picker, and the minimum terminal size below which only the one-line fallback is drawn (see Tiny terminals) MUST follow the popup. The detection cues, the `r` refresh key and the task hint apply on the task rows and the judge rows only; on the `Set all` rows, the `Hugging Face` row, on Tools and on Chat rows `r` requests no detection run.
+(Previously: "exactly seven task rows ... `summarize`, `orchestrate`" with no `simple` and no section)
 
 #### Scenario: Task rows rendered [auto, TestBackend + insta]
 - GIVEN general is `claude` / `sonnet`, code is `ollama` / `llama3:8b` (ollama available with that model), the other tasks unassigned, no Hugging Face token, and the Models tab active
 - WHEN the menu is rendered on a normal terminal
-- THEN the rows are visible: `Set all tasks` `(mixed)`, `general` `claude › sonnet`, `code` `ollama › llama3:8b`, `chat` `(default)`, `review` `(default)`, `summarize` `(default)`, `orchestrate` `(default)`, `simple` `(default)`, `Hugging Face` `not connected`, and no `Profile`, `Context`, `Memory`, `Tools` or `Orchestrator` row
+- THEN the rows are visible: `Set all tasks` `(mixed)`, `general` `claude › sonnet`, `code` `ollama › llama3:8b`, `chat` `(default)`, `review` `(default)`, `summarize` `(default)`, `orchestrate` `(default)`, `simple` `(default)`, the title `ODD + RDD roles`, `Set all ODD + RDD roles` `(not set)`, `judge-a` `(default)`, `judge-b` `(default)`, `Hugging Face` `not connected`, and no `Profile`, `Context`, `Memory`, `Tools` or `Orchestrator` row
 
 #### Scenario: Nothing assigned [auto, TestBackend + insta]
 - GIVEN no task is assigned and the Models tab active
@@ -423,6 +424,16 @@ The Models tab MUST show, as its rows (with no section title row while the tab b
 - GIVEN the Settings, Models, Tools and Chat tabs and then the picker open on a normal terminal
 - WHEN each is rendered
 - THEN the popup has the same size in all and every row of the active tab is visible
+
+#### Scenario: The popup keeps its size with the section [S3, auto, TestBackend + insta]
+- GIVEN the Models tab on a normal terminal
+- WHEN it is rendered with the `ODD + RDD roles` section
+- THEN every row is drawn whole, the popup has the same size as the other tabs and the picker, and the one-line fallback threshold still follows the popup
+
+#### Scenario: The section title is not a row to select [S3, auto]
+- GIVEN the Models tab
+- WHEN the rows are built
+- THEN the title `ODD + RDD roles` is drawn as a title and no selection ever rests on it
 
 #### Scenario: Fallback threshold follows the popup [auto]
 - GIVEN a terminal one column or one row smaller than the popup minimum, and one exactly at it
@@ -1279,8 +1290,8 @@ While a download runs, the status bar MUST show `↓ <percent>%` after the other
 - WHEN progress 10 %, 55 % and the end arrive
 - THEN the status bar reads `↓ 10%`, then `↓ 55%`, then `downloaded <file>`, and a redetect effect is emitted once
 
-### Requirement: Hugging Face account row
-The Models tab MUST end with a static row `Hugging Face`, after the `simple` row. Its value is:
+### Requirement: Hugging Face account row [S3]
+The Models tab MUST end with a static row `Hugging Face`, after the `judge-b` row. Its value is:
 - `not connected` when no token is found;
 - `token saved` when a token file exists but no account has been checked yet; Enter on the row then checks it with that file's token (nothing is sent when the menu opens);
 - `<name>` once an account is known, from a connect or a check in this session;
@@ -1291,7 +1302,7 @@ Enter on the row opens a field with the hint `paste a Hugging Face token`, follo
 #### Scenario: Account row [auto]
 - GIVEN the Models tab
 - WHEN rendered with no token
-- THEN the last row reads `Hugging Face` with `not connected`, after `simple`
+- THEN the last row reads `Hugging Face` with `not connected`, after `judge-b`
 
 #### Scenario: Ctrl+O opens the token link [auto]
 - GIVEN the token field, on a host with an opener
@@ -1827,7 +1838,7 @@ The Models tab MUST show a `simple` row after `orchestrate`. Enter on it MUST op
 #### Scenario: Row is present and ordered [W8, auto]
 - GIVEN the Models tab
 - WHEN the rows are built
-- THEN they read `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, `Hugging Face`
+- THEN they read `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, the title `ODD + RDD roles`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`
 
 #### Scenario: Picker changes only simple [W8, auto]
 - GIVEN `general` is `codex` and the picker for `simple`
@@ -1843,6 +1854,44 @@ The Models tab MUST show a `simple` row after `orchestrate`. Enter on it MUST op
 - GIVEN `simple` assigned and `Set all tasks` applied
 - WHEN the draft is read
 - THEN `simple` is unchanged
+
+### Requirement: ODD + RDD roles section, judge rows and picker [S3]
+The Models tab MUST show the section `ODD + RDD roles` after `simple` and before `Hugging Face`, with, in this order, a non-selectable title row, the row `Set all ODD + RDD roles`, `judge-a` and `judge-b`. Enter on `judge-a` or `judge-b` MUST open the same two-level task picker as the other tasks, with `(default)` as its first entry (what an unassigned judge uses is stated in ai-task-models). Choosing an entry changes only that judge. A judge row reads `(default)` when unassigned and `<engine> › <model>` when assigned. The rows MUST NOT carry `not recommended` on any engine. `Set all ODD + RDD roles` writes, clears and summarizes the roles of the section (in this slice `judge-a` and `judge-b`) and does NOT touch `general`, `code`, `chat`, `review`, `summarize`, `orchestrate` or `simple`; `Set all tasks` does NOT touch the judges. The rows MUST be reachable with the same navigation keys as every other row.
+
+#### Scenario: Rows are present and ordered [S3, auto]
+- GIVEN the Models tab
+- WHEN the rows are built
+- THEN they read `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, the title `ODD + RDD roles`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`
+
+#### Scenario: Picker changes only the chosen judge [S3, auto]
+- GIVEN `general` is `codex` and the picker for `judge-a`
+- WHEN `claude` / `opus` is chosen
+- THEN `judge-a` is `claude` / `opus` and `judge-b` and every other task are unchanged
+
+#### Scenario: Unassigned rows say default [S3, auto]
+- GIVEN `judge-a` and `judge-b` unassigned and `general` `claude` / `sonnet`
+- WHEN the Models tab is rendered
+- THEN both rows read `(default)`
+
+#### Scenario: Navigation visits the rows [S3, auto]
+- GIVEN the Models tab with `simple` selected
+- WHEN `j` is pressed
+- THEN `Set all ODD + RDD roles` is selected (the title is passed over), then `judge-a`, then `judge-b`, then `Hugging Face`
+
+#### Scenario: Set all ODD + RDD roles sets the judges only [S3, auto]
+- GIVEN `judge-a` is `claude` / `opus`, `judge-b` is unassigned and `review` is `ollama` / `llama3:8b`
+- WHEN `codex` / `default` is chosen for `Set all ODD + RDD roles`
+- THEN `judge-a` and `judge-b` are `codex` / `default` and `review`, `orchestrate`, `simple` and the other tasks keep their values
+
+#### Scenario: Set all tasks leaves the judges alone [S3, auto]
+- GIVEN `judge-a` is `claude` / `opus`
+- WHEN `codex` / `default` is chosen for Set all tasks
+- THEN `judge-a` is still `claude` / `opus` and `judge-b` is unchanged
+
+#### Scenario: No not-recommended mark [S3, auto]
+- GIVEN `judge-a` assigned to a server engine
+- WHEN the row is rendered
+- THEN it carries no `not recommended` mark
 
 ### Requirement: Connect Google [google-connect]
 The Connectors area MUST list a `Connect Google` row first, before the catalog groups, with the value `Search Console + Gmail, Docs, Sheets` (`both declared` once `gsc` and `google` are both declared); the cursor starts on it, and Enter opens its screen. The screen MUST show, under a fixed title and scrolling with `j`/`k` within the fixed body: the two services as checkboxes, `[x] Search Console` and `[x] Google Workspace: Gmail read + drafts, Docs, Sheets`, both ticked at first and toggled with `s` and `w`, a declared one (in any form) drawn `[-] <service>: already declared` and never ticked; the line `client: <id>` when `google-oauth-client.json` reads back (see mcp-secrets, OAuth client file read back), `client: missing — press o` when there is none, or the refusal; the e-mail line for `USER_GOOGLE_EMAIL`, edited with `e` in a one-line field (Enter keeps a plain address, Esc cancels), needed only for Workspace ticked and not declared, and `kept in secrets.toml (<e-mail>)` when the file holds one; once a service is declared, `Next steps` with `i install: <lines joined by &&>`, `g link: <service> linked|not linked` and `restart lazarobox to use it in chats`; and the one-time Google Cloud checklist, one step per line, `1`-`9` opening its page (or copying it without a browser): the project, the Search Console, Gmail, Docs, Sheets and Drive APIs, the audience page (add the account as a test user, else `Error 403: access_denied`; publish the app so tokens do not expire after 7 days), the credentials page (a Desktop OAuth client) and the guide. `o` MUST open the existing client form from this screen. No value of the client secret is ever drawn.
