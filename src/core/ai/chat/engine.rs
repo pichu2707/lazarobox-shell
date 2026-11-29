@@ -12,6 +12,7 @@ use super::{
 };
 use crate::core::ai::{
     CATALOG, Detection, Kind, Status,
+    cloud::is_ollama_cloud_model,
     config::{AiConfig, Profile, Task},
     jail::JailSupport,
     orchestra::{
@@ -524,6 +525,14 @@ pub fn availability_for_with(
             engine,
             model: None,
         };
+    }
+    if cfg.local_only()
+        && engine == "ollama"
+        && let Some(model) = assignment.model.as_deref().filter(|m| !m.is_empty())
+        && is_ollama_cloud_model(detection, model)
+    {
+        let model = Some(model.to_owned());
+        return Availability::LocalOnly { engine, model };
     }
     if !adapter_exists(&engine) {
         return Availability::Unsupported { engine };

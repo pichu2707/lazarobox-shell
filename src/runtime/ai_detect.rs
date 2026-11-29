@@ -2467,6 +2467,7 @@ mod tests {
                 digest: None,
                 tools: Tools::Unknown,
                 window: None,
+                cloud: false,
             })
             .collect();
         Detection {

@@ -808,3 +808,83 @@ fn local_only_leaves_local_servers_as_they_are() {
     assert_eq!(availability(&c, Some(&d), JAIL), off);
     assert_eq!(off, ready("ollama", Some("llama3:8b")));
 }
+
+fn refused_model(model: &str) -> Availability {
+    Availability::LocalOnly {
+        engine: "ollama".to_owned(),
+        model: Some(model.to_owned()),
+    }
+}
+
+// Spec (local-only-mode, Ollama cloud models are refused): the model is the
+// cloud part; the engine stays local.
+#[test]
+fn local_only_refuses_an_ollama_cloud_model_by_name_for_every_task() {
+    for model in ["gpt-oss:120b-cloud", "qwen3-coder:cloud", "GLM-4.6-CLOUD"] {
+        for task in Task::ALL {
+            let c = local_only_cfg(task, Some("ollama"), Some(model));
+            let d = detected(vec![state("ollama", Status::Available, &[model])]);
+            assert_eq!(
+                availability_for(task, &c, Some(&d), JAIL),
+                refused_model(model),
+                "{task:?} {model}"
+            );
+            assert_eq!(
+                availability_for(task, &c, None, JAIL),
+                refused_model(model),
+                "{task:?} {model} before detection"
+            );
+        }
+    }
+    // The mode off: as today.
+    let c = cfg(Task::Chat, Some("ollama"), Some("gpt-oss:120b-cloud"));
+    let d = detected(vec![state(
+        "ollama",
+        Status::Available,
+        &["gpt-oss:120b-cloud"],
+    )]);
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        ready("ollama", Some("gpt-oss:120b-cloud"))
+    );
+}
+
+#[test]
+fn local_only_refuses_a_model_the_daemon_marks_remote_even_renamed() {
+    let c = local_only_cfg(Task::Chat, Some("ollama"), Some("mine"));
+    let mut d = detected(vec![state("ollama", Status::Available, &["mine"])]);
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        ready("ollama", Some("mine"))
+    );
+    d.model_facts = vec![crate::core::ai::ModelFacts {
+        engine: "ollama",
+        name: "mine".to_owned(),
+        params: None,
+        digest: None,
+        tools: crate::core::ai::marks::Tools::Unknown,
+        window: None,
+        cloud: true,
+    }];
+    assert_eq!(availability(&c, Some(&d), JAIL), refused_model("mine"));
+}
+
+#[test]
+fn local_only_keeps_no_model_first_and_never_judges_other_engines_by_name() {
+    let c = local_only_cfg(Task::Chat, Some("ollama"), None);
+    let d = detected(vec![state("ollama", Status::Available, &["a"])]);
+    assert!(matches!(
+        availability(&c, Some(&d), JAIL),
+        Availability::NoModel { .. }
+    ));
+    let c = local_only_cfg(Task::Chat, Some("llamacpp"), Some("x-cloud.gguf"));
+    let d = detected(vec![state(
+        "llamacpp",
+        Status::Available,
+        &["x-cloud.gguf"],
+    )]);
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        ready("llamacpp", Some("x-cloud.gguf"))
+    );
+}

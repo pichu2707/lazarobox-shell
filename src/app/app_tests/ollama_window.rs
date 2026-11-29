@@ -46,6 +46,7 @@ fn chat_with(window: Option<usize>, cap: usize) -> App {
             digest: None,
             tools: Marks::Yes,
             window,
+            cloud: false,
         }],
         ..Default::default()
     }));

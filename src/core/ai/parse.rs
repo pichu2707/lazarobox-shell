@@ -50,6 +50,10 @@ pub fn ollama_tag_facts(body: &[u8]) -> Option<Vec<ModelFacts>> {
                 let digest = string_field(std::slice::from_ref(item), "digest")
                     .pop()
                     .filter(|digest| !digest.is_empty());
+                let cloud = item
+                    .get("remote_host")
+                    .and_then(Value::as_str)
+                    .is_some_and(|host| !host.is_empty());
                 Some(ModelFacts {
                     engine: "ollama",
                     name,
@@ -57,6 +61,7 @@ pub fn ollama_tag_facts(body: &[u8]) -> Option<Vec<ModelFacts>> {
                     digest,
                     tools: Tools::Unknown,
                     window: None,
+                    cloud,
                 })
             })
             .take(MAX_MODELS)
@@ -699,6 +704,21 @@ mod tests {
         assert_eq!(show_tools(b"[]"), Tools::Unknown);
         assert_eq!(show_tools(br#"{"capabilities":"tools"}"#), Tools::Unknown);
         assert_eq!(show_tools(b""), Tools::Unknown);
+    }
+
+    #[test]
+    fn tag_facts_mark_a_model_the_daemon_says_runs_on_a_remote_host() {
+        let body = br#"{"models":[
+            {"name":"a:cloud","remote_host":"https://ollama.com:443","remote_model":"a"},
+            {"name":"renamed","remote_host":"https://ollama.com:443"},
+            {"name":"empty","remote_host":""},
+            {"name":"local:3b"}]}"#;
+        let cloud: Vec<bool> = ollama_tag_facts(body)
+            .unwrap()
+            .iter()
+            .map(|f| f.cloud)
+            .collect();
+        assert_eq!(cloud, [true, true, false, false]);
     }
 
     #[test]

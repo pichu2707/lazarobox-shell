@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub mod catalog;
 pub mod chat;
+pub mod cloud;
 pub mod codex_install;
 pub mod config;
 pub mod eval;
@@ -334,6 +335,9 @@ pub struct ModelFacts {
     /// The model's own maximum context window in tokens, from the same
     /// `POST /api/show` reply as `tools`; `None` when the probe did not say.
     pub window: Option<usize>,
+    /// The daemon says the model runs on a remote host (`remote_host` in
+    /// its listing): Ollama's cloud, whatever the model is called.
+    pub cloud: bool,
 }
 
 impl Detection {
@@ -780,6 +784,7 @@ mod tests {
             digest: None,
             tools: marks::Tools::Unknown,
             window,
+            cloud: false,
         }
     }
 

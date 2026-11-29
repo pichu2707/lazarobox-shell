@@ -12,6 +12,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::catalog::{cli_models, curated, same_model};
 use super::chat::adapters::{adapter_for, claude_too_old};
 use super::chat::engine::MCP_VERIFIED;
+use super::cloud::is_ollama_cloud_model;
 use super::config::{AiConfig, Assignment, Task};
 use super::marks::{ToolMark, tool_mark};
 use super::parse::sanitize;
@@ -562,9 +563,20 @@ fn listed_models(
         return rows;
     };
 
+    // Local-only mode: an Ollama cloud model is neither listed nor offered.
+    let mut hidden = false;
+    let mut cloud = |m: &str| {
+        let is =
+            draft.local_only() && engine == "ollama" && is_ollama_cloud_model(Some(detection), m);
+        hidden |= is;
+        is
+    };
     let mut listed: Vec<&str> = Vec::new();
     let mut rows = Vec::new();
     for m in &state.models {
+        if cloud(m) {
+            continue;
+        }
         if !listed.iter().any(|l| same_model(engine, l, m)) {
             listed.push(m);
             let mut installed = row(m, Mark::Downloaded, true);
@@ -576,6 +588,9 @@ fn listed_models(
     }
     let missing = assigned.iter().chain(curated(engine).iter());
     for m in missing {
+        if cloud(m) {
+            continue;
+        }
         if !listed.iter().any(|l| same_model(engine, l, m)) {
             listed.push(m);
             let mark = if engine == "llamacpp" {
@@ -586,11 +601,18 @@ fn listed_models(
             rows.push(row(m, mark, false));
         }
     }
-    if rows.is_empty() {
+    if rows.is_empty() && !hidden {
         rows.push(info("no models detected", Mark::Plain));
+    }
+    if hidden {
+        rows.push(info(OLLAMA_CLOUD_HIDDEN, Mark::Plain));
     }
     rows
 }
+
+/// The note row that ends the Ollama model level while local-only mode hides
+/// its cloud models.
+const OLLAMA_CLOUD_HIDDEN: &str = "Ollama cloud models hidden: local only is on";
 
 /// The rows of a note: `text` wrapped, each row carrying the whole text to
 /// copy. Never selectable.
@@ -1202,6 +1224,8 @@ impl Picker {
 mod assign_tests;
 #[cfg(test)]
 mod claude_list_tests;
+#[cfg(test)]
+mod cloud_tests;
 #[cfg(test)]
 mod custom_tests;
 #[cfg(test)]
