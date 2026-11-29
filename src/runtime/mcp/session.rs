@@ -69,12 +69,12 @@ use crate::{
     core::{
         ai::orchestra::WorkerKey,
         ai::tools::{
-            ToolSpec,
+            Call, ToolSpec,
             mcp::{Action, Frame, MAX_LINE_BYTES, Server, tool_result},
             registry,
             registry::FamilySet,
             registry_with,
-            wiring::Unwire,
+            wiring::{GEMINI_RENAMES, NAMES_GEMINI, Unwire, rename_tool_words},
         },
         layout::PaneId,
     },
@@ -440,16 +440,34 @@ pub(super) async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// Whether `line` is the handshake of this session.
-fn hello_ok(token: &Token, line: &str) -> bool {
+/// The tool names a connection asked for in its handshake.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Names {
+    /// The registry's.
+    Own,
+    /// gemini's: see [`GEMINI_RENAMES`].
+    Gemini,
+}
+
+/// The names asked for when `line` is the handshake of this session; `None`
+/// when it is not, or asks for a set of names that does not exist.
+fn hello_ok(token: &Token, line: &str) -> Option<Names> {
     let Ok(Value::Object(hello)) = serde_json::from_str::<Value>(line) else {
-        return false;
+        return None;
     };
-    hello.get("lazarobox").and_then(Value::as_u64) == Some(1)
+    let valid = hello.get("lazarobox").and_then(Value::as_u64) == Some(1)
         && hello
             .get("token")
             .and_then(Value::as_str)
-            .is_some_and(|t| token.matches(t))
+            .is_some_and(|t| token.matches(t));
+    if !valid {
+        return None;
+    }
+    match hello.get("names") {
+        None => Some(Names::Own),
+        Some(Value::String(n)) if n == NAMES_GEMINI => Some(Names::Gemini),
+        Some(_) => None,
+    }
 }
 
 /// What a call that panicked answers: nothing of the panic leaks.
@@ -489,10 +507,13 @@ async fn serve(stream: UnixStream, conn: Conn, pending: OwnedSemaphorePermit) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let first = timeout(conn.handshake, read_line(&mut reader, HELLO_MAX)).await;
-    match first {
-        Ok(Ok(Line::Text(line))) if hello_ok(&conn.token, &line) => {}
+    let names = match first {
+        Ok(Ok(Line::Text(line))) => match hello_ok(&conn.token, &line) {
+            Some(names) => names,
+            None => return,
+        },
         _ => return,
-    }
+    };
     drop(pending);
     // Over the cap: closed without the `ok`, so the shim sees a refusal.
     let Ok(_slot) = conn.live.clone().try_acquire_owned() else {
@@ -528,6 +549,9 @@ async fn serve(stream: UnixStream, conn: Conn, pending: OwnedSemaphorePermit) {
             .filter(|tool| external.raw_of(&tool.name).is_some()),
     );
     let mut server = Server::with_external(tools, external).with_families(conn.families);
+    if names == Names::Gemini {
+        server = server.with_renames(GEMINI_RENAMES);
+    }
     let mut in_flight: HashMap<String, AbortHandle> = HashMap::new();
     let mut drain = false;
     loop {
@@ -558,6 +582,8 @@ async fn serve(stream: UnixStream, conn: Conn, pending: OwnedSemaphorePermit) {
                         Some(refusal_for(id, TOO_BUSY, "too many calls in flight"))
                     } else {
                         // A panic in the dispatch must still answer the call.
+                        let renamed =
+                            names == Names::Gemini && !matches!(call, Call::External { .. });
                         let work =
                             catch_unwind(AssertUnwindSafe(|| guarded_call(&*conn.dispatch, call)))
                                 .unwrap_or_else(|_| async { failed() }.boxed());
@@ -567,8 +593,15 @@ async fn serve(stream: UnixStream, conn: Conn, pending: OwnedSemaphorePermit) {
                                 .catch_unwind()
                                 .await
                                 .unwrap_or_else(|_| failed());
+                            // Only an error of ours names tools: a result
+                            // may be a file's text, a user server's its own.
+                            let text = if renamed && done.is_error {
+                                rename_tool_words(GEMINI_RENAMES, &done.text)
+                            } else {
+                                done.text
+                            };
                             let _ = out
-                                .send(wire(&tool_result(&id, &done.text, done.is_error)))
+                                .send(wire(&tool_result(&id, &text, done.is_error)))
                                 .await;
                         });
                         in_flight.insert(key, handle);

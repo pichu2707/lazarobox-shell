@@ -2138,3 +2138,52 @@ fn the_draft_sentence_reaches_only_an_engine_with_tools() {
         assert!(text.contains(prompts::DRAFT_OFFER), "{engine}");
     }
 }
+
+/// Every model-facing prompt of a gemini turn with tools names the tools as
+/// the gemini route serves them (gemini hides the raw names).
+#[test]
+fn no_prompt_sent_to_gemini_with_tools_holds_a_raw_renamed_tool_name() {
+    use crate::core::ai::{
+        chat::prompts::{read_only_worker_system, with_tools, worker_system},
+        tools::{registry::FamilySet, wiring::GEMINI_RENAMES},
+    };
+    let (_, on) = tools_on("gemini", true);
+    let systems = [
+        worker_system("be brief"),
+        read_only_worker_system(&worker_system("be brief")),
+        with_tools(&worker_system("be brief"), FamilySet::ALL),
+        with_tools("be brief", FamilySet::ALL),
+        with_tools("be brief", FamilySet::LEGACY),
+        // A user's prompt that names the tool by hand.
+        "call write_file, then read_file; use `glob` for names".to_owned(),
+    ];
+    for system in systems {
+        let mut req = on.clone();
+        req.system = system;
+        let p = process(Adapter::Gemini.build_with(&req, &["gemini"]));
+        for stdin in [
+            Some(p.stdin.clone()),
+            p.tools.map(|t| String::from_utf8(t.stdin).unwrap()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let text = stdin;
+            for (raw, other) in GEMINI_RENAMES {
+                let has_raw = text.match_indices(raw).any(|(at, _)| {
+                    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                    !text[..at].ends_with(word)
+                        && !text[at + raw.len()..].starts_with(word)
+                        && (raw.contains('_') || text[..at].ends_with('`'))
+                });
+                assert!(!has_raw, "{raw} in a gemini prompt (use {other}): {text}");
+            }
+        }
+    }
+    // The same prompt for an engine without the rename keeps its names.
+    let (_, claude) = tools_on("claude", true);
+    let mut req = claude;
+    req.system = worker_system("be brief");
+    let p = process(Adapter::Claude.build_with(&req, &["claude"]));
+    assert!(p.args.iter().any(|a| a.contains("write_file")) || p.stdin.contains("write_file"));
+}

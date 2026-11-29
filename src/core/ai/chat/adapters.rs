@@ -13,7 +13,12 @@ use crate::core::ai::{
     CATALOG, DEFAULT_KEEP_ALIVE, Kind,
     jail::{Cli, JailPolicy, Os, jail_policy},
     parse,
-    tools::{ExternalTool, registry::FamilySet, registry_with, wiring::McpWire},
+    tools::{
+        ExternalTool,
+        registry::FamilySet,
+        registry_with,
+        wiring::{GEMINI_RENAMES, McpWire, rename_tool_words},
+    },
 };
 
 /// The wire format of a local server's reply.
@@ -733,6 +738,18 @@ fn gemini_invocation(request: &ChatRequest, mcp: Option<McpWire>) -> Invocation 
     .map(str::to_owned)
     .into();
     args.extend(model.map(|m| format!("--model={m}")));
+    // A turn with tools reads our tools as gemini is served them (it hides
+    // the raw names): the prompt of the turn says the same.
+    let renamed;
+    let request = if mcp.is_some() {
+        renamed = ChatRequest {
+            system: rename_tool_words(GEMINI_RENAMES, &request.system),
+            ..request.clone()
+        };
+        &renamed
+    } else {
+        request
+    };
     Invocation::Process(Job {
         wire: Wire::GeminiStreamJson,
         binary: "gemini",
