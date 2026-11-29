@@ -884,7 +884,10 @@ fn local_only_refuses_the_probe_of_a_cloud_server_with_a_notice() {
         !run.iter().any(|e| matches!(e, Effect::McpProbe(..))),
         "{run:?}"
     );
-    assert_eq!(a.mcp_probe("clarity").unwrap().lines, [refusal("clarity")]);
+    // Shown in the menu only, never kept as the session's last report.
+    assert_eq!(a.mcp_probe("clarity"), None);
+    let shown = rows(&a).join(" ");
+    assert!(shown.contains("MCP server not started"), "{shown}");
     assert!(matches!(
         a.menu().unwrap().footer(),
         Footer::Hint(h) if !h.starts_with("probing")

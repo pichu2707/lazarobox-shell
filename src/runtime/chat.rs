@@ -1102,6 +1102,12 @@ impl Chats {
         }
     }
 
+    /// Local-only mode was turned off: no chat has been told about refused
+    /// servers any more, so the next turn with the mode on says it again.
+    pub fn local_only_off(&self) {
+        self.externals.forget_all_refusals();
+    }
+
     /// The session of `pane`, while it has one.
     pub fn session(&self, pane: PaneId) -> Option<&Started> {
         self.tooling.as_ref()?.started.get(&pane)

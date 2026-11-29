@@ -106,7 +106,12 @@ impl App {
                 )],
                 problems: Vec::new(),
             };
-            return self.on_mcp_probe(self.mcp_probe_seq, report);
+            // Only the menu shows it: it is not a probe's report to keep.
+            if let Some(menu) = self.menu.as_mut() {
+                menu.probe_reply(report);
+            }
+            self.dirty = true;
+            return Vec::new();
         }
         vec![Effect::McpProbe(self.mcp_probe_seq, server)]
     }
