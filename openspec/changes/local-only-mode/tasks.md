@@ -33,10 +33,10 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## S4 Work in flight — 120-200 lines
 
-- [ ] 4.1 RED/GREEN: saving the mode on cancels streaming chat turns and compaction runs on refused engines (`Effect::ChatCancel`, src/app.rs:417) with `local only is on: the {engine} turn was stopped`; local turns go on (local-only-mode, Turning it on stops cloud work in flight).
-- [ ] 4.2 RED/GREEN: running workers on refused engines cancelled with `stopped: local only is on` (src/core/ai/orchestra/run.rs:1152, 1264); queued workers refused at start.
-- [ ] 4.3 RED/GREEN: turning it off restarts nothing; stored conversations and run records unchanged (local-only-mode, Stored data stays where it is).
-- [ ] 4.4 Docs: README says what happens to work in flight.
+- [x] 4.1 RED/GREEN: saving the mode on cancels streaming chat turns and compaction runs on refused engines (`Effect::ChatCancel`, src/app.rs:417) with `local only is on: the {engine} turn was stopped`; local turns go on (local-only-mode, Turning it on stops cloud work in flight).
+- [x] 4.2 RED/GREEN: running workers on refused engines cancelled with `stopped: local only is on` (src/core/ai/orchestra/run.rs:1152, 1264); queued workers refused at start.
+- [x] 4.3 RED/GREEN: turning it off restarts nothing; stored conversations and run records unchanged (local-only-mode, Stored data stays where it is).
+- [x] 4.4 Docs: README says what happens to work in flight.
 
 ## S5 Auto and model calls off (Q4) — 140-200 lines
 
