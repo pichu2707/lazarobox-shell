@@ -458,6 +458,41 @@ The table `[ai.tools]` MAY hold `approval`, the string `"ask"` or `"run"` (defau
 - WHEN this build starts
 - THEN the chat works in `ask`, the file now holds `approval = "ask"`, and the user sees the removal notice once
 
+### Requirement: Review-always key
+The table `[ai.tools]` MAY hold `review_always`, a list of strings (default: absent, which is the empty list). Each string is a glob of the same syntax as the model's `glob` tool, matched against the path of a row of a proposed write batch relative to the chat folder: `*` and `?` stay inside one folder, a whole `**` segment crosses folders, `[a-z]` is a class, and case is ignored (`docs/*.md` matches `DOCS/Plan.MD`). While a chat holds run auto-apply (see agent-tools, Chat approval mode, and code-write, Batch review and coverage gate), a batch with at least one row that matches MUST open the review as without auto-apply, and auto-apply MUST stay held. The key only adds: the built-in cases (environment templates, build files, coarse diffs, batches too large to review...) still open the review, and no value removes them. A row that is not below the chat folder has no relative path, so with any pattern set it opens the review.
+
+A string the glob parser refuses (empty, absolute, with a `..` segment, with braces or a backslash, a bad `[...]` class, too complex) is skipped and reported once as `ai.tools.review_always: "<pattern>": <reason>`, where the reason is the parser's own message (`the pattern must be relative to the root`, `the pattern must stay inside the root`, `braces and backslashes are not supported in a pattern`, `the pattern has a bad [...] class`, `the pattern is too complex`, `the pattern is empty`). The other strings of the list still apply. A value that is not a list, or a list with an item that is not a string, reports `ai.tools.review_always: expected a list of strings` once; the strings of a list still apply. The problems follow the `ai.tools.approval` one in the notice order. A non-table `ai.tools` uses the default with the existing `ai.tools: expected a table` problem only. The patterns are compiled when the file is read, and a chat reads them live when a batch is asked, so a saved change applies to the next batch. The key is optional: a file written before it exists reads as before, with no problem. The key is never written by lazarobox. `review_always` is a known key under `ai.tools`: it is not reported by `Unknown keys in owned tables`.
+
+#### Scenario: Absent is the empty list [auto]
+- GIVEN a file with no `review_always` under `[ai.tools]`, and a file with no `[ai.tools]`
+- WHEN each is parsed
+- THEN no pattern applies and no notice is produced
+
+#### Scenario: A list of globs [auto]
+- GIVEN `[ai.tools]` with `review_always = ["docs/**", "*.SQL"]`
+- WHEN it is parsed
+- THEN `Docs/a/b.md` and `dump.sql` match, `src/dump.sql` and `src/a.rs` do not, and no notice is produced
+
+#### Scenario: A bad pattern is skipped and reported [auto]
+- GIVEN `review_always = ["/abs", "ok/*", "../x", "a{b,c}"]`
+- WHEN the app starts
+- THEN `ok/a` still matches, and the notice reports each of the other three once, for example `ai.tools.review_always: "/abs": the pattern must be relative to the root`
+
+#### Scenario: Not a list of strings [auto]
+- GIVEN `review_always = "docs/**"` in one file and `review_always = [1, "a/*"]` in another
+- WHEN each is parsed
+- THEN each reports `ai.tools.review_always: expected a list of strings` once; the first has no pattern and the second still matches `a/x`
+
+#### Scenario: Known key [auto]
+- GIVEN `[ai.tools]` with `review_always = ["a/*"]`
+- WHEN the app starts
+- THEN no `unknown key` notice is produced
+
+#### Scenario: Older build ignores the key [manual]
+- GIVEN a file saved with `review_always` and a build without this change
+- WHEN it starts
+- THEN the notice is `config: unknown key: ai.tools.review_always` and nothing else changes
+
 ### Requirement: MCP server lists
 The file MAY hold an array of tables `[[ai.mcp.servers]]`, the global list of user MCP servers (see mcp-servers). Each entry has `name` (lowercase letters, digits and `-`, 1 to 24 characters, unique in its scope: the global list, or one project root; it is also the server part of a qualified tool name), `command` (non-empty string, run directly without a shell), `args` (array of strings, default empty), `env` (array of environment variable NAMES to pass from lazarobox's own environment, default empty, each an identifier of at most 64 bytes; values are never in the file), `enabled` (boolean, default `true`) and, [S9] `approval` (string, one of `ask`, `reads` or `all`, case-sensitive, default `ask`: the entry's approval level, see mcp-servers, Approval level per server). Per-project extras MUST be declared in this same user file, keyed by project root, in a shape pinned by design; no other file is ever read for servers. An invalid entry MUST be skipped as a whole and reported, the other entries kept: `ai.mcp.servers[N].name: expected a name of lowercase letters, digits and - (1 to 24 characters)`, `ai.mcp.servers[N].command: expected a non-empty string`, `ai.mcp.servers[N].args: expected an array of strings`, `ai.mcp.servers[N].env: expected an array of variable names`, `ai.mcp.servers[N].enabled: expected a boolean` (only `enabled` falls back alone), [S9] `ai.mcp.servers[N].approval: expected "ask", "reads" or "all"` (the entry is kept and only `approval` falls back, to `ask`; the notice is never omitted), `ai.mcp.servers[N].name: duplicate name` (the later entry is skipped), `ai.mcp.servers: expected an array of tables` and `ai.mcp: expected a table`. Unknown keys inside an entry MUST be ignored, the entry kept, and each one is reported as `unknown key: ai.mcp.servers[N].<key>` (see Unknown keys in owned tables); `approval` is a known key and MUST NOT be reported as unknown. There are no `Authorization`, token or secret keys in the schema. The list, levels included, is read once at startup (no hot reload). It is edited by hand; the only other writers are Connect Google (config-menu, Connect Google), which, after the user's `y` on its plan, appends the catalog entries of `gsc` and `google` that are not declared at the end of the file, keeps the old file as `config.toml.bak`, and never changes or removes an entry, and [S9] the Connectors area's approval-level change (mcp-connect, Approval level of an entry), which, after the user's confirmation, sets the `approval` key of one declared entry and changes nothing else.
 (Previously: entries had no `approval` key, so it would have been reported as unknown, and Connect Google was the only writer besides the user.)
