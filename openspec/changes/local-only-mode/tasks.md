@@ -49,11 +49,11 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## S6 MCP servers (Q3) — 120-180 lines
 
-- [ ] 6.1 RED/GREEN: `[[ai.mcp.servers]] local` read, default `false`, wrong value `ai.mcp.servers[N].local: expected a boolean` and the entry kept; added to the entry keys of the unknown-keys walk (src/core/ai/config.rs:1585-1594) (configuration, The local key of an MCP server).
-- [ ] 6.2 RED/GREEN: in the mode, the chat set (src/runtime/chat/external.rs:132-150) starts only `local = true` servers, and the notice names the others once per set (local-only-mode, MCP servers stay off unless declared local).
-- [ ] 6.3 RED/GREEN: with the mode off, `local` changes nothing; the menu save tests that keep `ai.mcp.*` byte for byte pass unchanged.
-- [ ] 6.4 Coordinate with openspec/changes/mcp-connectors/: no catalog snippet carries `local = true`.
-- [ ] 6.5 Docs: README "Tus propios servidores MCP" (README.md:1266) documents `local` and what it claims.
+- [x] 6.1 RED/GREEN: `[[ai.mcp.servers]] local` read, default `false`, wrong value `ai.mcp.servers[N].local: expected a boolean` and the entry kept; added to the entry keys of the unknown-keys walk (src/core/ai/config.rs:1585-1594) (configuration, The local key of an MCP server).
+- [x] 6.2 RED/GREEN: in the mode, the chat set (src/runtime/chat/external.rs:132-150) starts only `local = true` servers, and the notice names the others once per set (local-only-mode, MCP servers stay off unless declared local).
+- [x] 6.3 RED/GREEN: with the mode off, `local` changes nothing; the menu save tests that keep `ai.mcp.*` byte for byte pass unchanged.
+- [x] 6.4 Coordinate with openspec/changes/mcp-connectors/: no catalog snippet carries `local = true`.
+- [x] 6.5 Docs: README "Tus propios servidores MCP" (README.md:1266) documents `local` and what it claims.
 
 ## Later (other goals)
 
