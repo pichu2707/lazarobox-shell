@@ -94,6 +94,7 @@ fn the_judge_consent_prompt_is_one_line_naming_the_models() {
         crate::core::ai::orchestra::judge::consent_text(&["claude \u{203a} opus".to_owned()]);
     let ask = ApprovalAsk::JudgeConsent {
         run: crate::core::ai::orchestra::RunId(1),
+        worker: WorkerKey::for_test(1, 1),
         text,
     };
     assert_eq!(answers_itself(&ask, ApprovalMode::Ask, false), None);
@@ -107,4 +108,30 @@ fn the_judge_consent_prompt_is_one_line_naming_the_models() {
     );
     // Esc declines here, as everywhere: only a cancelled turn leaves it open.
     assert!(prompt.keys.contains("Esc"), "{prompt:?}");
+}
+
+// The judge consent is a worker ask: the answer goes to the session of the
+// worker whose batch asked, or the waiting call never hears it.
+#[test]
+fn y_and_n_on_the_judge_consent_go_to_the_workers_session() {
+    let (mut a, turn) = live();
+    let ask = |worker| ApprovalAsk::JudgeConsent {
+        run: crate::core::ai::orchestra::RunId(1),
+        worker: WorkerKey::for_test(1, worker),
+        text: "claude \u{203a} opus judges".to_owned(),
+    };
+    announce(&mut a, turn, 1, ask(1));
+    assert_eq!(
+        a.update(key('y')),
+        vec![worker_decision(turn, 1, Decision::Sent)]
+    );
+    announce(&mut a, turn, 2, ask(1));
+    assert_eq!(
+        a.update(key('n')),
+        vec![worker_decision(
+            turn,
+            2,
+            Decision::Denied("the user declined")
+        )]
+    );
 }

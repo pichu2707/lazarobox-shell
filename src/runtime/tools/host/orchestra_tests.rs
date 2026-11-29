@@ -2921,6 +2921,30 @@ async fn a_low_tier_batch_with_a_judge_level_asks_the_judge_consent_then_reviews
     assert!(text.contains("claude"), "{text}");
 }
 
+// The judge consent is asked by a worker's batch, on that worker's session: the
+// app answers to the session the ask names, so an ask that names none is
+// answered on the pane's session and never reaches the waiting call.
+// Needs the file tools: they open files with `openat2` and `/proc/self/fd`, Linux only.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_judge_consent_names_the_worker_session_it_is_answered_on() {
+    let (_dir, home, host) = fixture();
+    project(&home);
+    let (fake, user) = judged(&home, JudgeLevel::One, Decision::Sent);
+    let d = writer(&host, Locality::Cloud, &home, fake.clone(), user.clone());
+    assert!(!d.call(write_call("new.rs", "fn x() {}")).await.is_error);
+    assert!(!d.call(Call::ProposeBatch).await.is_error);
+    let asks = user.asks.lock().unwrap().clone();
+    let ask = &asks[0];
+    assert!(matches!(ask, ApprovalAsk::JudgeConsent { .. }), "{ask:?}");
+    assert_eq!(
+        ask.worker(),
+        Some(crate::core::ai::orchestra::WorkerKey::for_test(1, 1)),
+        "{ask:?}"
+    );
+    assert!(ask.is_worker(), "{ask:?}");
+}
+
 // Spec (Read-only goal gets none; lens review keeps its own gate and ask): no
 // level and a passive set means no ask and no review, as before.
 // Needs the file tools: they open files with `openat2` and `/proc/self/fd`, Linux only.

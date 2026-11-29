@@ -197,6 +197,7 @@ async fn judge_consent(host: &ToolHost, scope: &TurnScope, worker: &WorkerScope)
     };
     let ask = ApprovalAsk::JudgeConsent {
         run: worker.run,
+        worker: worker.key(),
         text,
     };
     let answered = ask_user(host, scope, ask, "judge this run's changes?", NOT_JUDGED).await?;
