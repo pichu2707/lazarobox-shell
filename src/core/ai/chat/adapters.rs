@@ -703,8 +703,8 @@ const GEMINI_PROMPT: &str = "Answer the last user message of the conversation gi
 /// offered to the model); precedence over every other rule is not guaranteed
 /// by the CLI's docs, so the decoder (it ends the turn on any tool event) and
 /// the jail remain the backstops. The approval mode is not what keeps tools
-/// out: `plan` alone is not enough (the model can leave it), and neither is `tools.core` (the system settings file is
-/// skipped unless root owns it). `--allowed-mcp-server-names none` would let a
+/// out: `plan` alone is not enough (the model can leave it), and neither is
+/// `tools.core` (the system settings file is skipped unless root owns it). `--allowed-mcp-server-names none` would let a
 /// server literally named "none" through; this rule covers it.
 ///
 /// The approval mode is `plan` for a text turn and `default` for a turn with
@@ -715,7 +715,9 @@ const GEMINI_PROMPT: &str = "Answer the last user message of the conversation gi
 /// built-in rules that ask in `default` sit below this rule anyway; the admin
 /// allow for the `lazarobox` server sits above it. Every built-in is also
 /// removed from the model's tool list by this rule, `enter_plan_mode` and
-/// `exit_plan_mode` included. `yolo` and `auto_edit` are never used.
+/// `exit_plan_mode` included. `yolo` and `auto_edit` are never used. Outside
+/// `plan`, a headless run no longer falls back silently to another model on a
+/// quota or capacity error: the turn fails instead.
 const GEMINI_POLICY: &str = "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"This chat has no tools.\"\n";
 
 /// The gemini run: the pinned argv (text only, no extension, no MCP server, no

@@ -1123,16 +1123,19 @@ fn a_wired_gemini_turn_does_not_run_in_plan_mode() {
 }
 
 #[test]
-fn a_wired_gemini_turn_keeps_the_deny_all_policy() {
+fn a_wired_gemini_job_carries_the_deny_all_policy_file_whole() {
     let (_, on) = tools_on("gemini", true);
     let p = process(Adapter::Gemini.build_with(&on, &["gemini"]));
+    assert!(p.mcp.is_some());
+    // The wired turn's policy file is the text job's, byte for byte: the one
+    // deny-all rule, nothing added for the mode change.
     assert_eq!(p.tmp_files.len(), 1);
     let file = &p.tmp_files[0];
-    assert_eq!(file.flag, "--policy");
-    assert!(file.content.contains("toolName = \"*\""));
-    assert!(file.content.contains("decision = \"deny\""));
-    assert!(file.content.contains("priority = 999"));
-    assert_eq!(file.content.matches("[[rule]]").count(), 1);
+    assert_eq!((file.flag, file.name), ("--policy", "gemini-policy.toml"));
+    assert_eq!(
+        file.content,
+        "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"This chat has no tools.\"\n"
+    );
 }
 
 #[test]
