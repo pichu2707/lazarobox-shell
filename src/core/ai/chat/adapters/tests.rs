@@ -1094,10 +1094,47 @@ fn a_verified_gemini_with_a_session_carries_the_wire_and_nothing_else_changes() 
     );
     assert!(with.mcp.is_some());
     // The pinned argv and its own deny-all policy are what the runtime adds
-    // to, and what a turn that falls back to text runs with.
+    // to, and what a turn that falls back to text runs with (still `plan`).
     assert_eq!(
         (with.args, with.stdin, with.tmp_files, with.jail),
         (without.args, without.stdin, without.tmp_files, without.jail)
+    );
+}
+
+// In `plan` mode gemini tells the model it may only write `.md` plan files,
+// so a wired turn refused to stage a file. `default` adds no such text; the
+// deny-all policy and the admin allow decide every tool call (a prompt in
+// headless mode is a denial).
+#[test]
+fn a_wired_gemini_turn_does_not_run_in_plan_mode() {
+    let (_, on) = tools_on("gemini", true);
+    let p = process(Adapter::Gemini.build_with(&on, &["gemini"]));
+    assert!(p.mcp.is_some());
+    // The turn that really runs wired.
+    let args = p.tools.expect("tools text").args;
+    let at = args.iter().position(|a| a == "--approval-mode").unwrap();
+    assert_eq!(args[at + 1], "default");
+    for widened in ["plan", "yolo", "auto_edit", "autoEdit", "--yolo", "-y"] {
+        assert!(args.iter().all(|a| a != widened), "{widened}");
+    }
+    // The fallback to text (and a text turn) keeps `plan`.
+    let at = p.args.iter().position(|a| a == "--approval-mode").unwrap();
+    assert_eq!(p.args[at + 1], "plan");
+}
+
+#[test]
+fn a_wired_gemini_job_carries_the_deny_all_policy_file_whole() {
+    let (_, on) = tools_on("gemini", true);
+    let p = process(Adapter::Gemini.build_with(&on, &["gemini"]));
+    assert!(p.mcp.is_some());
+    // The wired turn's policy file is the text job's, byte for byte: the one
+    // deny-all rule, nothing added for the mode change.
+    assert_eq!(p.tmp_files.len(), 1);
+    let file = &p.tmp_files[0];
+    assert_eq!((file.flag, file.name), ("--policy", "gemini-policy.toml"));
+    assert_eq!(
+        file.content,
+        "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\ndenyMessage = \"This chat has no tools.\"\n"
     );
 }
 
@@ -1185,7 +1222,9 @@ fn a_wired_cli_job_keeps_the_text_prompt_and_carries_the_tools_one_apart() {
             .zip(&wired.args)
             .filter(|(a, b)| a != b)
             .collect();
-        assert_eq!(differing.len(), usize::from(engine == "claude"), "{engine}");
+        // claude: the tools prompt is an argument; gemini: `plan` becomes
+        // `default`.
+        assert_eq!(differing.len(), usize::from(engine != "codex"), "{engine}");
     }
 }
 

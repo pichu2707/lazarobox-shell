@@ -3292,6 +3292,74 @@ async fn only_a_wired_turn_lets_gemini_use_our_tools() {
     assert_eq!(count.load(Ordering::SeqCst), 1, "its session ended");
 }
 
+/// The gemini job as the adapter builds it: `plan` in the text argv, and
+/// `default` in the argv of the turn that really runs wired.
+fn gemini_job_with_modes(lab: &Lab) -> Job {
+    let mut job = wired_gemini_job(lab);
+    let with_mode = |mode: &str| -> Vec<String> {
+        ["--skip-trust", "-p", "x", "--approval-mode", mode]
+            .map(str::to_owned)
+            .into()
+    };
+    job.args = with_mode("plan");
+    job.tools = Some(Box::new(crate::core::ai::chat::adapters::ToolsText {
+        args: with_mode("default"),
+        stdin: b"hi".to_vec(),
+    }));
+    job
+}
+
+fn approval_mode_spawned(lab: &Lab) -> String {
+    let args = lab.args();
+    let at = args.iter().position(|a| a == "--approval-mode").unwrap();
+    args[at + 1].clone()
+}
+
+#[tokio::test]
+async fn a_wired_gemini_attempt_spawns_the_default_approval_mode() {
+    let lab = lab();
+    script(
+        &lab.bin.join("gemini"),
+        &lab.rec,
+        &format!("{MCP_GEMINI}{GEMINI_END}"),
+    );
+    let shim = trusted_shim(&lab);
+    let env = with_shim(&lab, lab.env(), shim.to_str().unwrap());
+    run_job(&env, gemini_job_with_modes(&lab)).await;
+    assert_eq!(approval_mode_spawned(&lab), "default");
+}
+
+#[tokio::test]
+async fn a_gemini_text_retry_spawns_the_plan_approval_mode() {
+    let lab = lab();
+    script(
+        &lab.bin.join("gemini"),
+        &lab.rec,
+        &format!("{MCP_GEMINI_TEXT}{GEMINI_END}"),
+    );
+    // The jail refuses the shim: the tools attempt is dropped, the text one runs.
+    let shim = shim_in_ssh(&lab);
+    let env = with_shim(&lab, lab.env(), shim.to_str().unwrap());
+    run_job(&env, gemini_job_with_modes(&lab)).await;
+    assert_eq!(approval_mode_spawned(&lab), "plan");
+}
+
+#[tokio::test]
+async fn an_untrusted_shim_spawns_gemini_in_the_plan_approval_mode() {
+    let lab = lab();
+    script(
+        &lab.bin.join("gemini"),
+        &lab.rec,
+        &format!("{MCP_GEMINI_TEXT}{GEMINI_END}"),
+    );
+    let shim = lab.bin.join("shim");
+    fs::write(&shim, "").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o666)).unwrap();
+    let env = with_shim(&lab, lab.env(), shim.to_str().unwrap());
+    run_job(&env, gemini_job_with_modes(&lab)).await;
+    assert_eq!(approval_mode_spawned(&lab), "plan");
+}
+
 // The tools prompt reaches an engine only on the attempt that is wired. These
 // tests build the job with the real adapters and run it through `plan`.
 
