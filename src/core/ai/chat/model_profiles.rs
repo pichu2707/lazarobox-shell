@@ -6,7 +6,8 @@
 /// How a row names the models it governs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
-    /// The full lowercase model name, namespace removed.
+    /// The full lowercase model name, namespace removed. A name with no tag
+    /// means `:latest`, on the row and on the model alike.
     Exact(&'static str),
     /// The name before the first `:`, by equality (not a prefix).
     Family(&'static str),
@@ -21,9 +22,12 @@ pub struct ModelProfile {
     pub think: Option<bool>,
     /// Replaces the round limit of the turn.
     pub rounds: Option<usize>,
-    /// Appended to the system prompt, after the pinned one.
+    /// Appended to the system prompt of a conversation, after the pinned one.
+    /// Conversations and the eval harness only: workers, compaction and the
+    /// summary get `think`, rounds and reminders but no addendum.
     pub addendum: Option<&'static str>,
-    /// Whether the end-of-turn reminders (`go_on`, step check) run.
+    /// Whether the announced-step reminder and the step check run. The reminders
+    /// for an empty answer and for a tool call written as text always run.
     pub reminders: bool,
 }
 
@@ -35,13 +39,23 @@ pub fn profile_for(model: &str) -> Option<&'static ModelProfile> {
     profile_in(PROFILES, model)
 }
 
+/// `name` with the tag `latest` when it has none (`qwen3` is `qwen3:latest`).
+fn tagged(name: &str) -> String {
+    if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("{name}:latest")
+    }
+}
+
 /// The row of `model` in `table`: an exact row wins over a family row.
 pub fn profile_in<'a>(table: &'a [ModelProfile], model: &str) -> Option<&'a ModelProfile> {
     let name = model.rsplit('/').next().unwrap_or(model).to_lowercase();
     let family = name.split(':').next().unwrap_or(&name);
+    let full = tagged(&name);
     table
         .iter()
-        .find(|row| matches!(row.key, Key::Exact(key) if key == name))
+        .find(|row| matches!(row.key, Key::Exact(key) if tagged(key) == full))
         .or_else(|| {
             table
                 .iter()

@@ -1776,6 +1776,20 @@ impl ChatState {
         system: &str,
         now: Instant,
     ) -> SendOutcome {
+        self.send_in(model_profiles::PROFILES, text, availability, system, now)
+    }
+
+    /// `send_at` with the profile `table` given (tests pass their own). The
+    /// addendum of a row is for conversations only: workers, compaction and
+    /// the summary never go through here and get none.
+    fn send_in(
+        &mut self,
+        table: &[model_profiles::ModelProfile],
+        text: &str,
+        availability: &Availability,
+        system: &str,
+        now: Instant,
+    ) -> SendOutcome {
         let Availability::Ready { engine, model } = availability else {
             return SendOutcome::Refused;
         };
@@ -1833,7 +1847,11 @@ impl ChatState {
         // The profile addendum of an Ollama model is head text: the budget and
         // the fill below count it like the rest of the system prompt.
         let row = (engine == "ollama")
-            .then(|| model.as_deref().and_then(model_profiles::profile_for))
+            .then(|| {
+                model
+                    .as_deref()
+                    .and_then(|name| model_profiles::profile_in(table, name))
+            })
             .flatten();
         let system = model_profiles::head(&system, row);
         // What left the window may ride along as a summary, counted against

@@ -4,7 +4,7 @@ use super::{
     adapters::{ollama_round_body, ollama_round_body_with},
     budget::{Budget, budget},
     engine::{ChatMessage, ChatRequest, Role, Tools},
-    model_profiles::{Key, ModelProfile, PROFILES, head, profile_for, profile_in},
+    model_profiles::{Key, ModelProfile, PROFILES, head, profile_in},
 };
 
 const ROW: ModelProfile = ModelProfile {
@@ -94,10 +94,82 @@ fn a_namespace_is_stripped_before_matching() {
     );
 }
 
+/// What is wrong with `table`, one line per fault.
+fn faults(table: &[ModelProfile]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen: Vec<Key> = Vec::new();
+    for row in table {
+        let (Key::Exact(key) | Key::Family(key)) = row.key;
+        if key.is_empty() || key != key.to_lowercase() {
+            found.push(format!("{key:?}: the key must be non-empty lowercase"));
+        }
+        if matches!(row.key, Key::Family(_)) && key.contains(':') {
+            found.push(format!("{key}: a family key has no tag"));
+        }
+        if seen.contains(&row.key) {
+            found.push(format!("{key}: a duplicate key"));
+        }
+        seen.push(row.key);
+        if row.think.is_none() && row.rounds.is_none() && row.addendum.is_none() && row.reminders {
+            found.push(format!("{key}: the row sets nothing"));
+        }
+        if row.rounds == Some(0) {
+            found.push(format!("{key}: rounds is zero"));
+        }
+    }
+    found
+}
+
 #[test]
-fn the_shipped_table_is_empty_so_no_model_has_a_row() {
-    assert!(PROFILES.is_empty());
-    assert_eq!(profile_for("qwen3:14b"), None);
+fn the_shipped_table_keeps_its_invariants() {
+    assert_eq!(faults(PROFILES), Vec::<String>::new());
+}
+
+#[test]
+fn the_invariant_check_catches_each_fault() {
+    let set = |row: ModelProfile| ModelProfile {
+        think: Some(true),
+        ..row
+    };
+    assert!(faults(&[set(family("qwen3"))]).is_empty());
+    for bad in [
+        vec![set(family("Qwen3"))],
+        vec![set(family(""))],
+        vec![set(family("qwen3:14b"))],
+        vec![set(family("qwen3")), set(family("qwen3"))],
+        vec![family("qwen3")],
+        vec![ModelProfile {
+            rounds: Some(0),
+            ..family("qwen3")
+        }],
+    ] {
+        assert!(!faults(&bad).is_empty(), "{bad:?}");
+    }
+    // `reminders: false` alone is a setting.
+    let quiet = ModelProfile {
+        reminders: false,
+        ..family("qwen3")
+    };
+    assert!(faults(&[quiet]).is_empty());
+}
+
+#[test]
+fn an_exact_key_without_a_tag_means_latest_on_both_sides() {
+    let bare = [exact("qwen3")];
+    let tagged = [exact("qwen3:latest")];
+    for table in [&bare, &tagged] {
+        for hit in [
+            "qwen3",
+            "qwen3:latest",
+            "library/Qwen3",
+            "hf.co/o/qwen3:LATEST",
+        ] {
+            assert_eq!(profile_in(table, hit), Some(&table[0]), "{hit}");
+        }
+        for miss in ["qwen3:14b", "qwen3-coder", "qwen3-coder:latest"] {
+            assert_eq!(profile_in(table, miss), None, "{miss}");
+        }
+    }
 }
 
 // think -----------------------------------------------------------------------
@@ -161,4 +233,79 @@ fn the_addendum_follows_the_pinned_prompt_and_is_counted_in_the_head() {
         other => panic!("a known window gives tokens: {other:?}"),
     };
     assert!(room(&with) < room("be brief"));
+}
+
+// the addendum in the chat head ------------------------------------------------
+
+mod chat_head {
+    use super::*;
+    use crate::core::ai::chat::{
+        ChatState, SendOutcome,
+        budget::estimate_tokens,
+        state_tests::{chat, ready},
+    };
+    use std::time::Instant;
+
+    const ADDENDUM: &str = "Call a tool for every step.";
+
+    fn row() -> ModelProfile {
+        ModelProfile {
+            key: Key::Family("llama3"),
+            addendum: Some(ADDENDUM),
+            ..ROW
+        }
+    }
+
+    fn send(table: &[ModelProfile], system: &str) -> (ChatState, ChatRequest) {
+        let mut state = chat();
+        state.set_window(Some(8192));
+        match state.send_in(table, "hi", &ready(), system, Instant::now()) {
+            SendOutcome::Sent { request, .. } => (state, *request),
+            SendOutcome::Refused => panic!("send refused"),
+        }
+    }
+
+    fn used(state: &ChatState) -> usize {
+        state
+            .fill
+            .as_ref()
+            .expect("a known window gives a fill")
+            .fill
+            .used
+    }
+
+    #[test]
+    fn a_row_with_an_addendum_ends_the_system_prompt_and_takes_room() {
+        let (bare_state, bare) = send(&[], "be brief");
+        let (state, with) = send(&[row()], "be brief");
+        assert_eq!(bare.system, "be brief");
+        assert_eq!(with.system, format!("be brief\n\n{ADDENDUM}"));
+        assert!(used(&state) > used(&bare_state));
+        assert_eq!(
+            used(&state) - used(&bare_state),
+            estimate_tokens(&with.system) - estimate_tokens(&bare.system)
+        );
+    }
+
+    #[test]
+    fn a_model_of_another_family_gets_no_addendum() {
+        let other = ModelProfile {
+            key: Key::Family("qwen3"),
+            ..row()
+        };
+        let (_, request) = send(&[other], "be brief");
+        assert_eq!(request.system, "be brief");
+    }
+
+    #[test]
+    fn the_shipped_send_uses_the_shipped_table() {
+        let mut state = chat();
+        let SendOutcome::Sent { request, .. } = state.send("hi", &ready(), "be brief") else {
+            panic!("send refused");
+        };
+        assert_eq!(
+            request.system,
+            head("be brief", profile_in(PROFILES, "llama3:8b"))
+        );
+    }
 }

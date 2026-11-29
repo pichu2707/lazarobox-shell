@@ -1794,11 +1794,22 @@ mod profile_loop {
         port: u16,
         request: ChatRequest,
     ) -> Vec<StreamEvent> {
+        turn_on(ollama::Profile::Ollama, table, lab, port, request).await
+    }
+
+    /// `turn` on the wire of `profile`.
+    async fn turn_on(
+        profile: ollama::Profile,
+        table: &[ModelProfile],
+        lab: &Lab,
+        port: u16,
+        request: ChatRequest,
+    ) -> Vec<StreamEvent> {
         let (tx, mut rx, dispatch) = direct(lab);
         let run = async {
             ollama::tool_turn_in(
                 table,
-                ollama::Profile::Ollama,
+                profile,
                 &request,
                 port,
                 dispatch,
@@ -1858,6 +1869,59 @@ mod profile_loop {
         let lab = lab(fake.port);
         turn(&table, &lab, fake.port, coding(&lab, "hello")).await;
         assert_eq!(fake.bodies().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_row_with_reminders_off_still_reminds_after_an_empty_answer() {
+        let table = [ModelProfile {
+            reminders: false,
+            ..ROW
+        }];
+        let fake = fake(vec![text(""), text("ok")]).await;
+        let lab = lab(fake.port);
+        let events = turn(&table, &lab, fake.port, ask(&lab, true)).await;
+        let bodies = fake.bodies();
+        assert_eq!(bodies.len(), 2, "{events:?}");
+        let messages = bodies[1]["messages"].as_array().unwrap();
+        assert_eq!(
+            messages.last().unwrap()["content"],
+            crate::core::ai::chat::next_step::EMPTY_REMINDER
+        );
+        assert_eq!(events.last(), Some(&done()));
+    }
+
+    #[tokio::test]
+    async fn a_row_with_reminders_off_still_reminds_for_a_call_written_as_text() {
+        let table = [ModelProfile {
+            reminders: false,
+            ..ROW
+        }];
+        let fake = fake(vec![text(&written("find_dir")), text("ok")]).await;
+        let lab = lab(fake.port);
+        let events = turn(&table, &lab, fake.port, ask(&lab, true)).await;
+        assert_eq!(fake.bodies().len(), 2, "{events:?}");
+        assert_eq!(reminders(&events), 1, "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn the_openai_wire_sends_no_think_whatever_the_row() {
+        let table = [ModelProfile {
+            think: Some(false),
+            ..ROW
+        }];
+        let fake = fake(vec![text("ok")]).await;
+        let lab = lab(fake.port);
+        let events = turn_on(
+            ollama::Profile::OpenAi,
+            &table,
+            &lab,
+            fake.port,
+            ask(&lab, true),
+        )
+        .await;
+        let bodies = fake.bodies();
+        assert_eq!(bodies.len(), 1, "{events:?}");
+        assert!(bodies[0].get("think").is_none(), "{}", bodies[0]);
     }
 
     #[tokio::test]

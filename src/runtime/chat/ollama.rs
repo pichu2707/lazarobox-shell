@@ -301,15 +301,22 @@ async fn rounds(
         // Without tools, whatever calls the reply holds are not run.
         if reply.calls.is_empty() || !offer {
             let room = offer && requests < limit;
+            // `reminders: false` gates the announced-step branch and the step
+            // check only: an empty answer and a call written as text are
+            // always reminded.
             let remind = row.is_none_or(|row| row.reminders);
             let written = (room && !text_call_reminded)
                 .then(|| text_call::written_call(&reply.text, &offered))
                 .flatten();
-            let short = (room && remind && !reminded)
+            let short = (room && !reminded)
                 .then(|| {
                     next_step::go_on(&reply.text)
+                        .filter(|_| remind || reply.text.trim().is_empty())
                         .map(|(notice, reminder)| (notice, reminder.to_owned()))
                         .or_else(|| {
+                            if !remind {
+                                return None;
+                            }
                             let asked =
                                 request.messages.iter().rev().find(|m| m.role == Role::User);
                             let shown = history.iter().flat_map(|round| &round.exchanges);
