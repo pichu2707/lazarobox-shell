@@ -397,7 +397,7 @@ impl AiMenu {
     pub fn value(&self, task: Option<Task>) -> String {
         match task {
             Some(task) => task_label(&self.draft, task, self.engines.as_ref()),
-            None => self.draft.aggregate(),
+            None => super::picker::aggregate_label(&self.draft),
         }
     }
 }

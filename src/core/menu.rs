@@ -621,6 +621,23 @@ pub static MODELS_SECTIONS: [Section; 2] = [
                 label: "Hugging Face",
                 kind: ItemKind::HfAccount,
             },
+            Item {
+                label: "Local only",
+                kind: ItemKind::Draft(AiChoice {
+                    value: DraftValue::Flag(Choice {
+                        table: "ai",
+                        key: "local_only",
+                        values: &["off", "on"],
+                        get: |c| usize::from(c.local_only()),
+                        set: |c, i| c.set_local_only(i == 1),
+                    }),
+                    rank: 110,
+                    caution: false,
+                    badge: None,
+                    test: false,
+                    second: None,
+                }),
+            },
         ],
     },
 ];
@@ -3717,6 +3734,8 @@ mod family_tests;
 mod approval_tests;
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod local_only_tests;
 #[cfg(test)]
 mod usage_limit_tests;
 #[cfg(test)]

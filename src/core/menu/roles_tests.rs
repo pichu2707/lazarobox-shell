@@ -56,7 +56,8 @@ fn the_roles_section_follows_simple_and_leads_hugging_face() {
             ROLES,
             "judge-a",
             "judge-b",
-            "Hugging Face"
+            "Hugging Face",
+            "Local only"
         ]
     );
 }

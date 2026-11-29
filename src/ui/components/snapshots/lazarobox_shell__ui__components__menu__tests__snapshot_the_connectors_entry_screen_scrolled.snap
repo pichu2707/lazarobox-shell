@@ -17,6 +17,7 @@ expression: "text(&draw(62, POPUP_H, &menu))"
 │   name = "ga4"                                             │
 │   command = "analytics-mcp"                                │
 │   env = ["GOOGLE_CLOUD_PROJECT"]                           │
+│ Fill in secrets.toml                                       │
 │                                                            │
 │ j/k scroll · i install · l login · p probe · f fill · Esc  │
 └────────────────────────────────────────────────────────────┘

@@ -897,7 +897,7 @@ mod tests {
     // Spec: tabs: Bar forced with one tab (render); the popup is drawn last.
     #[test]
     fn menu_popup_is_drawn_over_the_panes_after_the_bars() {
-        // 27 rows: the popup with its AI section is 18 rows high, so it is
+        // 27 rows: the popup with its AI section is 19 rows high, so it is
         // centred from row 4.
         let app = menu_app(64, 27);
         let (buf, _) = draw_at(&app, 64, 27);

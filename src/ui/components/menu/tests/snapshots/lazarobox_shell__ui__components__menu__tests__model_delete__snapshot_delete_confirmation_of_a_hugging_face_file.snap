@@ -18,5 +18,6 @@ expression: "text(&draw(80, POPUP_H, &confirming_a_file()))"
          │                                                            │         
          │                                                            │         
          │                                                            │         
+         │                                                            │         
          │ y delete · any other key back                              │         
          └────────────────────────────────────────────────────────────┘

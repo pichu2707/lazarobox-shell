@@ -214,6 +214,7 @@ const CLIP_MARK_FROM: usize = 40;
 const REQUIRED_MARK: &str = " · download required";
 const NOT_RECOMMENDED_MARK: &str = " · not recommended";
 const NOT_SERVED_MARK: &str = " · not served";
+const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
 
 /// The label a limit being typed gives way to when its value needs the room.
 const EDIT_LABEL: &str = "Edit";
@@ -228,13 +229,18 @@ fn tail(value: &str, room: usize) -> String {
 }
 
 /// `value` within `room` cells: a long model name is clipped, its trailing
-/// ` · download required`, ` · not served` and ` · not recommended` marks are kept whole.
+/// ` · download required`, ` · not served`, ` · off: local only` and ` · not recommended` marks are kept whole.
 fn fit(value: &str, room: usize) -> String {
     if cells(value) <= room {
         return value.to_owned();
     }
     let mut head = value;
-    for mark in [NOT_RECOMMENDED_MARK, REQUIRED_MARK, NOT_SERVED_MARK] {
+    for mark in [
+        NOT_RECOMMENDED_MARK,
+        REQUIRED_MARK,
+        NOT_SERVED_MARK,
+        OFF_LOCAL_ONLY_MARK,
+    ] {
         head = head.strip_suffix(mark).unwrap_or(head);
     }
     let marks = &value[head.len()..];
@@ -759,6 +765,26 @@ mod tests {
     mod model_delete;
     mod tool_badge;
 
+    fn local_only_menu() -> MenuState {
+        let mut menu = mixed();
+        goto(&mut menu, "Local only");
+        press(&mut menu, &[KeyCode::Char('l')]);
+        menu
+    }
+
+    #[test]
+    fn snapshot_models_tab_with_local_only_on() {
+        insta::assert_snapshot!(text(&draw(62, POPUP_H, &local_only_menu())));
+    }
+
+    #[test]
+    fn snapshot_picker_without_cloud_engines_under_local_only() {
+        let mut menu = local_only_menu();
+        goto(&mut menu, "code");
+        press(&mut menu, &[KeyCode::Enter]);
+        insta::assert_snapshot!(text(&draw(62, POPUP_H, &menu)));
+    }
+
     #[test]
     fn snapshot_level_one_lists_the_engines() {
         insta::assert_snapshot!(text(&draw(62, POPUP_H, &picker_of("code", 0))));
@@ -1088,6 +1114,17 @@ mod tests {
         let out = fit(value, 22);
         assert!(out.ends_with(" · not served"), "{out}");
         assert_eq!(cells(&out), 22);
+        assert_eq!(fit(value, cells(value)), value);
+    }
+
+    #[test]
+    fn fit_keeps_the_off_local_only_mark_whole_on_a_long_opencode_model() {
+        let value = "opencode › anthropic/claude-3-5-sonnet-20241022-extra-long · off: local only";
+        let room = 62usize.saturating_sub(24);
+        let out = fit(value, room);
+        assert!(out.ends_with(" · off: local only"), "{out}");
+        assert!(out.contains('…'), "{out}");
+        assert_eq!(cells(&out), room);
         assert_eq!(fit(value, cells(value)), value);
     }
 
@@ -1800,8 +1837,8 @@ mod tests {
     }
 
     #[test]
-    fn the_popup_is_eighteen_rows_on_every_tab_and_in_every_sub_level() {
-        assert_eq!(POPUP_H, 18);
+    fn the_popup_is_nineteen_rows_on_every_tab_and_in_every_sub_level() {
+        assert_eq!(POPUP_H, 19);
         let mut views = vec![mixed(), ai_tab(), with_update()];
         for digit in ['3', '5'] {
             let mut menu = mixed();
@@ -1815,7 +1852,7 @@ mod tests {
                 .filter(|y| l[*y].contains('┌') || l[*y].contains('└'))
                 .collect();
             assert_eq!(border.len(), 2);
-            assert_eq!(border[1] - border[0] + 1, 18);
+            assert_eq!(border[1] - border[0] + 1, 19);
         }
     }
 
@@ -1823,21 +1860,21 @@ mod tests {
     fn the_update_note_sits_in_the_last_two_body_rows_of_settings_only() {
         let l = lines(&draw(62, POPUP_H, &with_update()));
         assert!(
-            l[13].contains("lazarobox 0.16.0 is available."),
-            "{}",
-            l[13]
-        );
-        assert!(
-            l[14].contains("Go to Updates and press Enter."),
+            l[14].contains("lazarobox 0.16.0 is available."),
             "{}",
             l[14]
         );
+        assert!(
+            l[15].contains("Go to Updates and press Enter."),
+            "{}",
+            l[15]
+        );
         assert_eq!(
-            l[15].trim_matches(|c| c == '│' || c == ' '),
+            l[16].trim_matches(|c| c == '│' || c == ' '),
             "",
             "blank row"
         );
-        assert!(l[16].contains("s save"), "footer: {}", l[16]);
+        assert!(l[17].contains("s save"), "footer: {}", l[17]);
         let mut menu = with_update();
         tab_key(&mut menu);
         let shown = text(&draw(62, POPUP_H, &menu));
@@ -1856,10 +1893,10 @@ mod tests {
         menu.show_update_command(crate::core::update::Fallback::UntrustedCargo);
         let l = lines(&draw(80, POPUP_H, &menu));
         let body = |row: &str| row.trim_matches(|c| c == '\u{2502}' || c == ' ').to_owned();
-        assert_eq!(body(&l[13]), "lazarobox cannot update itself here. Run:");
-        assert_eq!(body(&l[14]), "cargo install lazarobox-shell --locked");
+        assert_eq!(body(&l[14]), "lazarobox cannot update itself here. Run:");
+        assert_eq!(body(&l[15]), "cargo install lazarobox-shell --locked");
         assert_eq!(
-            body(&l[16]),
+            body(&l[17]),
             "Enter or y copies it \u{b7} Rust folder is too open"
         );
     }
@@ -1871,10 +1908,10 @@ mod tests {
         menu.show_update_command(crate::core::update::Fallback::NoCargo);
         let l = lines(&draw(80, POPUP_H, &menu));
         let body = |row: &str| row.trim_matches(|c| c == '\u{2502}' || c == ' ').to_owned();
-        assert_eq!(body(&l[13]), "Install Rust first (rustup.rs), then run:");
-        assert_eq!(body(&l[14]), "cargo install lazarobox-shell --locked");
+        assert_eq!(body(&l[14]), "Install Rust first (rustup.rs), then run:");
+        assert_eq!(body(&l[15]), "cargo install lazarobox-shell --locked");
         assert_eq!(
-            body(&l[16]),
+            body(&l[17]),
             "Enter or y copies it \u{b7} Rust is not installed"
         );
     }
@@ -1967,8 +2004,8 @@ mod tests {
     }
 
     #[test]
-    fn the_smallest_full_popup_is_24_by_17_and_the_zero_size_is_empty() {
-        assert_eq!(MIN_HEIGHT, 17);
+    fn the_smallest_full_popup_is_24_by_18_and_the_zero_size_is_empty() {
+        assert_eq!(MIN_HEIGHT, 18);
         for digit in ['1', '2', '3', '5'] {
             let mut menu = mixed();
             press(&mut menu, &[KeyCode::Char(digit)]);

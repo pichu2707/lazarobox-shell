@@ -15,6 +15,7 @@ expression: "text(&draw(MIN_WIDTH, MIN_HEIGHT, &with_update()))"
 │ * Updates  0.16.0 a… │
 │ Feedback  bug repor… │
 │                      │
+│                      │
 │ lazarobox 0.16.0 is …│
 │ Go to Updates and pr…│
 │ j/k move · h/l chang…│

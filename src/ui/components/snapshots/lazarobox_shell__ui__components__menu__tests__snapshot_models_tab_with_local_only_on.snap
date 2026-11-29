@@ -1,0 +1,23 @@
+---
+source: src/ui/components/menu.rs
+expression: "text(&draw(62, POPUP_H, &local_only_menu()))"
+---
+┌ Menu ──────────────────────────────────────────────────────┐
+│ Settings │ Models │ Tools │ Connectors │ Chat  ⇥ Tab · 1-5 │
+│ Set all tasks                                      (mixed) │
+│ general                                 ollama › model1:7b │
+│ code                       claude › opus · off: local only │
+│ chat                                             (default) │
+│ review                                           (default) │
+│ summarize                                        (default) │
+│ orchestrate                    (default) · not recommended │
+│ simple                                           (default) │
+│ ODD + RDD roles                                            │
+│ Set all ODD + RDD roles                          (not set) │
+│ judge-a                                          (default) │
+│ judge-b                                          (default) │
+│ Hugging Face                                 not connected │
+│ Local only                                              on │
+│                                                            │
+│ unsaved changes · s to save · Esc discards                 │
+└────────────────────────────────────────────────────────────┘

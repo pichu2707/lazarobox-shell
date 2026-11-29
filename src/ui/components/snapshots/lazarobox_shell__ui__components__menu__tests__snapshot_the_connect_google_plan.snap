@@ -17,12 +17,14 @@ expression: "format!(\"{top}\\n{end}\")"
 │   [gsc] GSC_SKIP_OAUTH = false                             │
 │   [google] GOOGLE_OAUTH_CLIENT_ID =                        │
 │   123-abc.apps.googleusercontent.com                       │
+│   [google] GOOGLE_OAUTH_CLIENT_SECRET = ••••••••           │
 │                                                            │
 │ j/k scroll · y write · c copy the entries · Esc back       │
 └────────────────────────────────────────────────────────────┘
 ┌ Menu ──────────────────────────────────────────────────────┐
 │ Settings │ Models │ Tools │ Connectors │ Chat              │
 │ Connect Google · plan                                      │
+│   [gsc] GSC_OAUTH_CLIENT_SECRETS_FILE =                    │
 │   /home/ana/.config/lazarobox/google-oauth-client.json     │
 │   [gsc] GSC_CONFIG_DIR = /home/ana/.config/mcp-gsc         │
 │   [gsc] GSC_SKIP_OAUTH = false                             │

@@ -17,6 +17,7 @@ expression: "text(&draw(62, POPUP_H, &orchestrating(\"llama3:8b\")))"
 │ judge-a                                          (default) │
 │ judge-b                                          (default) │
 │ Hugging Face                                 not connected │
+│ Local only                                             off │
 │                                                            │
 │ j/k move · Enter pick · r refresh · s save · Esc cancel    │
 └────────────────────────────────────────────────────────────┘

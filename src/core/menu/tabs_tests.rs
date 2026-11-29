@@ -19,7 +19,7 @@ const SETTINGS: [&str; 10] = [
     "Feedback",
 ];
 
-const MODELS: [&str; 12] = [
+const MODELS: [&str; 13] = [
     "Set all tasks",
     "general",
     "code",
@@ -32,6 +32,7 @@ const MODELS: [&str; 12] = [
     "judge-a",
     "judge-b",
     "Hugging Face",
+    "Local only",
 ];
 
 const TOOLS: [&str; 10] = [
@@ -660,23 +661,28 @@ fn view_body_is_the_tallest_view_and_no_view_exceeds_it() {
         Some(VIEW_BODY),
         "{heights:?}"
     );
-    assert_eq!(VIEW_BODY, 13, "the Settings tab binds");
+    assert_eq!(VIEW_BODY, 14, "the Models tab binds");
     assert_eq!(
         VIEW_BODY,
+        MODELS_SECTIONS.iter().map(|s| s.items.len()).sum::<usize>() + 1,
+        "Models with its second section title"
+    );
+    assert_eq!(
         SECTIONS[0].items.len() + 1 + NOTE_ROWS,
-        "Settings with its note"
+        VIEW_BODY - 1,
+        "Settings with its note is one row under since the Local only row"
     );
     assert_eq!(
         1 + crate::core::ai::picker::VIEW,
-        VIEW_BODY - 2,
-        "the picker window is two rows under since the Build jobs row"
+        VIEW_BODY - 3,
+        "the picker window is three rows under since the Local only row"
     );
 }
 
 #[test]
 fn the_menu_body_is_the_bar_plus_the_tallest_view() {
     assert_eq!(MENU_BODY, TAB_BAR + VIEW_BODY);
-    assert_eq!(MENU_BODY, 14);
+    assert_eq!(MENU_BODY, 15);
 }
 
 #[test]

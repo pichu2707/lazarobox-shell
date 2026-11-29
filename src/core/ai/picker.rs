@@ -240,7 +240,13 @@ pub fn engine_rows(
         current: current.as_ref().is_some_and(|a| a.engine.is_none()),
         tools: None,
     }];
+    let local_only = draft.local_only();
+    let mut hidden = false;
     let mut push = |id: &str, mark: Mark, enabled: bool, tools: Option<ToolMark>| {
+        if local_only && is_cloud_cli(id) {
+            hidden = true;
+            return;
+        }
         rows.push(PickRow {
             key: PickKey::Engine(id.to_owned()),
             label: id.to_owned(),
@@ -290,6 +296,16 @@ pub fn engine_rows(
             Some(_) => Mark::Status("(not detected)".to_owned()),
         };
         push(id, mark, true, None);
+    }
+    if hidden {
+        rows.push(PickRow {
+            key: PickKey::Info,
+            label: CLOUD_HIDDEN.to_owned(),
+            mark: Mark::Plain,
+            enabled: false,
+            current: false,
+            tools: None,
+        });
     }
     rows
 }
@@ -670,9 +686,39 @@ pub const NOT_IN_LIST: &str = "not in your account's list";
 pub fn task_label(config: &AiConfig, task: Task, detection: Option<&Detection>) -> String {
     let label = detected_label(config, task, detection);
     match config.resolve(task).0.engine.as_deref() {
+        Some(id) if config.local_only() && is_cloud_cli(id) => {
+            format!("{label} · {OFF_LOCAL_ONLY}")
+        }
         Some(id) if not_recommended(task, id) => format!("{label} · {NOT_RECOMMENDED}"),
         _ => label,
     }
+}
+
+/// The `Set all tasks` value under `config`: the shared assignment or
+/// `(mixed)`, with ` · off: local only` when the shared engine is a cloud CLI
+/// that local-only mode refuses.
+pub fn aggregate_label(config: &AiConfig) -> String {
+    let label = config.aggregate();
+    match config.resolve(Task::General).0.engine.as_deref() {
+        Some(id) if label != "(mixed)" && config.local_only() && is_cloud_cli(id) => {
+            format!("{label} · {OFF_LOCAL_ONLY}")
+        }
+        _ => label,
+    }
+}
+
+/// The mark of a task whose effective engine local-only mode refuses.
+pub const OFF_LOCAL_ONLY: &str = "off: local only";
+
+/// The note row that ends the engine list while local-only mode hides cloud
+/// engines.
+const CLOUD_HIDDEN: &str = "cloud engines hidden: local only is on";
+
+/// Whether `id` is a cloud CLI engine: the ones local-only mode refuses.
+fn is_cloud_cli(id: &str) -> bool {
+    CATALOG
+        .iter()
+        .any(|e| e.id == id && matches!(e.kind, Kind::Cli))
 }
 
 /// The mark of an engine a task cannot lean on: small local models cannot
@@ -1495,6 +1541,85 @@ mod tests {
             task_label(&draft, Task::Code, Some(&none)),
             "codex › gpt-5.4"
         );
+    }
+
+    // --- local only ------------------------------------------------------
+
+    #[test]
+    fn task_rows_whose_effective_engine_is_a_cloud_cli_say_off_local_only() {
+        let mut draft = AiConfig::default();
+        assign(&mut draft, Task::General, "claude", Some("sonnet"));
+        assign(&mut draft, Task::Code, "ollama", Some("llama3:8b"));
+        let d = detection(vec![
+            state("claude", Status::Available, &[]),
+            state("ollama", Status::Available, &["llama3:8b"]),
+        ]);
+        let label = |draft: &AiConfig, task| task_label(draft, task, Some(&d));
+        assert_eq!(label(&draft, Task::General), "claude › sonnet");
+        draft.set_local_only(true);
+        assert_eq!(
+            label(&draft, Task::General),
+            "claude › sonnet · off: local only"
+        );
+        assert_eq!(label(&draft, Task::Code), "ollama › llama3:8b");
+        // Inherited from general.
+        assert_eq!(label(&draft, Task::Chat), "(default) · off: local only");
+        draft.set_local_only(false);
+        assert_eq!(label(&draft, Task::Chat), "(default)");
+    }
+
+    #[test]
+    fn the_picker_hides_cloud_clis_and_ends_with_the_note_row() {
+        let mut draft = AiConfig::default();
+        draft.set_local_only(true);
+        let d = detection(vec![
+            state("ollama", Status::Available, &["a"]),
+            state("claude", Status::Available, &[]),
+            state("codex", Status::NotInstalled, &[]),
+        ]);
+        let rows = engine_rows(Target::Task(Task::Code), &draft, Some(&d));
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "(default · use general)",
+                "ollama",
+                "cloud engines hidden: local only is on"
+            ]
+        );
+        let note = rows.last().unwrap();
+        assert_eq!(note.key, PickKey::Info);
+        assert!(!note.enabled);
+    }
+
+    #[test]
+    fn an_assigned_cloud_cli_is_hidden_too_and_no_note_without_one() {
+        let mut draft = AiConfig::default();
+        draft.set_local_only(true);
+        assign(&mut draft, Task::Chat, "codex", Some("default"));
+        let d = detection(vec![state("ollama", Status::Available, &["a"])]);
+        let rows = engine_rows(Target::Task(Task::Code), &draft, Some(&d));
+        assert!(rows.iter().all(|r| r.label != "codex"), "{rows:?}");
+        assert_eq!(
+            rows.last().unwrap().label,
+            "cloud engines hidden: local only is on"
+        );
+        let bare = {
+            let mut c = AiConfig::default();
+            c.set_local_only(true);
+            c
+        };
+        let rows = engine_rows(Target::Task(Task::Code), &bare, Some(&d));
+        assert!(rows.iter().all(|r| r.key != PickKey::Info), "{rows:?}");
+    }
+
+    #[test]
+    fn with_the_mode_off_the_picker_lists_the_cloud_clis() {
+        let draft = AiConfig::default();
+        let d = detection(vec![state("claude", Status::Available, &[])]);
+        let rows = engine_rows(Target::Task(Task::Code), &draft, Some(&d));
+        assert!(rows.iter().any(|r| r.label == "claude"));
+        assert!(rows.iter().all(|r| r.key != PickKey::Info));
     }
 
     // --- model_rows ------------------------------------------------------

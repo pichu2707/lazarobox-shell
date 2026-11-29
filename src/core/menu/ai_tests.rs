@@ -130,7 +130,7 @@ const SETTINGS_ORDER: [&str; 10] = [
     "Feedback",
 ];
 
-const MODELS_ORDER: [&str; 12] = [
+const MODELS_ORDER: [&str; 13] = [
     "Set all tasks",
     "general",
     "code",
@@ -143,6 +143,7 @@ const MODELS_ORDER: [&str; 12] = [
     "judge-a",
     "judge-b",
     "Hugging Face",
+    "Local only",
 ];
 
 const TOOLS_ORDER: [&str; 10] = [
@@ -368,6 +369,7 @@ fn the_ai_section_lists_the_task_rows_and_the_static_rows_with_their_values() {
             "judge-a=(default)",
             "judge-b=(default)",
             "Hugging Face=not connected",
+            "Local only=off",
             "Tools=on",
             "Search=off",
             "Write=off",
