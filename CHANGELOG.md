@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.43.0] - 2026-11-29
+
 ### Added
 
 - **Local-only mode, menu row.** The Models tab ends with a `Local only` row (`off`/`on`) that edits `ai.local_only`; `s` writes only that key. While it is on in the menu, task rows whose engine is a cloud one end with ` · off: local only`, and the engine picker hides the cloud engines and ends with the note `cloud engines hidden: local only is on`. The popup is one row taller and the minimum height is now 18 rows.
@@ -3308,7 +3310,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.42.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.43.0...HEAD
+[1.43.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.42.0...v1.43.0
 [1.42.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.4...v1.42.0
 [1.41.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.3...v1.41.4
 [1.41.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.2...v1.41.3
