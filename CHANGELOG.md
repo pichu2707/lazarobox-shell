@@ -16,6 +16,7 @@ baseline.
 
 ### Fixed
 
+- The header of a worker's batch review no longer cuts the receipt marks (`not judged`, `not reviewed`, the review outcome) off at a normal terminal width. When the row does not fit, the engine and model of the worker go first (`1/3 code gemini>gemini-3.5-flash-lite` becomes `1/3 code`, then nothing), so the marks stay visible; the gate and the refusal text still come before the receipt.
 - In `run` mode, the reason for a command that asks no longer says `` `git` is not on the run list `` when some git commands are on the list. A program with listed rows now shows `` `git diff --stat .` is not a listed git command ``; a program with no rows (`mkdir`, `npm`) keeps `` `mkdir` is not on the run list ``.
 
 ## [1.41.3] - 2026-11-29
