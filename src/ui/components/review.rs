@@ -145,13 +145,30 @@ fn header(view: &ReviewView, now: Instant, width: usize) -> (String, bool) {
         "y ready".to_owned()
     };
     let counts = view.review().counts();
-    (
-        format!(
-            "{by}{counts} · seen {}/{total} · {gate}{note}",
-            total - remaining
-        ),
-        false,
-    )
+    let body = format!("{counts} · seen {}/{total} · {gate}", total - remaining);
+    let by = fitted_label(review.label(), by, cells(&body) + cells(&note), width);
+    (format!("{by}{body}{note}"), false)
+}
+
+/// The label of a worker's batch that lets the whole row fit in `width`: in
+/// full when it fits, else without the engine and model (its first two words,
+/// such as `1/3 code`), else left out. The marks of the receipt (`not judged`,
+/// `not reviewed`, the outcome) matter more than which engine ran the worker.
+/// When even that does not fit, the full label stays and the row is cut from
+/// the right, as before.
+fn fitted_label(label: Option<&str>, full: String, rest: usize, width: usize) -> String {
+    let Some(label) = label else { return full };
+    let short = label
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    for by in [full.clone(), format!("{short} · "), String::new()] {
+        if cells(&by) + rest <= width {
+            return by;
+        }
+    }
+    full
 }
 
 pub(in crate::ui::components) fn style_of(kind: LineKind, theme: &LazaroboxTheme) -> Style {
@@ -435,5 +452,45 @@ mod label_tests {
             assert!(bare.contains("empty batch"), "{width}: {bare}");
             assert!(with.starts_with(&bare), "{width}: {with}");
         }
+    }
+
+    // Spec (acceptance-judges, Declined leaves changes not judged): the batch
+    // review shows `not judged`. A normal-width pane must not cut it off
+    // behind the engine and model of the worker.
+    #[test]
+    fn a_normal_pane_keeps_the_receipt_marks_and_gives_up_the_engine_label() {
+        let key = crate::core::ai::orchestra::WorkerKey::for_test(1, 1);
+        let line = "review: passive \u{b7} consent declined \u{b7} not reviewed \u{b7} not judged";
+        let plain = review_of(&[("a.txt", "one\n", false)]);
+        let review = BatchReview::labelled(
+            plain.doc().clone(),
+            "1/3 code gemini>gemini-3.5-flash-lite".into(),
+            key,
+        )
+        .with_receipt(Some(line.into()));
+        let mut view = ReviewView::new(Arc::new(review), (120, 6));
+        // Everything drawn and credited as seen, the delay long over.
+        let theme = LazaroboxTheme::default();
+        let t0 = Instant::now();
+        let draw = |view: &ReviewView, width: u16, now: Instant| {
+            let area = Rect::new(0, 0, width, 6);
+            let mut buf = Buffer::empty(area);
+            render(view, Keys::default(), now, None, &theme, area, &mut buf);
+            (0..width)
+                .map(|x| buf[(x, 0)].symbol().to_owned())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        draw(&view, 120, t0);
+        view.credit_drawn();
+        let later = t0 + Duration::from_secs(3600);
+        for width in [120_u16, 110, 100] {
+            let row = draw(&view, width, later);
+            assert!(row.ends_with("not judged"), "{width}: {row}");
+            assert!(row.contains("y ready"), "{width}: {row}");
+        }
+        // With room, the label is whole.
+        assert!(draw(&view, 200, later).starts_with("1/3 code gemini>gemini-3.5-flash-lite"));
     }
 }

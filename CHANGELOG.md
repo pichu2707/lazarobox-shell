@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- The header of a worker's batch review no longer cuts the receipt marks (`not judged`, `not reviewed`, the review outcome) off at a normal terminal width. When the row does not fit, the engine and model of the worker go first (`1/3 code gemini>gemini-3.5-flash-lite` becomes `1/3 code`, then nothing), so the marks stay visible; the gate and the refusal text still come before the receipt.
+
 ## [1.41.3] - 2026-11-29
 
 ### Fixed
