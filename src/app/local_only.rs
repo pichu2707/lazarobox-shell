@@ -23,6 +23,8 @@ impl App {
             };
             let (engine, model) = chat.in_flight_target();
             let turn_refused = chat.phase() != Phase::Idle && refused(engine, model);
+            let compaction = chat.compaction_target();
+            let compaction_refused = compaction.filter(|&(e, m)| refused(e, m));
             if chat.orch_run().is_some() || chat.orch_turn_in_flight() {
                 // The run follows its coordinator: one on a refused engine
                 // ends the run with its workers; a local one keeps it, and
@@ -32,28 +34,38 @@ impl App {
                     .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
                 let roster = self.roster(&config);
                 match roster.get(Task::Orchestrate) {
-                    _ if turn_refused => cancelled.push((id, engine.to_owned())),
+                    _ if turn_refused => {
+                        cancelled.push((id, engine.to_owned(), compaction.is_some()));
+                    }
                     Availability::LocalOnly { engine, .. } => {
-                        cancelled.push((id, engine.clone()));
+                        cancelled.push((id, engine.clone(), compaction.is_some()));
                     }
                     _ => swept.push((id, roster)),
                 }
+                if let Some((engine, _)) = compaction_refused
+                    && !cancelled.iter().any(|c| c.0 == id)
+                {
+                    compactions.push((id, engine.to_owned()));
+                }
             } else if turn_refused {
                 turns.push((id, engine.to_owned()));
-            } else if let Some((engine, model)) = chat.compaction_target()
-                && refused(engine, model)
-            {
+            } else if let Some((engine, _)) = compaction_refused {
                 compactions.push((id, engine.to_owned()));
             }
         }
         let mut effects = Vec::new();
         for (id, engine) in turns {
-            effects.extend(self.cancel_turn_and_run(id).0);
+            effects.extend(self.cancel_turn_and_run(id, false).0);
             self.say_stopped(id, &engine);
         }
-        for (id, engine) in cancelled {
-            effects.extend(self.cancel_turn_and_run(id).0);
+        for (id, engine, compacting) in cancelled {
+            effects.extend(self.cancel_turn_and_run(id, false).0);
             if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                // The cancel aborts the pane's background task: no compaction
+                // state is left standing.
+                if compacting {
+                    chat.stop_compaction();
+                }
                 chat.push_system_line(format!(
                     "run cancelled: its coordinator {engine} is off while local only is on"
                 ));

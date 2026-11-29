@@ -1928,6 +1928,7 @@ impl Run {
             let (task, prompt) = (slot.spec.task, slot.spec.prompt.clone());
             let (spec, refusal) = self.resolve(task, &prompt, slot.spec.brief.clone());
             self.slots[index(worker)].spec = spec;
+            self.slots[index(worker)].barred = false;
             // The queued workers refused with it are one failure, said once.
             refusal.map(|reason| match others {
                 0 => reason,

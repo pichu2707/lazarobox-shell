@@ -753,7 +753,7 @@ impl App {
     /// pane's orchestrator run; do nothing when idle with no run.
     pub(super) fn chat_cancel_key(&mut self, id: PaneId) -> Vec<Effect> {
         self.drop_parked_send(id);
-        let (mut effects, turn, engine_cancelled) = self.cancel_turn_and_run(id);
+        let (mut effects, turn, engine_cancelled) = self.cancel_turn_and_run(id, true);
         if engine_cancelled {
             effects.extend(self.open_issue_draft(id, turn));
         }
@@ -763,7 +763,12 @@ impl App {
     /// What Esc and Ctrl+C do to the turn and the run, without the drop of a
     /// parked send and the issue draft: the effects, the turn that was
     /// cancelled, and whether its engine has to be stopped.
-    pub(super) fn cancel_turn_and_run(&mut self, id: PaneId) -> (Vec<Effect>, u64, bool) {
+    /// `say_waiting`: a run that waited for the reply says it no longer does.
+    pub(super) fn cancel_turn_and_run(
+        &mut self,
+        id: PaneId,
+        say_waiting: bool,
+    ) -> (Vec<Effect>, u64, bool) {
         self.stop_following(id, false);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return (Vec::new(), 0, false);
@@ -776,7 +781,7 @@ impl App {
         // A run outlives its turn: Ctrl+C ends it too, which answers its
         // failure alert.
         let run = chat.orch_run().is_some();
-        if chat.waiting_run().is_some() {
+        if say_waiting && chat.waiting_run().is_some() {
             chat.push_system_line(
                 "run no longer waits for your reply: the run was cancelled".to_owned(),
             );

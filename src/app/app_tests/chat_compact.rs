@@ -790,6 +790,66 @@ fn turning_local_only_on_stops_a_compaction_run_on_a_cloud_model() {
     assert!(!save_local_only(&mut a).contains(&Effect::ChatCompactCancel(chat_id())));
 }
 
+/// A worker row of run 7 on the compacting pane: it has a run now.
+fn give_it_a_run(a: &mut App) {
+    use crate::core::ai::orchestra::worker::WorkerStatus;
+    a.update(super::orchestra_run::event(
+        crate::core::ai::orchestra::event::OrchestraEvent::Worker(match super::orchestra_run::row(
+            super::orchestra_run::RUN,
+            1,
+            WorkerStatus::Running,
+        ) {
+            crate::core::ai::orchestra::event::OrchestraEvent::Worker(mut row) => {
+                row.engine = "ollama".into();
+                row.model = Some("tiny".into());
+                row
+            }
+            other => panic!("{other:?}"),
+        }),
+    ));
+    assert!(chat_of(a).orch_run().is_some());
+}
+
+// A refused compaction in a pane with a local run is still stopped, alone.
+#[test]
+fn a_cloud_compaction_in_a_pane_with_a_local_run_is_stopped_and_the_run_kept() {
+    let mut a = app(true, Some("gpt-oss:120b-cloud"));
+    until_compaction(&mut a);
+    give_it_a_run(&mut a);
+    let effects = save_local_only(&mut a);
+    assert!(
+        effects.contains(&Effect::ChatCompactCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert!(
+        !effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert!(chat_of(&a).compaction_target().is_none());
+    assert!(chat_of(&a).orch_run().is_some());
+}
+
+// A pane cancelled whole leaves no compaction state behind.
+#[test]
+fn a_run_cancelled_whole_leaves_no_stale_compaction() {
+    let mut a = app(true, Some("tiny"));
+    until_compaction(&mut a);
+    give_it_a_run(&mut a);
+    a.ai.set(
+        crate::core::ai::config::Task::Orchestrate,
+        crate::core::ai::config::Assignment {
+            engine: Some("claude".into()),
+            model: Some("opus".into()),
+        },
+    );
+    let effects = save_local_only(&mut a);
+    assert!(
+        effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert!(chat_of(&a).compaction_target().is_none());
+}
+
 #[test]
 fn turning_local_only_on_leaves_a_local_compaction_run_going() {
     let mut a = app(true, Some("tiny"));

@@ -371,3 +371,26 @@ fn the_run_cancel_of_the_policy_keeps_a_parked_send() {
     assert_eq!(a.waiting_sends, vec![(chat_id(), "later".to_owned())]);
     assert!(a.menu.is_none());
 }
+
+// The policy cancel of a run that waited for the reply says one line, now and
+// after `Ended`: the run notice, not the toggle one.
+#[test]
+fn a_run_waiting_for_the_reply_is_cancelled_with_the_run_notice_only() {
+    let mut a = coordinating();
+    a.panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .unwrap()
+        .set_waiting_run(Some(RUN));
+    save(&mut a, true);
+    a.update(super::orchestra_run::event(OrchestraEvent::Ended {
+        run: RUN,
+    }));
+    assert!(said(&a, RUN_NOTICE));
+    let waits = chat_of(&a)
+        .entries()
+        .iter()
+        .filter(|e| matches!(e, Entry::System(s) if s.starts_with("run no longer waits")))
+        .count();
+    assert_eq!(waits, 0);
+}
