@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.42.0] - 2026-11-29
+
 ### Added
 
 - **Local-only mode, first slice.** `[ai] local_only = true` in `config.toml` makes every task refuse the cloud engines (claude, codex, gemini, opencode): chat, compaction, `Prefix s`, the orchestrator and its workers, and resuming a run. Nothing else is used in their place and no assignment changes. The status bar starts its right-hand side with `local only · `. A value that is not `true` or `false` counts as `true` and is reported at start. It is a setting you choose, not a lock; the menu row and the other outbound calls follow in later changes.
@@ -3301,7 +3303,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.4...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.42.0...HEAD
+[1.42.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.4...v1.42.0
 [1.41.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.3...v1.41.4
 [1.41.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.2...v1.41.3
 [1.41.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.1...v1.41.2

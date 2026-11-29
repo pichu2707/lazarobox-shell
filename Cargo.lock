@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "lazarobox-shell"
-version = "1.41.4"
+version = "1.42.0"
 dependencies = [
  "crossterm",
  "futures",
