@@ -155,7 +155,10 @@ fn shows(step: Step, e: &ToolExchange) -> bool {
         return false;
     }
     match step {
-        Step::FileWrite => matches!(e.name.as_str(), "write_file" | "edit_file" | "propose_batch"),
+        Step::FileWrite => matches!(
+            e.name.as_str(),
+            "write_file" | "edit_file" | "propose_batch"
+        ),
         Step::Commit => e.name == "git_commit",
         Step::TestRun => {
             e.name == "run_command" && {

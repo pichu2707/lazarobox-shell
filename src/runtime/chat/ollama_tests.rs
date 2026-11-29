@@ -1401,6 +1401,84 @@ async fn an_announcement_after_an_empty_answer_ends_the_turn() {
     assert_eq!(events.last(), Some(&done()));
 }
 
+// The end-of-turn step check (local-multistep S4) -----------------------------
+
+const CLAIM: &str = "Done, I committed the change.";
+
+fn step_check_reminders(events: &[StreamEvent]) -> usize {
+    let missing = crate::core::ai::chat::step_check::Missing {
+        step: crate::core::ai::chat::step_check::Step::Commit,
+        why: crate::core::ai::chat::step_check::Why::Claimed,
+    };
+    let line = StreamEvent::Notice(missing.notice().into());
+    events.iter().filter(|e| **e == line).count()
+}
+
+// A claimed commit no exchange shows: one more request in the same turn, with
+// the answer and the reminder, tools still offered.
+#[tokio::test]
+async fn a_claimed_commit_no_exchange_shows_gets_one_reminder() {
+    let fake = fake(vec![text(CLAIM), text("I did not commit anything.")]).await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    assert_eq!(step_check_reminders(&events), 1, "{events:?}");
+    assert_eq!(events.last(), Some(&done()));
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 2);
+    let messages = bodies[1]["messages"].as_array().unwrap();
+    let n = messages.len();
+    assert_eq!(messages[n - 2]["content"], CLAIM);
+    let reminder = messages[n - 1]["content"].as_str().unwrap();
+    assert!(reminder.contains("making the commit"), "{reminder}");
+    assert!(bodies[1]["tools"].is_array());
+}
+
+// The check shares the one reminder of the turn with the announced step, in
+// both orders, and a turn without tools or at its request cap gets none.
+#[tokio::test]
+async fn the_step_check_shares_the_single_reminder() {
+    for (first, second, check, next) in [(ANNOUNCED, CLAIM, 0, 1), (CLAIM, ANNOUNCED, 1, 0)] {
+        let fake = fake(vec![text(first), text(second)]).await;
+        let mut lab = lab(fake.port);
+        lab.chats.send(pane(1), 1, ask(&lab, true));
+        let events = finish(&mut lab.rx).await;
+        assert_eq!(fake.bodies().len(), 2, "{first}");
+        assert_eq!(step_check_reminders(&events), check, "{first}");
+        assert_eq!(next_step_reminders(&events), next, "{first}");
+        assert_eq!(events.last(), Some(&done()), "{first}");
+    }
+}
+
+#[tokio::test]
+async fn no_tools_or_a_question_gets_no_step_check() {
+    for (answer, tools) in [(CLAIM, false), ("Did I commit it?", true)] {
+        let fake = fake(vec![text(answer)]).await;
+        let mut lab = lab(fake.port);
+        lab.chats.send(pane(1), 1, ask(&lab, tools));
+        let events = finish(&mut lab.rx).await;
+        assert_eq!(fake.bodies().len(), 1, "{answer}");
+        assert_eq!(step_check_reminders(&events), 0, "{answer}");
+    }
+}
+
+// The reminder is a request: the last one the cap allows is not sent.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_step_check_counts_toward_the_request_cap() {
+    let mut steps: Vec<Step> = (0..7)
+        .map(|_| calls("find_dir", json!({"query": "curso"})))
+        .collect();
+    steps.push(text(CLAIM));
+    let fake = fake(steps).await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    assert_eq!(fake.bodies().len(), 8);
+    assert_eq!(step_check_reminders(&events), 0);
+    assert_eq!(events.last(), Some(&done()));
+}
+
 // Usage ------------------------------------------------------------------------
 
 fn end_with(extra: Value) -> Value {

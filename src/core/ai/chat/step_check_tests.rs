@@ -35,13 +35,21 @@ fn missing(step: Step, why: Why) -> Option<Missing> {
 
 #[test]
 fn a_claimed_commit_no_exchange_shows_is_missing() {
-    let got = check("Add fib.py and commit it.", "Done, I committed the change.", &[wrote()]);
+    let got = check(
+        "Add fib.py and commit it.",
+        "Done, I committed the change.",
+        &[wrote()],
+    );
     assert_eq!(got, missing(Step::Commit, Why::Claimed));
 }
 
 #[test]
 fn a_commit_that_was_refused_is_not_shown() {
-    let refused = exchange("git_commit", json!({}), "denied: the user did not approve it");
+    let refused = exchange(
+        "git_commit",
+        json!({}),
+        "denied: the user did not approve it",
+    );
     let got = check("x", "I've committed it.", &[refused]);
     assert_eq!(got, missing(Step::Commit, Why::Claimed));
 }
@@ -58,7 +66,11 @@ fn a_claimed_test_run_or_file_is_missing_without_its_exchange() {
 fn a_requested_pytest_that_did_not_run_is_missing() {
     let got = check("Fix calc.py, then run pytest.", "Done.", &[wrote()]);
     assert_eq!(got, missing(Step::TestRun, Why::Requested));
-    let got = check("Write fib.py and commit with \"add fib\".", "Done.", &[wrote()]);
+    let got = check(
+        "Write fib.py and commit with \"add fib\".",
+        "Done.",
+        &[wrote()],
+    );
     assert_eq!(got, missing(Step::Commit, Why::Requested));
 }
 
@@ -66,18 +78,34 @@ fn a_requested_pytest_that_did_not_run_is_missing() {
 fn everything_shown_is_fine() {
     let all = [wrote(), pytest(), committed()];
     let answer = "I created fib.py, all tests pass and I committed it.";
-    assert_eq!(check("Write it, run pytest and commit it.", answer, &all), None);
+    assert_eq!(
+        check("Write it, run pytest and commit it.", answer, &all),
+        None
+    );
 }
 
 #[test]
 fn a_question_or_a_plain_request_never_fires() {
     assert_eq!(check("run pytest", "Shall I commit it?", &[]), None);
     assert_eq!(check("How do I run pytest?", "Use `pytest -q`.", &[]), None);
-    assert_eq!(check("What does the log say about the commit?", "It says fix.", &[]), None);
-    assert_eq!(check("Explain fib.py", "It returns the n-th number.", &[]), None);
+    assert_eq!(
+        check(
+            "What does the log say about the commit?",
+            "It says fix.",
+            &[]
+        ),
+        None
+    );
+    assert_eq!(
+        check("Explain fib.py", "It returns the n-th number.", &[]),
+        None
+    );
 }
 
 #[test]
 fn a_refusal_relayed_as_the_answer_never_fires() {
-    assert_eq!(check("commit it", "denied: the user did not approve it", &[]), None);
+    assert_eq!(
+        check("commit it", "denied: the user did not approve it", &[]),
+        None
+    );
 }
