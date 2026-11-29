@@ -254,6 +254,8 @@ pub struct ToolHost {
     /// Held while a judge consent is asked, so two workers' first batches
     /// of a run ask once.
     judge_ask: tokio::sync::Mutex<()>,
+    /// Local-only mode as saved now: a GitHub call is refused while it is on.
+    local_only: AtomicBool,
 }
 
 impl ToolHost {
@@ -286,6 +288,7 @@ impl ToolHost {
             gh: github::Gh::default(),
             drives: std::sync::OnceLock::new(),
             judge_ask: Default::default(),
+            local_only: AtomicBool::new(false),
         })
     }
 
@@ -318,6 +321,12 @@ impl ToolHost {
     /// once, at start; a second call changes nothing.
     pub fn set_gh_path(&self, path: OsString) {
         self.gh.set_path(path);
+    }
+
+    /// Sets the saved local-only mode: a GitHub call of a turn that was
+    /// started before the mode came on is refused from then on.
+    pub fn set_local_only(&self, on: bool) {
+        self.local_only.store(on, Ordering::Relaxed);
     }
 
     /// The job variables of `[build] jobs` for the next `run_command`s.
@@ -729,6 +738,11 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // `if let` guards need a newer Rust than the MSRV, so the closing is a
     // second element of the matched pair.
     let mut checked: Result<Call, Cow<'static, str>> = match (&call, closed(&scope, &call)) {
+        // Local only: a turn that was started with the family still listed
+        // gets a visible refusal, and `gh` never runs.
+        (Call::Github(_), _) if host.local_only.load(Ordering::Relaxed) => {
+            Err(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.into())
+        }
         // What the turn does not offer is refused as the parse refuses it.
         (call, _) if !scope.offers(call) => Err(refusal_text(ToolError::UnknownTool).into()),
         // A worker that asked for a clearer brief writes and runs nothing.

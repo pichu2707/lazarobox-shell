@@ -474,6 +474,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     let tool_host = tools::ToolHost::from_env();
     // `gh` is found, and runs, on the same login PATH as the engines.
     tool_host.set_gh_path(cli_env.path.clone());
+    tool_host.set_local_only(app.ai().local_only());
     let roster = tool_host.roster();
     let servers_home = env::var_os("HOME").map(PathBuf::from);
     // Read at startup, like the memory port: detection and chat both use
@@ -579,7 +580,11 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         }))
         .with_local_only(Box::new({
             let live = live.clone();
-            move |on| live.set_local_only(on)
+            let tool_host = tool_host.clone();
+            move |on| {
+                live.set_local_only(on);
+                tool_host.set_local_only(on);
+            }
         }))
         // The quit prompt names the llama-server when quitting would cut a
         // reply to another lazarobox that uses it.

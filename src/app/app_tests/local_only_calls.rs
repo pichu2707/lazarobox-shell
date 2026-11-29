@@ -8,6 +8,7 @@ use super::run_pane::chat;
 use super::tool_approval::pending;
 use super::*;
 use crate::core::ai::chat::Entry;
+use crate::core::ai::chat::engine::CallId;
 use crate::core::ai::config::{AiConfig, ToolToggle};
 use crate::core::ai::picker::InstallAsk;
 use crate::core::ai::tools::registry::Family;
@@ -174,7 +175,7 @@ fn y_in_an_open_dialog_refuses_once_the_mode_is_on() {
 }
 
 #[test]
-fn a_save_turning_the_mode_on_ends_grants_dialogs_probes_and_tool_sessions() {
+fn a_save_turning_the_mode_on_ends_grants_dialogs_and_probes_and_keeps_the_session() {
     let mut a = tools_app();
     grant(&mut a, id2());
     let (turn, _) = super::github_grant::send(&mut a);
@@ -182,9 +183,10 @@ fn a_save_turning_the_mode_on_ends_grants_dialogs_probes_and_tool_sessions() {
     let effects = save_local_only(&mut a, true);
     assert!(!chat(&a, id2()).github_granted());
     assert!(
-        effects.contains(&Effect::EndToolSession(id2())),
+        !effects.contains(&Effect::EndToolSession(id2())),
         "{effects:?}"
     );
+    assert!(chat(&a, id2()).tool_session(), "the session lives on");
     assert!(
         lines(&a)
             .iter()
@@ -256,4 +258,36 @@ fn the_startup_star_check_and_the_prompt_are_off_under_the_mode() {
     a.ai.set_local_only(true);
     assert_eq!(a.star_prompt(id2()), None);
     assert_eq!(a.update(key('g')), vec![]);
+}
+
+#[test]
+fn a_save_turning_the_mode_on_leaves_a_pending_local_approval_answerable() {
+    use super::tool_approval::{announce, live, run};
+    let (mut a, turn) = live();
+    a.ai.set_toggle(ToolToggle::Github, true);
+    if let Some(chat) = a.panes.get_mut(&id2()).and_then(PaneState::chat_mut) {
+        chat.set_tool_session(true);
+    }
+    announce(&mut a, turn, 7, run("ls"));
+    assert!(pending(&a).is_some(), "control: the approval waits");
+    let effects = save_local_only(&mut a, true);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::EndToolSession(_))),
+        "{effects:?}"
+    );
+    assert!(pending(&a).is_some(), "the approval is untouched");
+    assert!(chat(&a, id2()).tool_session());
+    let answered = a.update(key('y'));
+    assert!(
+        answered.iter().any(|e| matches!(
+            e,
+            Effect::AutoRun {
+                call: CallId(7),
+                ..
+            }
+        )),
+        "{answered:?}"
+    );
 }
