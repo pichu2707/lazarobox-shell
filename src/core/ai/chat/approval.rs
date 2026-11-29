@@ -258,7 +258,12 @@ pub enum ApprovalAsk {
     /// sends the run's changes on `not judged`. `text` is one clean line
     /// naming the level rule and the judge models. Never routed by the
     /// approval mode, and only the user answers it.
-    JudgeConsent { run: RunId, text: String },
+    JudgeConsent {
+        run: RunId,
+        /// The worker whose batch asked: the session the answer goes to.
+        worker: WorkerKey,
+        text: String,
+    },
     /// A `simple` worker's staged batch holds a file over the 400-line limit,
     /// or one outside its brief (W9, D14, decision K2): the user is asked
     /// before the batch is reviewed or proposed. `y` keeps the batch whole;
@@ -338,7 +343,10 @@ impl ApprovalAsk {
     /// a batch it proposed): only those queue behind a pending approval.
     pub fn is_worker(&self) -> bool {
         match self {
-            Self::WorkerRead { .. } | Self::Consent { .. } | Self::Limit { .. } => true,
+            Self::WorkerRead { .. }
+            | Self::Consent { .. }
+            | Self::JudgeConsent { .. }
+            | Self::Limit { .. } => true,
             Self::Exec { worker, .. } => worker.is_some(),
             Self::Batch(review) => review.label().is_some(),
             _ => false,
@@ -352,6 +360,7 @@ impl ApprovalAsk {
         match self {
             Self::WorkerRead { worker, .. }
             | Self::Consent { worker, .. }
+            | Self::JudgeConsent { worker, .. }
             | Self::Limit { worker, .. } => Some(*worker),
             Self::Exec { worker, .. } => worker.as_ref().map(|(key, _)| *key),
             Self::Batch(review) => review.worker(),
