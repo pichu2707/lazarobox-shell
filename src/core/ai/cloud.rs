@@ -30,13 +30,11 @@ pub fn is_cloud_model_name(model: &str) -> bool {
 
 /// Whether Ollama serves `model` from its cloud, for local-only mode: its
 /// name says so, or the daemon's listing marked it remote (which also catches
-/// a cloud model copied to another name). A model the daemon does not list is
+/// a cloud model copied to another name; the listed name matches with the
+/// `:latest` rule, ASCII case-insensitive). A model the daemon does not list is
 /// judged by name alone.
 pub fn is_ollama_cloud_model(detection: Option<&Detection>, model: &str) -> bool {
-    is_cloud_model_name(model)
-        || detection
-            .and_then(|d| d.facts("ollama", model))
-            .is_some_and(|f| f.cloud)
+    is_cloud_model_name(model) || detection.is_some_and(|d| d.cloud("ollama", model))
 }
 
 #[cfg(test)]

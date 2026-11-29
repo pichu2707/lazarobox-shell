@@ -888,3 +888,29 @@ fn local_only_keeps_no_model_first_and_never_judges_other_engines_by_name() {
         ready("llamacpp", Some("x-cloud.gguf"))
     );
 }
+
+fn cloud_facts(name: &str) -> crate::core::ai::ModelFacts {
+    crate::core::ai::ModelFacts {
+        engine: "ollama",
+        name: name.to_owned(),
+        params: None,
+        digest: None,
+        tools: crate::core::ai::marks::Tools::Unknown,
+        window: None,
+        cloud: true,
+    }
+}
+
+#[test]
+fn local_only_refuses_a_remote_model_assigned_without_its_latest_tag_or_in_another_case() {
+    for assigned in ["mine", "Mine", "MINE:Latest"] {
+        let c = local_only_cfg(Task::Chat, Some("ollama"), Some(assigned));
+        let mut d = detected(vec![state("ollama", Status::Available, &["mine:latest"])]);
+        d.model_facts = vec![cloud_facts("mine:latest")];
+        assert_eq!(
+            availability(&c, Some(&d), JAIL),
+            refused_model(assigned),
+            "{assigned}"
+        );
+    }
+}

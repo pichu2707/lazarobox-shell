@@ -357,6 +357,18 @@ impl Detection {
             .find(|f| f.engine == engine && f.name == name)
     }
 
+    /// Whether the daemon lists model `name` of engine `engine` as running on
+    /// a remote host. Matches with the `:latest` rule of
+    /// [`catalog::same_model`], ASCII case-insensitive.
+    pub fn cloud(&self, engine: &str, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        self.model_facts.iter().any(|f| {
+            f.engine == engine
+                && f.cloud
+                && catalog::same_model(engine, &f.name.to_ascii_lowercase(), &name)
+        })
+    }
+
     /// The maximum context window of model `name` of engine `engine`, with
     /// the same `:latest` rule as [`catalog::same_model`].
     pub fn model_window(&self, engine: &str, name: &str) -> Option<usize> {

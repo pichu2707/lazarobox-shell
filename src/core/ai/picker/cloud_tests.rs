@@ -74,3 +74,35 @@ fn with_the_mode_off_or_no_cloud_model_nothing_is_hidden_and_no_note() {
         "no note without a hidden model"
     );
 }
+
+#[test]
+fn a_remote_model_assigned_without_its_latest_tag_or_in_another_case_stays_hidden() {
+    for assigned in ["mine", "Mine"] {
+        let mut draft = AiConfig::default();
+        draft.set_local_only(true);
+        draft.set(
+            Task::Chat,
+            Assignment {
+                engine: Some("ollama".to_owned()),
+                model: Some(assigned.to_owned()),
+            },
+        );
+        let mut d = ollama(&["mine:latest", "llama3:8b"]);
+        d.model_facts = vec![ModelFacts {
+            engine: "ollama",
+            name: "mine:latest".to_owned(),
+            params: None,
+            digest: None,
+            tools: Tools::Unknown,
+            window: None,
+            cloud: true,
+        }];
+        let got = labels(&rows(&draft, &d));
+        assert!(
+            got.iter().all(|l| !l.to_lowercase().starts_with("mine")),
+            "{assigned}: {got:?}"
+        );
+        assert!(got.contains(&"llama3:8b".to_owned()));
+        assert!(got.iter().any(|l| l.contains("hidden")), "{got:?}");
+    }
+}
