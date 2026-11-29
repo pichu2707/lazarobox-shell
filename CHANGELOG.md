@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.41.3] - 2026-11-29
+
 ### Fixed
 
 - A gemini turn with tools no longer runs in `plan` mode, which told the model it could only write `.md` plan files and made it refuse to stage files (chat and orchestrator workers). It runs in `default`, with the same deny-all policy; text-only turns keep `plan`. As a result, a quota or capacity error (429) on a turn with tools now fails instead of silently switching models, in line with lazarobox never choosing the model for you.
@@ -3284,7 +3286,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.2...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.3...HEAD
+[1.41.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.2...v1.41.3
 [1.41.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.1...v1.41.2
 [1.41.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.0...v1.41.1
 [1.41.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.40.0...v1.41.0
