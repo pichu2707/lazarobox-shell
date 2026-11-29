@@ -1772,3 +1772,20 @@ fn a_time_out_ends_only_its_own_worker() {
     run.time_out(late, two);
     assert_eq!(run.status(two), Some(WorkerStatus::Done));
 }
+
+// local-only-mode, Orchestrator: a worker on a cloud engine is refused with the
+// engine guidance as its reason, and nothing else is used in its place.
+#[test]
+fn a_worker_refused_by_local_only_carries_the_engine_guidance() {
+    let local_only = Availability::LocalOnly {
+        engine: "codex".into(),
+        model: None,
+    };
+    let mut run = Run::new(RunId(1), roster(local_only), Duration::from_secs(600));
+    let refusal = run.judge_refusal(Task::Review).expect("a reason");
+    assert_eq!(
+        refusal,
+        "codex: cloud engine, not used while local only is on: \
+         pick a local engine in the menu (Ctrl+Space m)"
+    );
+}

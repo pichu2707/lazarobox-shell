@@ -1002,3 +1002,25 @@ fn the_stored_trail_never_reaches_a_model_request() {
     assert!(system(&a).iter().any(|l| l.contains("TRAILMARK")));
     assert!(system(&a).iter().any(|l| l.contains("WORKMARK")));
 }
+
+// local-only-mode, Cloud engines are refused for every task: the resume goes
+// through the same send, so a cloud coordinator sends nothing and the run
+// stays offered.
+#[test]
+fn local_only_refuses_the_resume_on_a_cloud_coordinator_and_keeps_the_run() {
+    let mut ai = orch_ai();
+    ai.orchestrator.acknowledged = true;
+    ai.set_local_only(true);
+    let mut a = orch_app_with(ai);
+    toggle(&mut a);
+    recovered(&mut a, vec![stored(9, "port the parser")]);
+    let effects = keys(&mut a, "rr");
+    assert!(turn_of(&effects).is_none() && closes(&effects, 9) == 0);
+    assert_eq!(
+        a.chat_guidance(chat_id()).as_deref(),
+        Some(
+            "claude: cloud engine, not used while local only is on: \
+             pick a local engine in the menu (Ctrl+Space m)"
+        )
+    );
+}

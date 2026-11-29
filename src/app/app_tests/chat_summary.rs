@@ -776,3 +776,40 @@ fn ctrl_h_deletes_like_backspace_in_the_summary_draft() {
     a.update(ctrl('h'));
     assert_eq!(draft_text(&a), "ab");
 }
+
+// local-only-mode, Summary on a cloud chat engine: nothing is sent and the
+// notice is the engine guidance.
+#[test]
+fn local_only_refuses_the_summary_on_a_cloud_chat_engine() {
+    let mut a = ready_chat();
+    let mut config = ai(true);
+    config.set(
+        crate::core::ai::config::Task::Chat,
+        crate::core::ai::config::Assignment {
+            engine: Some("claude".into()),
+            model: Some("sonnet".into()),
+        },
+    );
+    config.set_local_only(true);
+    a = a.with_ai(config);
+    a.update(AppEvent::EnginesDetected(Detection {
+        engines: vec![EngineState {
+            binary: None,
+            id: "claude",
+            status: Status::Available,
+            models: Vec::new(),
+            version: None,
+            model_labels: Vec::new(),
+            diagnostics: Default::default(),
+        }],
+        ..Default::default()
+    }));
+    assert_eq!(press(&mut a, "s"), vec![]);
+    assert_eq!(
+        a.notice(),
+        Some(
+            "Cannot summarize: claude: cloud engine, not used while local only is on: \
+             pick a local engine in the menu (Ctrl+Space m)"
+        )
+    );
+}
