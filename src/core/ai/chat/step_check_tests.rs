@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::adapters::ToolExchange;
-use super::step_check::{Missing, Step, Why, check};
+use super::step_check::{Missing, Step, Why, check as check_offered};
 
 fn exchange(name: &str, arguments: Value, result: &str) -> ToolExchange {
     ToolExchange {
@@ -27,6 +27,23 @@ fn pytest() -> ToolExchange {
 
 fn committed() -> ToolExchange {
     exchange("git_commit", json!({"message": "add"}), "committed abc123")
+}
+
+const ALL: [&str; 5] = [
+    "write_file",
+    "edit_file",
+    "propose_batch",
+    "run_command",
+    "git_commit",
+];
+
+fn check<'a>(
+    request: &str,
+    answer: &str,
+    exchanges: impl IntoIterator<Item = &'a ToolExchange>,
+) -> Option<Missing> {
+    let offered: Vec<String> = ALL.iter().map(|n| (*n).to_owned()).collect();
+    check_offered(request, answer, exchanges, &offered)
 }
 
 fn missing(step: Step, why: Why) -> Option<Missing> {
@@ -107,5 +124,104 @@ fn a_refusal_relayed_as_the_answer_never_fires() {
     assert_eq!(
         check("commit it", "denied: the user did not approve it", &[]),
         None
+    );
+}
+
+// Review fixes --------------------------------------------------------------
+
+#[test]
+fn a_negated_conditional_or_substring_claim_never_fires() {
+    for answer in [
+        "You have uncommitted changes.",
+        "I haven't committed anything.",
+        "Nothing was committed.",
+        "Make sure the tests pass.",
+        "The tests pass only if you install pytest.",
+        "If the tests pass, I will commit.",
+        "I did not create fib.py.",
+        "I never wrote the file.",
+        "I could not run the tests, so I cannot say the tests passed.",
+    ] {
+        assert_eq!(check("hello", answer, &[]), None, "{answer}");
+    }
+}
+
+#[test]
+fn a_claim_about_an_earlier_turn_never_fires() {
+    for answer in [
+        "As before, I committed the change.",
+        "I already created fib.py earlier.",
+        "The tests passed previously.",
+    ] {
+        assert_eq!(check("hello", answer, &[]), None, "{answer}");
+    }
+}
+
+#[test]
+fn a_first_person_claim_still_fires() {
+    assert_eq!(
+        check("x", "Done. I committed the change.", &[]),
+        missing(Step::Commit, Why::Claimed)
+    );
+    assert_eq!(
+        check("x", "The commit was made.", &[]),
+        missing(Step::Commit, Why::Claimed)
+    );
+}
+
+#[test]
+fn a_step_whose_tool_is_not_offered_never_fires() {
+    let some: Vec<String> = ["write_file".to_owned()].into();
+    let none: [&ToolExchange; 0] = [];
+    assert_eq!(
+        check_offered("Fix it, then run pytest.", "Done.", none, &some),
+        None
+    );
+    assert_eq!(check_offered("x", "I committed it.", none, &some), None);
+    assert_eq!(
+        check_offered("x", "I created fib.py.", none, &some),
+        missing(Step::FileWrite, Why::Claimed)
+    );
+}
+
+#[test]
+fn loose_request_phrases_never_fire() {
+    for request in [
+        "Explain branching and commit conventions.",
+        "Explain how to run tests.",
+        "Write it with pytest style.",
+        "Don't commit it yet.",
+        "What is the commit message style here",
+    ] {
+        assert_eq!(check(request, "Done.", &[]), None, "{request}");
+    }
+}
+
+#[test]
+fn an_instruction_still_fires() {
+    for request in [
+        "Fix calc.py, then run pytest.",
+        "Please run the tests.",
+        "Run pytest and commit it.",
+        "Write fib.py and commit with \"add fib\".",
+    ] {
+        assert!(check(request, "Done.", &[wrote()]).is_some(), "{request}");
+    }
+}
+
+#[test]
+fn a_failed_commit_or_batch_is_not_shown() {
+    for text in ["nothing is staged", "git failed", "could not run git"] {
+        let commit = exchange("git_commit", json!({}), text);
+        assert_eq!(
+            check("x", "I committed it.", &[commit]),
+            missing(Step::Commit, Why::Claimed),
+            "{text}"
+        );
+    }
+    let batch = exchange("propose_batch", json!({}), "nothing is staged");
+    assert_eq!(
+        check("x", "I created fib.py.", &[batch]),
+        missing(Step::FileWrite, Why::Claimed)
     );
 }

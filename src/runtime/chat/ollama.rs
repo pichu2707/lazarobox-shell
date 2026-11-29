@@ -285,7 +285,7 @@ async fn rounds(
                                 request.messages.iter().rev().find(|m| m.role == Role::User);
                             let shown = history.iter().flat_map(|round| &round.exchanges);
                             let said = asked.map_or("", |m| m.content.as_str());
-                            step_check::check(said, &reply.text, shown)
+                            step_check::check(said, &reply.text, shown, &offered)
                                 .map(|missing| (missing.notice(), missing.reminder()))
                         })
                 })
