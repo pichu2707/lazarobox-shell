@@ -29,6 +29,8 @@ struct State {
     windows: Vec<(String, usize)>,
     /// The prompt-cache options every turn carries.
     cache: CacheOptions,
+    /// Local-only mode, as last saved: detection skips the model listings.
+    local_only: bool,
 }
 
 impl LiveServers {
@@ -40,6 +42,7 @@ impl LiveServers {
             ollama: OllamaOptions::default(),
             windows: Vec::new(),
             cache: CacheOptions::default(),
+            local_only: false,
         })))
     }
 
@@ -71,6 +74,21 @@ impl LiveServers {
     pub fn cache(&self) -> CacheOptions {
         let state = self.0.read().unwrap_or_else(PoisonError::into_inner);
         state.cache.clone()
+    }
+
+    /// Whether local-only mode is on (a save sets it, with no restart).
+    pub fn local_only(&self) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .local_only
+    }
+
+    pub fn set_local_only(&self, on: bool) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .local_only = on;
     }
 
     /// Sets how long the managed server may sit unused; `None` never stops it.

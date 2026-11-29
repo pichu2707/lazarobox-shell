@@ -734,6 +734,9 @@ pub enum Effect {
     /// How long the managed llama-server may sit unused now (a menu save
     /// changed it); `None` never stops it.
     ManagedIdle(Option<Duration>),
+    /// Local-only mode as saved now (a menu save changed it): detection
+    /// reads it to skip the codex and claude listings.
+    LocalOnly(bool),
     /// Ask the Hub, from the picker's Hugging Face screens; the runtime
     /// answers with one `AppEvent::HubReply`.
     HubAsk(Ask),
@@ -2657,9 +2660,13 @@ impl App {
             match outcome {
                 Outcome::Reverted => self.config = menu.original(),
                 Outcome::Saved => {
-                    saved_over =
-                        Some((self.ai.managed().cloned(), self.ai.managed_options().idle()));
+                    saved_over = Some((
+                        self.ai.managed().cloned(),
+                        self.ai.managed_options().idle(),
+                        self.ai.local_only(),
+                    ));
                     let github = self.ai.toggle(crate::core::ai::config::ToolToggle::Github);
+                    let was_local_only = self.ai.local_only();
                     let saved = write::GRANTS.map(|toggle| self.ai.toggle(toggle));
                     self.ai = menu.ai_draft();
                     // A saved Write or Exec toggle that changed makes its grant
@@ -2673,6 +2680,10 @@ impl App {
                                 self.end_all_auto_apply(&why);
                             }
                         }
+                    }
+                    // Turning local only on takes the GitHub tools from every chat.
+                    if !was_local_only && self.ai.local_only() {
+                        lowered.extend(self.local_only_turned_on(github));
                     }
                     // Turning the saved toggle off takes the tools from every chat.
                     if github && !self.ai.toggle(crate::core::ai::config::ToolToggle::Github) {
@@ -2695,14 +2706,33 @@ impl App {
             effects.push(Effect::Install(InstallAsk::Cancel));
         }
         // Last, so its notice is the one shown.
-        if let Some((before, idle)) = saved_over {
+        if let Some((before, idle, local_only)) = saved_over {
             let now = self.ai.managed_options().idle();
             if now != idle {
                 effects.push(Effect::ManagedIdle(now));
             }
+            if self.ai.local_only() != local_only {
+                effects.push(Effect::LocalOnly(self.ai.local_only()));
+                // The listings the mode hid come back.
+                if !self.ai.local_only() {
+                    effects.extend(self.request_detection());
+                }
+            }
             effects.extend(self.start_managed(before.as_ref()));
         }
         effects
+    }
+
+    /// Whether the update checks may run: `[updates] check` and not local-only
+    /// mode. The saved value is never rewritten.
+    pub fn update_check_on(&self) -> bool {
+        self.config.update_check && !self.ai.local_only()
+    }
+
+    /// Whether the start-up star check (it runs `gh api`) may run:
+    /// `[ui] star_notice` and not local-only mode.
+    pub fn star_check_on(&self) -> bool {
+        self.config.star_notice && !self.ai.local_only()
     }
 
     /// The start of the managed llama-server when the saved config turned it
@@ -9627,6 +9657,9 @@ mod app_tests {
 
     /// The manage rows of llamacpp: remove and the newer build notice.
     mod install_manage;
+
+    /// Local only, S5: update checks, listings and GitHub tools off.
+    mod local_only_calls;
 
     /// The Feedback row of the Settings tab (config-menu).
     mod feedback;

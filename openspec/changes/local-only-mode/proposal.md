@@ -201,6 +201,8 @@ They are processes the user declared, outside the jail (spawn.rs:8-12, per opens
 - **Feedback form (row 12):** the user's own text, shown before Ctrl+S. **Recommendation: stays.**
 - **Hugging Face, Ollama library and pull, llama-server install (rows 8-10):** they send search words, model names and, for Hugging Face, the user's token; no conversation, file or terminal text. They are also how a user gets local models, so turning them off would make the mode hard to use. Options: stay, ask once per session, off. **Recommendation: stay**, named in the README; #659 can lock them off for an administrator who wants it.
 
+**Decided (owner, 2026-11-29): the recommendation.** Update checks off; GitHub read tools off (not offered, `/github` refuses); the codex and claude model listings skipped in detection; the Feedback form, Hugging Face, the Ollama library and pull, and the llama-server install stay.
+
 ### Q5 The first slice
 
 - **(a) S1 as listed:** the key (hand-edited), every cloud CLI refused, the status segment, the README. About 170-240 lines.

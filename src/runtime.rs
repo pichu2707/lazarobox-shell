@@ -423,7 +423,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         }
     };
     let announced = update::begin(
-        app.config().update_check,
+        app.update_check_on(),
         update_cache,
         update::now_secs(),
         env!("CARGO_PKG_VERSION"),
@@ -458,7 +458,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         env::var_os("HOME").as_deref(),
     );
     tokio::spawn({
-        let enabled = app.config().star_notice;
+        let enabled = app.star_check_on();
         let (mark, db, path) = (star_mark.clone(), store_path.clone(), cli_env.path.clone());
         async move {
             let places = star::Places {
@@ -474,6 +474,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     let tool_host = tools::ToolHost::from_env();
     // `gh` is found, and runs, on the same login PATH as the engines.
     tool_host.set_gh_path(cli_env.path.clone());
+    tool_host.set_local_only(app.ai().local_only());
     let roster = tool_host.roster();
     let servers_home = env::var_os("HOME").map(PathBuf::from);
     // Read at startup, like the memory port: detection and chat both use
@@ -503,6 +504,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     let live = chat::LiveServers::new(server_ports, managed);
     // The idle stop: checked now and then, with the time the menu set last.
     live.set_idle(app.ai().managed_options().idle());
+    live.set_local_only(app.ai().local_only());
     live.set_ollama(app.ai().ollama_options());
     // Read once at start, like the ports: a change to the file needs a restart.
     live.set_cache(app.ai().cache_options().clone());
@@ -575,6 +577,14 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         .with_idle(Box::new({
             let live = live.clone();
             move |idle| live.set_idle(idle)
+        }))
+        .with_local_only(Box::new({
+            let live = live.clone();
+            let tool_host = tool_host.clone();
+            move |on| {
+                live.set_local_only(on);
+                tool_host.set_local_only(on);
+            }
         }))
         // The quit prompt names the llama-server when quitting would cut a
         // reply to another lazarobox that uses it.
@@ -1578,6 +1588,9 @@ struct Panes {
     /// Sets how long the managed llama-server may sit unused. A no-op unless
     /// `with_idle` installs one.
     set_idle: Box<IdleFn>,
+    /// Hands the runtime the saved local-only mode. A no-op unless
+    /// `with_local_only` installs one.
+    set_local_only: Box<dyn FnMut(bool)>,
     /// Asks, in the background, whether the llama-server lazarobox started is
     /// answering another lazarobox; a yes comes back on its channel. A no-op
     /// unless `with_shared_check` installs one.
@@ -1659,6 +1672,7 @@ impl Panes {
             star_mark: Box::new(|_| {}),
             manage: Box::new(|_, _| {}),
             set_idle: Box::new(|_| {}),
+            set_local_only: Box::new(|_| {}),
             check_shared: Box::new(|| {}),
             detect: Box::new(|_| {}),
             check_update: Box::new(|| {}),
@@ -1882,6 +1896,12 @@ impl Panes {
     /// Sets what changes the idle time of the managed llama-server.
     fn with_idle(mut self, set_idle: Box<IdleFn>) -> Self {
         self.set_idle = set_idle;
+        self
+    }
+
+    /// Sets what hands the saved local-only mode to the runtime.
+    fn with_local_only(mut self, set: Box<dyn FnMut(bool)>) -> Self {
+        self.set_local_only = set;
         self
     }
 
@@ -2405,6 +2425,7 @@ impl Panes {
                 // Returns at once: the start runs on its own task.
                 Effect::StartManaged { model, port } => (self.manage)(model, port),
                 Effect::ManagedIdle(idle) => (self.set_idle)(idle),
+                Effect::LocalOnly(on) => (self.set_local_only)(on),
                 Effect::HubAsk(ask) => {
                     if let Some(hub) = &self.hub {
                         hub.ask(ask);

@@ -24,6 +24,8 @@ pub(super) const TOOLS_ENDED: &str = "GitHub tools are off because tools were tu
 /// The system line of a grant that the saved toggle going off ended.
 pub(super) const TOGGLE_ENDED: &str =
     "GitHub tools are off because the GitHub toggle was turned off";
+/// The system line of a grant that turning local-only mode on ended.
+const LOCAL_ONLY_ENDED: &str = "GitHub tools are off because local only was turned on";
 const NO_ARGUMENTS: &str = "/github takes no arguments";
 const NO_FOLDER: &str = "/github refused: this chat has no folder";
 const CHECKING: &str = "checking origin...";
@@ -31,6 +33,7 @@ const STILL_CHECKING: &str = "/github refused: still checking the origin";
 /// The line of a dialog that was withdrawn, or an answer that was dropped.
 const CANCELLED: &str = "/github cancelled: ";
 const REFUSED: &str = "/github refused: ";
+use crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY as LOCAL_ONLY;
 /// Why `/github` does not apply to a chat now.
 pub(super) const R_TOOLS_OFF: &str = "tools are off";
 const R_ORCHESTRATING: &str = "this chat is orchestrating";
@@ -50,6 +53,7 @@ impl App {
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
         let saved = self.orch_ceiling(id);
         let granted = self.ai.tools_enabled()
+            && !self.ai.local_only()
             && (self.panes.get(&id).and_then(PaneState::chat_state))
                 .is_some_and(ChatState::github_granted);
         if granted {
@@ -84,6 +88,26 @@ impl App {
         self.dirty = true;
     }
 
+    /// A save turned local-only mode on: the GitHub tools end the way a saved
+    /// toggle going off ends them. Grants end with a notice, the dialogs and
+    /// the probes go, and an orchestrated run that listed the family through
+    /// the saved toggle (`github_was_saved`) gets its lowered ceiling. The
+    /// tool session and the pending approvals are left alone: local tools
+    /// keep working, and a live turn's GitHub call is refused at dispatch.
+    pub(super) fn local_only_turned_on(&mut self, github_was_saved: bool) -> Vec<Effect> {
+        let ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        let mut effects = Vec::new();
+        for id in ids {
+            self.withdraw_github_dialog(id, LOCAL_ONLY);
+            if github_was_saved {
+                effects.extend(self.ceiling_effect(id));
+            }
+        }
+        self.end_all_grants(LOCAL_ONLY_ENDED);
+        self.github_probing.clear();
+        effects
+    }
+
     /// `/github` followed by text: says so and keeps the composer text.
     pub(super) fn github_refused(&mut self, id: PaneId) {
         if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
@@ -110,7 +134,9 @@ impl App {
         }
         chat.composer_mut().clear();
         let folder = chat.origin_cwd().map(Path::to_path_buf);
-        let refusal = if let Some(why) = blocker {
+        let refusal = if self.ai.local_only() {
+            Some(LOCAL_ONLY.to_owned())
+        } else if let Some(why) = blocker {
             Some(format!("{REFUSED}{why}"))
         } else if probing {
             Some(STILL_CHECKING.to_owned())
@@ -141,7 +167,9 @@ impl App {
     fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
         let granted = (self.panes.get(&id).and_then(PaneState::chat_state))
             .is_some_and(ChatState::github_granted);
-        if !self.ai.tools_enabled() {
+        if self.ai.local_only() {
+            Some(LOCAL_ONLY)
+        } else if !self.ai.tools_enabled() {
             Some(R_TOOLS_OFF)
         } else if self.orchestrating(id) {
             Some(R_ORCHESTRATING)
@@ -250,6 +278,7 @@ impl App {
         let repo = self.github_repos.get(&id)?;
         let offers = self.offers_tools(id);
         (self.ai.tools_enabled()
+            && !self.ai.local_only()
             && !self.ai.toggle(ToolToggle::Github)
             && !chat.github_granted()
             && offers
@@ -269,7 +298,7 @@ impl App {
     /// Asks the runtime for the `origin` of chat `id`'s folder when the hint
     /// could show there and it was not asked for that folder yet.
     pub(super) fn probe_hint(&mut self, id: PaneId) -> Option<Effect> {
-        if !self.ai.tools_enabled() || self.ai.toggle(ToolToggle::Github) {
+        if !self.ai.tools_enabled() || self.ai.local_only() || self.ai.toggle(ToolToggle::Github) {
             return None;
         }
         let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;

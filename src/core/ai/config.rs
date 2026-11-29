@@ -277,6 +277,10 @@ impl ToolToggle {
     }
 }
 
+/// What `/github` and the GitHub row say while local-only mode is on: the
+/// read tools are not offered, and the saved toggle is kept.
+pub const GITHUB_OFF_LOCAL_ONLY: &str = "GitHub tools are off while local only is on";
+
 /// The exact problem of an unreadable `ai.tools.approval`.
 pub const APPROVAL_PROBLEM: &str = "ai.tools.approval: expected \"ask\" or \"run\"";
 
@@ -775,10 +779,13 @@ impl AiConfig {
 
     /// The families a chat opened now offers: the 0.18.0 set plus every
     /// switched-on family. With the master switch off, only the 0.18.0 set.
+    /// With local-only mode on, never the GitHub family: a model would start
+    /// those calls.
     pub fn families(&self) -> FamilySet {
         ToolToggle::ALL
             .into_iter()
             .filter(|t| self.tools && self.toggle(*t))
+            .filter(|t| !(self.local_only && *t == ToolToggle::Github))
             .fold(FamilySet::LEGACY, |set, t| set.with(t.family()))
     }
 

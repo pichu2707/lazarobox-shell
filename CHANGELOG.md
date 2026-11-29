@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **Local-only mode turns off the automatic and model-started calls.** While `[ai] local_only` is on, the update check (at start and on `r`) and the newer llama-server build check do not run, and the `Updates` row ends with ` · checks off: local only`; detection runs `codex` and `claude` for their version only and no model listing; the GitHub read tools are not offered, `/github` answers `GitHub tools are off while local only is on`, and the `GitHub` row reads `off: local only`. `[updates] check` and `[ai.tools] github` are never rewritten. Hugging Face, the Ollama library and pull, the llama-server install, the Feedback form and opening links stay as they are.
+
 ## [1.43.0] - 2026-11-29
 
 ### Added
