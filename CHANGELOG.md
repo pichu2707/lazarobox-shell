@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.41.1] - 2026-11-29
+
 ### Fixed
 
 - **A declined judge consent now shows `not judged` in the batch review.** The review panel line was built from the lens consent only, so after `n` on `judge this run's changes?` nothing in the panel said the changes were not judged; only the handoff receipt did. The line now ends its consent part with `not judged`.
@@ -3272,7 +3274,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.1...HEAD
+[1.41.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.0...v1.41.1
 [1.41.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.40.0...v1.41.0
 [1.40.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.39.0...v1.40.0
 [1.39.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.38.0...v1.39.0
