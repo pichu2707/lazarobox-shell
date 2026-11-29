@@ -55,6 +55,9 @@ type Running = (Vec<McpServer>, Arc<ExternalSet>);
 #[derive(Default)]
 struct State {
     running: HashMap<PaneId, Running>,
+    /// The servers local-only mode refused to start for a pane, as last told
+    /// to its chat: the notice goes out once per set, not once per turn.
+    refused: HashMap<PaneId, Vec<String>>,
     epochs: HashMap<PaneId, u64>,
 }
 
@@ -88,6 +91,9 @@ impl Default for Externals {
 pub(super) struct Start {
     pub externals: Externals,
     pub slot: Slot,
+    /// Local-only mode was on when the turn was built: only the servers that
+    /// say `local = true` start.
+    pub local_only: bool,
 }
 
 impl Externals {
@@ -108,6 +114,7 @@ impl Externals {
         wanted.then(|| Start {
             externals: self.clone(),
             slot,
+            local_only: request.local_only,
         })
     }
 
@@ -116,7 +123,32 @@ impl Externals {
     pub fn retire(&self, pane: PaneId) -> Option<Arc<ExternalSet>> {
         let mut state = self.sets.lock().ok()?;
         *state.epochs.entry(pane).or_default() += 1;
+        state.refused.remove(&pane);
         state.running.remove(&pane).map(|(_, set)| set)
+    }
+
+    /// Whether `names`, what local-only mode refuses for `pane`, differ from
+    /// what its chat was last told.
+    fn refusal_is_new(&self, pane: PaneId, names: &[String]) -> bool {
+        let Ok(state) = self.sets.lock() else {
+            return true;
+        };
+        state
+            .refused
+            .get(&pane)
+            .map_or(!names.is_empty(), |t| t != names)
+    }
+
+    /// Remembers what `pane`'s chat was told. Called after any `retire`,
+    /// which forgets it.
+    fn store_refused(&self, pane: PaneId, names: Vec<String>) {
+        if let Ok(mut state) = self.sets.lock() {
+            if names.is_empty() {
+                state.refused.remove(&pane);
+            } else {
+                state.refused.insert(pane, names);
+            }
+        }
     }
 
     /// Takes every set out, to stop them at quit.
@@ -206,20 +238,56 @@ impl Start {
         else {
             return;
         };
-        let active = active_servers(&self.externals.list, origin.as_deref());
+        let mut active = active_servers(&self.externals.list, origin.as_deref());
+        // In the mode, only what the user declared local starts (Q3 b); the
+        // claim is theirs and is not checked.
+        let mut refused = Vec::new();
+        if self.local_only {
+            let (kept, left): (Vec<McpServer>, Vec<McpServer>) =
+                active.into_iter().partition(|server| server.local);
+            active = kept;
+            refused = left.into_iter().map(|server| server.name).collect();
+        }
+        let fresh = self.externals.refusal_is_new(pane, &refused);
+        let notices = if fresh {
+            refusal_notices(&refused)
+        } else {
+            Vec::new()
+        };
         if active.is_empty() {
             // Nothing applies to this chat any more: the old servers stop.
             if let Some(old) = self.externals.retire(pane) {
                 old.shutdown().await;
             }
+            self.externals.store_refused(pane, refused);
+            for line in notices {
+                let _ = events.send(StreamEvent::Notice(line)).await;
+            }
             let _ = events.send(StreamEvent::ExternalTools(0)).await;
             return;
         }
         let set = self.externals.set_for(pane, active, events).await;
+        self.externals.store_refused(pane, refused);
+        for line in notices {
+            let _ = events.send(StreamEvent::Notice(line)).await;
+        }
         **external = set.qualified().clone();
         // The app reserves them for the next turn and corrects this fill.
         let tokens = external_tools_tokens(&external.external());
         let _ = events.send(StreamEvent::ExternalTools(tokens)).await;
         let _ = self.slot.set(set);
     }
+}
+
+/// The notice of each server that local-only mode did not start.
+fn refusal_notices(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| {
+            format!(
+                "{name}: MCP server not started: local only is on \
+                 (set local = true on its entry if it never calls out)"
+            )
+        })
+        .collect()
 }

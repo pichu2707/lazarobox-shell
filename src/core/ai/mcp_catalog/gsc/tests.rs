@@ -9,6 +9,7 @@ const ALL: [&str; 4] = [
 
 fn server(name: &str, env: &[&str]) -> McpServer {
     McpServer {
+        local: false,
         name: name.to_owned(),
         command: "mcp-search-console".to_owned(),
         args: Vec::new(),

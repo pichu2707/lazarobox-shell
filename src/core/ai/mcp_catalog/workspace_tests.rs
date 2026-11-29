@@ -5,6 +5,7 @@ use super::*;
 
 fn declared(name: &str) -> McpServer {
     McpServer {
+        local: false,
         name: name.to_owned(),
         command: "x".to_owned(),
         args: Vec::new(),

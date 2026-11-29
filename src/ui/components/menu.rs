@@ -2034,6 +2034,7 @@ mod tests {
 
     fn server(name: &str) -> crate::core::ai::config::McpServer {
         crate::core::ai::config::McpServer {
+            local: false,
             name: name.to_owned(),
             command: "x".to_owned(),
             args: Vec::new(),

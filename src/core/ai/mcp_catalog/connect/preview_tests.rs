@@ -124,6 +124,7 @@ fn a_refused_plan_is_its_one_line_notice() {
 fn every_service_declared_is_nothing_to_write() {
     let client = client();
     let server = |name: &str| McpServer {
+        local: false,
         name: name.to_owned(),
         command: "x".to_owned(),
         args: Vec::new(),

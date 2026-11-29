@@ -19,6 +19,7 @@ use crate::core::ai::{
 
 pub(super) fn declared(name: &str, enabled: bool) -> McpServer {
     McpServer {
+        local: false,
         name: name.to_owned(),
         command: "x".to_owned(),
         args: Vec::new(),

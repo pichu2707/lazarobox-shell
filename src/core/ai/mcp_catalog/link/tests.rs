@@ -120,6 +120,7 @@ fn the_credentials_names_follow_the_servers_two_schemes() {
 
 fn server(env: &[&str]) -> McpServer {
     McpServer {
+        local: false,
         name: "google".to_owned(),
         command: "workspace-mcp".to_owned(),
         args: Vec::new(),
