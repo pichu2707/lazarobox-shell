@@ -273,6 +273,7 @@ impl App {
         let size = self.review_size(id);
         if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
             chat.approvals_mut().fit_review(size);
+            chat.fit_applied(size);
         }
     }
 

@@ -53,6 +53,7 @@ impl App {
     pub(super) fn chat_scrollable(&self, id: PaneId) -> bool {
         if self.list_open(id)
             || self.cost_open(id)
+            || self.applied_open(id)
             || self.tag_editor_open(id)
             || self.memory_view_open(id)
         {

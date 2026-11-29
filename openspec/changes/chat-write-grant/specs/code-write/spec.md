@@ -219,7 +219,7 @@ An applied batch goes through the same checks as one the user approves: the caps
 #### Scenario: The caps still refuse under auto-apply [auto]
 - GIVEN a chat holding auto-apply
 - WHEN the model stages a 51st entry, and in another batch a file that takes it over 1 MiB
-- THEN each is refused at staging with "batch is over 50 entries or 1 MiB: split it into smaller batches", as without auto-apply, and nothing is written
+- THEN each is refused at staging with "batch is full: propose it, then stage the rest" (the text of `StageError::Full`; `StageError::TooLarge`, which names 50 entries and 1 MiB, is the propose-time check), as without auto-apply, and nothing is written
 
 #### Scenario: Protected folders still refuse under auto-apply [auto]
 - GIVEN a chat holding auto-apply

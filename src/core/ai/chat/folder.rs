@@ -68,6 +68,11 @@ pub enum Command {
     Github,
     /// `/github` followed by text: refused with a notice, nothing is sent.
     GithubArgs,
+    /// The user-only `/applied` command (chat-write-grant): lists the batches
+    /// applied without review, read-only.
+    Applied,
+    /// `/applied` followed by text: refused with a notice, nothing is sent.
+    AppliedArgs,
     /// The user-only `/write` command: asks to turn Write on for this chat.
     Write,
     /// `/write` followed by text: refused with a usage line, nothing is sent.
@@ -82,7 +87,7 @@ pub enum Command {
     Feedback(String),
 }
 
-/// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/github`,
+/// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/applied`, `/github`,
 /// `/write`, `/exec` and `/feedback` are commands (the text is the token, or
 /// the token followed by whitespace); `//cd`, `//cost`, `//github`,
 /// `//write`, `//exec` and `//feedback` escape them.
@@ -101,12 +106,14 @@ pub fn parse_command(text: &str) -> Command {
         "/cost" => Command::CostArgs,
         "/github" if rest.is_empty() => Command::Github,
         "/github" => Command::GithubArgs,
+        "/applied" if rest.is_empty() => Command::Applied,
+        "/applied" => Command::AppliedArgs,
         "/write" if rest.is_empty() => Command::Write,
         "/write" => Command::WriteArgs,
         "/exec" if rest.is_empty() => Command::Exec,
         "/exec" => Command::ExecArgs,
         "/feedback" => Command::Feedback(rest.to_owned()),
-        "//cd" | "//cost" | "//github" | "//write" | "//exec" | "//feedback" => {
+        "//cd" | "//cost" | "//applied" | "//github" | "//write" | "//exec" | "//feedback" => {
             Command::Escaped(text[1..].to_owned())
         }
         _ => Command::Plain,

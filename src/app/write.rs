@@ -198,6 +198,7 @@ impl App {
         // swallow its `y`: say so and arm nothing.
         if self.list_open(id)
             || self.cost_open(id)
+            || self.applied_open(id)
             || self.memory_view_open(id)
             || self.tag_editor_open(id)
         {

@@ -19,7 +19,7 @@ use crate::core::ai::orchestra::{RunId, WorkerKey};
 const ON: &str = "Auto-apply is on for this conversation";
 
 /// A chat in `run` mode holding auto-apply, given by call 1 of `turn`.
-fn holding(turn: u64) -> ChatState {
+pub(super) fn holding(turn: u64) -> ChatState {
     let mut c = chat();
     c.set_approval_mode(ApprovalMode::Run);
     c.give_auto_apply(turn, CallId(1));
@@ -533,4 +533,47 @@ fn a_commit_or_a_screen_is_not_a_batch_and_never_offers_a() {
         .unwrap();
     assert!(!c.offers_auto_apply());
     assert!(!c.reviews_batch());
+}
+
+// D11: `[ai.tools] review_always` keeps a matching batch under review.
+fn always(patterns: &[&str]) -> crate::core::ai::config::ReviewAlways {
+    let list: Vec<String> = patterns.iter().map(|p| format!("{p:?}")).collect();
+    let text = format!("[ai.tools]\nreview_always = [{}]\n", list.join(", "));
+    let mut problems = Vec::new();
+    let table: toml::Table = text.parse().unwrap();
+    let config = crate::core::ai::config::read_with_port_env(&table, &mut problems, None);
+    assert!(problems.is_empty(), "{problems:?}");
+    config.review_always().clone()
+}
+
+#[test]
+fn a_row_matching_a_user_pattern_asks_and_the_others_do_not() {
+    let c = holding(1);
+    let mut c = c;
+    c.origin_cwd = Some("/home/u/proj".into());
+    let batch = review_of(&[("docs/a.md", "x\n", false), ("src/b.rs", "x\n", false)]);
+    assert!(
+        c.asks_always(&batch, &always(&["DOCS/*"])),
+        "one row is enough, case ignored"
+    );
+    assert!(!c.asks_always(&batch, &always(&["lib/*", "*.sql"])));
+    assert!(!c.asks_always(&batch, &always(&[])));
+    // Relative to the chat folder: the absolute text is not what is matched.
+    assert!(!c.asks_always(&batch, &always(&["home/**"])));
+    assert!(c.asks_always(&batch, &always(&["**/b.rs"])));
+}
+
+#[test]
+fn a_row_outside_the_folder_asks_when_any_pattern_is_set() {
+    let mut c = holding(1);
+    c.origin_cwd = Some("/home/u/other".into());
+    let batch = review_of(&[("a.txt", "x\n", false)]);
+    assert!(
+        c.asks_always(&batch, &always(&["nope"])),
+        "no relative path: ask"
+    );
+    assert!(
+        !c.asks_always(&batch, &always(&[])),
+        "no pattern: as before"
+    );
 }

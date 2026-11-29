@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use super::marks::GlyphMode;
+use super::tools::glob::Glob;
 use super::tools::registry::{Family, FamilySet};
 use super::{CATALOG, CacheOptions, KeepAlive, Kind, ServerPorts};
 use crate::core::config::note_unknown_keys;
@@ -479,6 +480,35 @@ const MCP_NAME_MAX: usize = 24;
 /// The longest environment variable name, in bytes.
 const MCP_ENV_NAME_MAX: usize = 64;
 
+/// `[ai.tools] review_always` (chat-write-grant D11): globs, relative to the
+/// chat folder, of the rows that keep a batch under review even while the
+/// user's auto-apply is on. Each is compiled once, ignoring case; a bad one
+/// was reported when read and is not here.
+#[derive(Clone, Default, Debug)]
+pub struct ReviewAlways {
+    patterns: Vec<String>,
+    globs: Vec<Glob>,
+}
+
+impl PartialEq for ReviewAlways {
+    fn eq(&self, other: &Self) -> bool {
+        self.patterns == other.patterns
+    }
+}
+
+impl Eq for ReviewAlways {}
+
+impl ReviewAlways {
+    pub fn is_empty(&self) -> bool {
+        self.globs.is_empty()
+    }
+
+    /// Whether the folder-relative `path` matches any pattern.
+    pub fn matches(&self, path: &str) -> bool {
+        self.globs.iter().any(|glob| glob.is_match(path))
+    }
+}
+
 /// The saved AI choice of every task. `None` means unset (a missing key or
 /// `""`). The profile, the context flag and the memory table ride along:
 /// they live under `[ai]` too.
@@ -493,6 +523,7 @@ pub struct AiConfig {
     usage: UsageConfig,
     tools: bool,
     approval: ApprovalMode,
+    review_always: ReviewAlways,
     compaction: CompactionMode,
     toggles: [bool; 7],
     mcp_servers: Vec<McpServer>,
@@ -611,6 +642,7 @@ impl Default for AiConfig {
             usage: UsageConfig::default(),
             tools: true,
             approval: ApprovalMode::Ask,
+            review_always: ReviewAlways::default(),
             compaction: CompactionMode::Auto,
             toggles: ToolToggle::ALL.map(ToolToggle::default_on),
             mcp_servers: Vec::new(),
@@ -817,6 +849,16 @@ impl AiConfig {
 
     pub fn set_compaction(&mut self, mode: CompactionMode) {
         self.compaction = mode;
+    }
+
+    /// The patterns that keep a batch under review under auto-apply.
+    pub fn review_always(&self) -> &ReviewAlways {
+        &self.review_always
+    }
+
+    #[cfg(test)]
+    pub fn set_review_always(&mut self, patterns: ReviewAlways) {
+        self.review_always = patterns;
     }
 
     pub fn set_approval(&mut self, mode: ApprovalMode) {
@@ -1068,6 +1110,7 @@ pub fn read_with_port_env(
     let mut config = read_tasks(table, problems);
     config.tools = read_tools(table, problems);
     config.approval = read_approval(table, problems);
+    config.review_always = read_review_always(table, problems);
     config.compaction = read_compaction(table, problems);
     config.toggles = read_toggles(table, problems);
     config.mcp_servers = read_mcp_servers(table, problems);
@@ -1189,6 +1232,42 @@ fn read_approval(table: &Table, problems: &mut Vec<String>) -> ApprovalMode {
             ApprovalMode::Ask
         }
     }
+}
+
+/// Reads `[ai.tools] review_always`: a list of globs. A missing key is empty;
+/// a value that is not a list of strings is one problem (the strings in it
+/// still count); a pattern the glob parser refuses is reported with its own
+/// message and skipped. A table that is not a table was reported by
+/// `read_tools`.
+fn read_review_always(table: &Table, problems: &mut Vec<String>) -> ReviewAlways {
+    let mut always = ReviewAlways::default();
+    let section = table
+        .get("ai")
+        .and_then(Value::as_table)
+        .and_then(|ai| ai.get("tools"))
+        .and_then(Value::as_table);
+    let items = match section.and_then(|section| section.get("review_always")) {
+        None => return always,
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(_) => &[],
+    };
+    let list = section.is_some_and(|s| matches!(s.get("review_always"), Some(Value::Array(_))));
+    if !list || items.iter().any(|item| !item.is_str()) {
+        problems.push("ai.tools.review_always: expected a list of strings".to_owned());
+    }
+    for pattern in items.iter().filter_map(Value::as_str) {
+        match Glob::new_insensitive(pattern) {
+            Ok(glob) => {
+                always.patterns.push(pattern.to_owned());
+                always.globs.push(glob);
+            }
+            Err(why) => problems.push(format!(
+                "ai.tools.review_always: \"{pattern}\": {}",
+                why.message()
+            )),
+        }
+    }
+    always
 }
 
 /// Reads `[ai.chat] compaction`. A missing table or key is `auto`; anything
@@ -1700,7 +1779,7 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
         }
     }
     if let Some(tools) = child(ai, "tools") {
-        let mut known = vec!["enabled", "approval"];
+        let mut known = vec!["enabled", "approval", "review_always"];
         known.extend(ToolToggle::ALL.map(ToolToggle::key));
         note_unknown_keys(tools, "ai.tools", &known, problems);
     }
@@ -3155,6 +3234,69 @@ mod tests {
         let (config, problems) = read_text("[ai]\nchat = 1\n");
         assert_eq!(config.compaction(), CompactionMode::Auto);
         assert_eq!(problems, vec!["ai.chat: expected a table".to_owned()]);
+    }
+
+    // Spec (configuration): `[ai.tools] review_always` (chat-write-grant D11).
+    #[test]
+    fn review_always_is_optional_and_empty_by_default() {
+        for text in ["", "[ai.tools]\n", "[ai.tools]\napproval = \"run\"\n"] {
+            let (config, problems) = read_text(text);
+            assert!(!config.review_always().matches("a.txt"), "{text:?}");
+            assert!(problems.is_empty(), "{text:?}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn review_always_reads_a_list_of_globs_and_ignores_case() {
+        let (config, problems) =
+            read_text("[ai.tools]\nreview_always = [\"docs/**\", \"*.SQL\"]\n");
+        assert!(problems.is_empty(), "{problems:?}");
+        let always = config.review_always();
+        assert!(always.matches("Docs/a/b.md"));
+        assert!(always.matches("dump.sql"));
+        assert!(!always.matches("src/dump.sql"), "`*` stays in one folder");
+        assert!(!always.matches("src/a.rs"));
+    }
+
+    #[test]
+    fn a_bad_review_always_pattern_is_reported_once_and_skipped() {
+        let (config, problems) =
+            read_text("[ai.tools]\nreview_always = [\"/abs\", \"ok/*\", \"../x\", \"a{b,c}\"]\n");
+        assert_eq!(
+            problems,
+            vec![
+                "ai.tools.review_always: \"/abs\": the pattern must be relative to the root"
+                    .to_owned(),
+                "ai.tools.review_always: \"../x\": the pattern must stay inside the root"
+                    .to_owned(),
+                "ai.tools.review_always: \"a{b,c}\": braces and backslashes are not supported in a pattern"
+                    .to_owned(),
+            ]
+        );
+        assert!(config.review_always().matches("ok/a"), "the good one stays");
+        assert!(!config.review_always().matches("/abs"));
+    }
+
+    #[test]
+    fn a_review_always_that_is_not_a_list_of_strings_is_a_problem() {
+        let (config, problems) = read_text("[ai.tools]\nreview_always = \"docs/**\"\n");
+        assert_eq!(
+            problems,
+            vec!["ai.tools.review_always: expected a list of strings".to_owned()]
+        );
+        assert!(!config.review_always().matches("docs/a"));
+        let (config, problems) = read_text("[ai.tools]\nreview_always = [1, \"a/*\"]\n");
+        assert_eq!(
+            problems,
+            vec!["ai.tools.review_always: expected a list of strings".to_owned()]
+        );
+        assert!(config.review_always().matches("a/x"));
+    }
+
+    #[test]
+    fn review_always_is_a_known_key() {
+        let (problems, _) = full_load("[ai.tools]\nreview_always = [\"a/*\"]\n");
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     // Spec (configuration): `[ai.tools] approval`, default and parse (D18).

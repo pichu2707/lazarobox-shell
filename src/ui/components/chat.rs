@@ -154,7 +154,10 @@ impl<'a> ChatView<'a> {
         if self.approval.is_some() || self.chat.run_view().is_some() {
             return None;
         }
-        if self.chat.list().is_some() || self.chat.cost().is_some() {
+        if self.chat.list().is_some()
+            || self.chat.cost().is_some()
+            || self.chat.applied_view().is_some()
+        {
             return None;
         }
         if let Some(editor) = self.chat.note_editor() {
@@ -380,6 +383,7 @@ impl ChatView<'_> {
             && self.chat.folder_picker().is_none()
             && self.chat.list().is_none()
             && self.chat.cost().is_none()
+            && self.chat.applied_view().is_none()
             && self.chat.note_editor().is_none()
             && self.chat.summary_draft().is_none()
             && self.chat.approvals().review().is_some()
@@ -402,6 +406,10 @@ impl ChatView<'_> {
         }
         if let Some(view) = self.chat.cost() {
             self.render_cost(view, area, buf);
+            return;
+        }
+        if let Some(view) = self.chat.applied_view() {
+            self.render_applied(view, area, buf);
             return;
         }
         if let Some(editor) = self.chat.note_editor() {
@@ -495,6 +503,9 @@ pub(super) fn fill(buf: &mut Buffer, rect: Rect, style: Style) {
     }
 }
 
+mod applied;
+#[cfg(test)]
+mod applied_tests;
 mod approval;
 #[cfg(test)]
 mod approval_tests;

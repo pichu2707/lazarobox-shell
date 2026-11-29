@@ -331,6 +331,20 @@ fn github_is_case_sensitive_and_other_text_is_plain() {
     );
 }
 
+// ---- /applied (chat-write-grant D13) ----------------------------------------
+
+#[test]
+fn the_exact_token_applied_is_the_command() {
+    assert_eq!(parse_command("/applied"), Command::Applied);
+    assert_eq!(parse_command("  /applied \n"), Command::Applied);
+    assert_eq!(parse_command("/applied now"), Command::AppliedArgs);
+    assert_eq!(
+        parse_command("//applied"),
+        Command::Escaped("/applied".to_owned())
+    );
+    assert_eq!(parse_command("/appliedx"), Command::Plain);
+}
+
 // ---- /write (modal-input: Write on from the chat is a user action) --------
 
 #[test]

@@ -4,6 +4,7 @@
 //! turn in flight and the cwd the pane was opened from.
 
 pub mod adapters;
+pub mod applied;
 pub mod approval;
 #[cfg(test)]
 mod approval_batch_tests;
@@ -548,6 +549,12 @@ pub struct ChatState {
     /// no result yet (see `auto_apply`). Memory only.
     auto_apply: auto_apply::AutoApply,
     inflight: Option<auto_apply::Inflight>,
+    /// The batches applied without review, for `/applied`.
+    /// Memory only, dropped with the conversation.
+    applied: Vec<auto_apply::Applied>,
+    /// Whether the cap on `applied` was already said.
+    applied_capped: bool,
+    applied_view: Option<applied::AppliedView>,
     /// What the workers of the run streamed, and the view open on one (S9).
     traces: run_trace::Traces,
     run_view: Option<run_trace::RunView>,
@@ -684,6 +691,9 @@ impl ChatState {
             orch_run: None,
             auto_apply: auto_apply::AutoApply::Off,
             inflight: None,
+            applied: Vec::new(),
+            applied_capped: false,
+            applied_view: None,
             traces: Default::default(),
             run_view: None,
             run_view_drawn: Default::default(),
@@ -1491,6 +1501,7 @@ impl ChatState {
             && self.folder_picker().is_none()
             && self.list().is_none()
             && self.cost().is_none()
+            && self.applied_view().is_none()
             && self.note_editor().is_none()
             && self.summary_draft().is_none()
             && self.approvals().review().is_none()
@@ -2322,6 +2333,8 @@ impl ChatState {
 
 #[cfg(test)]
 mod anchor_tests;
+#[cfg(test)]
+mod applied_tests;
 #[cfg(test)]
 mod auto_apply_tests;
 #[cfg(test)]

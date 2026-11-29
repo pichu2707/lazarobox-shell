@@ -11,13 +11,18 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use super::applied::{APPLIED_CAPPED, MAX_APPLIED};
 use super::{
     ChatState,
     approval::ApprovalAsk,
     engine::{CallId, ToolStatus},
     review::{BatchReview, DocEntry},
 };
-use crate::core::ai::{config::ApprovalMode, sanitize::clean, tools::diff::escape};
+use crate::core::ai::{
+    config::{ApprovalMode, ReviewAlways},
+    sanitize::clean,
+    tools::diff::escape,
+};
 
 /// How many paths the chat line of an applied batch names.
 const LINE_PATHS: usize = 10;
@@ -50,16 +55,38 @@ pub struct Inflight {
     /// The chat already says its result is not known: said once per call. A
     /// cancel makes a call `earlier` without saying it, so it is its own flag.
     pub announced: bool,
+    /// Its conversation ended: the batch is not of the one on screen, so its
+    /// late result never lands in `/applied`.
+    pub stale: bool,
+}
+
+/// A batch applied without review: its chat line and its review document,
+/// kept in memory for `/applied` (D13).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Applied {
+    pub line: String,
+    pub review: Arc<BatchReview>,
+}
+
+/// `path` relative to the chat's folder `origin`, as the user reads it; a path
+/// elsewhere stays whole.
+fn relative<'a>(path: &'a str, origin: Option<&Path>) -> &'a str {
+    below(path, origin).unwrap_or(path)
+}
+
+/// `path` below the folder `origin`, when it is.
+fn below<'a>(path: &'a str, origin: Option<&Path>) -> Option<&'a str> {
+    let base = (origin.and_then(Path::to_str))
+        .map(|folder| format!("{}/", escape(folder.trim_end_matches('/'))))?;
+    path.strip_prefix(&base)
 }
 
 /// The chat line of an applied batch: its first ten paths relative to the
 /// chat's folder `origin` (a path elsewhere stays whole), then `+N more`.
 pub fn applied_line(entries: &[DocEntry], origin: Option<&Path>) -> String {
-    let base = (origin.and_then(Path::to_str))
-        .map(|folder| format!("{}/", escape(folder.trim_end_matches('/'))));
     let mut parts: Vec<String> = (entries.iter().take(LINE_PATHS))
         .map(|e| {
-            let path = (base.as_deref().and_then(|b| e.path.strip_prefix(b))).unwrap_or(&e.path);
+            let path = relative(&e.path, origin);
             format!("{path} ({} +{} -{})", e.kind.as_str(), e.added, e.removed)
         })
         .collect();
@@ -95,6 +122,11 @@ impl ChatState {
             && !self.orch_turn_in_flight()
     }
 
+    /// The batches applied without review in this conversation, oldest first.
+    pub fn applied(&self) -> &[Applied] {
+        &self.applied
+    }
+
     /// The batch answered `Standing` that has no result yet.
     pub fn inflight(&self) -> Option<&Inflight> {
         self.inflight.as_ref()
@@ -118,8 +150,12 @@ impl ChatState {
     /// result yet is said, not dropped.
     pub fn end_auto_apply_for_conversation(&mut self, why: &str) {
         self.end_auto_apply(why);
+        self.applied.clear();
+        self.applied_capped = false;
+        self.applied_view = None;
         if let Some(sent) = self.inflight.as_mut() {
             sent.earlier = true;
+            sent.stale = true;
             if !std::mem::replace(&mut sent.announced, true) {
                 self.push_system_line(MAYBE_APPLIED.to_owned());
             }
@@ -143,6 +179,18 @@ impl ChatState {
             && !(doc.has_build_row() || doc.has_env_template_row() || doc.has_coarse_row())
     }
 
+    /// Whether a row of `review` matches the user's `review_always` (D11): the
+    /// batch opens the review whatever the grant, which stays held.
+    pub fn asks_always(&self, review: &BatchReview, always: &ReviewAlways) -> bool {
+        let origin = self.origin_cwd.as_deref();
+        // A row the folder does not hold has no relative path to match: with
+        // any pattern set it asks, never the other way round.
+        (review.doc().entries().iter()).any(|e| match below(&e.path, origin) {
+            Some(rel) => always.matches(rel),
+            None => !always.is_empty(),
+        })
+    }
+
     /// `review` was answered `Standing` as call `call` of `turn`.
     pub fn start_auto_apply(&mut self, turn: u64, call: CallId, review: Arc<BatchReview>) {
         // One call is followed at a time: an unknown one is said, not dropped.
@@ -155,6 +203,7 @@ impl ChatState {
             review,
             earlier: false,
             announced: false,
+            stale: false,
         });
     }
 
@@ -175,18 +224,30 @@ impl ChatState {
         };
         // A late result: the line says it is not of the turn on screen, and
         // it never ends a grant that is not its own.
-        if sent.earlier {
-            let line = if ok {
-                let origin = self.origin_cwd.clone();
-                applied_line(sent.review.doc().entries(), origin.as_deref())
-            } else {
-                format!("did not apply: {}", clean(summary))
-            };
-            self.push_system_line(format!("A batch of an earlier turn {line}"));
-        } else if ok {
+        if ok {
             let origin = self.origin_cwd.clone();
             let line = applied_line(sent.review.doc().entries(), origin.as_deref());
-            self.push_system_line(line);
+            let said = if sent.earlier {
+                format!("A batch of an earlier turn {line}")
+            } else {
+                line.clone()
+            };
+            self.push_system_line(said);
+            if !sent.stale {
+                self.applied.push(Applied {
+                    line,
+                    review: sent.review,
+                });
+                if self.applied.len() > MAX_APPLIED {
+                    self.applied.remove(0);
+                    if !std::mem::replace(&mut self.applied_capped, true) {
+                        self.push_system_line(APPLIED_CAPPED.to_owned());
+                    }
+                }
+            }
+        } else if sent.earlier {
+            let line = format!("did not apply: {}", clean(summary));
+            self.push_system_line(format!("A batch of an earlier turn {line}"));
         } else {
             let why = format!("the batch did not apply: {}", clean(summary));
             self.end_auto_apply(&why);
