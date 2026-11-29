@@ -17,6 +17,7 @@ expression: "text(&draw(62, POPUP_H, &menu))"
 │ judge-a                                          (default) │
 │ judge-b                                          (default) │
 │ Hugging Face                                 not connected │
+│ Local only                                             off │
 │                                                            │
 │ refreshing… · s save · Esc cancel                          │
 └────────────────────────────────────────────────────────────┘

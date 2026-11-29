@@ -87,7 +87,7 @@ fn the_tabs_hold_ten_settings_rows_and_twenty_ai_rows() {
         .chain([&TOOLS_SECTION, &CHAT_SECTION])
         .map(|s| s.items.len())
         .sum();
-    assert_eq!(ai, 25);
+    assert_eq!(ai, 26);
     assert_eq!(SECTIONS[0].items.len(), 10);
 }
 

@@ -17,6 +17,7 @@ expression: "format!(\"{shown}\\n{asking}\")"
 │   every other tool asks y                                  │
 │ Guide                                                      │
 │   1. In your own Google Cloud project, enable the Google   │
+│   Analytics Admin API and the Google Analytics Data API.   │
 │                                                            │
 │ j/k scroll · i install · l login · p probe · f fill · Esc  │
 └────────────────────────────────────────────────────────────┘
@@ -24,6 +25,7 @@ expression: "format!(\"{shown}\\n{asking}\")"
 │ Settings │ Models │ Tools │ Connectors │ Chat              │
 │ set ga4 to all? (y/n)                                      │
 │ every tool of ga4 runs without asking, writes included     │
+│                                                            │
 │                                                            │
 │                                                            │
 │                                                            │

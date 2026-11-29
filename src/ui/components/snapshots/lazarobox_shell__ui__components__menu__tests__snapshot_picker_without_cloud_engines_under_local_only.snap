@@ -1,0 +1,23 @@
+---
+source: src/ui/components/menu.rs
+expression: "text(&draw(62, POPUP_H, &menu))"
+---
+┌ Menu ──────────────────────────────────────────────────────┐
+│ Settings │ Models │ Tools │ Connectors │ Chat              │
+│ Engine for code                                            │
+│ (default · use general)                                    │
+│ ollama available · 8 models                                │
+│ lmstudio not running                                       │
+│ llamacpp not installed                                     │
+│ cloud engines hidden: local only is on                     │
+│                                                            │
+│                                                            │
+│                                                            │
+│                                                            │
+│                                                            │
+│                                                            │
+│                                                            │
+│                                                            │
+│                                                            │
+│ unsaved changes · s to save · Esc back                     │
+└────────────────────────────────────────────────────────────┘

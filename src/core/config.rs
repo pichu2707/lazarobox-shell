@@ -180,7 +180,7 @@ impl ConfigEdit {
     pub fn is_flag(&self) -> bool {
         (self.table.is_empty() && self.key == "mouse")
             || (self.table == MEMORY_TABLE && matches!(self.key, "enabled" | "acknowledged"))
-            || (self.table == "ai" && matches!(self.key, "context" | "notify_sound"))
+            || (self.table == "ai" && matches!(self.key, "context" | "notify_sound" | "local_only"))
             || (self.table == TOOLS_TABLE
                 && (self.key == "enabled" || ToolToggle::ALL.iter().any(|t| t.key() == self.key)))
             || (self.table == USAGE_TABLE && matches!(self.key, "line" | "statusline"))

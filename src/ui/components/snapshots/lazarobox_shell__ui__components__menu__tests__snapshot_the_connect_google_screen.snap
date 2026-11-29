@@ -17,12 +17,14 @@ expression: "format!(\"{top}\\n{end}\")"
 │   [3] Enable the Gmail API                                 │
 │   [4] Enable the Google Docs API                           │
 │   [5] Enable the Google Sheets API                         │
+│   [6] Enable the Google Drive API                          │
 │                                                            │
 │ j/k scroll · s/w tick · e e-mail · o client · n plan · Esc │
 └────────────────────────────────────────────────────────────┘
 ┌ Menu ──────────────────────────────────────────────────────┐
 │ Settings │ Models │ Tools │ Connectors │ Chat              │
 │ Connect Google · Search Console and Workspace              │
+│ Google Cloud, once (1-9 open the links)                    │
 │   [1] Create a Google Cloud project                        │
 │   [2] Enable the Search Console API                        │
 │   [3] Enable the Gmail API                                 │

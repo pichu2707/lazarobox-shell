@@ -17,6 +17,7 @@ expression: shown
 │ judge-a                                          (default) │
 │ judge-b                                          (default) │
 │ Hugging Face                                 not connected │
+│ Local only                                             off │
 │                                                            │
 │ j/k move · Enter pick · r refresh · s save · Esc cancel    │
 └────────────────────────────────────────────────────────────┘

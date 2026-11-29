@@ -17,6 +17,7 @@ expression: "text(&draw(62, POPUP_H, &menu))"
 │ Google Cloud, once (1-9 open the links)                    │
 │   [1] Create a Google Cloud project                        │
 │   [2] Enable the Search Console API                        │
+│   [3] Enable the Gmail API                                 │
 │                                                            │
 │ j/k scroll · s/w tick · e e-mail · o client · n plan · Esc │
 └────────────────────────────────────────────────────────────┘
