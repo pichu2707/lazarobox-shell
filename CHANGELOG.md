@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.41.0] - 2026-11-29
+
 ### Added
 
 - **The chat now tells the model it runs commands itself (#845).** The `run_in_pane` description and `prompts/tools.md` say: call the tool for every command, never print a command for the user to copy, a password is typed by the user in the pane and never reaches the model, and a command still running after about 30 s returns with the output so far and keeps running. The same text is sent in every approval mode and to every engine. The hint under a shell block now reads `Ctrl+Space e  type in pane`, because `e` types the command and never presses Enter. A shell block the model prints anyway runs nothing. Both READMEs tell the whole flow once: `y` runs, the `run` mode list that runs unprompted, `sudo`, the 30 s cut and that on macOS `y` only types.
@@ -3265,7 +3267,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.40.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.0...HEAD
+[1.41.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.40.0...v1.41.0
 [1.40.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.39.0...v1.40.0
 [1.39.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.38.0...v1.39.0
 [1.38.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.37.0...v1.38.0
