@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.41.2] - 2026-11-29
+
 ### Fixed
 
 - **gemini now gets the file read and write tools.** gemini 0.63.0 hides an MCP tool whose bare name is one of its own built-ins that the chat's policy denies, so `read_file`, `write_file` and `glob` never reached its model: a code worker could not create a file and a read-only worker could not read one. For gemini only, those tools are now served as `read_text_file`, `write_text_file` and `glob_files` (other engines keep the names), and gemini's own built-ins stay denied.
@@ -3278,7 +3280,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.2...HEAD
+[1.41.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.1...v1.41.2
 [1.41.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.0...v1.41.1
 [1.41.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.40.0...v1.41.0
 [1.40.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.39.0...v1.40.0
