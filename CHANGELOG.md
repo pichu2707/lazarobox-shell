@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.41.4] - 2026-11-29
+
 ### Changed
 
 - **A local (ollama) model is reminded once when it claims or skips a step.** When its final answer says it committed, ran the tests or wrote a file, or the request asked for one of those, and no matching tool call ran in the turn (or the call failed), lazarobox sends one reminder to call the tool, sharing the budget with the existing go-on reminder and inside the request cap. It never turns text into a call, and it stays quiet on a question, on a negation or condition ("make sure the tests pass"), on a claim about an earlier turn, and when the step's tool is not offered.
@@ -3295,7 +3297,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.3...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.4...HEAD
+[1.41.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.3...v1.41.4
 [1.41.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.2...v1.41.3
 [1.41.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.1...v1.41.2
 [1.41.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.0...v1.41.1
