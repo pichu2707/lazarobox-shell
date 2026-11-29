@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **A local (ollama) model is reminded once when it claims or skips a step.** When its final answer says it committed, ran the tests or wrote a file, or the request asked for one of those, and no matching tool call ran in the turn (or the call failed), lazarobox sends one reminder to call the tool, sharing the budget with the existing go-on reminder and inside the request cap. It never turns text into a call, and it stays quiet on a question, on a negation or condition ("make sure the tests pass"), on a claim about an earlier turn, and when the step's tool is not offered.
+
 ### Fixed
 
 - In `run` mode, the reason for a command that asks no longer says `` `git` is not on the run list `` when some git commands are on the list. A program with listed rows now shows `` `git diff --stat .` is not a listed git command ``; a program with no rows (`mkdir`, `npm`) keeps `` `mkdir` is not on the run list ``.

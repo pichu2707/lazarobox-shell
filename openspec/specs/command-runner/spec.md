@@ -56,8 +56,8 @@ Terms: "jail" = the Landlock sandbox (ABI 3 or higher) used for the child. "Root
 - THEN the argument reaches `cargo` as one literal argv element and no shell runs
 
 ### Requirement: Approval on every command [W5]
-Every `run_command` call MUST need an explicit user `y`, every time, in every approval mode. The prompt MUST show the program, the arguments, the working directory and a visible notice that network is on and that a test can exfiltrate the project's `.env`. [W5] When the call comes from a worker, the prompt MUST also show the label `worker n/m <kind> <engine>><model>`, MUST join the worker approval queue, and its answer MUST reach the session of that worker only. A declined, timed-out or cancelled prompt ends as `denied` and nothing starts. The call MUST NOT be covered by any auto-approval. Time spent on the prompt does not count against the worker's deadline.
-(Previously: no worker could call `run_command`, so the prompt carried no worker label and no queue)
+Every `run_command` call MUST need an explicit user `y`, every time, in every approval mode, and no read-only classification, no unprompted run and no `y` of a `run_in_pane` command (see agent-tools) MUST ever cover it. The prompt MUST show the program, the arguments, the working directory and a visible notice that network is on and that a test can exfiltrate the project's `.env`. [W5] When the call comes from a worker, the prompt MUST also show the label `worker n/m <kind> <engine>><model>`, MUST join the worker approval queue, and its answer MUST reach the session of that worker only. A declined, timed-out or cancelled prompt ends as `denied` and nothing starts. The call MUST NOT be covered by any auto-approval. Time spent on the prompt does not count against the worker's deadline.
+(Previously: no worker could call `run_command`, so the prompt carried no worker label and no queue; scenario `Every mode asks` named the `ask` and `auto` modes; `auto` is removed.)
 
 #### Scenario: Prompt content [auto]
 - GIVEN a valid `cargo test` call
@@ -65,9 +65,14 @@ Every `run_command` call MUST need an explicit user `y`, every time, in every ap
 - THEN it shows `cargo test`, the cwd and the network notice
 
 #### Scenario: Every mode asks [auto]
-- GIVEN chats in `ask` and `auto` mode
+- GIVEN chats in `ask` and `run` mode
 - WHEN `run_command` is called in each
 - THEN each opens a prompt and nothing starts before `y`
+
+#### Scenario: Read-only classification does not apply [auto]
+- GIVEN a chat in `run` and a `run_command` call whose program and arguments would classify read-only as a pane command
+- WHEN it is dispatched
+- THEN a prompt opens and nothing starts before `y`
 
 #### Scenario: Declined [auto]
 - GIVEN a pending prompt
