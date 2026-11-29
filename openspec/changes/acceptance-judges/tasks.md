@@ -207,6 +207,10 @@ Files: `src/core/ai/orchestra/judge.rs` or `orchestra/evidence.rs` (`is_test`, `
 - [x] 15.4 GREEN: `Hold` mapping, `CloseWait` event, `CloseOffer`, `answer_close`, hint in `chat/mod.rs` and `guidance.rs` (ASCII fallback per 13.2).
   - Result: GREEN: `OrchestraEvent::CloseWait { run, text }`, `Next::Wait` for `Hold`, `RunManager::close` and `say_tests`, `CloseOffer` and `answer_close` (placed before `answer_gates_off`, after the failure alert, per 13.1), `close_hint` in `guidance.rs` (ASCII). The hint test was written right after its function (a three-line pure function): no separate RED run for it.
 
+### 15b. Review fixes (2026-11-29)
+
+- [x] 15b.1 Six fixes after review, each RED then GREEN: Esc kept-open line names the real cancel (Esc or Ctrl+C) and the next close; footer says to clear the message when the two keys are not live; `drop_delegate` clears the close offer; `docs_only` and `is_test` narrowed (design D16, J15: owner to confirm); `confirm_close` resets on a failed finish and on a new apply; README pair names `could not run` and `timed out`. Leaves as is: `CloseWait` for a non-current run (same as the gate case).
+
 ### 16. Docs and verification
 
 - [x] 16.1 README orchestrator section (not counted): judges, level rule, the `judge-a` / `judge-b` rows, norms cap, tests wait and its docs-only exception, J14 unverified passes.
