@@ -252,6 +252,9 @@ struct Stored {
 #[derive(Clone, Debug)]
 struct Slot {
     spec: WorkerSpec,
+    /// Local only refused the engine and model of `spec` (see [`Run::bar`]):
+    /// a retry resolves the task again instead of running the same spec.
+    barred: bool,
     status: WorkerStatus,
     started: Option<Instant>,
     result: Option<WorkerResult>,
@@ -545,6 +548,14 @@ impl Run {
 
     pub fn status(&self, id: WorkerId) -> Option<WorkerStatus> {
         self.slot(id).map(|slot| slot.status)
+    }
+
+    /// Local only refused the engine of worker `id`'s spec: a retry of it is
+    /// resolved again on the roster, so it runs on no refused engine.
+    pub fn bar(&mut self, id: WorkerId) {
+        if let Some(slot) = self.slots.get_mut(index(id)) {
+            slot.barred = true;
+        }
     }
 
     pub fn spec(&self, id: WorkerId) -> Option<&WorkerSpec> {
@@ -1096,6 +1107,7 @@ impl Run {
             written: Written::default(),
             counted: Vec::new(),
             internal: !gated,
+            barred: false,
         });
         let id = WorkerId(self.slots.len() as u32);
         let read_gate = self.spawn_target == Step::Explore;
@@ -1911,14 +1923,7 @@ impl Run {
         };
         let slot = &self.slots[index(worker)];
         // A refused worker has no engine to reuse: it is resolved again.
-        // A task that local only now refuses is resolved again too: a retry
-        // does not run a cloud worker the mode turned off.
-        let barred = matches!(
-            self.roster.get(slot.spec.task),
-            Availability::LocalOnly { engine, model }
-                if *engine == slot.spec.engine
-                    && model.as_ref().is_none_or(|m| slot.spec.model.as_deref() == Some(m.as_str()))
-        );
+        let barred = slot.barred;
         let refusal = if reresolve || barred || slot.status == WorkerStatus::Refused {
             let (task, prompt) = (slot.spec.task, slot.spec.prompt.clone());
             let (spec, refusal) = self.resolve(task, &prompt, slot.spec.brief.clone());

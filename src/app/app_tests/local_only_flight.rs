@@ -11,7 +11,7 @@ use crate::core::ai::{
         engine::{Availability, StreamEvent},
     },
     config::{Assignment, Task},
-    orchestra::worker::WorkerStatus,
+    orchestra::{event::OrchestraEvent, worker::WorkerStatus},
 };
 
 const CLOUD: &str = "gpt-oss:120b-cloud";
@@ -226,33 +226,81 @@ fn coordinating() -> App {
     a
 }
 
-// W3: the coordinator turn is on a refused engine; only that turn stops. The
-// run lives and its local worker is not touched.
+const RUN_NOTICE: &str = "run cancelled: its coordinator claude is off while local only is on";
+
+// Design B: a coordinator on a refused engine ends the whole run, its local
+// workers included, with one notice and no line per worker.
 #[test]
-fn a_cloud_coordinator_turn_stops_alone_and_the_run_with_its_local_worker_lives() {
+fn a_cloud_coordinator_cancels_the_whole_run_with_one_notice() {
     let mut a = coordinating();
     assert!(chat_of(&a).orch_run().is_some());
     let effects = save(&mut a, true);
     assert!(
-        effects.contains(&Effect::ChatStopTurn {
-            pane: chat_id(),
-            engine: "claude".into()
-        }),
+        effects.contains(&Effect::ChatCancel(chat_id())),
         "{effects:?}"
     );
+    assert!(refreshed(&effects).is_empty(), "{effects:?}");
+    assert!(chat_of(&a).run_cancelled(RUN));
+    assert_eq!(chat_of(&a).phase(), Phase::Idle);
+    assert!(said(&a, RUN_NOTICE));
+    assert!(!said(&a, "local only is on: the claude turn was stopped"));
+    // The run manager ends the run: its `Ended` frees the pane (Ctrl+O).
+    a.update(super::orchestra_run::event(OrchestraEvent::Ended {
+        run: RUN,
+    }));
+    assert!(chat_of(&a).orch_run().is_none());
+}
+
+// A coordinator turn already over, on an engine that is refused now, ends the
+// run too: nothing could continue it.
+#[test]
+fn a_run_whose_idle_coordinator_is_cloud_is_cancelled() {
+    let mut ai = orch_ai();
+    ai.orchestrator.acknowledged = true;
+    let mut a = super::orchestra_send::orch_app_with(ai);
+    super::orchestra_send::toggle(&mut a);
+    a.update(worker_row(1, "ollama", "llama3:8b", WorkerStatus::Running));
+    let effects = save(&mut a, true);
+    assert!(
+        effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert!(said(&a, RUN_NOTICE));
+}
+
+// A parked continuation of the cancelled run never fires.
+#[test]
+fn a_parked_continuation_of_the_cancelled_run_is_dropped() {
+    use crate::core::ai::orchestra::event::Continuation;
+    let mut a = coordinating();
+    a.update(super::orchestra_run::event(OrchestraEvent::Continue(
+        Continuation {
+            run: RUN,
+            turn: 2,
+            max: 5,
+            text: "next".into(),
+        },
+    )));
+    assert!(chat_of(&a).continue_pending());
+    save(&mut a, true);
+    assert!(!chat_of(&a).continue_pending());
+}
+
+// A local coordinator keeps its run: the run manager gets the roster and
+// stops the workers on refused engines; local workers are not named.
+#[test]
+fn a_local_coordinator_with_mixed_workers_is_swept_not_cancelled() {
+    let mut a = run_of(&[
+        (1, "codex", "gpt-5", WorkerStatus::Running),
+        (2, "ollama", "llama3:8b", WorkerStatus::Running),
+    ]);
+    let effects = save(&mut a, true);
+    assert_eq!(refreshed(&effects).len(), 1, "{effects:?}");
     assert!(
         !effects.contains(&Effect::ChatCancel(chat_id())),
         "{effects:?}"
     );
-    assert!(chat_of(&a).orch_run().is_some(), "the run is not cancelled");
-    assert_eq!(chat_of(&a).phase(), Phase::Idle);
-    assert!(said(&a, "local only is on: the claude turn was stopped"));
-    let runs = refreshed(&effects);
-    assert_eq!(runs.len(), 1, "the run takes the roster");
-    assert!(
-        matches!(&runs[0].1, Availability::LocalOnly { engine, .. } if engine == "claude"),
-        "{runs:?}"
-    );
+    assert!(chat_of(&a).orch_run().is_some());
 }
 
 // W4: the policy stop drops no parked send and opens no issue draft.
@@ -300,20 +348,26 @@ fn a_summary_on_a_cloud_model_is_stopped() {
     assert!(said(&a, NOTICE));
 }
 
-// S2: an orchestrator turn whose first run event has not reached the app is
-// refreshed and stopped as a run turn too: the run manager may already hold it.
+// An orchestrator turn in flight whose first run event has not reached the app
+// is a run turn too: on a refused engine it cancels with the run notice.
 #[test]
-fn an_orchestrator_turn_with_no_run_event_yet_is_refreshed_and_stopped_alone() {
+fn an_orchestrator_turn_with_no_run_event_yet_is_cancelled_with_the_run_notice() {
     let (mut a, _turn) = super::orchestra_run::running();
     assert!(chat_of(&a).orch_run().is_none());
     let effects = save(&mut a, true);
-    assert_eq!(refreshed(&effects).len(), 1, "{effects:?}");
     assert!(
-        effects.contains(&Effect::ChatStopTurn {
-            pane: chat_id(),
-            engine: "claude".into()
-        }),
+        effects.contains(&Effect::ChatCancel(chat_id())),
         "{effects:?}"
     );
-    assert!(!effects.contains(&Effect::ChatCancel(chat_id())));
+    assert!(said(&a, RUN_NOTICE));
+}
+
+// The run cancel of the policy keeps a parked send and opens no issue draft.
+#[test]
+fn the_run_cancel_of_the_policy_keeps_a_parked_send() {
+    let mut a = coordinating();
+    a.waiting_sends.push((chat_id(), "later".into()));
+    save(&mut a, true);
+    assert_eq!(a.waiting_sends, vec![(chat_id(), "later".to_owned())]);
+    assert!(a.menu.is_none());
 }

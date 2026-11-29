@@ -999,35 +999,28 @@ async fn a_retry_after_the_save_on_a_cloud_worker_is_refused() {
     assert_eq!(status, Some(Some(WorkerStatus::Refused)));
 }
 
-const KEPT: &str = "run kept: its local workers go on; it ends when they finish, because the coordinator claude is off while local only is on";
-const ENDED_LINE: &str = "run ended: the coordinator claude is off while local only is on; the worker results are in the transcript";
-
 fn said_notice(events: &[OrchestraEvent], line: &str) -> bool {
     events
         .iter()
         .any(|e| matches!(e, OrchestraEvent::Notice { text } if text == line))
 }
 
-// local-only-mode [S4]: a stopped coordinator turn leaves the run waiting for
-// its local workers only, then it ends and says so.
+const SWEPT_END: &str = "run ended: local only stopped its last worker";
+
+// local-only-mode [S4]: a run whose turn is over and whose last worker the sweep
+// cancels ends with a notice; it is not left open.
 #[tokio::test]
-async fn a_run_whose_coordinator_was_stopped_ends_when_its_workers_finish() {
+async fn a_sweep_that_cancels_the_last_worker_ends_a_run_whose_turn_is_over() {
     let mut lab = lab(Script::Hang);
     let (run, handle) = lab.start_open(codex_review());
     handle.call(spawn(Task::Review, "p")).await;
     lab.seen.first().await;
-    lab.manager.coordinator_stopped(pane(), "claude");
+    lab.manager
+        .on_run(pane(), run, |live| live.turn_over = true);
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
     let events = lab.sent();
-    assert!(said_notice(&events, KEPT), "{events:?}");
-    assert!(lab.manager.is_live(pane(), run), "the worker still runs");
-    let key = WorkerKey {
-        run,
-        worker: WorkerId(1),
-    };
-    let done = WorkerEvent::Done { text: "ok".into() };
-    lab.manager.finish(pane(), key, Some(vec![done]));
-    let events = lab.sent();
-    assert!(said_notice(&events, ENDED_LINE), "{events:?}");
+    assert!(said_notice(&events, SWEPT_END), "{events:?}");
     assert!(
         events
             .iter()
@@ -1037,15 +1030,18 @@ async fn a_run_whose_coordinator_was_stopped_ends_when_its_workers_finish() {
     assert!(!lab.manager.is_live(pane(), run));
 }
 
+// A run whose coordinator turn goes on is not ended under it.
 #[tokio::test]
-async fn a_run_with_no_worker_left_ends_at_once_when_its_coordinator_is_stopped() {
+async fn a_sweep_leaves_a_run_whose_turn_is_not_over_open() {
     let mut lab = lab(Script::Hang);
-    let (run, _handle) = lab.start_open(codex_review());
-    lab.manager.coordinator_stopped(pane(), "claude");
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
     let events = lab.sent();
-    assert!(said_notice(&events, ENDED_LINE), "{events:?}");
-    assert!(!said_notice(&events, KEPT), "{events:?}");
-    assert!(!lab.manager.is_live(pane(), run));
+    assert!(!said_notice(&events, SWEPT_END), "{events:?}");
+    assert!(lab.manager.is_live(pane(), run));
 }
 
 // local-only-mode [S4]: the sweep never launches a queued cloud worker just

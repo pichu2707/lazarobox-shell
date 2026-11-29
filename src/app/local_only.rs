@@ -2,7 +2,7 @@
 //! stops cloud work in flight [S4]).
 
 use super::*;
-use crate::core::ai::chat::engine::refused_by_local_only;
+use crate::core::ai::chat::engine::{Availability, refused_by_local_only};
 
 impl App {
     /// The menu saved local only as on: every chat turn, compaction run and
@@ -15,27 +15,50 @@ impl App {
         };
         let mut turns = Vec::new();
         let mut compactions = Vec::new();
-        let mut runs = Vec::new();
+        let mut cancelled = Vec::new();
+        let mut swept = Vec::new();
         for (&id, pane) in &self.panes {
             let Some(chat) = pane.chat_state() else {
                 continue;
             };
             let (engine, model) = chat.in_flight_target();
-            if chat.phase() != Phase::Idle && refused(engine, model) {
+            let turn_refused = chat.phase() != Phase::Idle && refused(engine, model);
+            if chat.orch_run().is_some() || chat.orch_turn_in_flight() {
+                // The run follows its coordinator: one on a refused engine
+                // ends the run with its workers; a local one keeps it, and
+                // only the workers on refused engines stop.
+                let config = chat
+                    .orch_overrides()
+                    .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
+                let roster = self.roster(&config);
+                match roster.get(Task::Orchestrate) {
+                    _ if turn_refused => cancelled.push((id, engine.to_owned())),
+                    Availability::LocalOnly { engine, .. } => {
+                        cancelled.push((id, engine.clone()));
+                    }
+                    _ => swept.push((id, roster)),
+                }
+            } else if turn_refused {
                 turns.push((id, engine.to_owned()));
             } else if let Some((engine, model)) = chat.compaction_target()
                 && refused(engine, model)
             {
                 compactions.push((id, engine.to_owned()));
             }
-            if chat.orch_run().is_some() || chat.orch_turn_in_flight() {
-                runs.push(id);
-            }
         }
         let mut effects = Vec::new();
         for (id, engine) in turns {
-            effects.extend(self.stop_turn(id));
+            effects.extend(self.cancel_turn_and_run(id).0);
             self.say_stopped(id, &engine);
+        }
+        for (id, engine) in cancelled {
+            effects.extend(self.cancel_turn_and_run(id).0);
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                chat.push_system_line(format!(
+                    "run cancelled: its coordinator {engine} is off while local only is on"
+                ));
+                self.dirty = true;
+            }
         }
         for (id, engine) in compactions {
             if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
@@ -44,49 +67,14 @@ impl App {
             effects.push(Effect::ChatCompactCancel(id));
             self.say_stopped(id, &engine);
         }
-        // Every live run takes the roster of the save, so what it starts from
-        // now on (a worker, a retry, a judge) is refused on a cloud engine; its
-        // running and queued workers on one are stopped by the run manager.
-        for id in runs {
-            let config = self
-                .panes
-                .get(&id)
-                .and_then(PaneState::chat_state)
-                .and_then(ChatState::orch_overrides)
-                .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
+        // A run with a local coordinator takes the roster of the save, so what
+        // it starts from now on (a worker, a judge) is refused on a cloud
+        // engine; its workers on one are stopped by the run manager.
+        for (pane, roster) in swept {
             effects.push(Effect::OrchLocalOnly {
-                pane: id,
-                roster: self.roster(&config),
+                pane,
+                roster,
                 policy: Box::new((self.ai.clone(), self.engines.clone())),
-            });
-        }
-        effects
-    }
-
-    /// Stops the stream (or the summary) of chat `id` and nothing else: a
-    /// parked send stays, no issue draft opens, and the orchestrator run the
-    /// pane holds goes on with its workers on local engines. Without a run the
-    /// turn is ended as a cancel ends it.
-    fn stop_turn(&mut self, id: PaneId) -> Vec<Effect> {
-        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
-            return Vec::new();
-        };
-        chat.set_usage_config(self.ai.usage().clone());
-        let run = chat.orch_run().is_some() || chat.orch_turn_in_flight();
-        let engine = chat.in_flight_target().0.to_owned();
-        if chat.cancel() != Follow::CancelEngine {
-            return Vec::new();
-        }
-        let mut effects = self.store_effects(id);
-        // As a cancel ends the turn: the tool session and the auto-run slots
-        // go. With a run the turn stops alone and the run goes on.
-        for effect in self.cancel_chat(id) {
-            effects.push(match effect {
-                Effect::ChatCancel(pane) if run => Effect::ChatStopTurn {
-                    pane,
-                    engine: engine.clone(),
-                },
-                effect => effect,
             });
         }
         effects

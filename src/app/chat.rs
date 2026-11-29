@@ -753,9 +753,20 @@ impl App {
     /// pane's orchestrator run; do nothing when idle with no run.
     pub(super) fn chat_cancel_key(&mut self, id: PaneId) -> Vec<Effect> {
         self.drop_parked_send(id);
+        let (mut effects, turn, engine_cancelled) = self.cancel_turn_and_run(id);
+        if engine_cancelled {
+            effects.extend(self.open_issue_draft(id, turn));
+        }
+        effects
+    }
+
+    /// What Esc and Ctrl+C do to the turn and the run, without the drop of a
+    /// parked send and the issue draft: the effects, the turn that was
+    /// cancelled, and whether its engine has to be stopped.
+    pub(super) fn cancel_turn_and_run(&mut self, id: PaneId) -> (Vec<Effect>, u64, bool) {
         self.stop_following(id, false);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
-            return Vec::new();
+            return (Vec::new(), 0, false);
         };
         // The line of a cancelled turn follows the settings of now: a menu
         // save may have changed them since the last event of the turn.
@@ -781,13 +792,13 @@ impl App {
         chat.drop_orch_alert();
         // The partial answer is saved as cancelled.
         let mut effects = self.store_effects(id);
-        if follow == Follow::CancelEngine {
+        let engine = follow == Follow::CancelEngine;
+        if engine {
             effects.extend(self.cancel_chat(id));
-            effects.extend(self.open_issue_draft(id, turn));
         } else if run {
             effects.push(Effect::ChatCancel(id));
         }
-        effects
+        (effects, turn, engine)
     }
 
     /// Ctrl+Y (the last answer) and Ctrl+B (its last code block), from the

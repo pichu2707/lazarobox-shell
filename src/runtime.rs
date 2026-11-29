@@ -2073,11 +2073,6 @@ impl Panes {
                         chats.cancel(pane);
                     }
                 }
-                Effect::ChatStopTurn { pane, engine } => {
-                    if let Some(chats) = self.chats.as_mut() {
-                        chats.stop_turn(pane, &engine);
-                    }
-                }
                 // Returns at once: a run that is not halted any more ignores it.
                 Effect::OrchDecide {
                     pane,

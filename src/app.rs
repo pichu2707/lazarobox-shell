@@ -528,12 +528,6 @@ pub enum Effect {
     /// Stop a pane's turn without blocking the loop: the socket is closed or
     /// the CLI's process group is killed.
     ChatCancel(PaneId),
-    /// Stop a pane's turn and nothing else: its orchestrator run, and the
-    /// workers on local engines in it, go on.
-    ChatStopTurn {
-        pane: PaneId,
-        engine: String,
-    },
     /// The user's answer to the failure alert of the run of chat `pane`
     /// (agent-orchestrator, Failure stops the run), for run `run`. A run that
     /// ended, was replaced or is not halted any more drops it, and says so.

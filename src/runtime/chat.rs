@@ -1264,19 +1264,6 @@ impl Chats {
         }
     }
 
-    /// Stops the turn of `pane` and only that: its run, and the tool calls of
-    /// its workers, stay. The calls of the turn itself are denied as the turn
-    /// ends (`EndTurn`). The run is told its coordinator `engine` is off, since
-    /// an aborted turn reports nothing (`RunManager::coordinator_stopped`).
-    pub fn stop_turn(&mut self, pane: PaneId, engine: &str) {
-        if let Some(task) = self.turns.remove(&pane) {
-            task.abort();
-        }
-        if let Some(orchestra) = &self.orchestra {
-            orchestra.coordinator_stopped(pane, engine);
-        }
-    }
-
     /// Stops every turn and waits, up to `bound`, until each adapter has been
     /// dropped (its sockets closed, its process groups killed).
     pub async fn shutdown(&mut self, bound: Duration) {
