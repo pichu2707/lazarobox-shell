@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- In `run` mode, the reason for a command that asks no longer says `` `git` is not on the run list `` when some git commands are on the list. A program with listed rows now shows `` `git diff --stat .` is not a listed git command ``; a program with no rows (`mkdir`, `npm`) keeps `` `mkdir` is not on the run list ``.
+
 ## [1.41.3] - 2026-11-29
 
 ### Fixed
