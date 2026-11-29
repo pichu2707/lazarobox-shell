@@ -8,6 +8,7 @@ pub mod claims;
 pub mod commands;
 pub mod errors;
 pub mod event;
+pub mod evidence;
 pub mod feature;
 pub mod judge;
 pub mod ledger;
