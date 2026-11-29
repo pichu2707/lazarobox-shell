@@ -10,9 +10,14 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **A local (ollama) model is reminded once when it claims or skips a step.** When its final answer says it committed, ran the tests or wrote a file, or the request asked for one of those, and no matching tool call ran in the turn (or the call failed), lazarobox sends one reminder to call the tool, sharing the budget with the existing go-on reminder and inside the request cap. It never turns text into a call, and it stays quiet on a question, on a negation or condition ("make sure the tests pass"), on a claim about an earlier turn, and when the step's tool is not offered.
+
 ### Fixed
 
 - The header of a worker's batch review no longer cuts the receipt marks (`not judged`, `not reviewed`, the review outcome) off at a normal terminal width. When the row does not fit, the engine and model of the worker go first (`1/3 code gemini>gemini-3.5-flash-lite` becomes `1/3 code`, then nothing), so the marks stay visible; the gate and the refusal text still come before the receipt.
+- In `run` mode, the reason for a command that asks no longer says `` `git` is not on the run list `` when some git commands are on the list. A program with listed rows now shows `` `git diff --stat .` is not a listed git command ``; a program with no rows (`mkdir`, `npm`) keeps `` `mkdir` is not on the run list ``.
 
 ## [1.41.3] - 2026-11-29
 

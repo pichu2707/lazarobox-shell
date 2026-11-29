@@ -21,9 +21,9 @@ use crate::{
             adapters::{
                 ToolExchange, ToolRound, offered_names, ollama_round_body, openai_round_body,
             },
-            engine::{ChatError, ChatRequest, Finish, StreamEvent, Tools},
+            engine::{ChatError, ChatRequest, Finish, Role, StreamEvent, Tools},
             leaked_thinking::{HOLD_CAP, LeakedThinking, Piece},
-            next_step, prompts,
+            next_step, prompts, step_check,
             stream::{
                 CallError, OllamaToolDecoder, OpenAiToolDecoder, StreamDecoder, ToolCalls,
                 ToolRequest,
@@ -217,8 +217,9 @@ async fn rounds(
     let offered = offered_names(&tooled);
     let mut text_call_reminded = false;
     // So does an answer that stops short: empty, or announcing a next step
-    // without a call (#439).
-    let mut go_on_reminded = false;
+    // without a call (#439), and one that claims or leaves undone a step the
+    // tools do not show (the step check): they share one reminder.
+    let mut reminded = false;
     let mut requests = 0;
     let limit = max_rounds(request.families);
     // The usage of each request, folded into the one the turn reports.
@@ -275,17 +276,28 @@ async fn rounds(
             let written = (room && !text_call_reminded)
                 .then(|| text_call::written_call(&reply.text, &offered))
                 .flatten();
-            let short = (room && !go_on_reminded)
-                .then(|| next_step::go_on(&reply.text))
+            let short = (room && !reminded)
+                .then(|| {
+                    next_step::go_on(&reply.text)
+                        .map(|(notice, reminder)| (notice, reminder.to_owned()))
+                        .or_else(|| {
+                            let asked =
+                                request.messages.iter().rev().find(|m| m.role == Role::User);
+                            let shown = history.iter().flat_map(|round| &round.exchanges);
+                            let said = asked.map_or("", |m| m.content.as_str());
+                            step_check::check(said, &reply.text, shown, &offered)
+                                .map(|missing| (missing.notice(), missing.reminder()))
+                        })
+                })
                 .flatten();
             let reminder = match (written, short) {
                 (Some(name), _) => {
                     text_call_reminded = true;
                     Some((text_call::TEXT_CALL_NOTICE, text_call::reminder(&name)))
                 }
-                (None, Some((notice, reminder))) => {
-                    go_on_reminded = true;
-                    Some((notice, reminder.to_owned()))
+                (None, Some(short)) => {
+                    reminded = true;
+                    Some(short)
                 }
                 (None, None) => None,
             };

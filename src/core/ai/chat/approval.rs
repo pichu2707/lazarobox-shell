@@ -811,15 +811,23 @@ pub fn reason_line(fallback: &Fallback, command: &str) -> String {
     let Some(token) = token else {
         return fallback.why.to_owned();
     };
-    let mut shown: String = (token.chars().take(MAX_TOKEN_CHARS))
-        .map(|c| if hidden(c) { '?' } else { c })
-        .collect();
-    if token.chars().nth(MAX_TOKEN_CHARS).is_some() {
-        shown.push('…');
-    }
+    let cut = |text: &str| {
+        let mut shown: String = (text.chars().take(MAX_TOKEN_CHARS))
+            .map(|c| if hidden(c) { '?' } else { c })
+            .collect();
+        if text.chars().nth(MAX_TOKEN_CHARS).is_some() {
+            shown.push('…');
+        }
+        shown
+    };
     if fallback.why == exec::NOT_SAFE {
-        return format!("`{shown}` is not on the run list");
+        // A program with listed rows is not blocked as a whole: only this command is.
+        if exec::has_rows(token) {
+            return format!("`{}` is not a listed {} command", cut(command), cut(token));
+        }
+        return format!("`{}` is not on the run list", cut(token));
     }
+    let shown = cut(token);
     format!("{}: `{shown}`", fallback.why)
 }
 
@@ -1882,6 +1890,21 @@ mod tests {
         assert_eq!(line("cd a && ls"), "shell metacharacter: `&&`");
         assert_eq!(line("cargo build"), "`cargo` is not on the run list");
         assert_eq!(line("gh issue list"), "`gh` is not on the run list");
+        // A program with listed rows says this command is not one of them.
+        assert_eq!(
+            line("git diff --stat ."),
+            "`git diff --stat .` is not a listed git command"
+        );
+        assert_eq!(
+            line("docker build ."),
+            "`docker build .` is not a listed docker command"
+        );
+        // The quoted command is cut like a token and drawn without controls.
+        let long = format!("git push {}", "a".repeat(40));
+        assert_eq!(
+            line(&long),
+            format!("`{}…` is not a listed git command", &long[..24])
+        );
         // A non-verb first word with another reason keeps that reason.
         assert_eq!(line("FOO=1 ls"), "environment assignment: `FOO=1`");
         // A long token is cut after 24 characters, with an ellipsis.

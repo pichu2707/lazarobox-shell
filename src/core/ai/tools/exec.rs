@@ -286,6 +286,14 @@ fn parse_in<'a>(text: &'a str, specs: &[Spec], local: bool) -> Result<SafeComman
 /// The reason of a first word that is not the head of any entry.
 pub const NOT_SAFE: &str = "not a safe command";
 
+/// Whether `program` heads at least one row of the run list, so a command of
+/// it that the grammar refuses is off the list, not the whole program.
+pub fn has_rows(program: &str) -> bool {
+    SPECS
+        .iter()
+        .any(|spec| spec.name.split(' ').next() == Some(program))
+}
+
 /// The reason of a quoted word that would complete the head of a command: the
 /// quotes are stripped, so `git "status"` would otherwise read as `git status`.
 pub const QUOTED_HEAD: &str = "a quoted word cannot be part of a command's head";
