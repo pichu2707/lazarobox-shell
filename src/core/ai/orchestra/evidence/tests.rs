@@ -55,6 +55,9 @@ fn test_commands_are_told_from_builds_and_listings() {
         "go test ./...",
         "/usr/bin/jest",
         "./scripts/run-tests.sh",
+        "./test.sh",
+        "unittest",
+        "run_tests",
     ] {
         assert!(is_test(hit), "{hit}");
     }
@@ -69,6 +72,20 @@ fn test_commands_are_told_from_builds_and_listings() {
         "ls",
         "git status",
         "",
+        // Exit 0 without running a test (D16, narrowed after review).
+        "cargo test --no-run",
+        "cargo nextest list",
+        "pytest --collect-only",
+        "pytest --co -q",
+        "go test -run '^$' ./...",
+        "go test -run ^$",
+        "jest --listTests",
+        "cargo test -- --list",
+        // A name that only contains `test`.
+        "testdisk",
+        "/usr/bin/latest",
+        "attest",
+        "contest",
     ] {
         assert!(!is_test(miss), "{miss}");
     }
@@ -85,12 +102,45 @@ fn docs_only_reads_the_extension_or_the_folder() {
         "c.markdown"
     ])));
     assert!(docs_only(&paths(&["README.MD", "Guide.Md"])));
-    assert!(docs_only(&paths(&["docs/diagram.png", "doc/x.rs"])));
+    assert!(docs_only(&paths(&["docs/diagram.png", "doc/guide.md"])));
     assert!(docs_only(&paths(&["crate/docs/guide.html"])));
     assert!(!docs_only(&paths(&["README.md", "src/a.rs"])));
     assert!(!docs_only(&paths(&["mydocs/a.rs"])));
     assert!(!docs_only(&paths(&["docs.rs"])));
     assert!(!docs_only(&[]), "nothing applied is a separate outcome");
+}
+
+// J15 narrowed 2026-11-29: build and dependency files are not documentation,
+// and nothing that is code or build counts because of its folder.
+#[test]
+fn docs_only_leaves_out_build_files_and_code_under_docs() {
+    for code in [
+        "requirements.txt",
+        "dev-requirements.txt",
+        "requirements/base.txt",
+        "constraints.txt",
+        "constraints-dev.txt",
+        "CMakeLists.txt",
+        "src/CMakeLists.txt",
+        "robots.txt",
+        "docs/conf.py",
+        "docs/Makefile",
+        "docs/build.sh",
+        "src/docs/routes.ts",
+        "doc/gen.rs",
+        "docs/requirements.txt",
+        "docs/CMakeLists.txt",
+        "docs/mkdocs.yml",
+        "docs/noext",
+    ] {
+        assert!(!docs_only(&paths(&[code])), "{code}");
+        assert!(!docs_only(&paths(&["README.md", code])), "{code}");
+    }
+    assert!(docs_only(&paths(&[
+        "docs/guide.txt",
+        "notes.txt",
+        "docs/a.PNG"
+    ])));
 }
 
 #[test]

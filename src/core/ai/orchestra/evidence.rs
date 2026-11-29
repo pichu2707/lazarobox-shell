@@ -28,8 +28,21 @@ pub enum Evidence {
     Failed(String, String),
 }
 
+/// Flags that make a test command list or build its tests and exit 0 without
+/// running one (D16).
+const NO_RUN: [&str; 6] = [
+    "--no-run",
+    "--collect-only",
+    "--co",
+    "--list",
+    "--listtests",
+    "--dry-run",
+];
+
 /// Whether `command` runs a project's tests, by its program and first
-/// arguments (D16). A miss is harmless: the user sees `no tests ran`.
+/// arguments (D16). A command that only lists or builds them is not a run. A
+/// miss is harmless: the user sees `no tests ran`. `make check` and `just
+/// check` count, as D16 lists them, though they may only lint.
 pub fn is_test(command: &str) -> bool {
     let mut words = command.split_whitespace();
     let Some(first) = words.next() else {
@@ -37,10 +50,22 @@ pub fn is_test(command: &str) -> bool {
     };
     let program = first.rsplit('/').next().unwrap_or(first);
     let rest: Vec<&str> = words.collect();
+    let listing = rest.windows(2).any(|pair| match pair {
+        ["nextest", "list"] => true,
+        ["-run", pattern] => pattern.trim_matches(['\'', '"']) == "^$",
+        _ => false,
+    });
+    if listing
+        || rest
+            .iter()
+            .any(|a| NO_RUN.contains(&a.to_ascii_lowercase().as_str()))
+    {
+        return false;
+    }
     let arg = rest.first().copied().unwrap_or("");
     match program {
         "pytest" | "py.test" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit" | "ctest"
-        | "tox" | "nox" => true,
+        | "tox" | "nox" | "unittest" => true,
         "cargo" => matches!(arg, "test" | "nextest"),
         "go" | "dotnet" | "swift" | "mix" | "deno" | "bun" => arg == "test",
         "npm" | "pnpm" | "yarn" => {
@@ -51,20 +76,48 @@ pub fn is_test(command: &str) -> bool {
             .any(|pair| matches!(pair, ["-m" | "run", "pytest"])),
         "make" | "just" => matches!(arg, "test" | "tests" | "check"),
         "mvn" | "gradle" | "gradlew" => matches!(arg, "test" | "verify" | "check"),
-        _ => program.contains("test"),
+        _ => test_script(program),
     }
 }
 
-/// Whether every applied path is documentation: Markdown, text, reStructured
-/// text, AsciiDoc, or anything under a `docs/` or `doc/` folder (J15). No
-/// path at all is not documentation.
+/// A script named for running tests: `test.sh`, `run-tests`, `test_all.py`.
+/// `test` or `tests` must be a whole word of the name, so `testdisk`,
+/// `latest`, `attest` and `contest` are not.
+fn test_script(program: &str) -> bool {
+    let name = program.to_ascii_lowercase();
+    let stem = name.split_once('.').map_or(name.as_str(), |(stem, _)| stem);
+    stem.split(['-', '_']).any(|w| w == "test" || w == "tests")
+}
+
+/// Extensions of documentation and images that count under a `docs/` or
+/// `doc/` folder.
+const DOC_FILES: [&str; 11] = [
+    "md", "markdown", "rst", "adoc", "txt", "png", "jpg", "jpeg", "gif", "svg", "html",
+];
+
+/// Whether every applied path is documentation: Markdown, reStructured text,
+/// AsciiDoc, or text that is not a build or dependency list, and the same
+/// kinds (plus images and HTML) under a `docs/` or `doc/` folder. Code and
+/// build files never count, wherever they are (J15). No path at all is not
+/// documentation.
 pub fn docs_only(paths: &[String]) -> bool {
     let doc = |path: &String| {
         let lower = path.to_ascii_lowercase();
         let mut parts = lower.rsplit('/');
-        let ext = parts.next().and_then(|name| name.rsplit_once('.'));
+        let ext = parts
+            .next()
+            .and_then(|name| name.rsplit_once('.'))
+            .map(|(_, e)| e);
         let folder = parts.any(|dir| dir == "docs" || dir == "doc");
-        folder || ext.is_some_and(|(_, e)| matches!(e, "md" | "markdown" | "txt" | "rst" | "adoc"))
+        let build = ["requirements", "constraints", "cmakelists", "robots"]
+            .iter()
+            .any(|word| lower.contains(word));
+        match ext {
+            Some("md" | "markdown" | "rst" | "adoc") => true,
+            Some("txt") => !build,
+            Some(e) => folder && DOC_FILES.contains(&e),
+            None => false,
+        }
     };
     !paths.is_empty() && paths.iter().all(doc)
 }
