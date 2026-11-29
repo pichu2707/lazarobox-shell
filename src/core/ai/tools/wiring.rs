@@ -204,6 +204,54 @@ pub fn codex(shim: &Path, wire: &McpWire) -> Option<CodexWiring> {
 /// exact `mcpName`); the decoder's prefix check is defence in depth.
 pub const GEMINI_TOOL_PREFIX: &str = "mcp_lazarobox_";
 
+/// The built-ins a gemini route serves under another name: `(ours, served)`.
+///
+/// gemini 0.63.0 hides an MCP tool when its bare name (the part after
+/// `mcp_{server}_`) is in the set of tools the policy denies, and the deny-all
+/// policy of a chat names gemini's own `read_file`, `write_file` and `glob`.
+/// Our tools of those names were dropped from the list; under other names they are
+/// kept, and gemini's built-ins stay denied. Other engines keep the names.
+pub const GEMINI_RENAMES: &[(&str, &str)] = &[
+    ("read_file", "read_text_file"),
+    ("write_file", "write_text_file"),
+    ("glob", "glob_files"),
+];
+
+/// `text` with the names of renamed tools replaced by the names served, where
+/// the word names the tool: a whole identifier (`my_write_file` is not it).
+/// A name that is also an English word (`glob`) counts only quoted as code
+/// (`` `glob` ``) or after `call `, `use ` or `with `, so "a glob pattern"
+/// stays. Meant for lazarobox's own texts, never for a file's or a user
+/// server's.
+pub fn rename_tool_words(renames: &[(&str, &str)], text: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = text.to_owned();
+    for (from, to) in renames {
+        let plain = !from.contains('_');
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(from) {
+            let (head, tail) = rest.split_at(at);
+            let after = &tail[from.len()..];
+            let mut hit = !head.ends_with(word) && !after.starts_with(word);
+            if hit && plain {
+                hit = (head.ends_with('`') && after.starts_with('`'))
+                    || ["call ", "use ", "with "].iter().any(|p| head.ends_with(p));
+            }
+            done.push_str(head);
+            done.push_str(if hit { to } else { from });
+            rest = after;
+        }
+        done.push_str(rest);
+        out = done;
+    }
+    out
+}
+
+/// The value of the shim's `--names=` argument that asks for
+/// [`GEMINI_RENAMES`].
+pub const NAMES_GEMINI: &str = "gemini";
+
 /// Whether a path survives gemini's reading of `--policy` and `--admin-policy`
 /// values, which it splits on `,` and trims per part: a comma or edge
 /// whitespace would make it load a different path (`/home/u/a,b` loads
@@ -261,7 +309,7 @@ pub fn gemini(shim: &Path, policy: &Path, wire: &McpWire) -> Option<GeminiWiring
     let doc = json!({
         "mcpServers": {SERVER: {
             "command": shim,
-            "args": [SUBCOMMAND, socket],
+            "args": [SUBCOMMAND, socket, format!("--names={NAMES_GEMINI}")],
             "env": {TOKEN_ENV: wire.token.reveal()},
             "timeout": GEMINI_TOOL_TIMEOUT_MS,
             "trust": true,
@@ -475,6 +523,123 @@ mod tests {
             w.policy
         );
         insta::assert_snapshot!("gemini_wiring", text);
+    }
+
+    #[test]
+    fn the_gemini_shim_asks_for_the_names_gemini_does_not_hide() {
+        let doc: serde_json::Value = serde_json::from_str(&gemini_wiring().settings).unwrap();
+        assert_eq!(
+            doc["mcpServers"][SERVER]["args"][2],
+            format!("--names={NAMES_GEMINI}")
+        );
+    }
+
+    /// The tool names of gemini 0.63.0 (`*_TOOL_NAME` in its bundle). It hides
+    /// an MCP tool whose bare name is one of these and is denied by policy.
+    const GEMINI_BUILT_INS: &[&str] = &[
+        "activate_skill",
+        "ask_user",
+        "browser_agent",
+        "cli_help",
+        "codebase_investigator",
+        "generalist",
+        "tracker_add_dependency",
+        "tracker_create_task",
+        "tracker_get_task",
+        "tracker_list_tasks",
+        "tracker_update_task",
+        "tracker_visualize",
+        "complete_task",
+        "enter_plan_mode",
+        "exit_plan_mode",
+        "get_internal_docs",
+        "glob",
+        "google_web_search",
+        "grep_search",
+        "invoke_agent",
+        "list_directory",
+        "list_mcp_resources",
+        "read_file",
+        "read_many_files",
+        "read_mcp_resource",
+        "replace",
+        "run_shell_command",
+        "take_snapshot",
+        "update_topic",
+        "web_fetch",
+        "write_file",
+        "write_todos",
+    ];
+
+    #[test]
+    fn no_tool_gemini_is_served_has_the_bare_name_of_a_gemini_built_in() {
+        use crate::core::ai::tools::{registry::FamilySet, registry_with};
+        for tool in registry_with(&[], FamilySet::ALL) {
+            let served = GEMINI_RENAMES
+                .iter()
+                .find_map(|(from, to)| (*from == tool.name).then_some(*to))
+                .unwrap_or(&tool.name);
+            assert!(
+                !GEMINI_BUILT_INS.contains(&served),
+                "{served} would be hidden by gemini"
+            );
+        }
+        for (_, to) in GEMINI_RENAMES {
+            assert!(!GEMINI_BUILT_INS.contains(to));
+        }
+    }
+
+    #[test]
+    fn a_rename_changes_the_word_that_names_the_tool_and_no_other() {
+        let r = |text: &str| rename_tool_words(GEMINI_RENAMES, text);
+        assert_eq!(
+            r("call write_file or edit_file; write_file takes 32 KiB."),
+            "call write_text_file or edit_file; write_text_file takes 32 KiB."
+        );
+        assert_eq!(
+            r("use write_file to create it"),
+            "use write_text_file to create it"
+        );
+        assert_eq!(r("before read_file."), "before read_text_file.");
+        // A longer identifier or a file name is not the tool.
+        assert_eq!(
+            r("my_write_file write_files read_file_x"),
+            "my_write_file write_files read_file_x"
+        );
+        // The English word is not the tool: `glob` only when it is quoted as
+        // code or asked for as a call.
+        assert_eq!(
+            r("matches a glob pattern (`*`, `**`)"),
+            "matches a glob pattern (`*`, `**`)"
+        );
+        assert_eq!(
+            r("search with `glob` first"),
+            "search with `glob_files` first"
+        );
+        assert_eq!(r("call glob for names"), "call glob_files for names");
+        assert_eq!(r("use glob to list"), "use glob_files to list");
+    }
+
+    #[test]
+    fn claude_and_codex_are_not_asked_for_other_names() {
+        let c = claude(
+            Path::new("/opt/lb/bin/lazarobox-shell"),
+            Path::new("/data/mcp.json"),
+            &wire(),
+        )
+        .unwrap();
+        assert!(!c.config.contains("--names"), "{}", c.config);
+        assert!(
+            c.args.iter().all(|a| !a.contains("--names")),
+            "{:?}",
+            c.args
+        );
+        let x = codex(Path::new("/opt/lb/bin/lazarobox-shell"), &wire()).unwrap();
+        assert!(
+            x.args.iter().all(|a| !a.contains("--names")),
+            "{:?}",
+            x.args
+        );
     }
 
     #[test]

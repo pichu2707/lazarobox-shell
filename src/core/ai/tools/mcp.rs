@@ -32,7 +32,10 @@
 
 #[cfg(test)]
 use super::registry;
-use super::{Call, ToolError, ToolSpec, parse_call_in, registry::FamilySet, servers::Qualified};
+use super::{
+    Call, ToolError, ToolSpec, parse_call_in, registry::FamilySet, servers::Qualified,
+    wiring::rename_tool_words,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -213,6 +216,8 @@ pub struct Server {
     external: Qualified,
     /// The built-ins a call may name; `tools` should list the same ones.
     families: FamilySet,
+    /// `(raw, served)`: tools listed, and accepted, under another name.
+    renames: &'static [(&'static str, &'static str)],
     initialized: bool,
 }
 
@@ -276,6 +281,7 @@ impl Server {
             tools,
             external,
             families: FamilySet::LEGACY,
+            renames: &[],
             initialized: false,
         }
     }
@@ -284,6 +290,14 @@ impl Server {
     /// [`FamilySet::LEGACY`]). A built-in outside it is an unknown tool.
     pub fn with_families(mut self, families: FamilySet) -> Self {
         self.families = families;
+        self
+    }
+
+    /// This server with the tools of `renames` (`(raw, served)`) listed under
+    /// the served name, which then routes to the raw tool. The raw name is no
+    /// longer a name of the route. The served names must not be built-ins.
+    pub fn with_renames(mut self, renames: &'static [(&'static str, &'static str)]) -> Self {
+        self.renames = renames;
         self
     }
 
@@ -314,16 +328,26 @@ impl Server {
                     .iter()
                     .map(|tool| {
                         json!({
-                            "name": tool.name,
-                            "description": tool.description,
+                            "name": served_name(self.renames, &tool.name),
+                            "description": self.served_description(tool),
                             "inputSchema": tool.schema,
                         })
                     })
                     .collect();
                 result_reply(id, json!({ "tools": tools }))
             }
-            "tools/call" => call(id, params, &self.external, self.families),
+            "tools/call" => call(id, params, &self.external, self.families, self.renames),
             _ => error_reply(id, METHOD_NOT_FOUND, "method not found"),
+        }
+    }
+
+    /// The text of `tool` for the client: our own tools name each other by
+    /// their served names; a user server's text is its own.
+    fn served_description(&self, tool: &ToolSpec) -> String {
+        if self.external.raw_of(&tool.name).is_some() {
+            tool.description.clone()
+        } else {
+            rename_tool_words(self.renames, &tool.description)
         }
     }
 
@@ -360,9 +384,33 @@ fn notification(method: &str, params: &Value) -> Action {
     }
 }
 
-fn call(id: Value, params: &Value, external: &Qualified, families: FamilySet) -> Action {
+/// The name `raw` is listed under.
+fn served_name<'a>(renames: &[(&str, &'a str)], raw: &'a str) -> &'a str {
+    renames
+        .iter()
+        .find_map(|(from, to)| (*from == raw).then_some(*to))
+        .unwrap_or(raw)
+}
+
+fn call(
+    id: Value,
+    params: &Value,
+    external: &Qualified,
+    families: FamilySet,
+    renames: &[(&str, &str)],
+) -> Action {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return error_reply(id, INVALID_PARAMS, "name must be a string");
+    };
+    // A renamed tool answers to its served name only, and the raw name says
+    // which one to use.
+    if let Some((_, to)) = renames.iter().find(|(from, _)| *from == name) {
+        let text = format!("unknown tool: on this engine the tool is named {to}");
+        return Action::Reply(tool_result(&id, &text, true));
+    }
+    let name = match renames.iter().find(|(_, to)| *to == name) {
+        Some((from, _)) => from,
+        None => name,
     };
     let empty = json!({});
     let arguments = params.get("arguments").unwrap_or(&empty);
@@ -574,6 +622,157 @@ mod tests {
                 }
             }
         );
+    }
+
+    // gemini hides an MCP tool whose bare name is one of its own built-ins
+    // that the policy denies (`write_file`, `read_file`), so a gemini route
+    // serves those two under other names and routes them back.
+    #[test]
+    fn a_renamed_route_lists_and_routes_the_tool_under_its_other_name() {
+        use crate::core::ai::tools::wiring::GEMINI_RENAMES;
+        use crate::core::ai::tools::{registry::FamilySet, registry_with};
+        let all = registry_with(&[], FamilySet::ALL);
+        let mut server = Server::new(all.clone())
+            .with_families(FamilySet::ALL)
+            .with_renames(GEMINI_RENAMES);
+        let init = request(
+            json!(0),
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+        );
+        reply(server.handle(&init));
+        let listed = reply(server.handle(&request(json!(1), "tools/list", json!({}))));
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for (raw, other) in GEMINI_RENAMES {
+            assert!(!names.contains(raw), "{raw} still listed");
+            assert!(names.contains(other), "{other} not listed");
+        }
+        assert_eq!(names.len(), all.len());
+        let routed = server.handle(&request(
+            json!(2),
+            "tools/call",
+            json!({"name": "read_text_file", "arguments": {"path": "a.rs"}}),
+        ));
+        assert_eq!(
+            routed,
+            Action::Call {
+                id: json!(2),
+                call: Call::ReadFile {
+                    path: "a.rs".into(),
+                    lines: None
+                }
+            }
+        );
+        let written = server.handle(&request(
+            json!(3),
+            "tools/call",
+            json!({"name": "write_text_file", "arguments": {"path": "a", "content": "x"}}),
+        ));
+        assert!(matches!(
+            written,
+            Action::Call {
+                call: Call::WriteFile { .. },
+                ..
+            }
+        ));
+        // The raw name is not a name of this route, and no description
+        // sends the model to a name that is gone.
+        let raw = reply(server.handle(&request(
+            json!(4),
+            "tools/call",
+            json!({"name": "read_file", "arguments": {"path": "a"}}),
+        )));
+        assert_eq!(
+            raw["result"]["content"][0]["text"],
+            "unknown tool: on this engine the tool is named read_text_file"
+        );
+        let text = listed.to_string();
+        assert!(!text.contains("before read_file"), "{text}");
+        assert!(text.contains("before read_text_file"));
+    }
+
+    #[test]
+    fn a_renamed_route_rewrites_only_our_own_texts_and_only_the_tool_words() {
+        use crate::core::ai::tools::{
+            registry::FamilySet, registry_with, servers::qualify, wiring::GEMINI_RENAMES,
+        };
+        let q = qualify(&[(
+            "fs",
+            &[ExternalTool {
+                name: "write".into(),
+                description: "Like write_file, with a glob pattern and `glob`.".into(),
+                schema: json!({"type": "object"}),
+            }],
+        )]);
+        let mut tools = registry_with(&[], FamilySet::ALL);
+        tools.extend(
+            registry(&q.external())
+                .into_iter()
+                .filter(|t| q.raw_of(&t.name).is_some()),
+        );
+        let mut server = Server::with_external(tools, q)
+            .with_families(FamilySet::ALL)
+            .with_renames(GEMINI_RENAMES);
+        reply(server.handle(&request(
+            json!(0),
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+        )));
+        let listed = reply(server.handle(&request(json!(1), "tools/list", json!({}))));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let text_of = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("{name} not listed"))["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        // Our own `glob` text keeps the English word.
+        let glob = text_of("glob_files");
+        assert!(glob.contains("matches a glob pattern"), "{glob}");
+        // A user server's text is its own: untouched.
+        assert_eq!(
+            text_of("fs__write"),
+            "Like write_file, with a glob pattern and `glob`."
+        );
+    }
+
+    #[test]
+    fn a_raw_name_on_a_renamed_route_is_refused_with_the_name_to_use() {
+        use crate::core::ai::tools::{registry::FamilySet, registry_with, wiring::GEMINI_RENAMES};
+        let mut server = Server::new(registry_with(&[], FamilySet::ALL))
+            .with_families(FamilySet::ALL)
+            .with_renames(GEMINI_RENAMES);
+        reply(server.handle(&request(
+            json!(0),
+            "initialize",
+            json!({"protocolVersion": "2025-06-18", "capabilities": {}}),
+        )));
+        for (raw, other) in GEMINI_RENAMES {
+            let out = reply(server.handle(&request(
+                json!(1),
+                "tools/call",
+                json!({"name": raw, "arguments": {}}),
+            )));
+            assert_eq!(out["result"]["isError"], true);
+            assert_eq!(
+                out["result"]["content"][0]["text"],
+                format!("unknown tool: on this engine the tool is named {other}")
+            );
+        }
+        let out = reply(server.handle(&request(
+            json!(2),
+            "tools/call",
+            json!({"name": "nope", "arguments": {}}),
+        )));
+        assert_eq!(out["result"]["content"][0]["text"], "unknown tool");
     }
 
     // Spec (code-write, Family and toggle): a route without the Write family
