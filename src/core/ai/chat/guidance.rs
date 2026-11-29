@@ -87,6 +87,18 @@ pub fn close_hint(cols: usize) -> String {
     }
 }
 
+/// The line offered while the held close waits for the composer to be empty:
+/// Enter sends the message and Esc is the cancel then (S4, J13). One line in
+/// `cols` columns, ASCII; the cancel goes as the width shrinks.
+pub fn close_blocked_hint(cols: usize) -> String {
+    let full = "Clear the message to answer the held close | Esc cancels the run";
+    if full.len() + 2 <= cols {
+        full.to_owned()
+    } else {
+        "Clear the message to answer the held close".to_owned()
+    }
+}
+
 /// The most served ids the not-served guidance lists, and the most characters of each.
 const MAX_SERVED_SHOWN: usize = 3;
 const SERVED_ID_CHARS: usize = 48;
@@ -281,6 +293,15 @@ mod tests {
                 "{cols}"
             );
         }
+    }
+
+    #[test]
+    fn the_blocked_close_hint_names_the_way_out_and_the_cancel() {
+        let full = "Clear the message to answer the held close | Esc cancels the run";
+        assert_eq!(close_blocked_hint(200), full);
+        assert_eq!(close_blocked_hint(full.len() + 2), full);
+        assert!(close_blocked_hint(full.len() + 1).is_ascii());
+        assert!(!close_blocked_hint(full.len() + 1).contains("Esc"));
     }
 
     #[test]

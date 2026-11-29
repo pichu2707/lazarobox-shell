@@ -83,7 +83,7 @@ fn esc_keeps_the_run_open_and_says_so_without_cancelling() {
     let last = systems(&a).pop().unwrap_or_default();
     assert_eq!(
         last,
-        "run kept open: the tests check runs again at the next close"
+        "run kept open: the next close asks again; Esc or Ctrl+C cancels the run"
     );
     assert!(a.chat_guidance(chat_id()).is_none_or(|g| g != HINT));
 }
@@ -148,4 +148,64 @@ fn without_an_offer_enter_and_esc_are_the_chats() {
     a.update(event(OrchestraEvent::Ended { run: RUN }));
     let effects = ask(&mut a, "again");
     assert!(!closes(&effects), "{effects:?}");
+}
+
+// The offer is about one conversation, folder and mode: a change of any of
+// them ends it, so a later Enter cannot finish a run it was not made for.
+#[test]
+fn the_offer_ends_when_the_mode_or_the_folder_changes() {
+    let mut mode = held();
+    chat_mut_of(&mut mode).set_orch(false);
+    assert!(chat_of(&mode).close_offer().is_none());
+    assert!(!closes(&press(&mut mode, KeyCode::Enter)));
+
+    let mut folder = held();
+    chat_mut_of(&mut folder).set_folder(std::path::PathBuf::from("/nowhere/else"));
+    assert!(chat_of(&folder).close_offer().is_none());
+    assert!(!closes(&press(&mut folder, KeyCode::Enter)));
+
+    let mut restored = held();
+    chat_mut_of(&mut restored).restore_folder(std::path::PathBuf::from("/nowhere/else"));
+    assert!(chat_of(&restored).close_offer().is_none());
+}
+
+fn chat_mut_of(a: &mut App) -> &mut crate::core::ai::chat::ChatState {
+    a.panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .expect("a chat pane")
+}
+
+// The text promises that Esc or Ctrl+C cancels the run after Esc kept it
+// open: a second Esc does exactly that.
+#[test]
+fn a_second_esc_cancels_the_run_as_the_kept_open_line_says() {
+    let mut a = held();
+    press(&mut a, KeyCode::Esc);
+    let effects = press(&mut a, KeyCode::Esc);
+    assert!(
+        effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert_eq!(chat_of(&a).orch_run(), Some(RUN), "the run id stays known");
+    assert!(chat_of(&a).run_cancelled(RUN));
+}
+
+// With a message typed the two keys are not live: the footer says what to do
+// instead, and Esc really is the cancel then.
+#[test]
+fn with_a_message_typed_the_footer_does_not_promise_the_keys() {
+    let mut a = held();
+    type_text(&mut a, "wait");
+    let hint = a.chat_guidance(chat_id()).unwrap_or_default();
+    assert!(
+        hint.is_ascii() && hint.starts_with("Clear the message"),
+        "{hint}"
+    );
+    assert!(!hint.contains("Enter finish anyway"), "{hint}");
+    let effects = press(&mut a, KeyCode::Esc);
+    assert!(
+        effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
 }

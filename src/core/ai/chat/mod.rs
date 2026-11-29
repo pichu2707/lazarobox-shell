@@ -876,6 +876,7 @@ impl ChatState {
         self.delegate = None;
         self.orch_undelegated = None;
         self.gate_offer = None;
+        self.close_offer = None;
     }
 
     pub fn take_delegate(&mut self) -> Option<String> {

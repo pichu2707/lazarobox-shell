@@ -10,7 +10,7 @@ use crate::core::ai::{
     chat::{
         CloseOffer, Entry, GateOffer, OrchAlert, OrchNote,
         engine::{Availability, OrchSend, Tools, availability_for, tools_for},
-        guidance::{close_hint, delegate_hint, gates_hint, undelegated_hint},
+        guidance::{close_blocked_hint, close_hint, delegate_hint, gates_hint, undelegated_hint},
         transcript::{kind_label, worker_label},
     },
     config::Assignment,
@@ -1021,6 +1021,7 @@ impl App {
             (notice, alert) => notice
                 .or(alert)
                 .or_else(|| self.close_line(id))
+                .or_else(|| self.close_blocked_line(id))
                 .or_else(|| self.gates_line(id))
                 .or_else(|| self.worker_keys(chat))
                 .or_else(|| self.run_hint(id)),
@@ -1065,6 +1066,19 @@ impl App {
         self.close_ready(id).then(|| close_hint(cols))
     }
 
+    /// While a message is being typed the held close cannot be answered: Enter
+    /// sends the message and Esc cancels the run, so the footer says so
+    /// instead of promising the two keys. A notice or alert on screen is named
+    /// first by `orch_guidance`.
+    fn close_blocked_line(&self, id: PaneId) -> Option<String> {
+        let pane = self.panes.get(&id)?;
+        let chat = pane.chat_state()?;
+        let typing = !chat.composer().text().is_empty();
+        let held = chat.close_offer().is_some() && self.orchestrating(id);
+        (held && typing && self.orch_run_active(id))
+            .then(|| close_blocked_hint(usize::from(pane.size.cols)))
+    }
+
     /// Enter or Esc on the held close: only a fresh, plain press on an empty
     /// composer. It comes before the cancel, so Esc keeps the run open instead
     /// of ending it (D17). Enter asks the runtime to finish; Esc says the run
@@ -1085,7 +1099,8 @@ impl App {
         self.dirty = true;
         if key.code == KeyCode::Esc {
             chat.push_system_line(
-                "run kept open: the tests check runs again at the next close".to_owned(),
+                "run kept open: the next close asks again; Esc or Ctrl+C cancels the run"
+                    .to_owned(),
             );
             return Some(Vec::new());
         }
