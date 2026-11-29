@@ -122,7 +122,17 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 
 - [x] S4.1 (apply 2026-11-29: 7 unit tests in `step_check_tests.rs` and 4 loop tests in `ollama_tests.rs`; RED seen before GREEN: 4 unit and the shared-reminder loop test failed against a stub/old loop) RED: `step_check::check` table (Claimed commit not shown, Requested pytest not run, Everything shown, Question or no tools, Never turns text into a call), then loop tests via `Fake` (One reminder shared with `go_on`, request cap).
 - [x] S4.2 (apply 2026-11-29: ~172 production lines in `step_check.rs`, ~20 in `ollama.rs`; `refused` and its list moved to `chat::step_check`, `eval` re-exports it; no config key or gate exists, see S4.3) GREEN: `src/core/ai/chat/step_check.rs` (pure), refusal helper moved from `eval` to `chat`, hook as third arm of the reminder match (ollama.rs:266-289), flag renamed `reminded` (:214).
-- [ ] S4.3 [manual] Before/after table of the accepted set; ship only if accepted by `accept` (Measured acceptance), repeat borderline combos.
+- [x] S4.3 [manual] Before/after table of the accepted set; ship only if accepted by `accept` (Measured acceptance), repeat borderline combos. Done 2026-11-29 (RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, before = origin/main 704fffdf, after = 446fb403, one model at a time, before then after per model, about 64 min in total):
+
+  ```
+  Passes out of 5          before                                        after
+  model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
+  qwen2.5:7b          0/5            0/5           3/5       0/5        | 0/5            0/5           3/5       0/5
+  qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
+  qwen3:14b           0/5            0/5           1/5       0/5        | 1/5            0/5           3/5       0/5
+  ```
+
+  Verdict by `accept`: Accepted. No combination sits at 4/5 on either side (no borderline, nothing to repeat), none was passing before (nothing fell below 4/5), and two rose: `qwen3:14b` read-only 1/5 to 3/5 and `qwen3:14b` write-and-test 0/5 to 1/5. Caveat: no combination of the accepted set passes (>= 4/5) before or after, and the rises are of 1-2 runs out of 5, so the table shows direction, not a model that now finishes the task. The step check lowered nothing and shortened the slowest runs (`qwen2.5:7b` write-and-test median 343 s to 7 s, no run over 10 minutes). Raw tables: the harness output of each side, run with `LAZAROBOX_EVAL_OUT`.
 
 ## S5+ #442 follow-ups (C2)
 
