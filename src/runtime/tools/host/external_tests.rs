@@ -647,3 +647,37 @@ async fn an_unasked_call_is_cancelled_with_its_turn() {
     assert_eq!(results.len(), 1, "{seen:?}");
     assert_ne!(results[0], ToolStatus::Ok);
 }
+
+// local-only-mode: a turn already in flight keeps its cloud server listed;
+// the call is refused at dispatch with a visible error once the mode is on.
+#[tokio::test]
+async fn a_call_to_a_cloud_server_is_refused_while_local_only_is_on() {
+    for (local, refused) in [(false, true), (true, false)] {
+        let lab = lab();
+        let mut server = lab.server("fake", "echo", "pong");
+        server.local = local;
+        let set = Arc::new(
+            ExternalSet::start(&[&server], &lab.home, host_env, timeouts(WAIT)).await,
+        );
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
+        scope.approver = Scripted::new(Decision::Sent);
+        assert!(scope.external.set(set).is_ok());
+        let host = ToolHost::new(Some(lab.home.clone().into()), None, None, Limits::default());
+        host.set_local_only(true);
+        let out = host.dispatch(scope).call(call()).await;
+        assert_eq!(out.is_error, refused, "{out:?}");
+        let sent = lab.received("fake").contains("\"name\":\"echo\"");
+        assert_eq!(sent, !refused, "the server saw the call: {sent}");
+        if refused {
+            assert!(
+                out.text.contains("fake: MCP server not called: local only is on"),
+                "{}",
+                out.text
+            );
+            let (_, _, status, summary) = pair(&events(&mut rx));
+            assert_eq!(status, ToolStatus::Error);
+            assert!(summary.contains("local only"), "{summary}");
+        }
+    }
+}

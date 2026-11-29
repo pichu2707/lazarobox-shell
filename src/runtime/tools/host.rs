@@ -737,12 +737,29 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // The command is the sanitizer's, so the ask shows what would be typed.
     // `if let` guards need a newer Rust than the MSRV, so the closing is a
     // second element of the matched pair.
+    // Local only: a turn started before the mode came on still lists its
+    // cloud servers; a call to one is refused and never reaches it.
+    let cloud_server = match &call {
+        Call::External { name, .. } if host.local_only.load(Ordering::Relaxed) => scope
+            .external
+            .get()
+            .and_then(|set| set.declared_for(name))
+            .filter(|declared| !declared.local)
+            .map(|declared| declared.name.clone()),
+        _ => None,
+    };
     let mut checked: Result<Call, Cow<'static, str>> = match (&call, closed(&scope, &call)) {
         // Local only: a turn that was started with the family still listed
         // gets a visible refusal, and `gh` never runs.
         (Call::Github(_), _) if host.local_only.load(Ordering::Relaxed) => {
             Err(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.into())
         }
+        (Call::External { .. }, _) if cloud_server.is_some() => Err(format!(
+            "{}: MCP server not called: local only is on \
+             (set local = true on its entry if it never calls out)",
+            cloud_server.as_deref().unwrap_or_default()
+        )
+        .into()),
         // What the turn does not offer is refused as the parse refuses it.
         (call, _) if !scope.offers(call) => Err(refusal_text(ToolError::UnknownTool).into()),
         // A worker that asked for a clearer brief writes and runs nothing.
