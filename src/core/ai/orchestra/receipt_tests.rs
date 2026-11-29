@@ -630,6 +630,16 @@ mod judges {
         assert!(!done.contains("round 1"));
     }
 
+    // Spec (Consent once per run): a declined judge consent shows `not judged`
+    // in the batch review line; a granted one does not.
+    #[test]
+    fn the_batch_line_marks_a_declined_judge_consent_not_judged() {
+        let declined = judged(judging(false, standard(false, 0, false), true), &[]);
+        assert!(line(&declined.evidence()).contains("not judged"));
+        let granted = judged(judging(true, standard(false, 0, false), true), &[]);
+        assert!(!line(&granted.evidence()).contains("not judged"));
+    }
+
     #[test]
     fn a_disagreement_names_what_is_missing() {
         let pass = "CRITERION C1 met | a\nCRITERION C2 met | b\nVERDICT pass";

@@ -427,6 +427,9 @@ pub fn line(ev: &Evidence) -> String {
     } else {
         out.push_str(&format!(" \u{b7} {}", outcome_word(ev)));
     }
+    if ev.review.judging().is_some_and(|judging| !judging.granted) {
+        out.push_str(" \u{b7} not judged");
+    }
     let unseen = ev.unreviewed.len() + ev.unread.len();
     if unseen > 0 {
         let s = if unseen == 1 { "" } else { "s" };

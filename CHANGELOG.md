@@ -12,6 +12,7 @@ baseline.
 
 ### Fixed
 
+- **A declined judge consent now shows `not judged` in the batch review.** The review panel line was built from the lens consent only, so after `n` on `judge this run's changes?` nothing in the panel said the changes were not judged; only the handoff receipt did. The line now ends its consent part with `not judged`.
 - **`y` or `n` on the judges consent now reaches the run.** The `judge this run's changes?` ask belongs to the worker whose batch raised it, but its answer was addressed to the chat's own session, so the waiting call never heard it: the judges never started and the decision was not recorded, whichever key you pressed. The answer now goes to that worker's session, and the ask queues behind a pending worker ask like the other worker asks.
 
 ## [1.41.0] - 2026-11-29
