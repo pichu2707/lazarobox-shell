@@ -204,6 +204,23 @@ pub fn codex(shim: &Path, wire: &McpWire) -> Option<CodexWiring> {
 /// exact `mcpName`); the decoder's prefix check is defence in depth.
 pub const GEMINI_TOOL_PREFIX: &str = "mcp_lazarobox_";
 
+/// The built-ins a gemini route serves under another name: `(ours, served)`.
+///
+/// gemini 0.63.0 hides an MCP tool when its bare name (the part after
+/// `mcp_{server}_`) is in the set of tools the policy denies, and the deny-all
+/// policy of a chat names gemini's own `read_file`, `write_file` and `glob`.
+/// Our tools of those names were dropped from the list; under other names they are
+/// kept, and gemini's built-ins stay denied. Other engines keep the names.
+pub const GEMINI_RENAMES: &[(&str, &str)] = &[
+    ("read_file", "read_text_file"),
+    ("write_file", "write_text_file"),
+    ("glob", "glob_files"),
+];
+
+/// The value of the shim's `--names=` argument that asks for
+/// [`GEMINI_RENAMES`].
+pub const NAMES_GEMINI: &str = "gemini";
+
 /// Whether a path survives gemini's reading of `--policy` and `--admin-policy`
 /// values, which it splits on `,` and trims per part: a comma or edge
 /// whitespace would make it load a different path (`/home/u/a,b` loads
@@ -261,7 +278,7 @@ pub fn gemini(shim: &Path, policy: &Path, wire: &McpWire) -> Option<GeminiWiring
     let doc = json!({
         "mcpServers": {SERVER: {
             "command": shim,
-            "args": [SUBCOMMAND, socket],
+            "args": [SUBCOMMAND, socket, format!("--names={NAMES_GEMINI}")],
             "env": {TOKEN_ENV: wire.token.reveal()},
             "timeout": GEMINI_TOOL_TIMEOUT_MS,
             "trust": true,
@@ -475,6 +492,60 @@ mod tests {
             w.policy
         );
         insta::assert_snapshot!("gemini_wiring", text);
+    }
+
+    #[test]
+    fn the_gemini_shim_asks_for_the_names_gemini_does_not_hide() {
+        let doc: serde_json::Value = serde_json::from_str(&gemini_wiring().settings).unwrap();
+        assert_eq!(
+            doc["mcpServers"][SERVER]["args"][2],
+            format!("--names={NAMES_GEMINI}")
+        );
+    }
+
+    /// The tool names of gemini 0.63.0 (`*_TOOL_NAME` in its bundle). It hides
+    /// an MCP tool whose bare name is one of these and is denied by policy.
+    const GEMINI_BUILT_INS: &[&str] = &[
+        "activate_skill",
+        "ask_user",
+        "complete_task",
+        "enter_plan_mode",
+        "exit_plan_mode",
+        "get_internal_docs",
+        "glob",
+        "google_web_search",
+        "grep_search",
+        "invoke_agent",
+        "list_directory",
+        "list_mcp_resources",
+        "read_file",
+        "read_many_files",
+        "read_mcp_resource",
+        "replace",
+        "run_shell_command",
+        "take_snapshot",
+        "update_topic",
+        "web_fetch",
+        "write_file",
+        "write_todos",
+    ];
+
+    #[test]
+    fn no_tool_gemini_is_served_has_the_bare_name_of_a_gemini_built_in() {
+        use crate::core::ai::tools::{registry::FamilySet, registry_with};
+        for tool in registry_with(&[], FamilySet::ALL) {
+            let served = GEMINI_RENAMES
+                .iter()
+                .find_map(|(from, to)| (*from == tool.name).then_some(*to))
+                .unwrap_or(&tool.name);
+            assert!(
+                !GEMINI_BUILT_INS.contains(&served),
+                "{served} would be hidden by gemini"
+            );
+        }
+        for (_, to) in GEMINI_RENAMES {
+            assert!(!GEMINI_BUILT_INS.contains(to));
+        }
     }
 
     #[test]

@@ -301,6 +301,50 @@ fn the_arguments_are_one_socket_path() {
 }
 
 #[test]
+fn the_names_argument_asks_for_the_gemini_names() {
+    assert_eq!(
+        parse_launch(&["/run/s.sock".into()]),
+        Some((PathBuf::from("/run/s.sock"), None))
+    );
+    assert_eq!(
+        parse_launch(&["/run/s.sock".into(), "--names=gemini".into()]),
+        Some((PathBuf::from("/run/s.sock"), Some("gemini")))
+    );
+    assert_eq!(
+        parse_launch(&["/run/s.sock".into(), "--names=other".into()]),
+        None
+    );
+    assert_eq!(parse_launch(&["/run/s.sock".into(), "x".into()]), None);
+    assert_eq!(parse_launch(&["--names=gemini".into()]), None);
+}
+
+#[test]
+fn the_handshake_names_the_set_when_asked() {
+    let (shim_sock, app) = UnixStream::pair().unwrap();
+    let (_stdin, shim_in) = UnixStream::pair().unwrap();
+    let (shim_out, _stdout) = UnixStream::pair().unwrap();
+    app.set_read_timeout(Some(WAIT)).unwrap();
+    let _shim = thread::spawn(move || {
+        serve_named(
+            shim_sock,
+            TOKEN,
+            Some("gemini"),
+            WAIT,
+            DRAIN_GRACE,
+            shim_in,
+            shim_out,
+        )
+    });
+    let mut app = BufReader::new(app);
+    let hello: Value = serde_json::from_str(&line(&mut app)).unwrap();
+    assert_eq!(
+        hello,
+        json!({"lazarobox": 1, "token": TOKEN, "names": "gemini"})
+    );
+    app.get_mut().write_all(b"{\"ok\":true}\n").unwrap();
+}
+
+#[test]
 fn a_missing_token_stops_before_touching_the_socket() {
     let failure = run(&["/nonexistent/lazarobox.sock".into()], None).unwrap_err();
     assert!(matches!(failure, Failure::NoToken), "{failure:?}");

@@ -18,7 +18,8 @@ settings.json:
     "lazarobox": {
       "args": [
         "__mcp-serve",
-        "/run/user/1000/lazarobox/s-42-1.sock"
+        "/run/user/1000/lazarobox/s-42-1.sock",
+        "--names=gemini"
       ],
       "command": "/opt/lb/bin/lazarobox-shell",
       "env": {

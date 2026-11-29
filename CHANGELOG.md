@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **gemini now gets the file read and write tools.** gemini 0.63.0 hides an MCP tool whose bare name is one of its own built-ins that the chat's policy denies, so `read_file`, `write_file` and `glob` never reached its model: a code worker could not create a file and a read-only worker could not read one. For gemini only, those tools are now served as `read_text_file`, `write_text_file` and `glob_files` (other engines keep the names), and gemini's own built-ins stay denied.
+
 ## [1.41.1] - 2026-11-29
 
 ### Fixed

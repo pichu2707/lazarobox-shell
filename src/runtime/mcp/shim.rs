@@ -54,6 +54,7 @@ use serde_json::Value;
 
 use crate::core::ai::tools::mcp::MAX_LINE_BYTES;
 
+use crate::core::ai::tools::wiring::NAMES_GEMINI;
 /// The subcommand the engine's MCP config launches (one definition, in the
 /// wiring that writes that config).
 pub use crate::core::ai::tools::wiring::SUBCOMMAND;
@@ -92,7 +93,10 @@ pub enum Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failure::Usage => write!(f, "usage: lazarobox-shell {SUBCOMMAND} <socket>"),
+            Failure::Usage => write!(
+                f,
+                "usage: lazarobox-shell {SUBCOMMAND} <socket> [--names=gemini]"
+            ),
             Failure::NoToken => write!(f, "{TOKEN_ENV} is not set"),
             Failure::Connect(e) => write!(f, "cannot reach the lazarobox session: {e}"),
             Failure::BadToken => write!(f, "{TOKEN_ENV} is not a session token"),
@@ -119,6 +123,22 @@ pub fn parse_args(args: &[OsString]) -> Option<PathBuf> {
     match args {
         [socket] if Path::new(socket).is_absolute() => Some(PathBuf::from(socket)),
         _ => None,
+    }
+}
+
+/// The socket path, and the set of tool names the engine asked for with
+/// `--names=gemini` (`None`: the registry's). A flag it does not know is a
+/// misuse, not something to ignore.
+pub fn parse_launch(args: &[OsString]) -> Option<(PathBuf, Option<&'static str>)> {
+    match args {
+        [socket, flag] => {
+            let names = match flag.to_str()?.strip_prefix("--names=")? {
+                n if n == NAMES_GEMINI => NAMES_GEMINI,
+                _ => return None,
+            };
+            Some((parse_args(std::slice::from_ref(socket))?, Some(names)))
+        }
+        _ => Some((parse_args(args)?, None)),
     }
 }
 
@@ -236,7 +256,7 @@ pub fn main(args: &[OsString]) -> i32 {
 
 /// Connects to the socket in `args` and relays stdin/stdout through it.
 pub fn run(args: &[OsString], token: Option<&str>) -> Result<(), Failure> {
-    let socket = parse_args(args).ok_or(Failure::Usage)?;
+    let (socket, names) = parse_launch(args).ok_or(Failure::Usage)?;
     let token = token.filter(|t| !t.is_empty()).ok_or(Failure::NoToken)?;
     if !token_shaped(token) {
         return Err(Failure::BadToken);
@@ -248,7 +268,15 @@ pub fn run(args: &[OsString], token: Option<&str>) -> Result<(), Failure> {
     if peer_uid(&sock).map_err(|_| Failure::Untrusted)? != euid() {
         return Err(Failure::Untrusted);
     }
-    serve(sock, token, HANDSHAKE_WAIT, io::stdin(), io::stdout())
+    serve_named(
+        sock,
+        token,
+        names,
+        HANDSHAKE_WAIT,
+        DRAIN_GRACE,
+        io::stdin(),
+        io::stdout(),
+    )
 }
 
 /// One line read with a cap, as bytes: the shim forwards without judging.
@@ -359,10 +387,14 @@ fn handshake(
     sock: &UnixStream,
     reader: &mut impl BufRead,
     token: &str,
+    names: Option<&str>,
     wait: Duration,
 ) -> Result<(), Failure> {
     let deadline = Instant::now() + wait;
-    let hello = serde_json::json!({"lazarobox": 1, "token": token});
+    let mut hello = serde_json::json!({"lazarobox": 1, "token": token});
+    if let Some(names) = names {
+        hello["names"] = names.into();
+    }
     let mut line = hello.to_string();
     line.push('\n');
     sock.set_write_timeout(Some(wait.max(Duration::from_millis(1))))
@@ -504,8 +536,26 @@ where
     I: Read + Send + 'static,
     O: Write + Send + 'static,
 {
+    serve_named(sock, token, None, wait, grace, input, output)
+}
+
+/// [`serve_with`] asking the session, in the handshake, for the tool names of
+/// an engine (`--names=`, see [`parse_launch`]).
+pub fn serve_named<I, O>(
+    sock: UnixStream,
+    token: &str,
+    names: Option<&str>,
+    wait: Duration,
+    grace: Duration,
+    input: I,
+    output: O,
+) -> Result<(), Failure>
+where
+    I: Read + Send + 'static,
+    O: Write + Send + 'static,
+{
     let mut from_app = BufReader::new(sock.try_clone().map_err(Failure::Connect)?);
-    handshake(&sock, &mut from_app, token, wait)?;
+    handshake(&sock, &mut from_app, token, names, wait)?;
 
     let out = Shared(Arc::new(Mutex::new(output)));
     let (done, ended) = mpsc::channel::<End>();

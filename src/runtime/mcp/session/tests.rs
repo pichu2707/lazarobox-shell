@@ -389,6 +389,46 @@ async fn the_session_lists_exactly_the_built_ins_of_its_set() {
     assert_eq!(listed(&mut c).await, want);
 }
 
+// gemini hides `read_file` and `write_file` under their own names (its policy
+// denies its built-ins of those names), so its shim asks for other names in
+// the handshake; any other connection keeps ours.
+#[tokio::test]
+async fn a_connection_that_asks_for_the_gemini_names_gets_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut hub = hub(tmp.path());
+    let fake = Arc::new(Fake::default());
+    let s = hub
+        .open(pane(1), fake.clone(), Slot::default(), FamilySet::ALL)
+        .unwrap();
+    let mut c = connect(&s.socket).await;
+    let hello = json!({"lazarobox": 1, "token": s.token.reveal(), "names": "gemini"});
+    send(&mut c, &hello.to_string()).await;
+    assert_eq!(recv(&mut c).await, Some(json!({"ok": true})));
+    send(
+        &mut c,
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+    )
+    .await;
+    assert!(recv(&mut c).await.unwrap()["result"].is_object());
+    let names = listed(&mut c).await;
+    assert!(names.contains(&"write_text_file".to_owned()), "{names:?}");
+    assert!(names.contains(&"read_text_file".to_owned()), "{names:?}");
+    assert!(!names.contains(&"write_file".to_owned()), "{names:?}");
+    assert!(!names.contains(&"read_file".to_owned()), "{names:?}");
+
+    // Another connection of the same session keeps the names of the registry.
+    let mut plain = ready(&s).await;
+    let names = listed(&mut plain).await;
+    assert!(names.contains(&"write_file".to_owned()), "{names:?}");
+    assert!(names.contains(&"read_file".to_owned()), "{names:?}");
+
+    // An unknown set of names is refused like a bad handshake.
+    let mut bad = connect(&s.socket).await;
+    let hello = json!({"lazarobox": 1, "token": s.token.reveal(), "names": "x"});
+    send(&mut bad, &hello.to_string()).await;
+    assert_eq!(recv(&mut bad).await, None);
+}
+
 #[tokio::test]
 async fn an_oversize_line_gets_the_error_and_the_connection_keeps_serving() {
     let tmp = tempfile::tempdir().unwrap();
