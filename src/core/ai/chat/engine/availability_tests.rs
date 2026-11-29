@@ -914,3 +914,26 @@ fn local_only_refuses_a_remote_model_assigned_without_its_latest_tag_or_in_anoth
         );
     }
 }
+
+#[test]
+fn the_refusal_check_is_one_function_for_availability_and_work_in_flight() {
+    let on = local_only_cfg(Task::Chat, Some("ollama"), Some("llama3:8b"));
+    for (engine, model, refused) in [
+        ("claude", None, true),
+        ("opencode", Some("m"), true),
+        ("ollama", Some("gpt-oss:120b-cloud"), true),
+        ("ollama", Some("GPT-OSS:Cloud"), true),
+        ("ollama", Some("llama3:8b"), false),
+        ("ollama", None, false),
+        ("ollama", Some(""), false),
+        ("llamacpp", Some("x-cloud.gguf"), false),
+    ] {
+        assert_eq!(
+            refused_by_local_only(&on, None, engine, model),
+            refused,
+            "{engine} {model:?}"
+        );
+    }
+    let off = AiConfig::default();
+    assert!(!refused_by_local_only(&off, None, "claude", None));
+}

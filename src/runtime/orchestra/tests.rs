@@ -874,6 +874,35 @@ async fn a_cancelled_worker_sends_its_usage_partial() {
     assert!(records[0].partial);
 }
 
+// local-only-mode [S4]: a worker stopped by the switch ends cancelled and the
+// transcript says why; one that already ended is left alone and says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_worker_stopped_by_local_only_is_cancelled_and_says_why() {
+    let mut lab = lab(Script::UsedThenHang);
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    lab.manager.stop_worker(pane(), run, WorkerId(1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let notices = |lab: &mut Lab| {
+        lab.sent()
+            .into_iter()
+            .filter(|e| matches!(e, OrchestraEvent::Notice { text } if text == "worker 1: stopped: local only is on"))
+            .count()
+    };
+    assert_eq!(notices(&mut lab), 1);
+    lab.manager.stop_worker(pane(), run, WorkerId(1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        notices(&mut lab),
+        1,
+        "a worker that ended says nothing again"
+    );
+}
+
 /// The nonce of a wrapped text.
 fn nonce_of(text: &str) -> String {
     let start = text.find("id=\"").unwrap() + 4;

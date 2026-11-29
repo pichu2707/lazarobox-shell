@@ -1071,6 +1071,23 @@ impl ChatState {
             .collect()
     }
 
+    /// The workers of the live run that have not ended, with the engine and
+    /// model their rows show.
+    pub fn live_worker_targets(&self) -> Vec<(WorkerId, String, Option<String>)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Worker(row)
+                    if self.orch_run == Some(row.run)
+                        && matches!(row.status, WorkerStatus::Queued | WorkerStatus::Running) =>
+                {
+                    Some((row.id, row.engine.clone(), row.model.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Arms the second-Ctrl+C escalation until `until`.
     pub fn arm_cancel(&mut self, until: Option<Instant>) {
         self.cancel_armed = until;

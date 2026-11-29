@@ -1244,6 +1244,19 @@ impl Chats {
         }
     }
 
+    /// Local only was turned on: stops a worker whose engine is now refused
+    /// (`RunManager::stop_worker`).
+    pub fn stop_worker(
+        &self,
+        pane: PaneId,
+        run: RunId,
+        worker: crate::core::ai::orchestra::WorkerId,
+    ) {
+        if let Some(orchestra) = &self.orchestra {
+            orchestra.stop_worker(pane, run, worker);
+        }
+    }
+
     /// Stops every turn and waits, up to `bound`, until each adapter has been
     /// dropped (its sockets closed, its process groups killed).
     pub async fn shutdown(&mut self, bound: Duration) {

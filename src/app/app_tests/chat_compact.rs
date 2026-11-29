@@ -44,7 +44,11 @@ fn app(memory: bool, summarize: Option<&str>) -> App {
         engines: vec![EngineState {
             id: "ollama",
             status: Status::Available,
-            models: vec!["llama3:8b".to_owned(), "tiny".to_owned()],
+            models: vec![
+                "llama3:8b".to_owned(),
+                "tiny".to_owned(),
+                "gpt-oss:120b-cloud".to_owned(),
+            ],
             version: None,
             model_labels: Vec::new(),
             diagnostics: Default::default(),
@@ -759,4 +763,40 @@ fn local_only_refuses_a_cloud_summarize_engine_and_starts_no_run() {
         let (end, _) = exchange(&mut a, 1_000);
         assert!(compaction_of(&end).is_none(), "{end:?}");
     }
+}
+
+fn save_local_only(a: &mut App) -> Vec<Effect> {
+    let mut draft = a.ai.clone();
+    draft.set_local_only(true);
+    a.menu = Some(MenuState::open(&a.config).with_ai(draft, a.engines.clone()));
+    a.input = InputMode::Menu;
+    a.update(AppEvent::ConfigSaved)
+}
+
+// local-only-mode, Turning it on stops cloud work in flight [S4].
+#[test]
+fn turning_local_only_on_stops_a_compaction_run_on_a_cloud_model() {
+    let mut a = app(true, Some("gpt-oss:120b-cloud"));
+    until_compaction(&mut a);
+    let effects = save_local_only(&mut a);
+    assert!(
+        effects.contains(&Effect::ChatCompactCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert!(chat_of(&a).entries().iter().any(
+        |e| matches!(e, Entry::System(s) if s == "local only is on: the ollama turn was stopped")
+    ));
+    // Nothing is left running: a second save asks for no second cancel.
+    assert!(!save_local_only(&mut a).contains(&Effect::ChatCompactCancel(chat_id())));
+}
+
+#[test]
+fn turning_local_only_on_leaves_a_local_compaction_run_going() {
+    let mut a = app(true, Some("tiny"));
+    until_compaction(&mut a);
+    let effects = save_local_only(&mut a);
+    assert!(
+        !effects.contains(&Effect::ChatCompactCancel(chat_id())),
+        "{effects:?}"
+    );
 }

@@ -2114,6 +2114,11 @@ impl Panes {
                         }
                     }
                 }
+                Effect::OrchStopWorker { pane, run, worker } => {
+                    if let Some(chats) = self.chats.as_ref() {
+                        chats.stop_worker(pane, run, worker);
+                    }
+                }
                 // Both return at once; the answer lands on a waiting call, or
                 // on nothing when the call is over.
                 Effect::ToolDecision {

@@ -11,7 +11,7 @@ use crate::core::ai::{
     tools::registry::Family,
 };
 
-fn assign(ai: &mut AiConfig, task: Task, engine: &str, model: Option<&str>) {
+pub(super) fn assign(ai: &mut AiConfig, task: Task, engine: &str, model: Option<&str>) {
     ai.set(
         task,
         Assignment {

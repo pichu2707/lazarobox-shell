@@ -145,6 +145,22 @@ impl Compaction {
 }
 
 impl ChatState {
+    /// The engine and model of the compaction run in flight.
+    pub fn compaction_target(&self) -> Option<(&str, Option<&str>)> {
+        self.compaction.run.as_ref()?;
+        let run = self.side_run.as_ref()?;
+        Some((run.engine(), run.model()))
+    }
+
+    /// Drops the compaction run in flight (local-only mode stopped its
+    /// engine); the truncation marker stands. Anything the engine still sends
+    /// belongs to a turn nobody awaits.
+    pub fn stop_compaction(&mut self) {
+        self.compaction.cancel();
+        self.end_side_run(true);
+        self.turn += 1;
+    }
+
     /// The block of the rolling summary, when there is one.
     pub fn summary_block(&self) -> Option<String> {
         block(self.compaction.summary.as_deref()?)

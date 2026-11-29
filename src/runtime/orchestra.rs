@@ -1740,6 +1740,22 @@ impl RunManager {
         cancelled.unwrap_or_else(|| error(ENDED))
     }
 
+    /// Local only was turned on and the engine of worker `id` is refused: it
+    /// is cancelled like any worker and the transcript says why. One that
+    /// already ended is left as it was and says nothing.
+    pub fn stop_worker(self: &Arc<Self>, pane: PaneId, run: RunId, id: WorkerId) {
+        if self.cancel_worker(pane, run, id).is_error {
+            return;
+        }
+        let ended = self.on_run(pane, run, |live| {
+            live.run.status(id) == Some(WorkerStatus::Cancelled)
+        });
+        if ended == Some(true) {
+            let text = format!("worker {}: stopped: local only is on", id.0);
+            self.send(pane, OrchestraEvent::Notice { text });
+        }
+    }
+
     /// Brings the app and the processes in line with the run after a change:
     /// a row (and a log line) for each worker whose status moved, a turn for
     /// each worker that now runs, the alert of a new failure, and a wake-up

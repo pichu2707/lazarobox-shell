@@ -77,6 +77,7 @@ mod hub;
 mod install;
 mod links;
 mod local_memory;
+mod local_only;
 mod model_delete;
 mod notes;
 mod offer;
@@ -562,6 +563,14 @@ pub enum Effect {
     /// `run` and nothing else. A worker that ended meanwhile is a no-op; its
     /// row events (and `withdraw_worker`) do the rest.
     OrchCancelWorker {
+        pane: PaneId,
+        run: RunId,
+        worker: crate::core::ai::orchestra::WorkerId,
+    },
+    /// Local only was turned on: cancels worker `worker` of run `run` of
+    /// `pane`, whose engine is now refused, and says why in the transcript.
+    /// Like `OrchCancelWorker`, a worker that ended meanwhile is a no-op.
+    OrchStopWorker {
         pane: PaneId,
         run: RunId,
         worker: crate::core::ai::orchestra::WorkerId,
@@ -2651,12 +2660,14 @@ impl App {
         let mut saved_over = None;
         let mut stop_download = false;
         let mut lowered = Vec::new();
+        let mut turned_on = false;
         if let Some(menu) = self.menu.take() {
             // The wizard goes with the menu: its download must not run on.
             stop_download = menu.install_downloading();
             match outcome {
                 Outcome::Reverted => self.config = menu.original(),
                 Outcome::Saved => {
+                    let was_local_only = self.ai.local_only();
                     saved_over =
                         Some((self.ai.managed().cloned(), self.ai.managed_options().idle()));
                     let github = self.ai.toggle(crate::core::ai::config::ToolToggle::Github);
@@ -2674,6 +2685,7 @@ impl App {
                             }
                         }
                     }
+                    turned_on = !was_local_only && self.ai.local_only();
                     // Turning the saved toggle off takes the tools from every chat.
                     if github && !self.ai.toggle(crate::core::ai::config::ToolToggle::Github) {
                         self.end_all_grants(github::TOGGLE_ENDED);
@@ -2690,6 +2702,9 @@ impl App {
         // The forced tab bar goes away with the menu, whatever the outcome.
         let mut effects = self.apply_config();
         effects.extend(lowered);
+        if turned_on {
+            effects.extend(self.stop_cloud_work());
+        }
         effects.extend(self.sync_tools());
         if stop_download {
             effects.push(Effect::Install(InstallAsk::Cancel));
@@ -9563,6 +9578,7 @@ mod app_tests {
 
     /// Rolling compaction of the history (chat-memory S3, S4, S8).
     mod chat_compact;
+    mod local_only_flight;
 
     /// Usage rows and the notice for a lost one (ai-cost 1b).
     mod chat_usage;
