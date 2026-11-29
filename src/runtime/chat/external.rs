@@ -120,11 +120,25 @@ impl Externals {
 
     /// Takes the set of `pane` out, to stop it, and marks the pane so that a
     /// start still in flight for it is stopped when it finishes.
+    /// What the chat was told about refused servers is kept: it goes only
+    /// with [`Externals::forget_refusals`].
     pub fn retire(&self, pane: PaneId) -> Option<Arc<ExternalSet>> {
+        self.take_running(pane).map(|(_, set)| set)
+    }
+
+    /// [`Externals::retire`], with the list the set was started for.
+    fn take_running(&self, pane: PaneId) -> Option<Running> {
         let mut state = self.sets.lock().ok()?;
         *state.epochs.entry(pane).or_default() += 1;
-        state.refused.remove(&pane);
-        state.running.remove(&pane).map(|(_, set)| set)
+        state.running.remove(&pane)
+    }
+
+    /// The chat of `pane` closed, or local-only mode went off: what it was
+    /// told about refused servers is not true any more.
+    pub fn forget_refusals(&self, pane: PaneId) {
+        if let Ok(mut state) = self.sets.lock() {
+            state.refused.remove(&pane);
+        }
     }
 
     /// Whether `names`, what local-only mode refuses for `pane`, differ from
@@ -139,8 +153,7 @@ impl Externals {
             .map_or(!names.is_empty(), |t| t != names)
     }
 
-    /// Remembers what `pane`'s chat was told. Called after any `retire`,
-    /// which forgets it.
+    /// Remembers what `pane`'s chat was told.
     fn store_refused(&self, pane: PaneId, names: Vec<String>) {
         if let Ok(mut state) = self.sets.lock() {
             if names.is_empty() {
@@ -160,13 +173,16 @@ impl Externals {
     }
 
     /// The set of `pane` for `active`: the running one, or a new one (the old
-    /// one stops) announced to the chat through `events`.
+    /// one stops) announced to the chat through `events`. When `active` is
+    /// only some of what runs (local-only mode came on), the others stop and
+    /// those that stay keep their processes. The flag says whether the set
+    /// is kept for the chat: `false` when the chat closed meanwhile.
     async fn set_for(
         &self,
         pane: PaneId,
         active: Vec<McpServer>,
         events: &mpsc::Sender<StreamEvent>,
-    ) -> Arc<ExternalSet> {
+    ) -> (Arc<ExternalSet>, bool) {
         let running = self.sets.lock().ok().and_then(|state| {
             state
                 .running
@@ -175,12 +191,46 @@ impl Externals {
                 .map(|(_, set)| set.clone())
         });
         if let Some(set) = running {
-            return set;
+            return (set, true);
         }
-        if let Some(old) = self.retire(pane) {
-            old.shutdown().await;
-        }
+        let old = self.take_running(pane);
         let epoch = self.sets.lock().map_or(0, |state| state.epoch(pane));
+        let (set, problems, fresh) = match old {
+            Some((list, old)) if active.iter().all(|server| list.contains(server)) => {
+                (Arc::new(old.narrowed(&active).await), Vec::new(), false)
+            }
+            old => {
+                if let Some((_, old)) = old {
+                    old.shutdown().await;
+                }
+                let (set, problems) = self.start_set(&active).await;
+                (set, problems, true)
+            }
+        };
+        let kept = self.sets.lock().is_ok_and(|mut state| {
+            let open = state.epoch(pane) == epoch;
+            if open {
+                state.running.insert(pane, (active, set.clone()));
+            }
+            open
+        });
+        if !kept {
+            // The chat closed while the servers were starting: nobody owns
+            // them. The turn goes on without them (its calls are refused).
+            set.shutdown().await;
+            return (set, false);
+        }
+        if fresh {
+            let problems = problems.into_iter().map(|p| format!("mcp: {p}"));
+            for line in problems.chain(set.announcements()) {
+                let _ = events.send(StreamEvent::Notice(line)).await;
+            }
+        }
+        (set, true)
+    }
+
+    /// Starts `active` and the `secrets.toml` problems of that start.
+    async fn start_set(&self, active: &[McpServer]) -> (Arc<ExternalSet>, Vec<String>) {
         // Read again on every start, off the UI thread, so an edit applies
         // at the next start. A read that panicked uses no value and says
         // so, like a file that cannot be read.
@@ -196,25 +246,8 @@ impl Externals {
             )
             .await,
         );
-        let kept = self.sets.lock().is_ok_and(|mut state| {
-            let open = state.epoch(pane) == epoch;
-            if open {
-                state.running.insert(pane, (active, set.clone()));
-            }
-            open
-        });
-        if !kept {
-            // The chat closed while the servers were starting: nobody owns
-            // them. The turn goes on without them (its calls are refused).
-            set.shutdown().await;
-            return set;
-        }
         // The problems name at most a table and a key, never a value.
-        let problems = loaded.problems.iter().map(|p| format!("mcp: {p}"));
-        for line in problems.chain(set.announcements()) {
-            let _ = events.send(StreamEvent::Notice(line)).await;
-        }
-        set
+        (set, loaded.problems)
     }
 }
 
@@ -241,12 +274,20 @@ impl Start {
         let mut active = active_servers(&self.externals.list, origin.as_deref());
         // In the mode, only what the user declared local starts (Q3 b); the
         // claim is theirs and is not checked.
-        let mut refused = Vec::new();
+        let mut refused: Vec<String> = Vec::new();
         if self.local_only {
             let (kept, left): (Vec<McpServer>, Vec<McpServer>) =
                 active.into_iter().partition(|server| server.local);
             active = kept;
-            refused = left.into_iter().map(|server| server.name).collect();
+            for server in left {
+                // Two entries of one name are one notice.
+                if !refused.contains(&server.name) {
+                    refused.push(server.name);
+                }
+            }
+        } else {
+            // The mode is off: a later turn with it on says it all again.
+            self.externals.forget_refusals(pane);
         }
         let fresh = self.externals.refusal_is_new(pane, &refused);
         let notices = if fresh {
@@ -259,17 +300,13 @@ impl Start {
             if let Some(old) = self.externals.retire(pane) {
                 old.shutdown().await;
             }
-            self.externals.store_refused(pane, refused);
-            for line in notices {
-                let _ = events.send(StreamEvent::Notice(line)).await;
-            }
+            self.tell(pane, refused, notices, events).await;
             let _ = events.send(StreamEvent::ExternalTools(0)).await;
             return;
         }
-        let set = self.externals.set_for(pane, active, events).await;
-        self.externals.store_refused(pane, refused);
-        for line in notices {
-            let _ = events.send(StreamEvent::Notice(line)).await;
+        let (set, kept) = self.externals.set_for(pane, active, events).await;
+        if kept {
+            self.tell(pane, refused, notices, events).await;
         }
         **external = set.qualified().clone();
         // The app reserves them for the next turn and corrects this fill.
@@ -277,17 +314,29 @@ impl Start {
         let _ = events.send(StreamEvent::ExternalTools(tokens)).await;
         let _ = self.slot.set(set);
     }
+
+    /// Says `notices` to the chat and only then remembers that `refused` was
+    /// told: a notice that did not get out is sent again at the next turn.
+    async fn tell(
+        &self,
+        pane: PaneId,
+        refused: Vec<String>,
+        notices: Vec<String>,
+        events: &mpsc::Sender<StreamEvent>,
+    ) {
+        for line in notices {
+            if events.send(StreamEvent::Notice(line)).await.is_err() {
+                return;
+            }
+        }
+        self.externals.store_refused(pane, refused);
+    }
 }
 
 /// The notice of each server that local-only mode did not start.
 fn refusal_notices(names: &[String]) -> Vec<String> {
     names
         .iter()
-        .map(|name| {
-            format!(
-                "{name}: MCP server not started: local only is on \
-                 (set local = true on its entry if it never calls out)"
-            )
-        })
+        .map(|name| crate::core::ai::config::mcp_refused_local_only(name))
         .collect()
 }

@@ -656,9 +656,8 @@ async fn a_call_to_a_cloud_server_is_refused_while_local_only_is_on() {
         let lab = lab();
         let mut server = lab.server("fake", "echo", "pong");
         server.local = local;
-        let set = Arc::new(
-            ExternalSet::start(&[&server], &lab.home, host_env, timeouts(WAIT)).await,
-        );
+        let set =
+            Arc::new(ExternalSet::start(&[&server], &lab.home, host_env, timeouts(WAIT)).await);
         let (tx, mut rx) = mpsc::channel(32);
         let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
         scope.approver = Scripted::new(Decision::Sent);
@@ -671,7 +670,8 @@ async fn a_call_to_a_cloud_server_is_refused_while_local_only_is_on() {
         assert_eq!(sent, !refused, "the server saw the call: {sent}");
         if refused {
             assert!(
-                out.text.contains("fake: MCP server not called: local only is on"),
+                out.text
+                    .contains("fake: MCP server not called: local only is on"),
                 "{}",
                 out.text
             );

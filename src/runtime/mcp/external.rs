@@ -33,6 +33,7 @@ use crate::core::ai::{
     mcp_catalog::{admits, gsc, is_catalog_server, link, unasked},
     mcp_secrets::{Secrets, redact_list, redact_values},
     sanitize::clean,
+    tools::ExternalTool,
     tools::servers::{Qualified, qualify},
 };
 
@@ -258,6 +259,79 @@ impl ExternalSet {
                 text: NOT_AVAILABLE.to_owned(),
                 is_error: true,
             },
+        }
+    }
+
+    /// A set of just the servers of `keep` that run here: they keep their
+    /// processes, moved over; every other server of this set stops. This set
+    /// can no longer call anything. A server that cannot be taken in time
+    /// (a call still holds it) is left out and said.
+    pub async fn narrowed(&self, keep: &[McpServer]) -> Self {
+        let mut clients = Vec::new();
+        let mut servers = Vec::new();
+        let mut unavailable = Vec::new();
+        let mut stop = Vec::new();
+        for ((name, slot), server) in self.clients.iter().zip(&self.servers) {
+            let taken = match timeout(STOP_WAIT, slot.lock()).await {
+                Ok(mut guard) => guard.take(),
+                Err(_) => None,
+            };
+            match (keep.contains(server), taken) {
+                (true, Some(client)) => {
+                    clients.push((name.clone(), Mutex::new(Some(client))));
+                    servers.push(server.clone());
+                }
+                (true, None) => {
+                    unavailable.push(format!("mcp: {name} unavailable: it was busy"));
+                }
+                (false, Some(client)) => stop.push(client),
+                (false, None) => {}
+            }
+        }
+        join_all(stop.into_iter().map(McpClient::shutdown)).await;
+        let owned: Vec<String> = clients.iter().map(|(name, _)| name.clone()).collect();
+        let listed: Vec<(&str, Vec<ExternalTool>)> = owned
+            .iter()
+            .map(|name| {
+                let tools = (self.qualified.tools.iter())
+                    .filter(|t| &t.server == name)
+                    .map(|t| ExternalTool {
+                        name: t.raw.clone(),
+                        ..t.tool.clone()
+                    })
+                    .collect();
+                (name.as_str(), tools)
+            })
+            .collect();
+        let pairs: Vec<(&str, &[ExternalTool])> = listed
+            .iter()
+            .map(|(name, tools)| (*name, tools.as_slice()))
+            .collect();
+        let mut qualified = qualify(&pairs);
+        qualified.dropped = (self.qualified.dropped.iter())
+            .filter(|d| {
+                owned.contains(&d.server) && d.kept.as_ref().is_none_or(|(s, _)| owned.contains(s))
+            })
+            .cloned()
+            .collect();
+        // What failed to start stays failed (it is not retried), but a line
+        // about a server that is gone from the list would only confuse.
+        let wanted: Vec<String> = keep.iter().map(|s| clean(&s.name)).collect();
+        unavailable.extend(
+            self.unavailable
+                .iter()
+                .filter(|line| {
+                    wanted
+                        .iter()
+                        .any(|name| line.starts_with(&format!("mcp: {name} unavailable: ")))
+                })
+                .cloned(),
+        );
+        Self {
+            clients,
+            qualified,
+            servers,
+            unavailable,
         }
     }
 

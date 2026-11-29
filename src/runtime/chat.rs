@@ -1082,6 +1082,7 @@ impl Chats {
     pub fn end_session(&mut self, pane: PaneId) {
         self.waits.end_pane(pane);
         self.stop_servers(pane);
+        self.externals.forget_refusals(pane);
         if let Some(tooling) = self.tooling.as_mut() {
             if let Some(hub) = tooling.hub.as_mut() {
                 hub.close(pane);

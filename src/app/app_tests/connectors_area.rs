@@ -880,7 +880,10 @@ fn local_only_refuses_the_probe_of_a_cloud_server_with_a_notice() {
     a.ai.set_local_only(true);
     tap(&mut a, key('p'));
     let run = tap(&mut a, key('y'));
-    assert!(!run.iter().any(|e| matches!(e, Effect::McpProbe(..))), "{run:?}");
+    assert!(
+        !run.iter().any(|e| matches!(e, Effect::McpProbe(..))),
+        "{run:?}"
+    );
     assert_eq!(a.mcp_probe("clarity").unwrap().lines, [refusal("clarity")]);
     assert!(matches!(
         a.menu().unwrap().footer(),
@@ -912,7 +915,10 @@ fn local_only_refuses_the_google_link_with_a_notice() {
     a.ai.set_local_only(true);
     tap(&mut a, key('g'));
     let run = tap(&mut a, key('y'));
-    assert!(!run.iter().any(|e| matches!(e, Effect::LinkGoogle { .. })), "{run:?}");
+    assert!(
+        !run.iter().any(|e| matches!(e, Effect::LinkGoogle { .. })),
+        "{run:?}"
+    );
     assert_eq!(hint_of(&a), refusal("google"));
     assert!(!a.menu().unwrap().link_running());
 }

@@ -257,11 +257,84 @@ async fn local_only_with_no_local_server_starts_none_and_says_so_once() {
     assert_eq!(server_pid(&lab, "ga4"), None);
     chats.send(pane(1), 2, turn_local(true));
     assert!(notices(&mut rx).await.is_empty(), "once per set");
-    // A turn without tools ends the set: the next one says it again.
-    chats.send(pane(1), 3, request(""));
+    // A turn without tools stops the servers but not what the chat was told:
+    // the next turn with tools does not say it again.
+    let mut off = request("");
+    off.local_only = true;
+    chats.send(pane(1), 3, off);
     notices(&mut rx).await;
     chats.send(pane(1), 4, turn_local(true));
+    assert!(
+        notices(&mut rx).await.is_empty(),
+        "not after a tools-off turn"
+    );
+    // Closing the chat forgets it.
+    chats.end_session(pane(1));
+    chats.send(pane(1), 5, turn_local(true));
     assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
+    // So does a turn while the mode is off.
+    chats.send(pane(1), 6, turn_local(false));
+    notices(&mut rx).await;
+    chats.send(pane(1), 7, turn_local(true));
+    assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
+}
+
+#[tokio::test]
+async fn turning_local_only_on_keeps_the_local_server_running() {
+    let lab = lab();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut fs = lab.fake.server("fs", "search", "found");
+    fs.local = true;
+    let servers = vec![fs, lab.fake.server("ga4", "report", "rows")];
+    let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
+    chats.send(pane(1), 1, turn_local(false));
+    notices(&mut rx).await;
+    let fs_pid = server_pid(&lab, "fs").expect("fs started");
+    let ga4_pid = server_pid(&lab, "ga4").expect("ga4 started");
+    chats.send(pane(1), 2, turn_local(true));
+    assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
+    assert!(gone(ga4_pid).await, "the cloud server stops");
+    assert_eq!(server_pid(&lab, "fs"), Some(fs_pid), "fs was not restarted");
+    assert!(!crate::runtime::proc::stopped(fs_pid), "fs still runs");
+    assert_eq!(external_names(&seen.lock().unwrap()[1]), ["fs__search"]);
+    chats.end_session(pane(1));
+    assert!(gone(fs_pid).await);
+}
+
+#[tokio::test]
+async fn a_duplicate_server_name_is_refused_in_one_notice() {
+    let lab = lab();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let servers = vec![
+        lab.fake.server("ga4", "report", "rows"),
+        lab.fake.server("ga4", "report", "rows"),
+    ];
+    let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
+    chats.send(pane(1), 1, turn_local(true));
+    assert_eq!(notices(&mut rx).await, [refusal("ga4")]);
+}
+
+#[tokio::test]
+async fn a_notice_that_was_not_delivered_is_not_marked_as_told() {
+    let lab = lab();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let servers = vec![lab.fake.server("ga4", "report", "rows")];
+    let (chats, _rx) = open_chats(&lab, recording(&seen), servers);
+    let mut req = turn_local(true);
+    let start = chats.externals.start_for(Default::default(), &req).unwrap();
+    let (tx, rx) = mpsc::channel(8);
+    drop(rx);
+    start.run(pane(1), &mut req.tools, &tx).await;
+    let (tx, mut rx) = mpsc::channel(8);
+    start.run(pane(1), &mut req.tools, &tx).await;
+    drop(tx);
+    let mut lines = Vec::new();
+    while let Some(event) = rx.recv().await {
+        if let StreamEvent::Notice(line) = event {
+            lines.push(line);
+        }
+    }
+    assert_eq!(lines, [refusal("ga4")], "the lost notice is sent again");
 }
 
 #[tokio::test]
