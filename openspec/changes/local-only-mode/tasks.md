@@ -16,11 +16,11 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## S2 Menu row, task-row marks, picker — 150-230 lines
 
-- [ ] 2.1 RED/GREEN: `Local only` row, last on the Models tab; toggle, Esc, save writes only `ai.local_only`; not shown without the AI section (config-menu, Local only row).
-- [ ] 2.2 RED/GREEN: MODIFIED Sections and items are data, Navigation, Models tab: descriptor integrity, nine presses wrap, `Local only` `off` in the rendered tab.
-- [ ] 2.3 RED/GREEN: task-row mark ` · off: local only` for refused effective engines, following the draft (`task_label`, src/core/ai/picker.rs:650-656).
-- [ ] 2.4 RED/GREEN: picker hides cloud CLIs (src/core/ai/picker.rs:239-251, 265-277) and adds the disabled note row `cloud engines hidden: local only is on` (local-only-mode, The pickers show no cloud engine).
-- [ ] 2.5 Docs: README menu section names the row; CHANGELOG.
+- [x] 2.1 RED/GREEN: `Local only` row, last on the Models tab; toggle, Esc, save writes only `ai.local_only`; not shown without the AI section (config-menu, Local only row).
+- [x] 2.2 RED/GREEN: MODIFIED Sections and items are data, Navigation, Models tab: descriptor integrity, nine presses wrap, `Local only` `off` in the rendered tab.
+- [x] 2.3 RED/GREEN: task-row mark ` · off: local only` for refused effective engines, following the draft (`task_label`, src/core/ai/picker.rs:650-656).
+- [x] 2.4 RED/GREEN: picker hides cloud CLIs (src/core/ai/picker.rs:239-251, 265-277) and adds the disabled note row `cloud engines hidden: local only is on` (local-only-mode, The pickers show no cloud engine).
+- [x] 2.5 Docs: README menu section names the row; CHANGELOG.
 
 ## S3 Ollama cloud models (Q1) — 80-140 lines
 
