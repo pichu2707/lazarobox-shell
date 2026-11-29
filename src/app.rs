@@ -2666,6 +2666,7 @@ impl App {
                         self.ai.local_only(),
                     ));
                     let github = self.ai.toggle(crate::core::ai::config::ToolToggle::Github);
+                    let was_local_only = self.ai.local_only();
                     let saved = write::GRANTS.map(|toggle| self.ai.toggle(toggle));
                     self.ai = menu.ai_draft();
                     // A saved Write or Exec toggle that changed makes its grant
@@ -2679,6 +2680,10 @@ impl App {
                                 self.end_all_auto_apply(&why);
                             }
                         }
+                    }
+                    // Turning local only on takes the GitHub tools from every chat.
+                    if !was_local_only && self.ai.local_only() {
+                        lowered.extend(self.local_only_turned_on(github));
                     }
                     // Turning the saved toggle off takes the tools from every chat.
                     if github && !self.ai.toggle(crate::core::ai::config::ToolToggle::Github) {
@@ -2708,6 +2713,10 @@ impl App {
             }
             if self.ai.local_only() != local_only {
                 effects.push(Effect::LocalOnly(self.ai.local_only()));
+                // The listings the mode hid come back.
+                if !self.ai.local_only() {
+                    effects.extend(self.request_detection());
+                }
             }
             effects.extend(self.start_managed(before.as_ref()));
         }
@@ -2718,6 +2727,12 @@ impl App {
     /// mode. The saved value is never rewritten.
     pub fn update_check_on(&self) -> bool {
         self.config.update_check && !self.ai.local_only()
+    }
+
+    /// Whether the start-up star check (it runs `gh api`) may run:
+    /// `[ui] star_notice` and not local-only mode.
+    pub fn star_check_on(&self) -> bool {
+        self.config.star_notice && !self.ai.local_only()
     }
 
     /// The start of the managed llama-server when the saved config turned it

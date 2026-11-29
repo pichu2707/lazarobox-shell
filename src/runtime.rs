@@ -458,7 +458,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         env::var_os("HOME").as_deref(),
     );
     tokio::spawn({
-        let enabled = app.config().star_notice;
+        let enabled = app.star_check_on();
         let (mark, db, path) = (star_mark.clone(), store_path.clone(), cli_env.path.clone());
         async move {
             let places = star::Places {

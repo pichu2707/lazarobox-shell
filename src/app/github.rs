@@ -24,6 +24,8 @@ pub(super) const TOOLS_ENDED: &str = "GitHub tools are off because tools were tu
 /// The system line of a grant that the saved toggle going off ended.
 pub(super) const TOGGLE_ENDED: &str =
     "GitHub tools are off because the GitHub toggle was turned off";
+/// The system line of a grant that turning local-only mode on ended.
+const LOCAL_ONLY_ENDED: &str = "GitHub tools are off because local only was turned on";
 const NO_ARGUMENTS: &str = "/github takes no arguments";
 const NO_FOLDER: &str = "/github refused: this chat has no folder";
 const CHECKING: &str = "checking origin...";
@@ -86,6 +88,34 @@ impl App {
         self.dirty = true;
     }
 
+    /// A save turned local-only mode on: the GitHub tools end the way a saved
+    /// toggle going off ends them. Grants end with a notice, the dialogs and
+    /// the probes go, and a chat that could call `gh` loses its tool session
+    /// and the ceiling of its orchestrated run (`github_was_saved`: the saved
+    /// toggle was on, so every chat offered the family).
+    pub(super) fn local_only_turned_on(&mut self, github_was_saved: bool) -> Vec<Effect> {
+        let ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        let mut effects = Vec::new();
+        for id in ids {
+            let affected = github_was_saved
+                || (self.panes.get(&id).and_then(PaneState::chat_state))
+                    .is_some_and(ChatState::github_granted);
+            self.withdraw_github_dialog(id, LOCAL_ONLY);
+            if !affected {
+                continue;
+            }
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+                && chat.take_tool_session()
+            {
+                effects.push(Effect::EndToolSession(id));
+            }
+            effects.extend(self.ceiling_effect(id));
+        }
+        self.end_all_grants(LOCAL_ONLY_ENDED);
+        self.github_probing.clear();
+        effects
+    }
+
     /// `/github` followed by text: says so and keeps the composer text.
     pub(super) fn github_refused(&mut self, id: PaneId) {
         if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
@@ -145,7 +175,9 @@ impl App {
     fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
         let granted = (self.panes.get(&id).and_then(PaneState::chat_state))
             .is_some_and(ChatState::github_granted);
-        if !self.ai.tools_enabled() {
+        if self.ai.local_only() {
+            Some(LOCAL_ONLY)
+        } else if !self.ai.tools_enabled() {
             Some(R_TOOLS_OFF)
         } else if self.orchestrating(id) {
             Some(R_ORCHESTRATING)

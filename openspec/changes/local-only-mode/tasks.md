@@ -45,7 +45,7 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 - [x] 5.3 RED/GREEN: detection skips the codex and claude listings (src/runtime/ai_detect.rs:873-885) and keeps the version probe; fake CLIs record their argv.
 - [x] 5.4 RED/GREEN: GitHub read tools not offered, `/github` refuses, GitHub row reads `off: local only`, `[ai.tools] github` kept.
 - [x] 5.5 RED/GREEN: user calls unchanged: Hugging Face, Ollama library and pull, llama-server install, Feedback send, opener, update install pane.
-- [x] 5.6 Docs: README "Sin telemetría" line (README.md:41) and the update section (README.md:450) say the mode turns the check off; "Tus datos" lists what stays.
+- [x] 5.6 Docs: README "No telemetry" line (README.md:43 and README.es.md:43, "Sin telemetría"), the Updates table row (README.md:450) and the update section (README.md:489-502, with the `r` footer texts) say the mode turns the check off; the star section (README.md:521-528) says it turns the star check off; the Tools tab paragraph (README.md:1120) names the GitHub row `off: local only`; "Tus datos" lists what stays.
 
 ## S6 MCP servers (Q3) — 120-180 lines
 

@@ -905,6 +905,10 @@ pub const TAB_BAR: usize = 1;
 const CAUTION: &str = "Can change files or run code";
 /// What the footer says on `r` while local-only mode is on.
 const UPDATES_OFF: &str = "update checks are off while local only is on";
+/// What the footer says on `r` when `[updates] check` is false.
+const CHECK_OFF: &str = "update checks are off";
+/// What the footer says on `r` while the mode is saved on and the draft is off.
+const UPDATES_OFF_UNTIL_SAVE: &str = "update checks stay off until you save: local only is on now";
 /// The end of the Updates value while local-only mode is on.
 const UPDATES_OFF_SUFFIX: &str = " · checks off: local only";
 
@@ -1866,23 +1870,36 @@ impl MenuState {
     /// Whether `r` may ask for a check: update checks are on and nothing was
     /// installed in this run (the running binary is already the old one).
     fn can_check_update(&self) -> bool {
-        self.original.update_check && !self.local_only() && self.installed.is_none()
+        self.original.update_check && !self.local_only_saved() && self.installed.is_none()
     }
 
-    /// Whether local-only mode is on, saved or in the draft: the update
-    /// checks stay off until a save turns the mode off, and the GitHub row
-    /// follows the draft like the task rows.
-    fn local_only(&self) -> bool {
+    /// Whether local-only mode is on in the saved config: it alone gates the
+    /// actual action of `r`.
+    fn local_only_saved(&self) -> bool {
         self.ai
             .as_ref()
-            .is_some_and(|ai| ai.original().local_only() || ai.draft().local_only())
+            .is_some_and(|ai| ai.original().local_only())
+    }
+
+    /// Whether local-only mode is on in the draft: the display and the
+    /// notices follow it, like the task rows.
+    fn local_only(&self) -> bool {
+        self.ai.as_ref().is_some_and(|ai| ai.draft().local_only())
     }
 
     /// `r` on the Updates row: one check at a time.
     fn check_update(&mut self, repeat: bool) -> MenuCommand {
         if repeat || self.checking_update || !self.can_check_update() {
-            if !repeat && self.local_only() && self.original.update_check {
-                self.notice = Some(UPDATES_OFF.to_owned());
+            // Never silent: say why no check starts.
+            if !repeat && !self.checking_update && self.installed.is_none() {
+                let why = if !self.original.update_check {
+                    CHECK_OFF
+                } else if self.local_only() {
+                    UPDATES_OFF
+                } else {
+                    UPDATES_OFF_UNTIL_SAVE
+                };
+                self.notice = Some(why.to_owned());
             }
             return MenuCommand::None;
         }
@@ -2394,7 +2411,7 @@ impl MenuState {
             (None, None) if self.checking_update => ("Updates", "checking…".to_owned()),
             (None, None) => ("Updates", self.current.clone()),
         };
-        let value = if self.local_only() {
+        let value = if self.local_only() && self.original.update_check {
             format!("{value}{UPDATES_OFF_SUFFIX}")
         } else {
             value

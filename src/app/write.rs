@@ -79,7 +79,7 @@ impl App {
 
     /// Tells the live run of an orchestrating chat that its menu changed with
     /// the grant: the spawns from now on follow it (D15, D17).
-    fn ceiling_effect(&self, id: PaneId) -> Vec<Effect> {
+    pub(super) fn ceiling_effect(&self, id: PaneId) -> Vec<Effect> {
         let ceiling = self.orch_ceiling(id);
         (self.orchestrating(id))
             .then_some(Effect::OrchCeiling { pane: id, ceiling })

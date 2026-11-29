@@ -284,3 +284,49 @@ fn enter_on_updates_still_opens_the_install_pane_under_local_only() {
     m.set_update(Some("9.9.9".into()));
     assert_eq!(send(&mut m, KeyCode::Enter, false), MenuCommand::Update);
 }
+
+const CHECK_OFF: &str = "update checks are off";
+const PENDING: &str = "update checks stay off until you save: local only is on now";
+
+fn with_check(check: bool, mode: bool) -> MenuState {
+    let mut ai = AiConfig::default();
+    ai.set_local_only(mode);
+    let config = Config {
+        update_check: check,
+        ..Config::default()
+    };
+    MenuState::open(&config).with_ai(ai, Some(machine()))
+}
+
+#[test]
+fn the_action_follows_the_saved_mode_and_the_display_follows_the_draft() {
+    // Saved on, draft off: no check, a hint about the save, no suffix.
+    let mut m = mode_on(true);
+    m.goto(ROW);
+    press(&mut m, 'l');
+    m.goto("Updates");
+    assert!(!value_of(&m, "Updates").ends_with(SUFFIX));
+    assert_eq!(send(&mut m, KeyCode::Char('r'), false), MenuCommand::None);
+    assert_eq!(footer_text(&m), PENDING);
+    // Saved off, draft on: the check still runs, the suffix shows.
+    let mut m = mode_on(false);
+    m.goto(ROW);
+    press(&mut m, 'l');
+    m.goto("Updates");
+    assert!(value_of(&m, "Updates").ends_with(SUFFIX));
+    assert_eq!(
+        send(&mut m, KeyCode::Char('r'), false),
+        MenuCommand::CheckUpdate
+    );
+}
+
+#[test]
+fn with_the_check_off_r_says_so_and_the_suffix_is_not_added() {
+    for mode in [false, true] {
+        let mut m = with_check(false, mode);
+        m.goto("Updates");
+        assert!(!value_of(&m, "Updates").ends_with(SUFFIX), "mode {mode}");
+        assert_eq!(send(&mut m, KeyCode::Char('r'), false), MenuCommand::None);
+        assert_eq!(footer_text(&m), CHECK_OFF, "mode {mode}");
+    }
+}

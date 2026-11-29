@@ -358,7 +358,7 @@ fn the_result_of_the_check_ends_it() {
 }
 
 #[test]
-fn r_does_nothing_with_update_checks_off() {
+fn r_only_says_so_with_update_checks_off() {
     let off = Config {
         update_check: false,
         ..Config::default()
@@ -366,10 +366,9 @@ fn r_does_nothing_with_update_checks_off() {
     let mut m = MenuState::open(&off).with_ai(AiConfig::default(), Some(machine()));
     go_to_updates(&mut m);
     assert!(!footer_text(&m).contains("r check"), "{}", footer_text(&m));
-    let before = m.clone();
     let r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE);
     assert_eq!(m.on_key(&r, false, &mut off.clone()), MenuCommand::None);
-    assert_eq!(m, before);
+    assert_eq!(footer_text(&m), "update checks are off");
 }
 
 #[test]
