@@ -445,8 +445,8 @@ async fn the_round_cap_ends_the_turn_with_a_system_line_and_idle() {
 #[test]
 fn the_round_limit_follows_the_coding_families() {
     use crate::core::ai::tools::registry::{Family, FamilySet};
-    assert_eq!(ollama::max_rounds(FamilySet::LEGACY), 8);
-    assert_eq!(ollama::max_rounds(FamilySet::EMPTY), 8);
+    assert_eq!(ollama::max_rounds(FamilySet::LEGACY, None), 8);
+    assert_eq!(ollama::max_rounds(FamilySet::EMPTY, None), 8);
     for family in [
         Family::Search,
         Family::Write,
@@ -455,7 +455,7 @@ fn the_round_limit_follows_the_coding_families() {
         Family::GitWrite,
     ] {
         assert_eq!(
-            ollama::max_rounds(FamilySet::LEGACY.with(family)),
+            ollama::max_rounds(FamilySet::LEGACY.with(family), None),
             24,
             "{family:?}"
         );
@@ -1771,4 +1771,112 @@ async fn the_request_the_server_rejected_is_not_a_round_of_the_usage() {
         (got[0].input, got[0].output, got[0].partial),
         (Some(12), Some(34), false)
     );
+}
+
+// Profiles (S3) ------------------------------------------------------------------
+
+mod profile_loop {
+    use super::*;
+    use crate::core::ai::chat::model_profiles::{Key, ModelProfile};
+
+    const ROW: ModelProfile = ModelProfile {
+        key: Key::Family("llama3"),
+        think: None,
+        rounds: None,
+        addendum: None,
+        reminders: true,
+    };
+
+    /// Runs one turn of `request` with `table` and returns every event.
+    async fn turn(
+        table: &[ModelProfile],
+        lab: &Lab,
+        port: u16,
+        request: ChatRequest,
+    ) -> Vec<StreamEvent> {
+        let (tx, mut rx, dispatch) = direct(lab);
+        let run = async {
+            ollama::tool_turn_in(
+                table,
+                ollama::Profile::Ollama,
+                &request,
+                port,
+                dispatch,
+                &Timeouts::SERVER,
+                &tx,
+            )
+            .await;
+            drop(tx);
+        };
+        let drain = async {
+            let mut events = Vec::new();
+            while let Some(event) = rx.recv().await {
+                if event != StreamEvent::Reading {
+                    events.push(event);
+                }
+            }
+            events
+        };
+        tokio::join!(run, drain).1
+    }
+
+    #[tokio::test]
+    async fn a_profile_limit_applies_only_to_its_family() {
+        let table = [ModelProfile {
+            rounds: Some(3),
+            ..ROW
+        }];
+        for (model, requests) in [("llama3:8b", 3), ("qwen2.5:7b", ollama::MAX_ROUNDS)] {
+            let fake = fake(vec![calls("find_dir", json!({"query": "curso"}))]).await;
+            let lab = lab(fake.port);
+            let mut request = ask(&lab, true);
+            request.model = Some(model.into());
+            turn(&table, &lab, fake.port, request).await;
+            assert_eq!(fake.bodies().len(), requests, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_with_reminders_off_ends_an_announcing_turn_at_once() {
+        for (reminders, requests) in [(false, 1), (true, 2)] {
+            let table = [ModelProfile { reminders, ..ROW }];
+            let fake = fake(vec![text(ANNOUNCED), text("ok")]).await;
+            let lab = lab(fake.port);
+            let events = turn(&table, &lab, fake.port, ask(&lab, true)).await;
+            assert_eq!(fake.bodies().len(), requests, "{reminders}");
+            assert_eq!(events.last(), Some(&done()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_with_reminders_off_also_silences_the_step_check() {
+        let table = [ModelProfile {
+            reminders: false,
+            ..ROW
+        }];
+        let fake = fake(vec![text(CLAIM), text("I did not commit anything.")]).await;
+        let lab = lab(fake.port);
+        turn(&table, &lab, fake.port, coding(&lab, "hello")).await;
+        assert_eq!(fake.bodies().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn think_rides_the_request_and_a_rejection_is_visible_without_retry() {
+        let table = [ModelProfile {
+            think: Some(false),
+            ..ROW
+        }];
+        let refusal = r#"{"error":"think value is not supported for this model"}"#;
+        let fake = fake(vec![status(400, refusal)]).await;
+        let lab = lab(fake.port);
+        let events = turn(&table, &lab, fake.port, ask(&lab, true)).await;
+        let bodies = fake.bodies();
+        assert_eq!(bodies.len(), 1, "no retry without think or tools");
+        assert_eq!(bodies[0]["think"], json!(false));
+        assert!(
+            matches!(events.last(), Some(StreamEvent::Error(_))),
+            "{events:?}"
+        );
+        assert!(!events.iter().any(|e| matches!(e, StreamEvent::Notice(_))));
+    }
 }

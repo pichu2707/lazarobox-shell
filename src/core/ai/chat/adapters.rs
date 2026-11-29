@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::{
     budget::estimate_tokens,
     engine::{ChatMessage, ChatRequest, MCP_VERIFIED, Role, Tools},
+    model_profiles::{ModelProfile, profile_for},
     prompts,
 };
 use crate::core::ai::{
@@ -350,6 +351,18 @@ pub fn external_tools_tokens(external: &[ExternalTool]) -> usize {
 /// tools). Each round adds the assistant message with its `tool_calls`, then
 /// one `role: "tool"` message per call carrying `tool_name`.
 pub fn ollama_round_body(request: &ChatRequest, rounds: &[ToolRound], tools: bool) -> Vec<u8> {
+    let row = request.model.as_deref().and_then(profile_for);
+    ollama_round_body_with(request, rounds, tools, row)
+}
+
+/// [`ollama_round_body`] for the profile row `row` of the model.
+pub fn ollama_round_body_with(
+    request: &ChatRequest,
+    rounds: &[ToolRound],
+    tools: bool,
+    row: Option<&ModelProfile>,
+) -> Vec<u8> {
+    let think = row.and_then(|row| row.think);
     let mut messages = base_messages(request);
     for round in rounds {
         let calls: Vec<Value> = round
@@ -384,7 +397,7 @@ pub fn ollama_round_body(request: &ChatRequest, rounds: &[ToolRound], tools: boo
         }));
         messages.extend(nudge(round));
     }
-    finish_body(request, messages, tools)
+    finish_body(request, messages, tools, think)
 }
 
 /// The user message that follows a reminder round, if any.
@@ -463,15 +476,20 @@ pub fn openai_round_body(request: &ChatRequest, rounds: &[ToolRound], tools: boo
         );
         messages.extend(nudge(round));
     }
-    finish_body(request, messages, tools)
+    finish_body(request, messages, tools, None)
 }
 
 /// The body both round wires end with: model, messages, stream flag, when
 /// asked the registry, and the options only the server's own API reads: an
 /// Ollama request gets `num_ctx` and `keep_alive`, llama-server the
 /// prompt-cache option when set. The OpenAI-compatible servers share this
-/// builder and never get the Ollama keys.
-fn finish_body(request: &ChatRequest, messages: Vec<Value>, tools: bool) -> Vec<u8> {
+/// builder and never get the Ollama keys. `think` is the profile row's.
+fn finish_body(
+    request: &ChatRequest,
+    messages: Vec<Value>,
+    tools: bool,
+    think: Option<bool>,
+) -> Vec<u8> {
     let mut body = json!({
         "model": request.model.as_deref().unwrap_or(""),
         "messages": messages,
@@ -481,6 +499,12 @@ fn finish_body(request: &ChatRequest, messages: Vec<Value>, tools: bool) -> Vec<
         && let Some(num_ctx) = request.ollama.num_ctx
     {
         body["options"] = json!({"num_ctx": num_ctx});
+    }
+    // Only a profile row sets `think`, and only the Ollama wire reads it.
+    if request.engine == "ollama"
+        && let Some(think) = think
+    {
+        body["think"] = think.into();
     }
     if tools {
         // An empty list would read as "no tools" to some models and as an

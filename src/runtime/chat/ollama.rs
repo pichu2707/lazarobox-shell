@@ -19,10 +19,11 @@ use crate::{
         chat::{
             ANSWER_CAP, REASONING_CAP,
             adapters::{
-                ToolExchange, ToolRound, offered_names, ollama_round_body, openai_round_body,
+                ToolExchange, ToolRound, offered_names, ollama_round_body_with, openai_round_body,
             },
             engine::{ChatError, ChatRequest, Finish, Role, StreamEvent, Tools},
             leaked_thinking::{HOLD_CAP, LeakedThinking, Piece},
+            model_profiles::{ModelProfile, PROFILES, profile_in},
             next_step, prompts, step_check,
             stream::{
                 CallError, OllamaToolDecoder, OpenAiToolDecoder, StreamDecoder, ToolCalls,
@@ -50,9 +51,10 @@ pub const MAX_ROUNDS: usize = 8;
 /// Most requests of a turn once a coding-tools family is on: a coding turn
 /// reads, searches and edits before it answers.
 pub const CODING_ROUNDS: usize = 24;
-/// The round limit of a turn offering `set`: [`CODING_ROUNDS`] when any coding
-/// family is on, else [`MAX_ROUNDS`].
-pub fn max_rounds(set: FamilySet) -> usize {
+/// The round limit of a turn offering `set`: the profile `row`'s when it sets
+/// one, else [`CODING_ROUNDS`] when any coding family is on, else
+/// [`MAX_ROUNDS`].
+pub fn max_rounds(set: FamilySet, row: Option<&ModelProfile>) -> usize {
     let coding = [
         Family::Search,
         Family::Write,
@@ -60,7 +62,9 @@ pub fn max_rounds(set: FamilySet) -> usize {
         Family::Git,
         Family::GitWrite,
     ];
-    if coding.into_iter().any(|family| set.contains(family)) {
+    if let Some(rounds) = row.and_then(|row| row.rounds) {
+        rounds
+    } else if coding.into_iter().any(|family| set.contains(family)) {
         CODING_ROUNDS
     } else {
         MAX_ROUNDS
@@ -139,9 +143,15 @@ impl Profile {
     }
 
     /// The body of one request of this wire.
-    fn body(self, request: &ChatRequest, rounds: &[ToolRound], tools: bool) -> Vec<u8> {
+    fn body(
+        self,
+        request: &ChatRequest,
+        rounds: &[ToolRound],
+        tools: bool,
+        row: Option<&ModelProfile>,
+    ) -> Vec<u8> {
         match self {
-            Profile::Ollama => ollama_round_body(request, rounds, tools),
+            Profile::Ollama => ollama_round_body_with(request, rounds, tools, row),
             Profile::OpenAi => openai_round_body(request, rounds, tools),
         }
     }
@@ -180,7 +190,20 @@ pub async fn tool_turn_with(
     timeouts: &Timeouts,
     tx: &mpsc::Sender<StreamEvent>,
 ) {
-    let looped = rounds(profile, request, port, dispatch, timeouts, tx);
+    tool_turn_in(PROFILES, profile, request, port, dispatch, timeouts, tx).await;
+}
+
+/// [`tool_turn_with`] with the profile `table` given (tests pass their own).
+pub(super) async fn tool_turn_in(
+    table: &[ModelProfile],
+    profile: Profile,
+    request: &ChatRequest,
+    port: u16,
+    dispatch: Arc<dyn Dispatch>,
+    timeouts: &Timeouts,
+    tx: &mpsc::Sender<StreamEvent>,
+) {
+    let looped = rounds(table, profile, request, port, dispatch, timeouts, tx);
     if pending::total_limit(timeouts.total, looped).await.is_err() {
         let _ = tx
             .send(StreamEvent::Error(ChatError::Failed(TOO_LONG.into())))
@@ -189,6 +212,7 @@ pub async fn tool_turn_with(
 }
 
 async fn rounds(
+    table: &[ModelProfile],
     profile: Profile,
     request: &ChatRequest,
     port: u16,
@@ -202,6 +226,10 @@ async fn rounds(
         Tools::On { external, .. } => (**external).clone(),
         Tools::Off => Qualified::default(),
     };
+    // The Ollama wire only: llama.cpp keeps today's behaviour.
+    let row = (profile == Profile::Ollama)
+        .then(|| request.model.as_deref().and_then(|m| profile_in(table, m)))
+        .flatten();
     let mut tooled = request.clone();
     tooled.system = prompts::with_tools(&plain.system, request.families);
     let mut used = 0;
@@ -221,14 +249,14 @@ async fn rounds(
     // tools do not show (the step check): they share one reminder.
     let mut reminded = false;
     let mut requests = 0;
-    let limit = max_rounds(request.families);
+    let limit = max_rounds(request.families, row);
     // The usage of each request, folded into the one the turn reports.
     let mut usage = UsageFold::default();
     while requests < limit && !tx.is_closed() {
         let body = if offer {
-            profile.body(&tooled, &history, true)
+            profile.body(&tooled, &history, true, row)
         } else {
-            profile.body(plain, &history, false)
+            profile.body(plain, &history, false, row)
         };
         let path = profile.path();
         // A round after tool results may leak reasoning into its text.
@@ -273,10 +301,11 @@ async fn rounds(
         // Without tools, whatever calls the reply holds are not run.
         if reply.calls.is_empty() || !offer {
             let room = offer && requests < limit;
+            let remind = row.is_none_or(|row| row.reminders);
             let written = (room && !text_call_reminded)
                 .then(|| text_call::written_call(&reply.text, &offered))
                 .flatten();
-            let short = (room && !reminded)
+            let short = (room && remind && !reminded)
                 .then(|| {
                     next_step::go_on(&reply.text)
                         .map(|(notice, reminder)| (notice, reminder.to_owned()))
