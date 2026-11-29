@@ -281,6 +281,14 @@ impl ToolToggle {
 /// read tools are not offered, and the saved toggle is kept.
 pub const GITHUB_OFF_LOCAL_ONLY: &str = "GitHub tools are off while local only is on";
 
+/// The notice of an MCP server that local-only mode does not start (or call).
+pub fn mcp_refused_local_only(name: &str) -> String {
+    format!(
+        "{name}: MCP server not started: local only is on \
+         (set local = true on its entry if it never calls out)"
+    )
+}
+
 /// The exact problem of an unreadable `ai.tools.approval`.
 pub const APPROVAL_PROBLEM: &str = "ai.tools.approval: expected \"ask\" or \"run\"";
 

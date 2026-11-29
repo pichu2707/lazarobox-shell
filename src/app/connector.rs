@@ -96,7 +96,39 @@ impl App {
         server: Box<crate::core::ai::config::McpServer>,
     ) -> Vec<Effect> {
         self.mcp_probe_seq += 1;
+        if self.refuses_mcp_server(&server) {
+            // Nothing starts: the report says why, and the menu stops waiting.
+            let report = Probed {
+                server: server.name.clone(),
+                verdict: crate::core::ai::mcp_catalog::checks::Verdict::Failed,
+                lines: vec![crate::core::ai::config::mcp_refused_local_only(
+                    &server.name,
+                )],
+                problems: Vec::new(),
+            };
+            return self.on_mcp_probe(self.mcp_probe_seq, report);
+        }
         vec![Effect::McpProbe(self.mcp_probe_seq, server)]
+    }
+
+    /// Local-only mode is on and `server` does not say `local = true`: it must
+    /// not be spawned, by a probe or a link any more than by a chat.
+    pub(super) fn refuses_mcp_server(&self, server: &crate::core::ai::config::McpServer) -> bool {
+        self.ai.local_only() && !server.local
+    }
+
+    /// Asks for the Google link session, unless local-only mode refuses the
+    /// server: then the menu is told the session ended, with the notice.
+    pub(super) fn start_google_link(
+        &mut self,
+        server: Box<crate::core::ai::config::McpServer>,
+        ask: crate::core::ai::mcp_catalog::link::Ask,
+    ) -> Vec<Effect> {
+        if self.refuses_mcp_server(&server) {
+            let notice = crate::core::ai::config::mcp_refused_local_only(&server.name);
+            return self.on_mcp_link(Step::Ended(Err(notice)));
+        }
+        vec![Effect::LinkGoogle { server, ask }]
     }
 
     /// Probe `id` ended: its report is kept for the session, unless it is

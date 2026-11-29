@@ -864,3 +864,55 @@ fn the_reply_of_a_level_change_is_said_and_the_files_are_read_again() {
     assert_eq!(tap(&mut a, AppEvent::ApprovalSet(Ok("x".to_owned()))), []);
     assert_eq!(a.notice.as_deref(), Some("x"));
 }
+
+// ---- local only, MCP servers: the probe and the link start nothing ----------
+
+fn refusal(name: &str) -> String {
+    format!(
+        "{name}: MCP server not started: local only is on \
+         (set local = true on its entry if it never calls out)"
+    )
+}
+
+#[test]
+fn local_only_refuses_the_probe_of_a_cloud_server_with_a_notice() {
+    let mut a = on_entry();
+    a.ai.set_local_only(true);
+    tap(&mut a, key('p'));
+    let run = tap(&mut a, key('y'));
+    assert!(!run.iter().any(|e| matches!(e, Effect::McpProbe(..))), "{run:?}");
+    assert_eq!(a.mcp_probe("clarity").unwrap().lines, [refusal("clarity")]);
+    assert!(matches!(
+        a.menu().unwrap().footer(),
+        Footer::Hint(h) if !h.starts_with("probing")
+    ));
+}
+
+#[test]
+fn local_only_probes_a_server_that_says_local() {
+    let mut a = launched(80, 25);
+    a.ai.set_local_only(true);
+    let server = crate::core::ai::config::McpServer {
+        local: true,
+        name: "fs".to_owned(),
+        command: "mcp-fs".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        project: None,
+        enabled: true,
+        approval: crate::core::ai::config::McpApproval::Ask,
+    };
+    let effects = a.on_menu_command(MenuCommand::Probe(Box::new(server.clone())));
+    assert_eq!(effects, [Effect::McpProbe(1, Box::new(server))]);
+}
+
+#[test]
+fn local_only_refuses_the_google_link_with_a_notice() {
+    let mut a = on_google(false);
+    a.ai.set_local_only(true);
+    tap(&mut a, key('g'));
+    let run = tap(&mut a, key('y'));
+    assert!(!run.iter().any(|e| matches!(e, Effect::LinkGoogle { .. })), "{run:?}");
+    assert_eq!(hint_of(&a), refusal("google"));
+    assert!(!a.menu().unwrap().link_running());
+}
