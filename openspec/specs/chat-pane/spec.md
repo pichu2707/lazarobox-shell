@@ -834,7 +834,7 @@ Closing a chat pane that holds a staged or orphan batch MUST discard the batch a
 - THEN both batches are discarded and a notice is shown
 
 ### Requirement: Approval mode badge and system lines
-A chat pane with tools on in `run` mode MUST show the badge ` RUN ` in red, high contrast, in every chat view, focused or not; `ask` shows none; there is no ` AUTO ` badge. When the pane is narrower than the badge (below 5 columns for ` RUN `) the badge MUST shrink to `R`; the badge text is bold on the base background colour. The badge is system-drawn: never stored, yanked or sent to the model. Changing the mode (see modal-input) MUST add a system line naming the new mode and saying what it does. The `ask` line reads `approval: ask (every command asks for y; y runs it and the chat reads the output)`. The `run` line reads `approval: run (read-only commands run at once; every other command asks for y; y runs it and the chat reads the output)`. System lines are never stored or sent to the model. After a `cd` ran under pane-execution the transcript MUST show the system line `pane N: <exact command> → <cwd>`.
+A chat pane with tools on in `run` mode MUST show the badge ` RUN ` in red, or ` RUN+A ` in red while the chat holds auto-apply (see agent-tools, Chat approval mode), or ` RUN OFF ` in orange while the conversation read GitHub text (blocked), all high contrast, in every chat view, focused or not; the precedence is ` RUN OFF `, then ` RUN+A `, then ` RUN `; `ask` shows none; there is no ` AUTO ` badge. When the pane is narrower than the badge (below 5 columns for ` RUN `, below 7 for ` RUN+A `, below 9 for ` RUN OFF `) the badge MUST shrink to `R` (`r` for ` RUN OFF `); the badge text is bold on the base background colour. The badge is system-drawn: never stored, yanked or sent to the model. Changing the mode (see modal-input) MUST add a system line naming the new mode and saying what it does. The `ask` line reads `approval: ask (every command asks for y; y runs it and the chat reads the output)`. The `run` line reads `approval: run (read-only commands run at once; every other command asks for y; y runs it and the chat reads the output)`. System lines are never stored or sent to the model. After a `cd` ran under pane-execution the transcript MUST show the system line `pane N: <exact command> → <cwd>`.
 (Previously: three modes with an ` AUTO ` badge in amber; the `ask` line said it asks for each command; the `run` line named `cd, pwd, ls, tree, mkdir`.)
 
 #### Scenario: Badges [auto, TestBackend + insta]
@@ -866,6 +866,16 @@ A chat pane with tools on in `run` mode MUST show the badge ` RUN ` in red, high
 - GIVEN tools off and `approval = "run"`
 - WHEN rendered
 - THEN no badge appears and the snapshot equals the one without this change
+
+#### Scenario: Badge while auto-apply is held [auto, TestBackend + insta]
+- GIVEN a chat in `run` with tools on and auto-apply held, and a chat in `run` without it
+- WHEN rendered, focused or not
+- THEN the first reads ` RUN+A ` in the red high-contrast style, the second ` RUN `, and a pane of 6 columns shows `R` for the first and nothing panics
+
+#### Scenario: A blocked chat shows RUN OFF, not RUN+A [auto, TestBackend + insta]
+- GIVEN a chat in `run` with tools on that holds auto-apply and whose conversation read GitHub text (blocked)
+- WHEN rendered, focused or not
+- THEN the badge reads ` RUN OFF `, never ` RUN+A ` (precedence: ` RUN OFF `, then ` RUN+A `, then ` RUN `), and the next batch opens the review
 
 ### Requirement: Run prompt keys, notices and resume
 The prompt of a model's `run_in_pane` call MUST show the keys `RUN_KEYS` exactly as `y run it · n cancel · p next pane`. When `y` can only type the command (see agent-tools, A `y` runs the model's command) the prompt MUST show `TYPE_KEYS` exactly as `y type it (no Enter) · n cancel · p next pane` and the reason on its own line before `y` is pressed; a prompt the user opened with the run action (`Prefix e`) MUST show `TYPE_KEYS`. The former constant `RUN_NOW_KEYS` is merged into `RUN_KEYS`. The arming delay of 400 ms for prompts the model opened is unchanged. Every refusal and every fallback MUST have a visible line, from this list and no other text for the same case:
