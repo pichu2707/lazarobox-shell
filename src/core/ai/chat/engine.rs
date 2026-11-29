@@ -406,6 +406,13 @@ pub enum Availability {
         model: Option<String>,
     },
     Unassigned,
+    /// Local-only mode is on and the engine is a cloud engine: it is not
+    /// used, and nothing replaces it. `model` is set only when a model, not
+    /// the engine, is the cloud part.
+    LocalOnly {
+        engine: String,
+        model: Option<String>,
+    },
     /// No detection result has arrived yet.
     Checking,
     /// The engine is not available; carries its id and status text.
@@ -508,6 +515,16 @@ pub fn availability_for_with(
     let Some(engine) = assignment.engine else {
         return Availability::Unassigned;
     };
+    if cfg.local_only()
+        && CATALOG
+            .iter()
+            .any(|e| e.id == engine && matches!(e.kind, Kind::Cli))
+    {
+        return Availability::LocalOnly {
+            engine,
+            model: None,
+        };
+    }
     if !adapter_exists(&engine) {
         return Availability::Unsupported { engine };
     }
