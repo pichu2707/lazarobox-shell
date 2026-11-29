@@ -85,6 +85,30 @@ fn an_applied_change_with_no_test_holds_the_close_and_keeps_the_summary() {
     assert!(run.finish("done").is_ok());
 }
 
+// The choice covers the batches applied so far: a new apply holds again, and a
+// close that failed leaves the run unconfirmed.
+#[test]
+fn a_new_apply_after_enter_holds_the_close_again() {
+    let (mut run, id) = written();
+    run.applied(id, &paths(&["src/a.rs"]));
+    held(&mut run, "no tests ran");
+    run.confirm_close();
+    assert_eq!(run.hold_line(), None);
+    run.applied(id, &paths(&["src/b.rs"]));
+    held(&mut run, "no tests ran");
+    assert_eq!(run.tests_note(), None);
+}
+
+#[test]
+fn a_close_that_failed_is_not_a_confirmed_one() {
+    let (mut run, id) = written();
+    run.applied(id, &paths(&["src/a.rs"]));
+    held(&mut run, "no tests ran");
+    run.confirm_close();
+    run.unconfirm_close();
+    held(&mut run, "no tests ran");
+}
+
 #[test]
 fn a_hold_spends_no_turn_and_the_check_runs_again() {
     let (mut run, id) = written();

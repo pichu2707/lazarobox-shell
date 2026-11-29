@@ -889,6 +889,8 @@ impl Run {
         if !paths.is_empty() {
             self.seq += 1;
             self.last_apply = Some(self.seq);
+            // The user's choice covered the batches before this one.
+            self.confirmed = false;
             for path in paths {
                 if !self.applied_paths.contains(path) {
                     self.applied_paths.push(path.clone());
@@ -1742,6 +1744,11 @@ impl Run {
     pub fn confirm_close(&mut self) -> Option<String> {
         self.confirmed = true;
         self.pending_summary.take()
+    }
+
+    /// The close the user confirmed did not finish the run: it holds again.
+    pub fn unconfirm_close(&mut self) {
+        self.confirmed = false;
     }
 
     /// The tests line of the close report: a pass, the docs-only exemption,

@@ -989,6 +989,7 @@ impl RunManager {
         };
         let out = self.finish_run(pane, run, summary.as_deref().unwrap_or(NO_SUMMARY));
         if out.is_error {
+            self.on_run(pane, run, |live| live.run.unconfirm_close());
             let text = format!("run not finished: {}", out.text);
             self.send(pane, OrchestraEvent::Notice { text });
             return;
