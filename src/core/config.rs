@@ -295,6 +295,9 @@ impl Config {
             }
         }
         ai::config::note_unknown_ai_keys(&table, &mut problems);
+        if table.contains_key("local_only") {
+            problems.push("local_only: put it under [ai] (local only is off)".to_owned());
+        }
         Ok(Parsed {
             config: Self {
                 bars: BarPositions { statusline, tabbar },
@@ -373,15 +376,35 @@ impl Config {
                 workspace_dir,
                 ..
             }) => (config, ai, None, workspace_dir),
-            Err(error) => (
-                Self::default(),
-                AiConfig::default(),
-                Some(format!("config: {error}")),
-                None,
-            ),
+            Err(error) => {
+                // Fail closed: a file that mentions `local_only` but cannot
+                // be parsed must not open the cloud.
+                if text.contains("local_only") {
+                    let mut ai = AiConfig::default();
+                    ai.set_local_only(true);
+                    (
+                        Self::default(),
+                        ai,
+                        Some(LOCAL_ONLY_UNREADABLE.to_owned()),
+                        None,
+                    )
+                } else {
+                    (
+                        Self::default(),
+                        AiConfig::default(),
+                        Some(format!("config: {error}")),
+                        None,
+                    )
+                }
+            }
         }
     }
 }
+
+/// The startup notice when `config.toml` fails to parse and mentions
+/// `local_only`: the mode stays on.
+const LOCAL_ONLY_UNREADABLE: &str =
+    "config: ai.local_only: config.toml could not be read (local only is on until this is fixed)";
 
 /// The top-level tables lazarobox owns besides `[ai]` (see
 /// [`ai::config::note_unknown_ai_keys`]), with the keys each one holds. The
@@ -1260,6 +1283,36 @@ mod tests {
         assert_eq!(dir, None);
         assert!(notice.unwrap().starts_with("config (2 problems): "));
     }
+    // Fail closed: a file that does not parse but mentions `local_only`
+    // keeps the mode on, and the notice says so.
+    #[test]
+    fn a_file_that_fails_to_parse_and_mentions_local_only_keeps_it_on() {
+        let notice_head = "config: ai.local_only: config.toml could not be read (local only is on until this is fixed)";
+        let (_, ai, notice, _) =
+            Config::load_with_workspace(Ok("[ai]\nlocal_only = tru\n".into()), None, None);
+        assert!(ai.local_only());
+        assert_eq!(notice.as_deref(), Some(notice_head));
+        let (_, ai, notice, _) =
+            Config::load_with_workspace(Ok("[ai\n# local_only = true\n".into()), None, None);
+        assert!(ai.local_only());
+        assert_eq!(notice.as_deref(), Some(notice_head));
+        // Without the word the fallback is the plain defaults.
+        let (_, ai, notice, _) = Config::load_with_workspace(Ok("[ai\n".into()), None, None);
+        assert!(!ai.local_only());
+        assert!(notice.unwrap().starts_with("config: "));
+    }
+
+    #[test]
+    fn a_root_local_only_key_is_a_problem_and_leaves_the_mode_off() {
+        let (_, ai, notice, _) =
+            Config::load_with_workspace(Ok("local_only = true\n".into()), None, None);
+        assert!(!ai.local_only());
+        assert_eq!(
+            notice.as_deref(),
+            Some("config: local_only: put it under [ai] (local only is off)")
+        );
+    }
+
     // A bad Ollama cap reaches the startup notice, whole, and the keep-alive
     // next to it is still respected.
     #[test]
