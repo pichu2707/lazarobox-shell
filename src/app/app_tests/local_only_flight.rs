@@ -6,7 +6,10 @@ use super::orchestra_send::{assign, orch_ai};
 use super::*;
 use crate::core::ai::{
     EngineState, Status,
-    chat::{Entry, engine::StreamEvent},
+    chat::{
+        Entry,
+        engine::{Availability, StreamEvent},
+    },
     config::{Assignment, Task},
     orchestra::worker::WorkerStatus,
 };
@@ -172,13 +175,14 @@ fn worker_row(id: u32, engine: &str, model: &str, status: WorkerStatus) -> AppEv
     super::orchestra_run::event(event)
 }
 
-fn stops(effects: &[Effect]) -> Vec<u32> {
+/// The live runs `effects` hand the new roster to, with the engine the
+/// roster gives `task`.
+fn refreshed(effects: &[Effect]) -> Vec<(PaneId, Availability)> {
     effects
         .iter()
         .filter_map(|e| match e {
-            Effect::OrchStopWorker { worker, run, pane } => {
-                assert_eq!((*run, *pane), (RUN, chat_id()));
-                Some(worker.0)
+            Effect::OrchLocalOnly { pane, roster, .. } => {
+                Some((*pane, roster.get(Task::Orchestrate).clone()))
             }
             _ => None,
         })
@@ -198,21 +202,97 @@ fn run_of(rows: &[(u32, &str, &str, WorkerStatus)]) -> App {
     a
 }
 
+// C1: the sweep of workers is the run manager's, over its own slots; the app
+// hands every live run the roster of the save, and no worker row decides.
 #[test]
-fn running_and_queued_cloud_workers_are_stopped_and_local_ones_go_on() {
-    let mut a = run_of(&[
-        (1, "codex", "gpt-5", WorkerStatus::Running),
-        (2, "ollama", "llama3:8b", WorkerStatus::Running),
-        (3, "claude", "opus", WorkerStatus::Queued),
-        (4, "ollama", CLOUD, WorkerStatus::Running),
-        (5, "codex", "gpt-5", WorkerStatus::Done),
-    ]);
+fn every_live_run_gets_the_roster_of_the_save() {
+    let mut a = run_of(&[(1, "codex", "gpt-5", WorkerStatus::Running)]);
     let effects = save(&mut a, true);
-    assert_eq!(stops(&effects), vec![1, 3, 4], "{effects:?}");
+    let runs = refreshed(&effects);
+    assert_eq!(runs.len(), 1, "{effects:?}");
+    assert_eq!(runs[0].0, chat_id());
 }
 
 #[test]
-fn a_run_with_only_local_workers_is_left_alone() {
-    let mut a = run_of(&[(1, "ollama", "llama3:8b", WorkerStatus::Running)]);
-    assert_eq!(stops(&save(&mut a, true)), Vec::<u32>::new());
+fn a_pane_without_a_run_gets_no_roster() {
+    let mut a = streaming("llama3:8b");
+    assert!(refreshed(&save(&mut a, true)).is_empty());
+}
+
+/// A claude coordinator streaming a turn, with an ollama worker running.
+fn coordinating() -> App {
+    let (mut a, _turn) = super::orchestra_run::running();
+    a.update(worker_row(1, "ollama", "llama3:8b", WorkerStatus::Running));
+    a
+}
+
+// W3: the coordinator turn is on a refused engine; only that turn stops. The
+// run lives and its local worker is not touched.
+#[test]
+fn a_cloud_coordinator_turn_stops_alone_and_the_run_with_its_local_worker_lives() {
+    let mut a = coordinating();
+    assert!(chat_of(&a).orch_run().is_some());
+    let effects = save(&mut a, true);
+    assert!(
+        effects.contains(&Effect::ChatStopTurn(chat_id())),
+        "{effects:?}"
+    );
+    assert!(
+        !effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert!(chat_of(&a).orch_run().is_some(), "the run is not cancelled");
+    assert_eq!(chat_of(&a).phase(), Phase::Idle);
+    assert!(said(&a, "local only is on: the claude turn was stopped"));
+    let runs = refreshed(&effects);
+    assert_eq!(runs.len(), 1, "the run takes the roster");
+    assert!(
+        matches!(&runs[0].1, Availability::LocalOnly { engine, .. } if engine == "claude"),
+        "{runs:?}"
+    );
+}
+
+// W4: the policy stop drops no parked send and opens no issue draft.
+#[test]
+fn the_policy_stop_keeps_a_parked_send() {
+    let mut a = streaming(CLOUD);
+    a.waiting_sends.push((chat_id(), "later".into()));
+    save(&mut a, true);
+    assert_eq!(a.waiting_sends, vec![(chat_id(), "later".to_owned())]);
+    assert!(a.menu.is_none(), "no issue draft opened the menu");
+}
+
+// C2: a summary on a cloud engine sets no request engine; it is still stopped.
+#[test]
+fn a_summary_on_a_cloud_model_is_stopped() {
+    use super::chat_notes::{PROJECT, with_answer};
+    let mut a = with_answer(true, "We use Axum.");
+    a.ai.set(
+        Task::Chat,
+        Assignment {
+            engine: Some("ollama".into()),
+            model: Some(CLOUD.into()),
+        },
+    );
+    a.update(ollama());
+    a.update(AppEvent::Memory(
+        crate::core::ai::memory::port::MemReply::Project {
+            pane: chat_id(),
+            epoch: 0,
+            result: Ok(PROJECT.into()),
+        },
+    ));
+    let sent = press(&mut a, "s");
+    assert!(
+        sent.iter().any(|e| matches!(e, Effect::ChatSend { .. })),
+        "{sent:?}"
+    );
+    assert_eq!(chat_of(&a).in_flight_target().0, "ollama");
+    let effects = save(&mut a, true);
+    assert!(
+        effects.contains(&Effect::ChatCancel(chat_id())),
+        "{effects:?}"
+    );
+    assert_eq!(chat_of(&a).phase(), Phase::Idle);
+    assert!(said(&a, NOTICE));
 }

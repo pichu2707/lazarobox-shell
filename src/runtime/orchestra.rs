@@ -1717,20 +1717,8 @@ impl RunManager {
     /// its slot goes to the next queued worker. One that already ended stays
     /// as it was.
     pub fn cancel_worker(self: &Arc<Self>, pane: PaneId, run: RunId, id: WorkerId) -> Outcome {
-        let cancelled = self.on_run(pane, run, |live| match live.run.cancel(now(), id) {
-            CancelOutcome::Cancelled => {
-                // Its last words come before its terminal row.
-                if let Some(route) = live.routes.remove(&id) {
-                    route.trace.flush();
-                }
-                if let Some(task) = live.tasks.remove(&id) {
-                    task.abort();
-                }
-                self.close_session(&live.approver, WorkerKey { run, worker: id });
-                self.sync(pane, live);
-                self.disclose(pane, live, id);
-                fine(format!("worker {}: cancelled", id.0))
-            }
+        let cancelled = self.on_run(pane, run, |live| match self.cancel_in(pane, live, id) {
+            CancelOutcome::Cancelled => fine(format!("worker {}: cancelled", id.0)),
             CancelOutcome::AlreadyEnded => {
                 let status = live.run.status(id).map_or("", WorkerStatus::label);
                 fine(format!("worker {} already ended: {status}", id.0))
@@ -1740,19 +1728,56 @@ impl RunManager {
         cancelled.unwrap_or_else(|| error(ENDED))
     }
 
-    /// Local only was turned on and the engine of worker `id` is refused: it
-    /// is cancelled like any worker and the transcript says why. One that
-    /// already ended is left as it was and says nothing.
-    pub fn stop_worker(self: &Arc<Self>, pane: PaneId, run: RunId, id: WorkerId) {
-        if self.cancel_worker(pane, run, id).is_error {
-            return;
+    /// Cancels worker `id` of `live`: its last words, its turn aborted, its
+    /// session closed and the rows moved on.
+    fn cancel_in(self: &Arc<Self>, pane: PaneId, live: &mut Live, id: WorkerId) -> CancelOutcome {
+        let run = live.run.id();
+        let outcome = live.run.cancel(now(), id);
+        if outcome == CancelOutcome::Cancelled {
+            // Its last words come before its terminal row.
+            if let Some(route) = live.routes.remove(&id) {
+                route.trace.flush();
+            }
+            if let Some(task) = live.tasks.remove(&id) {
+                task.abort();
+            }
+            self.close_session(&live.approver, WorkerKey { run, worker: id });
+            self.sync(pane, live);
+            self.disclose(pane, live, id);
         }
-        let ended = self.on_run(pane, run, |live| {
-            live.run.status(id) == Some(WorkerStatus::Cancelled)
-        });
-        if ended == Some(true) {
-            let text = format!("worker {}: stopped: local only is on", id.0);
-            self.send(pane, OrchestraEvent::Notice { text });
+        outcome
+    }
+
+    /// Local only was turned on: the live run of `pane` takes `roster` for
+    /// every worker, retry and judge it starts from now on, and its queued and
+    /// running workers on an engine `refused` names are cancelled, each with a
+    /// line saying why. A worker that ended says nothing.
+    pub fn local_only_on(
+        self: &Arc<Self>,
+        pane: PaneId,
+        roster: Roster,
+        refused: impl Fn(&str, Option<&str>) -> bool,
+    ) {
+        let mut runs = lock(&self.runs);
+        let Some(live) = runs.get_mut(&pane) else {
+            return;
+        };
+        live.run.set_roster(roster);
+        let stale: Vec<WorkerId> = (1..)
+            .map_while(|n| live.run.status(WorkerId(n)).map(|s| (WorkerId(n), s)))
+            .filter(|(_, status)| matches!(status, WorkerStatus::Queued | WorkerStatus::Running))
+            .filter(|(id, _)| {
+                live.run
+                    .spec(*id)
+                    .is_some_and(|spec| refused(&spec.engine, spec.model.as_deref()))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for id in stale {
+            if self.cancel_in(pane, live, id) == CancelOutcome::Cancelled {
+                let text = format!("worker {}: stopped: local only is on", id.0);
+                self.send(pane, OrchestraEvent::Notice { text });
+            }
         }
     }
 

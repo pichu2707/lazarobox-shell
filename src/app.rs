@@ -528,6 +528,9 @@ pub enum Effect {
     /// Stop a pane's turn without blocking the loop: the socket is closed or
     /// the CLI's process group is killed.
     ChatCancel(PaneId),
+    /// Stop a pane's turn and nothing else: its orchestrator run, and the
+    /// workers on local engines in it, go on.
+    ChatStopTurn(PaneId),
     /// The user's answer to the failure alert of the run of chat `pane`
     /// (agent-orchestrator, Failure stops the run), for run `run`. A run that
     /// ended, was replaced or is not halted any more drops it, and says so.
@@ -567,13 +570,13 @@ pub enum Effect {
         run: RunId,
         worker: crate::core::ai::orchestra::WorkerId,
     },
-    /// Local only was turned on: cancels worker `worker` of run `run` of
-    /// `pane`, whose engine is now refused, and says why in the transcript.
-    /// Like `OrchCancelWorker`, a worker that ended meanwhile is a no-op.
-    OrchStopWorker {
+    /// Local only was turned on: the live run of `pane` takes `roster` for
+    /// what it starts from now on, and its workers on an engine the policy
+    /// (the config and the detection it was judged by) refuses are stopped.
+    OrchLocalOnly {
         pane: PaneId,
-        run: RunId,
-        worker: crate::core::ai::orchestra::WorkerId,
+        roster: crate::core::ai::orchestra::run::Roster,
+        policy: Box<(AiConfig, Option<Detection>)>,
     },
     /// The user's answer to the tool call `call` of turn `turn` of chat `pane`
     /// (the approval overlay, or a check that failed on `y`). A call that

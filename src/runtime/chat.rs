@@ -56,7 +56,7 @@ use crate::core::{
             codex::CodexDecoder,
             engine::{
                 Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent, Tools,
-                locality,
+                locality, refused_by_local_only,
             },
             gemini::GeminiDecoder,
             review::{Badge, BatchEvent},
@@ -65,7 +65,7 @@ use crate::core::{
         config::McpServer,
         orchestra::{
             RunId, SessionKey,
-            run::{TurnEnd, UserChoice},
+            run::{Roster, TurnEnd, UserChoice},
         },
         sanitize::{StreamSanitizer, Utf8Stream, clean},
         tools::{
@@ -1244,16 +1244,32 @@ impl Chats {
         }
     }
 
-    /// Local only was turned on: stops a worker whose engine is now refused
-    /// (`RunManager::stop_worker`).
-    pub fn stop_worker(
+    /// Local only was turned on: the live run of `pane` takes `roster`, and
+    /// its workers on an engine `policy` refuses are stopped
+    /// (`RunManager::local_only_on`).
+    pub fn local_only_on(
         &self,
         pane: PaneId,
-        run: RunId,
-        worker: crate::core::ai::orchestra::WorkerId,
+        roster: Roster,
+        policy: (
+            crate::core::ai::config::AiConfig,
+            Option<crate::core::ai::Detection>,
+        ),
     ) {
         if let Some(orchestra) = &self.orchestra {
-            orchestra.stop_worker(pane, run, worker);
+            let (config, detection) = policy;
+            orchestra.local_only_on(pane, roster, |engine, model| {
+                refused_by_local_only(&config, detection.as_ref(), engine, model)
+            });
+        }
+    }
+
+    /// Stops the turn of `pane` and only that: its run, and the tool calls of
+    /// its workers, stay. The calls of the turn itself are denied as the turn
+    /// ends (`EndTurn`).
+    pub fn stop_turn(&mut self, pane: PaneId) {
+        if let Some(task) = self.turns.remove(&pane) {
+            task.abort();
         }
     }
 

@@ -15,30 +15,26 @@ impl App {
         };
         let mut turns = Vec::new();
         let mut compactions = Vec::new();
-        let mut workers = Vec::new();
+        let mut runs = Vec::new();
         for (&id, pane) in &self.panes {
             let Some(chat) = pane.chat_state() else {
                 continue;
             };
-            let model = Some(chat.stream_model()).filter(|m| !m.is_empty());
-            if chat.phase() != Phase::Idle && refused(chat.stream_engine(), model) {
-                turns.push((id, chat.stream_engine().to_owned()));
+            let (engine, model) = chat.in_flight_target();
+            if chat.phase() != Phase::Idle && refused(engine, model) {
+                turns.push((id, engine.to_owned()));
             } else if let Some((engine, model)) = chat.compaction_target()
                 && refused(engine, model)
             {
                 compactions.push((id, engine.to_owned()));
             }
-            if let Some(run) = chat.orch_run() {
-                for (worker, engine, model) in chat.live_worker_targets() {
-                    if refused(&engine, model.as_deref()) {
-                        workers.push((id, run, worker));
-                    }
-                }
+            if chat.orch_run().is_some() {
+                runs.push(id);
             }
         }
         let mut effects = Vec::new();
         for (id, engine) in turns {
-            effects.extend(self.chat_cancel_key(id));
+            effects.extend(self.stop_turn(id));
             self.say_stopped(id, &engine);
         }
         for (id, engine) in compactions {
@@ -48,8 +44,43 @@ impl App {
             effects.push(Effect::ChatCompactCancel(id));
             self.say_stopped(id, &engine);
         }
-        for (pane, run, worker) in workers {
-            effects.push(Effect::OrchStopWorker { pane, run, worker });
+        // Every live run takes the roster of the save, so what it starts from
+        // now on (a worker, a retry, a judge) is refused on a cloud engine; its
+        // running and queued workers on one are stopped by the run manager.
+        for id in runs {
+            let config = self
+                .panes
+                .get(&id)
+                .and_then(PaneState::chat_state)
+                .and_then(ChatState::orch_overrides)
+                .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
+            effects.push(Effect::OrchLocalOnly {
+                pane: id,
+                roster: self.roster(&config),
+                policy: Box::new((self.ai.clone(), self.engines.clone())),
+            });
+        }
+        effects
+    }
+
+    /// Stops the stream (or the summary) of chat `id` and nothing else: a
+    /// parked send stays, no issue draft opens, and the orchestrator run the
+    /// pane holds goes on with its workers on local engines. Without a run the
+    /// turn is ended as a cancel ends it.
+    fn stop_turn(&mut self, id: PaneId) -> Vec<Effect> {
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        chat.set_usage_config(self.ai.usage().clone());
+        let run = chat.orch_run().is_some();
+        if chat.cancel() != Follow::CancelEngine {
+            return Vec::new();
+        }
+        let mut effects = self.store_effects(id);
+        if run {
+            effects.push(Effect::ChatStopTurn(id));
+        } else {
+            effects.extend(self.cancel_chat(id));
         }
         effects
     }

@@ -99,6 +99,8 @@ struct Batch {
     consent: Option<bool>,
     restage: Option<Restage>,
     roster: Roster,
+    /// The roster of a menu save made once the code worker is running.
+    saved: Option<Roster>,
     diff: fn() -> StagedDiff,
     /// Corrections the worker already spent.
     spent: u32,
@@ -116,6 +118,7 @@ impl Batch {
             consent,
             restage: None,
             roster: codex_both(),
+            saved: None,
             diff: staged_text,
             spent: 0,
             norms: Vec::new(),
@@ -130,6 +133,7 @@ impl Batch {
             consent,
             restage: Some(restaged_differently),
             roster: codex_both(),
+            saved: None,
             diff: staged_text,
             spent: 0,
             norms: Vec::new(),
@@ -157,6 +161,9 @@ impl Batch {
         lab.seen.first().await;
         if let Some(granted) = self.consent {
             handle.judges_answered(run, granted);
+        }
+        if let Some(saved) = self.saved {
+            lab.manager.local_only_on(pane(), saved, |_, _| false);
         }
         let worker = WorkerId(1);
         lab.manager.on_run(pane(), run, |live| {
@@ -338,6 +345,24 @@ async fn a_refused_judge_is_no_verdict_with_its_reason_and_does_not_halt_the_rev
     );
     let kept = lab.manager.reviews(pane(), run);
     assert_eq!(kept[0].outcome, Some(Ended::Incomplete));
+}
+
+// local-only-mode [S4], C1: a judge started after the save uses its roster:
+// a cloud judge is no verdict with the engine guidance, and nothing runs.
+#[tokio::test]
+async fn a_judge_started_after_the_save_on_a_cloud_engine_is_refused() {
+    let mut batch = Batch::one(Some(true));
+    batch.saved = Some(local_only_roster());
+    let (mut lab, _run, _h) = batch.run(passes).await;
+    assert!(judge_requests(&lab).is_empty(), "nothing ran");
+    let lines = said(&mut lab);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("judge 1/1: no verdict \u{b7} refused (")
+                && l.contains("local only")),
+        "{lines:?}"
+    );
 }
 
 // Spec (Declined leaves changes not judged): no judge runs, the batch is

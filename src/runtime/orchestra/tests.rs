@@ -874,6 +874,42 @@ async fn a_cancelled_worker_sends_its_usage_partial() {
     assert!(records[0].partial);
 }
 
+/// The roster of a menu with local only on over the engines `codex_review`
+/// and `codex_both` use: every cloud row is `LocalOnly`.
+fn local_only_roster() -> Roster {
+    let mut cfg = AiConfig::default();
+    for (task, engine, model) in [
+        (Task::Orchestrate, "claude", "opus"),
+        (Task::Review, "codex", "default"),
+        (Task::Code, "codex", "default"),
+        (Task::General, "claude", "sonnet"),
+    ] {
+        let engine = Some(engine.to_owned());
+        let model = Some(model.to_owned());
+        cfg.set(task, Assignment { engine, model });
+    }
+    cfg.set_local_only(true);
+    let detection = Detection {
+        engines: vec![found("claude", &[]), found("codex", &[])],
+        ..Default::default()
+    };
+    let each = Task::ALL.map(|task| (task, availability_for(task, &cfg, Some(&detection), JAIL)));
+    Roster::new(each.into())
+}
+
+fn cloud(engine: &str, _model: Option<&str>) -> bool {
+    engine == "codex" || engine == "claude"
+}
+
+const STOPPED: &str = "worker 1: stopped: local only is on";
+
+fn stopped_notices(lab: &mut Lab) -> usize {
+    lab.sent()
+        .into_iter()
+        .filter(|e| matches!(e, OrchestraEvent::Notice { text } if text == STOPPED))
+        .count()
+}
+
 // local-only-mode [S4]: a worker stopped by the switch ends cancelled and the
 // transcript says why; one that already ended is left alone and says nothing.
 #[tokio::test(start_paused = true)]
@@ -885,22 +921,82 @@ async fn a_worker_stopped_by_local_only_is_cancelled_and_says_why() {
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
-    lab.manager.stop_worker(pane(), run, WorkerId(1));
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let notices = |lab: &mut Lab| {
-        lab.sent()
-            .into_iter()
-            .filter(|e| matches!(e, OrchestraEvent::Notice { text } if text == "worker 1: stopped: local only is on"))
-            .count()
-    };
-    assert_eq!(notices(&mut lab), 1);
-    lab.manager.stop_worker(pane(), run, WorkerId(1));
+    assert_eq!(stopped_notices(&mut lab), 1);
+    assert_eq!(
+        lab.manager
+            .on_run(pane(), run, |l| l.run.status(WorkerId(1))),
+        Some(Some(WorkerStatus::Cancelled))
+    );
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
-        notices(&mut lab),
-        1,
+        stopped_notices(&mut lab),
+        0,
         "a worker that ended says nothing again"
     );
+}
+
+// local-only-mode [S4]: a worker the policy does not refuse keeps running.
+#[tokio::test(start_paused = true)]
+async fn a_worker_on_a_local_engine_is_left_running_by_the_sweep() {
+    let mut lab = lab(Script::UsedThenHang);
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), |_, _| false);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stopped_notices(&mut lab), 0);
+    assert_eq!(
+        lab.manager
+            .on_run(pane(), run, |l| l.run.status(WorkerId(1))),
+        Some(Some(WorkerStatus::Running))
+    );
+}
+
+// local-only-mode [S4], C1: a worker spawned after the save uses the roster of
+// the save, so a cloud role is refused with the engine guidance.
+#[tokio::test]
+async fn a_spawn_after_the_save_on_a_cloud_role_is_refused() {
+    let lab = lab(Script::Hang);
+    let (_run, handle) = lab.start_open(codex_review());
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
+    let refused = handle.call(spawn(Task::Review, "p")).await;
+    assert!(refused.is_error, "{refused:?}");
+    assert!(
+        refused.text.contains("not used while local only is on"),
+        "{refused:?}"
+    );
+    assert!(lab.seen.requests().is_empty());
+}
+
+// local-only-mode [S4], C1: a retry of a failed cloud worker, answered after
+// the save, starts nothing.
+#[tokio::test]
+async fn a_retry_after_the_save_on_a_cloud_worker_is_refused() {
+    let lab = lab(Script::FailOnce("409 conflict: session busy"));
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "check the parser")).await;
+    assert_eq!(handle.call(wait(1)).await, fine("1: awaiting_user"));
+    lab.manager
+        .local_only_on(pane(), local_only_roster(), cloud);
+    let _ = lab
+        .manager
+        .decide(pane(), run, UserChoice::Retry, FamilySet::ALL);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(lab.seen.requests().len(), 1, "no second attempt started");
+    let status = lab
+        .manager
+        .on_run(pane(), run, |l| l.run.status(WorkerId(1)));
+    assert_eq!(status, Some(Some(WorkerStatus::Refused)));
 }
 
 /// The nonce of a wrapped text.

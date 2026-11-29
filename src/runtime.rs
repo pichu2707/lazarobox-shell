@@ -2073,6 +2073,11 @@ impl Panes {
                         chats.cancel(pane);
                     }
                 }
+                Effect::ChatStopTurn(pane) => {
+                    if let Some(chats) = self.chats.as_mut() {
+                        chats.stop_turn(pane);
+                    }
+                }
                 // Returns at once: a run that is not halted any more ignores it.
                 Effect::OrchDecide {
                     pane,
@@ -2114,9 +2119,13 @@ impl Panes {
                         }
                     }
                 }
-                Effect::OrchStopWorker { pane, run, worker } => {
+                Effect::OrchLocalOnly {
+                    pane,
+                    roster,
+                    policy,
+                } => {
                     if let Some(chats) = self.chats.as_ref() {
-                        chats.stop_worker(pane, run, worker);
+                        chats.local_only_on(pane, roster, *policy);
                     }
                 }
                 // Both return at once; the answer lands on a waiting call, or

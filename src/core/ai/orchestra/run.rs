@@ -1911,7 +1911,13 @@ impl Run {
         };
         let slot = &self.slots[index(worker)];
         // A refused worker has no engine to reuse: it is resolved again.
-        let refusal = if reresolve || slot.status == WorkerStatus::Refused {
+        // A task that local only now refuses is resolved again too: a retry
+        // does not run a cloud worker the mode turned off.
+        let barred = matches!(
+            self.roster.get(slot.spec.task),
+            Availability::LocalOnly { .. }
+        );
+        let refusal = if reresolve || barred || slot.status == WorkerStatus::Refused {
             let (task, prompt) = (slot.spec.task, slot.spec.prompt.clone());
             let (spec, refusal) = self.resolve(task, &prompt, slot.spec.brief.clone());
             self.slots[index(worker)].spec = spec;
