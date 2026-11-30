@@ -649,3 +649,38 @@ async fn a_failed_pytest_form_names_the_executable_or_says_it_is_not_on_the_path
     );
     assert!(why.contains("zz-no-such-bin (not on PATH):"), "{why}");
 }
+
+#[tokio::test]
+async fn the_harness_sends_the_addendum_of_the_row_of_its_model() {
+    use crate::core::ai::chat::model_profiles::{Key, ModelProfile};
+    const ADDENDUM: &str = "Call a tool for every step.";
+    let table = [ModelProfile {
+        key: Key::Family("llama3"),
+        think: None,
+        rounds: None,
+        addendum: Some(ADDENDUM),
+        reminders: true,
+    }];
+    let mut systems = Vec::new();
+    for rows in [&table[..], &[]] {
+        let fixture = Fixture::parse(GOOD).unwrap();
+        let scenario = fixture.scenario();
+        let fake = fake(fixture.steps()).await;
+        let folder = Folder::new(&throwaway_root(), scenario);
+        let rig = Rig::new(scenario, &folder, None, Mode::Replay);
+        let pinned = rig.request.system.clone();
+        rig.drive_in(rows, fake.port, &Timeouts::SERVER).await;
+        let first = fake.bodies()[0]["messages"][0].clone();
+        assert_eq!(first["role"], "system");
+        systems.push((pinned, first["content"].as_str().unwrap().to_owned()));
+    }
+    let (pinned, with) = &systems[0];
+    assert!(with.contains(&format!("\n\n{ADDENDUM}")), "{with}");
+    assert!(
+        with.ends_with(ADDENDUM) || with.contains(ADDENDUM),
+        "{with}"
+    );
+    let (_, without) = &systems[1];
+    assert!(!without.contains(ADDENDUM));
+    assert!(with.len() > without.len() && !pinned.is_empty());
+}
