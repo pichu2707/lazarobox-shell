@@ -90,6 +90,10 @@ pub fn announced_step(text: &str) -> bool {
     if text.is_empty() || text.ends_with('?') {
         return false;
     }
+    let text = without_closings(text);
+    if text.is_empty() || text.ends_with('?') {
+        return false;
+    }
     let words = words(last_sentence(text));
     if OFFERS
         .iter()
@@ -97,6 +101,11 @@ pub fn announced_step(text: &str) -> bool {
     {
         return false;
     }
+    has_step(&words)
+}
+
+/// Whether `words` (see `words`) holds a step phrase followed by an action.
+fn has_step(words: &str) -> bool {
     STEPS.iter().any(|step| {
         let step = format!(" {step} ");
         words.match_indices(&step).any(|(at, _)| {
@@ -123,10 +132,91 @@ fn signed_off(text: &str) -> bool {
     if text.ends_with('?') {
         return false;
     }
+    let text = without_closings(text);
+    if text.ends_with('?') {
+        return false;
+    }
     let words = words(last_sentence(text));
     SIGN_OFFS
         .iter()
         .any(|sign_off| words.starts_with(&format!(" {sign_off} ")))
+}
+
+/// Fixed forms of a courtesy closing, lowercased. One counts only at the start
+/// of a sentence or of the clause after `,`, `:` or `;`, and only when that
+/// part holds no step phrase. An open request ("let me know which file",
+/// "feel free to run the tests") is not here: it hands control to the user.
+const CLOSINGS: &[&str] = &[
+    "let me know if you need",
+    "let me know if you have",
+    "let me know if you want",
+    "let me know if you'd like",
+    "let me know if there's",
+    "let me know if there is",
+    "let me know if anything",
+    "feel free to ask",
+    "feel free to reach out",
+    "feel free to contact",
+    "don't hesitate",
+    "do not hesitate",
+    "hope this helps",
+    "hope that helps",
+    "i hope this helps",
+    "i hope that helps",
+    "happy to help",
+    "glad to help",
+    "here to help",
+    "have a great",
+    "have a nice",
+    "enjoy the",
+    "enjoy your",
+    "si necesitas",
+    "si necesitás",
+    "no dudes",
+    "cualquier otra",
+    "cualquier cosa",
+    "cualquier duda",
+    "espero que",
+    "estoy aquí",
+    "estoy aqui",
+    "estoy a tu disposición",
+    "quedo atento",
+    "quedo atenta",
+];
+
+/// Whether `part` is a courtesy closing: it starts with a closing form and
+/// announces no step.
+fn is_closing(part: &str) -> bool {
+    let words = words(part);
+    CLOSINGS
+        .iter()
+        .any(|closing| words.starts_with(&format!(" {closing} ")))
+        && !has_step(&words)
+}
+
+/// `text` without the courtesy closings at its end, so the sentence before
+/// them is the one that counts: "I'll add the test. Let me know if you need
+/// anything else." is still an announced step. A closing goes as a whole
+/// sentence or as the clause after `,`, `:` or `;`; a closing that shares its
+/// clause with a step stays ("Hope this helps, I'll now run pytest").
+fn without_closings(text: &str) -> &str {
+    let mut text = text.trim_end();
+    loop {
+        let body = text.trim_end_matches(['.', '!']);
+        let last = last_sentence(text);
+        let cut = if is_closing(last) {
+            last.len()
+        } else {
+            match last.rfind([',', ':', ';']) {
+                Some(at) if is_closing(&last[at + 1..]) => last.len() - at,
+                _ => return text,
+            }
+        };
+        text = body[..body.len() - cut]
+            .trim_end()
+            .trim_end_matches([',', ':', ';'])
+            .trim_end();
+    }
 }
 
 /// `text` lowercased, with punctuation as spaces and one space between words,
@@ -257,6 +347,80 @@ mod tests {
         ] {
             assert_eq!(go_on(text), None, "{text}");
         }
+    }
+
+    // #442: a courtesy closing is not the step. It must neither be taken for
+    // an announcement nor hide the announcement before it.
+    #[test]
+    fn a_courtesy_closing_does_not_hide_an_announced_step() {
+        for text in [
+            "I'll create the test next. Let me know if you need anything else.",
+            "Created fibonacci.py. Now I will write the test. Feel free to ask if you have questions.",
+            "Next step: create test_fibonacci.py. Hope this helps!",
+            "Ahora voy a crear el test. Si necesitas algo más, dímelo.",
+            "I'll run pytest now.\n\nDon't hesitate to ask.",
+            "I'll create the test next. Feel free to ask. Let me know if you need anything else.",
+            "I'll create the test, let me know if you need anything else.",
+            "Ahora voy a crear el test. Si necesitás algo más, avisame.",
+            "Ahora voy a crear el test. Cualquier cosa, avísame.",
+            "Voy a crear el test. Estoy a tu disposición.",
+            "Voy a crear el test. Estoy aqui si lo necesitas.",
+        ] {
+            assert!(announced_step(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_courtesy_closing_is_not_an_announced_step() {
+        for text in [
+            "Done: both files are written. Don't hesitate to reach out.",
+            "Let me know if you need anything else.",
+            "Both files are written. I hope this helps! Let me know if you need anything else.",
+            "Shall I commit it? Feel free to ask.",
+            "Hecho. No dudes en pedirme lo que necesites.",
+            "Hecho. Cualquier cosa, avísame. Estoy a tu disposición.",
+        ] {
+            assert!(!announced_step(text), "{text}");
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    // A closing that shares its sentence with a real step does not hide it. The
+    // old "...reach out, I'll respond right away." case is dropped on purpose:
+    // it holds a step phrase, so it is read as on main (announced).
+    #[test]
+    fn a_closing_in_the_same_sentence_as_a_step_does_not_hide_it() {
+        for text in [
+            "Don't hesitate: I'll now run pytest",
+            "Hope this helps, I'll now run pytest.",
+            "I'll run pytest now, feel free to ask meanwhile.",
+            "Don't hesitate to reach out, I'll respond right away.",
+            "Now I'll run enjoy_tests.py",
+        ] {
+            assert!(announced_step(text), "{text}");
+        }
+    }
+
+    // An open request hands control to the user: it is not a fixed closing, so
+    // it is read as on main (not announced).
+    #[test]
+    fn an_open_request_to_the_user_is_not_stripped() {
+        for text in [
+            "I'll create the test next. Let me know which file to edit.",
+            "I'll create the test next. Let me know whether to commit.",
+            "I'll create the test next. Feel free to run the tests now.",
+        ] {
+            assert!(!announced_step(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sign_off_before_a_courtesy_closing_stopped_before_finishing() {
+        assert_eq!(
+            go_on("Changes applied. Ready for commit. Let me know if you need anything else."),
+            Some((STOPPED_NOTICE, STOPPED_REMINDER))
+        );
+        assert_eq!(go_on("Done. Feel free to ask."), None);
     }
 
     // Only the end of the answer counts: an early "I'll" followed by the

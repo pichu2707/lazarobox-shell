@@ -111,6 +111,10 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 - [x] S2.1 RED: Other 400 is not a tools refusal, Unreadable 400 body (empty, non-JSON, truncated), Long error body capped at 200, Notice does not echo the message (`SECRET-TOKEN-123`), Tools refusal still degrades silently (per turn, nothing remembered), using the fixture `400-no-tools.txt` from 1.3.
 - [x] S2.2 GREEN: `Profile::rejected` (ollama.rs:115-118) for Ollama: `HTTP 400: ` prefix, JSON `error` contains `does not support tools` (case-insensitive); everything else takes the existing error arm (:254-259); update `OLLAMA_NO_TOOLS_NOTICE` and `REJECTED` docs ("any 400" removed). llama.cpp unchanged.
 - [ ] S2.3 Gate (S2.1/S2.2 done: the match is case-insensitive `does not support tools` in the JSON `error`; the live wording is still to be confirmed with a real no-tools model, the fixture is inferred): before/after table not required (no behaviour measured), but the S1 replay guard passes; [manual] one live check with a model that refuses tools.
+  - Live check 2026-11-30 (Ollama 0.30.10, partial, S2.3 stays open): every installed model declares `tools` in `/api/show` (`gpt-oss:20b`, `deepseek-r1:70b`, `llama3.2:3b`, `qwen2.5:7b`, `qwen3:14b`, `qwen2.5-coder:14b`, and the rest); only `nomic-embed-text:latest` (`["embedding"]`) differs, so no installed model refuses tools. Local models made with `ollama create` from `llama3.2:3b` or `qwen2.5` with a replaced `TEMPLATE` still report `tools` and answered a tool call (200), so a no-tools model cannot be made without pulling one; they were removed. The real tools-refusal wording is therefore still NOT captured and the fixture stays inferred.
+  - Real 400 seen (`POST /api/chat` with one trivial tool, `nomic-embed-text:latest`): `HTTP 400` with body `{"error":"\"nomic-embed-text:latest\" does not support chat"}`.
+  - Real binary (`target/debug/lazarobox-shell` built from this worktree, isolated HOME, chat engine `ollama` model `nomic-embed-text:latest`, tools on), `capture-pane` after sending `hi, list files`: `› hi, list files` then `• HTTP 400: {"error":"\"nomic-embed-text:latest\" does not support chat"}`. It is shown as a real error, with no plain-text retry and no `OLLAMA_NO_TOOLS_NOTICE`, which confirms live that a non-tools 400 is not a tools refusal.
+  - Still to do: run the same check with a model whose `/api/show` capabilities lack `tools` (for example `gemma2:2b`, needs a pull) and confirm the wording `"<name>" does not support tools` and the `Ollama says this model does not support tools` notice.
 
 ## S3 Profiles and `think` (C6, C7) - ~220 lines
 
@@ -137,3 +141,56 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 ## S5+ #442 follow-ups (C2)
 
 - [ ] S5.1 One PR each in `src/core/ai/chat/next_step.rs`: courtesy closings, emoji tail, `Finish::Length`, loop tests; each RED first, each with a before/after table when it changes behaviour.
+  - [x] S5.1a courtesy closings (apply 2026-11-30, branch `feat/local-multistep-courtesy`; about 75 production lines in `next_step.rs`: `CLOSINGS`, `is_closing`, `without_closings`, `has_step` extracted from `announced_step`, used by `announced_step` and `signed_off`). RED seen first, then GREEN, twice (first cut, then the review fixes W1, W2, S1, S2). Rule: trailing courtesy sentences are skipped, and so is a trailing clause after `,`, `:` or `;`, but only when it starts with a fixed closing form (`let me know if you need/have/want/there's...`, `feel free to ask/reach out/contact`, `don't hesitate`, `hope this helps`, `enjoy the/your`, `si necesitas/necesitás`, `cualquier cosa`, `estoy aquí/aqui`, `estoy a tu disposición`, ...) and holds no step phrase. A closing that shares its clause with a step ("Hope this helps, I'll now run pytest.") and an open request ("Let me know which file to edit.", "Feel free to run the tests now.") are read as on origin/main. Dropped on purpose: the first cut's case "Don't hesitate to reach out, I'll respond right away." now counts as announced, as on main, because it holds a step phrase.
+
+    Deterministic table (`go_on` on origin/main 4a774ed7 against the branch, same inputs; `*` marks a changed row; a throwaway probe test, not committed):
+
+    ```
+    main      branch      input
+    none      next-step * I'll create the test next. Let me know if you need anything else.
+    none      next-step * I'll create the test next. Feel free to ask.
+    none      next-step * Created fibonacci.py. Now I will write the test. Feel free to ask if you have questions.
+    none      next-step * Next step: create test_fibonacci.py. Hope this helps!
+    none      next-step * I'll create the test, let me know if you need anything else.
+    none      next-step * Ahora voy a crear el test. Si necesitás algo más, avisame.
+    none      next-step * Ahora voy a crear el test. Cualquier cosa, avísame.
+    none      next-step * Voy a crear el test. Estoy a tu disposición.
+    none      next-step * Voy a crear el test. Estoy aqui si lo necesitas.
+    none      stopped   * Changes applied. Ready for commit. Let me know if you need anything else.
+    next-step next-step   Don't hesitate: I'll now run pytest
+    next-step next-step   Hope this helps, I'll now run pytest.
+    next-step next-step   I'll run pytest now, feel free to ask meanwhile.
+    next-step next-step   Don't hesitate to reach out, I'll respond right away.
+    next-step next-step   Now I'll run enjoy_tests.py
+    none      none        I'll create the test next. Let me know which file to edit.
+    none      none        I'll create the test next. Let me know whether to commit.
+    none      none        I'll create the test next. Feel free to run the tests now.
+    none      none        Done: both files are written. Don't hesitate to reach out.
+    none      none        Let me know if you need anything else.
+    none      none        Done. Feel free to ask.
+    none      none        Hecho. Cualquier cosa, avísame.
+    none      none        Both files are written. I hope this helps! Let me know if you need anything else.
+    none      none        Shall I commit it? Feel free to ask.
+    next-step next-step   I'll create the test next.
+    stopped   stopped     Ready for next steps.
+    none      none        I'll be happy to help with anything else.
+    none      none        Feel free to ask and I'll help.
+    empty     empty       
+    none      none        Done: the test passed.
+    ```
+
+    Changed rows are only the ten intended ones (a closing no longer hides a step or a sign-off before it).
+
+    Live before/after table, run the same way as S4.3 (RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, one model at a time). The `before` side is the earlier run of origin/main 4a774ed7 (test binary built from main's `next_step.rs`; its result files print `lazarobox: 7987485b` because the harness prints the checkout's HEAD, which was the first cut). The `after` side was re-run for the final code, build commit 51a2ebfb (its result files print `lazarobox: 51a2ebfb`); the first-cut after run (7987485b) is superseded. `PATH` led with system dirs so the sandbox helper found a system python3.
+
+    ```
+    Passes out of 5          before                                        after
+    model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
+    qwen2.5:7b          1/5            0/5           2/5       0/5        | 0/5            0/5           3/5       0/5
+    qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
+    qwen3:14b           0/5            0/5           1/5       0/5        | 0/5            1/5           3/5       0/5
+    ```
+
+    Verdict by `accept` (rule applied by hand to these rows; the harness writes the table, not `Row` values): Accepted. No combination sits at 4/5 on either side (no borderline), none was passing before (nothing fell below 4/5), and three rose: `qwen2.5:7b` read-only 2/5 to 3/5, `qwen3:14b` read-only 1/5 to 3/5 and `qwen3:14b` edit-existing 0/5 to 1/5. `qwen2.5:7b` write-and-test went 1/5 to 0/5 (not a pass before, so not a fall). Caveat: no combination passes (>= 4/5) on either side and the differences are 1-2 runs of 5 on tasks the closing rule barely touches, so they are noise at least as much as an effect; the table shows nothing that passed got worse. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
+
+    Known gap (W3, for the planned emoji-tail item): a trailing emoji after a closing ("Let me know if you need anything else 😊") defeats the strip, because the closing is then not the end of a sentence the rule recognises; the answer is read as on main.
