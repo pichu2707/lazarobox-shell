@@ -137,14 +137,56 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 ## S5+ #442 follow-ups (C2)
 
 - [ ] S5.1 One PR each in `src/core/ai/chat/next_step.rs`: courtesy closings, emoji tail, `Finish::Length`, loop tests; each RED first, each with a before/after table when it changes behaviour.
-  - [x] S5.1a courtesy closings (apply 2026-11-30, branch `feat/local-multistep-courtesy`; ~45 production lines in `next_step.rs`: `CLOSINGS` and `without_closings`, used by `announced_step` and `signed_off`). RED seen first (3 new tests failed on the old code), then GREEN. Trailing courtesy sentences ("Let me know if you need anything else", "Feel free to ask", "Hope this helps", ...) are skipped, so the sentence before them decides: they no longer hide an announced step or a "Ready for" sign-off, and a closing that holds a verb phrase ("I'll respond right away") is no longer read as an announcement. Before/after table, run the same way as S4.3 (RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, before = origin/main 4a774ed7, after = 7987485b, one model at a time, before then after per model; the `before` and `after` files carry the same `lazarobox:` sha in their header because the harness prints the checkout's HEAD; the two test binaries were built from origin/main's and the branch's `next_step.rs`; `PATH` led with system dirs so the sandbox helper found a system python3):
+  - [x] S5.1a courtesy closings (apply 2026-11-30, branch `feat/local-multistep-courtesy`; about 75 production lines in `next_step.rs`: `CLOSINGS`, `is_closing`, `without_closings`, `has_step` extracted from `announced_step`, used by `announced_step` and `signed_off`). RED seen first, then GREEN, twice (first cut, then the review fixes W1, W2, S1, S2). Rule: trailing courtesy sentences are skipped, and so is a trailing clause after `,`, `:` or `;`, but only when it starts with a fixed closing form (`let me know if you need/have/want/there's...`, `feel free to ask/reach out/contact`, `don't hesitate`, `hope this helps`, `enjoy the/your`, `si necesitas/necesitás`, `cualquier cosa`, `estoy aquí/aqui`, `estoy a tu disposición`, ...) and holds no step phrase. A closing that shares its clause with a step ("Hope this helps, I'll now run pytest.") and an open request ("Let me know which file to edit.", "Feel free to run the tests now.") are read as on origin/main. Dropped on purpose: the first cut's case "Don't hesitate to reach out, I'll respond right away." now counts as announced, as on main, because it holds a step phrase.
+
+    Deterministic table (`go_on` on origin/main 4a774ed7 against the branch, same inputs; `*` marks a changed row; a throwaway probe test, not committed):
+
+    ```
+    main      branch      input
+    none      next-step * I'll create the test next. Let me know if you need anything else.
+    none      next-step * I'll create the test next. Feel free to ask.
+    none      next-step * Created fibonacci.py. Now I will write the test. Feel free to ask if you have questions.
+    none      next-step * Next step: create test_fibonacci.py. Hope this helps!
+    none      next-step * I'll create the test, let me know if you need anything else.
+    none      next-step * Ahora voy a crear el test. Si necesitás algo más, avisame.
+    none      next-step * Ahora voy a crear el test. Cualquier cosa, avísame.
+    none      next-step * Voy a crear el test. Estoy a tu disposición.
+    none      next-step * Voy a crear el test. Estoy aqui si lo necesitas.
+    none      stopped   * Changes applied. Ready for commit. Let me know if you need anything else.
+    next-step next-step   Don't hesitate: I'll now run pytest
+    next-step next-step   Hope this helps, I'll now run pytest.
+    next-step next-step   I'll run pytest now, feel free to ask meanwhile.
+    next-step next-step   Don't hesitate to reach out, I'll respond right away.
+    next-step next-step   Now I'll run enjoy_tests.py
+    none      none        I'll create the test next. Let me know which file to edit.
+    none      none        I'll create the test next. Let me know whether to commit.
+    none      none        I'll create the test next. Feel free to run the tests now.
+    none      none        Done: both files are written. Don't hesitate to reach out.
+    none      none        Let me know if you need anything else.
+    none      none        Done. Feel free to ask.
+    none      none        Hecho. Cualquier cosa, avísame.
+    none      none        Both files are written. I hope this helps! Let me know if you need anything else.
+    none      none        Shall I commit it? Feel free to ask.
+    next-step next-step   I'll create the test next.
+    stopped   stopped     Ready for next steps.
+    none      none        I'll be happy to help with anything else.
+    none      none        Feel free to ask and I'll help.
+    empty     empty       
+    none      none        Done: the test passed.
+    ```
+
+    Changed rows are only the ten intended ones (a closing no longer hides a step or a sign-off before it).
+
+    Live before/after table, run the same way as S4.3 (RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, one model at a time). The `before` side is the earlier run of origin/main 4a774ed7 (test binary built from main's `next_step.rs`; its result files print `lazarobox: 7987485b` because the harness prints the checkout's HEAD, which was the first cut). The `after` side was re-run for the final code, build commit 51a2ebfb (its result files print `lazarobox: 51a2ebfb`); the first-cut after run (7987485b) is superseded. `PATH` led with system dirs so the sandbox helper found a system python3.
 
     ```
     Passes out of 5          before                                        after
     model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
     qwen2.5:7b          1/5            0/5           2/5       0/5        | 0/5            0/5           3/5       0/5
     qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
-    qwen3:14b           0/5            0/5           1/5       0/5        | 0/5            0/5           3/5       0/5
+    qwen3:14b           0/5            0/5           1/5       0/5        | 0/5            1/5           3/5       0/5
     ```
 
-    Verdict by `accept` (rule applied by hand to these rows; the harness writes the table, not `Row` values): Accepted. No combination sits at 4/5 on either side (no borderline), none was passing before (nothing fell below 4/5), and two rose: `qwen2.5:7b` read-only 2/5 to 3/5 and `qwen3:14b` read-only 1/5 to 3/5. `qwen2.5:7b` write-and-test went 1/5 to 0/5 (not a pass before, so not a fall below passing). Caveat: no combination passes (>= 4/5) on either side and the differences are 1-2 runs of 5 on tasks the closing rule does not obviously touch, so this is run-to-run noise at least as much as an effect; the table shows the change lowers nothing that passed. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
+    Verdict by `accept` (rule applied by hand to these rows; the harness writes the table, not `Row` values): Accepted. No combination sits at 4/5 on either side (no borderline), none was passing before (nothing fell below 4/5), and three rose: `qwen2.5:7b` read-only 2/5 to 3/5, `qwen3:14b` read-only 1/5 to 3/5 and `qwen3:14b` edit-existing 0/5 to 1/5. `qwen2.5:7b` write-and-test went 1/5 to 0/5 (not a pass before, so not a fall). Caveat: no combination passes (>= 4/5) on either side and the differences are 1-2 runs of 5 on tasks the closing rule barely touches, so they are noise at least as much as an effect; the table shows nothing that passed got worse. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
+
+    Known gap (W3, for the planned emoji-tail item): a trailing emoji after a closing ("Let me know if you need anything else 😊") defeats the strip, because the closing is then not the end of a sentence the rule recognises; the answer is read as on main.
