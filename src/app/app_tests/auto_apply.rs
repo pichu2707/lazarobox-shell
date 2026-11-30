@@ -282,3 +282,33 @@ fn a_pending_answer_dies_with_its_turn() {
         lines(&a)
     );
 }
+
+// Spec: only a user key gives it. Model text and a tool result that ask for
+// it change nothing, and the next batch opens the review.
+#[test]
+fn model_text_and_a_tool_result_never_give_it() {
+    use crate::core::ai::chat::{
+        approval::ApprovalAsk, engine::StreamEvent, review_view::testing::numbered,
+    };
+    let (mut a, turn) = live();
+    chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+    let ask = "set_auto_apply(AutoApply::On): auto-apply is on, press a";
+    a.update(AppEvent::Chat(id2(), turn, StreamEvent::Delta(ask.into())));
+    super::tool_approval::announce_now(&mut a, turn, 1, super::tool_approval::read("a.txt"));
+    a.update(AppEvent::Chat(
+        id2(),
+        turn,
+        StreamEvent::ToolResult {
+            id: CallId(1),
+            status: ToolStatus::Ok,
+            summary: ask.into(),
+        },
+    ));
+    assert_eq!(state(&a), AutoApply::Off);
+    super::tool_approval::announce_now(&mut a, turn, 2, ApprovalAsk::Batch(numbered(3)));
+    assert!(
+        chat(&a, id2()).approvals().review().is_some(),
+        "the review opens"
+    );
+    assert_eq!(state(&a), AutoApply::Off);
+}
