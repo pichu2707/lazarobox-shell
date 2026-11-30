@@ -47,7 +47,6 @@ fn request(engine: &str, model: &str) -> ChatRequest {
         }],
         ollama: Default::default(),
         github_read: false,
-        local_only: false,
     }
 }
 
