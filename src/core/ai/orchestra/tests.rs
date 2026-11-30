@@ -1789,3 +1789,58 @@ fn a_worker_refused_by_local_only_carries_the_engine_guidance() {
          pick a local engine in the menu (Ctrl+Space m)"
     );
 }
+
+// local-only-mode [S4]: a retry is refused for the slot's own engine, the one
+// the save judged, not for the engine the task was moved to.
+#[test]
+fn a_retry_of_a_barred_worker_whose_task_was_moved_is_refused() {
+    let (t0, mut run) = (Instant::now(), cheap_run());
+    run.set_roster(roster(ready("codex", "default")));
+    let one = run.spawn(t0, Task::Review, "p").unwrap();
+    run.on_event(t0, one, failed(ErrorClass::Other, "x"));
+    run.bar(one);
+    let moved = Availability::LocalOnly {
+        engine: "claude".into(),
+        model: None,
+    };
+    run.set_roster(roster(moved));
+    run.decide(t0, UserChoice::Retry).unwrap();
+    assert_eq!(run.status(one), Some(WorkerStatus::Refused));
+}
+
+#[test]
+fn a_retry_keeps_a_local_worker_whose_task_was_moved_to_a_cloud_engine() {
+    let (t0, mut run) = (Instant::now(), cheap_run());
+    let one = run.spawn(t0, Task::Review, "p").unwrap();
+    run.on_event(t0, one, failed(ErrorClass::Other, "x"));
+    let moved = Availability::LocalOnly {
+        engine: "codex".into(),
+        model: None,
+    };
+    run.set_roster(roster(moved));
+    run.decide(t0, UserChoice::Retry).unwrap();
+    assert_eq!(run.status(one), Some(WorkerStatus::Running));
+    assert_eq!(run.spec(one).map(|s| s.engine.as_str()), Some("ollama"));
+}
+
+// A barred worker resolved again is no longer barred: a later retry of the new
+// spec is not refused for the engine it left.
+#[test]
+fn a_retry_that_re_resolved_a_barred_worker_clears_the_bar() {
+    let (t0, mut run) = (Instant::now(), cheap_run());
+    run.set_roster(roster(ready("codex", "default")));
+    let one = run.spawn(t0, Task::Review, "p").unwrap();
+    run.on_event(t0, one, failed(ErrorClass::Other, "x"));
+    run.bar(one);
+    run.set_roster(roster(ready("ollama", "llama3:8b")));
+    run.decide(t0, UserChoice::Retry).unwrap();
+    assert_eq!(run.spec(one).map(|s| s.engine.as_str()), Some("ollama"));
+    run.on_event(t0, one, failed(ErrorClass::Other, "y"));
+    let moved = Availability::LocalOnly {
+        engine: "claude".into(),
+        model: None,
+    };
+    run.set_roster(roster(moved));
+    run.decide(t0, UserChoice::Retry).unwrap();
+    assert_eq!(run.status(one), Some(WorkerStatus::Running));
+}

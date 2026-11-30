@@ -890,7 +890,7 @@ impl App {
     /// saved. The menu part is read now: a menu save made during a run
     /// changes the rosters of later relaunches for the tasks the user did not
     /// override.
-    fn roster(&self, config: &AiConfig) -> Roster {
+    pub(super) fn roster(&self, config: &AiConfig) -> Roster {
         Roster::new(
             Task::ALL
                 .iter()

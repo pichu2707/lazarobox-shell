@@ -177,6 +177,11 @@ impl SideRun {
         &self.engine
     }
 
+    /// The model the run was sent to, when it named one.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     /// A `Usage` event of the run.
     pub fn add(&mut self, mut usage: TurnUsage) {
         if usage.model.is_none() && !usage.multi_model {

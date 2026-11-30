@@ -1717,20 +1717,8 @@ impl RunManager {
     /// its slot goes to the next queued worker. One that already ended stays
     /// as it was.
     pub fn cancel_worker(self: &Arc<Self>, pane: PaneId, run: RunId, id: WorkerId) -> Outcome {
-        let cancelled = self.on_run(pane, run, |live| match live.run.cancel(now(), id) {
-            CancelOutcome::Cancelled => {
-                // Its last words come before its terminal row.
-                if let Some(route) = live.routes.remove(&id) {
-                    route.trace.flush();
-                }
-                if let Some(task) = live.tasks.remove(&id) {
-                    task.abort();
-                }
-                self.close_session(&live.approver, WorkerKey { run, worker: id });
-                self.sync(pane, live);
-                self.disclose(pane, live, id);
-                fine(format!("worker {}: cancelled", id.0))
-            }
+        let cancelled = self.on_run(pane, run, |live| match self.cancel_in(pane, live, id) {
+            CancelOutcome::Cancelled => fine(format!("worker {}: cancelled", id.0)),
             CancelOutcome::AlreadyEnded => {
                 let status = live.run.status(id).map_or("", WorkerStatus::label);
                 fine(format!("worker {} already ended: {status}", id.0))
@@ -1738,6 +1726,83 @@ impl RunManager {
             CancelOutcome::Unknown => error(format!("no worker {}", id.0)),
         });
         cancelled.unwrap_or_else(|| error(ENDED))
+    }
+
+    /// Cancels worker `id` of `live`: its last words, its turn aborted, its
+    /// session closed and the rows moved on.
+    fn cancel_in(self: &Arc<Self>, pane: PaneId, live: &mut Live, id: WorkerId) -> CancelOutcome {
+        let run = live.run.id();
+        let outcome = live.run.cancel(now(), id);
+        if outcome == CancelOutcome::Cancelled {
+            // Its last words come before its terminal row.
+            if let Some(route) = live.routes.remove(&id) {
+                route.trace.flush();
+            }
+            if let Some(task) = live.tasks.remove(&id) {
+                task.abort();
+            }
+            self.close_session(&live.approver, WorkerKey { run, worker: id });
+            self.sync(pane, live);
+            self.disclose(pane, live, id);
+        }
+        outcome
+    }
+
+    /// Local only was turned on: the live run of `pane` takes `roster` for
+    /// every worker, retry and judge it starts from now on, and its queued and
+    /// running workers on an engine `refused` names are cancelled, each with a
+    /// line saying why. A worker that ended says nothing.
+    pub fn local_only_on(
+        self: &Arc<Self>,
+        pane: PaneId,
+        roster: Roster,
+        refused: impl Fn(&str, Option<&str>) -> bool,
+    ) {
+        let (run, swept) = {
+            let mut runs = lock(&self.runs);
+            let Some(live) = runs.get_mut(&pane) else {
+                return;
+            };
+            live.run.set_roster(roster);
+            // The engine and model of each worker's own spec, as the save
+            // judges them: a retry of one resolves again, a live one stops.
+            let mut stale = Vec::new();
+            for n in 1.. {
+                let id = WorkerId(n);
+                let Some(status) = live.run.status(id) else {
+                    break;
+                };
+                let barred = live
+                    .run
+                    .spec(id)
+                    .is_some_and(|spec| refused(&spec.engine, spec.model.as_deref()));
+                if barred {
+                    live.run.bar(id);
+                    if matches!(status, WorkerStatus::Queued | WorkerStatus::Running) {
+                        stale.push((id, status == WorkerStatus::Running));
+                    }
+                }
+            }
+            // Queued ones first: ending a running worker promotes the next
+            // queued one, which must not be a worker about to be cancelled.
+            stale.sort_by_key(|&(_, running)| running);
+            let mut swept = false;
+            for (id, _) in stale {
+                if self.cancel_in(pane, live, id) == CancelOutcome::Cancelled {
+                    let text = format!("worker {}: stopped: local only is on", id.0);
+                    self.send(pane, OrchestraEvent::Notice { text });
+                    swept = true;
+                }
+            }
+            (live.run.id(), swept)
+        };
+        // The lock is free: a run whose turn is over and whose last worker was
+        // swept ends here, with a line, instead of staying open.
+        self.settle(pane, run);
+        if swept && !self.is_live(pane, run) {
+            let text = "run ended: local only stopped its last worker".to_owned();
+            self.send(pane, OrchestraEvent::Notice { text });
+        }
     }
 
     /// Brings the app and the processes in line with the run after a change:
