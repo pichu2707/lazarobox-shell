@@ -507,6 +507,25 @@ pub fn availability_with(
     availability_for_with(Task::Chat, cfg, detection, jail, gated_off, adapter_exists)
 }
 
+/// Whether local-only mode refuses `engine` with `model`: a cloud CLI, or an
+/// Ollama model served by Ollama's cloud. The one check of availability and of
+/// the work in flight when the mode is turned on.
+pub fn refused_by_local_only(
+    cfg: &AiConfig,
+    detection: Option<&Detection>,
+    engine: &str,
+    model: Option<&str>,
+) -> bool {
+    cfg.local_only()
+        && (CATALOG
+            .iter()
+            .any(|e| e.id == engine && matches!(e.kind, Kind::Cli))
+            || engine == "ollama"
+                && model
+                    .filter(|m| !m.is_empty())
+                    .is_some_and(|m| is_ollama_cloud_model(detection, m)))
+}
+
 /// `availability_for` with the explicit gate list and adapter test.
 pub fn availability_for_with(
     task: Task,
@@ -520,22 +539,10 @@ pub fn availability_for_with(
     let Some(engine) = assignment.engine else {
         return Availability::Unassigned;
     };
-    if cfg.local_only()
-        && CATALOG
-            .iter()
-            .any(|e| e.id == engine && matches!(e.kind, Kind::Cli))
-    {
-        return Availability::LocalOnly {
-            engine,
-            model: None,
-        };
-    }
-    if cfg.local_only()
-        && engine == "ollama"
-        && let Some(model) = assignment.model.as_deref().filter(|m| !m.is_empty())
-        && is_ollama_cloud_model(detection, model)
-    {
-        let model = Some(model.to_owned());
+    if refused_by_local_only(cfg, detection, &engine, assignment.model.as_deref()) {
+        let model = assignment
+            .model
+            .filter(|m| !m.is_empty() && engine == "ollama");
         return Availability::LocalOnly { engine, model };
     }
     if !adapter_exists(&engine) {

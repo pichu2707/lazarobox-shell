@@ -1,0 +1,101 @@
+//! Turning local only on with work in flight (local-only-mode, Turning it on
+//! stops cloud work in flight [S4]).
+
+use super::*;
+use crate::core::ai::chat::engine::{Availability, refused_by_local_only};
+
+impl App {
+    /// The menu saved local only as on: every chat turn, compaction run and
+    /// worker on an engine that is now refused is stopped, with a notice in
+    /// the transcript. Work on local engines is not touched, and turning the
+    /// mode off restarts nothing (the caller only asks on the change to on).
+    pub(super) fn stop_cloud_work(&mut self) -> Vec<Effect> {
+        let refused = |engine: &str, model: Option<&str>| {
+            refused_by_local_only(&self.ai, self.engines.as_ref(), engine, model)
+        };
+        let mut turns = Vec::new();
+        let mut compactions = Vec::new();
+        let mut cancelled = Vec::new();
+        let mut swept = Vec::new();
+        for (&id, pane) in &self.panes {
+            let Some(chat) = pane.chat_state() else {
+                continue;
+            };
+            let (engine, model) = chat.in_flight_target();
+            let turn_refused = chat.phase() != Phase::Idle && refused(engine, model);
+            let compaction = chat.compaction_target();
+            let compaction_refused = compaction.filter(|&(e, m)| refused(e, m));
+            if chat.orch_run().is_some() || chat.orch_turn_in_flight() {
+                // The run follows its coordinator: one on a refused engine
+                // ends the run with its workers; a local one keeps it, and
+                // only the workers on refused engines stop.
+                let config = chat
+                    .orch_overrides()
+                    .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
+                let roster = self.roster(&config);
+                match roster.get(Task::Orchestrate) {
+                    _ if turn_refused => {
+                        cancelled.push((id, engine.to_owned(), compaction.is_some()));
+                    }
+                    Availability::LocalOnly { engine, .. } => {
+                        cancelled.push((id, engine.clone(), compaction.is_some()));
+                    }
+                    _ => swept.push((id, roster)),
+                }
+                if let Some((engine, _)) = compaction_refused
+                    && !cancelled.iter().any(|c| c.0 == id)
+                {
+                    compactions.push((id, engine.to_owned()));
+                }
+            } else if turn_refused {
+                turns.push((id, engine.to_owned()));
+            } else if let Some((engine, _)) = compaction_refused {
+                compactions.push((id, engine.to_owned()));
+            }
+        }
+        let mut effects = Vec::new();
+        for (id, engine) in turns {
+            effects.extend(self.cancel_turn_and_run(id, false).0);
+            self.say_stopped(id, &engine);
+        }
+        for (id, engine, compacting) in cancelled {
+            effects.extend(self.cancel_turn_and_run(id, false).0);
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                // The cancel aborts the pane's background task: no compaction
+                // state is left standing.
+                if compacting {
+                    chat.stop_compaction();
+                }
+                chat.push_system_line(format!(
+                    "run cancelled: its coordinator {engine} is off while local only is on"
+                ));
+                self.dirty = true;
+            }
+        }
+        for (id, engine) in compactions {
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                chat.stop_compaction();
+            }
+            effects.push(Effect::ChatCompactCancel(id));
+            self.say_stopped(id, &engine);
+        }
+        // A run with a local coordinator takes the roster of the save, so what
+        // it starts from now on (a worker, a judge) is refused on a cloud
+        // engine; its workers on one are stopped by the run manager.
+        for (pane, roster) in swept {
+            effects.push(Effect::OrchLocalOnly {
+                pane,
+                roster,
+                policy: Box::new((self.ai.clone(), self.engines.clone())),
+            });
+        }
+        effects
+    }
+
+    fn say_stopped(&mut self, id: PaneId, engine: &str) {
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            chat.push_system_line(format!("local only is on: the {engine} turn was stopped"));
+            self.dirty = true;
+        }
+    }
+}
