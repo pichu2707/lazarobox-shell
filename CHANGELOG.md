@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.44.1] - 2026-11-30
+
 ### Fixed
 
 - **A courtesy closing no longer changes how the last step of an answer is read.** On the Ollama and llama.cpp tool loop, trailing lines such as "Let me know if you need anything else", "Feel free to ask", "Don't hesitate to ask" or "Hope this helps" (and Spanish ones like "Si necesitas algo más" or "No dudes en pedirlo") are skipped, so the sentence before them decides whether the answer announced a next step or signed off with "Ready for…". "I'll create the test next. Let me know if you need anything else." now gets the go-on reminder. A closing that shares its sentence with a step ("Hope this helps, I'll now run pytest.") and an open request to the user ("Let me know which file to edit.") are read as before.
@@ -3321,7 +3323,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.1...HEAD
+[1.44.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.0...v1.44.1
 [1.44.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.43.0...v1.44.0
 [1.43.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.42.0...v1.43.0
 [1.42.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.4...v1.42.0
