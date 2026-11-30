@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A courtesy closing no longer changes how the last step of an answer is read.** On the Ollama and llama.cpp tool loop, trailing lines such as "Let me know if you need anything else", "Feel free to ask", "Don't hesitate to ask" or "Hope this helps" (and Spanish ones like "Si necesitas algo más" or "No dudes en pedirlo") are skipped, so the sentence before them decides whether the answer announced a next step or signed off with "Ready for…". "I'll create the test next. Let me know if you need anything else." now gets the go-on reminder. A closing that shares its sentence with a step ("Hope this helps, I'll now run pytest.") and an open request to the user ("Let me know which file to edit.") are read as before.
+
 ## [1.44.0] - 2026-11-30
 
 ### Added
