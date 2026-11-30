@@ -33,6 +33,7 @@ fn exact(name: &'static str) -> ModelProfile {
 fn request(engine: &str, model: &str) -> ChatRequest {
     ChatRequest {
         drive_grant: None,
+        local_only: false,
         cache: Default::default(),
         families: crate::core::ai::tools::registry::FamilySet::LEGACY,
         engine: engine.into(),
