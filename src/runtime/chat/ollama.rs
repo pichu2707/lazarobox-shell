@@ -72,6 +72,15 @@ pub fn max_rounds(set: FamilySet, row: Option<&ModelProfile>) -> usize {
 }
 /// The system line of a turn that hit the round limit.
 pub const CAP_NOTICE: &str = "tool limit reached for this turn";
+/// Most automatic continuations of a turn whose answer the model cut at its
+/// output limit. The second cut ends the turn with [`LENGTH_NOTICE`].
+pub const MAX_CONTINUATIONS: usize = 1;
+/// What the model is asked after a cut answer.
+pub const CONTINUE_PROMPT: &str = "Your answer was cut at the output limit. Continue exactly where you stopped, without repeating any text.";
+/// The system line of a turn that asks the model to continue a cut answer.
+pub const CONTINUE_NOTICE: &str = "answer cut by length: asking the model to continue";
+/// The system line of a turn that ended cut by length with no continuation left.
+pub const LENGTH_NOTICE: &str = "answer cut by length: switch model or raise the context window";
 /// What a reply with more calls than [`MAX_CALLS`](crate::core::ai::chat::stream::MAX_CALLS)
 /// is told about the extra ones.
 pub(super) const TOO_MANY: &str = "too many tool calls in one reply";
@@ -249,6 +258,7 @@ async fn rounds(
     // tools do not show (the step check): they share one reminder.
     let mut reminded = false;
     let mut requests = 0;
+    let mut continued = 0;
     let limit = max_rounds(request.families, row);
     // The usage of each request, folded into the one the turn reports.
     let mut usage = UsageFold::default();
@@ -300,6 +310,28 @@ async fn rounds(
         usage.add(reply.usage.take());
         // Without tools, whatever calls the reply holds are not run.
         if reply.calls.is_empty() || !offer {
+            // An answer cut at the output limit is asked to go on, once; the
+            // same step is never retried unchanged, and a second cut is said.
+            if finish == Finish::Length {
+                if continued < MAX_CONTINUATIONS && requests < limit {
+                    continued += 1;
+                    let _ = tx.send(StreamEvent::Notice(CONTINUE_NOTICE.into())).await;
+                    if !reply.text.is_empty() {
+                        gap = !reply.text.ends_with('\n');
+                    }
+                    history.push(ToolRound {
+                        thinking: reply.thinking,
+                        text: reply.text,
+                        exchanges: Vec::new(),
+                        nudge: Some(CONTINUE_PROMPT.to_owned()),
+                    });
+                    continue;
+                }
+                let _ = tx.send(StreamEvent::Notice(LENGTH_NOTICE.into())).await;
+                report(tx, usage, true).await;
+                let _ = tx.send(StreamEvent::Done(finish)).await;
+                return;
+            }
             let room = offer && requests < limit;
             // `reminders: false` gates the announced-step branch and the step
             // check only: an empty answer and a call written as text are

@@ -1944,3 +1944,77 @@ mod profile_loop {
         assert!(!events.iter().any(|e| matches!(e, StreamEvent::Notice(_))));
     }
 }
+
+// An answer cut at the output limit (`done_reason: "length"`) ---------------
+
+/// A reply with plain text that the model cut at its output limit.
+fn cut(content: &str) -> Step {
+    lines(&[
+        json!({"message": {"content": content}, "done": false}),
+        json!({"message": {"content": ""}, "done": true, "done_reason": "length"}),
+    ])
+}
+
+fn notices(events: &[StreamEvent], line: &str) -> usize {
+    let line = StreamEvent::Notice(line.into());
+    events.iter().filter(|e| **e == line).count()
+}
+
+// One automatic continuation, in the same turn, with the cut text kept.
+#[tokio::test]
+async fn a_cut_answer_gets_one_continuation_in_the_same_turn() {
+    let fake = fake(vec![cut("The first half, and"), text(" the second half.")]).await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 1, "{events:?}");
+    assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 0, "{events:?}");
+    assert_eq!(events.last(), Some(&done()), "{events:?}");
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 2);
+    let messages = bodies[1]["messages"].as_array().unwrap();
+    let n = messages.len();
+    assert_eq!(messages[n - 2]["role"], "assistant");
+    assert_eq!(messages[n - 2]["content"], "The first half, and");
+    assert_eq!(messages[n - 1]["role"], "user");
+    assert_eq!(messages[n - 1]["content"], ollama::CONTINUE_PROMPT);
+}
+
+// A second cut stops with a visible line; the same step is never asked again.
+#[tokio::test]
+async fn a_second_cut_stops_with_a_notice_and_no_third_request() {
+    let fake = fake(vec![cut("one"), cut(" two"), text("never asked")]).await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    assert_eq!(fake.bodies().len(), 2, "{events:?}");
+    assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 1, "{events:?}");
+    assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 1, "{events:?}");
+    let [.., notice, last] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(*notice, StreamEvent::Notice(ollama::LENGTH_NOTICE.into()));
+    assert_eq!(
+        *last,
+        StreamEvent::Done(crate::core::ai::chat::engine::Finish::Length),
+        "{events:?}"
+    );
+}
+
+// Without a request left in the turn there is no continuation, only the line.
+#[tokio::test]
+async fn a_cut_answer_at_the_last_request_of_the_turn_gets_the_notice() {
+    let limit = ollama::max_rounds(ask(&lab(1), true).families, None);
+    let mut steps = vec![];
+    for _ in 1..limit {
+        steps.push(calls("find_dir", json!({"query": "curso"})));
+    }
+    steps.push(cut("cut"));
+    let fake = fake(steps).await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    assert_eq!(fake.bodies().len(), limit, "{events:?}");
+    assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 0, "{events:?}");
+    assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 1, "{events:?}");
+}
