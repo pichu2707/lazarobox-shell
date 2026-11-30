@@ -748,6 +748,8 @@ impl App {
             families
         };
         request.github_read = request.tools != Tools::Off && chat.github_read();
+        // Read on every send, so a change of the mode applies to the next turn.
+        request.local_only = request.tools != Tools::Off && self.ai.local_only();
         request.drive_grant = (request.tools != Tools::Off)
             .then(|| chat.drive_grant().map(Path::to_path_buf))
             .flatten();

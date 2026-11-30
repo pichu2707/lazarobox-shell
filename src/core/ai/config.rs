@@ -281,6 +281,14 @@ impl ToolToggle {
 /// read tools are not offered, and the saved toggle is kept.
 pub const GITHUB_OFF_LOCAL_ONLY: &str = "GitHub tools are off while local only is on";
 
+/// The notice of an MCP server that local-only mode does not start (or call).
+pub fn mcp_refused_local_only(name: &str) -> String {
+    format!(
+        "{name}: MCP server not started: local only is on \
+         (set local = true on its entry if it never calls out)"
+    )
+}
+
 /// The exact problem of an unreadable `ai.tools.approval`.
 pub const APPROVAL_PROBLEM: &str = "ai.tools.approval: expected \"ask\" or \"run\"";
 
@@ -461,6 +469,10 @@ pub struct McpServer {
     pub project: Option<PathBuf>,
     pub enabled: bool,
     pub approval: McpApproval,
+    /// The user's statement that the server never calls out (`local = true`).
+    /// It matters only while local-only mode is on: the others are not
+    /// started then. Never checked by lazarobox.
+    pub local: bool,
 }
 
 /// Prints the name, the project, the flag and the counts, never the command,
@@ -472,6 +484,7 @@ impl std::fmt::Debug for McpServer {
             .field("project", &self.project)
             .field("enabled", &self.enabled)
             .field("approval", &self.approval)
+            .field("local", &self.local)
             .field("args", &self.args.len())
             .field("env", &self.env.len())
             .finish_non_exhaustive()
@@ -1463,6 +1476,16 @@ fn read_mcp_entry(entry: &Table, path: &str, problems: &mut Vec<String>) -> Opti
             true
         }
     };
+    // A wrong value is "not local": the server is not started in the mode,
+    // and the entry is kept like a wrong `enabled`.
+    let local = match entry.get("local") {
+        None => false,
+        Some(Value::Boolean(on)) => *on,
+        Some(_) => {
+            problems.push(format!("{path}.local: expected a boolean"));
+            false
+        }
+    };
     // A bad level asks and keeps the entry: dropping it would lose a working
     // server (design D28).
     let approval = match entry.get("approval") {
@@ -1496,6 +1519,7 @@ fn read_mcp_entry(entry: &Table, path: &str, problems: &mut Vec<String>) -> Opti
         project,
         enabled,
         approval,
+        local,
     })
 }
 
@@ -1840,7 +1864,7 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
         note_unknown_keys(mcp, "ai.mcp", &["servers"], problems);
         if let Some(Value::Array(entries)) = mcp.get("servers") {
             let known = [
-                "name", "command", "args", "env", "enabled", "project", "approval",
+                "name", "command", "args", "env", "enabled", "project", "approval", "local",
             ];
             for (index, entry) in entries.iter().enumerate() {
                 if let Value::Table(entry) = entry {
@@ -3768,6 +3792,7 @@ mod tests {
             project: None,
             enabled: true,
             approval: McpApproval::Ask,
+            local: false,
         }
     }
 
@@ -3813,6 +3838,32 @@ mod tests {
                 vec!["unknown key: ai.mcp.servers[0].timeout".to_owned()],
                 Some("config: unknown key: ai.mcp.servers[0].timeout".to_owned())
             )
+        );
+    }
+
+    // Spec (configuration, The local key of an MCP server): read, default
+    // false, a known key.
+    #[test]
+    fn local_is_read_per_entry_and_defaults_to_false() {
+        let text = "[[ai.mcp.servers]]\nname = \"fs\"\ncommand = \"mcp-fs\"\nlocal = true\n\n\
+            [[ai.mcp.servers]]\nname = \"ga4\"\ncommand = \"mcp-ga4\"\n";
+        let (servers, problems) = mcp_of(text);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(
+            servers.iter().map(|s| s.local).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(full_load(text).0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_wrong_local_keeps_the_entry_as_not_local_and_says_so() {
+        let text = "[[ai.mcp.servers]]\nname = \"fs\"\ncommand = \"mcp-fs\"\nlocal = \"yes\"\n";
+        let (servers, problems) = mcp_of(text);
+        assert_eq!(servers, vec![server("fs", "mcp-fs")]);
+        assert_eq!(
+            problems,
+            ["ai.mcp.servers[0].local: expected a boolean".to_owned()]
         );
     }
 

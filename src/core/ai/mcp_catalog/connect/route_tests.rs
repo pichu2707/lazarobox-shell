@@ -157,6 +157,7 @@ fn both_ticked_use_the_own_client_for_both() {
 #[test]
 fn a_declared_gsc_is_left_alone_and_a_held_value_is_kept() {
     let declared = [McpServer {
+        local: false,
         name: "gsc".to_owned(),
         command: "x".to_owned(),
         args: Vec::new(),

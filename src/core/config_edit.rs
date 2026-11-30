@@ -1623,6 +1623,18 @@ other = 1
         assert!(out.contains("mcp = 3"), "{out:?}");
     }
 
+    // Spec (configuration, The local key of an MCP server): the menu never
+    // writes it, including a save of the mode itself.
+    #[test]
+    fn a_save_keeps_every_local_line_byte_for_byte() {
+        let mcp = "[[ai.mcp.servers]]\nname = \"fs\"\ncommand = \"mcp-fs\"\nlocal = true # mine\n\n\
+            [[ai.mcp.servers]]\nname = \"b\"\ncommand = \"b\"\nlocal = \"yes\"\n";
+        let existing = format!("[ai]\nlocal_only = false\n\n{mcp}");
+        let out = apply_edit(Some(&existing), &local_only("true")).unwrap();
+        assert!(out.contains(mcp), "{out:?}");
+        assert!(out.contains("local_only = true"), "{out:?}");
+    }
+
     // Spec (config-persistence): a save never writes a level. An entry with
     // an `approval` line, valid or not, stays byte-identical.
     #[test]

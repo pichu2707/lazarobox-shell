@@ -36,6 +36,7 @@ fn sh(script: &str, args: &[&str]) -> McpServer {
     let mut argv = vec!["-c".to_owned(), script.to_owned(), "sh".to_owned()];
     argv.extend(args.iter().map(|a| (*a).to_owned()));
     McpServer {
+        local: false,
         name: "fake".to_owned(),
         command: "/bin/sh".to_owned(),
         args: argv,

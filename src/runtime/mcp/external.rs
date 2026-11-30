@@ -179,6 +179,13 @@ impl ExternalSet {
         unasked(declared, tool).then_some(declared.approval)
     }
 
+    /// The declaration of the server that owns the tool `qualified`, routed
+    /// as a call is.
+    pub fn declared_for(&self, qualified: &str) -> Option<&McpServer> {
+        let (server, _) = self.qualified.raw_of(qualified)?;
+        self.servers.iter().find(|s| s.name == server)
+    }
+
     /// The tools offered, under their qualified names.
     pub fn qualified(&self) -> &Qualified {
         &self.qualified

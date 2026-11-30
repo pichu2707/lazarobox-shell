@@ -4,6 +4,7 @@ use super::*;
 
 fn server(name: &str, env: &[&str]) -> McpServer {
     McpServer {
+        local: false,
         name: name.to_owned(),
         command: "/usr/bin/x".to_owned(),
         args: Vec::new(),
