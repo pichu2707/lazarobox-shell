@@ -71,6 +71,8 @@ pub(super) struct Gh {
     /// that timed out or found `gh` logged out (`fork status unknown`).
     forks: Mutex<HashMap<String, String>>,
     bound: Duration,
+    /// The bound of the fork probe: the same as `bound` unless set apart.
+    probe_bound: Duration,
 }
 
 impl Default for Gh {
@@ -85,6 +87,17 @@ impl Gh {
             path: OnceLock::new(),
             forks: Mutex::default(),
             bound,
+            probe_bound: bound,
+        }
+    }
+
+    /// A bound for the fork probe apart from the one of the main read, so a
+    /// test can cut the probe short without racing the read.
+    #[cfg(test)]
+    pub(super) fn with_bounds(bound: Duration, probe_bound: Duration) -> Self {
+        Self {
+            probe_bound,
+            ..Self::with_bound(bound)
         }
     }
 
@@ -222,14 +235,19 @@ pub(super) fn gh_env(
     env
 }
 
-async fn gh(host: &ToolHost, planned: &Planned, argv: Vec<String>) -> std::io::Result<Split> {
+async fn gh(
+    host: &ToolHost,
+    planned: &Planned,
+    argv: Vec<String>,
+    timeout: Duration,
+) -> std::io::Result<Split> {
     let path = host.gh.path();
     let run = Run {
         program: planned.program.clone(),
         argv: argv.into_iter().map(OsString::from).collect(),
         cwd: PathBuf::from("/"),
         env: gh_env(std::env::vars_os(), &path),
-        timeout: host.gh.bound,
+        timeout,
     };
     spawn_capped(run, STDOUT_CAP).await
 }
@@ -243,7 +261,14 @@ async fn fork_note(host: &ToolHost, planned: &Planned) -> String {
     if let Some(note) = lock_set(&host.gh.forks).get(&key) {
         return note.clone();
     }
-    let Ok(split) = gh(host, planned, pure::fork_argv(&planned.slug)).await else {
+    let Ok(split) = gh(
+        host,
+        planned,
+        pure::fork_argv(&planned.slug),
+        host.gh.probe_bound,
+    )
+    .await
+    else {
         return FORK_UNKNOWN.to_owned();
     };
     // A timeout or a logged-out `gh` would happen again: remember it, so the
@@ -472,7 +497,14 @@ pub(super) async fn run(
     // From the next call on, the conversation's file reads ask on `*-cloud`.
     scope.github_read.store(true, Ordering::Relaxed);
     let note = fork_note(host, &planned).await;
-    let split = match gh(host, &planned, pure::argv(call, &planned.slug)).await {
+    let split = match gh(
+        host,
+        &planned,
+        pure::argv(call, &planned.slug),
+        host.gh.bound,
+    )
+    .await
+    {
         Ok(split) => split,
         Err(_) => return ended(ToolStatus::Error, START_FAILED.to_owned(), START_FAILED),
     };

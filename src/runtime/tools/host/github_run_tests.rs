@@ -56,14 +56,14 @@ fn git(dir: &Path, home: &Path, args: &[&str]) {
 /// default the fixture of a plain repository), and a folder whose `origin`
 /// is `origin`.
 fn rig_with(origin: Option<&str>, main: &str, probe: &str, bound: Duration) -> Rig {
-    rig_core(origin, main, probe, bound, true)
+    rig_core(origin, main, probe, (bound, bound), true)
 }
 
 fn rig_core(
     origin: Option<&str>,
     main: &str,
     probe: &str,
-    bound: Duration,
+    (bound, probe_bound): (Duration, Duration),
     gh_on_path: bool,
 ) -> Rig {
     let tmp = tempfile::tempdir().unwrap();
@@ -97,7 +97,7 @@ fn rig_core(
         exec: exec::Exec::system(),
         cli_cwds: std::sync::OnceLock::new(),
         roster: Default::default(),
-        gh: super::github::Gh::with_bound(bound),
+        gh: super::github::Gh::with_bounds(bound, probe_bound),
         drives: Default::default(),
         judge_ask: Default::default(),
         local_only: Default::default(),
@@ -332,7 +332,13 @@ async fn a_folder_that_is_not_a_repository_says_so_and_starts_nothing() {
 
 #[tokio::test]
 async fn a_missing_gh_is_an_error_that_starts_no_block() {
-    let rig = rig_core(Some(ORIGIN), LIST, "true", Duration::from_secs(30), false);
+    let rig = rig_core(
+        Some(ORIGIN),
+        LIST,
+        "true",
+        (Duration::from_secs(30), Duration::from_secs(30)),
+        false,
+    );
     let (out, events) = one(&rig, list()).await;
     assert!(
         out.is_error && out.text.contains("gh is not installed"),
@@ -525,16 +531,26 @@ async fn a_plain_repository_has_no_fork_note_and_a_failed_probe_says_unknown() {
 // run: each later call would pay it again, up to the bound.
 #[tokio::test]
 async fn a_logged_out_or_timed_out_probe_is_not_repeated_and_still_says_unknown() {
-    for (probe, bound) in [
+    // The main read is slower than the probe bound, as on a loaded CI runner:
+    // only the probe may be cut by its own bound, never the read.
+    let slow_main = "sleep 1; cat \"$FIX/issue-list.json\"";
+    for (probe, probe_bound) in [
         (
             "echo 'run gh auth login' >&2; exit 4",
             Duration::from_secs(30),
         ),
         ("sleep 5", Duration::from_millis(300)),
     ] {
-        let rig = rig_with(Some(ORIGIN), LIST, probe, bound);
+        let rig = rig_core(
+            Some(ORIGIN),
+            slow_main,
+            probe,
+            (Duration::from_secs(30), probe_bound),
+            true,
+        );
         for _ in 0..2 {
             let (out, _) = one(&rig, list()).await;
+            assert!(!out.is_error, "{probe}: {}", out.text);
             assert!(
                 out.text.contains("note: fork status unknown"),
                 "{probe}: {}",
