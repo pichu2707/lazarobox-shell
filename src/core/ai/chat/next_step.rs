@@ -86,7 +86,7 @@ const OFFERS: &[&str] = &[
 /// Whether the last sentence of `text` announces an action the model is about
 /// to take. A question, an offer or a courtesy to the user does not count.
 pub fn announced_step(text: &str) -> bool {
-    let text = text.trim_end();
+    let text = without_tail(text);
     if text.is_empty() || text.ends_with('?') {
         return false;
     }
@@ -128,7 +128,7 @@ const SIGN_OFFS: &[&str] = &[
 /// Whether the last sentence of `text` is a "ready for" sign-off. A question
 /// does not count.
 fn signed_off(text: &str) -> bool {
-    let text = text.trim_end();
+    let text = without_tail(text);
     if text.ends_with('?') {
         return false;
     }
@@ -140,6 +140,17 @@ fn signed_off(text: &str) -> bool {
     SIGN_OFFS
         .iter()
         .any(|sign_off| words.starts_with(&format!(" {sign_off} ")))
+}
+
+/// `text` without what trails the last real sentence: whitespace, emoji and
+/// other symbols, closing quotes and brackets, decorative marks. The sentence
+/// end `.`, `!` and `?` and the clause marks `,`, `:` and `;` stay, so a
+/// "?" before the tail still makes a question: "Shall I commit it? 😊".
+fn without_tail(text: &str) -> &str {
+    text.trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || !(c.is_alphanumeric() || matches!(c, '.' | '!' | '?' | ',' | ':' | ';'))
+    })
 }
 
 /// Fixed forms of a courtesy closing, lowercased. One counts only at the start
@@ -200,7 +211,7 @@ fn is_closing(part: &str) -> bool {
 /// sentence or as the clause after `,`, `:` or `;`; a closing that shares its
 /// clause with a step stays ("Hope this helps, I'll now run pytest").
 fn without_closings(text: &str) -> &str {
-    let mut text = text.trim_end();
+    let mut text = without_tail(text);
     loop {
         let body = text.trim_end_matches(['.', '!']);
         let last = last_sentence(text);
@@ -212,10 +223,7 @@ fn without_closings(text: &str) -> &str {
                 _ => return text,
             }
         };
-        text = body[..body.len() - cut]
-            .trim_end()
-            .trim_end_matches([',', ':', ';'])
-            .trim_end();
+        text = without_tail(body[..body.len() - cut].trim_end_matches([',', ':', ';']));
     }
 }
 
@@ -421,6 +429,64 @@ mod tests {
             Some((STOPPED_NOTICE, STOPPED_REMINDER))
         );
         assert_eq!(go_on("Done. Feel free to ask."), None);
+    }
+
+    // #442: emoji, symbols, decorative punctuation, closing quotes and
+    // brackets after the last real sentence are not the end of the answer.
+    #[test]
+    fn a_decorative_tail_does_not_hide_an_announced_step() {
+        for text in [
+            "I'll create the test next. 😊",
+            "I'll create the test next 🚀",
+            "I'll create the test next.)",
+            "\"I'll create the test next.\"",
+            "(I'll create the test next.)",
+            "**I'll create the test next.**",
+            "I'll create the test next. Let me know if you need anything else. 😊",
+            "I'll create the test next. Let me know if you need anything else 😊",
+            "I'll create the test next. Feel free to ask! 🎉🎉",
+            "Ahora voy a crear el test. Cualquier cosa, avísame 🙂",
+            "I'll 🎉 create the test next.",
+        ] {
+            assert!(announced_step(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_decorative_tail_does_not_make_a_step_of_a_non_step() {
+        for text in [
+            "Done: the test passed. 🎉",
+            "Shall I commit it? 😊",
+            "(Shall I commit it?)",
+            "\"Shall I commit it?\"",
+            "Let me know if you need anything else. 😊",
+            "Let me know if you need anything else 😊",
+            "Both files are written. I hope this helps! 😊 Let me know if you need anything else. 👍",
+            "Done 🎉 the test passed.",
+            "😊",
+            "...",
+        ] {
+            assert!(!announced_step(text), "{text}");
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_decorative_tail_does_not_hide_a_sign_off() {
+        for text in [
+            "Changes applied. Ready for commit. 🚀",
+            "Changes applied. \"Ready for commit.\"",
+            "Changes applied. (Ready for commit.)",
+            "Changes applied. Ready for commit. Let me know if you need anything else. 😊",
+            "Archivo creado. Listo para el commit 👍",
+        ] {
+            assert_eq!(
+                go_on(text),
+                Some((STOPPED_NOTICE, STOPPED_REMINDER)),
+                "{text}"
+            );
+        }
+        assert_eq!(go_on("Ready for the commit? 🤔"), None);
     }
 
     // Only the end of the answer counts: an early "I'll" followed by the
