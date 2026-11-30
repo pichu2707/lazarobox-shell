@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A local answer cut at the output limit is no longer cut silently.** When an Ollama or llama.cpp turn with tools ends because the model hit its output limit (`done_reason: "length"`), lazarobox asks it once, in the same turn, to continue exactly where it stopped (`answer cut by length: asking the model to continue`). If that reply is cut too, or the turn has no request left, it stops with `answer cut by length: switch model or raise the context window`. It never retries the same step unchanged. Turns without tools and CLI or cloud engines are not covered yet.
+
 ## [1.45.0] - 2026-11-30
 
 ### Added

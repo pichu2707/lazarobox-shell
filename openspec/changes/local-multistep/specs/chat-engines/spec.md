@@ -278,3 +278,8 @@ A reply of the tool loop that ends with `Finish::Length` (the model stopped at i
 - GIVEN a turn without tools, or on a CLI or cloud engine
 - WHEN its reply ends with `Finish::Length`
 - THEN this requirement does not apply yet; a follow-up covers those paths
+
+#### Scenario: Cut reply that also holds tool calls [manual] [S5]
+- GIVEN a reply cut by length that also holds tool calls
+- WHEN the loop reads it
+- THEN it runs as a normal tool round and is not continued
