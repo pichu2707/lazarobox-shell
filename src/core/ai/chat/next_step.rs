@@ -90,6 +90,10 @@ pub fn announced_step(text: &str) -> bool {
     if text.is_empty() || text.ends_with('?') {
         return false;
     }
+    let text = without_closings(text);
+    if text.is_empty() || text.ends_with('?') {
+        return false;
+    }
     let words = words(last_sentence(text));
     if OFFERS
         .iter()
@@ -123,10 +127,60 @@ fn signed_off(text: &str) -> bool {
     if text.ends_with('?') {
         return false;
     }
+    let text = without_closings(text);
+    if text.ends_with('?') {
+        return false;
+    }
     let words = words(last_sentence(text));
     SIGN_OFFS
         .iter()
         .any(|sign_off| words.starts_with(&format!(" {sign_off} ")))
+}
+
+/// Words of a courtesy closing, lowercased and matched as whole words: a line
+/// that wishes the user well or offers more help says nothing about a step.
+const CLOSINGS: &[&str] = &[
+    "let me know",
+    "feel free",
+    "don't hesitate",
+    "do not hesitate",
+    "hope this helps",
+    "hope that helps",
+    "need anything else",
+    "anything else i can",
+    "happy to help",
+    "glad to help",
+    "here to help",
+    "have a great",
+    "have a nice",
+    "enjoy",
+    "si necesitas",
+    "no dudes",
+    "cualquier otra",
+    "cualquier duda",
+    "espero que",
+    "estoy aquí",
+    "quedo atento",
+    "quedo atenta",
+];
+
+/// `text` without the courtesy closings at its end, so the sentence before
+/// them is the one that counts: "I'll add the test. Let me know if you need
+/// anything else." is still an announced step. Empty when nothing else is left.
+fn without_closings(text: &str) -> &str {
+    let mut text = text.trim_end();
+    loop {
+        let body = text.trim_end_matches(['.', '!']);
+        let last = last_sentence(text);
+        let words = words(last);
+        if !CLOSINGS
+            .iter()
+            .any(|closing| words.contains(&format!(" {closing} ")))
+        {
+            return text;
+        }
+        text = body[..body.len() - last.len()].trim_end();
+    }
 }
 
 /// `text` lowercased, with punctuation as spaces and one space between words,
@@ -257,6 +311,45 @@ mod tests {
         ] {
             assert_eq!(go_on(text), None, "{text}");
         }
+    }
+
+    // #442: a courtesy closing is not the step. It must neither be taken for
+    // an announcement nor hide the announcement before it.
+    #[test]
+    fn a_courtesy_closing_does_not_hide_an_announced_step() {
+        for text in [
+            "I'll create the test next. Let me know if you need anything else.",
+            "Created fibonacci.py. Now I will write the test. Feel free to ask if you have questions.",
+            "Next step: create test_fibonacci.py. Hope this helps!",
+            "Ahora voy a crear el test. Si necesitas algo más, dímelo.",
+            "I'll run pytest now.\n\nDon't hesitate to ask.",
+            "I'll create the test next. Feel free to ask. Let me know if you need anything else.",
+        ] {
+            assert!(announced_step(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_courtesy_closing_is_not_an_announced_step() {
+        for text in [
+            "Done: both files are written. Don't hesitate to reach out, I'll respond right away.",
+            "Let me know if you need anything else.",
+            "Both files are written. I hope this helps! Let me know if you need anything else.",
+            "Shall I commit it? Feel free to say no.",
+            "Hecho. No dudes en pedirme lo que necesites, voy a responder enseguida.",
+        ] {
+            assert!(!announced_step(text), "{text}");
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sign_off_before_a_courtesy_closing_stopped_before_finishing() {
+        assert_eq!(
+            go_on("Changes applied. Ready for commit. Let me know if you need anything else."),
+            Some((STOPPED_NOTICE, STOPPED_REMINDER))
+        );
+        assert_eq!(go_on("Done. Feel free to ask."), None);
     }
 
     // Only the end of the answer counts: an early "I'll" followed by the
