@@ -69,7 +69,9 @@ impl App {
             && !doc.has_coarse_row()
             && chat.block_why().is_none()
             && chat.drive_grant().is_none();
-        if !covered {
+        // One batch at a time: a batch still waiting for its result keeps
+        // the next one in the review, so no result is lost.
+        if !covered || chat.auto_applied().is_some() {
             return None;
         }
         if chat.approvals().pending().is_some() {

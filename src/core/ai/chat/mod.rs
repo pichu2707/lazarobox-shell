@@ -1166,10 +1166,11 @@ impl ChatState {
         self.auto_apply = state;
     }
 
-    /// Ends auto-apply and forgets the call applied under it. Says why when
-    /// it was held (a pending `a` was not): returns whether it said so.
+    /// Ends auto-apply. Says why when it was held (a pending `a` was not):
+    /// returns whether it said so. A batch already answered with the
+    /// auto-apply answer still applies, so its call stays in flight and its
+    /// result still says what it wrote.
     pub fn end_auto_apply(&mut self, why: &str) -> bool {
-        self.set_auto_applied(None);
         let held = self.auto_apply == auto_apply::AutoApply::On;
         self.auto_apply = auto_apply::AutoApply::Off;
         if held {
@@ -1231,6 +1232,7 @@ impl ChatState {
     /// in full (fail closed). A pending `a` of that turn dies unsaid.
     pub fn auto_apply_turn_ended(&mut self, turn: u64) {
         if self.auto_applied.is_some_and(|(t, _)| t == turn) {
+            self.set_auto_applied(None);
             self.end_auto_apply(auto_apply::WHY_UNREPORTED);
         } else if matches!(self.auto_apply, auto_apply::AutoApply::Pending { turn: t, .. } if t == turn)
         {

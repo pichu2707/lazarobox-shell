@@ -545,6 +545,17 @@ mod routing {
                 paths: "a.txt".into(),
                 files: Some(1),
             },
+            ApprovalAsk::Commit(Arc::new(crate::core::ai::chat::review::CommitReview::new(
+                "feat: x",
+                None,
+                &[],
+                b"diff --git a/a.txt b/a.txt\n@@ -0,0 +1,1 @@\n+x\n",
+            ))),
+            ApprovalAsk::IssueDraft(crate::core::ai::tools::issue_draft::IssueDraft {
+                kind: crate::core::menu::feedback::Kind::Idea,
+                title: "t".into(),
+                description: "d".into(),
+            }),
         ];
         for ask in asks {
             let (mut a, turn) = holding();
@@ -618,5 +629,52 @@ mod routing {
         assert!(reviewing(&a));
         assert_eq!(chat(&a, id2()).approvals().pending().map(|p| p.id()), shown);
         assert_eq!(state(&a), AutoApply::On);
+    }
+
+    // Verifier A1: a batch while one applied under it has no result yet
+    // opens the review; the first one still says what it wrote.
+    #[test]
+    fn a_second_batch_before_the_first_result_opens_the_review() {
+        let (mut a, turn) = holding();
+        announce_now(&mut a, turn, 1, plain());
+        assert_eq!(announce_now(&mut a, turn, 2, plain()), vec![]);
+        assert!(reviewing(&a));
+        assert_eq!(chat(&a, id2()).auto_applied(), Some((turn, CallId(1))));
+        result_with(&mut a, turn, 1, ToolStatus::Ok, "applied 1 entry");
+        assert!(
+            lines(&a).iter().any(|l| l.starts_with(APPLIED)),
+            "{:?}",
+            lines(&a)
+        );
+    }
+
+    // Verifier A2: auto-apply ending after the answer was sent does not hide
+    // the batch: its result still says what it wrote, or that it failed.
+    #[test]
+    fn a_batch_answered_before_the_end_still_says_its_line() {
+        let (mut a, turn) = holding();
+        announce_now(&mut a, turn, 1, plain());
+        a.toggle_approval();
+        assert_eq!(state(&a), AutoApply::Off);
+        result_with(&mut a, turn, 1, ToolStatus::Ok, "applied 1 entry");
+        assert!(
+            lines(&a).iter().any(|l| l.starts_with(APPLIED)),
+            "{:?}",
+            lines(&a)
+        );
+        let (mut a, turn) = holding();
+        announce_now(&mut a, turn, 1, plain());
+        a.toggle_approval();
+        result_with(&mut a, turn, 1, ToolStatus::Error, "drift\nmore");
+        assert!(
+            lines(&a).contains(&"batch not applied: drift".to_owned()),
+            "{:?}",
+            lines(&a)
+        );
+        let ends = lines(&a)
+            .iter()
+            .filter(|l| l.starts_with("Auto-apply is off"))
+            .count();
+        assert_eq!(ends, 1, "{:?}", lines(&a));
     }
 }

@@ -132,13 +132,20 @@ mod tests {
         );
     }
 
-    // Fail closed: the call it applied is forgotten with it.
+    // A batch already answered still applies: its call stays in flight so
+    // its result can say what it wrote.
     #[test]
-    fn ending_it_forgets_the_call_in_flight() {
+    fn ending_it_keeps_the_call_in_flight() {
         let mut chat = held();
         chat.set_auto_applied(Some((3, CallId(1))));
         chat.end_auto_apply("the folder changed");
+        assert_eq!(chat.auto_applied(), Some((3, CallId(1))));
+        chat.auto_apply_turn_ended(3);
         assert_eq!(chat.auto_applied(), None);
+        assert_eq!(
+            lines(&chat),
+            vec!["Auto-apply is off because the folder changed"]
+        );
     }
 
     // The `/write` grant and auto-apply are apart: one never moves the other.
