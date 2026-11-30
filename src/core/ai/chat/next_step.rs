@@ -142,15 +142,46 @@ fn signed_off(text: &str) -> bool {
         .any(|sign_off| words.starts_with(&format!(" {sign_off} ")))
 }
 
-/// `text` without what trails the last real sentence: whitespace, emoji and
-/// other symbols, closing quotes and brackets, decorative marks. The sentence
-/// end `.`, `!` and `?` and the clause marks `,`, `:` and `;` stay, so a
-/// "?" before the tail still makes a question: "Shall I commit it? 😊".
+/// `text` without what trails the last real sentence, from a closed set:
+/// whitespace, emoji and pictographic symbols (with their joiners, variation
+/// selectors and skin tones), and a closing quote, bracket or `*`/`_` run
+/// that follows a full stop or `!` ("I'll create the test next.**"). Anything
+/// else stays: backticks, `-`, `—`, `…`, `#`, `/`, a closer after `?`, and the
+/// marks `.`, `!`, `?`, `,`, `:` and `;`, so a "?" before the tail still makes
+/// a question: "Shall I commit it? 😊".
 fn without_tail(text: &str) -> &str {
-    text.trim_end_matches(|c: char| {
-        c.is_whitespace()
-            || !(c.is_alphanumeric() || matches!(c, '.' | '!' | '?' | ',' | ':' | ';'))
-    })
+    let is_blank = |c: char| c.is_whitespace() || is_pictograph(c);
+    let mut text = text;
+    loop {
+        text = text.trim_end_matches(is_blank);
+        let body = text.trim_end_matches(is_closer);
+        if body.len() == text.len() {
+            return text;
+        }
+        let before = body.trim_end_matches(is_blank);
+        if !before.ends_with(['.', '!']) {
+            return text;
+        }
+        text = before;
+    }
+}
+
+/// Emoji, pictographic symbols and the chars that join or modify them.
+fn is_pictograph(c: char) -> bool {
+    matches!(c,
+        '\u{1F000}'..='\u{1FAFF}'
+        | '\u{2600}'..='\u{27BF}'
+        | '\u{2B00}'..='\u{2BFF}'
+        | '\u{2190}'..='\u{21FF}'
+        | '\u{200B}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}')
+}
+
+/// A closing quote, bracket or markdown emphasis mark.
+fn is_closer(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '\u{201D}' | '\u{2019}' | '\u{00BB}' | ')' | ']' | '}' | '*' | '_'
+    )
 }
 
 /// Fixed forms of a courtesy closing, lowercased. One counts only at the start
@@ -223,7 +254,11 @@ fn without_closings(text: &str) -> &str {
                 _ => return text,
             }
         };
-        text = without_tail(body[..body.len() - cut].trim_end_matches([',', ':', ';']));
+        text = without_tail(
+            body[..body.len() - cut]
+                .trim_end()
+                .trim_end_matches([',', ':', ';']),
+        );
     }
 }
 
@@ -487,6 +522,94 @@ mod tests {
             );
         }
         assert_eq!(go_on("Ready for the commit? 🤔"), None);
+    }
+
+    // The tail is a closed set: emoji and pictographs, and a closing quote,
+    // bracket or `**` after a full stop or `!`. Nothing else.
+    #[test]
+    fn without_tail_strips_only_emoji_and_closers_after_a_full_stop() {
+        for (text, want) in [
+            ("Done. 😊", "Done."),
+            ("Done.😊", "Done."),
+            ("Done ✅ ✨ ❤", "Done"),
+            ("Done. 👨\u{200d}👩\u{200d}👧", "Done."),
+            ("Done. 👍🏽", "Done."),
+            ("Done. ❤\u{fe0f}", "Done."),
+            ("Done. 1\u{fe0f}\u{20e3}", "Done. 1"),
+            ("Done.\u{200b}", "Done."),
+            ("Done. \"", "Done."),
+            ("Done.\u{201d}", "Done."),
+            ("Done.)", "Done."),
+            ("Done.]}", "Done."),
+            ("**Done.**", "**Done."),
+            ("Done! _", "Done!"),
+            ("Done.\" 😊", "Done."),
+            ("Done. » ", "Done."),
+            // Kept: a closer not after `.` or `!`, and every other mark.
+            ("Does it pass?\"", "Does it pass?\""),
+            ("Ok? (ok?)", "Ok? (ok?)"),
+            ("a \"quoted\"", "a \"quoted\""),
+            ("Done. ```", "Done. ```"),
+            ("Done.\n\n---", "Done.\n\n---"),
+            ("Done —", "Done —"),
+            ("Done …", "Done …"),
+            ("Done。", "Done。"),
+            ("Done！", "Done！"),
+            ("Done ~ # / \\ > | % $", "Done ~ # / \\ > | % $"),
+            ("Done, ", "Done,"),
+            ("Shall I? ✅", "Shall I?"),
+        ] {
+            assert_eq!(without_tail(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_joined_or_modified_emoji_tail_does_not_hide_a_step() {
+        for text in [
+            "I'll create the test next. 👨\u{200d}👩\u{200d}👧",
+            "I'll create the test next. 👍🏽",
+            "I'll create the test next. ❤\u{fe0f}",
+            "I'll create the test next, hope this helps 😊",
+            "Done.😊 I'll create the test next.",
+            "Let me create the file.\n✅",
+        ] {
+            assert!(announced_step(text), "{text:?}");
+        }
+        assert!(!announced_step(
+            "Shall I? ✅ Let me know if you need anything else"
+        ));
+    }
+
+    // Read as on main: what is not in the closed set stays in the text.
+    #[test]
+    fn marks_outside_the_closed_set_are_read_as_before() {
+        for text in [
+            "I'll grep for `colou?r?`",
+            "I'll run the test and see \"does it pass?\"",
+            "I'll create the test next (ok?)",
+        ] {
+            assert!(announced_step(text), "{text:?}");
+        }
+        for text in [
+            "Here it is:\n```python\nprint('I will run it')  # I'll do it\n```",
+            "Done.\n```\nnext step: deploy\n```",
+            "Run it:\n```\nlet me run pytest\n```",
+            "I'll create the test next.\n\n---",
+        ] {
+            assert!(!announced_step(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_closing_after_a_clause_mark_and_a_line_break_is_removed_whole() {
+        assert_eq!(
+            without_closings("Next step:\nLet me know if you need anything else."),
+            "Next step"
+        );
+        assert_eq!(
+            without_closings("Hello,\nLet me know if you need anything"),
+            "Hello"
+        );
     }
 
     // Only the end of the answer counts: an early "I'll" followed by the
