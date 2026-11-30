@@ -2258,3 +2258,101 @@ async fn answers_that_are_not_the_user_still_apply_no_pane_batch() {
         assert_eq!(w.staged(), 0, "{answer:?}");
     }
 }
+
+// -- run auto-apply, task 1.9: staging refuses under the auto-apply answer
+// exactly as without it. Regression tests: no production change.
+
+// Scenario "Secret names": each is refused at staging; the app is never
+// asked and nothing is written.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn auto_apply_stages_no_secret_name() {
+    let w = world();
+    let approver = Script::new(Decision::Preapproved);
+    let (d, _rx) = w.turn(approver.clone());
+    for name in [
+        ".env",
+        ".envrc",
+        ".npmrc",
+        ".netrc",
+        ".git-credentials",
+        "token.json",
+        "server.pem",
+        "server.key",
+        "client_secret.json",
+        "service-account.json",
+    ] {
+        let out = d.call(write(name, "x")).await;
+        assert!(out.is_error, "{name}: {out:?}");
+        assert!(!w.proj.join(name).exists(), "{name}");
+    }
+    assert_eq!(w.staged(), 0);
+    assert!(approver.asks().is_empty());
+}
+
+// Scenario "Protected folders": `.git` and `node_modules` stay refused.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn auto_apply_stages_nothing_in_a_protected_folder() {
+    let w = world();
+    let approver = Script::new(Decision::Preapproved);
+    let (d, _rx) = w.turn(approver.clone());
+    for path in [".git/config", "node_modules/dep/x.js", "sub/.git/HEAD"] {
+        let out = d.call(write(path, "x")).await;
+        assert!(out.is_error, "{path}: {out:?}");
+    }
+    assert_eq!(w.staged(), 0);
+    assert!(approver.asks().is_empty());
+}
+
+// Scenario "Root outside HOME": a chat folder outside HOME stages nothing.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn auto_apply_stages_nothing_from_a_root_outside_home() {
+    let w = world();
+    let outside = tempfile::tempdir().unwrap();
+    let origin = outside.path().canonicalize().unwrap();
+    let (tx, _rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Local, origin.clone());
+    let approver = Script::new(Decision::Preapproved);
+    scope.approver = approver.clone();
+    scope.families = on();
+    scope.stage_key = Some(key());
+    let d = w.host.dispatch(scope);
+    let out = d.call(write("a.txt", "x")).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(!origin.join("a.txt").exists());
+    assert!(approver.asks().is_empty());
+}
+
+// Scenario "Caps": the entry after the 50th and the byte after 1 MiB are
+// refused at staging, and the applied batch does not hold them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn auto_apply_keeps_the_batch_caps() {
+    use crate::core::ai::tools::stage::{MAX_BYTES, MAX_ENTRIES, WRITE_FILE_MAX};
+    let w = world();
+    let (d, mut rx) = w.turn(Script::new(Decision::Preapproved));
+    for i in 0..MAX_ENTRIES {
+        let out = d.call(write(&format!("e{i}.txt"), "x\n")).await;
+        assert!(!out.is_error, "{i}: {out:?}");
+        let _ = events(&mut rx);
+    }
+    let over = d.call(write("over.txt", "x\n")).await;
+    assert!(over.is_error, "{over:?}");
+    let _ = events(&mut rx);
+    assert!(!d.call(Call::ProposeBatch).await.is_error);
+    assert!(!w.proj.join("over.txt").exists());
+
+    let w = world();
+    let (d, mut rx) = w.turn(Script::new(Decision::Preapproved));
+    let chunk = "x".repeat(WRITE_FILE_MAX);
+    for i in 0..MAX_BYTES / WRITE_FILE_MAX {
+        let out = d.call(write(&format!("b{i}.txt"), &chunk)).await;
+        assert!(!out.is_error, "{i}: {out:?}");
+        let _ = events(&mut rx);
+    }
+    let over = d.call(write("over.txt", "x")).await;
+    assert!(over.is_error, "{over:?}");
+    assert!(!w.proj.join("over.txt").exists());
+}
