@@ -41,7 +41,14 @@ fn texts(a: &App) -> Vec<String> {
 
 /// An app with `opener`, the menu open on the Feedback form filled in.
 fn filled(opener: bool) -> App {
+    filled_with(opener, false)
+}
+
+/// [`filled`] with local only set before the menu is built, as the menu keeps
+/// its own copy of the AI config.
+fn filled_with(opener: bool, local_only: bool) -> App {
     let mut a = app().with_host(host()).with_opener(opener);
+    a.ai.set_local_only(local_only);
     a.engines = Some(Detection {
         engines: vec![EngineState {
             binary: None,
@@ -234,8 +241,8 @@ fn an_answer_with_the_menu_closed_is_dropped() {
 #[test]
 fn the_feedback_send_is_not_refused_under_local_only() {
     let mut off = filled(true);
-    let mut on = filled(true);
-    on.ai.set_local_only(true);
+    let mut on = filled_with(true, true);
+    assert!(on.menu().unwrap().ai_draft().local_only());
     let sent_off = off.update(ctrl('s'));
     let sent_on = on.update(ctrl('s'));
     assert!(

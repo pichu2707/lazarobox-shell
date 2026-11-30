@@ -1132,17 +1132,26 @@ fn reopening_an_old_conversation_under_local_only_sends_to_ollama_and_rewrites_n
     let reopened = a.update_settled(resumed(chat_id(), 30, "programmer"));
     assert_eq!(stores(&reopened), Vec::new(), "{reopened:?}");
     assert_eq!(chat_of(&a).conversation(), Some(30));
+    let old: Vec<String> = chat_of(&a).messages().map(|m| m.text.clone()).collect();
+    // `Msg` has no engine field, so the old rows cannot be marked as answered
+    // by claude here; the point is that none of them is touched.
     let effects = ask(&mut a, "third");
-    assert!(
-        matches!(
-            stores(&effects).as_slice(),
-            [StoreCmd::Append {
-                conversation: Some(30),
-                ..
-            }]
-        ),
-        "{effects:?}"
+    let saved = stores(&effects);
+    let [
+        StoreCmd::Append {
+            conversation: Some(30),
+            message,
+            ..
+        },
+    ] = saved.as_slice()
+    else {
+        panic!("expected one Append to conversation 30, got {saved:?}");
+    };
+    assert_eq!(
+        (message.role, message.text.as_str(), message.status),
+        (Role::User, "third", MsgStatus::Complete)
     );
+    assert_eq!(message.engine, "ollama");
     let sends: Vec<_> = effects
         .iter()
         .filter_map(|e| match e {
@@ -1160,8 +1169,9 @@ fn reopening_an_old_conversation_under_local_only_sends_to_ollama_and_rewrites_n
         .iter()
         .map(|m| m.content.as_str())
         .collect();
-    assert_eq!(
-        history,
-        ["old question", "old answer", "second", "par", "third"]
-    );
+    // The stored rows are sent as they are, and the new message is last.
+    let (last, sent_old) = history.split_last().expect("a non-empty history");
+    assert_eq!(*last, "third");
+    assert_eq!(sent_old, old.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(!old.is_empty());
 }
