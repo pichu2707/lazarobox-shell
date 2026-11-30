@@ -42,12 +42,12 @@ The menu MUST open only from TERMINAL through the prefix: `Ctrl+Space` then `m`,
 - THEN the task list shows on the Settings tab, the picker is closed and the draft equals the current values
 
 ### Requirement: Sections and items are data
-Sections, items and tabs MUST come from static descriptor tables; adding a section, a tab or a setting MUST NOT require changing the popup drawing or navigation code. Each setting item MUST declare its label and its `config.toml` key path where one exists, and either an ordered list of allowed values (static item) or a task kind (assignment item, whose value is an `engine › model` chosen in the picker). Each row MUST belong to exactly one tab, as in the Tab map: `Settings` (`Statusline position` `statusline.position`: top, bottom; `Tab bar position` `tabbar.position`: top, bottom; `Mouse` `mouse`: on, off, written as the booleans `true` and `false`; `Notify`: auto, desktop, bell, off; `Sound`: off, on; `llama-server idle` `ai.servers.llamacpp.idle_minutes`: 5 min, 15 min, 30 min, never, written as a TOML integer, never = 0; `Updates`: the running version, or the newer one when known; `Feedback`: `bug report or idea`, no key path), `Models` (`Set all tasks` aggregate over the five tasks, no single key path; `general` `ai`; `code` `ai.tasks.code`; `chat` `ai.tasks.chat`; `review` `ai.tasks.review`; `summarize` `ai.tasks.summarize`; `orchestrate` its task table; `Hugging Face`, no key path), `Tools` (`Tools` `ai.tools.enabled`: off, on; `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft` (on by default): off, on, each with its own `ai.tools.<key>`; `Approval` `ai.tools.approval`: ask, run; `Orchestrator` `ai.orchestrator.enabled`: off, on), `Connectors` (`Connectors`, no key path; see Connectors row) and `Chat` (`Profile` `ai.profile`: analyst, programmer; `Context` `ai.context`: off, on; `Memory` `ai.memory.enabled`: off, on). `Notify`, `Sound` and `llama-server idle` edit the AI draft, so they MUST NOT be shown (and MUST NOT be selectable) when the AI section is not attached; then `Settings` holds `Statusline position`, `Tab bar position`, `Mouse`, `Updates` and `Feedback`, and no other tab exists. Moving a row between tabs MUST NOT change its key path, its values or the config edit it produces.
+Sections, items and tabs MUST come from static descriptor tables; adding a section, a tab or a setting MUST NOT require changing the popup drawing or navigation code. Each setting item MUST declare its label and its `config.toml` key path where one exists, and either an ordered list of allowed values (static item) or a task kind (assignment item, whose value is an `engine › model` chosen in the picker). Each row MUST belong to exactly one tab, as in the Tab map: `Settings` (`Statusline position` `statusline.position`: top, bottom; `Tab bar position` `tabbar.position`: top, bottom; `Mouse` `mouse`: on, off, written as the booleans `true` and `false`; `Notify`: auto, desktop, bell, off; `Sound`: off, on; `llama-server idle` `ai.servers.llamacpp.idle_minutes`: 5 min, 15 min, 30 min, never, written as a TOML integer, never = 0; `Updates`: the running version, or the newer one when known; `Feedback`: `bug report or idea`, no key path), `Models` (`Set all tasks` aggregate over the five tasks, no single key path; `general` `ai`; `code` `ai.tasks.code`; `chat` `ai.tasks.chat`; `review` `ai.tasks.review`; `summarize` `ai.tasks.summarize`; `orchestrate` its task table; `Hugging Face`, no key path; `Local only` `ai.local_only`: off, on, written as the booleans `false` and `true`), `Tools` (`Tools` `ai.tools.enabled`: off, on; `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft` (on by default): off, on, each with its own `ai.tools.<key>`; `Approval` `ai.tools.approval`: ask, run; `Orchestrator` `ai.orchestrator.enabled`: off, on), `Connectors` (`Connectors`, no key path; see Connectors row) and `Chat` (`Profile` `ai.profile`: analyst, programmer; `Context` `ai.context`: off, on; `Memory` `ai.memory.enabled`: off, on). `Notify`, `Sound`, `llama-server idle` and `Local only` edit the AI draft, so they MUST NOT be shown (and MUST NOT be selectable) when the AI section is not attached; then `Settings` holds `Statusline position`, `Tab bar position`, `Mouse`, `Updates` and `Feedback`, and no other tab exists. Moving a row between tabs MUST NOT change its key path, its values or the config edit it produces.
 
 #### Scenario: Descriptor integrity [auto]
 - GIVEN the descriptor tables
 - WHEN they are validated
-- THEN every tab has a non-empty label, every item a non-empty label, every static item with a key path has at least two allowed values, `Mouse` has the key path `mouse` and the values `on`, `off`, the task rows have the task ids of ai-task-models and a key path, `Set all tasks` has no single key path, `Profile`, `Context`, `Memory`, `Tools`, `Approval` and the five family rows have their key paths and values above, every tab lists only rows that exist, every row appears on exactly one tab, and there are no duplicate key paths
+- THEN every tab has a non-empty label, every item a non-empty label, every static item with a key path has at least two allowed values, `Mouse` has the key path `mouse` and the values `on`, `off`, the task rows have the task ids of ai-task-models and a key path, `Set all tasks` has no single key path, `Profile`, `Context`, `Memory`, `Tools`, `Approval`, `Local only` and the five family rows have their key paths and values above, every tab lists only rows that exist, every row appears on exactly one tab, and there are no duplicate key paths
 
 #### Scenario: Settings rows [auto, TestBackend + insta]
 - GIVEN the menu just opened with the AI section attached and `mouse` at its default
@@ -57,7 +57,7 @@ Sections, items and tabs MUST come from static descriptor tables; adding a secti
 #### Scenario: Every row is on its tab [auto, TestBackend + insta]
 - GIVEN the AI section attached
 - WHEN each of Models, Tools, Connectors and Chat is rendered
-- THEN Models reads `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, the title `ODD + RDD roles`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`; Tools reads `Tools`, `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft`, `Approval`, `Orchestrator`; Connectors reads `Connectors`; Chat reads `Profile`, `Context`, `Memory`; and no `Notify`, `Sound`, `Updates` or `Feedback` row exists on them
+- THEN Models reads `Set all tasks`, `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, the title `ODD + RDD roles`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`, `Local only`; Tools reads `Tools`, `Search`, `Write`, `Exec`, `Git`, `Git write`, `Issue draft`, `Approval`, `Orchestrator`; Connectors reads `Connectors`; Chat reads `Profile`, `Context`, `Memory`; and no `Notify`, `Sound`, `Updates` or `Feedback` row exists on them
 
 #### Scenario: No AI keeps one tab [auto]
 - GIVEN the menu without the AI section
@@ -65,7 +65,7 @@ Sections, items and tabs MUST come from static descriptor tables; adding a secti
 - THEN the Settings tab holds `Statusline position`, `Tab bar position`, `Mouse`, `Updates` and `Feedback`, and there is no other tab
 
 ### Requirement: Navigation [S3]
-`j`, `k`, Down and Up MUST move the selection between the selectable rows of the ACTIVE tab only, in display order, and MUST wrap around at the ends of that tab (from its last row to its first and back); they MUST NOT cross to another tab, because Tab, Shift+Tab and the jump keys are the only way across tabs. Title rows are not selectable and are passed over; no other row is skipped (picker disabled rows are different, see Task picker). Repeat events MUST be handled like Press. The order of each tab is the one in the Tab map: `Settings` ends with `Updates`, `Feedback`; `Models` ends with `orchestrate`, `simple`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`; `Tools` ends with `Approval`, `Orchestrator`; `Chat` is `Profile`, `Context`, `Memory`.
+`j`, `k`, Down and Up MUST move the selection between the selectable rows of the ACTIVE tab only, in display order, and MUST wrap around at the ends of that tab (from its last row to its first and back); they MUST NOT cross to another tab, because Tab, Shift+Tab and the jump keys are the only way across tabs. Title rows are not selectable and are passed over; no other row is skipped (picker disabled rows are different, see Task picker). Repeat events MUST be handled like Press. The order of each tab is the one in the Tab map: `Settings` ends with `Updates`, `Feedback`; `Models` ends with `orchestrate`, `simple`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`, `Local only`; `Tools` ends with `Approval`, `Orchestrator`; `Chat` is `Profile`, `Context`, `Memory`.
 
 #### Scenario: Move down and up [auto]
 - GIVEN MENU with the first row selected
@@ -78,7 +78,7 @@ Sections, items and tabs MUST come from static descriptor tables; adding a secti
 - THEN `Statusline position` is selected and the active tab is still `Settings`; and from the first row `k` (or Up) selects `Feedback`
 
 #### Scenario: Wrap within Models, Tools and Chat [auto]
-- GIVEN each of Models (`Hugging Face` selected), Tools (`Orchestrator` selected) and Chat (`Memory` selected) in turn
+- GIVEN each of Models (`Local only` selected), Tools (`Orchestrator` selected) and Chat (`Memory` selected) in turn
 - WHEN `j` is pressed, then `k`
 - THEN the first row of that tab (`Set all tasks`, `Tools`, `Profile`) is selected, then the last again, and the active tab does not change
 
@@ -89,8 +89,8 @@ Sections, items and tabs MUST come from static descriptor tables; adding a secti
 
 #### Scenario: Task rows in order [auto]
 - GIVEN the Models tab active with `Set all tasks` selected
-- WHEN `j` is pressed eleven times
-- THEN the selection visits `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face` in that order and the twelfth press wraps to `Set all tasks`
+- WHEN `j` is pressed twelve times
+- THEN the selection visits `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`, `Set all ODD + RDD roles`, `judge-a`, `judge-b`, `Hugging Face`, `Local only` in that order and the thirteenth press wraps to `Set all tasks`
 
 #### Scenario: Tools tab in order [auto]
 - GIVEN the Tools tab active with `Tools` selected
@@ -397,13 +397,13 @@ The AI draft (the five task assignments) is captured at open with the other menu
 - THEN the 8 downloaded models show `✓` and can be chosen, the curated ones show `download required`, are muted, the cursor reaches them (the list scrolls), the footer reads `download required · not selectable`, and Enter on them does nothing and never starts a download
 
 ### Requirement: Models tab [S3]
-The Models tab MUST show, as its rows (with no section title row for the tab itself while the tab bar is shown), `Set all tasks` followed by exactly seven task rows in this order: `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`; then the section `ODD + RDD roles`, made of a non-selectable title row `ODD + RDD roles`, the row `Set all ODD + RDD roles` and the two rows `judge-a` and `judge-b`; and then the static row `Hugging Face` (see Hugging Face account row). Each task row and each role row shows its label and its value (see ai-task-models): `<engine> › <model>`, `(default)` for an unassigned non-general task or role, `(not set)` for an unset `general` or an unset aggregate, `(mixed)` for an aggregate when the tasks or roles it covers differ, and the marks `· download required`, `(not detected)` and, on `orchestrate` only, `· not recommended` as defined there. The `Hugging Face` row shows its account state. The number of rows MUST never change because of a detection result. The popup MUST show every row of the active tab without clipping on a normal terminal, MUST keep the same size across all tabs and the picker, and the minimum terminal size below which only the one-line fallback is drawn (see Tiny terminals) MUST follow the popup. The detection cues, the `r` refresh key and the task hint apply on the task rows and the judge rows only; on the `Set all` rows, the `Hugging Face` row, on Tools and on Chat rows `r` requests no detection run.
+The Models tab MUST show, as its rows (with no section title row for the tab itself while the tab bar is shown), `Set all tasks` followed by exactly seven task rows in this order: `general`, `code`, `chat`, `review`, `summarize`, `orchestrate`, `simple`; then the section `ODD + RDD roles`, made of a non-selectable title row `ODD + RDD roles`, the row `Set all ODD + RDD roles` and the two rows `judge-a` and `judge-b`; and then the static rows `Hugging Face` (see Hugging Face account row) and `Local only` (see Local only row). Each task row and each role row shows its label and its value (see ai-task-models): `<engine> › <model>`, `(default)` for an unassigned non-general task or role, `(not set)` for an unset `general` or an unset aggregate, `(mixed)` for an aggregate when the tasks or roles it covers differ, and the marks `· download required`, `(not detected)` and, on `orchestrate` only, `· not recommended` as defined there; while local-only mode is on, a row whose effective engine is refused by local only ends with ` · off: local only` (see local-only-mode). The `Hugging Face` row shows its account state. The number of rows MUST never change because of a detection result. The popup MUST show every row of the active tab without clipping on a normal terminal, MUST keep the same size across all tabs and the picker, and the minimum terminal size below which only the one-line fallback is drawn (see Tiny terminals) MUST follow the popup. The detection cues, the `r` refresh key and the task hint apply on the task rows and the judge rows only; on the `Set all` rows, the `Hugging Face` and `Local only` rows, on Tools and on Chat rows `r` requests no detection run.
 (Previously: "exactly seven task rows ... `summarize`, `orchestrate`" with no `simple` and no section)
 
 #### Scenario: Task rows rendered [auto, TestBackend + insta]
 - GIVEN general is `claude` / `sonnet`, code is `ollama` / `llama3:8b` (ollama available with that model), the other tasks unassigned, no Hugging Face token, and the Models tab active
 - WHEN the menu is rendered on a normal terminal
-- THEN the rows are visible: `Set all tasks` `(mixed)`, `general` `claude › sonnet`, `code` `ollama › llama3:8b`, `chat` `(default)`, `review` `(default)`, `summarize` `(default)`, `orchestrate` `(default)`, `simple` `(default)`, the title `ODD + RDD roles`, `Set all ODD + RDD roles` `(not set)`, `judge-a` `(default)`, `judge-b` `(default)`, `Hugging Face` `not connected`, and no `Profile`, `Context`, `Memory`, `Tools` or `Orchestrator` row
+- THEN the rows are visible: `Set all tasks` `(mixed)`, `general` `claude › sonnet`, `code` `ollama › llama3:8b`, `chat` `(default)`, `review` `(default)`, `summarize` `(default)`, `orchestrate` `(default)`, `simple` `(default)`, the title `ODD + RDD roles`, `Set all ODD + RDD roles` `(not set)`, `judge-a` `(default)`, `judge-b` `(default)`, `Hugging Face` `not connected`, `Local only` `off`, and no `Profile`, `Context`, `Memory`, `Tools` or `Orchestrator` row
 
 #### Scenario: Nothing assigned [auto, TestBackend + insta]
 - GIVEN no task is assigned and the Models tab active
@@ -439,6 +439,11 @@ The Models tab MUST show, as its rows (with no section title row for the tab its
 - GIVEN a terminal one column or one row smaller than the popup minimum, and one exactly at it
 - WHEN rendered
 - THEN the first shows the one-line fallback and the second shows the full popup without panic
+
+#### Scenario: Marks under local only [auto]
+- GIVEN local-only mode on, general `claude` / `sonnet`, code `ollama` / `llama3:8b` available, the other tasks unassigned
+- WHEN the Models tab is rendered
+- THEN `general` reads `claude › sonnet · off: local only`, `code` reads `ollama › llama3:8b` with no such mark, `chat`, `review`, `summarize`, `orchestrate` and `simple` read `(default) · off: local only`, and `Local only` reads `on`
 
 ### Requirement: Task picker
 Enter on an AI task row MUST replace the task list with the picker, inside the same popup, at level 1 with the cursor on the task's current engine when listed and otherwise on the first entry. Level 1 lists the engine entries of ai-task-models: the first entry is `(default · use general)` for non-general tasks and `none` for `general` and `Set all tasks`; each engine row shows its id and its status text; assigned engines that are not detected are listed as `(not detected)` and remain selectable. Enter on an engine row opens level 2 for that engine, with the cursor on the current model when it is selectable and otherwise on the first selectable row (on the first row when none is selectable). Level 2 lists the models of ai-task-models: detected models marked `✓` (selectable), then the assigned model that is no longer listed (`download required`, disabled, marked `●` as current), then the curated not-downloaded models (`download required`, disabled); for CLI engines the catalog, the assigned custom models, then `custom…`. Enter on a selectable model assigns the engine and model to the task (to all five for `Set all tasks`), closes the picker and returns to the task list with that task row selected. Enter on the first entry of level 1 clears the task (all five for `Set all tasks`, general only for `general`) and returns to the task list. `j`, `k`, Down and Up move the cursor over ALL rows, with wrap, disabled rows included, so long lists scroll them into view; on a disabled row Enter does nothing and the footer explains why (see Footer). `h`, `l`, Left, Right and Space have no effect in the picker. The picker title names the view: `Engine for <row label>` at level 1 and `Model for <row label> (<engine>)` at level 2, followed by ` n/total` only when the list is longer than the viewport.
@@ -2057,3 +2062,29 @@ Owner decision 2026-11-14 (C13). The Connectors area MUST show, per declared cat
 - GIVEN a normal terminal
 - WHEN the entry list with a relaxed level and the `ga4` entry screen with its level confirm line are rendered
 - THEN the popup has the same height as the Settings tab
+
+### Requirement: Local only row [S2]
+The Models tab MUST end with a static row `Local only` (key path `ai.local_only`, values `off`, `on`; see configuration, The local-only key and local-only-mode). It edits the AI draft, so it is not shown when the AI section is not attached. On it, `h`, `l`, Left, Right, Space and Enter toggle the draft, Repeat is handled like Press except on Enter, the footer is the Settings-row hint `j/k move · h/l change · s save · Esc cancel`, and detection cues and `r` do not apply. Inside the menu, the marks of the task rows and the picker follow the draft, so the user sees what the mode refuses before saving; outside the menu the draft has no live effect, and the mode changes only when the menu is saved (see local-only-mode, Turning it on stops cloud work in flight). Esc at the top level restores the value captured at open; `s` writes only `ai.local_only` when it changed, as `true` or `false`, and every other byte is kept (see config-persistence). The row never changes a task assignment.
+
+#### Scenario: Toggle and save [auto]
+- GIVEN a file with `[ai] engine = "claude"` and no `local_only`, the Models tab and `Local only` selected
+- WHEN Space and then `s` are pressed
+- THEN the file gains `local_only = true` under `[ai]`, `engine = "claude"` is byte-identical, and the mode is on
+
+#### Scenario: Esc discards [auto]
+- GIVEN `Local only` toggled to `on` in the draft
+- WHEN Esc is pressed at the top level
+- THEN the file is unchanged and the mode stays off
+
+#### Scenario: A wrong value shows on [auto]
+- GIVEN `[ai] local_only = "yes"` in the file
+- WHEN the Models tab is rendered
+- THEN `Local only` reads `on` (fail closed); toggling it to `off` and saving writes `local_only = false`
+
+### Requirement: Updates and GitHub rows under local only [S5]
+While local-only mode is on, the value of the `Updates` row MUST end with ` · checks off: local only` and `r` on it MUST start no check and show `update checks are off while local only is on`; the `GitHub` row of the Tools tab MUST read `off: local only` and MUST NOT change its saved `ai.tools.github` value when toggled while the mode is on (assumption: toggling shows the same `GitHub tools are off while local only is on` in the footer and changes nothing). With the mode off both rows are as today.
+
+#### Scenario: Rows under local only [auto, TestBackend + insta]
+- GIVEN local-only mode on, `[updates] check` unset and `[ai.tools] github = true`
+- WHEN the Settings and Tools tabs are rendered and `r` is pressed on `Updates`
+- THEN `Updates` ends with ` · checks off: local only`, `GitHub` reads `off: local only`, no check starts and the footer shows `update checks are off while local only is on`

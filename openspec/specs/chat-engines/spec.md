@@ -60,7 +60,7 @@ Every adapter MUST implement one contract: it receives a model name, the system 
 - THEN no tool event is produced and the text is a text delta
 
 ### Requirement: Engine resolution for chat
-The engine of a chat turn MUST come from the effective assignment of the `chat` task (its own assignment, else `general`; see ai-task-models) combined with the detection result. The result MUST be exactly one of: ready (engine and model), unassigned, undetected (with the status), unsupported, no jail (`codex` or `gemini` on a system without a working jail, see CLI jail), gated off (a CLI whose manual gate failed), or model problem (no model for a server, or a model that is not detected). Resolution MUST be pure, MUST be evaluated on every send, and MUST NEVER change the assignment or pick another engine.
+The engine of a chat turn MUST come from the effective assignment of the `chat` task (its own assignment, else `general`; see ai-task-models) combined with the detection result. The result MUST be exactly one of: ready (engine and model), unassigned, refused by local only (a cloud engine, or from S3 an `ollama` assignment whose model is set and is a cloud model, while local-only mode is on; see local-only-mode), undetected (with the status), unsupported, no jail (`codex` or `gemini` on a system without a working jail, see CLI jail), gated off (a CLI whose manual gate failed), or model problem (no model for a server, or a model that is not detected). Refused by local only is checked right after unassigned and before every other result, so it wins over unsupported, no jail and gated off. Resolution MUST be pure, MUST be evaluated on every send, and MUST NEVER change the assignment or pick another engine.
 
 #### Scenario: Ready server [auto]
 - GIVEN `chat` is `ollama` / `llama3:8b`, ollama is `available` and lists `llama3:8b`
@@ -91,6 +91,16 @@ The engine of a chat turn MUST come from the effective assignment of the `chat` 
 - GIVEN a ready chat and then the menu saves a different `chat` engine
 - WHEN the next message is sent
 - THEN the new engine is used for that message and the old one is not contacted
+
+#### Scenario: Refused by local only [auto]
+- GIVEN local-only mode on and, one at a time, `chat` `claude` / `sonnet` (available), `chat` `opencode` (available, no adapter), and `chat` `codex` available on a system whose jail probe is unavailable
+- WHEN each is resolved
+- THEN each is refused by local only naming its engine, not ready, unsupported or no jail, and the assignment is unchanged
+
+#### Scenario: Local only leaves local engines alone [auto]
+- GIVEN local-only mode on and `chat` `ollama` / `llama3:8b`, available and listed
+- WHEN resolved
+- THEN the result is ready with that engine and model
 
 ### Requirement: Loopback-only streaming client
 Server adapters MUST use the project's hand-written HTTP client extended with POST. Requests MUST be HTTP/1.1 with a JSON body, sent only to `127.0.0.1` on the configured port of the chosen server engine (the catalog port unless `[ai.servers.<id>] port` sets another one). The client MUST refuse any other host or address, MUST NOT follow redirects, MUST NOT send `Authorization`, `Cookie` or any credential, and MUST NOT read any credential or config file of any engine. The request body MUST contain only the model, the system prompt, the history, the streaming flag and, when tools are on and the engine supports them (see Ollama native tools), the tool definitions; the Ollama adapter additionally carries `options.num_ctx` (when the window is known) and `keep_alive` (see Ollama context and keep-alive options), and no other field. The system prompt MAY include the workspace context block (see prompt-profiles); that block is the only environment or location information a request carries, with one exception: the tool messages of the current turn (the model's own tool calls and the sanitized, capped results returned by the registry, which may hold paths and file contents inside `$HOME`, see agent-tools). A request MUST NEVER otherwise carry an absolute path, an environment variable, file contents or terminal output. A reply MUST be accepted only with an HTTP/1.x status 200 and the same strict framing rules as ai-engine-detection (conflicting or signed Content-Length, Content-Length with Transfer-Encoding and malformed chunking are rejected). The body is decoded incrementally (chunked, Content-Length or close-delimited) and MUST NOT be buffered whole. A non-200 reply MUST become an error event carrying the status code and a short sanitized message, never the full body. The total text of one answer MUST be capped at 1 MiB; beyond the cap the stream ends with an error.
