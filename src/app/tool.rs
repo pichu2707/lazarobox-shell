@@ -124,14 +124,11 @@ impl App {
         (live, finished): (bool, bool),
         event: Option<ToolEvent>,
     ) -> Vec<Effect> {
-        let over = match &event {
-            Some(ToolEvent::Over(call, _)) => Some(*call),
-            _ => None,
-        };
-        self.track_auto_applied(id, turn, finished, over);
         // The turn is over: the runtime denies what still waits, so the prompt
         // has nothing left to answer.
         if finished {
+            // A batch applied under auto-apply with no result: fail closed.
+            self.auto_apply_turn_ended(id, turn);
             // A prompt the end of the turn takes away (a timeout, an engine
             // failure) said nothing to the user otherwise.
             if let Some(ask) = (self.panes.get(&id).and_then(PaneState::chat_state))
@@ -255,6 +252,12 @@ impl App {
                 call,
                 decision,
             }];
+        }
+        // Run auto-apply: a batch it covers applies without the review.
+        if let ApprovalAsk::Batch(review) = &ask
+            && let Some(effects) = self.auto_apply_batch(id, turn, call, review)
+        {
+            return effects;
         }
         let target = match &ask {
             ApprovalAsk::Run { .. } => {

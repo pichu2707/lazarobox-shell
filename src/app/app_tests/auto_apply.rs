@@ -312,3 +312,311 @@ fn model_text_and_a_tool_result_never_give_it() {
     );
     assert_eq!(state(&a), AutoApply::Off);
 }
+
+// ---- Routing of a batch under auto-apply (task 1.6) and its result (1.8).
+
+mod routing {
+    use std::sync::Arc;
+
+    use super::super::tool_approval::{announce_now, decision, pending};
+    use super::*;
+    use crate::core::ai::{
+        chat::{
+            approval::{ANOTHER_PENDING, ApprovalAsk},
+            engine::{Decision, StreamEvent},
+            review::BatchReview,
+            review_view::testing::{coarse_of, numbered, review_of},
+        },
+        orchestra::WorkerKey,
+    };
+
+    const APPLIED: &str = "applied without review: ";
+    const FAILED_LINE: &str = "Auto-apply is off because a batch did not apply in full";
+
+    fn batch(review: Arc<BatchReview>) -> ApprovalAsk {
+        ApprovalAsk::Batch(review)
+    }
+
+    fn plain() -> ApprovalAsk {
+        batch(review_of(&[("a.txt", "one\ntwo\nthree\n", false)]))
+    }
+
+    /// A live turn of a chat in `run` that holds auto-apply.
+    fn holding() -> (App, u64) {
+        let (mut a, turn) = live();
+        give(&mut a);
+        (a, turn)
+    }
+
+    fn reviewing(a: &App) -> bool {
+        chat(a, id2()).approvals().review().is_some()
+    }
+
+    fn result_with(a: &mut App, turn: u64, call: u64, status: ToolStatus, summary: &str) {
+        a.update(AppEvent::Chat(
+            id2(),
+            turn,
+            StreamEvent::ToolResult {
+                id: CallId(call),
+                status,
+                summary: summary.into(),
+            },
+        ));
+    }
+
+    // A plain-chat batch it covers applies without the review: the host is
+    // answered with the auto-apply answer, and the call waits for its result.
+    #[test]
+    fn a_covered_batch_applies_without_the_review() {
+        let (mut a, turn) = holding();
+        let effects = announce_now(&mut a, turn, 1, plain());
+        assert_eq!(effects, vec![decision(turn, 1, Decision::Preapproved)]);
+        assert_eq!(pending(&a), None);
+        assert!(!reviewing(&a));
+        assert_eq!(chat(&a, id2()).auto_applied(), Some((turn, CallId(1))));
+        assert_eq!(state(&a), AutoApply::On);
+    }
+
+    // Its `Ok` result adds one line naming every path with its kind and
+    // counts; auto-apply stays held.
+    #[test]
+    fn an_applied_batch_says_what_it_wrote() {
+        let (mut a, turn) = holding();
+        let two = review_of(&[("a.txt", "one\ntwo\n", false), ("b.txt", "x\n", false)]);
+        announce_now(&mut a, turn, 1, batch(two));
+        result_with(&mut a, turn, 1, ToolStatus::Ok, "applied 2 entries");
+        let said: Vec<String> = (lines(&a).into_iter())
+            .filter(|l| l.starts_with(APPLIED))
+            .collect();
+        assert_eq!(said.len(), 1, "{:?}", lines(&a));
+        let line = &said[0];
+        assert!(
+            line.contains("create ") && line.contains("a.txt +2 -0"),
+            "{line}"
+        );
+        assert!(line.contains("b.txt +1 -0"), "{line}");
+        assert_eq!(state(&a), AutoApply::On);
+        assert_eq!(chat(&a, id2()).auto_applied(), None);
+    }
+
+    // Each batch it does not cover opens the review as without it, and it
+    // stays held: a build row, an environment template, a batch that cannot
+    // be reviewed, a coarse row and a worker's batch.
+    #[test]
+    fn an_uncovered_batch_opens_the_review_and_keeps_it() {
+        let worker = Arc::new(BatchReview::labelled(
+            numbered(3).doc().clone(),
+            "1/1 code x>y".to_owned(),
+            WorkerKey::for_test(1, 2),
+        ));
+        let asks = [
+            ("build", batch(review_of(&[("build.rs", "x\n", true)]))),
+            ("env", batch(review_of(&[(".env.example", "A=\n", false)]))),
+            ("too large", batch(numbered(2100))),
+            ("coarse", batch(coarse_of())),
+            ("worker", batch(worker)),
+        ];
+        for (what, ask) in asks {
+            let (mut a, turn) = holding();
+            let effects = announce_now(&mut a, turn, 1, ask);
+            assert!(
+                !effects.iter().any(|e| matches!(
+                    e,
+                    Effect::ToolDecision {
+                        decision: Decision::Preapproved,
+                        ..
+                    }
+                )),
+                "{what}: {effects:?}"
+            );
+            assert!(reviewing(&a), "{what}");
+            assert_eq!(state(&a), AutoApply::On, "{what}");
+            assert_eq!(chat(&a, id2()).auto_applied(), None, "{what}");
+        }
+    }
+
+    // The chat around the batch decides too: a conversation that read
+    // GitHub text, a granted Windows drive folder and the `ask` mode open
+    // the review.
+    #[test]
+    fn the_chat_state_can_send_a_batch_to_the_review() {
+        type Setup = (&'static str, fn(&mut ChatState));
+        let setups: [Setup; 3] = [
+            ("github", |c| {
+                c.note_github_read();
+            }),
+            ("drive", |c| {
+                c.set_drive_grant(Some(PathBuf::from("/mnt/c/w")))
+            }),
+            ("ask", |c| {
+                c.set_approval_mode(ApprovalMode::Ask);
+                c.set_auto_apply(AutoApply::On);
+            }),
+        ];
+        for (what, setup) in setups {
+            let (mut a, turn) = holding();
+            setup(chat_mut(&mut a));
+            let effects = announce_now(&mut a, turn, 1, plain());
+            assert_eq!(effects, vec![], "{what}");
+            assert!(reviewing(&a), "{what}");
+        }
+    }
+
+    // It belongs to the pane that holds it: a batch of another pane is
+    // reviewed as without it.
+    #[test]
+    fn a_batch_of_another_pane_opens_the_review() {
+        let (mut a, turn) = live();
+        chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+        press(&mut a, "c");
+        let other = a.focused();
+        let chat = a
+            .panes
+            .get_mut(&other)
+            .and_then(PaneState::chat_mut)
+            .unwrap();
+        chat.set_approval_mode(ApprovalMode::Run);
+        chat.set_auto_apply(AutoApply::On);
+        assert_eq!(announce_now(&mut a, turn, 1, plain()), vec![]);
+        assert!(reviewing(&a));
+    }
+
+    // Another approval pending: the batch is denied at once, never queued
+    // and never applied.
+    #[test]
+    fn a_batch_while_another_approval_waits_is_denied() {
+        let (mut a, turn) = holding();
+        let mcp = ApprovalAsk::External {
+            server: "s".into(),
+            tool: "t".into(),
+            args: "{}".into(),
+            unasked: None,
+        };
+        announce_now(&mut a, turn, 1, mcp.clone());
+        let effects = announce_now(&mut a, turn, 2, plain());
+        assert_eq!(
+            effects,
+            vec![decision(turn, 2, Decision::Denied(ANOTHER_PENDING))]
+        );
+        assert_eq!(pending(&a).map(|p| p.0), Some(mcp));
+        assert_eq!(chat(&a, id2()).auto_applied(), None);
+        // Nothing waits behind the pending one.
+        assert_eq!(chat(&a, id2()).approvals().queued().count(), 0);
+    }
+
+    // Tools off is denied as without it, before any route.
+    #[test]
+    fn tools_off_denies_the_batch_as_today() {
+        let (mut a, turn) = holding();
+        a.ai.set_tools_enabled(false);
+        let effects = announce_now(&mut a, turn, 1, plain());
+        assert_eq!(
+            effects,
+            vec![decision(
+                turn,
+                1,
+                Decision::Denied(crate::app::tool::TOOLS_OFF)
+            )]
+        );
+    }
+
+    // Auto-apply covers no other tool: a command, a staging, a user MCP
+    // tool still ask.
+    #[test]
+    fn no_other_tool_is_covered() {
+        let asks = [
+            ApprovalAsk::External {
+                server: "s".into(),
+                tool: "t".into(),
+                args: "{}".into(),
+                unasked: None,
+            },
+            ApprovalAsk::Exec {
+                program: "cargo".into(),
+                args: vec!["test".into()],
+                cwd: ".".into(),
+                script: None,
+                timeout_secs: 120,
+                cloud: false,
+                earlier: None,
+                worker: None,
+            },
+            ApprovalAsk::GitAdd {
+                paths: "a.txt".into(),
+                files: Some(1),
+            },
+        ];
+        for ask in asks {
+            let (mut a, turn) = holding();
+            assert_eq!(
+                announce_now(&mut a, turn, 1, ask.clone()),
+                vec![],
+                "{ask:?}"
+            );
+            assert!(pending(&a).is_some(), "{ask:?}");
+        }
+    }
+
+    // A batch that does not apply in full (drift, refusal, failure,
+    // partial) says the first line of its result, ends auto-apply, and the
+    // next batch opens the review.
+    #[test]
+    fn a_batch_that_did_not_apply_ends_it() {
+        for status in [ToolStatus::Error, ToolStatus::Denied] {
+            let (mut a, turn) = holding();
+            announce_now(&mut a, turn, 1, plain());
+            result_with(
+                &mut a,
+                turn,
+                1,
+                status,
+                "a.txt changed since it was staged\nnothing was written",
+            );
+            assert_eq!(state(&a), AutoApply::Off, "{status:?}");
+            assert!(
+                lines(&a)
+                    .contains(&"batch not applied: a.txt changed since it was staged".to_owned()),
+                "{status:?}: {:?}",
+                lines(&a)
+            );
+            assert_eq!(count(&a, FAILED_LINE), 1, "{status:?}: {:?}", lines(&a));
+            assert!(!lines(&a).iter().any(|l| l.starts_with(APPLIED)));
+            assert_eq!(announce_now(&mut a, turn, 2, plain()), vec![], "{status:?}");
+            assert!(reviewing(&a), "{status:?}");
+        }
+    }
+
+    // Task 1.10: a batch with an environment template opens the review and
+    // auto-apply stays held, so the next batch without one applies at once.
+    #[test]
+    fn an_env_template_asks_once_and_the_next_batch_applies() {
+        let (mut a, turn) = holding();
+        let env = batch(review_of(&[(".env.example", "A=\n", false)]));
+        assert_eq!(announce_now(&mut a, turn, 1, env), vec![]);
+        assert!(reviewing(&a));
+        assert_eq!(state(&a), AutoApply::On);
+        a.decline(id2(), "declined");
+        assert!(!reviewing(&a));
+        let effects = announce_now(&mut a, turn, 2, plain());
+        assert_eq!(effects, vec![decision(turn, 2, Decision::Preapproved)]);
+    }
+
+    // The ask of a `write_file` over a template on disk is a read ask: it
+    // never opens a review and never replaces the one that is open.
+    #[test]
+    fn the_template_overwrite_ask_is_not_a_review() {
+        use super::super::tool_approval::read;
+        let (mut a, turn) = holding();
+        announce_now(&mut a, turn, 1, read(".env.example"));
+        assert!(!reviewing(&a));
+        assert_eq!(chat(&a, id2()).auto_applied(), None);
+        let (mut a, turn) = holding();
+        let env = batch(review_of(&[(".env.example", "A=\n", false)]));
+        announce_now(&mut a, turn, 1, env);
+        let shown = chat(&a, id2()).approvals().pending().map(|p| p.id());
+        announce_now(&mut a, turn, 2, read(".env.example"));
+        assert!(reviewing(&a));
+        assert_eq!(chat(&a, id2()).approvals().pending().map(|p| p.id()), shown);
+        assert_eq!(state(&a), AutoApply::On);
+    }
+}

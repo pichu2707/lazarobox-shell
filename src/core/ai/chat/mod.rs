@@ -495,6 +495,8 @@ pub struct ChatState {
     /// The batch call applied under auto-apply whose result has not come:
     /// the turn ending first ends auto-apply (fail closed).
     auto_applied: Option<(u64, CallId)>,
+    /// The review of that batch, for its line once it applied.
+    applied_review: Option<std::sync::Arc<review::BatchReview>>,
     /// Commands typed or run without a prompt in the turn in flight.
     auto_typed: u8,
     /// The pane of the last command of this turn typed and not run.
@@ -664,6 +666,7 @@ impl ChatState {
             approval_mode: ApprovalMode::default(),
             auto_apply: auto_apply::AutoApply::Off,
             auto_applied: None,
+            applied_review: None,
             auto_typed: 0,
             typed_not_run: None,
             followed: None,
@@ -1166,7 +1169,7 @@ impl ChatState {
     /// Ends auto-apply and forgets the call applied under it. Says why when
     /// it was held (a pending `a` was not): returns whether it said so.
     pub fn end_auto_apply(&mut self, why: &str) -> bool {
-        self.auto_applied = None;
+        self.set_auto_applied(None);
         let held = self.auto_apply == auto_apply::AutoApply::On;
         self.auto_apply = auto_apply::AutoApply::Off;
         if held {
@@ -1182,14 +1185,45 @@ impl ChatState {
 
     pub fn set_auto_applied(&mut self, call: Option<(u64, CallId)>) {
         self.auto_applied = call;
+        self.applied_review = None;
     }
 
-    /// The result of `call` of `turn` came: a batch applied under auto-apply
-    /// is reported, whatever its status says.
-    pub fn auto_apply_reported(&mut self, turn: u64, call: CallId) {
-        if self.auto_applied == Some((turn, call)) {
-            self.auto_applied = None;
+    /// `call` of `turn` was answered with the auto-apply answer for
+    /// `review`: it waits for its result.
+    pub fn note_auto_applied(
+        &mut self,
+        turn: u64,
+        call: CallId,
+        review: std::sync::Arc<review::BatchReview>,
+    ) {
+        self.auto_applied = Some((turn, call));
+        self.applied_review = Some(review);
+    }
+
+    /// The result of `call` of `turn` came. For a batch applied under
+    /// auto-apply, `Ok` adds the line of what it wrote; any other status
+    /// says the first line of `result` and ends auto-apply: the batch did
+    /// not apply in full.
+    pub fn auto_apply_result(
+        &mut self,
+        turn: u64,
+        call: CallId,
+        status: engine::ToolStatus,
+        result: &str,
+    ) {
+        if self.auto_applied != Some((turn, call)) {
+            return;
         }
+        let review = self.applied_review.take();
+        self.auto_applied = None;
+        if status == engine::ToolStatus::Ok {
+            if let Some(review) = review {
+                self.push_system_line(auto_apply::applied_line(review.doc().entries()));
+            }
+            return;
+        }
+        self.push_system_line(auto_apply::not_applied_line(result));
+        self.end_auto_apply(auto_apply::WHY_FAILED);
     }
 
     /// Turn `turn` ended (or was cancelled). A batch applied under

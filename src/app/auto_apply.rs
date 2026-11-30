@@ -2,8 +2,18 @@
 //! Its own hook, apart from the `/write` and `/exec` grants: `end_grants`
 //! is keyed by toggle and never touches it.
 
+use std::sync::Arc;
+
 use super::*;
-use crate::core::ai::chat::engine::CallId;
+use crate::core::ai::{
+    chat::{
+        approval::ANOTHER_PENDING,
+        auto_apply::AutoApply,
+        engine::{CallId, Decision},
+        review::BatchReview,
+    },
+    config::ApprovalMode,
+};
 
 /// Why it ended when the user started another conversation in the pane.
 pub(super) const WHY_NEW: &str = "a new conversation started";
@@ -26,25 +36,53 @@ impl App {
         }
     }
 
-    /// A tool event of turn `turn` of chat `id`: the result of a batch
-    /// applied under auto-apply reports it, and a turn that ends first ends
-    /// auto-apply (fail closed).
-    pub(super) fn track_auto_applied(
-        &mut self,
-        id: PaneId,
-        turn: u64,
-        finished: bool,
-        over: Option<CallId>,
-    ) {
-        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
-            return;
-        };
-        if let Some(call) = over {
-            chat.auto_apply_reported(turn, call);
-        }
-        if finished {
+    /// Turn `turn` of chat `id` ended: a batch applied under auto-apply
+    /// with no result yet ends auto-apply (fail closed).
+    pub(super) fn auto_apply_turn_ended(&mut self, id: PaneId, turn: u64) {
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
             chat.auto_apply_turn_ended(turn);
             self.dirty = true;
         }
+    }
+
+    /// A batch `call` of turn `turn` asks chat `id`, tools on. Under
+    /// auto-apply a batch it covers is answered with the auto-apply answer
+    /// (no review), and one that comes while another approval waits is
+    /// denied, never queued. `None`: the review opens as without it, and
+    /// auto-apply stays held.
+    pub(super) fn auto_apply_batch(
+        &mut self,
+        id: PaneId,
+        turn: u64,
+        call: CallId,
+        review: &Arc<BatchReview>,
+    ) -> Option<Vec<Effect>> {
+        let chat = self.panes.get_mut(&id)?.chat_mut()?;
+        if chat.auto_apply() != AutoApply::On || chat.approval_mode() != ApprovalMode::Run {
+            return None;
+        }
+        let doc = review.doc();
+        let covered = review.worker().is_none()
+            && doc.reviewable()
+            && !doc.has_build_row()
+            && !doc.has_env_template_row()
+            && !doc.has_coarse_row()
+            && chat.block_why().is_none()
+            && chat.drive_grant().is_none();
+        if !covered {
+            return None;
+        }
+        if chat.approvals().pending().is_some() {
+            return Some(Self::deny(id, turn, call, ANOTHER_PENDING));
+        }
+        chat.note_auto_applied(turn, call, Arc::clone(review));
+        self.dirty = true;
+        Some(vec![Effect::ToolDecision {
+            pane: id,
+            worker: None,
+            turn,
+            call,
+            decision: Decision::Preapproved,
+        }])
     }
 }

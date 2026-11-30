@@ -3,7 +3,10 @@
 //! user's `a` in a review gives it (the app's key handler); it lives in the
 //! pane's own chat state, in memory only, and runtime code never names it.
 
-use super::engine::CallId;
+use super::{
+    engine::CallId,
+    review::{DocEntry, EntryKind},
+};
 
 /// Where the auto-apply of a chat pane stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -24,6 +27,28 @@ pub const WHY_MODE: &str = "the approval mode changed";
 /// Why it ended when the turn ended with a batch applied under it and no
 /// result: the app cannot know the batch applied in full.
 pub const WHY_UNREPORTED: &str = "the turn ended before its batch was reported";
+
+/// Why it ended when a batch applied under it did not apply in full.
+pub const WHY_FAILED: &str = "a batch did not apply in full";
+
+/// The line of a batch applied under auto-apply: every path with its kind
+/// and counts, never the text of a row.
+pub fn applied_line(entries: &[DocEntry]) -> String {
+    let each: Vec<String> = (entries.iter())
+        .map(|e| match e.kind {
+            EntryKind::Dir => format!("{} {}", e.kind.verb(), e.path),
+            _ => format!("{} {} +{} -{}", e.kind.verb(), e.path, e.added, e.removed),
+        })
+        .collect();
+    format!("applied without review: {}", each.join(", "))
+}
+
+/// The line of a batch that did not apply in full: the first line of its
+/// result.
+pub fn not_applied_line(result: &str) -> String {
+    let first = result.lines().next().unwrap_or_default().trim();
+    format!("batch not applied: {first}")
+}
 
 /// The system line of an auto-apply that ended for `why`.
 pub fn ended_line(why: &str) -> String {

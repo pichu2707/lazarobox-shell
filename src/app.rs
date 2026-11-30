@@ -3482,6 +3482,16 @@ impl App {
         if matches!(event, StreamEvent::GithubStarted) {
             chat.note_github_read();
         }
+        // The result of a batch applied under run auto-apply: its line, or
+        // the end of auto-apply when it did not apply in full.
+        if let StreamEvent::ToolResult {
+            id: call,
+            status,
+            summary,
+        } = &event
+        {
+            chat.auto_apply_result(turn, *call, *status, summary);
+        }
         // A llama-server that fails may be gone or restarted with another
         // window: detect again, so the next turn is sized by what it says now.
         let llamacpp_failed = live
