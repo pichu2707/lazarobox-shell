@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A courtesy closing no longer changes how the last step of an answer is read.** On the Ollama and llama.cpp tool loop, trailing lines such as "Let me know if you need anything else", "Feel free to ask", "Don't hesitate to ask" or "Hope this helps" (and Spanish ones like "Si necesitas algo más" or "No dudes en pedirlo") are skipped, so the sentence before them decides whether the answer announced a next step or signed off with "Ready for…". "I'll create the test next. Let me know if you need anything else." now gets the go-on reminder, and "Done. Don't hesitate to ask, I'll respond right away." does not.
+
 ### Added
 
 - **Local-only mode turns off the automatic and model-started calls.** While `[ai] local_only` is on, the update check (at start and on `r`) and the newer llama-server build check do not run, and the `Updates` row ends with ` · checks off: local only`; detection runs `codex` and `claude` for their version only and no model listing; the GitHub read tools are not offered, `/github` answers `GitHub tools are off while local only is on`, and the `GitHub` row reads `off: local only`. `[updates] check` and `[ai.tools] github` are never rewritten. Hugging Face, the Ollama library and pull, the llama-server install, the Feedback form and opening links stay as they are.

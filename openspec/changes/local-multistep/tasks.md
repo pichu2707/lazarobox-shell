@@ -137,3 +137,14 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 ## S5+ #442 follow-ups (C2)
 
 - [ ] S5.1 One PR each in `src/core/ai/chat/next_step.rs`: courtesy closings, emoji tail, `Finish::Length`, loop tests; each RED first, each with a before/after table when it changes behaviour.
+  - [x] S5.1a courtesy closings (apply 2026-11-30, branch `feat/local-multistep-courtesy`; ~45 production lines in `next_step.rs`: `CLOSINGS` and `without_closings`, used by `announced_step` and `signed_off`). RED seen first (3 new tests failed on the old code), then GREEN. Trailing courtesy sentences ("Let me know if you need anything else", "Feel free to ask", "Hope this helps", ...) are skipped, so the sentence before them decides: they no longer hide an announced step or a "Ready for" sign-off, and a closing that holds a verb phrase ("I'll respond right away") is no longer read as an announcement. Before/after table, run the same way as S4.3 (RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, before = origin/main 4a774ed7, after = 7987485b, one model at a time, before then after per model; the `before` and `after` files carry the same `lazarobox:` sha in their header because the harness prints the checkout's HEAD; the two test binaries were built from origin/main's and the branch's `next_step.rs`; `PATH` led with system dirs so the sandbox helper found a system python3):
+
+    ```
+    Passes out of 5          before                                        after
+    model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
+    qwen2.5:7b          1/5            0/5           2/5       0/5        | 0/5            0/5           3/5       0/5
+    qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
+    qwen3:14b           0/5            0/5           1/5       0/5        | 0/5            0/5           3/5       0/5
+    ```
+
+    Verdict by `accept` (rule applied by hand to these rows; the harness writes the table, not `Row` values): Accepted. No combination sits at 4/5 on either side (no borderline), none was passing before (nothing fell below 4/5), and two rose: `qwen2.5:7b` read-only 2/5 to 3/5 and `qwen3:14b` read-only 1/5 to 3/5. `qwen2.5:7b` write-and-test went 1/5 to 0/5 (not a pass before, so not a fall below passing). Caveat: no combination passes (>= 4/5) on either side and the differences are 1-2 runs of 5 on tasks the closing rule does not obviously touch, so this is run-to-run noise at least as much as an effect; the table shows the change lowers nothing that passed. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
