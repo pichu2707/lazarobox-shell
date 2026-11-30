@@ -218,6 +218,7 @@ fn the_reply_says_its_notice_and_reads_the_files_again() {
 #[test]
 fn the_re_read_shows_the_new_level_and_the_restart_line() {
     let startup = vec![crate::core::ai::config::McpServer {
+        local: false,
         name: "ga4".to_owned(),
         command: mcp_catalog::entry("ga4").unwrap().command.to_owned(),
         args: Vec::new(),
@@ -243,6 +244,7 @@ fn the_re_read_shows_the_new_level_and_the_restart_line() {
 #[test]
 fn an_unread_config_says_so_instead_of_changed_on_disk() {
     let startup = vec![crate::core::ai::config::McpServer {
+        local: false,
         name: "ga4".to_owned(),
         command: "x".to_owned(),
         args: Vec::new(),

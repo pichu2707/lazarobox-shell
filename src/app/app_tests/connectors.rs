@@ -135,6 +135,7 @@ fn every_catalog_link_goes_to_the_existing_opener() {
 fn a_probe_command_becomes_an_effect_and_esc_a_cancel() {
     let mut a = launched(80, 25);
     let server = crate::core::ai::config::McpServer {
+        local: false,
         name: "clarity".to_owned(),
         command: "clarity-mcp-server".to_owned(),
         args: Vec::new(),
@@ -174,6 +175,7 @@ fn report(verdict: Verdict) -> Probed {
 
 fn ask_probe(a: &mut App) -> Vec<Effect> {
     let server = crate::core::ai::config::McpServer {
+        local: false,
         name: "clarity".to_owned(),
         command: "clarity-mcp-server".to_owned(),
         args: Vec::new(),

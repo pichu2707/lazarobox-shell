@@ -2849,7 +2849,7 @@ impl App {
             }],
             MenuCommand::DeleteBackup => vec![Effect::DeleteBackup],
             MenuCommand::LinkGsc(plan) => vec![Effect::LinkGsc(plan)],
-            MenuCommand::LinkGoogle { server, ask } => vec![Effect::LinkGoogle { server, ask }],
+            MenuCommand::LinkGoogle { server, ask } => self.start_google_link(server, ask),
             MenuCommand::Connector(line) => self.start_connector(line),
             MenuCommand::PlanGoogle(ask) => vec![Effect::PlanGoogle(ask)],
             MenuCommand::ConnectGoogle(write) => vec![Effect::ConnectGoogle(write)],

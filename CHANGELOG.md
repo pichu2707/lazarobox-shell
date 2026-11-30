@@ -14,9 +14,12 @@ baseline.
 
 - **A courtesy closing no longer changes how the last step of an answer is read.** On the Ollama and llama.cpp tool loop, trailing lines such as "Let me know if you need anything else", "Feel free to ask", "Don't hesitate to ask" or "Hope this helps" (and Spanish ones like "Si necesitas algo más" or "No dudes en pedirlo") are skipped, so the sentence before them decides whether the answer announced a next step or signed off with "Ready for…". "I'll create the test next. Let me know if you need anything else." now gets the go-on reminder. A closing that shares its sentence with a step ("Hope this helps, I'll now run pytest.") and an open request to the user ("Let me know which file to edit.") are read as before.
 
+## [1.44.0] - 2026-11-30
+
 ### Added
 
 - **Local-only mode turns off the automatic and model-started calls.** While `[ai] local_only` is on, the update check (at start and on `r`) and the newer llama-server build check do not run, and the `Updates` row ends with ` · checks off: local only`; detection runs `codex` and `claude` for their version only and no model listing; the GitHub read tools are not offered, `/github` answers `GitHub tools are off while local only is on`, and the `GitHub` row reads `off: local only`. `[updates] check` and `[ai.tools] github` are never rewritten. Hugging Face, the Ollama library and pull, the llama-server install, the Feedback form and opening links stay as they are.
+- **Local-only mode, MCP servers.** `[[ai.mcp.servers]]` entries take `local`, a boolean (default `false`). While local-only mode is on, a chat starts only the enabled servers that say `local = true`; each other one is not started and the chat gets one notice per set, `<name>: MCP server not started: local only is on (set local = true on its entry if it never calls out)`. The Connectors probe (`p`) and the Google link (`g`) refuse such a server with the same notice, and a turn already running gets an error instead of a call to it; turning the mode on restarts the local servers of each chat at its next turn. `local` is your statement and is not checked; a catalog connector never carries it. With the mode off it changes nothing. A value that is not a boolean counts as `false` and warns with `ai.mcp.servers[N].local: expected a boolean`; a build older than this one reports `unknown key: ai.mcp.servers[N].local`.
 
 ## [1.43.0] - 2026-11-29
 
@@ -3318,7 +3321,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.43.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.0...HEAD
+[1.44.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.43.0...v1.44.0
 [1.43.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.42.0...v1.43.0
 [1.42.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.4...v1.42.0
 [1.41.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.41.3...v1.41.4

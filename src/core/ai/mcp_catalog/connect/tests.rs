@@ -10,6 +10,7 @@ fn client() -> Client {
 
 fn server(name: &str, enabled: bool) -> McpServer {
     McpServer {
+        local: false,
         name: name.to_owned(),
         command: "something-else".to_owned(),
         args: Vec::new(),

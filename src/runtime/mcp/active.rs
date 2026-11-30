@@ -69,6 +69,7 @@ mod tests {
 
     fn server(name: &str, command: &str, project: Option<&Path>, enabled: bool) -> McpServer {
         McpServer {
+            local: false,
             name: name.to_owned(),
             command: command.to_owned(),
             args: Vec::new(),

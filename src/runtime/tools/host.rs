@@ -708,6 +708,25 @@ fn cli_cwds(host: &ToolHost) -> Vec<PathBuf> {
     all
 }
 
+/// The refusal of a call to an MCP server that is not `local = true`, when
+/// local-only mode is on now; `None` for any other call or with the mode off.
+fn cloud_server_refusal(host: &ToolHost, scope: &TurnScope, call: &Call) -> Option<String> {
+    let Call::External { name, .. } = call else {
+        return None;
+    };
+    if !host.local_only.load(Ordering::Relaxed) {
+        return None;
+    }
+    let declared = scope.external.get()?.declared_for(name)?;
+    (!declared.local).then(|| {
+        format!(
+            "{}: MCP server not called: local only is on \
+             (set local = true on its entry if it never calls out)",
+            declared.name
+        )
+    })
+}
+
 async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outcome {
     let rehomed = std::cell::Cell::new(false);
     let call = if scope.cli {
@@ -737,11 +756,17 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // The command is the sanitizer's, so the ask shows what would be typed.
     // `if let` guards need a newer Rust than the MSRV, so the closing is a
     // second element of the matched pair.
+    // Local only: a turn started before the mode came on still lists its
+    // cloud servers; a call to one is refused and never reaches it.
+    let cloud_server = cloud_server_refusal(&host, &scope, &call);
     let mut checked: Result<Call, Cow<'static, str>> = match (&call, closed(&scope, &call)) {
         // Local only: a turn that was started with the family still listed
         // gets a visible refusal, and `gh` never runs.
         (Call::Github(_), _) if host.local_only.load(Ordering::Relaxed) => {
             Err(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.into())
+        }
+        (Call::External { .. }, _) if cloud_server.is_some() => {
+            Err(cloud_server.clone().unwrap_or_default().into())
         }
         // What the turn does not offer is refused as the parse refuses it.
         (call, _) if !scope.offers(call) => Err(refusal_text(ToolError::UnknownTool).into()),
@@ -1165,7 +1190,26 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     return outcome;
                 }
             };
+            // The mode is read again now: an ask that waited while it came on
+            // must not send what it refuses at the start.
+            let late = match &call {
+                Call::External { .. }
+                    if matches!(decision, Decision::Sent | Decision::Unprompted) =>
+                {
+                    cloud_server_refusal(&host, &scope, &call)
+                }
+                Call::Github(_)
+                    if decision == Decision::Sent && host.local_only.load(Ordering::Relaxed) =>
+                {
+                    Some(crate::core::ai::config::GITHUB_OFF_LOCAL_ONLY.to_owned())
+                }
+                _ => None,
+            };
             match (decision, call) {
+                (_, Call::External { .. } | Call::Github(_)) if late.is_some() => {
+                    let text = late.unwrap_or_default();
+                    ended(ToolStatus::Denied, format!("denied: {text}"), &text)
+                }
                 (decision, Call::ProposeBatch) => {
                     files::answered(&host, &scope, sealed.take(), decision).await
                 }

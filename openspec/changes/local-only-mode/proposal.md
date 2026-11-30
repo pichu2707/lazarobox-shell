@@ -192,6 +192,8 @@ They are processes the user declared, outside the jail (spawn.rs:8-12, per opens
 - **(c) All off.** + Simplest and strictest. − Kills local servers (a filesystem or SQLite server) that never leave the machine.
 - **(d) Ask once per server per chat.** + Flexible. − Another prompt on top of the per-call `y`.
 
+**Decided (b), owner, 2026-11-29.** A user MCP server is not started in the mode unless its entry says `local = true`; the catalog connectors never carry it.
+
 **Recommendation: (b).** An older build reports `ai.mcp.servers[N].local` as an unknown key (src/core/ai/config.rs:1585-1594), so the key is never silent.
 
 ### Q4 GitHub, update and download calls

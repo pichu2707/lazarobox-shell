@@ -2425,7 +2425,12 @@ impl Panes {
                 // Returns at once: the start runs on its own task.
                 Effect::StartManaged { model, port } => (self.manage)(model, port),
                 Effect::ManagedIdle(idle) => (self.set_idle)(idle),
-                Effect::LocalOnly(on) => (self.set_local_only)(on),
+                Effect::LocalOnly(on) => {
+                    (self.set_local_only)(on);
+                    if !on && let Some(chats) = self.chats.as_ref() {
+                        chats.local_only_off();
+                    }
+                }
                 Effect::HubAsk(ask) => {
                     if let Some(hub) = &self.hub {
                         hub.ask(ask);
@@ -4280,6 +4285,7 @@ mod tests {
         use crate::core::ai::chat::engine::{ChatRequest, Tools};
         let (mut panes, _rx, rec) = fake_panes(None);
         let request = ChatRequest {
+            local_only: false,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,
@@ -5595,6 +5601,7 @@ mod tests {
 
     fn chat_request() -> ChatRequest {
         ChatRequest {
+            local_only: false,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,
