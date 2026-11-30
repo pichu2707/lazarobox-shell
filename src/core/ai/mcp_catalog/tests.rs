@@ -9,6 +9,7 @@ use crate::core::{
 
 fn declared(name: &str) -> McpServer {
     McpServer {
+        local: false,
         name: name.to_owned(),
         command: "whatever".to_owned(),
         args: Vec::new(),
@@ -90,6 +91,18 @@ fn every_entry_is_complete_and_its_links_pass_the_opener_check() {
         }
         // The id is a valid server name: the snippet parses back with no problem.
         assert_eq!(parse_snippet(e).name, e.id);
+    }
+}
+
+// local-only-mode (MCP servers stay off unless declared local): every
+// connector is a cloud service, so no snippet says `local = true`; the user
+// states that, never the catalog.
+#[test]
+fn no_catalog_snippet_declares_the_server_local() {
+    for e in entries() {
+        let text = snippet(e);
+        assert!(!text.contains("local"), "{}: {text}", e.id);
+        assert!(!parse_snippet(e).local, "{}", e.id);
     }
 }
 

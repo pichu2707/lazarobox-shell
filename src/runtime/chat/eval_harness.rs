@@ -19,7 +19,7 @@ use tokio::{
 
 use super::{
     PaneId, TURN_CHANNEL,
-    ollama::{self, Profile, tool_turn_with},
+    ollama::{self, Profile},
     ollama_tests::{Step, end_line, lines},
 };
 use crate::{
@@ -30,6 +30,7 @@ use crate::{
             engine::{
                 Answer, CallId, ChatMessage, ChatRequest, Decision, Role, StreamEvent, Tools,
             },
+            model_profiles::{ModelProfile, PROFILES, head, profile_in},
             prompts,
         },
         config::{Profile as Persona, Task},
@@ -490,15 +491,42 @@ impl Rig {
     /// Runs the turn against the server on `port`; returns the final answer:
     /// the text after the last tool call.
     pub(super) async fn drive(self, port: u16, timeouts: &Timeouts) -> String {
+        self.drive_in(PROFILES, port, timeouts).await
+    }
+
+    /// `drive` with the profile `table` given (tests pass their own). Like a
+    /// conversation, the harness puts the addendum of the row of its model
+    /// after the pinned prompt, so a measurement matches what ships; the
+    /// model is read here, after a live run has set it.
+    pub(super) async fn drive_in(
+        self,
+        table: &[ModelProfile],
+        port: u16,
+        timeouts: &Timeouts,
+    ) -> String {
         let Self {
-            request,
+            mut request,
             dispatch,
             tx,
             mut rx,
             ..
         } = self;
+        let row = request
+            .model
+            .as_deref()
+            .and_then(|model| profile_in(table, model));
+        request.system = head(&request.system, row);
         let run = async {
-            tool_turn_with(Profile::Ollama, &request, port, dispatch, timeouts, &tx).await;
+            ollama::tool_turn_in(
+                table,
+                Profile::Ollama,
+                &request,
+                port,
+                dispatch,
+                timeouts,
+                &tx,
+            )
+            .await;
             drop(tx);
         };
         let drain = async {

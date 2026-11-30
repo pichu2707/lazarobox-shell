@@ -40,6 +40,10 @@ impl App {
 
     /// The prompt for chat `id`, when it may show there now.
     pub(super) fn star_prompt(&self, id: PaneId) -> Option<&'static str> {
+        // Local only: no prompt, so `g` never runs `gh` or opens a page.
+        if self.ai.local_only() {
+            return None;
+        }
         let gh = self.star.due?;
         let chat = self.panes.get(&id)?.chat_state()?;
         let any_approval = self.panes.keys().any(|pane| self.approval_pending(*pane));

@@ -1917,6 +1917,7 @@ impl RunManager {
             prompt = format!("{prompt}\n\n{wrapped}");
         }
         let mut request = ChatRequest {
+            local_only: false,
             drive_grant: None,
             cache: Default::default(),
             engine: spec.engine.clone(),

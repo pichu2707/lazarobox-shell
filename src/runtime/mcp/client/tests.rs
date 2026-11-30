@@ -186,6 +186,7 @@ async fn the_filter_runs_before_the_cap_and_counts_what_it_admits() {
 async fn the_gmail_filter_and_hidden_tools_of_a_declared_google_run_before_the_cap() {
     use crate::core::ai::{config::McpServer, mcp_catalog::admits};
     let server = |name: &str| McpServer {
+        local: false,
         name: name.to_owned(),
         command: "x".to_owned(),
         args: Vec::new(),

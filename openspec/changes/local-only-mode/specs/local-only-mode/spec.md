@@ -160,6 +160,11 @@ While the mode is on (Q3, recommended option b), a user MCP server MUST be start
 - WHEN a chat set starts
 - THEN `fs` starts, `ga4` does not, and the notice names `ga4`
 
+#### Scenario: The mode turns on while servers run [auto]
+- GIVEN the mode off and `fs` (local) and `ga4` running for a chat
+- WHEN the mode is turned on and the chat's next turn starts
+- THEN the set is stopped and started again: `fs` restarts (and is announced), `ga4` stays stopped and is named in the notice; a call already waiting for `y`, or running a turn that started before, to `ga4` is refused with a visible error; the Connectors probe and the Google link of `ga4` are refused with the same notice
+
 #### Scenario: Mode off [auto]
 - GIVEN the mode off and the same two servers
 - WHEN a chat set starts

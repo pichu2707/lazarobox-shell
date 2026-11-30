@@ -163,7 +163,7 @@ async fn detect(port: u16, show: &ShowCache) -> Detection {
     let (_dir, env) = env();
     let cache = ListingCache::new(Arc::new(Instant::now));
     let ports = ServerPorts::default().with("ollama", port);
-    detect_all(&env, &cache, show, false, &ports, &[]).await
+    detect_all(&env, &cache, show, false, &ports, &[], false).await
 }
 
 fn named(n: usize) -> Vec<(String, &'static str, String)> {
@@ -394,7 +394,16 @@ async fn the_other_servers_never_get_a_post() {
         .with("llamacpp", others[0].port)
         .with("lmstudio", others[1].port)
         .with("vllm", others[2].port);
-    detect_all(&env, &cache, &ShowCache::default(), false, &ports, &[]).await;
+    detect_all(
+        &env,
+        &cache,
+        &ShowCache::default(),
+        false,
+        &ports,
+        &[],
+        false,
+    )
+    .await;
     assert_eq!(ollama.posts().len(), 1);
     for other in &others {
         assert!(other.posts().is_empty());
@@ -473,7 +482,16 @@ async fn a_hung_show_overlaps_the_other_slow_probes() {
         .with("lmstudio", closed)
         .with("vllm", closed);
     let started = Instant::now();
-    let d = detect_all(&env, &cache, &ShowCache::default(), false, &ports, &[]).await;
+    let d = detect_all(
+        &env,
+        &cache,
+        &ShowCache::default(),
+        false,
+        &ports,
+        &[],
+        false,
+    )
+    .await;
     let took = started.elapsed();
     assert_eq!(tools_of(&d, "m0:8b"), Tools::Unknown);
     // Stretched 4 times: 3.2 s of /props and 4 s of show. One after the other
@@ -566,6 +584,7 @@ async fn a_finished_detection_feeds_the_windows_to_the_live_servers() {
     );
     rx.recv().await.expect("a detection");
     let mut request = crate::core::ai::chat::engine::ChatRequest {
+        local_only: false,
         drive_grant: None,
         engine: "ollama".into(),
         model: Some("m0:8b".into()),
@@ -615,6 +634,7 @@ async fn a_failed_probe_on_the_next_run_keeps_the_last_known_window() {
     let second = rerun(&live, &Arc::new(ShowCache::default())).await;
     assert_eq!(window_of(&second, "m0:8b"), Some(8_192), "the app keeps it");
     let mut request = crate::core::ai::chat::engine::ChatRequest {
+        local_only: false,
         drive_grant: None,
         engine: "ollama".into(),
         model: Some("m0:8b".into()),

@@ -276,6 +276,7 @@ impl ChatState {
         Some((
             self.turn,
             ChatRequest {
+                local_only: false,
                 drive_grant: None,
                 cache: Default::default(),
                 families: crate::core::ai::tools::registry::FamilySet::LEGACY,

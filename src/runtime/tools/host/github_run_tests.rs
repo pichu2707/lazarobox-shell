@@ -100,6 +100,7 @@ fn rig_core(
         gh: super::github::Gh::with_bound(bound),
         drives: Default::default(),
         judge_ask: Default::default(),
+        local_only: Default::default(),
     });
     // Without `gh` on the login PATH git is still found in the system places.
     let login = if gh_on_path {
@@ -1177,4 +1178,63 @@ async fn a_scope_the_list_does_not_know_is_not_named() {
         out.text,
         "gh's token lacks a required scope: run gh auth refresh in a shell pane and try again"
     );
+}
+
+// local-only-mode: a live turn whose tool list still names the GitHub family
+// is refused at dispatch, with a visible error, and `gh` never runs.
+#[tokio::test]
+async fn a_github_call_is_refused_while_local_only_is_on() {
+    let rig = rig(Some(ORIGIN), LIST);
+    let (out, events) = one(&rig, list()).await;
+    assert!(!out.is_error, "control: it runs with the mode off");
+    let before = rig.calls().len();
+    rig.host.set_local_only(true);
+    let (out, events_on) = one(&rig, list()).await;
+    assert!(out.is_error, "{}", out.text);
+    assert!(
+        out.text
+            .contains("GitHub tools are off while local only is on"),
+        "{}",
+        out.text
+    );
+    assert_eq!(rig.calls().len(), before, "gh did not run");
+    let (_, result) = shape(&events_on);
+    let (status, summary) = result.expect("a visible result");
+    assert_ne!(status, ToolStatus::Ok);
+    assert!(summary.contains("local only"), "{summary}");
+    drop(events);
+    rig.host.set_local_only(false);
+    let (out, _) = one(&rig, list()).await;
+    assert!(!out.is_error, "the mode off again lets it run");
+}
+
+/// Says `y` after turning local-only mode on: the user was still reading the
+/// ask when the mode came on.
+struct ModeComesOn(Arc<ToolHost>);
+
+impl Approver for ModeComesOn {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> futures::future::BoxFuture<'static, Answer> {
+        self.0.set_local_only(true);
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+// local-only-mode: a GitHub call that waited for `y` while the mode came on
+// is refused when it is answered, and `gh` never runs.
+#[tokio::test]
+async fn a_github_call_asked_before_local_only_came_on_is_refused_at_the_send() {
+    let rig = rig(Some(ORIGIN), LIST);
+    let (dispatch, mut rx) = rig.turn(Locality::Cloud, Arc::new(ModeComesOn(rig.host.clone())));
+    let out = dispatch.call(list()).await;
+    assert!(out.is_error, "{}", out.text);
+    assert!(
+        out.text
+            .contains("GitHub tools are off while local only is on"),
+        "{}",
+        out.text
+    );
+    assert!(rig.calls().is_empty(), "gh did not run: {:?}", rig.calls());
+    let (_, result) = shape(&drain(&mut rx));
+    let (status, _) = result.expect("a visible result");
+    assert_ne!(status, ToolStatus::Ok);
 }

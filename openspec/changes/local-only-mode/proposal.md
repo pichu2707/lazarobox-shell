@@ -192,6 +192,8 @@ They are processes the user declared, outside the jail (spawn.rs:8-12, per opens
 - **(c) All off.** + Simplest and strictest. − Kills local servers (a filesystem or SQLite server) that never leave the machine.
 - **(d) Ask once per server per chat.** + Flexible. − Another prompt on top of the per-call `y`.
 
+**Decided (b), owner, 2026-11-29.** A user MCP server is not started in the mode unless its entry says `local = true`; the catalog connectors never carry it.
+
 **Recommendation: (b).** An older build reports `ai.mcp.servers[N].local` as an unknown key (src/core/ai/config.rs:1585-1594), so the key is never silent.
 
 ### Q4 GitHub, update and download calls
@@ -200,6 +202,8 @@ They are processes the user declared, outside the jail (spawn.rs:8-12, per opens
 - **GitHub read tools (row 11):** (a) off; (b) ask per repository and turn, as on cloud engines today (README.md:1196); (c) as is. The requests carry only the repo slug, a state, a limit and a number (src/core/ai/tools/github.rs:257-298), so (b) is a fair alternative. **Recommendation: (a) off**, for one simple rule: no call a model starts leaves the machine.
 - **Feedback form (row 12):** the user's own text, shown before Ctrl+S. **Recommendation: stays.**
 - **Hugging Face, Ollama library and pull, llama-server install (rows 8-10):** they send search words, model names and, for Hugging Face, the user's token; no conversation, file or terminal text. They are also how a user gets local models, so turning them off would make the mode hard to use. Options: stay, ask once per session, off. **Recommendation: stay**, named in the README; #659 can lock them off for an administrator who wants it.
+
+**Decided (owner, 2026-11-29): the recommendation.** Update checks off; GitHub read tools off (not offered, `/github` refuses); the codex and claude model listings skipped in detection; the Feedback form, Hugging Face, the Ollama library and pull, and the llama-server install stay.
 
 ### Q5 The first slice
 

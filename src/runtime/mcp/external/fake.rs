@@ -70,6 +70,7 @@ impl Lab {
             delay,
         ];
         McpServer {
+            local: false,
             name: name.to_owned(),
             command: "/bin/sh".to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),

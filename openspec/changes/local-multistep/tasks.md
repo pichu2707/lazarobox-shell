@@ -114,8 +114,8 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 
 ## S3 Profiles and `think` (C6, C7) - ~220 lines
 
-- [ ] S3.1 RED: `profile_for` (family by equality of the name before `:`, `qwen3-coder` does not match `qwen3`, exact wins, namespace stripped, no row = none); No row no change (body byte-identical); Unset sends nothing; Set sends a top-level boolean; Rejected `think` is visible (S2 notice, no retry); Profile limit applies only to its family; Addendum counted in the head; Profile is not configurable.
-- [ ] S3.2 GREEN: `src/core/ai/chat/model_profiles.rs` (`ModelProfile`, `Key`, `PROFILES = &[]`), `think` in `finish_body` (adapters.rs:465, Ollama wire only), `max_rounds(set, model)` (ollama.rs:55), addendum at the composer of 1.4, `reminders` gate on `go_on`.
+- [x] S3.1 (apply 2026-11-30: 8 tests in `model_profiles_tests.rs`, 4 loop tests in `ollama_tests.rs::profile_loop`; RED seen: 9 of 12 failed against stubs, the 3 that passed pin today's bytes) RED: `profile_for` (family by equality of the name before `:`, `qwen3-coder` does not match `qwen3`, exact wins, namespace stripped, no row = none); No row no change (body byte-identical); Unset sends nothing; Set sends a top-level boolean; Rejected `think` is visible (S2 notice, no retry); Profile limit applies only to its family; Addendum counted in the head; Profile is not configurable.
+- [x] S3.2 (apply 2026-11-30: `PROFILES = &[]`; tests inject rows through `profile_in`, `ollama_round_body_with` and `tool_turn_in`; the addendum is composed in `Chat::send_at` so the budget counts it, not in the loop; no behaviour change, so no table) GREEN: `src/core/ai/chat/model_profiles.rs` (`ModelProfile`, `Key`, `PROFILES = &[]`), `think` in `finish_body` (adapters.rs:465, Ollama wire only), `max_rounds(set, model)` (ollama.rs:55), addendum at the composer of 1.4, `reminders` gate on `go_on`.
 - [ ] S3.3 [manual] Seed rows only from S1 tables (for example `qwen3:14b` vs `qwen3:14b-nothink`); each row's PR attaches before/after; no row ships otherwise.
 
 ## S4 Step check (C1, C2) - ~240 lines

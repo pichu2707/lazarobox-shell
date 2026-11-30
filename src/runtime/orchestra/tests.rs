@@ -1291,6 +1291,7 @@ async fn a_codex_worker_command_equals_the_chat_command_apart_from_the_prompt() 
     handle.call(wait(1)).await;
     let worker = lab.seen.requests().remove(0);
     let chat = ChatRequest {
+        local_only: false,
         drive_grant: None,
         cache: Default::default(),
         engine: "codex".into(),
@@ -2492,6 +2493,7 @@ async fn ctrl_c_cancels_the_orchestrator_turn_and_every_worker() {
     let (tx, mut chat_rx) = mpsc::channel(chat::APP_CHANNEL);
     let mut chats = chat::Chats::new(turn_runner, tx).with_orchestra(lab.manager.clone());
     let request = ChatRequest {
+        local_only: false,
         drive_grant: None,
         cache: Default::default(),
         engine: "claude".into(),

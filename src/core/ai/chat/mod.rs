@@ -30,6 +30,7 @@ pub mod history;
 pub mod leaked_thinking;
 pub mod list;
 pub mod memory;
+pub mod model_profiles;
 pub mod next_step;
 pub mod note;
 pub mod notify;
@@ -1775,6 +1776,20 @@ impl ChatState {
         system: &str,
         now: Instant,
     ) -> SendOutcome {
+        self.send_in(model_profiles::PROFILES, text, availability, system, now)
+    }
+
+    /// `send_at` with the profile `table` given (tests pass their own). The
+    /// addendum of a row is for conversations only: workers, compaction and
+    /// the summary never go through here and get none.
+    fn send_in(
+        &mut self,
+        table: &[model_profiles::ModelProfile],
+        text: &str,
+        availability: &Availability,
+        system: &str,
+        now: Instant,
+    ) -> SendOutcome {
         let Availability::Ready { engine, model } = availability else {
             return SendOutcome::Refused;
         };
@@ -1829,6 +1844,16 @@ impl ChatState {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
+        // The profile addendum of an Ollama model is head text: the budget and
+        // the fill below count it like the rest of the system prompt.
+        let row = (engine == "ollama")
+            .then(|| {
+                model
+                    .as_deref()
+                    .and_then(|name| model_profiles::profile_in(table, name))
+            })
+            .flatten();
+        let system = model_profiles::head(&system, row);
         // What left the window may ride along as a summary, counted against
         // the budget like the memory block. Only when something is omitted.
         let fit = |memory_text: &str| {
@@ -1924,6 +1949,7 @@ impl ChatState {
         SendOutcome::Sent {
             turn: self.turn,
             request: Box::new(ChatRequest {
+                local_only: false,
                 drive_grant: None,
                 cache: Default::default(),
                 families: crate::core::ai::tools::registry::FamilySet::LEGACY,
@@ -2386,6 +2412,8 @@ mod history_tests;
 mod memory_line_tests;
 #[cfg(test)]
 mod memory_tests;
+#[cfg(test)]
+mod model_profiles_tests;
 #[cfg(test)]
 mod note_tests;
 #[cfg(test)]

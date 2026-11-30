@@ -508,6 +508,22 @@ fn local_only_refuses_the_orchestrator_turn_on_a_cloud_engine() {
     assert_eq!(composer(&a), "plan it");
 }
 
+// local-only-mode, MCP servers: the turn tells the runtime that the mode is
+// on, so that only `local = true` servers start; off, it says nothing.
+#[test]
+fn a_local_chat_turn_carries_the_mode_for_the_mcp_servers() {
+    for on in [true, false] {
+        let mut ai = orch_ai();
+        ai.set_local_only(on);
+        let mut a = orch_app_with(ai);
+        let effects = ask(&mut a, "hello");
+        assert_chat_turn(&effects, chat_id());
+        let (_, _, request) = chatted(&effects).unwrap();
+        assert!(request.tools != Tools::Off, "tools are on");
+        assert_eq!(request.local_only, on);
+    }
+}
+
 // Off by default: the same setup sends.
 #[test]
 fn local_only_off_sends_the_orchestrator_turn_as_before() {

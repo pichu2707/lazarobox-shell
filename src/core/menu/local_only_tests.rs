@@ -196,3 +196,137 @@ fn set_all_tasks_is_not_marked_for_a_local_engine_or_mixed_tasks() {
     );
     assert_eq!(value_of(&open_with(ai), "Set all tasks"), "(mixed)");
 }
+
+// -- S5: the Updates and GitHub rows ------------------------------------------
+
+const SUFFIX: &str = " · checks off: local only";
+const UPDATES_OFF: &str = "update checks are off while local only is on";
+const GITHUB_OFF: &str = "GitHub tools are off while local only is on";
+
+fn footer_text(menu: &MenuState) -> String {
+    match menu.footer() {
+        Footer::Hint(text) => text.into_owned(),
+        Footer::Error(text) => text.to_owned(),
+    }
+}
+
+fn mode_on(on: bool) -> MenuState {
+    let mut ai = AiConfig::default();
+    ai.set_local_only(on);
+    open_with(ai)
+}
+
+#[test]
+fn the_updates_row_says_the_checks_are_off_only_while_the_mode_is_on() {
+    let mut m = mode_on(false);
+    m.goto("Updates");
+    assert!(!value_of(&m, "Updates").ends_with(SUFFIX));
+    m.set_update(Some("9.9.9".into()));
+    assert!(!value_of(&m, "* Updates").ends_with(SUFFIX));
+    let mut m = mode_on(true);
+    m.goto("Updates");
+    assert!(value_of(&m, "Updates").ends_with(SUFFIX));
+    m.set_update(Some("9.9.9".into()));
+    assert_eq!(
+        value_of(&m, "* Updates"),
+        format!("9.9.9 available{SUFFIX}")
+    );
+}
+
+#[test]
+fn r_on_the_updates_row_starts_no_check_and_says_why() {
+    let mut m = mode_on(true);
+    m.goto("Updates");
+    assert_eq!(send(&mut m, KeyCode::Char('r'), false), MenuCommand::None);
+    assert_eq!(footer_text(&m), UPDATES_OFF);
+    let mut off = mode_on(false);
+    off.goto("Updates");
+    assert_eq!(
+        send(&mut off, KeyCode::Char('r'), false),
+        MenuCommand::CheckUpdate
+    );
+}
+
+#[test]
+fn a_saved_mode_keeps_the_check_off_until_the_save_even_if_the_draft_is_off() {
+    let mut m = mode_on(true);
+    m.goto(ROW);
+    press(&mut m, 'l');
+    assert!(!m.ai_draft().local_only());
+    m.goto("Updates");
+    assert_eq!(send(&mut m, KeyCode::Char('r'), false), MenuCommand::None);
+}
+
+#[test]
+fn the_github_row_reads_off_and_a_toggle_changes_nothing() {
+    let mut ai = AiConfig::default();
+    ai.set_toggle(crate::core::ai::config::ToolToggle::Github, true);
+    let mut m = open_with(ai.clone());
+    m.goto("GitHub");
+    assert_eq!(value_of(&m, "GitHub"), "on");
+    ai.set_local_only(true);
+    let mut m = open_with(ai);
+    m.goto("GitHub");
+    assert_eq!(value_of(&m, "GitHub"), "off: local only");
+    press(&mut m, 'l');
+    assert!(
+        m.ai_draft()
+            .toggle(crate::core::ai::config::ToolToggle::Github)
+    );
+    assert_eq!(footer_text(&m), GITHUB_OFF);
+    assert!(m.edits(&Config::default()).is_empty());
+}
+
+#[test]
+fn enter_on_updates_still_opens_the_install_pane_under_local_only() {
+    let mut m = mode_on(true);
+    m.goto("Updates");
+    m.set_update(Some("9.9.9".into()));
+    assert_eq!(send(&mut m, KeyCode::Enter, false), MenuCommand::Update);
+}
+
+const CHECK_OFF: &str = "update checks are off";
+const PENDING: &str = "update checks stay off until you save: local only is on now";
+
+fn with_check(check: bool, mode: bool) -> MenuState {
+    let mut ai = AiConfig::default();
+    ai.set_local_only(mode);
+    let config = Config {
+        update_check: check,
+        ..Config::default()
+    };
+    MenuState::open(&config).with_ai(ai, Some(machine()))
+}
+
+#[test]
+fn the_action_follows_the_saved_mode_and_the_display_follows_the_draft() {
+    // Saved on, draft off: no check, a hint about the save, no suffix.
+    let mut m = mode_on(true);
+    m.goto(ROW);
+    press(&mut m, 'l');
+    m.goto("Updates");
+    assert!(!value_of(&m, "Updates").ends_with(SUFFIX));
+    assert_eq!(send(&mut m, KeyCode::Char('r'), false), MenuCommand::None);
+    assert_eq!(footer_text(&m), PENDING);
+    // Saved off, draft on: the check still runs, the suffix shows.
+    let mut m = mode_on(false);
+    m.goto(ROW);
+    press(&mut m, 'l');
+    m.goto("Updates");
+    assert!(value_of(&m, "Updates").ends_with(SUFFIX));
+    assert_eq!(
+        send(&mut m, KeyCode::Char('r'), false),
+        MenuCommand::CheckUpdate
+    );
+}
+
+#[test]
+fn with_the_check_off_r_says_so_and_the_suffix_is_not_added() {
+    for mode in [false, true] {
+        let mut m = with_check(false, mode);
+        m.goto("Updates");
+        assert!(!value_of(&m, "Updates").ends_with(SUFFIX), "mode {mode}");
+        assert_eq!(send(&mut m, KeyCode::Char('r'), false), MenuCommand::None);
+        assert_eq!(footer_text(&m), CHECK_OFF, "mode {mode}");
+    }
+}

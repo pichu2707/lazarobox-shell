@@ -64,6 +64,10 @@ pub struct ChatRequest {
     /// model ask for a file read; no adapter does, so the bytes an engine
     /// receives do not depend on it.
     pub github_read: bool,
+    /// Local-only mode was on when the app built the turn. Only the runtime
+    /// reads it, to start just the `local = true` MCP servers; no adapter
+    /// does, so the bytes an engine receives do not depend on it.
+    pub local_only: bool,
     /// The Windows drive folder the user let this chat write in (openspec
     /// `wsl-drive-access`, D7): set by the app for every turn that offers
     /// tools, from the chat's grant. Only the runtime reads it, for the
