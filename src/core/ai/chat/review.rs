@@ -31,6 +31,7 @@ pub use screen::ScreenReview;
 use crate::core::ai::chat::wrap::{clusters, expand_tabs, row_end, text_width};
 use crate::core::ai::orchestra::WorkerKey;
 use crate::core::ai::tools::diff::{self, Diff, Kind, escape};
+use crate::core::ai::tools::paths::is_env_name;
 use crate::core::ai::tools::stage::{Batch, BatchId, Entry};
 
 /// What a line of the review is.
@@ -80,6 +81,14 @@ pub struct ReviewDoc {
     removed: usize,
     /// A diff left rows out: the user cannot see the whole batch.
     truncated: bool,
+    /// Each entry with its path, kind and counts (paths only: no row text).
+    entries: Vec<DocEntry>,
+    /// A row carries the build-file warning.
+    build: bool,
+    /// A row's file name is an environment file (`.env.example`).
+    env: bool,
+    /// A row's diff is coarse.
+    coarse: bool,
 }
 
 impl fmt::Debug for ReviewDoc {
@@ -114,27 +123,46 @@ impl ReviewDoc {
             added: 0,
             removed: 0,
             truncated: false,
+            entries: Vec::new(),
+            build: false,
+            env: false,
+            coarse: false,
         };
         let mut body = Vec::new();
         for staged in batch.entries() {
             let path = path_text(&staged.target.real);
-            let diff = match &staged.entry {
+            let (kind, diff) = match &staged.entry {
                 Entry::Dir => {
                     push(&mut body, LineKind::File, format!("create dir {path}"));
-                    None
+                    (EntryKind::Dir, None)
                 }
                 Entry::File { text, base } => {
-                    let verb = if base.is_some() { "modify" } else { "create" };
+                    let (verb, kind) = match base {
+                        Some(_) => ("modify", EntryKind::Modify),
+                        None => ("create", EntryKind::Create),
+                    };
                     push(&mut body, LineKind::File, format!("{verb} {path}"));
-                    Some(diff(base.as_deref(), text))
+                    (kind, Some(diff(base.as_deref(), text)))
                 }
             };
             if staged.target.build_file {
+                doc.build = true;
                 push(&mut body, LineKind::Warning, WARN_BUILD.to_owned());
             }
+            // Any env name counts, not only a template: a superset fails
+            // closed (a real `.env` is refused at staging anyway).
+            doc.env |= (staged.target.real.file_name())
+                .is_some_and(|name| is_env_name(&name.to_string_lossy()));
+            let (added, removed) = diff.as_ref().map_or((0, 0), |d| (d.added, d.removed));
             if let Some(d) = diff {
                 doc.add_diff(&mut body, &d);
             }
+            doc.entries.push(DocEntry {
+                path,
+                kind,
+                added,
+                removed,
+            });
         }
         let s = if doc.files == 1 { "" } else { "s" };
         let summary = format!("{} file{s}, +{} -{}", doc.files, doc.added, doc.removed);
@@ -147,6 +175,7 @@ impl ReviewDoc {
         self.added += d.added;
         self.removed += d.removed;
         if d.coarse {
+            self.coarse = true;
             push(out, LineKind::Warning, WARN_COARSE.to_owned());
         }
         if d.truncated {
@@ -200,6 +229,62 @@ impl ReviewDoc {
     pub fn removed(&self) -> usize {
         self.removed
     }
+
+    /// Whether a row carries the build-file warning (every class of
+    /// `paths::is_build_file`, and a project below a dot folder of HOME).
+    /// Run auto-apply opens the review for such a batch.
+    pub fn has_build_row(&self) -> bool {
+        self.build
+    }
+
+    /// Whether a row is an environment template (`.env.example`); any env
+    /// name counts. Such a batch always opens the review (owner decision A).
+    pub fn has_env_template_row(&self) -> bool {
+        self.env
+    }
+
+    /// Whether a row's diff is coarse (the whole file shown as replaced).
+    pub fn has_coarse_row(&self) -> bool {
+        self.coarse
+    }
+
+    /// Every entry of the batch, in order: its path as the review shows it,
+    /// what happens to it and its counts. No row text: safe for a chat line.
+    pub fn entries(&self) -> &[DocEntry] {
+        &self.entries
+    }
+}
+
+/// What happens to one entry of a batch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EntryKind {
+    /// `create_dir`.
+    Dir,
+    /// A new file.
+    Create,
+    /// A file that exists, overwritten or edited.
+    Modify,
+}
+
+impl EntryKind {
+    /// The verb the review and the chat line use.
+    pub fn verb(self) -> &'static str {
+        match self {
+            EntryKind::Dir => "create dir",
+            EntryKind::Create => "create",
+            EntryKind::Modify => "modify",
+        }
+    }
+}
+
+/// One entry of a reviewed batch: its path (escaped, as the review shows it),
+/// its kind and its added and removed lines. Never the text of a row.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DocEntry {
+    pub path: String,
+    pub kind: EntryKind,
+    pub added: usize,
+    pub removed: usize,
 }
 
 /// The batch a [`ApprovalAsk::Batch`](super::approval::ApprovalAsk) asks the
@@ -744,6 +829,122 @@ mod tests {
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("coarse"), "{}", w[0]);
         assert!(texts(&ReviewDoc::build(&b), LineKind::Warning).is_empty());
+    }
+
+    /// A target the write policy resolves for `input` in a chat opened in
+    /// `root` (relative to a fresh HOME), so the build-file flag is the one
+    /// staging really sets.
+    #[cfg(unix)]
+    fn resolved(root: &str, input: &str) -> (tempfile::TempDir, WriteTarget) {
+        use crate::core::ai::tools::paths::{SecretRoots, resolve_write};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap().join("home");
+        let origin = home.join(root);
+        std::fs::create_dir_all(&origin).unwrap();
+        let roots = SecretRoots::load(&home, &[]).unwrap();
+        let target = resolve_write(&roots, &origin, input)
+            .unwrap_or_else(|| panic!("{root}: {input} refused"));
+        (dir, target)
+    }
+
+    #[cfg(unix)]
+    fn doc_for(root: &str, input: &str) -> ReviewDoc {
+        let (_dir, target) = resolved(root, input);
+        let mut b = batch();
+        b.stage_file(&target, "x\n", Existing::Absent).unwrap();
+        ReviewDoc::build(&b)
+    }
+
+    // Openspec chat-write-grant, decision 2: every build-file class marks the
+    // review, so auto-apply opens it; a plain file does not.
+    #[cfg(unix)]
+    #[test]
+    fn each_build_class_marks_the_review_and_a_plain_file_does_not() {
+        for (root, input) in [
+            ("proj", "build.rs"),
+            ("proj", "Makefile"),
+            ("proj", "package.json"),
+            ("proj", "scripts/run.sh"),
+            ("proj", "deploy.ps1"),
+            ("proj", "Dockerfile.dev"),
+            ("proj", ".github/workflows/ci.yml"),
+            ("proj", ".husky/pre-commit"),
+            ("proj", ".devcontainer/devcontainer.json"),
+            ("proj", ".vscode/tasks.json"),
+            ("proj", ".cargo/config.toml"),
+            (".config/app", "init.lua"),
+            ("dotfiles", "zshrc.zsh"),
+        ] {
+            let doc = doc_for(root, input);
+            assert!(doc.has_build_row(), "{root}: {input}");
+            assert!(!doc.has_env_template_row(), "{root}: {input}");
+        }
+        let plain = doc_for("proj", "src/lib.rs");
+        assert!(!plain.has_build_row());
+        assert!(!plain.has_env_template_row());
+        assert!(!plain.has_coarse_row());
+    }
+
+    // Owner decision A: an environment template row is seen, whatever its
+    // suffix, and among other rows.
+    #[cfg(unix)]
+    #[test]
+    fn an_environment_template_row_marks_the_review() {
+        for name in [
+            ".env.example",
+            ".env.local.sample",
+            ".ENV.template",
+            ".env.dist",
+        ] {
+            assert!(doc_for("proj", name).has_env_template_row(), "{name}");
+        }
+        let (_a, plain) = resolved("proj", "a.txt");
+        let (_b, template) = resolved("proj", "config/.env.example");
+        let mut b = batch();
+        b.stage_file(&plain, "x\n", Existing::Absent).unwrap();
+        b.stage_file(&template, "A=1\n", Existing::Absent).unwrap();
+        let doc = ReviewDoc::build(&b);
+        assert!(doc.has_env_template_row());
+        assert!(!doc.has_build_row());
+    }
+
+    #[test]
+    fn a_coarse_row_marks_the_review() {
+        let mut b = batch();
+        b.stage_file(&target("a.txt", false), "b\n", disk("a\n"))
+            .unwrap();
+        let coarse =
+            |base: Option<&str>, new: &str| -> Diff { diff_within(base, new, Duration::ZERO) };
+        assert!(ReviewDoc::build_with(&b, coarse).has_coarse_row());
+        let doc = ReviewDoc::build(&b);
+        assert!(!doc.has_coarse_row());
+        assert!(!doc.has_build_row() && !doc.has_env_template_row());
+    }
+
+    #[test]
+    fn the_entries_name_each_path_with_its_kind_and_counts() {
+        let mut b = batch();
+        b.stage_dir(&target("sub", false)).unwrap();
+        b.stage_file(&target("sub/a.txt", false), "one\ntwo\n", Existing::Absent)
+            .unwrap();
+        b.stage_file(&target("b.txt", false), "keep\nnew\n", disk("keep\nold\n"))
+            .unwrap();
+        let doc = ReviewDoc::build(&b);
+        let entry = |path: &str, kind, added, removed| DocEntry {
+            path: format!("/home/u/proj/{path}"),
+            kind,
+            added,
+            removed,
+        };
+        assert_eq!(
+            doc.entries(),
+            [
+                entry("sub", EntryKind::Dir, 0, 0),
+                entry("sub/a.txt", EntryKind::Create, 2, 0),
+                entry("b.txt", EntryKind::Modify, 1, 1),
+            ]
+        );
+        assert_eq!(doc.entries().len(), doc.files());
     }
 
     #[test]

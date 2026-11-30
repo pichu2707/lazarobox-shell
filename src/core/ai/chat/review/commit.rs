@@ -42,6 +42,11 @@ impl CommitReview {
             added: 0,
             removed: 0,
             truncated: false,
+            // Not a batch of files: no entry and no row to judge.
+            entries: Vec::new(),
+            build: false,
+            env: false,
+            coarse: false,
         };
         let mut body = Vec::new();
         push(&mut body, LineKind::Warning, SIGNING_NOTICE.to_owned());

@@ -40,6 +40,11 @@ impl ScreenReview {
             added: 0,
             removed: 0,
             truncated: false,
+            // Not a batch of files: no entry and no row to judge.
+            entries: Vec::new(),
+            build: false,
+            env: false,
+            coarse: false,
         };
         let s = if screen.lines == 1 { "" } else { "s" };
         let summary = format!("pane {pane} screen, {} line{s}", screen.lines);
