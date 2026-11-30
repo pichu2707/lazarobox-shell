@@ -98,7 +98,7 @@ While the mode is on, the task picker MUST NOT list a cloud CLI, and when at lea
 - THEN `general` reads `claude › sonnet · off: local only` and every task that inherits it ends with ` · off: local only`
 
 ### Requirement: Turning it on stops cloud work in flight [S4]
-When a menu save turns the mode on, every chat turn and compaction run streaming on an engine that is now refused MUST be cancelled (see chat-engines, Cancel releases the engine), and the chat MUST add the transcript notice `local only is on: the <engine> turn was stopped` (a notice, never sent to a model). Every running worker whose engine is now refused MUST be cancelled with the reason `stopped: local only is on`, and queued workers are refused when they would start. Work on local engines MUST NOT be touched. A hand edit of the file applies at the next start. Turning the mode off MUST restart nothing.
+When a menu save turns the mode on, every chat turn and compaction run streaming on an engine that is now refused MUST be cancelled (see chat-engines, Cancel releases the engine), and the chat MUST add the transcript notice `local only is on: the <engine> turn was stopped` (a notice, never sent to a model). Every running or queued worker whose engine is now refused MUST be cancelled, and the transcript MUST say `worker N: stopped: local only is on`; a worker, retry or judge started afterwards on a refused engine MUST be refused with the engine guidance. A run whose coordinator (the `orchestrate` engine, or the engine of the turn in flight) is refused MUST be cancelled as Ctrl+C cancels it, local workers included, with the single notice `run cancelled: its coordinator <engine> is off while local only is on`; it MUST keep a parked message, open no issue draft and drop any parked continuation. In a run whose coordinator is local only the workers on refused engines stop, and local workers MUST NOT be touched; a run whose last worker was stopped that way, with its turn over, ends with `run ended: local only stopped its last worker`. A hand edit of the file applies at the next start. Turning the mode off MUST restart nothing.
 
 #### Scenario: A streaming cloud turn [auto]
 - GIVEN a chat streaming on `claude` and another on `ollama`
@@ -108,7 +108,12 @@ When a menu save turns the mode on, every chat turn and compaction run streaming
 #### Scenario: A run with a cloud worker [auto]
 - GIVEN a run with a running `codex` worker and a running `ollama` worker
 - WHEN the mode is turned on and saved
-- THEN the codex worker ends cancelled with `stopped: local only is on` and the ollama worker goes on
+- THEN the codex worker ends cancelled with the line `worker N: stopped: local only is on` and the ollama worker goes on
+
+#### Scenario: A run with a cloud coordinator [auto]
+- GIVEN a run whose coordinator is `claude` with a running `ollama` worker
+- WHEN the mode is turned on and saved
+- THEN the run is cancelled with `run cancelled: its coordinator claude is off while local only is on`, its worker stops with it, and a message parked in the composer stays
 
 ### Requirement: Stored data stays where it is [S1]
 The mode MUST NOT delete, rewrite or hide saved conversations, run records or usage rows that name a cloud engine. A saved conversation reopened while the mode is on continues on the current `chat` engine, refused if it is a cloud engine. An interrupted run is resumed only when the `orchestrate` engine is local.

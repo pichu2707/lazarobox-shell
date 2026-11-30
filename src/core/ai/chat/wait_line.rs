@@ -93,6 +93,17 @@ impl ChatState {
         }
     }
 
+    /// The engine and model of the request in flight: those of the side run
+    /// while a summary runs (it does not set `request_engine`), otherwise the
+    /// request's own. The model is `None` when the engine picked its own.
+    pub fn in_flight_target(&self) -> (&str, Option<&str>) {
+        let model = match (&self.summarizing, &self.side_run) {
+            (Some(_), Some(run)) => run.model(),
+            _ => Some(self.request_model.as_str()).filter(|m| !m.is_empty()),
+        };
+        (self.wait_engine(), model)
+    }
+
     /// The limit the wait line states: the first-byte one, or, once the
     /// runtime said a read restarted its idle clock, the seconds from the
     /// anchor at which that clock gives up.

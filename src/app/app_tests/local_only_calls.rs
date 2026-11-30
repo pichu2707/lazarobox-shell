@@ -207,6 +207,44 @@ fn a_save_turning_the_mode_on_ends_grants_dialogs_and_probes_and_keeps_the_sessi
     );
 }
 
+// One save turning the mode on runs S4's stop of the cloud turn in flight and
+// S5's GitHub grant cleanup together.
+#[test]
+fn one_save_turning_the_mode_on_stops_the_cloud_turn_and_ends_the_github_grant() {
+    let mut a = tools_app();
+    grant(&mut a, id2());
+    a.update(AppEvent::EnginesDetected(super::chat_live::detection(&[
+        "llama3:8b",
+        "gpt-oss:120b-cloud",
+    ])));
+    a.ai.set(
+        crate::core::ai::config::Task::Chat,
+        crate::core::ai::config::Assignment {
+            engine: Some("ollama".into()),
+            model: Some("gpt-oss:120b-cloud".into()),
+        },
+    );
+    let (_turn, _) = super::github_grant::send(&mut a);
+    let effects = save_local_only(&mut a, true);
+    assert!(effects.contains(&Effect::LocalOnly(true)), "{effects:?}");
+    assert!(effects.contains(&Effect::ChatCancel(id2())), "{effects:?}");
+    assert!(
+        lines(&a)
+            .iter()
+            .any(|l| l == "local only is on: the ollama turn was stopped"),
+        "{:?}",
+        lines(&a)
+    );
+    assert!(!chat(&a, id2()).github_granted());
+    assert!(
+        lines(&a)
+            .iter()
+            .any(|l| l == "GitHub tools are off because local only was turned on"),
+        "{:?}",
+        lines(&a)
+    );
+}
+
 #[test]
 fn a_probe_reply_after_the_save_opens_no_dialog_and_probing_is_cleared() {
     let mut a = tools_app();

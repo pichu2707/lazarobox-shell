@@ -56,7 +56,7 @@ use crate::core::{
             codex::CodexDecoder,
             engine::{
                 Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent, Tools,
-                locality,
+                locality, refused_by_local_only,
             },
             gemini::GeminiDecoder,
             review::{Badge, BatchEvent},
@@ -65,7 +65,7 @@ use crate::core::{
         config::McpServer,
         orchestra::{
             RunId, SessionKey,
-            run::{TurnEnd, UserChoice},
+            run::{Roster, TurnEnd, UserChoice},
         },
         sanitize::{StreamSanitizer, Utf8Stream, clean},
         tools::{
@@ -1248,6 +1248,26 @@ impl Chats {
     ) {
         if let Some(orchestra) = &self.orchestra {
             orchestra.cancel_worker(pane, run, worker);
+        }
+    }
+
+    /// Local only was turned on: the live run of `pane` takes `roster`, and
+    /// its workers on an engine `policy` refuses are stopped
+    /// (`RunManager::local_only_on`).
+    pub fn local_only_on(
+        &self,
+        pane: PaneId,
+        roster: Roster,
+        policy: (
+            crate::core::ai::config::AiConfig,
+            Option<crate::core::ai::Detection>,
+        ),
+    ) {
+        if let Some(orchestra) = &self.orchestra {
+            let (config, detection) = policy;
+            orchestra.local_only_on(pane, roster, |engine, model| {
+                refused_by_local_only(&config, detection.as_ref(), engine, model)
+            });
         }
     }
 

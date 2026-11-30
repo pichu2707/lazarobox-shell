@@ -57,7 +57,8 @@ No text tells the user how to turn the mode off, so #659 needs no copy change wh
 The menu save applies the draft at once. When `local_only` goes from off to on:
 
 - every chat pane whose turn, or compaction run, is streaming on an engine that is now refused gets `ChatCancel` (src/app.rs:417) and the transcript notice of D4;
-- every running worker of an orchestrator run whose spec is now refused is cancelled (the existing cancel path, src/core/ai/orchestra/run.rs:1152, 1264) with the reason `stopped: local only is on`; queued workers are refused when they would start;
+- a pane with an orchestrator run (or an orchestrator turn in flight) whose coordinator is refused, by the engine of the turn in flight or by the `orchestrate` row, is cancelled whole as Ctrl+C cancels it, local workers included, with the single notice `run cancelled: its coordinator <engine> is off while local only is on`; a parked send stays, no issue draft opens and a parked continuation is dropped;
+- in a run with a local coordinator the run manager takes the roster of the save (so later spawns, retries and judges are refused) and cancels the queued, then the running, workers whose own spec is refused, each with the line `worker N: stopped: local only is on`; it then settles the run, so one whose last worker was stopped ends with a notice; a retry is judged by the slot's own engine and model; workers waiting for the user (awaiting input or failed) are not cancelled, only barred, and a retry of one is refused with the reason;
 - nothing else changes: assignments, saved conversations and run records are kept as they are.
 
 A hand edit applies at the next start (no watcher, proposal Facts). Turning the mode off restarts nothing.

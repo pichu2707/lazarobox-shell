@@ -2134,6 +2134,15 @@ impl Panes {
                         }
                     }
                 }
+                Effect::OrchLocalOnly {
+                    pane,
+                    roster,
+                    policy,
+                } => {
+                    if let Some(chats) = self.chats.as_ref() {
+                        chats.local_only_on(pane, roster, *policy);
+                    }
+                }
                 // Both return at once; the answer lands on a waiting call, or
                 // on nothing when the call is over.
                 Effect::ToolDecision {

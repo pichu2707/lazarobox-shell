@@ -86,7 +86,7 @@ const OFFERS: &[&str] = &[
 /// Whether the last sentence of `text` announces an action the model is about
 /// to take. A question, an offer or a courtesy to the user does not count.
 pub fn announced_step(text: &str) -> bool {
-    let text = text.trim_end();
+    let text = without_tail(text);
     if text.is_empty() || text.ends_with('?') {
         return false;
     }
@@ -128,7 +128,7 @@ const SIGN_OFFS: &[&str] = &[
 /// Whether the last sentence of `text` is a "ready for" sign-off. A question
 /// does not count.
 fn signed_off(text: &str) -> bool {
-    let text = text.trim_end();
+    let text = without_tail(text);
     if text.ends_with('?') {
         return false;
     }
@@ -140,6 +140,48 @@ fn signed_off(text: &str) -> bool {
     SIGN_OFFS
         .iter()
         .any(|sign_off| words.starts_with(&format!(" {sign_off} ")))
+}
+
+/// `text` without what trails the last real sentence, from a closed set:
+/// whitespace, emoji and pictographic symbols (with their joiners, variation
+/// selectors and skin tones), and a closing quote, bracket or `*`/`_` run
+/// that follows a full stop or `!` ("I'll create the test next.**"). Anything
+/// else stays: backticks, `-`, `—`, `…`, `#`, `/`, a closer after `?`, and the
+/// marks `.`, `!`, `?`, `,`, `:` and `;`, so a "?" before the tail still makes
+/// a question: "Shall I commit it? 😊".
+fn without_tail(text: &str) -> &str {
+    let is_blank = |c: char| c.is_whitespace() || is_pictograph(c);
+    let mut text = text;
+    loop {
+        text = text.trim_end_matches(is_blank);
+        let body = text.trim_end_matches(is_closer);
+        if body.len() == text.len() {
+            return text;
+        }
+        let before = body.trim_end_matches(is_blank);
+        if !before.ends_with(['.', '!']) {
+            return text;
+        }
+        text = before;
+    }
+}
+
+/// Emoji, pictographic symbols and the chars that join or modify them.
+fn is_pictograph(c: char) -> bool {
+    matches!(c,
+        '\u{1F000}'..='\u{1FAFF}'
+        | '\u{2600}'..='\u{27BF}'
+        | '\u{2B00}'..='\u{2BFF}'
+        | '\u{2190}'..='\u{21FF}'
+        | '\u{200B}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}')
+}
+
+/// A closing quote, bracket or markdown emphasis mark.
+fn is_closer(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '\u{201D}' | '\u{2019}' | '\u{00BB}' | ')' | ']' | '}' | '*' | '_'
+    )
 }
 
 /// Fixed forms of a courtesy closing, lowercased. One counts only at the start
@@ -200,7 +242,7 @@ fn is_closing(part: &str) -> bool {
 /// sentence or as the clause after `,`, `:` or `;`; a closing that shares its
 /// clause with a step stays ("Hope this helps, I'll now run pytest").
 fn without_closings(text: &str) -> &str {
-    let mut text = text.trim_end();
+    let mut text = without_tail(text);
     loop {
         let body = text.trim_end_matches(['.', '!']);
         let last = last_sentence(text);
@@ -212,10 +254,11 @@ fn without_closings(text: &str) -> &str {
                 _ => return text,
             }
         };
-        text = body[..body.len() - cut]
-            .trim_end()
-            .trim_end_matches([',', ':', ';'])
-            .trim_end();
+        text = without_tail(
+            body[..body.len() - cut]
+                .trim_end()
+                .trim_end_matches([',', ':', ';']),
+        );
     }
 }
 
@@ -421,6 +464,152 @@ mod tests {
             Some((STOPPED_NOTICE, STOPPED_REMINDER))
         );
         assert_eq!(go_on("Done. Feel free to ask."), None);
+    }
+
+    // #442: emoji, symbols, decorative punctuation, closing quotes and
+    // brackets after the last real sentence are not the end of the answer.
+    #[test]
+    fn a_decorative_tail_does_not_hide_an_announced_step() {
+        for text in [
+            "I'll create the test next. 😊",
+            "I'll create the test next 🚀",
+            "I'll create the test next.)",
+            "\"I'll create the test next.\"",
+            "(I'll create the test next.)",
+            "**I'll create the test next.**",
+            "I'll create the test next. Let me know if you need anything else. 😊",
+            "I'll create the test next. Let me know if you need anything else 😊",
+            "I'll create the test next. Feel free to ask! 🎉🎉",
+            "Ahora voy a crear el test. Cualquier cosa, avísame 🙂",
+            "I'll 🎉 create the test next.",
+        ] {
+            assert!(announced_step(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_decorative_tail_does_not_make_a_step_of_a_non_step() {
+        for text in [
+            "Done: the test passed. 🎉",
+            "Shall I commit it? 😊",
+            "(Shall I commit it?)",
+            "\"Shall I commit it?\"",
+            "Let me know if you need anything else. 😊",
+            "Let me know if you need anything else 😊",
+            "Both files are written. I hope this helps! 😊 Let me know if you need anything else. 👍",
+            "Done 🎉 the test passed.",
+            "😊",
+            "...",
+        ] {
+            assert!(!announced_step(text), "{text}");
+            assert_eq!(go_on(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_decorative_tail_does_not_hide_a_sign_off() {
+        for text in [
+            "Changes applied. Ready for commit. 🚀",
+            "Changes applied. \"Ready for commit.\"",
+            "Changes applied. (Ready for commit.)",
+            "Changes applied. Ready for commit. Let me know if you need anything else. 😊",
+            "Archivo creado. Listo para el commit 👍",
+        ] {
+            assert_eq!(
+                go_on(text),
+                Some((STOPPED_NOTICE, STOPPED_REMINDER)),
+                "{text}"
+            );
+        }
+        assert_eq!(go_on("Ready for the commit? 🤔"), None);
+    }
+
+    // The tail is a closed set: emoji and pictographs, and a closing quote,
+    // bracket or `**` after a full stop or `!`. Nothing else.
+    #[test]
+    fn without_tail_strips_only_emoji_and_closers_after_a_full_stop() {
+        for (text, want) in [
+            ("Done. 😊", "Done."),
+            ("Done.😊", "Done."),
+            ("Done ✅ ✨ ❤", "Done"),
+            ("Done. 👨\u{200d}👩\u{200d}👧", "Done."),
+            ("Done. 👍🏽", "Done."),
+            ("Done. ❤\u{fe0f}", "Done."),
+            ("Done. 1\u{fe0f}\u{20e3}", "Done. 1"),
+            ("Done.\u{200b}", "Done."),
+            ("Done. \"", "Done."),
+            ("Done.\u{201d}", "Done."),
+            ("Done.)", "Done."),
+            ("Done.]}", "Done."),
+            ("**Done.**", "**Done."),
+            ("Done! _", "Done!"),
+            ("Done.\" 😊", "Done."),
+            ("Done. » ", "Done."),
+            // Kept: a closer not after `.` or `!`, and every other mark.
+            ("Does it pass?\"", "Does it pass?\""),
+            ("Ok? (ok?)", "Ok? (ok?)"),
+            ("a \"quoted\"", "a \"quoted\""),
+            ("Done. ```", "Done. ```"),
+            ("Done.\n\n---", "Done.\n\n---"),
+            ("Done —", "Done —"),
+            ("Done …", "Done …"),
+            ("Done。", "Done。"),
+            ("Done！", "Done！"),
+            ("Done ~ # / \\ > | % $", "Done ~ # / \\ > | % $"),
+            ("Done, ", "Done,"),
+            ("Shall I? ✅", "Shall I?"),
+        ] {
+            assert_eq!(without_tail(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_joined_or_modified_emoji_tail_does_not_hide_a_step() {
+        for text in [
+            "I'll create the test next. 👨\u{200d}👩\u{200d}👧",
+            "I'll create the test next. 👍🏽",
+            "I'll create the test next. ❤\u{fe0f}",
+            "I'll create the test next, hope this helps 😊",
+            "Done.😊 I'll create the test next.",
+            "Let me create the file.\n✅",
+        ] {
+            assert!(announced_step(text), "{text:?}");
+        }
+        assert!(!announced_step(
+            "Shall I? ✅ Let me know if you need anything else"
+        ));
+    }
+
+    // Read as on main: what is not in the closed set stays in the text.
+    #[test]
+    fn marks_outside_the_closed_set_are_read_as_before() {
+        for text in [
+            "I'll grep for `colou?r?`",
+            "I'll run the test and see \"does it pass?\"",
+            "I'll create the test next (ok?)",
+        ] {
+            assert!(announced_step(text), "{text:?}");
+        }
+        for text in [
+            "Here it is:\n```python\nprint('I will run it')  # I'll do it\n```",
+            "Done.\n```\nnext step: deploy\n```",
+            "Run it:\n```\nlet me run pytest\n```",
+            "I'll create the test next.\n\n---",
+        ] {
+            assert!(!announced_step(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_closing_after_a_clause_mark_and_a_line_break_is_removed_whole() {
+        assert_eq!(
+            without_closings("Next step:\nLet me know if you need anything else."),
+            "Next step"
+        );
+        assert_eq!(
+            without_closings("Hello,\nLet me know if you need anything"),
+            "Hello"
+        );
     }
 
     // Only the end of the answer counts: an early "I'll" followed by the
