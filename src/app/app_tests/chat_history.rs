@@ -1121,3 +1121,57 @@ fn a_toggle_made_while_the_list_loads_survives_its_reply() {
     // Showing all projects was asked for before the rows came.
     assert!(chat_of(&a).list().unwrap().showing_all());
 }
+
+// local-only-mode S1, Reopen an old conversation: with the mode on and `chat`
+// on ollama, the reopened conversation goes to ollama only, and the store is
+// asked for one append (the new message) and nothing that touches stored rows.
+#[test]
+fn reopening_an_old_conversation_under_local_only_sends_to_ollama_and_rewrites_no_row() {
+    let mut a = listing();
+    a.ai.set_local_only(true);
+    let reopened = a.update_settled(resumed(chat_id(), 30, "programmer"));
+    assert_eq!(stores(&reopened), Vec::new(), "{reopened:?}");
+    assert_eq!(chat_of(&a).conversation(), Some(30));
+    let old: Vec<String> = chat_of(&a).messages().map(|m| m.text.clone()).collect();
+    // `Msg` has no engine field, so the old rows cannot be marked as answered
+    // by claude here; the point is that none of them is touched.
+    let effects = ask(&mut a, "third");
+    let saved = stores(&effects);
+    let [
+        StoreCmd::Append {
+            conversation: Some(30),
+            message,
+            ..
+        },
+    ] = saved.as_slice()
+    else {
+        panic!("expected one Append to conversation 30, got {saved:?}");
+    };
+    assert_eq!(
+        (message.role, message.text.as_str(), message.status),
+        (Role::User, "third", MsgStatus::Complete)
+    );
+    assert_eq!(message.engine, "ollama");
+    let sends: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::ChatSend { request, .. } => Some(request),
+            _ => None,
+        })
+        .collect();
+    let [request] = sends.as_slice() else {
+        panic!("expected one ChatSend in {effects:?}");
+    };
+    assert_eq!(request.engine, "ollama");
+    assert_eq!(request.model.as_deref(), Some("llama3:8b"));
+    let history: Vec<&str> = request
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    // The stored rows are sent as they are, and the new message is last.
+    let (last, sent_old) = history.split_last().expect("a non-empty history");
+    assert_eq!(*last, "third");
+    assert_eq!(sent_old, old.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(!old.is_empty());
+}

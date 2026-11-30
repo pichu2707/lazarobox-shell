@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::core::ai::config::AiConfig;
 use crate::core::ai::hf::{Answer, Ask, End, HubFile, Listing, Repo, RepoFiles};
 use crate::core::ai::picker::HF_ROW;
 use crate::core::ai::{CATALOG, Detection, EngineState, Status};
@@ -70,9 +69,16 @@ pub(super) fn goto_pick(a: &mut App, label: &str) {
 
 /// The menu open on the chat picker, at llamacpp's model level.
 pub(super) fn at_llamacpp() -> App {
+    at_llamacpp_with(false)
+}
+
+/// [`at_llamacpp`] with local only set before the menu is built, as the menu
+/// keeps its own copy of the AI config.
+fn at_llamacpp_with(local_only: bool) -> App {
     let mut a = app();
+    a.ai.set_local_only(local_only);
     a.engines = Some(stopped_llamacpp());
-    a.menu = Some(MenuState::open(&a.config).with_ai(AiConfig::default(), a.engines.clone()));
+    a.menu = Some(MenuState::open(&a.config).with_ai(a.ai.clone(), a.engines.clone()));
     a.input = InputMode::Menu;
     goto_row(&mut a, "chat");
     a.update(enter());
@@ -301,4 +307,23 @@ fn the_done_notice_draws_the_file_name_safe() {
         "/hub/x.gguf",
     ))));
     assert_eq!(a.notice(), Some("downloaded a?b-Q4_K_M.gguf"));
+}
+
+// local-only-mode S5, User calls stay: a Hugging Face search reaches the hub
+// with the mode on, and a failed reply shows as it does with it off.
+#[test]
+fn a_hugging_face_search_is_asked_under_local_only() {
+    let mut a = at_llamacpp_with(true);
+    to_query(&mut a);
+    a.update(AppEvent::Paste("qwen coder".to_owned()));
+    assert_eq!(
+        a.update(enter()),
+        vec![Effect::HubAsk(Ask::Search("qwen coder".to_owned()))]
+    );
+    let message = "no network";
+    a.update(AppEvent::HubReply(
+        Ask::Search("qwen coder".to_owned()),
+        Err(message.to_owned()),
+    ));
+    assert_eq!(a.menu().unwrap().footer(), Footer::Error(message));
 }

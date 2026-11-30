@@ -41,7 +41,14 @@ fn texts(a: &App) -> Vec<String> {
 
 /// An app with `opener`, the menu open on the Feedback form filled in.
 fn filled(opener: bool) -> App {
+    filled_with(opener, false)
+}
+
+/// [`filled`] with local only set before the menu is built, as the menu keeps
+/// its own copy of the AI config.
+fn filled_with(opener: bool, local_only: bool) -> App {
     let mut a = app().with_host(host()).with_opener(opener);
+    a.ai.set_local_only(local_only);
     a.engines = Some(Detection {
         engines: vec![EngineState {
             binary: None,
@@ -227,4 +234,24 @@ fn an_answer_with_the_menu_closed_is_dropped() {
         vec![]
     );
     assert_eq!(a.input(), InputMode::Terminal);
+}
+
+// local-only-mode S5, User calls stay: the send, with its similar-issue
+// search, goes out with the mode on exactly as with it off.
+#[test]
+fn the_feedback_send_is_not_refused_under_local_only() {
+    let mut off = filled(true);
+    let mut on = filled_with(true, true);
+    assert!(on.menu().unwrap().ai_draft().local_only());
+    let sent_off = off.update(ctrl('s'));
+    let sent_on = on.update(ctrl('s'));
+    assert!(
+        matches!(sent_on.as_slice(), [Effect::SendIssue(r)] if matches!(**r, Request::Find(_))),
+        "{sent_on:?}"
+    );
+    assert_eq!(sent_on, sent_off);
+    assert_eq!(
+        on.menu().unwrap().footer(),
+        Footer::Hint("Looking for similar issues, then sending…".into())
+    );
 }
