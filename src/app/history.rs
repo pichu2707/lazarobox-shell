@@ -154,6 +154,7 @@ impl App {
             ListOutcome::Handled => Vec::new(),
             ListOutcome::New => {
                 let mode = self.ai.approval();
+                self.end_auto_apply(id, super::auto_apply::WHY_NEW);
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                     chat.close_list();
                     // A mode chosen with the toggle lasts for one conversation.
@@ -568,6 +569,7 @@ impl App {
         self.withdraw_github_dialog(id, github::R_RESUMED);
         self.withdraw_write_dialog(id, github::R_RESUMED);
         let lowered = self.end_grants_for_resume(id);
+        self.end_auto_apply(id, write::WHY_RESUME);
         let mode = self.ai.approval();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();

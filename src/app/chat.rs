@@ -749,6 +749,9 @@ impl App {
         chat.set_usage_config(self.ai.usage().clone());
         let turn = chat.turn();
         let follow = chat.cancel();
+        if follow == Follow::CancelEngine {
+            chat.auto_apply_turn_ended(turn);
+        }
         // A run outlives its turn: Ctrl+C ends it too, which answers its
         // failure alert.
         let run = chat.orch_run().is_some();

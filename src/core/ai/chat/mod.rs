@@ -10,6 +10,7 @@ mod approval_batch_tests;
 pub mod approval_rows;
 #[cfg(test)]
 mod approval_y_tests;
+pub mod auto_apply;
 pub mod budget;
 pub mod claude;
 pub mod cli;
@@ -488,6 +489,12 @@ pub struct ChatState {
     /// What a model's `run_in_pane` does in this chat (D18). Never stored and
     /// never sent.
     approval_mode: ApprovalMode,
+    /// Run auto-apply of this pane. Never stored and never sent; only the
+    /// app sets it, and runtime code never names it.
+    auto_apply: auto_apply::AutoApply,
+    /// The batch call applied under auto-apply whose result has not come:
+    /// the turn ending first ends auto-apply (fail closed).
+    auto_applied: Option<(u64, CallId)>,
     /// Commands typed or run without a prompt in the turn in flight.
     auto_typed: u8,
     /// The pane of the last command of this turn typed and not run.
@@ -655,6 +662,8 @@ impl ChatState {
             tool_session: false,
             armed_at: None,
             approval_mode: ApprovalMode::default(),
+            auto_apply: auto_apply::AutoApply::Off,
+            auto_applied: None,
             auto_typed: 0,
             typed_not_run: None,
             followed: None,
@@ -1137,8 +1146,62 @@ impl ChatState {
         self.approval_mode
     }
 
+    /// Any mode set ends auto-apply: the toggle, a new conversation and a
+    /// resume (whose callers end it first with their own reason).
     pub fn set_approval_mode(&mut self, mode: ApprovalMode) {
+        self.end_auto_apply(auto_apply::WHY_MODE);
         self.approval_mode = mode;
+    }
+
+    /// Where the run auto-apply of this pane stands.
+    pub fn auto_apply(&self) -> auto_apply::AutoApply {
+        self.auto_apply
+    }
+
+    /// Only the app sets it: the review's `a`, then the call's `Ok` result.
+    pub fn set_auto_apply(&mut self, state: auto_apply::AutoApply) {
+        self.auto_apply = state;
+    }
+
+    /// Ends auto-apply and forgets the call applied under it. Says why when
+    /// it was held (a pending `a` was not): returns whether it said so.
+    pub fn end_auto_apply(&mut self, why: &str) -> bool {
+        self.auto_applied = None;
+        let held = self.auto_apply == auto_apply::AutoApply::On;
+        self.auto_apply = auto_apply::AutoApply::Off;
+        if held {
+            self.push_system_line(auto_apply::ended_line(why));
+        }
+        held
+    }
+
+    /// The batch call applied under auto-apply that has no result yet.
+    pub fn auto_applied(&self) -> Option<(u64, CallId)> {
+        self.auto_applied
+    }
+
+    pub fn set_auto_applied(&mut self, call: Option<(u64, CallId)>) {
+        self.auto_applied = call;
+    }
+
+    /// The result of `call` of `turn` came: a batch applied under auto-apply
+    /// is reported, whatever its status says.
+    pub fn auto_apply_reported(&mut self, turn: u64, call: CallId) {
+        if self.auto_applied == Some((turn, call)) {
+            self.auto_applied = None;
+        }
+    }
+
+    /// Turn `turn` ended (or was cancelled). A batch applied under
+    /// auto-apply with no result yet ends it: nothing says that batch applied
+    /// in full (fail closed). A pending `a` of that turn dies unsaid.
+    pub fn auto_apply_turn_ended(&mut self, turn: u64) {
+        if self.auto_applied.is_some_and(|(t, _)| t == turn) {
+            self.end_auto_apply(auto_apply::WHY_UNREPORTED);
+        } else if matches!(self.auto_apply, auto_apply::AutoApply::Pending { turn: t, .. } if t == turn)
+        {
+            self.auto_apply = auto_apply::AutoApply::Off;
+        }
     }
 
     /// The mode the pane's badge names: `auto` or `run`, and only while the

@@ -124,6 +124,11 @@ impl App {
         (live, finished): (bool, bool),
         event: Option<ToolEvent>,
     ) -> Vec<Effect> {
+        let over = match &event {
+            Some(ToolEvent::Over(call, _)) => Some(*call),
+            _ => None,
+        };
+        self.track_auto_applied(id, turn, finished, over);
         // The turn is over: the runtime denies what still waits, so the prompt
         // has nothing left to answer.
         if finished {

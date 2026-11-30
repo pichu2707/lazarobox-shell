@@ -81,6 +81,7 @@ impl App {
         self.resume_folders.remove(&id);
         self.end_grant_for_folder(id);
         let lowered = self.end_write_for_folder(id);
+        self.end_auto_apply(id, write::WHY_FOLDER);
         self.forget_github_repo(id);
         let history = self.history && !restore;
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {

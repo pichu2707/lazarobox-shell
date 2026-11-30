@@ -60,6 +60,7 @@ use crate::core::{
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
+mod auto_apply;
 mod auto_run;
 mod chat;
 mod chat_copy;
@@ -2660,6 +2661,11 @@ impl App {
                         if before != self.ai.toggle(toggle) {
                             let why = write::toggle_why(toggle);
                             lowered.extend(self.end_all_tool_grants(&[toggle], &why));
+                            // The Write family changed under it: auto-apply
+                            // ends too, by its own hook.
+                            if toggle == crate::core::ai::config::ToolToggle::Write {
+                                self.end_all_auto_apply(&why);
+                            }
                         }
                     }
                     // Turning the saved toggle off takes the tools from every chat.
@@ -9464,6 +9470,8 @@ mod app_tests {
     /// The full-pane transcript of a worker (S9).
     mod orchestra_view;
 
+    /// Where run auto-apply ends.
+    mod auto_apply;
     /// `/exec`, its dialog and where the grant ends.
     mod exec_grant;
     /// Where the `/exec` grant ends and what it widens.
