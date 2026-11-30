@@ -1,1 +1,1 @@
-{"error":"\"gemma2:2b\" does not support tools"}
+{"error":"registry.ollama.ai/library/gemma2:2b does not support tools"}
