@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.45.0] - 2026-11-30
+
 ### Added
 
 - **Local-only mode stops cloud work in flight.** Saving the mode as on from the menu cancels the chat turns and compaction runs streaming on a refused engine (a cloud CLI or an Ollama cloud model) with the transcript line `local only is on: the <engine> turn was stopped`, and the running and queued workers of a run on a refused engine with `worker N: stopped: local only is on`. Work on local engines is not touched, turning the mode off restarts nothing, and stored conversations and run records stay as they are. A run whose coordinator is on a refused engine is cancelled whole, local workers included, with `run cancelled: its coordinator <engine> is off while local only is on` (a parked message stays, no issue draft opens); in a run with a local coordinator only the workers on refused engines stop, and a run left with no worker ends with `run ended: local only stopped its last worker`. A worker, retry or judge started after the save on a cloud engine is refused with the engine guidance. The stop keeps a parked message and opens no issue draft.
@@ -3331,7 +3333,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.45.0...HEAD
+[1.45.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.1...v1.45.0
 [1.44.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.0...v1.44.1
 [1.44.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.43.0...v1.44.0
 [1.43.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.42.0...v1.43.0
