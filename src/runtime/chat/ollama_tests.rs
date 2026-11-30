@@ -1970,6 +1970,15 @@ async fn a_cut_answer_gets_one_continuation_in_the_same_turn() {
     assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 1, "{events:?}");
     assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 0, "{events:?}");
     assert_eq!(events.last(), Some(&done()), "{events:?}");
+    // The continuation joins the cut text: no line break in mid-sentence.
+    let shown: String = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Delta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, "The first half, and the second half.");
     let bodies = fake.bodies();
     assert_eq!(bodies.len(), 2);
     let messages = bodies[1]["messages"].as_array().unwrap();

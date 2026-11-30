@@ -314,11 +314,12 @@ async fn rounds(
             // same step is never retried unchanged, and a second cut is said.
             if finish == Finish::Length {
                 if continued < MAX_CONTINUATIONS && requests < limit {
+                    // Also when the text is empty (the budget went on
+                    // thinking): still one continuation, never more.
                     continued += 1;
                     let _ = tx.send(StreamEvent::Notice(CONTINUE_NOTICE.into())).await;
-                    if !reply.text.is_empty() {
-                        gap = !reply.text.ends_with('\n');
-                    }
+                    // No `gap`: the cut may fall mid-sentence, so the
+                    // continuation joins the text as it is.
                     history.push(ToolRound {
                         thinking: reply.thinking,
                         text: reply.text,
