@@ -302,3 +302,23 @@ fn the_done_notice_draws_the_file_name_safe() {
     ))));
     assert_eq!(a.notice(), Some("downloaded a?b-Q4_K_M.gguf"));
 }
+
+// local-only-mode S5, User calls stay: a Hugging Face search reaches the hub
+// with the mode on, and a failed reply shows as it does with it off.
+#[test]
+fn a_hugging_face_search_is_asked_under_local_only() {
+    let mut a = at_llamacpp();
+    a.ai.set_local_only(true);
+    to_query(&mut a);
+    a.update(AppEvent::Paste("qwen coder".to_owned()));
+    assert_eq!(
+        a.update(enter()),
+        vec![Effect::HubAsk(Ask::Search("qwen coder".to_owned()))]
+    );
+    let message = "no network";
+    a.update(AppEvent::HubReply(
+        Ask::Search("qwen coder".to_owned()),
+        Err(message.to_owned()),
+    ));
+    assert_eq!(a.menu().unwrap().footer(), Footer::Error(message));
+}

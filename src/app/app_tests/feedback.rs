@@ -228,3 +228,23 @@ fn an_answer_with_the_menu_closed_is_dropped() {
     );
     assert_eq!(a.input(), InputMode::Terminal);
 }
+
+// local-only-mode S5, User calls stay: the send, with its similar-issue
+// search, goes out with the mode on exactly as with it off.
+#[test]
+fn the_feedback_send_is_not_refused_under_local_only() {
+    let mut off = filled(true);
+    let mut on = filled(true);
+    on.ai.set_local_only(true);
+    let sent_off = off.update(ctrl('s'));
+    let sent_on = on.update(ctrl('s'));
+    assert!(
+        matches!(sent_on.as_slice(), [Effect::SendIssue(r)] if matches!(**r, Request::Find(_))),
+        "{sent_on:?}"
+    );
+    assert_eq!(sent_on, sent_off);
+    assert_eq!(
+        on.menu().unwrap().footer(),
+        Footer::Hint("Looking for similar issues, then sending…".into())
+    );
+}

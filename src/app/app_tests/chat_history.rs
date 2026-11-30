@@ -1121,3 +1121,47 @@ fn a_toggle_made_while_the_list_loads_survives_its_reply() {
     // Showing all projects was asked for before the rows came.
     assert!(chat_of(&a).list().unwrap().showing_all());
 }
+
+// local-only-mode S1, Reopen an old conversation: with the mode on and `chat`
+// on ollama, the reopened conversation goes to ollama only, and the store is
+// asked for one append (the new message) and nothing that touches stored rows.
+#[test]
+fn reopening_an_old_conversation_under_local_only_sends_to_ollama_and_rewrites_no_row() {
+    let mut a = listing();
+    a.ai.set_local_only(true);
+    let reopened = a.update_settled(resumed(chat_id(), 30, "programmer"));
+    assert_eq!(stores(&reopened), Vec::new(), "{reopened:?}");
+    assert_eq!(chat_of(&a).conversation(), Some(30));
+    let effects = ask(&mut a, "third");
+    assert!(
+        matches!(
+            stores(&effects).as_slice(),
+            [StoreCmd::Append {
+                conversation: Some(30),
+                ..
+            }]
+        ),
+        "{effects:?}"
+    );
+    let sends: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::ChatSend { request, .. } => Some(request),
+            _ => None,
+        })
+        .collect();
+    let [request] = sends.as_slice() else {
+        panic!("expected one ChatSend in {effects:?}");
+    };
+    assert_eq!(request.engine, "ollama");
+    assert_eq!(request.model.as_deref(), Some("llama3:8b"));
+    let history: Vec<&str> = request
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(
+        history,
+        ["old question", "old answer", "second", "par", "third"]
+    );
+}
