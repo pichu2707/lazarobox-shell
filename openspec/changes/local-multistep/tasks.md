@@ -314,3 +314,17 @@ Let me know if you need anything else." gives "Next step"). RED seen first for t
     ```
 
     Verdict by `accept` (applied by hand to these rows): REFUSED. `qwen3:14b` read-only was passing before (4/5) and is 3/5 after (below passing), and nothing rose (`qwen3:14b` edit-existing 1/5 to 0/5 was not passing before). Repeat of that one combo (5 runs per side, same binaries): before 1/5, after 3/5. So the same binary on the same side swung 4/5 and 1/5 (before) and 3/5 and 3/5 (after); pooled 5/10 against 6/10. Reading: noise, not an effect of the change (the fix only touches an answer that ends in an emoji, and no raw run needed it), but `accept` has no rule that lets a repeat overturn a Refused, so by the rule this slice does NOT ship until the owner decides. Nothing was pushed. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
+
+    Second live run on the review-fixed code (apply 2026-11-30; same method: RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, one model at a time, before then after per model, `PATH` led with system dirs, no model pulled). Build commits: before = a test binary of HEAD f2eb5539 with `next_step.rs` replaced by origin/main b20c0eb2's file, after = f2eb5539 (the fix commit, `fix(ai): strip only emoji and closers after a full stop from the answer tail, and restore the closing trim order`). Both result files print `lazarobox: f2eb5539` because the harness prints the checkout's HEAD at run time. This replaces the earlier run on a87d3740, which was REFUSED (`qwen3:14b` read-only 4/5 to 3/5; a repeat of that combo gave 1/5 before and 3/5 after, noise by reading but `accept` has no rule that lets a repeat overturn a Refused).
+
+    ```
+    Passes out of 5          before                                        after
+    model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
+    qwen2.5:7b          1/5            1/5           2/5       0/5        | 0/5            0/5           4/5       0/5
+    qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
+    qwen3:14b           0/5            1/5           2/5       0/5        | 1/5            0/5           2/5       0/5
+    ```
+
+    Verdict by `accept` (applied by hand to these rows): REPEAT, then not Accepted. Nothing was passing before (>= 4/5), so nothing fell. Rises: `qwen2.5:7b` read-only 2/5 to 4/5 (a rise onto exactly 4/5 is borderline, so `accept` returns `Repeat`, even though `qwen3:14b` write-and-test 0/5 to 1/5 is a sure rise) and `qwen3:14b` write-and-test 0/5 to 1/5. Drops: `qwen2.5:7b` write-and-test 1/5 to 0/5 and edit-existing 1/5 to 0/5, `qwen3:14b` edit-existing 1/5 to 0/5 (none was passing before, none borderline).
+
+    Repeat of the borderline combo (`qwen2.5:7b` read-only, 5 runs per side, same binaries): before 4/5, after 2/5. With the repeat rows `accept` gives Refused (the combo was passing before and is below passing after). The same binary swung 2/5 and 4/5 (before) and 4/5 and 2/5 (after); pooled 6/10 against 6/10. Reading: noise, not an effect of the change (the fix only touches an answer that ends in an emoji, and no raw run needed it), but the rule gives no way to call this Accepted, so S5.1b stays unchecked. Nothing was pushed. Raw tables: the `LAZAROBOX_EVAL_OUT` files of each side and of the repeat.
