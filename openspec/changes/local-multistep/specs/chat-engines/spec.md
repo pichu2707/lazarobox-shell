@@ -253,3 +253,33 @@ Before the Ollama or llama.cpp tool loop ends a turn that offered tools and ende
 - GIVEN the S4 PR
 - WHEN it is reviewed
 - THEN it attaches a before and after table of the accepted set that raises the score and lowers no combination below 4 of 5
+
+### Requirement: An answer cut by length gets one continuation [S5]
+A reply of the tool loop that ends with `Finish::Length` (the model stopped at its output limit, for example Ollama `done_reason: "length"`) MUST get one automatic continuation in the same turn: one more request that keeps the cut text and asks the model to continue exactly where it stopped, without repeating text. The cap is the constant `MAX_CONTINUATIONS` (1). A second cut, or a cut with no request left in the turn, MUST end the turn with a visible line that says the answer was cut by length and offers to switch model or raise the context window. The same step MUST NOT be retried unchanged, and a cut MUST NOT end silently. A length cut is not a quota: waiting does not change it.
+
+#### Scenario: One continuation [auto]
+- GIVEN a tool-loop reply cut by length
+- WHEN the loop reads it
+- THEN a line says the model is asked to continue, and one more request carries the cut text as the assistant message followed by the continue prompt as a user message
+- AND the turn ends with `Done(Stop)` when that reply is not cut
+
+#### Scenario: Second cut [auto]
+- GIVEN a continuation that is also cut by length
+- WHEN the loop reads it
+- THEN no third request is sent
+- AND the turn ends with the cut-by-length line, then `Done(Length)`
+
+#### Scenario: No request left [auto]
+- GIVEN a reply cut by length at the last request the turn allows
+- WHEN the loop reads it
+- THEN no continuation is asked and the turn ends with the cut-by-length line
+
+#### Scenario: Turns outside the tool loop [manual] [S5]
+- GIVEN a turn without tools, or on a CLI or cloud engine
+- WHEN its reply ends with `Finish::Length`
+- THEN this requirement does not apply yet; a follow-up covers those paths
+
+#### Scenario: Cut reply that also holds tool calls [manual] [S5]
+- GIVEN a reply cut by length that also holds tool calls
+- WHEN the loop reads it
+- THEN it runs as a normal tool round and is not continued
