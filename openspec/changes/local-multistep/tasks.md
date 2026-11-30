@@ -193,4 +193,138 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 
     Verdict by `accept` (rule applied by hand to these rows; the harness writes the table, not `Row` values): Accepted. No combination sits at 4/5 on either side (no borderline), none was passing before (nothing fell below 4/5), and three rose: `qwen2.5:7b` read-only 2/5 to 3/5, `qwen3:14b` read-only 1/5 to 3/5 and `qwen3:14b` edit-existing 0/5 to 1/5. `qwen2.5:7b` write-and-test went 1/5 to 0/5 (not a pass before, so not a fall). Caveat: no combination passes (>= 4/5) on either side and the differences are 1-2 runs of 5 on tasks the closing rule barely touches, so they are noise at least as much as an effect; the table shows nothing that passed got worse. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
 
-    Known gap (W3, for the planned emoji-tail item): a trailing emoji after a closing ("Let me know if you need anything else 😊") defeats the strip, because the closing is then not the end of a sentence the rule recognises; the answer is read as on main.
+    Rerun needed: the live run above was Refused and was made on the first cut (a87d3740), before the review fixes that narrowed `without_tail` to a closed set. It must be rerun on the fixed commit before this box is checked; it was not run for the review fixes.
+
+    Known gap (W3, closed by S5.1b): a trailing emoji after a closing ("Let me know if you need anything else 😊") defeats the strip, because the closing is then not the end of a sentence the rule recognises; the answer is read as on main.
+
+  - [x] S5.1b emoji tail (apply 2026-11-30, branch `feat/local-multistep-emoji`; code and tests done after the review fixes; live gate Refused by `accept` and then accepted by the owner as noise on 2026-11-30, see below). `without_tail` in `next_step.rs` (about 40 production lines, with `is_pictograph` and `is_closer`) drops from the end of the text a closed set only: whitespace (U+200B too), emoji and pictographic symbols (U+1F000-1FAFF, U+2600-27BF, U+2B00-2BFF, U+2190-21FF, with ZWJ U+200D, variation selectors U+FE0E/U+FE0F and keycap U+20E3), and a closing quote, bracket or emphasis run (`" ' ” ’ » ) ] } * _`) only when the char before the run is `.` or `!` (a closer after `?` stays, so `does it pass?"` is read as on main). Everything else stays and is read as on main: backticks (a trailing code fence), `-` and `---`, `—`, `…`, `~ # / \ > | % $`, fullwidth `！？` and `。`. The sentence marks stay, so "Shall I commit it? 😊" is still a question; an emoji inside a sentence is not touched. The `without_closings` loop trims whitespace, then `,:;`, then `without_tail` (so "Next step:
+Let me know if you need anything else." gives "Next step"). RED seen first for the closed-set tests (`without_tail` unit test, the closer-after-`?` and code-fence pins, the trim-order test), then GREEN. Decisions: an answer that is only emoji ("😊") is NOT an empty answer (as on main: no reminder); "Let me create the file.
+✅" is an announced step (the emoji line is dropped; pinned); a spaced ellipsis ("I'll create the test next. ...") and "I'll create the test next. —" are read as on main.
+
+    Deterministic table (`go_on` of origin/main b20c0eb2 against the fixed branch; the first 30 rows are the S5.1a inputs, then the S5.1b rows, then the reviewer inputs; `*` marks a changed row; a throwaway probe test with main's file loaded as a module, not committed). The 30 S5.1a rows are all unchanged. 18 rows changed and every one is an emoji after a full stop or `!` (or after a ZWJ, skin tone or VS16 sequence, or an emoji on its own line) that main read differently from the same text without it; no quote, bracket, fence, `---`, `—`, `…` or `?`-closer row changed. Compared with the first cut of this slice, "I'll create the test next. —" no longer changes. Escapes: `\n` is a line break in the input.
+
+    ```
+    next-step next-step   I'll create the test next. Let me know if you need anything else.
+    next-step next-step   I'll create the test next. Feel free to ask.
+    next-step next-step   Created fibonacci.py. Now I will write the test. Feel free to ask if you have questions.
+    next-step next-step   Next step: create test_fibonacci.py. Hope this helps!
+    next-step next-step   I'll create the test, let me know if you need anything else.
+    next-step next-step   Ahora voy a crear el test. Si necesitás algo más, avisame.
+    next-step next-step   Ahora voy a crear el test. Cualquier cosa, avísame.
+    next-step next-step   Voy a crear el test. Estoy a tu disposición.
+    next-step next-step   Voy a crear el test. Estoy aqui si lo necesitas.
+    stopped   stopped     Changes applied. Ready for commit. Let me know if you need anything else.
+    next-step next-step   Don't hesitate: I'll now run pytest
+    next-step next-step   Hope this helps, I'll now run pytest.
+    next-step next-step   I'll run pytest now, feel free to ask meanwhile.
+    next-step next-step   Don't hesitate to reach out, I'll respond right away.
+    next-step next-step   Now I'll run enjoy_tests.py
+    none      none        I'll create the test next. Let me know which file to edit.
+    none      none        I'll create the test next. Let me know whether to commit.
+    none      none        I'll create the test next. Feel free to run the tests now.
+    none      none        Done: both files are written. Don't hesitate to reach out.
+    none      none        Let me know if you need anything else.
+    none      none        Done. Feel free to ask.
+    none      none        Hecho. Cualquier cosa, avísame.
+    none      none        Both files are written. I hope this helps! Let me know if you need anything else.
+    none      none        Shall I commit it? Feel free to ask.
+    next-step next-step   I'll create the test next.
+    stopped   stopped     Ready for next steps.
+    none      none        I'll be happy to help with anything else.
+    none      none        Feel free to ask and I'll help.
+    empty     empty       
+    none      none        Done: the test passed.
+    ---- new rows
+    none      none        😊
+    none      none        👍🎉
+    none      next-step * I'll create the test next. 😊
+    next-step next-step   I'll create the test next 🚀
+    none      next-step * Created fibonacci.py. Now I will write the test. 🙂
+    none      stopped   * Changes applied. Ready for commit. 🚀
+    none      stopped   * Ready for next steps! 🙌
+    none      none        Let me know if you need anything else. 😊
+    none      none        Let me know if you need anything else 😊
+    none      none        Both files are written. I hope this helps! 😊 Let me know if you need anything else. 👍
+    next-step next-step   Ahora voy a crear el test. Cualquier cosa, avísame 🙂
+    none      none        Done: the test passed. 🎉
+    none      none        Shall I commit it? 😊
+    none      none        I'll create the test next. Let me know which file to edit. 😊
+    next-step next-step   I'll 🎉 create the test next.
+    none      none        Done 🎉 the test passed.
+    next-step next-step   I'll create the test next 🎉 and then run it.
+    next-step next-step   I'll create the test next.)
+    next-step next-step   "I'll create the test next."
+    none      none        (Shall I commit it?)
+    none      none        (Done: the test passed.)
+    stopped   stopped     "Ready for commit."
+    stopped   stopped     Changes applied. (Ready for commit.)
+    none      none        Done: the test passed.)
+    none      none        Done: "the test passed".
+    none      next-step * I'll create the test next. Let me know if you need anything else. 😊
+    next-step next-step   I'll create the test next. Let me know if you need anything else 😊
+    none      next-step * I'll create the test next. Feel free to ask! 🎉🎉
+    none      stopped   * Changes applied. Ready for commit. Let me know if you need anything else. 😊
+    none      next-step * Created fibonacci.py. Now I will write the test. Feel free to ask if you have questions. 🙂
+    none      next-step * Ahora voy a crear el test. Si necesitas algo más, dímelo. 😊
+    next-step next-step   (I'll create the test next.)
+    next-step next-step   **I'll create the test next.**
+    stopped   stopped     Changes applied. "Ready for commit."
+    none      stopped   * Changes applied. Ready for commit. 🚀
+    none      none        Ready for the commit? 🤔
+    none      none        Done. Feel free to ask. 😊
+    none      none        Hecho. Cualquier cosa, avísame. 👍
+    none      none        Shall I commit it? Feel free to ask. 😊
+    none      none        I'll create the test next. Feel free to run the tests now. 😊
+    none      next-step * I'll run pytest now, feel free to ask meanwhile. 😊
+    none      next-step * Hope this helps, I'll now run pytest. 🙂
+    none      next-step * I'll create the test next. ✅
+    none      none        I'll create the test next. ...
+    none      none        I'll create the test next. —
+    ---- reviewer rows
+    next-step next-step   I'll grep for `colou?r?`
+    next-step next-step   I'll run the test and see "does it pass?"
+    next-step next-step   I'll create the test next (ok?)
+    none      none        Here it is:\n```python\nprint('I will run it')  # I'll do it\n```
+    none      none        Done.\n```\nnext step: deploy\n```
+    none      none        Run it:\n```\nlet me run pytest\n```
+    none      none        I'll create the test next.\n\n---
+    none      next-step * I'll create the test next. 👨‍👩‍👧
+    none      next-step * I'll create the test next. 👍🏽
+    none      next-step * I'll create the test next. ❤️
+    next-step next-step   I'll create the test next, hope this helps 😊
+    next-step next-step   Done.😊 I'll create the test next.
+    none      none        Shall I? ✅ Let me know if you need anything else
+    none      next-step * Let me create the file.\n✅
+    none      next-step * I'll create the test next. "
+    next-step next-step   **I'll create the test next.**
+    next-step next-step   I'll create the test next.**
+    stopped   stopped     Changes applied. Ready for commit."
+    none      none        Next step:\nLet me know if you need anything else.
+    next-step next-step   I'll create the test next 🎉
+    ```
+
+    Live before/after table (same method and models as S5.1a: RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, one model at a time, before then after per model, `PATH` led with system dirs). Build commits: before = origin/main b20c0eb2 (test binary built from main's `next_step.rs`), after = a87d3740 (the fix commit). Both result files print `lazarobox: a87d3740` because the harness prints the checkout's HEAD at run time, which was already the fix commit for both sides.
+
+    ```
+    Passes out of 5          before                                        after
+    model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
+    qwen2.5:7b          0/5            0/5           2/5       0/5        | 0/5            0/5           2/5       0/5
+    qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
+    qwen3:14b           0/5            1/5           4/5       0/5        | 0/5            0/5           3/5       0/5
+    ```
+
+    Verdict by `accept` (applied by hand to these rows): REFUSED. `qwen3:14b` read-only was passing before (4/5) and is 3/5 after (below passing), and nothing rose (`qwen3:14b` edit-existing 1/5 to 0/5 was not passing before). Repeat of that one combo (5 runs per side, same binaries): before 1/5, after 3/5. So the same binary on the same side swung 4/5 and 1/5 (before) and 3/5 and 3/5 (after); pooled 5/10 against 6/10. Reading: noise, not an effect of the change (the fix only touches an answer that ends in an emoji, and no raw run needed it), but `accept` has no rule that lets a repeat overturn a Refused, so by the rule this slice does NOT ship until the owner decides. Nothing was pushed. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
+
+    Second live run on the review-fixed code (apply 2026-11-30; same method: RTX 4080 SUPER 16 GB, Ollama 0.30.10, 5 runs per combo, one model at a time, before then after per model, `PATH` led with system dirs, no model pulled). Build commits: before = a test binary of HEAD f2eb5539 with `next_step.rs` replaced by origin/main b20c0eb2's file, after = f2eb5539 (the fix commit, `fix(ai): strip only emoji and closers after a full stop from the answer tail, and restore the closing trim order`). Both result files print `lazarobox: f2eb5539` because the harness prints the checkout's HEAD at run time. This replaces the earlier run on a87d3740, which was REFUSED (`qwen3:14b` read-only 4/5 to 3/5; a repeat of that combo gave 1/5 before and 3/5 after, noise by reading but `accept` has no rule that lets a repeat overturn a Refused).
+
+    ```
+    Passes out of 5          before                                        after
+    model               write-and-test edit-existing read-only coordinate | write-and-test edit-existing read-only coordinate
+    qwen2.5:7b          1/5            1/5           2/5       0/5        | 0/5            0/5           4/5       0/5
+    qwen2.5-coder:14b   0/5            0/5           0/5       0/5        | 0/5            0/5           0/5       0/5
+    qwen3:14b           0/5            1/5           2/5       0/5        | 1/5            0/5           2/5       0/5
+    ```
+
+    Verdict by `accept` (applied by hand to these rows): REPEAT, then not Accepted. Nothing was passing before (>= 4/5), so nothing fell. Rises: `qwen2.5:7b` read-only 2/5 to 4/5 (a rise onto exactly 4/5 is borderline, so `accept` returns `Repeat`, even though `qwen3:14b` write-and-test 0/5 to 1/5 is a sure rise) and `qwen3:14b` write-and-test 0/5 to 1/5. Drops: `qwen2.5:7b` write-and-test 1/5 to 0/5 and edit-existing 1/5 to 0/5, `qwen3:14b` edit-existing 1/5 to 0/5 (none was passing before, none borderline).
+
+    Repeat of the borderline combo (`qwen2.5:7b` read-only, 5 runs per side, same binaries): before 4/5, after 2/5. With the repeat rows `accept` gives Refused (the combo was passing before and is below passing after). The same binary swung 2/5 and 4/5 (before) and 4/5 and 2/5 (after); pooled 6/10 against 6/10. Reading: noise, not an effect of the change (the fix only touches an answer that ends in an emoji, and no raw run needed it), but the rule gives no way to call this Accepted, so the rule left S5.1b unchecked. Owner decision 2026-11-30: the result is accepted as noise (pooled 6/10 against 6/10) and S5.1b ships. Raw tables: the `LAZAROBOX_EVAL_OUT` files of each side and of the repeat.
