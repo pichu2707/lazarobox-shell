@@ -2093,6 +2093,11 @@ impl Panes {
                         chats.cancel(pane);
                     }
                 }
+                Effect::ChatNotes { pane, turn, text } => {
+                    if let Some(chats) = self.chats.as_mut() {
+                        chats.notes(pane, turn, text);
+                    }
+                }
                 // Returns at once: a run that is not halted any more ignores it.
                 Effect::OrchDecide {
                     pane,

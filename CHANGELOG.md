@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **You can write to the chat while it answers.** `Enter` during a response no longer refuses with `still answering: wait for it or press Esc to cancel`: the message waits under the response as `queued › …` and is sent when the response ends. Several queued messages go as one, `↑` with an empty message box takes the last one back to edit, and `Esc` / `Ctrl+C` cancel the response and put the queue back in the message box. With the orchestrator, a queued message replaces the run's planned continuation. Delivery inside the same turn (between tool calls) comes later.
+- **You can write to the chat while it answers.** `Enter` during a response no longer refuses with `still answering: wait for it or press Esc to cancel`: the message waits under the response as `queued › …` and is sent when the response ends. Several queued messages go as one, `↑` with an empty message box takes the last one back to edit, and `Esc` / `Ctrl+C` cancel the response and put the queue back in the message box. With the orchestrator, a queued message replaces the run's planned continuation. In an Ollama or llama.cpp turn with tools, the queued message reaches the model inside the same turn, at the next pause between tool calls, as a user message after the tool results; it then shows in the conversation at that point and stays in the history of later turns. CLI engines still get it when the turn ends.
 
 ### Fixed
 

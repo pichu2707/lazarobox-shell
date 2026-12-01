@@ -319,3 +319,138 @@ fn esc_returns_a_queue_that_exactly_fits() {
     assert_eq!(composer(&a).chars().count(), 8000);
     assert!(queued(&a).is_empty());
 }
+
+// Delivery inside the turn, between tool rounds (chat-turn-input, PR2) -------
+
+/// The queue snapshots in `effects`, as (turn, text).
+fn snapshots(effects: &[Effect]) -> Vec<(u64, Option<String>)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::ChatNotes { pane, turn, text } => {
+                assert_eq!(*pane, chat_id());
+                Some((*turn, text.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn note_taken(turn: u64, text: &str) -> AppEvent {
+    AppEvent::Chat(chat_id(), turn, StreamEvent::NoteTaken(text.into()))
+}
+
+#[test]
+fn queueing_while_a_turn_runs_hands_the_turn_the_whole_queue() {
+    let (mut a, turn) = streaming();
+    let effects = ask(&mut a, "a");
+    assert_eq!(snapshots(&effects), [(turn, Some("a".into()))]);
+    let effects = ask(&mut a, "b");
+    assert_eq!(snapshots(&effects), [(turn, Some("a\n\nb".into()))]);
+    // A refused or blank send changes nothing: no snapshot.
+    assert!(snapshots(&ask(&mut a, "  ")).is_empty());
+}
+
+#[test]
+fn up_hands_the_turn_what_is_left_of_the_queue() {
+    let (mut a, turn) = streaming();
+    ask(&mut a, "a");
+    ask(&mut a, "b");
+    let effects = a.update(plain(KeyCode::Up));
+    assert_eq!(snapshots(&effects), [(turn, Some("a".into()))]);
+    a.update(ctrl('u'));
+    let effects = a.update(plain(KeyCode::Up));
+    assert_eq!(snapshots(&effects), [(turn, None)]);
+    // Up with nothing queued sends nothing.
+    a.update(ctrl('u'));
+    assert!(snapshots(&a.update(plain(KeyCode::Up))).is_empty());
+}
+
+// Spec (chat-pane delta, Delivered between tool rounds).
+#[test]
+fn a_taken_note_leaves_the_queue_and_shows_as_a_user_message_before_the_answer() {
+    let (mut a, turn) = streaming();
+    a.update(delta(turn, "Let me look. "));
+    ask(&mut a, "use the staging db");
+    let effects = a.update(note_taken(turn, "use the staging db"));
+    assert!(queued(&a).is_empty());
+    // The turn hears the queue is empty now.
+    assert_eq!(snapshots(&effects), [(turn, None)]);
+    let messages: Vec<_> = chat_of(&a)
+        .messages()
+        .map(|m| (m.role, m.text.clone(), m.status))
+        .collect();
+    use crate::core::ai::chat::{MsgStatus, engine::Role};
+    assert_eq!(
+        messages,
+        [
+            (Role::User, "hi".to_owned(), MsgStatus::Complete),
+            (Role::User, "use the staging db".to_owned(), MsgStatus::Note),
+            (
+                Role::Assistant,
+                "Let me look. ".to_owned(),
+                MsgStatus::Complete
+            ),
+        ]
+    );
+    let lines = chat_of(&a).lines(60);
+    assert!(!lines.iter().any(|l| l.kind == LineKind::Queued));
+    let note = lines
+        .iter()
+        .position(|l| l.kind == LineKind::User && l.text.contains("use the staging db"))
+        .expect("a user line");
+    let answer = lines
+        .iter()
+        .position(|l| l.text.contains("Let me look"))
+        .unwrap();
+    assert!(note < answer);
+    // The turn end sends nothing more: it was delivered once.
+    let effects = a.update(finish(turn));
+    assert!(no_send(&effects), "{effects:?}");
+    assert!(snapshots(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_note_taken_from_part_of_the_queue_leaves_the_rest_for_the_turn_end() {
+    let (mut a, turn) = streaming();
+    ask(&mut a, "a");
+    ask(&mut a, "b");
+    let effects = a.update(note_taken(turn, "a"));
+    assert_eq!(queued(&a), ["b".to_owned()]);
+    assert_eq!(snapshots(&effects), [(turn, Some("b".into()))]);
+    a.update(delta(turn, "ok"));
+    let effects = a.update(finish(turn));
+    assert_eq!(
+        sent_user_texts(&effects),
+        ["hi\n\na".to_owned(), "b".to_owned()]
+    );
+}
+
+#[test]
+fn a_taken_note_is_stored_before_the_answer() {
+    use super::chat_history::{conversation, created, sent_turn, stores};
+    use crate::core::ai::chat::store::StoreCmd;
+    let mut a = conversation();
+    let turn = sent_turn(&ask(&mut a, "q"));
+    let mut effects = a.update(created(chat_id(), 7));
+    effects.extend(a.update(delta(turn, "Hel")));
+    ask(&mut a, "x");
+    effects.extend(a.update(note_taken(turn, "x")));
+    effects.extend(a.update(delta(turn, "lo")));
+    effects.extend(a.update(finish(turn)));
+    let saved: Vec<_> = stores(&effects)
+        .into_iter()
+        .filter_map(|c| match c {
+            StoreCmd::Append { message, .. } => Some((message.text, message.status)),
+            _ => None,
+        })
+        .collect();
+    use crate::core::ai::chat::MsgStatus;
+    assert_eq!(
+        saved,
+        [
+            ("x".to_owned(), MsgStatus::Note),
+            ("Hello".to_owned(), MsgStatus::Complete),
+        ]
+    );
+}

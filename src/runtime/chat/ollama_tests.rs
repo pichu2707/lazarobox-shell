@@ -2027,3 +2027,94 @@ async fn a_cut_answer_at_the_last_request_of_the_turn_gets_the_notice() {
     assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 0, "{events:?}");
     assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 1, "{events:?}");
 }
+
+// A queued note between tool rounds (chat-turn-input, PR2) -------------------
+
+/// The messages of the request after the tool round of a turn whose call
+/// waited for the user while the app sent `snapshot` for turn `turn_of`, and
+/// the turn's events.
+async fn round_with_snapshot(turn_of: u64, snapshot: &str) -> (Vec<Value>, Vec<StreamEvent>) {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        text("done"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats.notes(pane(1), turn_of, Some(snapshot.into()));
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let events = finish(&mut lab.rx).await;
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 2, "one request after the round");
+    // The first request never carries it.
+    assert!(!bodies[0].to_string().contains(snapshot));
+    let messages = bodies[1]["messages"].as_array().unwrap().clone();
+    (messages, events)
+}
+
+fn notes_taken(events: &[StreamEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::NoteTaken(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+// Spec (chat-pane delta, Delivered between tool rounds).
+#[tokio::test]
+async fn a_note_queued_during_a_round_goes_as_a_user_message_after_its_tool_results() {
+    let (messages, events) = round_with_snapshot(4, "use the staging db").await;
+    let n = messages.len();
+    assert_eq!(messages[n - 2]["role"], "tool");
+    assert_eq!(
+        messages[n - 1],
+        json!({"role": "user", "content": "use the staging db"})
+    );
+    assert_eq!(notes_taken(&events), ["use the staging db"]);
+    // Said after the round's result and before the answer.
+    let taken = events
+        .iter()
+        .position(|e| matches!(e, StreamEvent::NoteTaken(_)))
+        .unwrap();
+    let result = events
+        .iter()
+        .position(|e| matches!(e, StreamEvent::ToolResult { .. }))
+        .unwrap();
+    let answer = events
+        .iter()
+        .position(|e| *e == StreamEvent::Delta("done".into()))
+        .unwrap();
+    assert!(result < taken && taken < answer, "{events:?}");
+}
+
+// Without a note (here a stale snapshot) the request is as before.
+#[tokio::test]
+async fn a_stale_snapshot_leaves_the_request_after_the_round_unchanged() {
+    let (messages, events) = round_with_snapshot(3, "stale").await;
+    assert_eq!(messages.last().unwrap()["role"], "tool");
+    assert!(!Value::Array(messages).to_string().contains("stale"));
+    assert!(notes_taken(&events).is_empty());
+}
+
+// A turn that ends without another request leaves the note to the app.
+#[tokio::test]
+async fn a_turn_with_no_further_round_never_takes_the_note() {
+    let fake = fake(vec![text("hi")]).await;
+    let lab = lab(fake.port);
+    let (tx, mut rx, dispatch) = direct(&lab);
+    let notes = ollama::Notes::default();
+    notes.set(Some("later".into()));
+    let request = ask(&lab, true);
+    let turn = ollama::tool_turn(&request, fake.port, dispatch, &Timeouts::SERVER, &tx);
+    ollama::NOTES.scope(notes.clone(), turn).await;
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    assert!(notes_taken(&events).is_empty(), "{events:?}");
+    assert_eq!(notes.take().as_deref(), Some("later"));
+}

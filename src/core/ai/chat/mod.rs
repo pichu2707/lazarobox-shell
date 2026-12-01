@@ -205,11 +205,17 @@ pub enum MsgStatus {
     Interrupted,
     Truncated,
     Error,
+    /// A user text the turn took between its tool rounds (chat-turn-input):
+    /// a whole message, sent in history with the user message before it.
+    Note,
 }
 
 impl MsgStatus {
     pub fn is_partial(self) -> bool {
-        self != Self::Complete
+        matches!(
+            self,
+            Self::Cancelled | Self::Interrupted | Self::Truncated | Self::Error
+        )
     }
 
     /// The status a stored name stands for.
@@ -220,6 +226,7 @@ impl MsgStatus {
             Self::Interrupted,
             Self::Truncated,
             Self::Error,
+            Self::Note,
         ]
         .into_iter()
         .find(|status| status.as_str() == name)
@@ -233,6 +240,7 @@ impl MsgStatus {
             Self::Interrupted => "interrupted",
             Self::Truncated => "truncated",
             Self::Error => "error",
+            Self::Note => "note",
         }
     }
 }
@@ -366,16 +374,53 @@ pub enum Follow {
 /// The indices of the messages a request may carry: a user message nobody
 /// answered (cancelled while waiting, or an error before any text) stays in
 /// the transcript but is not sent, so the engine never gets two user messages
-/// in a row.
+/// in a row. A note the turn took (chat-turn-input) goes with the user
+/// message before it, so it has no index of its own and does not count as
+/// the next message.
 pub(crate) fn sendable_indices(all: &[&Msg]) -> Vec<usize> {
     (0..all.len())
         .filter(|&i| {
-            all[i].role != Role::User
-                || all
-                    .get(i + 1)
-                    .is_none_or(|next| next.role == Role::Assistant)
+            if all[i].role != Role::User {
+                return true;
+            }
+            if joins_previous(all, i) {
+                return false;
+            }
+            (i + 1..all.len())
+                .find(|&j| !joins_previous(all, j))
+                .is_none_or(|j| all[j].role == Role::Assistant)
         })
         .collect()
+}
+
+/// Whether message `i` is a note that goes with the user message before it.
+fn joins_previous(all: &[&Msg], i: usize) -> bool {
+    all[i].role == Role::User
+        && all[i].status == MsgStatus::Note
+        && i > 0
+        && all[i - 1].role == Role::User
+}
+
+/// The history a request may carry ([`sendable_indices`]) with the index of
+/// each message: a user message carries the notes taken after it, joined by
+/// a blank line.
+pub(crate) fn sendable_history(all: &[&Msg]) -> (Vec<usize>, Vec<ChatMessage>) {
+    let indices = sendable_indices(all);
+    let history = indices
+        .iter()
+        .map(|&i| {
+            let mut content = all[i].text.clone();
+            for note in (i + 1..all.len()).take_while(|&j| joins_previous(all, j)) {
+                content.push_str("\n\n");
+                content.push_str(&all[note].text);
+            }
+            ChatMessage {
+                role: all[i].role,
+                content,
+            }
+        })
+        .collect();
+    (indices, history)
 }
 
 /// The fill of a request's context and where the request went.
@@ -401,6 +446,9 @@ pub struct ChatState {
     /// Texts the user sent while a turn ran, oldest first (chat-turn-input).
     /// They reach no history and no store until they are sent.
     queued: Vec<String>,
+    /// The queue as the running turn last heard it, with that turn's id: a
+    /// change is sent again (chat-turn-input).
+    notes_sent: Option<(u64, String)>,
     /// When the stream in flight was sent.
     started: Option<Instant>,
     /// When the clock of the request in flight started, as its `Slow` event
@@ -636,6 +684,7 @@ impl ChatState {
             turn: 0,
             composer: Composer::new(),
             queued: Vec::new(),
+            notes_sent: None,
             started: None,
             wait_since: None,
             idle_from: None,
@@ -1532,6 +1581,61 @@ impl ChatState {
         Some(text)
     }
 
+    /// The queue as the running turn should hear it, when that changed since
+    /// it last did: the turn and the joined queue (`None` once it is empty).
+    /// Never for an idle pane: no turn runs to take it.
+    pub fn notes_changed(&mut self) -> Option<(u64, Option<String>)> {
+        let now = (self.phase != Phase::Idle && !self.queued.is_empty())
+            .then(|| self.queued.join("\n\n"));
+        let last = (self.notes_sent.as_ref())
+            .filter(|(turn, _)| *turn == self.turn)
+            .map(|(_, text)| text.clone());
+        if now == last {
+            return None;
+        }
+        self.notes_sent = now.clone().map(|text| (self.turn, text));
+        Some((self.turn, now))
+    }
+
+    /// The running turn took `text` between its tool rounds: the queued
+    /// texts it joins leave the queue (none when no prefix of the queue
+    /// matches), and it becomes a user message of the turn, before the
+    /// answer being written and stored before it.
+    fn note_taken(&mut self, text: String) {
+        let mut joined = String::new();
+        let taken = self.queued.iter().enumerate().position(|(i, queued)| {
+            if i > 0 {
+                joined.push_str("\n\n");
+            }
+            joined.push_str(queued);
+            joined == text
+        });
+        if let Some(last) = taken {
+            self.queued.drain(..=last);
+        }
+        let at = match self.phase {
+            Phase::Streaming => self
+                .entries
+                .iter()
+                .rposition(|e| matches!(e, Entry::Message(_))),
+            _ => None,
+        };
+        let note = Entry::Message(Msg {
+            role: Role::User,
+            text: text.clone(),
+            status: MsgStatus::Note,
+        });
+        self.entries.insert(at.unwrap_or(self.entries.len()), note);
+        self.outbox.push(store::StoredMessage {
+            role: Role::User,
+            text,
+            status: MsgStatus::Note,
+            engine: self.request_engine.clone(),
+            model: (!self.request_model.is_empty()).then(|| self.request_model.clone()),
+            github_read: false,
+        });
+    }
+
     /// Takes every queued text as one, oldest first, joined by a blank line.
     pub fn take_queued(&mut self) -> Option<String> {
         if self.queued.is_empty() {
@@ -1873,14 +1977,7 @@ impl ChatState {
         // error before any text) stays in the transcript but is not sent:
         // the engine never gets two user messages in a row.
         let all: Vec<&Msg> = self.messages().collect();
-        let sendable = sendable_indices(&all);
-        let history: Vec<ChatMessage> = sendable
-            .iter()
-            .map(|&i| ChatMessage {
-                role: all[i].role,
-                content: all[i].text.clone(),
-            })
-            .collect();
+        let (sendable, history) = sendable_history(&all);
         // The memory block shares the history budget: its size comes off what
         // the history may take, and the newest message is kept whole whatever
         // is left. Only an adapter that carries it gets the block, and only
@@ -2141,6 +2238,10 @@ impl ChatState {
             }
             // The app tracks it before `apply`, so a stale event blocks too.
             StreamEvent::GithubStarted => Follow::Nothing,
+            StreamEvent::NoteTaken(text) => {
+                self.note_taken(text);
+                Follow::Nothing
+            }
             StreamEvent::ThinkingDelta(text) => {
                 if self.push_thinking(&text, now) {
                     self.generation += 1;

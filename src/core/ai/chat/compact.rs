@@ -16,7 +16,7 @@ use super::{
         Availability, ChatMessage, ChatRequest, Context, Role, StreamEvent, Tools, build_context,
         build_context_tokens, history_chars,
     },
-    sendable_indices,
+    sendable_history,
     summary::COLLECT_CAP,
     usage::SideRun,
 };
@@ -184,14 +184,7 @@ impl ChatState {
     /// transcript index of each and the transcript length.
     fn sendable_history(&self) -> (Vec<usize>, Vec<ChatMessage>, usize) {
         let all: Vec<&super::Msg> = self.messages().collect();
-        let indices = sendable_indices(&all);
-        let history = indices
-            .iter()
-            .map(|&i| ChatMessage {
-                role: all[i].role,
-                content: all[i].text.clone(),
-            })
-            .collect();
+        let (indices, history) = sendable_history(&all);
         (indices, history, all.len())
     }
 
@@ -335,7 +328,8 @@ impl ChatState {
             | StreamEvent::ToolCall { .. }
             | StreamEvent::ToolResult { .. }
             | StreamEvent::ExternalTools(_)
-            | StreamEvent::GithubStarted => {}
+            | StreamEvent::GithubStarted
+            | StreamEvent::NoteTaken(_) => {}
         }
         Follow::Nothing
     }

@@ -356,3 +356,99 @@ fn the_cap_after_a_refused_send_marks_the_answer_truncated() {
     assert_eq!(text.len(), ANSWER_CAP);
     assert!(text.starts_with("one "));
 }
+
+// A note the turn took between tool rounds (chat-turn-input, PR2) ------------
+
+fn note(text: &str) -> StreamEvent {
+    StreamEvent::NoteTaken(text.into())
+}
+
+/// The role, text and status of each stored message, in store order.
+fn stored(state: &ChatState) -> Vec<(Role, String, MsgStatus)> {
+    state
+        .outbox
+        .iter()
+        .map(|m| (m.role, m.text.clone(), m.status))
+        .collect()
+}
+
+// Spec (chat-pane delta, Delivered between tool rounds).
+#[test]
+fn a_note_taken_while_streaming_goes_before_the_answer_and_leaves_the_queue() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "q");
+    state.apply(turn, delta("Let me look. "));
+    assert!(state.queue("use the staging db"));
+    state.apply(turn, note("use the staging db"));
+    assert!(state.queued().is_empty());
+    // The answer goes on in the same entry, after the note.
+    state.apply(turn, delta("Done."));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+    let user = |text: &str, status| (Role::User, text.to_owned(), status);
+    let expected = [
+        user("q", MsgStatus::Complete),
+        user("use the staging db", MsgStatus::Note),
+        (
+            Role::Assistant,
+            "Let me look. Done.".to_owned(),
+            MsgStatus::Complete,
+        ),
+    ];
+    assert_eq!(texts(&state), expected);
+    // Stored before the answer.
+    assert_eq!(stored(&state), expected);
+}
+
+#[test]
+fn a_note_taken_before_any_answer_text_goes_last() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "q");
+    state.queue("x");
+    state.apply(turn, note("x"));
+    assert_eq!(state.phase(), Phase::Waiting { slow: false });
+    state.apply(turn, delta("ok"));
+    assert_eq!(
+        texts(&state),
+        [
+            (Role::User, "q".to_owned(), MsgStatus::Complete),
+            (Role::User, "x".to_owned(), MsgStatus::Note),
+            (Role::Assistant, "ok".to_owned(), MsgStatus::Complete),
+        ]
+    );
+}
+
+#[test]
+fn a_note_removes_the_queued_texts_it_joins_and_nothing_else() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "q");
+    for text in ["a", "b", "c"] {
+        state.queue(text);
+    }
+    state.apply(turn, note("a\n\nb"));
+    assert_eq!(state.queued(), ["c"]);
+    // A text that is no prefix of the queue removes nothing.
+    state.apply(turn, note("zzz"));
+    assert_eq!(state.queued(), ["c"]);
+}
+
+// The snapshot of the queue the running turn may take: it changes only when
+// the queue does, and is never for an idle pane.
+#[test]
+fn the_queue_snapshot_changes_with_the_queue_of_the_running_turn() {
+    let mut state = chat();
+    state.queue("early");
+    assert_eq!(state.notes_changed(), None, "idle: no turn to take it");
+    state.take_queued();
+    let (turn, _) = sent(&mut state, "q");
+    assert_eq!(state.notes_changed(), None);
+    state.queue("a");
+    assert_eq!(state.notes_changed(), Some((turn, Some("a".into()))));
+    assert_eq!(state.notes_changed(), None, "unchanged");
+    state.queue("b");
+    assert_eq!(state.notes_changed(), Some((turn, Some("a\n\nb".into()))));
+    state.pop_queued();
+    assert_eq!(state.notes_changed(), Some((turn, Some("a".into()))));
+    state.pop_queued();
+    assert_eq!(state.notes_changed(), Some((turn, None)));
+    assert_eq!(state.notes_changed(), None);
+}

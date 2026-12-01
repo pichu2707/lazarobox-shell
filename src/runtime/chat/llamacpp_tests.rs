@@ -886,3 +886,41 @@ async fn a_round_with_neither_timings_nor_usage_makes_the_turn_partial() {
     });
     assert_eq!(partial, Some(true), "{events:?}");
 }
+
+// A queued note between tool rounds (chat-turn-input, PR2) -------------------
+
+// The OpenAI wire takes the note like the Ollama one: a user message after
+// the round's tool message, and one `NoteTaken`.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_queued_note_follows_the_tool_message_on_the_openai_wire() {
+    let fake = fake(vec![
+        sse_call("find_dir", "{\"query\":\"curso\"}", Some("abc")),
+        sse_text("Found it"),
+    ])
+    .await;
+    let lab = lab(fake.port);
+    let notes = super::ollama::Notes::default();
+    notes.set(Some("use the staging db".into()));
+    let events = super::ollama::NOTES
+        .scope(notes.clone(), turn(&lab, fake.port, Profile::OpenAi, true))
+        .await;
+    let taken: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::NoteTaken(_)))
+        .collect();
+    assert_eq!(
+        taken,
+        [&StreamEvent::NoteTaken("use the staging db".into())]
+    );
+    assert!(!fake.bodies()[0].to_string().contains("staging"));
+    let messages = fake.bodies()[1]["messages"].as_array().unwrap().clone();
+    let n = messages.len();
+    assert_eq!(messages[n - 2]["role"], "tool");
+    assert_eq!(messages[n - 2]["tool_call_id"], "abc");
+    assert_eq!(
+        messages[n - 1],
+        json!({"role": "user", "content": "use the staging db"})
+    );
+    assert_eq!(notes.take(), None, "taken once");
+}

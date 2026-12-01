@@ -273,7 +273,7 @@ Esta sección y la tabla del prefijo de arriba son la **referencia única** de t
 
 | Tecla | Acción |
 | :--- | :--- |
-| `Enter` | Envía el mensaje. Con una respuesta en curso, el mensaje espera debajo como `queued › …` y se envía cuando la respuesta acaba; varios mensajes en cola van juntos como uno, separados por una línea en blanco, hasta 8000 caracteres en total (si no: `queue full: wait for the answer or press Esc`). Con el orquestador, sustituye a la continuación prevista de la ejecución |
+| `Enter` | Envía el mensaje. Con una respuesta en curso, el mensaje espera debajo como `queued › …` y se envía cuando la respuesta acaba; en una respuesta de Ollama o llama.cpp con herramientas llega antes al modelo, en la siguiente pausa entre llamadas a herramientas, y aparece como tu mensaje en ese punto de la conversación. Varios mensajes en cola van juntos como uno, separados por una línea en blanco, hasta 8000 caracteres en total (si no: `queue full: wait for the answer or press Esc`). Con el orquestador, sustituye a la continuación prevista de la ejecución |
 | `↑` | Con la caja del mensaje vacía: recupera el último mensaje en cola para editarlo (`Enter` lo vuelve a poner en cola, `Ctrl+U` lo descarta) |
 | `Alt+Enter` / `Ctrl+J` | Salto de línea en el mensaje |
 | `Ctrl+U` | Borra el mensaje |

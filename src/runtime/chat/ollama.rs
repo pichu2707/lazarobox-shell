@@ -7,7 +7,10 @@
 //! Tool messages live in the request bodies of one turn only: the turn's
 //! events carry text and tool rows, so the history never sees them.
 
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use futures::FutureExt;
 use tokio::sync::mpsc;
@@ -174,6 +177,29 @@ tokio::task_local! {
 /// The dispatch of the turn the current task runs, if it offers tools.
 pub fn current() -> Option<Arc<dyn Dispatch>> {
     DISPATCH.try_with(Arc::clone).ok()
+}
+
+/// The text the user queued while a turn runs, as the app last sent it
+/// (chat-turn-input): the turn's tool loop takes it between two rounds.
+/// Shared by the runtime, which replaces it, and the turn's task.
+#[derive(Clone, Default, Debug)]
+pub struct Notes(Arc<Mutex<Option<String>>>);
+
+impl Notes {
+    /// The queue is now `text` (`None` when it is empty).
+    pub fn set(&self, text: Option<String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text;
+    }
+
+    /// Takes the queued text, leaving the slot empty.
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+tokio::task_local! {
+    /// The queued text slot of the turn this task runs.
+    pub static NOTES: Notes;
 }
 
 /// One turn with tools: rounds of request, reply and tool calls until the
@@ -403,12 +429,30 @@ async fn rounds(
             exchanges,
             nudge: None,
         });
+        // What the user queued meanwhile goes after this round's results,
+        // in the next request (chat-turn-input).
+        if let Some(note) = take_note(&mut history) {
+            let _ = tx.send(StreamEvent::NoteTaken(note)).await;
+        }
     }
     if !tx.is_closed() {
         report(tx, usage, true).await;
         let _ = tx.send(StreamEvent::Notice(CAP_NOTICE.into())).await;
         let _ = tx.send(StreamEvent::Done(Finish::Stop)).await;
     }
+}
+
+/// Takes the text the user queued for this task's turn, if any, into the
+/// nudge of the last round: a user message after its tool results, after
+/// any nudge it already had. The text taken, for the app.
+fn take_note(history: &mut [ToolRound]) -> Option<String> {
+    let round = history.last_mut()?;
+    let note = NOTES.try_with(Notes::take).ok().flatten()?;
+    round.nudge = Some(match round.nudge.take() {
+        Some(nudge) => format!("{nudge}\n\n{note}"),
+        None => note.clone(),
+    });
+    Some(note)
 }
 
 /// Sends the turn's usage, if any request reported some. It goes before the

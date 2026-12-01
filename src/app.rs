@@ -528,6 +528,15 @@ pub enum Effect {
     /// Stop a pane's turn without blocking the loop: the socket is closed or
     /// the CLI's process group is killed.
     ChatCancel(PaneId),
+    /// The queue of chat `pane` changed while its turn `turn` runs
+    /// (chat-turn-input): `text` is the whole queue as one message, `None`
+    /// once it is empty. A local tool loop takes it between two tool rounds;
+    /// the runtime drops it for a turn that no longer runs.
+    ChatNotes {
+        pane: PaneId,
+        turn: u64,
+        text: Option<String>,
+    },
     /// The user's answer to the failure alert of the run of chat `pane`
     /// (agent-orchestrator, Failure stops the run), for run `run`. A run that
     /// ended, was replaced or is not halted any more drops it, and says so.
@@ -3624,6 +3633,9 @@ impl App {
         if finished {
             effects.extend(self.send_queued_or_continue(id));
         }
+        // A note the turn took, or a queue the turn end sent, changed the
+        // queue the running turn may take.
+        effects.extend(self.queue_notes(id));
         if finished {
             self.flush_undelegated(id, how == Ended::Done);
         }

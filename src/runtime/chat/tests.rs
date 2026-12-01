@@ -1173,3 +1173,63 @@ fn the_github_started_event_passes_the_pipe_once() {
     pipe.event(StreamEvent::Done(Finish::Stop));
     assert_eq!(pipe.event(StreamEvent::GithubStarted), []);
 }
+
+// The queue snapshot the app sends while a turn runs (chat-turn-input, PR2) --
+
+/// A runner that waits for `gate`, then answers with the text its turn's
+/// queue slot holds (`none` when empty).
+fn note_reader(gate: Arc<Notify>) -> Runner {
+    Arc::new(move |_request, tx| {
+        let gate = gate.clone();
+        Box::pin(async move {
+            gate.notified().await;
+            let note = super::ollama::NOTES
+                .try_with(super::ollama::Notes::take)
+                .ok()
+                .flatten();
+            let _ = tx.send(delta(note.as_deref().unwrap_or("none"))).await;
+            let _ = tx.send(done()).await;
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_reaches_its_running_turn_and_a_stale_one_is_dropped() {
+    let gate = Arc::new(Notify::new());
+    let (mut chats, mut rx) = chats(note_reader(gate.clone()));
+    chats.send(pane(1), 7, request(""));
+    chats.notes(pane(1), 6, Some("stale".into()));
+    chats.notes(pane(2), 7, Some("other pane".into()));
+    gate.notify_one();
+    assert_eq!(
+        turn_events(&mut rx).await,
+        vec![(pane(1), 7, delta("none")), (pane(1), 7, done())]
+    );
+    chats.send(pane(1), 8, request(""));
+    chats.notes(pane(1), 8, Some("a".into()));
+    // The newest snapshot wins: the queue changed again.
+    chats.notes(pane(1), 8, Some("a\n\nb".into()));
+    gate.notify_one();
+    assert_eq!(
+        turn_events(&mut rx).await,
+        vec![(pane(1), 8, delta("a\n\nb")), (pane(1), 8, done())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_and_a_background_run_drop_the_slot_with_the_turn() {
+    let gate = Arc::new(Notify::new());
+    let (mut chats, _rx) = chats(note_reader(gate));
+    chats.send(pane(1), 1, request(""));
+    assert!(chats.notes.contains_key(&pane(1)));
+    chats.cancel(pane(1));
+    assert!(!chats.notes.contains_key(&pane(1)), "cancel drops it");
+    chats.notes(pane(1), 1, Some("late".into()));
+    assert!(!chats.notes.contains_key(&pane(1)), "a late one makes none");
+    chats.send(pane(1), 2, request(""));
+    chats.send_background(pane(1), 3, request(""));
+    assert!(
+        !chats.notes.contains_key(&pane(1)),
+        "a background run replaces the turn"
+    );
+}
