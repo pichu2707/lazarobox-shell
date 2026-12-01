@@ -2087,7 +2087,64 @@ async fn a_note_queued_during_a_round_goes_as_a_user_message_after_its_tool_resu
         .iter()
         .position(|e| *e == StreamEvent::Delta("done".into()))
         .unwrap();
-    assert!(result < taken && taken < answer, "{events:?}");
+    // Said once the request that carries it was answered.
+    assert!(result < taken && answer < taken, "{events:?}");
+}
+
+// Review finding R4: a note whose request fails was never seen by the model,
+// so it is not reported taken: the app keeps it and sends it at turn end.
+#[tokio::test]
+async fn a_note_whose_request_fails_is_not_reported_taken() {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        status(500, "boom"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats
+        .notes(pane(1), 4, Some("use the staging db".into()));
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let events = finish(&mut lab.rx).await;
+    assert!(notes_taken(&events).is_empty(), "{events:?}");
+    assert!(
+        matches!(events.last(), Some(StreamEvent::Error(_))),
+        "{events:?}"
+    );
+}
+
+// A snapshot that still starts with a note the turn already delivered (the
+// app has not seen its NoteTaken yet) gives the model only the new text.
+#[tokio::test]
+async fn a_snapshot_with_a_delivered_note_in_front_sends_only_the_new_text() {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        calls("run_in_pane", json!({"command": "pwd"})),
+        text("done"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats.notes(pane(1), 4, Some("a".into()));
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    // The app queued `b` before it handled the NoteTaken of `a`.
+    lab.chats.notes(pane(1), 4, Some("a\n\nb".into()));
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    finish(&mut lab.rx).await;
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 3);
+    let users: Vec<String> = bodies[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(users.iter().filter(|u| *u == "a").count(), 1, "{users:?}");
+    assert_eq!(users.last().map(String::as_str), Some("b"), "{users:?}");
 }
 
 // Without a note (here a stale snapshot) the request is as before.

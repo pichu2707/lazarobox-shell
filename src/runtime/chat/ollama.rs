@@ -288,6 +288,11 @@ async fn rounds(
     let limit = max_rounds(request.families, row);
     // The usage of each request, folded into the one the turn reports.
     let mut usage = UsageFold::default();
+    // Notes the user queued that went into a request this turn, in order,
+    // and the last one while its request has not been answered yet: it is
+    // said taken only then, so one the model never saw stays queued.
+    let mut sent_notes: Vec<String> = Vec::new();
+    let mut unsaid: Option<String> = None;
     while requests < limit && !tx.is_closed() {
         let body = if offer {
             profile.body(&tooled, &history, true, row)
@@ -309,6 +314,12 @@ async fn rounds(
                 round(timeouts, port, path, &body, gap, hold, decoder, tx).await
             }
         };
+        // The model answered the request that carried the note: say it.
+        let answered =
+            matches!(reply.end, Some(Ok(_))) || !reply.text.is_empty() || !reply.calls.is_empty();
+        if answered && let Some(note) = unsaid.take() {
+            let _ = tx.send(StreamEvent::NoteTaken(note)).await;
+        }
         let finish = match reply.end {
             Some(Ok(finish)) => finish,
             // A model that rejects `tools` is asked again as plain text,
@@ -431,8 +442,9 @@ async fn rounds(
         });
         // What the user queued meanwhile goes after this round's results,
         // in the next request (chat-turn-input).
-        if let Some(note) = take_note(&mut history) {
-            let _ = tx.send(StreamEvent::NoteTaken(note)).await;
+        if let Some(note) = take_note(&mut history, &sent_notes) {
+            sent_notes.push(note.clone());
+            unsaid = Some(note);
         }
     }
     if !tx.is_closed() {
@@ -444,10 +456,13 @@ async fn rounds(
 
 /// Takes the text the user queued for this task's turn, if any, into the
 /// nudge of the last round: a user message after its tool results, after
-/// any nudge it already had. The text taken, for the app.
-fn take_note(history: &mut [ToolRound]) -> Option<String> {
+/// any nudge it already had. The text taken, for the app. A snapshot that
+/// still starts with notes already `sent` this turn (the app had not seen
+/// them taken yet) gives only what follows them.
+fn take_note(history: &mut [ToolRound], sent: &[String]) -> Option<String> {
     let round = history.last_mut()?;
     let note = NOTES.try_with(Notes::take).ok().flatten()?;
+    let note = unsent_part(&note, sent)?;
     round.nudge = Some(match round.nudge.take() {
         Some(nudge) => format!("{nudge}\n\n{note}"),
         None => note.clone(),
@@ -607,4 +622,20 @@ fn push_capped(buf: &mut String, part: &str, cap: usize) {
         cut -= 1;
     }
     buf.push_str(&part[..cut]);
+}
+
+/// What of `snapshot`, the joined queue, is not yet in `sent`: the queue the
+/// app holds can still start with any tail of the notes already sent, the
+/// ones whose NoteTaken it has not handled. None when nothing is new.
+fn unsent_part(snapshot: &str, sent: &[String]) -> Option<String> {
+    for start in 0..sent.len() {
+        let delivered = sent[start..].join("\n\n");
+        if snapshot == delivered {
+            return None;
+        }
+        if let Some(rest) = snapshot.strip_prefix(&format!("{delivered}\n\n")) {
+            return Some(rest.to_owned());
+        }
+    }
+    Some(snapshot.to_owned())
 }
