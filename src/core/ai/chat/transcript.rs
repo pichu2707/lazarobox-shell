@@ -37,6 +37,9 @@ pub enum LineKind {
     Hint,
     /// The usage line under an answer: dim, not a warning.
     Usage,
+    /// A text the user sent while a turn ran, waiting to be delivered
+    /// (chat-turn-input). It is drawn, never stored, yanked or sent.
+    Queued,
     Blank,
 }
 
@@ -76,6 +79,8 @@ pub const USER_PREFIX: &str = "› ";
 pub const TOOL_PREFIX: &str = "» ";
 /// In front of a system line.
 pub const SYSTEM_PREFIX: &str = "• ";
+/// In front of the first row of a queued text.
+pub const QUEUED_PREFIX: &str = "queued › ";
 
 /// The rows of the transcript of `chat` at `width` columns.
 pub fn build(chat: &ChatState, width: usize) -> Vec<Line> {
@@ -128,6 +133,13 @@ pub fn layout(chat: &ChatState, width: usize) -> (Vec<Line>, Vec<usize>) {
             out.push(blank());
         }
         push_wrapped(&mut out, LineKind::Waiting, "", "", &text, width);
+    }
+    // Texts sent while the turn runs wait under it, oldest first.
+    for text in chat.queued() {
+        if !out.is_empty() {
+            out.push(blank());
+        }
+        push_wrapped(&mut out, LineKind::Queued, QUEUED_PREFIX, "  ", text, width);
     }
     (out, starts)
 }

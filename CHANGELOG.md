@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **You can write to the chat while it answers.** `Enter` during a response no longer refuses with `still answering: wait for it or press Esc to cancel`: the message waits under the response as `queued › …` and is sent when the response ends. Several queued messages go as one, `↑` with an empty message box takes the last one back to edit, and `Esc` / `Ctrl+C` cancel the response and put the queue back in the message box. With the orchestrator, a queued message replaces the run's planned continuation. Delivery inside the same turn (between tool calls) comes later.
+
 ### Fixed
 
 - **A local answer cut at the output limit is no longer cut silently.** When an Ollama or llama.cpp turn with tools ends because the model hit its output limit (`done_reason: "length"`), lazarobox asks it once, in the same turn, to continue exactly where it stopped (`answer cut by length: asking the model to continue`). If that reply is cut too, or the turn has no request left, it stops with `answer cut by length: switch model or raise the context window`. It never retries the same step unchanged. Turns without tools and CLI or cloud engines are not covered yet.

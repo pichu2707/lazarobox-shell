@@ -398,6 +398,9 @@ pub struct ChatState {
     phase: Phase,
     turn: u64,
     composer: Composer,
+    /// Texts the user sent while a turn ran, oldest first (chat-turn-input).
+    /// They reach no history and no store until they are sent.
+    queued: Vec<String>,
     /// When the stream in flight was sent.
     started: Option<Instant>,
     /// When the clock of the request in flight started, as its `Slow` event
@@ -632,6 +635,7 @@ impl ChatState {
             phase: Phase::Idle,
             turn: 0,
             composer: Composer::new(),
+            queued: Vec::new(),
             started: None,
             wait_since: None,
             idle_from: None,
@@ -1491,6 +1495,52 @@ impl ChatState {
         &mut self.composer
     }
 
+    /// The texts the user sent while a turn ran, oldest first.
+    pub fn queued(&self) -> &[String] {
+        &self.queued
+    }
+
+    /// Queues `text` (its trailing whitespace dropped) to go when it can; a
+    /// blank text is not queued. Whether it was queued.
+    pub fn queue(&mut self, text: &str) -> bool {
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.queued.push(text.to_owned());
+        self.generation += 1;
+        true
+    }
+
+    /// The characters of the queue once joined with `extra` after it (a
+    /// blank line between each), as the composer would hold them.
+    pub fn queued_chars_with(&self, extra: &str) -> usize {
+        let parts = self
+            .queued
+            .iter()
+            .map(String::as_str)
+            .chain(Some(extra).filter(|e| !e.is_empty()));
+        let (count, chars) =
+            parts.fold((0usize, 0usize), |(n, c), p| (n + 1, c + p.chars().count()));
+        chars + 2 * count.saturating_sub(1)
+    }
+
+    /// Takes the newest queued text back out of the queue.
+    pub fn pop_queued(&mut self) -> Option<String> {
+        let text = self.queued.pop()?;
+        self.generation += 1;
+        Some(text)
+    }
+
+    /// Takes every queued text as one, oldest first, joined by a blank line.
+    pub fn take_queued(&mut self) -> Option<String> {
+        if self.queued.is_empty() {
+            return None;
+        }
+        self.generation += 1;
+        Some(std::mem::take(&mut self.queued).join("\n\n"))
+    }
+
     /// The rows the composer takes in a pane `width` x `height`: what its text
     /// needs, up to 5, and never the last row left to the transcript (unless
     /// the pane has one row only).
@@ -1966,7 +2016,7 @@ impl ChatState {
     }
 
     /// Adds a system line unless the transcript already ends with it.
-    fn push_system_once(&mut self, line: &str) {
+    pub(crate) fn push_system_once(&mut self, line: &str) {
         let entry = Entry::System(line.to_owned());
         if self.entries.last() != Some(&entry) {
             self.entries.push(entry);

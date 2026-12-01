@@ -16,11 +16,11 @@ Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime chang
 
 ## 1. PR1: queue and turn-end delivery
 
-- [ ] 1.1 RED: `a_send_while_streaming_is_queued` replaces `a_send_while_streaming_is_refused_with_a_system_line` (`src/core/ai/chat/stream_tests.rs:10`); `repeated_refusals_do_not_stack_system_lines` and `a_refused_send_leaves_the_turn_message_last_among_the_messages` (`state_tests.rs:286`, `:321`) are rewritten for the queue.
-- [ ] 1.2 Queue on `ChatState`, `SendOutcome::Queued` in `send_in` (`mod.rs:1799`), `BUSY` removed; `chat_submit` clears the composer on `Queued` (`src/app/chat.rs:707`).
-- [ ] 1.3 RED, then `LineKind::Queued` drawn after the entries (`transcript.rs:126-131`), styled in `src/ui/components/chat.rs`; `a_refused_send_keeps_the_scroll` (`transcript/tests.rs:542`) kept for a queued send.
-- [ ] 1.4 RED, then delivery at turn end in `App::on_chat` (`src/app.rs:3566`), in the order decided in 0.1 against `take_continue` and compaction.
-- [ ] 1.5 Edit/drop and Esc behaviour as decided in 0.1, with RED tests through `on_chat_key`.
+- [x] 1.1 RED: `a_send_while_streaming_is_queued` (`src/app/app_tests/chat_queue.rs`) replaces the app test `a_send_while_streaming_is_refused_and_keeps_the_text`. The state's own `send` keeps refusing with `BUSY` (internal senders: delegate ask, resume, typed run notes, `app.rs:2013` never queue), so the core refusal tests stay as they are.
+- [x] 1.2 Queue on `ChatState`, `SendOutcome::Queued` in `send_in` (`mod.rs:1799`), `BUSY` removed; `chat_submit` clears the composer on `Queued` (`src/app/chat.rs:707`).
+- [x] 1.3 RED, then `LineKind::Queued` drawn after the entries (`transcript.rs:126-131`), styled in `src/ui/components/chat.rs`; `a_refused_send_keeps_the_scroll` (`transcript/tests.rs:542`) kept for a queued send.
+- [x] 1.4 RED, then delivery at turn end in `App::on_chat` (`src/app.rs:3566`), in the order decided in 0.1 against `take_continue` and compaction.
+- [x] 1.5 Edit/drop and Esc behaviour as decided in 0.1, with RED tests through `on_chat_key`.
 
 ## 2. PR2: local tool loop
 
@@ -37,5 +37,5 @@ Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime chang
 
 ## 4. PR4: docs and archive
 
-- [ ] 4.1 README and README.es (chat section), CHANGELOG `[Unreleased]`, key help if 0.1 adds a key.
+- [ ] 4.1 README and README.es (chat section), CHANGELOG `[Unreleased]`, key help if 0.1 adds a key. (PR1 already updates the chat key table and CHANGELOG for the queue, `↑` and Esc.)
 - [ ] 4.2 Sync `openspec/specs/chat-pane`, `chat-engines` (and `modal-input` if touched), archive the change.

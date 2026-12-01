@@ -3619,15 +3619,10 @@ impl App {
         if llamacpp_failed {
             effects.extend(self.request_detection());
         }
-        // A continuation that came before this turn's end starts now (S4).
-        if finished
-            && let Some(next) = self
-                .panes
-                .get_mut(&id)
-                .and_then(PaneState::chat_mut)
-                .and_then(ChatState::take_continue)
-        {
-            effects.extend(self.start_continuation(id, next));
+        // A continuation that came before this turn's end starts now (S4),
+        // unless the user queued a message: that goes instead.
+        if finished {
+            effects.extend(self.send_queued_or_continue(id));
         }
         if finished {
             self.flush_undelegated(id, how == Ended::Done);
@@ -9470,6 +9465,8 @@ mod app_tests {
 
     /// The live chat pane (ai-chat C8).
     mod chat_live;
+    /// Text sent while a turn runs waits in a queue (chat-turn-input).
+    mod chat_queue;
 
     /// Run in pane: the confirm that types a chat's shell block.
     mod run_pane;
