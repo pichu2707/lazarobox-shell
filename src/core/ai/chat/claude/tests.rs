@@ -853,3 +853,66 @@ fn the_cli_total_cost_still_wins_over_a_partial_model_cost() {
     let got = usages(&whole(&result_line("ok", extra)));
     assert_eq!(got[0].cost_micros, Some(500_000));
 }
+
+/// A user line as claude 2.1.333 echoes one it read on stdin.
+fn replay_line(text: &str, parent: &str) -> String {
+    format!(
+        r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":{}}}]}},"parent_tool_use_id":{parent},"session_id":"s","uuid":"u","timestamp":"t","isReplay":true}}"#,
+        serde_json::to_string(text).unwrap()
+    ) + "\n"
+}
+
+// Spec (chat-turn-input, S4): claude echoes each user message it takes from
+// stdin; the decoder hands the text on, in order, and the turn goes on.
+#[test]
+fn a_replayed_user_message_is_handed_on_with_its_text() {
+    let stream = format!(
+        "{}{}{}{}{}",
+        replay_line("the conversation", "null"),
+        text_line("one"),
+        replay_line("use the staging db\nnot prod", "null"),
+        text_line(" two"),
+        result_line("one two", ""),
+    );
+    let events = whole(&stream);
+    let notes: Vec<&StreamEvent> = events
+        .iter()
+        .filter(|e| matches!(e, StreamEvent::NoteTaken(_)))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            &StreamEvent::NoteTaken("the conversation".into()),
+            &StreamEvent::NoteTaken("use the staging db\nnot prod".into()),
+        ]
+    );
+    assert_eq!(answer(&events), "one two");
+    assert_eq!(events.last(), Some(&done()));
+}
+
+#[test]
+fn a_tool_result_or_a_sub_agents_user_message_is_no_replay() {
+    let tool_result = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"parent_tool_use_id":null}"#;
+    let not_replay = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"x"}]},"parent_tool_use_id":null}"#;
+    let stream = format!(
+        "{tool_result}\n{not_replay}\n{}{}{}",
+        replay_line("sub", "\"toolu_1\""),
+        text_line("hi"),
+        result_line("hi", ""),
+    );
+    assert_eq!(whole(&stream), [delta("hi"), done()]);
+}
+
+#[test]
+fn a_user_line_is_the_stream_json_input_claude_reads() {
+    let line = user_line("a \"b\"\nc");
+    assert_eq!(line.last(), Some(&b'\n'));
+    assert_eq!(line.iter().filter(|b| **b == b'\n').count(), 1);
+    let value: Value = serde_json::from_slice(&line).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "a \"b\"\nc"},
+        ]}})
+    );
+}

@@ -19,10 +19,17 @@
 //! - a `rate_limit_event` that was `rejected` is kept as text (`(limit window:
 //!   X)`) and added to the failure the turn ends with, or to the one a stream
 //!   that ends with no result gets, so the orchestrator can classify it (S2).
+//! - a `user` line with `isReplay: true` is a user message claude read on
+//!   stdin (`--input-format stream-json --replay-user-messages`, a wired turn
+//!   only) and echoes when it takes it into the turn: the conversation first,
+//!   then each queued note at the pause between tool calls where the model
+//!   gets it (claude 2.1.333). It comes out as `NoteTaken` with its text; the
+//!   runtime tells the conversation from a note. A `user` line that is not a
+//!   replay (a tool result) and a sub-agent's add nothing.
 //! - `system` and any unknown type are ignored, and so is
 //!   any line that does not start with `{` (stray stdout text).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::engine::{ChatError, Finish, StreamEvent};
 use super::stream::{
@@ -104,6 +111,37 @@ fn started_foreign_tool(value: &Value, wired: bool) -> bool {
         _ => return false,
     };
     blocks.into_iter().any(|block| foreign_block(block, wired))
+}
+
+/// One user message of claude's stream-json input, newline-ended: what a
+/// wired turn writes on stdin, the conversation first and each note after.
+pub fn user_line(text: &str) -> Vec<u8> {
+    let message = json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+    });
+    let mut line = message.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// The text of a user message claude echoes from its stdin, if `value` is one
+/// of this chat's (not a sub-agent's).
+fn replayed(value: &Value) -> Option<String> {
+    if value["isReplay"].as_bool() != Some(true) || !value["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    match &value["message"]["content"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|b| b["type"].as_str() == Some("text"))
+                .filter_map(|b| b["text"].as_str())
+                .collect(),
+        ),
+        _ => None,
+    }
 }
 
 /// What a `result` line reports a turn used, if anything. `modelUsage` has
@@ -250,6 +288,10 @@ impl ClaudeDecoder {
         match value["type"].as_str() {
             Some("stream_event") => self.stream_event(&value),
             Some("result") => self.result(&value),
+            Some("user") => replayed(&value)
+                .map(StreamEvent::NoteTaken)
+                .into_iter()
+                .collect(),
             Some("rate_limit_event") => {
                 // An event of another shape does not clear a rejected limit.
                 self.limit = rejected_limit(&value).or(self.limit.take());

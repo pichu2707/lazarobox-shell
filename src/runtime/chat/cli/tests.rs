@@ -3306,6 +3306,7 @@ fn gemini_job_with_modes(lab: &Lab) -> Job {
     job.tools = Some(Box::new(crate::core::ai::chat::adapters::ToolsText {
         args: with_mode("default"),
         stdin: b"hi".to_vec(),
+        notes: false,
     }));
     job
 }
@@ -4734,4 +4735,207 @@ fn check_install_is_ok_for_a_closed_binary_and_names_the_fix_otherwise() {
     }
     let gone = check_install(&dir.join("missing"), None).unwrap_err();
     assert!(gone.starts_with("tools would be off: "), "{gone}");
+}
+
+// --- chat-turn-input (S4): a wired claude turn takes queued notes mid-turn ---
+
+/// Echoes the line in `$1` as claude does a user message it took from stdin.
+const ECHO: &str = r#"
+echo_user() { printf '%s\n' "$1" | sed 's/^{/{"isReplay":true,"parent_tool_use_id":null,/'; }
+echo $$ > "$REC/pid"
+"#;
+const ANSWER_OK: &str = r#"printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}},"parent_tool_use_id":null}'"#;
+const RESULT_OK: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn"}'"#;
+
+const NOTE: &str = "use the staging db";
+
+/// A wired claude job as the adapter builds it: the stream-json input flags
+/// after the argv and the conversation as the first user message.
+fn claude_notes_job(lab: &Lab) -> Job {
+    use crate::core::ai::chat::adapters::{CLAUDE_NOTES_ARGS, ToolsText};
+    let mut job = claude_job(lab, true);
+    let mut args = job.args.clone();
+    args.extend(CLAUDE_NOTES_ARGS.map(str::to_owned));
+    job.tools = Some(Box::new(ToolsText {
+        args,
+        stdin: user_line("hi"),
+        notes: true,
+    }));
+    job
+}
+
+fn user_line(text: &str) -> Vec<u8> {
+    crate::core::ai::chat::claude::user_line(text)
+}
+
+/// One turn of `job` while the user has `queued` text, through the slot the
+/// runtime fills from the app's snapshots.
+async fn run_with_note(env: &CliEnv, job: Job, queued: Option<&str>) -> Vec<StreamEvent> {
+    let notes = super::super::ollama::Notes::default();
+    notes.set(queued.map(str::to_owned));
+    super::super::ollama::NOTES
+        .scope(notes, run_job(env, job))
+        .await
+}
+
+fn wired_env(lab: &Lab) -> CliEnv {
+    let shim = trusted_shim(lab);
+    let mut env = with_shim(lab, lab.env(), shim.to_str().unwrap());
+    env.grace = Duration::from_secs(10);
+    env
+}
+
+fn line_of(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[tokio::test]
+async fn a_note_claude_takes_mid_turn_is_said_taken_once_and_stdin_closes_at_the_result() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+printf '%s\0' "$@" > "$REC/args"
+IFS= read -r first; printf '%s\n' "$first" > "$REC/first"; echo_user "$first"
+IFS= read -r note; printf '%s\n' "$note" > "$REC/note"; echo_user "$note"
+{ANSWER_OK}
+{RESULT_OK}
+cat > "$REC/after"; echo eof > "$REC/eof""#
+    ));
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(NOTE)).await;
+    // The conversation's echo is not a note; the note is said taken once,
+    // when the model answers, before the end.
+    assert_eq!(
+        events,
+        [
+            StreamEvent::NoteTaken(NOTE.into()),
+            StreamEvent::Delta("ok".into()),
+            StreamEvent::Done(Finish::Stop),
+        ]
+    );
+    let args = lab.args();
+    let n = args.len();
+    assert_eq!(
+        args[n - 6..n - 3],
+        ["--input-format", "stream-json", "--replay-user-messages"],
+        "{args:?}"
+    );
+    assert_eq!(lab.recorded("first"), line_of(&user_line("hi")));
+    assert_eq!(lab.recorded("note"), line_of(&user_line(NOTE)));
+    // stdin closed at the result: claude saw EOF, nothing more came, and it
+    // exited by itself.
+    assert_eq!(lab.recorded("eof").trim(), "eof");
+    assert_eq!(lab.recorded("after"), "");
+}
+
+#[tokio::test]
+async fn a_note_claude_never_took_is_not_said_taken_and_the_process_stops_at_once() {
+    let lab = lab();
+    // claude read the note but the turn ended before a pause: a real claude
+    // would now run it as a second turn.
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+IFS= read -r note; printf '%s\n' "$note" > "$REC/note"
+{ANSWER_OK}
+{RESULT_OK}
+cat > /dev/null
+sleep 300"#
+    ));
+    let started = Instant::now();
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(NOTE)).await;
+    assert_eq!(
+        events,
+        [
+            StreamEvent::Delta("ok".into()),
+            StreamEvent::Done(Finish::Stop)
+        ]
+    );
+    assert_eq!(lab.recorded("note"), line_of(&user_line(NOTE)));
+    // No exit grace (10 s here): the group is stopped at the result.
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(wait_gone(pid_of(&lab, "pid")).await);
+}
+
+#[tokio::test]
+async fn a_note_taken_in_a_turn_that_fails_is_not_said_taken() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+IFS= read -r note; echo_user "$note"
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":true,"result":"API Error: 500"}}'"#
+    ));
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(NOTE)).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::NoteTaken(_))),
+        "{events:?}"
+    );
+    assert!(failure(&events).contains("API Error: 500"), "{events:?}");
+}
+
+#[tokio::test]
+async fn a_turn_with_nothing_queued_writes_only_the_conversation() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+{ANSWER_OK}
+{RESULT_OK}
+cat > "$REC/after""#
+    ));
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), None).await;
+    assert_eq!(
+        events,
+        [
+            StreamEvent::Delta("ok".into()),
+            StreamEvent::Done(Finish::Stop)
+        ]
+    );
+    assert_eq!(lab.recorded("after"), "");
+}
+
+// Task 3.3: a text-only claude turn keeps the plain transcript, closed at
+// once, whatever the user queues: the queue goes when the turn ends.
+#[tokio::test]
+async fn a_text_only_claude_turn_gets_no_note_and_its_stdin_closes_at_once() {
+    let lab = lab();
+    lab.claude(GOOD);
+    let events = run_with_note(&lab.env(), job(JailPolicy::Layered), Some(NOTE)).await;
+    let events: Vec<_> = events
+        .into_iter()
+        .filter(|e| !matches!(e, StreamEvent::Notice(_)))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            StreamEvent::Delta("hi".into()),
+            StreamEvent::Done(Finish::Stop)
+        ]
+    );
+    assert_eq!(lab.recorded("stdin"), "hi");
+}
+
+#[tokio::test]
+async fn a_claude_turn_that_falls_back_to_text_gets_the_plain_transcript() {
+    let lab = lab();
+    lab.claude(GOOD);
+    let mut env = wired_env(&lab);
+    env.shim = None;
+    let mut job = claude_notes_job(&lab);
+    job.stdin = b"hi".to_vec();
+    let events = run_with_note(&env, job, Some(NOTE)).await;
+    assert_eq!(events.last(), Some(&StreamEvent::Done(Finish::Stop)));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, StreamEvent::NoteTaken(_)))
+    );
+    assert_eq!(lab.recorded("stdin"), "hi");
+    assert!(lab.args().iter().all(|a| a != "--input-format"));
 }

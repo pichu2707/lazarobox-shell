@@ -1,0 +1,111 @@
+//! The text the user queues while a wired claude turn runs (chat-turn-input).
+//!
+//! claude runs with `--input-format stream-json --replay-user-messages`: it
+//! keeps reading user messages on stdin, takes each at the next pause between
+//! tool calls, and echoes it on stdout when it does (claude 2.1.333). So the
+//! turn writes the conversation, then each new note as one more user message,
+//! and says a note taken only once claude echoed it and the model answered.
+//! A note claude has not echoed when the turn ends was not taken: claude would
+//! run it as a second turn, so the runtime closes stdin at `result` and stops
+//! the process at once, and the note stays queued for the next turn.
+
+use std::{
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+
+use tokio::{io::AsyncWriteExt, process::ChildStdin};
+
+use super::super::ollama::{NOTES, Notes, unsent_part};
+use crate::core::ai::chat::claude::user_line;
+
+/// How often a turn looks for a new queued note.
+const POLL: Duration = Duration::from_millis(100);
+
+/// The notes of one turn whose CLI reads them on stdin.
+pub(super) struct Live {
+    /// The conversation, the first user message: its echo is not a note.
+    prompt: Vec<u8>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// claude echoed a first user message (the conversation, normally).
+    echoed: bool,
+    /// Every note written on stdin, in order.
+    written: Vec<String>,
+    /// How many of them claude echoed, in the same order.
+    taken: usize,
+    /// Notes taken that the model has not answered yet.
+    unsaid: Vec<String>,
+}
+
+impl Live {
+    /// `prompt` is the first stdin line: the conversation.
+    pub(super) fn new(prompt: &[u8]) -> Self {
+        Self {
+            prompt: prompt.to_vec(),
+            state: Mutex::default(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes the conversation, then each new note, until the turn drops it
+    /// (which closes stdin) or claude stops reading.
+    pub(super) async fn feed(&self, mut stdin: ChildStdin) {
+        if stdin.write_all(&self.prompt).await.is_err() {
+            return;
+        }
+        loop {
+            tokio::time::sleep(POLL).await;
+            if let Some(note) = self.next()
+                && stdin.write_all(&user_line(&note)).await.is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    /// The text queued since the last look that claude has not had: the
+    /// app's queue still starts with the notes written whose `NoteTaken` it
+    /// has not seen.
+    fn next(&self) -> Option<String> {
+        let (queued, seen) = NOTES.try_with(Notes::take_seen).ok().flatten()?;
+        let mut state = self.state();
+        let note = unsent_part(&queued, state.written.get(seen..).unwrap_or_default())?;
+        state.written.push(note.clone());
+        Some(note)
+    }
+
+    /// claude echoed a user message: the conversation once, first; then the
+    /// next note written, when it is that one.
+    pub(super) fn echoed(&self, text: &str) {
+        let mut state = self.state();
+        if !std::mem::replace(&mut state.echoed, true) && user_line(text) == self.prompt {
+            return;
+        }
+        if state
+            .written
+            .get(state.taken)
+            .is_some_and(|note| note == text)
+        {
+            state.taken += 1;
+            state.unsaid.push(text.to_owned());
+        }
+    }
+
+    /// The notes taken that the model has now answered: to say taken.
+    pub(super) fn answered(&self) -> Vec<String> {
+        std::mem::take(&mut self.state().unsaid)
+    }
+
+    /// A note was written that claude never took into the turn.
+    pub(super) fn untaken(&self) -> bool {
+        let state = self.state();
+        state.taken < state.written.len()
+    }
+}
