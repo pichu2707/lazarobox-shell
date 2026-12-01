@@ -53,7 +53,7 @@ fn command_lab(script: Script) -> Lab {
             ..m.with_tools(host, vec![sockets])
         }
     });
-    lab.tools = Some(tools);
+    lab._tools = Some(tools);
     lab
 }
 
@@ -63,7 +63,7 @@ fn command_lab(script: Script) -> Lab {
 async fn a_command_labs_toolchain_folder_goes_with_the_lab() {
     let lab = command_lab(Script::Held("done"));
     let tools = lab
-        .tools
+        ._tools
         .as_ref()
         .expect("a command lab holds its toolchain folder")
         .path()

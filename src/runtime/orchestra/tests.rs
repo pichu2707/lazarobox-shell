@@ -400,7 +400,7 @@ struct Lab {
     _link_dir: Option<tempfile::TempDir>,
     /// Holds the fake toolchain of a command lab, when there is one: it goes
     /// with the lab (#903).
-    tools: Option<tempfile::TempDir>,
+    _tools: Option<tempfile::TempDir>,
 }
 
 fn lab(script: Script) -> Lab {
@@ -434,7 +434,7 @@ fn lab_over(
         home,
         via,
         _link_dir: link_dir,
-        tools: None,
+        _tools: None,
     }
 }
 
