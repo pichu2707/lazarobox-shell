@@ -197,7 +197,9 @@ impl<'a> ChatView<'a> {
             LineKind::ReasoningHead => base.fg(theme.ai_purple),
             LineKind::Tool => base.fg(theme.info_blue),
             LineKind::ToolAlert => base.fg(theme.warning_orange),
-            LineKind::Hint => base.fg(theme.text_muted).add_modifier(Modifier::ITALIC),
+            LineKind::Hint | LineKind::Queued => {
+                base.fg(theme.text_muted).add_modifier(Modifier::ITALIC)
+            }
         }
     }
 

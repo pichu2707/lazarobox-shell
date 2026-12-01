@@ -331,14 +331,6 @@ fn a_blank_send_does_nothing() {
 }
 
 #[test]
-fn a_send_while_streaming_is_refused_and_keeps_the_text() {
-    let (mut a, _) = streaming();
-    type_text(&mut a, "next");
-    assert_eq!(a.update(plain(KeyCode::Enter)), vec![]);
-    assert_eq!(composer(&a), "next");
-}
-
-#[test]
 fn ctrl_u_clears_the_composer() {
     let mut a = ready_app();
     type_text(&mut a, "draft");

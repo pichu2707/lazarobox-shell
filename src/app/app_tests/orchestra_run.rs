@@ -675,6 +675,29 @@ fn a_continuation_arriving_before_the_turn_ends_starts_when_it_does() {
     assert_eq!(composer(&a), "my draft");
 }
 
+// Spec (chat-turn-input, owner decision 4): a queued message wins over the
+// planned continuation: the run's next turn carries the user's words, not
+// the ledger text.
+#[test]
+fn a_queued_message_replaces_the_continuation_text() {
+    let (mut a, turn) = running();
+    a.update(event(row(RUN, 1, WorkerStatus::Running)));
+    a.update(event(OrchestraEvent::Continue(next_turn(2))));
+    type_text(&mut a, "stop here");
+    a.update(plain(KeyCode::Enter));
+    let effects = a.update(finish(turn));
+    let (request, orch) = attaches(&effects).expect("the run's next turn");
+    assert_eq!(orch.attach, Some(RUN));
+    let last = request.messages.last().map(|m| m.content.as_str());
+    assert_eq!(last, Some("stop here"));
+    assert!(
+        !request.messages.iter().any(|m| m.content == "LEDGER-TEXT"),
+        "the ledger text is not sent"
+    );
+    assert!(chat_of(&a).queued().is_empty());
+    assert_eq!(composer(&a), "");
+}
+
 #[test]
 fn a_continuation_arriving_after_the_turn_ended_starts_at_once() {
     let (mut a, turn) = running();

@@ -15,7 +15,7 @@ use crate::core::ai::chat::{
     usage_view::{Billing, today_segment},
     yank,
 };
-use crate::core::ai::{config::ToolToggle, window::ollama_num_ctx};
+use crate::core::ai::{config::ToolToggle, orchestra::event::Continuation, window::ollama_num_ctx};
 
 /// What the last store answer said about the local day: the status segment's
 /// figures. They come from the store thread, so drawing never reads SQLite.
@@ -387,6 +387,7 @@ impl App {
             (KeyCode::Up, KeyModifiers::ALT) => {
                 one_shot(|app, id| app.select_worker(id, false), self)
             }
+            (KeyCode::Up, KeyModifiers::NONE) => one_shot(App::chat_unqueue, self),
             (KeyCode::Char('y'), KeyModifiers::CONTROL) => {
                 one_shot(|app, _| app.chat_yank(false), self)
             }
@@ -572,6 +573,16 @@ impl App {
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
+        // While a turn runs the text waits in the queue and goes when the
+        // turn ends (chat-turn-input). A summary that holds the stream slot
+        // is not a turn of the conversation: the send is refused as before.
+        if chat.phase() != Phase::Idle && !chat.summarizing() {
+            if chat.queue(&text) {
+                chat.composer_mut().clear();
+                self.dirty = true;
+            }
+            return Vec::new();
+        }
         if availability == Availability::Checking || chat.prompt().is_none() {
             if !text.trim().is_empty() {
                 self.drop_parked_send(id);
@@ -803,7 +814,73 @@ impl App {
         } else if run {
             effects.push(Effect::ChatCancel(id));
         }
+        // Nothing typed is lost and nothing goes unasked: the queue comes
+        // back to the composer.
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+            && let Some(queued) = chat.take_queued()
+        {
+            let draft = chat.composer().text();
+            set_composer(chat, &join_texts(&queued, &draft));
+        }
         (effects, turn, engine)
+    }
+
+    /// Up with an empty composer takes the newest queued text back to edit:
+    /// Enter queues it again, clearing it drops it.
+    pub(super) fn chat_unqueue(&mut self, id: PaneId) -> Vec<Effect> {
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        if !chat.composer().text().is_empty() {
+            return Vec::new();
+        }
+        if let Some(text) = chat.pop_queued() {
+            set_composer(chat, &text);
+            self.dirty = true;
+        }
+        Vec::new()
+    }
+
+    /// The turn of pane `id` ended: its queued text goes as the next turn. A
+    /// continuation of the run that was due gives way to it: the run's next
+    /// turn carries the user's words instead of the ledger text. Without a
+    /// queue the continuation starts as before. A draft in the composer is
+    /// kept; a queued text that could not go comes back in front of it.
+    pub(super) fn send_queued_or_continue(&mut self, id: PaneId) -> Vec<Effect> {
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        let next = chat.take_continue();
+        let Some(text) = chat.take_queued() else {
+            return next.map_or_else(Vec::new, |next| self.start_continuation(id, next));
+        };
+        let draft = chat.composer().text();
+        let effects = match next {
+            Some(next) => self.start_continuation(
+                id,
+                Continuation {
+                    text: text.clone(),
+                    ..next
+                },
+            ),
+            None => {
+                let availability = self.turn_availability(id);
+                self.send_text(id, &text, &availability)
+            }
+        };
+        let went = effects
+            .iter()
+            .any(|e| matches!(e, Effect::ChatSend { .. } | Effect::OrchestrateSend { .. }));
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            let kept = if went {
+                draft
+            } else {
+                join_texts(&text, &draft)
+            };
+            set_composer(chat, &kept);
+        }
+        self.dirty = true;
+        effects
     }
 
     /// Ctrl+Y (the last answer) and Ctrl+B (its last code block), from the
@@ -880,4 +957,20 @@ impl App {
         }
         Vec::new()
     }
+}
+
+/// `first` then `second`, a blank line between them when both have text.
+fn join_texts(first: &str, second: &str) -> String {
+    match (first.is_empty(), second.is_empty()) {
+        (_, true) => first.to_owned(),
+        (true, false) => second.to_owned(),
+        (false, false) => format!("{first}\n\n{second}"),
+    }
+}
+
+/// Replaces the composer text of `chat` with `text`.
+fn set_composer(chat: &mut ChatState, text: &str) {
+    let composer = chat.composer_mut();
+    composer.clear();
+    composer.paste(text);
 }

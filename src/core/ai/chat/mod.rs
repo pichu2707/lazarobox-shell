@@ -398,6 +398,9 @@ pub struct ChatState {
     phase: Phase,
     turn: u64,
     composer: Composer,
+    /// Texts the user sent while a turn ran, oldest first (chat-turn-input).
+    /// They reach no history and no store until they are sent.
+    queued: Vec<String>,
     /// When the stream in flight was sent.
     started: Option<Instant>,
     /// When the clock of the request in flight started, as its `Slow` event
@@ -632,6 +635,7 @@ impl ChatState {
             phase: Phase::Idle,
             turn: 0,
             composer: Composer::new(),
+            queued: Vec::new(),
             started: None,
             wait_since: None,
             idle_from: None,
@@ -1489,6 +1493,39 @@ impl ChatState {
 
     pub fn composer_mut(&mut self) -> &mut Composer {
         &mut self.composer
+    }
+
+    /// The texts the user sent while a turn ran, oldest first.
+    pub fn queued(&self) -> &[String] {
+        &self.queued
+    }
+
+    /// Queues `text` (its trailing whitespace dropped) to go when it can; a
+    /// blank text is not queued. Whether it was queued.
+    pub fn queue(&mut self, text: &str) -> bool {
+        let text = text.trim_end();
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.queued.push(text.to_owned());
+        self.generation += 1;
+        true
+    }
+
+    /// Takes the newest queued text back out of the queue.
+    pub fn pop_queued(&mut self) -> Option<String> {
+        let text = self.queued.pop()?;
+        self.generation += 1;
+        Some(text)
+    }
+
+    /// Takes every queued text as one, oldest first, joined by a blank line.
+    pub fn take_queued(&mut self) -> Option<String> {
+        if self.queued.is_empty() {
+            return None;
+        }
+        self.generation += 1;
+        Some(std::mem::take(&mut self.queued).join("\n\n"))
     }
 
     /// The rows the composer takes in a pane `width` x `height`: what its text

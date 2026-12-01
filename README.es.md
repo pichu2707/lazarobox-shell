@@ -273,10 +273,11 @@ Esta sección y la tabla del prefijo de arriba son la **referencia única** de t
 
 | Tecla | Acción |
 | :--- | :--- |
-| `Enter` | Envía el mensaje |
+| `Enter` | Envía el mensaje. Con una respuesta en curso, el mensaje espera debajo como `queued › …` y se envía cuando la respuesta acaba; varios mensajes en cola van juntos como uno, separados por una línea en blanco. Con el orquestador, sustituye a la continuación prevista de la ejecución |
+| `↑` | Con la caja del mensaje vacía: recupera el último mensaje en cola para editarlo (`Enter` lo vuelve a poner en cola, `Ctrl+U` lo descarta) |
 | `Alt+Enter` / `Ctrl+J` | Salto de línea en el mensaje |
 | `Ctrl+U` | Borra el mensaje |
-| `Esc` / `Ctrl+C` | Cancela la respuesta en curso; sin respuesta en curso no hacen nada |
+| `Esc` / `Ctrl+C` | Cancela la respuesta en curso y devuelve los mensajes en cola a la caja del mensaje; sin respuesta en curso no hacen nada |
 | `Ctrl+R` | Muestra u oculta el último bloque de razonamiento del modelo |
 | `Ctrl+Y` / `Ctrl+B` | Copia la última respuesta / su último bloque de código (OSC 52) |
 | `PageUp` / `PageDown` | Desplaza la conversación |

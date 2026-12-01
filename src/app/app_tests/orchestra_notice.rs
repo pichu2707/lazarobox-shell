@@ -112,6 +112,10 @@ fn keys_typed_into_a_message_never_answer_the_notice() {
     assert_eq!(composer(&a), "say yes", "`y` was typed, not taken");
     let effects = a.update(plain(KeyCode::Enter));
     assert!(!effects.contains(&acceptance()), "{effects:?}");
+    // The turn is still running: Enter queued the text (chat-turn-input).
+    assert_eq!(chat_of(&a).queued(), ["say yes".to_owned()]);
+    assert!(a.orch_notice(chat_id()), "Enter did not answer it");
+    type_text(&mut a, "more");
     a.update(plain(KeyCode::Esc));
     assert!(a.orch_notice(chat_id()), "still shown");
     assert!(!a.ai().orchestrator.acknowledged);
