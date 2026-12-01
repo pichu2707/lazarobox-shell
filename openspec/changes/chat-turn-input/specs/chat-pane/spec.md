@@ -1,0 +1,41 @@
+# Delta: chat-pane (chat-turn-input)
+
+## MODIFIED Requirements
+
+### Requirement: Composer
+The composer MUST accept typed characters, Backspace, Delete, Left, Right, Home and End, and insert a newline on the newline binding (see modal-input). A paste MUST be inserted as text and MUST NOT send the message. Control and format characters other than newline MUST be dropped on input and on paste, and CRLF MUST become a newline. The composer MUST hold at most 8000 characters; input beyond the cap is not accepted. Sending a message that is empty or only whitespace MUST do nothing. While a stream is running a send MUST NOT start a second stream: the composer text MUST move to the turn's queue, the composer MUST be cleared and the text MUST be drawn as a `queued` line after the transcript entries (see Requirement: Turn input queue). A guidance-blocked send MUST keep the composer text. A composer text whose first token is exactly `/cd` MUST be handled as the folder command and not sent to the model (see chat-folder); `/cd` is the only composer command, and any other text starting with `/` is a normal message. A command that is refused keeps the composer text.
+
+#### Scenario: Send while streaming is queued [auto]
+- GIVEN a stream running and the composer holding `next`
+- WHEN send is requested
+- THEN no second ChatSend is emitted, the composer is empty, no user message is appended and a `queued` line reads `next`
+
+## ADDED Requirements
+
+### Requirement: Turn input queue
+A queued text MUST NOT reach the history or the conversation store until it is delivered. It MUST be delivered at most once. When the running turn can take it (a local tool loop between tool rounds, or a claude turn with MCP tools before its `result` line), it MUST be delivered inside that turn and appear as a user message at that point. Otherwise it MUST be sent as the next turn when the running turn ends. Several queued texts MUST be delivered together as one user message, joined by a blank line, in the order typed. A user message delivered inside a turn MUST stay in the history of later turns.
+
+#### Scenario: Delivered between tool rounds [auto]
+- GIVEN a local engine turn with tools, a tool round running, and `use the staging db` queued
+- WHEN the round's tool results are sent back
+- THEN the request carries a `role: user` message `use the staging db` after the tool messages, the `queued` line is gone and a user message `use the staging db` shows in the transcript
+
+#### Scenario: Delivered at turn end [auto]
+- GIVEN a text-only turn streaming and `and in Spanish` queued
+- WHEN the turn ends
+- THEN one ChatSend is emitted for a user message `and in Spanish` and the queue is empty
+
+#### Scenario: Two queued texts go as one message [auto]
+- GIVEN a stream running with `a` and then `b` queued
+- WHEN the queue is delivered
+- THEN one user message reads `a`, blank line, `b`
+
+#### Scenario: A note delivered inside a turn stays in history [auto]
+- GIVEN a turn that took the note `x` between tool rounds and then ended with an answer
+- WHEN the next message is sent
+- THEN the history sent to the engine holds the first user message, then `x`, then the answer
+
+#### Scenario: Esc returns the queue to the composer [auto]
+- GIVEN a stream running, an empty composer and `later` queued
+- WHEN Esc cancels the turn
+- THEN the turn ends, nothing is sent, the queue is empty and the composer holds `later`
