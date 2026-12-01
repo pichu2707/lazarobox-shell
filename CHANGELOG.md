@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.46.0] - 2026-12-01
+
 ### Added
 
 - **Send a message while the chat is still answering.** You no longer have to wait for an answer to finish, or cancel it, to add a correction or a new idea: type it and press `Enter`, and it waits under the response as `queued › …`. Before, `Enter` during an answer was refused with `still answering: wait for it or press Esc to cancel`.
@@ -3346,7 +3348,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.45.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.46.0...HEAD
+[1.46.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.45.0...v1.46.0
 [1.45.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.1...v1.45.0
 [1.44.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.0...v1.44.1
 [1.44.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.43.0...v1.44.0
