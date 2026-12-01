@@ -2042,7 +2042,7 @@ async fn round_with_snapshot(turn_of: u64, snapshot: &str) -> (Vec<Value>, Vec<S
     let mut lab = lab(fake.port);
     lab.chats.send(pane(1), 4, ask(&lab, true));
     let (turn, id, _) = next_call(&mut lab.rx).await;
-    lab.chats.notes(pane(1), turn_of, Some(snapshot.into()));
+    lab.chats.notes(pane(1), turn_of, Some(snapshot.into()), 0);
     assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
     let events = finish(&mut lab.rx).await;
     let bodies = fake.bodies();
@@ -2104,7 +2104,7 @@ async fn a_note_whose_request_fails_is_not_reported_taken() {
     lab.chats.send(pane(1), 4, ask(&lab, true));
     let (turn, id, _) = next_call(&mut lab.rx).await;
     lab.chats
-        .notes(pane(1), 4, Some("use the staging db".into()));
+        .notes(pane(1), 4, Some("use the staging db".into()), 0);
     assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
     let events = finish(&mut lab.rx).await;
     assert!(notes_taken(&events).is_empty(), "{events:?}");
@@ -2112,6 +2112,38 @@ async fn a_note_whose_request_fails_is_not_reported_taken() {
         matches!(events.last(), Some(StreamEvent::Error(_))),
         "{events:?}"
     );
+}
+
+// Review finding R4-001: the same text queued again on purpose, after the
+// app handled the first NoteTaken, reaches the model again.
+#[tokio::test]
+async fn the_same_text_queued_again_after_the_app_saw_it_taken_goes_again() {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        calls("run_in_pane", json!({"command": "pwd"})),
+        text("done"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats.notes(pane(1), 4, Some("yes".into()), 0);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    // The app handled the first NoteTaken (one acked) and the user queued
+    // `yes` again.
+    lab.chats.notes(pane(1), 4, Some("yes".into()), 1);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    finish(&mut lab.rx).await;
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 3);
+    let yes = bodies[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user" && m["content"] == "yes")
+        .count();
+    assert_eq!(yes, 2, "{}", bodies[2]);
 }
 
 // A snapshot that still starts with a note the turn already delivered (the
@@ -2127,11 +2159,11 @@ async fn a_snapshot_with_a_delivered_note_in_front_sends_only_the_new_text() {
     let mut lab = lab(fake.port);
     lab.chats.send(pane(1), 4, ask(&lab, true));
     let (turn, id, _) = next_call(&mut lab.rx).await;
-    lab.chats.notes(pane(1), 4, Some("a".into()));
+    lab.chats.notes(pane(1), 4, Some("a".into()), 0);
     assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
     let (turn, id, _) = next_call(&mut lab.rx).await;
     // The app queued `b` before it handled the NoteTaken of `a`.
-    lab.chats.notes(pane(1), 4, Some("a\n\nb".into()));
+    lab.chats.notes(pane(1), 4, Some("a\n\nb".into()), 0);
     assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
     finish(&mut lab.rx).await;
     let bodies = fake.bodies();

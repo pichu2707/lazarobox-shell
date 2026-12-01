@@ -1198,17 +1198,17 @@ async fn a_snapshot_reaches_its_running_turn_and_a_stale_one_is_dropped() {
     let gate = Arc::new(Notify::new());
     let (mut chats, mut rx) = chats(note_reader(gate.clone()));
     chats.send(pane(1), 7, request(""));
-    chats.notes(pane(1), 6, Some("stale".into()));
-    chats.notes(pane(2), 7, Some("other pane".into()));
+    chats.notes(pane(1), 6, Some("stale".into()), 0);
+    chats.notes(pane(2), 7, Some("other pane".into()), 0);
     gate.notify_one();
     assert_eq!(
         turn_events(&mut rx).await,
         vec![(pane(1), 7, delta("none")), (pane(1), 7, done())]
     );
     chats.send(pane(1), 8, request(""));
-    chats.notes(pane(1), 8, Some("a".into()));
+    chats.notes(pane(1), 8, Some("a".into()), 0);
     // The newest snapshot wins: the queue changed again.
-    chats.notes(pane(1), 8, Some("a\n\nb".into()));
+    chats.notes(pane(1), 8, Some("a\n\nb".into()), 0);
     gate.notify_one();
     assert_eq!(
         turn_events(&mut rx).await,
@@ -1224,7 +1224,7 @@ async fn cancel_and_a_background_run_drop_the_slot_with_the_turn() {
     assert!(chats.notes.contains_key(&pane(1)));
     chats.cancel(pane(1));
     assert!(!chats.notes.contains_key(&pane(1)), "cancel drops it");
-    chats.notes(pane(1), 1, Some("late".into()));
+    chats.notes(pane(1), 1, Some("late".into()), 0);
     assert!(!chats.notes.contains_key(&pane(1)), "a late one makes none");
     chats.send(pane(1), 2, request(""));
     chats.send_background(pane(1), 3, request(""));

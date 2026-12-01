@@ -327,7 +327,9 @@ fn snapshots(effects: &[Effect]) -> Vec<(u64, Option<String>)> {
     effects
         .iter()
         .filter_map(|e| match e {
-            Effect::ChatNotes { pane, turn, text } => {
+            Effect::ChatNotes {
+                pane, turn, text, ..
+            } => {
                 assert_eq!(*pane, chat_id());
                 Some((*turn, text.clone()))
             }

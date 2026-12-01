@@ -2093,9 +2093,14 @@ impl Panes {
                         chats.cancel(pane);
                     }
                 }
-                Effect::ChatNotes { pane, turn, text } => {
+                Effect::ChatNotes {
+                    pane,
+                    turn,
+                    text,
+                    seen,
+                } => {
                     if let Some(chats) = self.chats.as_mut() {
-                        chats.notes(pane, turn, text);
+                        chats.notes(pane, turn, text, seen);
                     }
                 }
                 // Returns at once: a run that is not halted any more ignores it.

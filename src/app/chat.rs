@@ -851,11 +851,12 @@ impl App {
     /// slot with the turn.
     pub(super) fn queue_notes(&mut self, id: PaneId) -> Option<Effect> {
         let chat = self.panes.get_mut(&id).and_then(PaneState::chat_mut)?;
-        let (turn, text) = chat.notes_changed()?;
+        let (turn, text, seen) = chat.notes_changed()?;
         Some(Effect::ChatNotes {
             pane: id,
             turn,
             text,
+            seen,
         })
     }
 

@@ -536,6 +536,8 @@ pub enum Effect {
         pane: PaneId,
         turn: u64,
         text: Option<String>,
+        /// How many notes of the turn the app saw taken (`NoteTaken`).
+        seen: usize,
     },
     /// The user's answer to the failure alert of the run of chat `pane`
     /// (agent-orchestrator, Failure stops the run), for run `run`. A run that

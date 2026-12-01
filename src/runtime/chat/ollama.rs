@@ -183,16 +183,30 @@ pub fn current() -> Option<Arc<dyn Dispatch>> {
 /// (chat-turn-input): the turn's tool loop takes it between two rounds.
 /// Shared by the runtime, which replaces it, and the turn's task.
 #[derive(Clone, Default, Debug)]
-pub struct Notes(Arc<Mutex<Option<String>>>);
+pub struct Notes(Arc<Mutex<Option<(String, usize)>>>);
 
 impl Notes {
-    /// The queue is now `text` (`None` when it is empty).
+    /// The queue is now `text` (`None` when it is empty), the app having
+    /// seen none of the turn's notes taken.
+    #[cfg(test)]
     pub fn set(&self, text: Option<String>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text;
+        self.set_seen(text, 0);
+    }
+
+    /// The queue is now `text`, the app having seen `seen` of the turn's
+    /// notes taken.
+    pub fn set_seen(&self, text: Option<String>, seen: usize) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text.map(|t| (t, seen));
     }
 
     /// Takes the queued text, leaving the slot empty.
+    #[cfg(test)]
     pub fn take(&self) -> Option<String> {
+        self.take_seen().map(|(text, _)| text)
+    }
+
+    /// Takes the queued text and how many notes the app had seen taken.
+    pub fn take_seen(&self) -> Option<(String, usize)> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
@@ -461,8 +475,8 @@ async fn rounds(
 /// them taken yet) gives only what follows them.
 fn take_note(history: &mut [ToolRound], sent: &[String]) -> Option<String> {
     let round = history.last_mut()?;
-    let note = NOTES.try_with(Notes::take).ok().flatten()?;
-    let note = unsent_part(&note, sent)?;
+    let (note, seen) = NOTES.try_with(Notes::take_seen).ok().flatten()?;
+    let note = unsent_part(&note, sent.get(seen..).unwrap_or_default())?;
     round.nudge = Some(match round.nudge.take() {
         Some(nudge) => format!("{nudge}\n\n{note}"),
         None => note.clone(),
@@ -624,18 +638,21 @@ fn push_capped(buf: &mut String, part: &str, cap: usize) {
     buf.push_str(&part[..cut]);
 }
 
-/// What of `snapshot`, the joined queue, is not yet in `sent`: the queue the
-/// app holds can still start with any tail of the notes already sent, the
-/// ones whose NoteTaken it has not handled. None when nothing is new.
-fn unsent_part(snapshot: &str, sent: &[String]) -> Option<String> {
-    for start in 0..sent.len() {
-        let delivered = sent[start..].join("\n\n");
-        if snapshot == delivered {
-            return None;
-        }
-        if let Some(rest) = snapshot.strip_prefix(&format!("{delivered}\n\n")) {
-            return Some(rest.to_owned());
-        }
+/// What of `snapshot`, the joined queue, the model has not had: the queue
+/// the app holds starts with the notes sent whose NoteTaken it has not seen
+/// yet, `unseen`, unless the user took them back. None when nothing is new.
+fn unsent_part(snapshot: &str, unseen: &[String]) -> Option<String> {
+    if unseen.is_empty() {
+        return Some(snapshot.to_owned());
     }
-    Some(snapshot.to_owned())
+    let delivered = unseen.join("\n\n");
+    if snapshot == delivered {
+        return None;
+    }
+    Some(
+        snapshot
+            .strip_prefix(&format!("{delivered}\n\n"))
+            .unwrap_or(snapshot)
+            .to_owned(),
+    )
 }

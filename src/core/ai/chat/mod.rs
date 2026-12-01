@@ -448,7 +448,11 @@ pub struct ChatState {
     queued: Vec<String>,
     /// The queue as the running turn last heard it, with that turn's id: a
     /// change is sent again (chat-turn-input).
-    notes_sent: Option<(u64, String)>,
+    notes_sent: Option<(u64, String, usize)>,
+    /// How many notes the running turn took that this state saw, with the
+    /// turn they belong to: the snapshot says it, so the loop strips only
+    /// the notes it sent that are not seen yet.
+    notes_seen: (u64, usize),
     /// When the stream in flight was sent.
     started: Option<Instant>,
     /// When the clock of the request in flight started, as its `Slow` event
@@ -685,6 +689,7 @@ impl ChatState {
             composer: Composer::new(),
             queued: Vec::new(),
             notes_sent: None,
+            notes_seen: (0, 0),
             started: None,
             wait_since: None,
             idle_from: None,
@@ -1584,17 +1589,28 @@ impl ChatState {
     /// The queue as the running turn should hear it, when that changed since
     /// it last did: the turn and the joined queue (`None` once it is empty).
     /// Never for an idle pane: no turn runs to take it.
-    pub fn notes_changed(&mut self) -> Option<(u64, Option<String>)> {
+    pub fn notes_changed(&mut self) -> Option<(u64, Option<String>, usize)> {
         let now = (self.phase != Phase::Idle && !self.queued.is_empty())
             .then(|| self.queued.join("\n\n"));
+        let seen = self.notes_seen();
         let last = (self.notes_sent.as_ref())
-            .filter(|(turn, _)| *turn == self.turn)
-            .map(|(_, text)| text.clone());
-        if now == last {
+            .filter(|(turn, _, _)| *turn == self.turn)
+            .map(|(_, text, seen)| (text.clone(), *seen));
+        let empty_and_was = now.is_none() && last.is_none();
+        if empty_and_was || last == now.clone().map(|text| (text, seen)) {
             return None;
         }
-        self.notes_sent = now.clone().map(|text| (self.turn, text));
-        Some((self.turn, now))
+        self.notes_sent = now.clone().map(|text| (self.turn, text, seen));
+        Some((self.turn, now, seen))
+    }
+
+    /// The notes of the running turn this state saw taken.
+    fn notes_seen(&self) -> usize {
+        if self.notes_seen.0 == self.turn {
+            self.notes_seen.1
+        } else {
+            0
+        }
     }
 
     /// The running turn took `text` between its tool rounds: the queued
@@ -1602,6 +1618,7 @@ impl ChatState {
     /// matches), and it becomes a user message of the turn, before the
     /// answer being written and stored before it.
     fn note_taken(&mut self, text: String) {
+        self.notes_seen = (self.turn, self.notes_seen() + 1);
         let mut joined = String::new();
         let taken = self.queued.iter().enumerate().position(|(i, queued)| {
             if i > 0 {

@@ -442,13 +442,36 @@ fn the_queue_snapshot_changes_with_the_queue_of_the_running_turn() {
     let (turn, _) = sent(&mut state, "q");
     assert_eq!(state.notes_changed(), None);
     state.queue("a");
-    assert_eq!(state.notes_changed(), Some((turn, Some("a".into()))));
+    assert_eq!(state.notes_changed(), Some((turn, Some("a".into()), 0)));
     assert_eq!(state.notes_changed(), None, "unchanged");
     state.queue("b");
-    assert_eq!(state.notes_changed(), Some((turn, Some("a\n\nb".into()))));
+    assert_eq!(
+        state.notes_changed(),
+        Some((turn, Some("a\n\nb".into()), 0))
+    );
     state.pop_queued();
-    assert_eq!(state.notes_changed(), Some((turn, Some("a".into()))));
+    assert_eq!(state.notes_changed(), Some((turn, Some("a".into()), 0)));
     state.pop_queued();
-    assert_eq!(state.notes_changed(), Some((turn, None)));
+    assert_eq!(state.notes_changed(), Some((turn, None, 0)));
     assert_eq!(state.notes_changed(), None);
+}
+
+// Review finding R4-001: the snapshot says how many notes of the turn the app
+// saw taken, so the loop strips only those it has not yet, never a text the
+// user queued again on purpose.
+#[test]
+fn the_snapshot_counts_the_notes_the_app_saw_taken() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "q");
+    state.queue("a");
+    state.queue("b");
+    assert_eq!(
+        state.notes_changed(),
+        Some((turn, Some("a\n\nb".into()), 0))
+    );
+    state.apply(turn, note("a"));
+    assert_eq!(state.notes_changed(), Some((turn, Some("b".into()), 1)));
+    // A note that matches no prefix still counts: the turn did take it.
+    state.apply(turn, note("x"));
+    assert_eq!(state.notes_changed(), Some((turn, Some("b".into()), 2)));
 }

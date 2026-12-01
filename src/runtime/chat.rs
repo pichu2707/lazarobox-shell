@@ -1220,13 +1220,13 @@ impl Chats {
     /// The queue of `pane` as the app has it now, for its running turn
     /// `turn` (chat-turn-input). A stale turn, or a pane with no running
     /// turn, drops it.
-    pub fn notes(&mut self, pane: PaneId, turn: u64, text: Option<String>) {
+    pub fn notes(&mut self, pane: PaneId, turn: u64, text: Option<String>, seen: usize) {
         let live = self.turns.get(&pane).is_some_and(|t| !t.is_finished());
         if let Some((running, slot)) = self.notes.get(&pane)
             && *running == turn
             && live
         {
-            slot.set(text);
+            slot.set_seen(text, seen);
         }
     }
 
