@@ -6,6 +6,7 @@ use super::*;
 use crate::core::ai::chat::{
     SendOutcome,
     adapters::tools_reserve_tokens,
+    composer::COMPOSER_CAP,
     engine::{Availability, Tools, availability, tools_for},
     folder::{Command, Purpose, parse_command},
     guidance::guidance,
@@ -577,6 +578,12 @@ impl App {
         // turn ends (chat-turn-input). A summary that holds the stream slot
         // is not a turn of the conversation: the send is refused as before.
         if chat.phase() != Phase::Idle && !chat.summarizing() {
+            // The queue never holds more than the message box can take back.
+            if !text.trim().is_empty() && chat.queued_chars_with(text.trim_end()) > COMPOSER_CAP {
+                chat.push_system_once(QUEUE_FULL);
+                self.dirty = true;
+                return Vec::new();
+            }
             if chat.queue(&text) {
                 chat.composer_mut().clear();
                 self.dirty = true;
@@ -816,11 +823,8 @@ impl App {
         }
         // Nothing typed is lost and nothing goes unasked: the queue comes
         // back to the composer.
-        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
-            && let Some(queued) = chat.take_queued()
-        {
-            let draft = chat.composer().text();
-            set_composer(chat, &join_texts(&queued, &draft));
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            return_queue(chat);
         }
         (effects, turn, engine)
     }
@@ -872,12 +876,13 @@ impl App {
             .iter()
             .any(|e| matches!(e, Effect::ChatSend { .. } | Effect::OrchestrateSend { .. }));
         if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-            let kept = if went {
-                draft
-            } else {
-                join_texts(&text, &draft)
-            };
-            set_composer(chat, &kept);
+            set_composer(chat, &draft);
+            if !went {
+                chat.queue(&text);
+                if return_queue(chat) {
+                    chat.push_system_line(QUEUE_RETURNED.to_owned());
+                }
+            }
         }
         self.dirty = true;
         effects
@@ -957,6 +962,33 @@ impl App {
         }
         Vec::new()
     }
+}
+
+/// A send while a turn runs that would make the queue larger than the
+/// message box can take back.
+pub(crate) const QUEUE_FULL: &str = "queue full: wait for the answer or press Esc";
+/// The queue did not fit in the message box beside the draft: it stays.
+pub(crate) const QUEUE_KEPT: &str =
+    "queued messages kept: they do not fit beside your draft; clear it and press Up";
+/// A queued message whose send at the turn end was refused.
+pub(crate) const QUEUE_RETURNED: &str = "queued message not sent: it is back in the message box";
+
+/// Moves the queue of `chat` into its composer, in front of the draft, when
+/// both fit; otherwise the queue stays queued and a line says so. Whether it
+/// moved.
+fn return_queue(chat: &mut ChatState) -> bool {
+    if chat.queued().is_empty() {
+        return false;
+    }
+    let draft = chat.composer().text();
+    if chat.queued_chars_with(&draft) > COMPOSER_CAP {
+        chat.push_system_once(QUEUE_KEPT);
+        return false;
+    }
+    if let Some(queued) = chat.take_queued() {
+        set_composer(chat, &join_texts(&queued, &draft));
+    }
+    true
 }
 
 /// `first` then `second`, a blank line between them when both have text.

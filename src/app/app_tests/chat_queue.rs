@@ -8,6 +8,7 @@ use super::{
     },
     *,
 };
+use crate::app::chat::{QUEUE_FULL, QUEUE_KEPT};
 use crate::core::ai::chat::{
     ChatState,
     engine::{ChatError, StreamEvent},
@@ -264,4 +265,57 @@ fn the_state_send_still_refuses_while_streaming() {
         crate::core::ai::chat::SendOutcome::Refused
     ));
     assert!(chat.queued().is_empty());
+}
+
+// Verifier B1: the queue never holds more than the composer can take back,
+// so returning it never drops a character.
+#[test]
+fn a_queue_that_would_not_fit_the_message_box_refuses_and_keeps_the_text() {
+    let (mut a, _) = streaming();
+    a.update(AppEvent::Paste("a".repeat(5000)));
+    a.update(plain(KeyCode::Enter));
+    a.update(AppEvent::Paste("b".repeat(5000)));
+    let effects = a.update(plain(KeyCode::Enter));
+    assert!(no_send(&effects), "{effects:?}");
+    assert_eq!(queued(&a), vec!["a".repeat(5000)]);
+    assert_eq!(composer(&a), "b".repeat(5000), "the text stays");
+    assert!(
+        format!("{:?}", chat_of(&a).entries()).contains(QUEUE_FULL),
+        "{:?}",
+        chat_of(&a).entries()
+    );
+}
+
+#[test]
+fn esc_keeps_a_queue_that_does_not_fit_beside_the_draft() {
+    let (mut a, _) = streaming();
+    a.update(AppEvent::Paste("a".repeat(5000)));
+    a.update(plain(KeyCode::Enter));
+    a.update(AppEvent::Paste("d".repeat(5000)));
+    a.update(plain(KeyCode::Esc));
+    // Nothing is lost: the draft stays, the queue stays queued.
+    assert_eq!(composer(&a), "d".repeat(5000));
+    assert_eq!(queued(&a), vec!["a".repeat(5000)]);
+    assert!(
+        format!("{:?}", chat_of(&a).entries()).contains(QUEUE_KEPT),
+        "{:?}",
+        chat_of(&a).entries()
+    );
+    // Up with an empty box takes it back.
+    a.update(ctrl('u'));
+    a.update(plain(KeyCode::Up));
+    assert_eq!(composer(&a), "a".repeat(5000));
+    assert!(queued(&a).is_empty());
+}
+
+#[test]
+fn esc_returns_a_queue_that_exactly_fits() {
+    let (mut a, _) = streaming();
+    for c in ["a", "b"] {
+        a.update(AppEvent::Paste(c.repeat(3999)));
+        a.update(plain(KeyCode::Enter));
+    }
+    a.update(plain(KeyCode::Esc));
+    assert_eq!(composer(&a).chars().count(), 8000);
+    assert!(queued(&a).is_empty());
 }

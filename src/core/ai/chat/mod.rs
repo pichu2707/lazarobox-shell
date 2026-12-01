@@ -1512,6 +1512,19 @@ impl ChatState {
         true
     }
 
+    /// The characters of the queue once joined with `extra` after it (a
+    /// blank line between each), as the composer would hold them.
+    pub fn queued_chars_with(&self, extra: &str) -> usize {
+        let parts = self
+            .queued
+            .iter()
+            .map(String::as_str)
+            .chain(Some(extra).filter(|e| !e.is_empty()));
+        let (count, chars) =
+            parts.fold((0usize, 0usize), |(n, c), p| (n + 1, c + p.chars().count()));
+        chars + 2 * count.saturating_sub(1)
+    }
+
     /// Takes the newest queued text back out of the queue.
     pub fn pop_queued(&mut self) -> Option<String> {
         let text = self.queued.pop()?;
@@ -2003,7 +2016,7 @@ impl ChatState {
     }
 
     /// Adds a system line unless the transcript already ends with it.
-    fn push_system_once(&mut self, line: &str) {
+    pub(crate) fn push_system_once(&mut self, line: &str) {
         let entry = Entry::System(line.to_owned());
         if self.entries.last() != Some(&entry) {
             self.entries.push(entry);
