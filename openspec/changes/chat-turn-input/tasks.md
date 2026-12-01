@@ -1,0 +1,41 @@
+# Tasks: Chat turn input
+
+Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime change), PR2 (local tool loop mid-turn), PR3 (claude wired turns mid-turn), PR4 (docs, spec sync, archive). Each PR is one work unit under 400 production lines, stacked on the previous one.
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated changed lines (production) | PR1 ~250; PR2 ~200; PR3 ~180; PR4 docs |
+| 400-line budget risk | Low per PR |
+| Risk items | 1 (history ordering), 3 (reverses a chat-pane rule, claude adapter argv/stdin), 4 (app-to-turn channel) |
+
+## 0. Owner decisions
+
+- [x] 0.1 Decide open questions 1-4 of `proposal.md` and write the answers into the proposal and the deltas (2026-12-01: all four as proposed).
+
+## 1. PR1: queue and turn-end delivery
+
+- [ ] 1.1 RED: `a_send_while_streaming_is_queued` replaces `a_send_while_streaming_is_refused_with_a_system_line` (`src/core/ai/chat/stream_tests.rs:10`); `repeated_refusals_do_not_stack_system_lines` and `a_refused_send_leaves_the_turn_message_last_among_the_messages` (`state_tests.rs:286`, `:321`) are rewritten for the queue.
+- [ ] 1.2 Queue on `ChatState`, `SendOutcome::Queued` in `send_in` (`mod.rs:1799`), `BUSY` removed; `chat_submit` clears the composer on `Queued` (`src/app/chat.rs:707`).
+- [ ] 1.3 RED, then `LineKind::Queued` drawn after the entries (`transcript.rs:126-131`), styled in `src/ui/components/chat.rs`; `a_refused_send_keeps_the_scroll` (`transcript/tests.rs:542`) kept for a queued send.
+- [ ] 1.4 RED, then delivery at turn end in `App::on_chat` (`src/app.rs:3566`), in the order decided in 0.1 against `take_continue` and compaction.
+- [ ] 1.5 Edit/drop and Esc behaviour as decided in 0.1, with RED tests through `on_chat_key`.
+
+## 2. PR2: local tool loop
+
+- [ ] 2.1 RED: a running Ollama tool turn with a note sends it as `role: user` after the tool messages of the next request (fake Ollama server).
+- [ ] 2.2 App-to-turn channel in `Chats` (`src/runtime/chat.rs:797-828`) keyed by turn id; `Effect::ChatNote`; dropped on cancel, abort and replace; stale turn id ignored (RED).
+- [ ] 2.3 `rounds()` (`src/runtime/chat/ollama.rs:262`) takes pending notes into `ToolRound.nudge`; `StreamEvent::NoteTaken` back to the app; the app moves the text from the queue to a user entry before the streaming assistant entry.
+- [ ] 2.4 RED, then `sendable_indices` (`mod.rs:370`) keeps a delivered note in later history.
+
+## 3. PR3: claude wired turns
+
+- [ ] 3.1 RED: adapter test for `--input-format stream-json` and the NDJSON user envelope on stdin (`adapters.rs:599-640`, `cli_stdin` `:841-854`); raise `CLAUDE_MIN_VERSION` only if the flag needs it.
+- [ ] 3.2 Keep stdin open until `result` for wired turns (`src/runtime/chat/cli.rs:1665-1670`, `relay` `:1696-1729`); write a note as one more user line; close stdin on `result`; a note after `result` stays queued (RED with a fake claude script).
+- [ ] 3.3 Text-only claude turns unchanged (turn-end delivery), with a test.
+
+## 4. PR4: docs and archive
+
+- [ ] 4.1 README and README.es (chat section), CHANGELOG `[Unreleased]`, key help if 0.1 adds a key.
+- [ ] 4.2 Sync `openspec/specs/chat-pane`, `chat-engines` (and `modal-input` if touched), archive the change.
