@@ -470,10 +470,11 @@ In TERMINAL, with a chat pane focused and the conversation view shown, keys MUST
 | Key | Effect |
 |---|---|
 | printable characters, Backspace, Delete, Left, Right, Home, End | edit the composer |
-| Enter | send the message |
+| Enter | send the message; while a stream runs, queue it instead (see chat-pane, Turn input queue) |
 | Alt+Enter, Ctrl+J | insert a newline in the composer |
 | Ctrl+U | clear the composer |
-| Esc, Ctrl+C | cancel the running stream; with no stream running, do nothing |
+| Up | with an empty composer, take the newest queued text back into the composer (see chat-pane, Turn input queue); with composer text, do nothing |
+| Esc, Ctrl+C | cancel the running stream and put the queued texts back in the composer (see chat-pane, Turn input queue); with no stream running, do nothing |
 | Ctrl+Y | yank the last assistant answer (see chat-pane) |
 | Ctrl+B | yank the last code block of the last assistant answer (see chat-pane) |
 | PageUp, PageDown | scroll the transcript |
@@ -543,6 +544,11 @@ Ctrl+C on a chat pane MUST NEVER emit Quit or a WritePty, whether a stream is ru
 - GIVEN the app in Kitty with a chat pane focused
 - WHEN the user types, sends with Enter, adds a line with Alt+Enter, cancels with Esc and presses Ctrl+C when idle
 - THEN each key behaves as listed and the app never quits on Ctrl+C
+
+#### Scenario: Up takes back a queued text [auto]
+- GIVEN a streaming chat pane, an empty composer and `a` then `b` queued
+- WHEN Up is pressed
+- THEN the composer holds `b`, only `a` stays queued and no WritePty is emitted
 
 ### Requirement: Memory keys
 In TERMINAL, with a chat pane focused and the conversation view shown, no key is added to the Chat pane input table, and the memory block and the summary are driven by prefix keys:

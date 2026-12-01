@@ -37,5 +37,5 @@ Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime chang
 
 ## 4. PR4: docs and archive
 
-- [ ] 4.1 README and README.es (chat section), CHANGELOG `[Unreleased]`, key help if 0.1 adds a key. (PR1 already updates the chat key table and CHANGELOG for the queue, `↑` and Esc.)
-- [ ] 4.2 Sync `openspec/specs/chat-pane`, `chat-engines` (and `modal-input` if touched), archive the change.
+- [x] 4.1 README and README.es (chat section), CHANGELOG `[Unreleased]`, key help if 0.1 adds a key. (PR1 already updates the chat key table and CHANGELOG for the queue, `↑` and Esc.) PR4: the claude row of both READMEs says `↑` can take the text back until claude's pause; the CHANGELOG entry gains the 8000-character cap, `queue full: wait for the answer or press Esc` and the queue kept beside a draft that does not fit. No key help change: `↑` is in the README key table, which is the single key reference.
+- [x] 4.2 Sync `openspec/specs/chat-pane`, `chat-engines` (and `modal-input` if touched), archive the change. PR4: `chat-engines` and `modal-input` deltas written from the code (PR2, PR3, PR1), all three synced; archived as `2026-12-01-chat-turn-input`.
