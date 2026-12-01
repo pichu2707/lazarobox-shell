@@ -398,6 +398,9 @@ struct Lab {
     via: PathBuf,
     /// Holds the link of `via`, when there is one.
     _link_dir: Option<tempfile::TempDir>,
+    /// Holds the fake toolchain of a command lab, when there is one: it goes
+    /// with the lab (#903).
+    tools: Option<tempfile::TempDir>,
 }
 
 fn lab(script: Script) -> Lab {
@@ -431,6 +434,7 @@ fn lab_over(
         home,
         via,
         _link_dir: link_dir,
+        tools: None,
     }
 }
 

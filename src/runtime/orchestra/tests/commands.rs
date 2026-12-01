@@ -30,16 +30,18 @@ fn command_lab(script: Script) -> Lab {
     std::fs::create_dir_all(&target).unwrap();
     let home = tempfile::Builder::new()
         .prefix("lbx-orch-exec-")
-        .tempdir_in(target)
+        .tempdir_in(&target)
         .unwrap();
+    // The toolchain sits beside HOME, outside it, and is removed with the lab.
+    let tools = tempfile::Builder::new()
+        .prefix("lbx-orch-tools-")
+        .tempdir_in(&target)
+        .unwrap();
+    let base = tools.path().to_path_buf();
     let via = home.path().canonicalize().unwrap();
     std::fs::create_dir_all(via.join("dev/app")).unwrap();
-    lab_over(script, home, via, Some(hub), |m, home| {
+    let mut lab = lab_over(script, home, via, Some(hub), |m, home| {
         let mut host = ToolHost::new(Some(home.into()), None, None, Limits::default());
-        let base = home.parent().unwrap().join(format!(
-            "{}-tools",
-            home.file_name().unwrap().to_string_lossy()
-        ));
         crate::runtime::tools::host::fake_toolchain(
             Arc::get_mut(&mut host).unwrap(),
             &base,
@@ -50,7 +52,25 @@ fn command_lab(script: Script) -> Lab {
             scratch: |_| false,
             ..m.with_tools(host, vec![sockets])
         }
-    })
+    });
+    lab.tools = Some(tools);
+    lab
+}
+
+// #903: the fake toolchain of a command lab lives in `target/` and must go
+// with the lab, or every test run leaves one more folder behind.
+#[tokio::test]
+async fn a_command_labs_toolchain_folder_goes_with_the_lab() {
+    let lab = command_lab(Script::Held("done"));
+    let tools = lab
+        .tools
+        .as_ref()
+        .expect("a command lab holds its toolchain folder")
+        .path()
+        .to_path_buf();
+    assert!(tools.join("cargo/bin/cargo").is_file());
+    drop(lab);
+    assert!(!tools.exists(), "{} was left behind", tools.display());
 }
 
 /// The next ask that reaches the orchestrator turn.
