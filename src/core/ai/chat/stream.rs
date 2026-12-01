@@ -30,6 +30,12 @@ pub trait StreamDecoder {
     /// The stream ended: flushes what is pending, and reports a stream that
     /// never said it was done.
     fn finish(&mut self) -> Vec<StreamEvent>;
+    /// The engine is at a pause where it reads queued input: it started a
+    /// tool call whose result has not come back yet. Only a wired claude says
+    /// so (chat-turn-input).
+    fn pausing(&self) -> bool {
+        false
+    }
 }
 
 /// A decoder that also collects the tool calls of a reply.

@@ -23,7 +23,8 @@
 //!   stdin (`--input-format stream-json --replay-user-messages`, a wired turn
 //!   only) and echoes when it takes it into the turn: the conversation first,
 //!   then each queued note at the pause between tool calls where the model
-//!   gets it (claude 2.1.333). It comes out as `NoteTaken` with its text; the
+//!   gets it (claude 2.1.333). That pause runs from the start of one of our
+//!   tool calls to its `tool_result` (a `user` line); `pausing` says so. It comes out as `NoteTaken` with its text; the
 //!   runtime tells the conversation from a note. A `user` line that is not a
 //!   replay (a tool result) and a sub-agent's add nothing.
 //! - `system` and any unknown type are ignored, and so is
@@ -250,6 +251,9 @@ pub struct ClaudeDecoder {
     wired: bool,
     /// The kind of limit a rejected `rate_limit_event` named, cleaned.
     limit: Option<String>,
+    /// The ids of this chat's tool calls started and not answered yet: while
+    /// there is one, claude is at a pause where it takes queued input.
+    calls: Vec<String>,
 }
 
 impl ClaudeDecoder {
@@ -261,6 +265,7 @@ impl ClaudeDecoder {
             streamed: false,
             wired: false,
             limit: None,
+            calls: Vec::new(),
         }
     }
 
@@ -284,6 +289,9 @@ impl ClaudeDecoder {
         };
         if started_foreign_tool(&value, self.wired) {
             return vec![StreamEvent::Error(ChatError::Failed(TOOL_REFUSED.into()))];
+        }
+        if self.wired {
+            self.track_calls(&value);
         }
         match value["type"].as_str() {
             Some("stream_event") => self.stream_event(&value),
@@ -361,6 +369,42 @@ impl ClaudeDecoder {
         events
     }
 
+    /// Notes a tool call of this chat starting (its block start, or the
+    /// repeated message) and its result coming back. Only a wired turn gets
+    /// this far with a tool call: a text-only one fails on it.
+    fn track_calls(&mut self, value: &Value) {
+        if !value["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let event = &value["event"];
+        let blocks: Vec<&Value> = match value["type"].as_str() {
+            Some("stream_event") if event["type"].as_str() == Some("content_block_start") => {
+                vec![&event["content_block"]]
+            }
+            Some("assistant" | "user") => value["message"]["content"]
+                .as_array()
+                .map(|items| items.iter().collect())
+                .unwrap_or_default(),
+            _ => return,
+        };
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("tool_use") => {
+                    if let Some(id) = block["id"].as_str()
+                        && !self.calls.iter().any(|c| c == id)
+                    {
+                        self.calls.push(id.to_owned());
+                    }
+                }
+                Some("tool_result") => {
+                    let id = block["tool_use_id"].as_str();
+                    self.calls.retain(|c| Some(c.as_str()) != id);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn lines_events(&mut self, lines: Vec<Result<Vec<u8>, TooLong>>) -> Vec<StreamEvent> {
         let mut out = Vec::new();
         for line in lines {
@@ -402,6 +446,10 @@ impl StreamDecoder for ClaudeDecoder {
             out.push(StreamEvent::Error(ChatError::Failed(message)));
         }
         finish_with(&mut self.ended, out)
+    }
+
+    fn pausing(&self) -> bool {
+        !self.calls.is_empty()
     }
 }
 

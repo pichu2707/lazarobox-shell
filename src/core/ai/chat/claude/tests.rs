@@ -916,3 +916,58 @@ fn a_user_line_is_the_stream_json_input_claude_reads() {
         ]}})
     );
 }
+
+/// Our tool call starting, as the partial stream shows it.
+fn tool_start(id: &str, parent: &str) -> String {
+    format!(
+        r#"{{"type":"stream_event","event":{{"type":"content_block_start","index":1,"content_block":{{"type":"tool_use","id":"{id}","name":"mcp__lazarobox__read_file","input":{{}}}}}},"parent_tool_use_id":{parent}}}"#
+    ) + "\n"
+}
+
+/// The whole message repeated once its tool call block is complete.
+fn tool_message(id: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"mcp__lazarobox__read_file","input":{{}}}}]}},"parent_tool_use_id":null}}"#
+    ) + "\n"
+}
+
+fn tool_result(id: &str) -> String {
+    format!(
+        r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}},"parent_tool_use_id":null}}"#
+    ) + "\n"
+}
+
+// Spec (chat-turn-input, S4): a wired claude is at a pause from the start of
+// one of its tool calls until the call's result comes back.
+#[test]
+fn a_wired_claude_pauses_from_a_tool_call_start_to_its_result() {
+    let mut decoder = ClaudeDecoder::wired();
+    assert!(!decoder.pausing());
+    decoder.feed(text_line("let me look").as_bytes());
+    assert!(!decoder.pausing(), "answer text is no pause");
+    decoder.feed(tool_start("toolu_1", "null").as_bytes());
+    assert!(decoder.pausing());
+    // The repeated message names the same call: one call still.
+    decoder.feed(tool_message("toolu_1").as_bytes());
+    decoder.feed(tool_result("toolu_1").as_bytes());
+    assert!(!decoder.pausing());
+}
+
+#[test]
+fn parallel_calls_keep_the_pause_until_every_result_is_back() {
+    let mut decoder = ClaudeDecoder::wired();
+    decoder.feed(tool_message("toolu_1").as_bytes());
+    assert!(decoder.pausing(), "the whole message alone opens it too");
+    decoder.feed(tool_start("toolu_2", "null").as_bytes());
+    decoder.feed(tool_result("toolu_1").as_bytes());
+    assert!(decoder.pausing());
+    decoder.feed(tool_result("toolu_2").as_bytes());
+    assert!(!decoder.pausing());
+}
+
+#[test]
+fn a_sub_agents_tool_call_is_no_pause_of_the_chat() {
+    let mut decoder = ClaudeDecoder::wired();
+    decoder.feed(tool_start("toolu_9", "\"toolu_1\"").as_bytes());
+    assert!(!decoder.pausing());
+}

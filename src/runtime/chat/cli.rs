@@ -1693,9 +1693,9 @@ struct Relayed {
     answered: bool,
 }
 
-/// Decodes stdout and forwards every event but the final one. A user message
-/// the CLI echoes (`NoteTaken` from the decoder) goes to the turn's `live`
-/// notes, never to the app as it is: a note is said taken once the model
+/// Decodes stdout and forwards every event but the final one. The turn's
+/// `live` notes hear whether the CLI is at a pause, and a user message the
+/// CLI echoes (`NoteTaken` from the decoder) goes to them, never to the app as it is: a note is said taken once the model
 /// answered, by text, thinking or the end of the turn, and not after a failure.
 async fn relay(
     stdout: &mut ChildStdout,
@@ -1714,6 +1714,7 @@ async fn relay(
         } else {
             decoder.feed(&buf[..n])
         };
+        live.inspect(|live| live.pausing(decoder.pausing()));
         for event in events {
             if let StreamEvent::NoteTaken(text) = &event {
                 live.inspect(|live| live.echoed(text));

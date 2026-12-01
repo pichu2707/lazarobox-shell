@@ -4739,13 +4739,18 @@ fn check_install_is_ok_for_a_closed_binary_and_names_the_fix_otherwise() {
 
 // --- chat-turn-input (S4): a wired claude turn takes queued notes mid-turn ---
 
-/// Echoes the line in `$1` as claude does a user message it took from stdin.
+/// Echoes the line in `$1` as claude does a user message it took from stdin;
+/// `peek NAME` records in `$REC/NAME` a line that arrives within 0.5 s.
 const ECHO: &str = r#"
 echo_user() { printf '%s\n' "$1" | sed 's/^{/{"isReplay":true,"parent_tool_use_id":null,/'; }
+peek() { timeout 0.5 sh -c 'IFS= read -r l && printf "%s\n" "$l"' > "$REC/$1"; }
 echo $$ > "$REC/pid"
 "#;
 const ANSWER_OK: &str = r#"printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}},"parent_tool_use_id":null}'"#;
 const RESULT_OK: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn"}'"#;
+/// One of our tool calls starting: the pause where claude takes a note.
+const TOOL_START: &str = r#"printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__lazarobox__read_file","input":{}}},"parent_tool_use_id":null}'"#;
+const TOOL_RESULT: &str = r#"printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"parent_tool_use_id":null}'"#;
 
 const NOTE: &str = "use the staging db";
 
@@ -4768,14 +4773,25 @@ fn user_line(text: &str) -> Vec<u8> {
     crate::core::ai::chat::claude::user_line(text)
 }
 
-/// One turn of `job` while the user has `queued` text, through the slot the
-/// runtime fills from the app's snapshots.
-async fn run_with_note(env: &CliEnv, job: Job, queued: Option<&str>) -> Vec<StreamEvent> {
-    let notes = super::super::ollama::Notes::default();
+type Slot = super::super::ollama::Notes;
+
+/// The queue slot of a turn, holding `queued` as the app's last snapshot.
+fn slot(queued: Option<&str>) -> Slot {
+    let notes = Slot::default();
     notes.set(queued.map(str::to_owned));
+    notes
+}
+
+/// One turn of `job` with `notes` as its queue slot.
+async fn run_in_slot(env: &CliEnv, job: Job, notes: &Slot) -> Vec<StreamEvent> {
     super::super::ollama::NOTES
-        .scope(notes, run_job(env, job))
+        .scope(notes.clone(), run_job(env, job))
         .await
+}
+
+/// One turn of `job` while the user has `queued` text.
+async fn run_with_note(env: &CliEnv, job: Job, queued: Option<&str>) -> Vec<StreamEvent> {
+    run_in_slot(env, job, &slot(queued)).await
 }
 
 fn wired_env(lab: &Lab) -> CliEnv {
@@ -4789,14 +4805,24 @@ fn line_of(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+fn no_note_taken(events: &[StreamEvent]) -> bool {
+    !events
+        .iter()
+        .any(|e| matches!(e, StreamEvent::NoteTaken(_)))
+}
+
 #[tokio::test]
-async fn a_note_claude_takes_mid_turn_is_said_taken_once_and_stdin_closes_at_the_result() {
+async fn a_note_queued_at_claudes_pause_is_written_then_and_said_taken_after_the_answer() {
     let lab = lab();
     lab.claude(&format!(
         r#"{ECHO}
 printf '%s\0' "$@" > "$REC/args"
 IFS= read -r first; printf '%s\n' "$first" > "$REC/first"; echo_user "$first"
-IFS= read -r note; printf '%s\n' "$note" > "$REC/note"; echo_user "$note"
+peek early
+{TOOL_START}
+IFS= read -r note; printf '%s\n' "$note" > "$REC/note"
+{TOOL_RESULT}
+echo_user "$note"
 {ANSWER_OK}
 {RESULT_OK}
 cat > "$REC/after"; echo eof > "$REC/eof""#
@@ -4820,6 +4846,8 @@ cat > "$REC/after"; echo eof > "$REC/eof""#
         "{args:?}"
     );
     assert_eq!(lab.recorded("first"), line_of(&user_line("hi")));
+    // Nothing before the tool call started; the note at that pause.
+    assert_eq!(lab.recorded("early"), "");
     assert_eq!(lab.recorded("note"), line_of(&user_line(NOTE)));
     // stdin closed at the result: claude saw EOF, nothing more came, and it
     // exited by itself.
@@ -4828,14 +4856,89 @@ cat > "$REC/after"; echo eof > "$REC/eof""#
 }
 
 #[tokio::test]
-async fn a_note_claude_never_took_is_not_said_taken_and_the_process_stops_at_once() {
+async fn a_note_taken_back_before_claudes_pause_is_never_written() {
     let lab = lab();
-    // claude read the note but the turn ended before a pause: a real claude
-    // would now run it as a second turn.
     lab.claude(&format!(
         r#"{ECHO}
 IFS= read -r first; echo_user "$first"
+echo ready > "$REC/ready"
+while [ ! -e "$REC/go" ]; do sleep 0.05; done
+{TOOL_START}
+peek late
+{TOOL_RESULT}
+{ANSWER_OK}
+{RESULT_OK}
+cat > "$REC/after"; echo eof > "$REC/eof""#
+    ));
+    let notes = slot(Some(NOTE));
+    let user = async {
+        for _ in 0..400 {
+            if lab.rec.join("ready").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        // Between pauses the slot is the app's: after several looks by the
+        // turn it still holds the queued text.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(notes.take().as_deref(), Some(NOTE));
+        // Up took it back: the app's snapshot is now an empty queue.
+        notes.set(None);
+        fs::write(lab.rec.join("go"), "").unwrap();
+    };
+    let env = wired_env(&lab);
+    let (events, ()) = tokio::join!(run_in_slot(&env, claude_notes_job(&lab), &notes), user);
+    assert_eq!(
+        events,
+        [
+            StreamEvent::Delta("ok".into()),
+            StreamEvent::Done(Finish::Stop)
+        ]
+    );
+    assert_eq!(lab.recorded("late"), "");
+    assert_eq!(lab.recorded("after"), "");
+    assert_eq!(lab.recorded("eof").trim(), "eof");
+}
+
+#[tokio::test]
+async fn a_note_queued_during_the_final_answer_is_never_written_and_stays_queued() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+{ANSWER_OK}
+peek late
+{RESULT_OK}
+cat > "$REC/after"; echo eof > "$REC/eof""#
+    ));
+    let notes = slot(Some(NOTE));
+    let events = run_in_slot(&wired_env(&lab), claude_notes_job(&lab), &notes).await;
+    assert_eq!(
+        events,
+        [
+            StreamEvent::Delta("ok".into()),
+            StreamEvent::Done(Finish::Stop)
+        ]
+    );
+    assert_eq!(lab.recorded("late"), "");
+    assert_eq!(lab.recorded("after"), "");
+    // No pause, so nothing to stop: claude exited by itself.
+    assert_eq!(lab.recorded("eof").trim(), "eof");
+    // The slot was never taken: the text is the app's, for the turn end.
+    assert_eq!(notes.take().as_deref(), Some(NOTE));
+}
+
+#[tokio::test]
+async fn a_note_claude_never_took_is_not_said_taken_and_the_process_stops_at_once() {
+    let lab = lab();
+    // claude read the note at the pause but did not take it before its
+    // result: a real claude would now run it as a second turn.
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+{TOOL_START}
 IFS= read -r note; printf '%s\n' "$note" > "$REC/note"
+{TOOL_RESULT}
 {ANSWER_OK}
 {RESULT_OK}
 cat > /dev/null
@@ -4866,16 +4969,14 @@ async fn a_note_taken_in_a_turn_that_fails_is_not_said_taken() {
     lab.claude(&format!(
         r#"{ECHO}
 IFS= read -r first; echo_user "$first"
-IFS= read -r note; echo_user "$note"
+{TOOL_START}
+IFS= read -r note
+{TOOL_RESULT}
+echo_user "$note"
 printf '%s\n' '{{"type":"result","subtype":"success","is_error":true,"result":"API Error: 500"}}'"#
     ));
     let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(NOTE)).await;
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, StreamEvent::NoteTaken(_))),
-        "{events:?}"
-    );
+    assert!(no_note_taken(&events), "{events:?}");
     assert!(failure(&events).contains("API Error: 500"), "{events:?}");
 }
 
