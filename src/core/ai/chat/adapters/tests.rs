@@ -1205,7 +1205,15 @@ fn a_wired_cli_job_keeps_the_text_prompt_and_carries_the_tools_one_apart() {
         assert_eq!(wired.stdin, text.stdin, "{engine}");
         assert!(wired.stdin.contains("no access to files") || engine == "claude");
         let tools = wired.tools.expect(engine);
-        assert_eq!(tools.args.len(), wired.args.len(), "{engine}");
+        // claude adds its stream-json input flags after the argv.
+        let extra = if engine == "claude" {
+            CLAUDE_NOTES_ARGS.len()
+        } else {
+            0
+        };
+        assert_eq!(tools.args.len(), wired.args.len() + extra, "{engine}");
+        // Only claude reads the queued notes on stdin while the turn runs.
+        assert_eq!(tools.notes, engine == "claude", "{engine}");
         let with = prompts::with_tools(&chat_system(), on.families);
         let hit = if engine == "claude" {
             tools.args.contains(&with)
@@ -1227,6 +1235,71 @@ fn a_wired_cli_job_keeps_the_text_prompt_and_carries_the_tools_one_apart() {
         // `default`.
         assert_eq!(differing.len(), usize::from(engine != "codex"), "{engine}");
     }
+}
+
+// Spec (chat-turn-input, S4): a claude turn with tools reads its input as
+// stream-json, the conversation as its first user message, and echoes each
+// user message it takes; a text-only one keeps the plain transcript and argv.
+#[test]
+fn a_wired_claude_turn_reads_stream_json_input_and_a_text_one_does_not() {
+    let on = wired_request("claude");
+    let mut off = on.clone();
+    off.tools = Tools::Off;
+    let text = process(Adapter::Claude.build(&off));
+    let wired = process(Adapter::Claude.build_with(&on, &["claude"]));
+    let tools = wired.tools.expect("a tools text");
+    let n = tools.args.len();
+    assert_eq!(
+        tools.args[n - 3..],
+        ["--input-format", "stream-json", "--replay-user-messages"]
+    );
+    let stdin = String::from_utf8(tools.stdin).unwrap();
+    // One NDJSON line, whatever newlines the conversation has.
+    assert_eq!(stdin.matches('\n').count(), 1, "{stdin}");
+    assert!(stdin.ends_with('\n'));
+    let line: Value = serde_json::from_str(stdin.trim_end()).unwrap();
+    assert_eq!(
+        line,
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": wired.stdin},
+        ]}})
+    );
+    // The fallback to text and a text-only turn: plain stdin, no input flags.
+    assert_eq!(wired.stdin, text.stdin);
+    for args in [&text.args, &wired.args] {
+        for flag in ["--input-format", "--replay-user-messages", "stream-json"] {
+            assert_eq!(
+                args.iter().filter(|a| *a == flag).count(),
+                usize::from(flag == "stream-json"),
+                "{flag}"
+            );
+        }
+    }
+    assert!(text.tools.is_none());
+}
+
+#[test]
+fn a_conversation_with_several_lines_is_one_claude_user_message() {
+    let mut on = wired_request("claude");
+    on.messages = vec![
+        ChatMessage {
+            role: Role::User,
+            content: "first\nline \"quoted\"".into(),
+        },
+        ChatMessage {
+            role: Role::Assistant,
+            content: "ok".into(),
+        },
+        ChatMessage {
+            role: Role::User,
+            content: "next".into(),
+        },
+    ];
+    let wired = process(Adapter::Claude.build_with(&on, &["claude"]));
+    let stdin = wired.tools.expect("a tools text").stdin;
+    let line: Value = serde_json::from_slice(&stdin).unwrap();
+    assert_eq!(line["message"]["content"][0]["text"], wired.stdin.as_str());
+    assert!(wired.stdin.contains("first\nline \"quoted\""));
 }
 
 #[test]
@@ -1577,6 +1650,10 @@ const CLAUDE_FLAG_MINIMUMS: &[(&str, (u32, u32, u32))] = &[
     ("--mcp-config", (1, 0, 0)),
     ("--allowedTools", (1, 0, 0)),
     ("--setting-sources", (1, 0, 0)),
+    // The stream-json input of a wired turn (chat-turn-input). The changelog
+    // names `replayUserMessages` in 2.1.19; both are older than the minimum.
+    ("--input-format", (1, 0, 0)),
+    ("--replay-user-messages", (2, 1, 19)),
 ];
 
 /// The flags of an argv: every `-`-prefixed argument, without its `=value`.

@@ -641,7 +641,7 @@ fn push_capped(buf: &mut String, part: &str, cap: usize) {
 /// What of `snapshot`, the joined queue, the model has not had: the queue
 /// the app holds starts with the notes sent whose NoteTaken it has not seen
 /// yet, `unseen`, unless the user took them back. None when nothing is new.
-fn unsent_part(snapshot: &str, unseen: &[String]) -> Option<String> {
+pub(super) fn unsent_part(snapshot: &str, unseen: &[String]) -> Option<String> {
     if unseen.is_empty() {
         return Some(snapshot.to_owned());
     }

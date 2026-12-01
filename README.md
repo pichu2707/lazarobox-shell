@@ -273,7 +273,7 @@ This section and the prefix table above are the **single reference** for keys; t
 
 | Key | Action |
 | :--- | :--- |
-| `Enter` | Sends the message. While a response is in progress the message waits under it as `queued › …` and is sent when the response ends; in an Ollama or llama.cpp response with tools it reaches the model sooner, at the next pause between tool calls, and shows as your message at that point of the conversation. Several queued messages go together as one, separated by a blank line, up to 8000 characters in all (beyond that: `queue full: wait for the answer or press Esc`). With the orchestrator, it replaces the run's planned continuation |
+| `Enter` | Sends the message. While a response is in progress the message waits under it as `queued › …` and is sent when the response ends; in an Ollama or llama.cpp response with tools, or a claude response with tools, it reaches the model sooner, at the next pause between tool calls, and shows as your message at that point of the conversation. With claude, lazarobox hands the message over only when claude starts a tool call; one queued during claude's final answer, or that claude did not take before the response ended, is sent when the response ends. Several queued messages go together as one, separated by a blank line, up to 8000 characters in all (beyond that: `queue full: wait for the answer or press Esc`). With the orchestrator, it replaces the run's planned continuation |
 | `↑` | With the message box empty: takes the last queued message back to edit it (`Enter` queues it again, `Ctrl+U` drops it) |
 | `Alt+Enter` / `Ctrl+J` | Line break in the message |
 | `Ctrl+U` | Clears the message |

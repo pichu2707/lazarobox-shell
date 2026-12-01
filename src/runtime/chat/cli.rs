@@ -39,6 +39,7 @@ use tokio::{
 };
 
 mod home;
+mod notes;
 
 use super::fresh_decoder;
 use crate::{
@@ -1425,7 +1426,7 @@ fn plan_for(env: &CliEnv, job: &Job, private: bool) -> Result<Plan, StreamEvent>
                 if let Some(w) = &attempt {
                     // The tools prompt, on this attempt only.
                     if let Some(text) = &job.tools {
-                        let len = text.args.len().min(full.len());
+                        let len = job.args.len().min(full.len());
                         full.splice(..len, text.args.iter().map(OsString::from));
                     }
                     // Once, from the front: the system prompt that follows the
@@ -1692,12 +1693,16 @@ struct Relayed {
     answered: bool,
 }
 
-/// Decodes stdout and forwards every event but the final one.
+/// Decodes stdout and forwards every event but the final one. The turn's
+/// `live` notes hear whether the CLI is at a pause, and a user message the
+/// CLI echoes (`NoteTaken` from the decoder) goes to them, never to the app as it is: a note is said taken once the model
+/// answered, by text, thinking or the end of the turn, and not after a failure.
 async fn relay(
     stdout: &mut ChildStdout,
     timeouts: &Timeouts,
     decoder: &mut (dyn StreamDecoder + Send),
     tx: &mpsc::Sender<StreamEvent>,
+    live: Option<&notes::Live>,
 ) -> Result<Relayed, Stop> {
     let mut wait = Wait::new(timeouts);
     let mut buf = vec![0u8; READ_SIZE];
@@ -1709,7 +1714,22 @@ async fn relay(
         } else {
             decoder.feed(&buf[..n])
         };
+        live.inspect(|live| live.pausing(decoder.pausing()));
         for event in events {
+            if let StreamEvent::NoteTaken(text) = &event {
+                live.inspect(|live| live.echoed(text));
+                continue;
+            }
+            let answer = matches!(
+                event,
+                StreamEvent::Delta(_) | StreamEvent::ThinkingDelta(_) | StreamEvent::Done(_)
+            );
+            let said = live.filter(|_| answer).map(notes::Live::answered);
+            for note in said.unwrap_or_default() {
+                tx.send(StreamEvent::NoteTaken(note))
+                    .await
+                    .map_err(|_| Stop::Cancelled)?;
+            }
             if matches!(event, StreamEvent::Done(_) | StreamEvent::Error(_)) {
                 return Ok(Relayed {
                     last: Some(event),
@@ -1803,19 +1823,27 @@ pub async fn process_turn(env: &CliEnv, job: Job, tx: &mpsc::Sender<StreamEvent>
     let mut stdout = stdout;
 
     let mut decoder = fresh_decoder(job.wire, plan.wired);
-    // The tools prompt is in the stdin of a wired attempt only.
-    let text = match (&job.tools, plan.wired) {
-        (Some(tools), true) => &tools.stdin,
-        _ => &job.stdin,
+    // The tools prompt is in the stdin of a wired attempt only, and so is a
+    // stdin that stays open for the user's queued notes.
+    let (text, live) = match (&job.tools, plan.wired) {
+        (Some(tools), true) => (
+            &tools.stdin,
+            tools.notes.then(|| notes::Live::new(&tools.stdin)),
+        ),
+        _ => (&job.stdin, None),
     };
-    let mut stdin_task = std::pin::pin!(write_stdin(stdin, text).fuse());
+    let mut stdin_task = match &live {
+        Some(live) => live.feed(stdin).boxed(),
+        None => write_stdin(stdin, text).boxed(),
+    }
+    .fuse();
     let mut stderr_task = std::pin::pin!(read_stderr(stderr).fuse());
     let mut stderr_tail = None;
     let relayed = {
         // A worker turn's total pauses while it waits for the user.
         let mut relaying = std::pin::pin!(pending::total_limit(
             env.timeouts.total,
-            relay(&mut stdout, &env.timeouts, &mut *decoder, tx)
+            relay(&mut stdout, &env.timeouts, &mut *decoder, tx, live.as_ref())
         ));
         loop {
             tokio::select! {
@@ -1825,6 +1853,9 @@ pub async fn process_turn(env: &CliEnv, job: Job, tx: &mpsc::Sender<StreamEvent>
             }
         }
     };
+    // The output ended: so does the input. A CLI that reads notes on stdin
+    // would take one written now as another turn.
+    drop(stdin_task);
     let ended = match relayed {
         Ok(Ok(relayed)) => relayed,
         Ok(Err(Stop::Cancelled)) => {
@@ -1852,7 +1883,10 @@ pub async fn process_turn(env: &CliEnv, job: Job, tx: &mpsc::Sender<StreamEvent>
     // exit status or the jail marker explains it.
     let decoder_error =
         matches!(&ended.last, Some(StreamEvent::Error(e)) if *e != ChatError::Interrupted);
-    let exit = if decoder_error {
+    // A note claude read but never took into this turn would start a second
+    // one: no grace either. The note stays queued for the next turn.
+    let untaken = live.as_ref().is_some_and(notes::Live::untaken);
+    let exit = if decoder_error || untaken {
         group.kill_and_reap(&mut child).await.ok();
         None
     } else {

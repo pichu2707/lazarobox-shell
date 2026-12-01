@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     budget::estimate_tokens,
+    claude,
     engine::{ChatMessage, ChatRequest, MCP_VERIFIED, Role, Tools},
     model_profiles::{ModelProfile, profile_for},
     prompts,
@@ -58,8 +59,9 @@ pub enum Invocation {
         path: &'static str,
         body: Vec<u8>,
     },
-    /// One run of a CLI: the transcript on stdin (written, then closed), the
-    /// reply decoded as `wire`. The runtime finds `binary` on `PATH`, and
+    /// One run of a CLI: the transcript on stdin (written, then closed; a
+    /// wired claude turn keeps it open for queued notes, see
+    /// [`ToolsText::notes`]), the reply decoded as `wire`. The runtime finds `binary` on `PATH`, and
     /// `jail` says what happens when the system cannot confine it.
     Process(Job),
     /// The request cannot be sent as it is; nothing runs and the turn fails
@@ -91,11 +93,18 @@ pub struct Job {
 }
 
 /// The argv and stdin of a wired turn: those of the text-only job, with the
-/// tools prompt as the system prompt. `args` has the length of `Job::args`.
+/// tools prompt as the system prompt. The first `Job::args.len()` of `args`
+/// replace `Job::args` one for one; claude's adds its stream-json input flags
+/// after them.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ToolsText {
     pub args: Vec<String>,
     pub stdin: Vec<u8>,
+    /// The CLI reads the user's queued notes on stdin while the turn runs
+    /// (chat-turn-input): stdin stays open until the turn's end, each note
+    /// goes as one more stream-json user message, and the CLI echoes each one
+    /// back when it takes it. claude only.
+    pub notes: bool,
 }
 
 /// A small fixed file a CLI is told to read. The content is a constant of the
@@ -189,14 +198,13 @@ impl Adapter {
             let mut with_tools = request.clone();
             with_tools.system = prompts::with_tools(&request.system, request.families);
             if let Invocation::Process(other) = self.build_text(&with_tools, verified) {
-                let args = match self {
-                    Adapter::Gemini => gemini_wired_args(other.args),
-                    _ => other.args,
+                let notes = self == Adapter::Claude;
+                let (args, stdin) = match self {
+                    Adapter::Gemini => (gemini_wired_args(other.args), other.stdin),
+                    Adapter::Claude => claude_wired(other.args, &other.stdin),
+                    _ => (other.args, other.stdin),
                 };
-                job.tools = Some(Box::new(ToolsText {
-                    args,
-                    stdin: other.stdin,
-                }));
+                job.tools = Some(Box::new(ToolsText { args, stdin, notes }));
             }
         }
         Invocation::Process(job)
@@ -822,6 +830,20 @@ fn gemini_wired_args(mut args: Vec<String>) -> Vec<String> {
         "default".clone_into(mode);
     }
     args
+}
+
+/// The stream-json input flags a wired claude turn adds after its argv
+/// (chat-turn-input): claude keeps reading user messages on stdin while the
+/// turn runs, takes each at its next pause between tool calls, and echoes it
+/// on stdout when it does. Checked with claude 2.1.333.
+pub const CLAUDE_NOTES_ARGS: [&str; 3] =
+    ["--input-format", "stream-json", "--replay-user-messages"];
+
+/// The argv and stdin of a wired claude turn: the input flags after the argv,
+/// and the conversation as its first stream-json user message.
+fn claude_wired(mut args: Vec<String>, stdin: &[u8]) -> (Vec<String>, Vec<u8>) {
+    args.extend(CLAUDE_NOTES_ARGS.map(str::to_owned));
+    (args, claude::user_line(&String::from_utf8_lossy(stdin)))
 }
 
 /// What a CLI without a system-prompt flag reads on stdin: the profile prompt

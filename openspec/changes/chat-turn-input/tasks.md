@@ -31,9 +31,9 @@ Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime chang
 
 ## 3. PR3: claude wired turns
 
-- [ ] 3.1 RED: adapter test for `--input-format stream-json` and the NDJSON user envelope on stdin (`adapters.rs:599-640`, `cli_stdin` `:841-854`); raise `CLAUDE_MIN_VERSION` only if the flag needs it.
-- [ ] 3.2 Keep stdin open until `result` for wired turns (`src/runtime/chat/cli.rs:1665-1670`, `relay` `:1696-1729`); write a note as one more user line; close stdin on `result`; a note after `result` stays queued (RED with a fake claude script).
-- [ ] 3.3 Text-only claude turns unchanged (turn-end delivery), with a test.
+- [x] 3.1 RED: adapter test for `--input-format stream-json` and the NDJSON user envelope on stdin (`adapters.rs:599-640`, `cli_stdin` `:841-854`); raise `CLAUDE_MIN_VERSION` only if the flag needs it.
+- [x] 3.2 Keep stdin open until `result` for wired turns (`src/runtime/chat/cli.rs:1665-1670`, `relay` `:1696-1729`); write a note as one more user line; close stdin on `result`; a note after `result` stays queued (RED with a fake claude script).
+- [x] 3.3 Text-only claude turns unchanged (turn-end delivery), with a test.
 
 ## 4. PR4: docs and archive
 

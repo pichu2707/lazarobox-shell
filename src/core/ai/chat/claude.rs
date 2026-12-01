@@ -19,10 +19,18 @@
 //! - a `rate_limit_event` that was `rejected` is kept as text (`(limit window:
 //!   X)`) and added to the failure the turn ends with, or to the one a stream
 //!   that ends with no result gets, so the orchestrator can classify it (S2).
+//! - a `user` line with `isReplay: true` is a user message claude read on
+//!   stdin (`--input-format stream-json --replay-user-messages`, a wired turn
+//!   only) and echoes when it takes it into the turn: the conversation first,
+//!   then each queued note at the pause between tool calls where the model
+//!   gets it (claude 2.1.333). That pause runs from the start of one of our
+//!   tool calls to its `tool_result` (a `user` line); `pausing` says so. It comes out as `NoteTaken` with its text; the
+//!   runtime tells the conversation from a note. A `user` line that is not a
+//!   replay (a tool result) and a sub-agent's add nothing.
 //! - `system` and any unknown type are ignored, and so is
 //!   any line that does not start with `{` (stray stdout text).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::engine::{ChatError, Finish, StreamEvent};
 use super::stream::{
@@ -104,6 +112,37 @@ fn started_foreign_tool(value: &Value, wired: bool) -> bool {
         _ => return false,
     };
     blocks.into_iter().any(|block| foreign_block(block, wired))
+}
+
+/// One user message of claude's stream-json input, newline-ended: what a
+/// wired turn writes on stdin, the conversation first and each note after.
+pub fn user_line(text: &str) -> Vec<u8> {
+    let message = json!({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+    });
+    let mut line = message.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// The text of a user message claude echoes from its stdin, if `value` is one
+/// of this chat's (not a sub-agent's).
+fn replayed(value: &Value) -> Option<String> {
+    if value["isReplay"].as_bool() != Some(true) || !value["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    match &value["message"]["content"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|b| b["type"].as_str() == Some("text"))
+                .filter_map(|b| b["text"].as_str())
+                .collect(),
+        ),
+        _ => None,
+    }
 }
 
 /// What a `result` line reports a turn used, if anything. `modelUsage` has
@@ -212,6 +251,9 @@ pub struct ClaudeDecoder {
     wired: bool,
     /// The kind of limit a rejected `rate_limit_event` named, cleaned.
     limit: Option<String>,
+    /// The ids of this chat's tool calls started and not answered yet: while
+    /// there is one, claude is at a pause where it takes queued input.
+    calls: Vec<String>,
 }
 
 impl ClaudeDecoder {
@@ -223,6 +265,7 @@ impl ClaudeDecoder {
             streamed: false,
             wired: false,
             limit: None,
+            calls: Vec::new(),
         }
     }
 
@@ -247,9 +290,16 @@ impl ClaudeDecoder {
         if started_foreign_tool(&value, self.wired) {
             return vec![StreamEvent::Error(ChatError::Failed(TOOL_REFUSED.into()))];
         }
+        if self.wired {
+            self.track_calls(&value);
+        }
         match value["type"].as_str() {
             Some("stream_event") => self.stream_event(&value),
             Some("result") => self.result(&value),
+            Some("user") => replayed(&value)
+                .map(StreamEvent::NoteTaken)
+                .into_iter()
+                .collect(),
             Some("rate_limit_event") => {
                 // An event of another shape does not clear a rejected limit.
                 self.limit = rejected_limit(&value).or(self.limit.take());
@@ -319,6 +369,42 @@ impl ClaudeDecoder {
         events
     }
 
+    /// Notes a tool call of this chat starting (its block start, or the
+    /// repeated message) and its result coming back. Only a wired turn gets
+    /// this far with a tool call: a text-only one fails on it.
+    fn track_calls(&mut self, value: &Value) {
+        if !value["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let event = &value["event"];
+        let blocks: Vec<&Value> = match value["type"].as_str() {
+            Some("stream_event") if event["type"].as_str() == Some("content_block_start") => {
+                vec![&event["content_block"]]
+            }
+            Some("assistant" | "user") => value["message"]["content"]
+                .as_array()
+                .map(|items| items.iter().collect())
+                .unwrap_or_default(),
+            _ => return,
+        };
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("tool_use") => {
+                    if let Some(id) = block["id"].as_str()
+                        && !self.calls.iter().any(|c| c == id)
+                    {
+                        self.calls.push(id.to_owned());
+                    }
+                }
+                Some("tool_result") => {
+                    let id = block["tool_use_id"].as_str();
+                    self.calls.retain(|c| Some(c.as_str()) != id);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn lines_events(&mut self, lines: Vec<Result<Vec<u8>, TooLong>>) -> Vec<StreamEvent> {
         let mut out = Vec::new();
         for line in lines {
@@ -360,6 +446,10 @@ impl StreamDecoder for ClaudeDecoder {
             out.push(StreamEvent::Error(ChatError::Failed(message)));
         }
         finish_with(&mut self.ended, out)
+    }
+
+    fn pausing(&self) -> bool {
+        !self.calls.is_empty()
     }
 }
 
