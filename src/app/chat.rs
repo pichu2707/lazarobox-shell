@@ -588,7 +588,7 @@ impl App {
                 chat.composer_mut().clear();
                 self.dirty = true;
             }
-            return Vec::new();
+            return self.queue_notes(id).into_iter().collect();
         }
         if availability == Availability::Checking || chat.prompt().is_none() {
             if !text.trim().is_empty() {
@@ -842,7 +842,22 @@ impl App {
             set_composer(chat, &text);
             self.dirty = true;
         }
-        Vec::new()
+        self.queue_notes(id).into_iter().collect()
+    }
+
+    /// The queue of pane `id` for its running turn, when it changed since the
+    /// turn last heard it: a local tool loop takes it between two tool rounds
+    /// (chat-turn-input). A cancel needs none: the runtime drops the turn's
+    /// slot with the turn.
+    pub(super) fn queue_notes(&mut self, id: PaneId) -> Option<Effect> {
+        let chat = self.panes.get_mut(&id).and_then(PaneState::chat_mut)?;
+        let (turn, text, seen) = chat.notes_changed()?;
+        Some(Effect::ChatNotes {
+            pane: id,
+            turn,
+            text,
+            seen,
+        })
     }
 
     /// The turn of pane `id` ended: its queued text goes as the next turn. A

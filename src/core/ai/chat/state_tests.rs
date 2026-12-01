@@ -1044,3 +1044,70 @@ fn a_new_refusal_replaces_the_offer() {
     assert_eq!(state.take_gate_offer(), Some(finish));
     assert_eq!(state.gate_offer(), None);
 }
+
+// A note the turn took between tool rounds (chat-turn-input, PR2) ------------
+
+#[test]
+fn a_note_status_round_trips_and_is_not_partial() {
+    assert_eq!(MsgStatus::Note.as_str(), "note");
+    assert_eq!(MsgStatus::from_name("note"), Some(MsgStatus::Note));
+    assert!(!MsgStatus::Note.is_partial());
+}
+
+/// A turn that asked `q`, took the note `x` between its tool rounds and then
+/// answered `a`.
+fn noted(state: &mut ChatState) {
+    let (turn, _) = sent(state, "q");
+    state.queue("x");
+    state.apply(turn, StreamEvent::NoteTaken("x".into()));
+    state.apply(turn, StreamEvent::Delta("a".into()));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+}
+
+fn history(request: &ChatRequest) -> Vec<(Role, &str)> {
+    request
+        .messages
+        .iter()
+        .map(|m| (m.role, m.content.as_str()))
+        .collect()
+}
+
+// Spec (chat-pane delta, A note delivered inside a turn stays in history):
+// one user message, so the engine never gets two in a row.
+#[test]
+fn a_note_stays_in_later_history_joined_to_its_question() {
+    let mut state = chat();
+    noted(&mut state);
+    let (_, request) = sent(&mut state, "next");
+    assert_eq!(
+        history(&request),
+        [
+            (Role::User, "q\n\nx"),
+            (Role::Assistant, "a"),
+            (Role::User, "next"),
+        ]
+    );
+}
+
+#[test]
+fn a_question_with_a_note_that_nobody_answered_is_not_sent_again() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "q");
+    state.queue("x");
+    state.apply(turn, StreamEvent::NoteTaken("x".into()));
+    abandon(&mut state);
+    let (_, request) = sent(&mut state, "second");
+    assert_eq!(history(&request), [(Role::User, "second")]);
+}
+
+#[test]
+fn the_summary_history_joins_a_note_to_its_question() {
+    let mut state = chat();
+    noted(&mut state);
+    let (_, request) = state.begin_summary(&ready()).expect("a summary run");
+    let n = request.messages.len();
+    assert_eq!(
+        history(&request)[..n - 1],
+        [(Role::User, "q\n\nx"), (Role::Assistant, "a")]
+    );
+}

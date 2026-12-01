@@ -234,6 +234,9 @@ impl Pipe {
             }],
             // A fixed event of the host, with no text.
             StreamEvent::GithubStarted => vec![StreamEvent::GithubStarted],
+            // The user's own queued text, which the app matches against its
+            // queue: it passes as it is.
+            StreamEvent::NoteTaken(text) => vec![StreamEvent::NoteTaken(text)],
             StreamEvent::Delta(text) => self.bytes(text.as_bytes()),
             StreamEvent::ThinkingDelta(text) => self.reasoning(&text),
             // The engine's own report: counts and ids, no text to filter.
@@ -581,6 +584,7 @@ async fn run_turn(
         turn,
         waits,
         external,
+        notes,
     } = turn;
     let mut request = request;
     let _end = EndTurn { waits, pane, turn };
@@ -598,6 +602,10 @@ async fn run_turn(
         runner(request, tx).await
     };
     let adapter = in_session(Box::pin(adapter), pending, dispatch);
+    let adapter: BoxFuture<'static, ()> = match notes {
+        Some(notes) => Box::pin(ollama::NOTES.scope(notes, adapter)),
+        None => adapter,
+    };
     let run = AssertUnwindSafe(scoped(adapter)).catch_unwind().fuse();
     tokio::pin!(run);
     let mut running = true;
@@ -645,6 +653,9 @@ struct Turn {
     waits: Arc<Waits>,
     /// Starts the chat's user servers ahead of the engine; `None` without any.
     external: Option<Start>,
+    /// The turn's slot for the text the user queues (chat-turn-input);
+    /// `None` for a background run.
+    notes: Option<ollama::Notes>,
 }
 
 /// What a chat needs to offer tools: the host that runs the calls and the hub
@@ -702,6 +713,9 @@ pub struct Chats {
     runner: Runner,
     tx: mpsc::Sender<Tagged>,
     turns: HashMap<PaneId, JoinHandle<()>>,
+    /// The queue slot of each pane's running turn, with the turn's id
+    /// (chat-turn-input): it goes with the turn.
+    notes: HashMap<PaneId, (u64, ollama::Notes)>,
     waits: Arc<Waits>,
     tooling: Option<Tooling>,
     /// The user's MCP servers, started per chat for a turn with tools on.
@@ -721,6 +735,7 @@ impl Chats {
             runner,
             tx,
             turns: HashMap::new(),
+            notes: HashMap::new(),
             waits: Waits::new(),
             tooling: None,
             externals: Externals::default(),
@@ -773,6 +788,7 @@ impl Chats {
         if let Some(old) = self.turns.remove(&pane) {
             old.abort();
         }
+        self.notes.remove(&pane);
         let channel = mpsc::channel(TURN_CHANNEL);
         let turn = run_turn(
             self.runner.clone(),
@@ -782,6 +798,7 @@ impl Chats {
                 turn,
                 waits: self.waits.clone(),
                 external: None,
+                notes: None,
             },
             request,
             channel,
@@ -826,6 +843,7 @@ impl Chats {
         if let Some(old) = self.turns.remove(&pane) {
             old.abort();
         }
+        self.notes.remove(&pane);
         // At once, not when the aborted task is dropped: an answer for the
         // old turn must find nothing from here on.
         // A continuation keeps its workers' waits: the run goes on.
@@ -881,6 +899,9 @@ impl Chats {
                 coordinator,
             }));
         }
+        // The text the user queues from now on reaches this turn (chat-turn-input).
+        let notes = ollama::Notes::default();
+        self.notes.insert(pane, (turn, notes.clone()));
         let turn = run_turn(
             self.runner.clone(),
             self.tx.clone(),
@@ -889,6 +910,7 @@ impl Chats {
                 turn,
                 waits: self.waits.clone(),
                 external,
+                notes: Some(notes.clone()),
             },
             request,
             channel,
@@ -1178,6 +1200,7 @@ impl Chats {
         if let Some(task) = self.turns.remove(&pane) {
             task.abort();
         }
+        self.notes.remove(&pane);
     }
 
     /// Ctrl+C: stops the turn of `pane` and ends its run, if any. Returns at
@@ -1190,7 +1213,21 @@ impl Chats {
         if let Some(task) = self.turns.remove(&pane) {
             task.abort();
         }
+        self.notes.remove(&pane);
         self.waits.end_pane(pane);
+    }
+
+    /// The queue of `pane` as the app has it now, for its running turn
+    /// `turn` (chat-turn-input). A stale turn, or a pane with no running
+    /// turn, drops it.
+    pub fn notes(&mut self, pane: PaneId, turn: u64, text: Option<String>, seen: usize) {
+        let live = self.turns.get(&pane).is_some_and(|t| !t.is_finished());
+        if let Some((running, slot)) = self.notes.get(&pane)
+            && *running == turn
+            && live
+        {
+            slot.set_seen(text, seen);
+        }
     }
 
     /// Whether a run manager is attached: without one no answer can be applied.
@@ -1275,6 +1312,7 @@ impl Chats {
     /// dropped (its sockets closed, its process groups killed).
     pub async fn shutdown(&mut self, bound: Duration) {
         let tasks: Vec<_> = self.turns.drain().map(|(_, task)| task).collect();
+        self.notes.clear();
         for task in &tasks {
             task.abort();
         }

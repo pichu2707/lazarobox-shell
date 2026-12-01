@@ -388,6 +388,10 @@ pub enum StreamEvent {
     /// host just before the spawn, so it comes before any result of the call
     /// and starts the conversation's auto-run block, whatever `gh` then does.
     GithubStarted,
+    /// The runtime handed the model, between two tool rounds, this text the
+    /// user queued while the turn ran (chat-turn-input): it went as a user
+    /// message after the round's tool results. It is the user's own text.
+    NoteTaken(String),
     /// What the turn used, as the engine reported it. Sent before the final
     /// event: nothing after `Done` or `Error` is delivered.
     Usage(Box<TurnUsage>),

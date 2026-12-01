@@ -2027,3 +2027,183 @@ async fn a_cut_answer_at_the_last_request_of_the_turn_gets_the_notice() {
     assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 0, "{events:?}");
     assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 1, "{events:?}");
 }
+
+// A queued note between tool rounds (chat-turn-input, PR2) -------------------
+
+/// The messages of the request after the tool round of a turn whose call
+/// waited for the user while the app sent `snapshot` for turn `turn_of`, and
+/// the turn's events.
+async fn round_with_snapshot(turn_of: u64, snapshot: &str) -> (Vec<Value>, Vec<StreamEvent>) {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        text("done"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats.notes(pane(1), turn_of, Some(snapshot.into()), 0);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let events = finish(&mut lab.rx).await;
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 2, "one request after the round");
+    // The first request never carries it.
+    assert!(!bodies[0].to_string().contains(snapshot));
+    let messages = bodies[1]["messages"].as_array().unwrap().clone();
+    (messages, events)
+}
+
+fn notes_taken(events: &[StreamEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::NoteTaken(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+// Spec (chat-pane delta, Delivered between tool rounds).
+#[tokio::test]
+async fn a_note_queued_during_a_round_goes_as_a_user_message_after_its_tool_results() {
+    let (messages, events) = round_with_snapshot(4, "use the staging db").await;
+    let n = messages.len();
+    assert_eq!(messages[n - 2]["role"], "tool");
+    assert_eq!(
+        messages[n - 1],
+        json!({"role": "user", "content": "use the staging db"})
+    );
+    assert_eq!(notes_taken(&events), ["use the staging db"]);
+    // Said after the round's result and before the answer.
+    let taken = events
+        .iter()
+        .position(|e| matches!(e, StreamEvent::NoteTaken(_)))
+        .unwrap();
+    let result = events
+        .iter()
+        .position(|e| matches!(e, StreamEvent::ToolResult { .. }))
+        .unwrap();
+    let answer = events
+        .iter()
+        .position(|e| *e == StreamEvent::Delta("done".into()))
+        .unwrap();
+    // Said once the request that carries it was answered.
+    assert!(result < taken && answer < taken, "{events:?}");
+}
+
+// Review finding R4: a note whose request fails was never seen by the model,
+// so it is not reported taken: the app keeps it and sends it at turn end.
+#[tokio::test]
+async fn a_note_whose_request_fails_is_not_reported_taken() {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        status(500, "boom"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats
+        .notes(pane(1), 4, Some("use the staging db".into()), 0);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let events = finish(&mut lab.rx).await;
+    assert!(notes_taken(&events).is_empty(), "{events:?}");
+    assert!(
+        matches!(events.last(), Some(StreamEvent::Error(_))),
+        "{events:?}"
+    );
+}
+
+// Review finding R4-001: the same text queued again on purpose, after the
+// app handled the first NoteTaken, reaches the model again.
+#[tokio::test]
+async fn the_same_text_queued_again_after_the_app_saw_it_taken_goes_again() {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        calls("run_in_pane", json!({"command": "pwd"})),
+        text("done"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats.notes(pane(1), 4, Some("yes".into()), 0);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    // The app handled the first NoteTaken (one acked) and the user queued
+    // `yes` again.
+    lab.chats.notes(pane(1), 4, Some("yes".into()), 1);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    finish(&mut lab.rx).await;
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 3);
+    let yes = bodies[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user" && m["content"] == "yes")
+        .count();
+    assert_eq!(yes, 2, "{}", bodies[2]);
+}
+
+// A snapshot that still starts with a note the turn already delivered (the
+// app has not seen its NoteTaken yet) gives the model only the new text.
+#[tokio::test]
+async fn a_snapshot_with_a_delivered_note_in_front_sends_only_the_new_text() {
+    let fake = fake(vec![
+        calls("run_in_pane", json!({"command": "ls"})),
+        calls("run_in_pane", json!({"command": "pwd"})),
+        text("done"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 4, ask(&lab, true));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    lab.chats.notes(pane(1), 4, Some("a".into()), 0);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    let (turn, id, _) = next_call(&mut lab.rx).await;
+    // The app queued `b` before it handled the NoteTaken of `a`.
+    lab.chats.notes(pane(1), 4, Some("a\n\nb".into()), 0);
+    assert!(lab.chats.decide(pane(1), turn, id, Decision::Sent));
+    finish(&mut lab.rx).await;
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 3);
+    let users: Vec<String> = bodies[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(users.iter().filter(|u| *u == "a").count(), 1, "{users:?}");
+    assert_eq!(users.last().map(String::as_str), Some("b"), "{users:?}");
+}
+
+// Without a note (here a stale snapshot) the request is as before.
+#[tokio::test]
+async fn a_stale_snapshot_leaves_the_request_after_the_round_unchanged() {
+    let (messages, events) = round_with_snapshot(3, "stale").await;
+    assert_eq!(messages.last().unwrap()["role"], "tool");
+    assert!(!Value::Array(messages).to_string().contains("stale"));
+    assert!(notes_taken(&events).is_empty());
+}
+
+// A turn that ends without another request leaves the note to the app.
+#[tokio::test]
+async fn a_turn_with_no_further_round_never_takes_the_note() {
+    let fake = fake(vec![text("hi")]).await;
+    let lab = lab(fake.port);
+    let (tx, mut rx, dispatch) = direct(&lab);
+    let notes = ollama::Notes::default();
+    notes.set(Some("later".into()));
+    let request = ask(&lab, true);
+    let turn = ollama::tool_turn(&request, fake.port, dispatch, &Timeouts::SERVER, &tx);
+    ollama::NOTES.scope(notes.clone(), turn).await;
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    assert!(notes_taken(&events).is_empty(), "{events:?}");
+    assert_eq!(notes.take().as_deref(), Some("later"));
+}

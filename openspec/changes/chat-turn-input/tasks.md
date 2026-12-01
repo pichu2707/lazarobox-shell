@@ -24,10 +24,10 @@ Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime chang
 
 ## 2. PR2: local tool loop
 
-- [ ] 2.1 RED: a running Ollama tool turn with a note sends it as `role: user` after the tool messages of the next request (fake Ollama server).
-- [ ] 2.2 App-to-turn channel in `Chats` (`src/runtime/chat.rs:797-828`) keyed by turn id; `Effect::ChatNote`; dropped on cancel, abort and replace; stale turn id ignored (RED).
-- [ ] 2.3 `rounds()` (`src/runtime/chat/ollama.rs:262`) takes pending notes into `ToolRound.nudge`; `StreamEvent::NoteTaken` back to the app; the app moves the text from the queue to a user entry before the streaming assistant entry.
-- [ ] 2.4 RED, then `sendable_indices` (`mod.rs:370`) keeps a delivered note in later history.
+- [x] 2.1 RED: a running Ollama tool turn with a note sends it as `role: user` after the tool messages of the next request (fake Ollama server).
+- [x] 2.2 App-to-turn channel in `Chats` (`src/runtime/chat.rs:797-828`) keyed by turn id; `Effect::ChatNotes` carries the whole queue each time it changes (`None` once empty) into a per-turn slot; dropped on cancel, abort and replace; stale turn id ignored (RED).
+- [x] 2.3 `rounds()` (`src/runtime/chat/ollama.rs:262`) takes pending notes into `ToolRound.nudge`; `StreamEvent::NoteTaken` back to the app; the app moves the text from the queue to a user entry before the streaming assistant entry.
+- [x] 2.4 RED, then `sendable_indices` (`mod.rs:370`) keeps a delivered note in later history (stored as status `note`, merged into the user message before it so the engine never gets two user messages in a row).
 
 ## 3. PR3: claude wired turns
 

@@ -246,13 +246,7 @@ impl ChatState {
             return None;
         }
         let all: Vec<&super::Msg> = self.messages().collect();
-        let history: Vec<ChatMessage> = super::sendable_indices(&all)
-            .into_iter()
-            .map(|i| ChatMessage {
-                role: all[i].role,
-                content: all[i].text.clone(),
-            })
-            .collect();
+        let (_, history) = super::sendable_history(&all);
         // The newest question may be waiting for its answer (cancelled): the
         // instruction is the user message here, so that one is left out.
         let mut history = history;
@@ -322,7 +316,8 @@ impl ChatState {
             | StreamEvent::ToolCall { .. }
             | StreamEvent::ToolResult { .. }
             | StreamEvent::ExternalTools(_)
-            | StreamEvent::GithubStarted => Follow::Nothing,
+            | StreamEvent::GithubStarted
+            | StreamEvent::NoteTaken(_) => Follow::Nothing,
             StreamEvent::Delta(text) => {
                 if text.is_empty() {
                     return Follow::Nothing;

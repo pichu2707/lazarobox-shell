@@ -7,7 +7,10 @@
 //! Tool messages live in the request bodies of one turn only: the turn's
 //! events carry text and tool rows, so the history never sees them.
 
-use std::{panic::AssertUnwindSafe, sync::Arc};
+use std::{
+    panic::AssertUnwindSafe,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use futures::FutureExt;
 use tokio::sync::mpsc;
@@ -176,6 +179,43 @@ pub fn current() -> Option<Arc<dyn Dispatch>> {
     DISPATCH.try_with(Arc::clone).ok()
 }
 
+/// The text the user queued while a turn runs, as the app last sent it
+/// (chat-turn-input): the turn's tool loop takes it between two rounds.
+/// Shared by the runtime, which replaces it, and the turn's task.
+#[derive(Clone, Default, Debug)]
+pub struct Notes(Arc<Mutex<Option<(String, usize)>>>);
+
+impl Notes {
+    /// The queue is now `text` (`None` when it is empty), the app having
+    /// seen none of the turn's notes taken.
+    #[cfg(test)]
+    pub fn set(&self, text: Option<String>) {
+        self.set_seen(text, 0);
+    }
+
+    /// The queue is now `text`, the app having seen `seen` of the turn's
+    /// notes taken.
+    pub fn set_seen(&self, text: Option<String>, seen: usize) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text.map(|t| (t, seen));
+    }
+
+    /// Takes the queued text, leaving the slot empty.
+    #[cfg(test)]
+    pub fn take(&self) -> Option<String> {
+        self.take_seen().map(|(text, _)| text)
+    }
+
+    /// Takes the queued text and how many notes the app had seen taken.
+    pub fn take_seen(&self) -> Option<(String, usize)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+tokio::task_local! {
+    /// The queued text slot of the turn this task runs.
+    pub static NOTES: Notes;
+}
+
 /// One turn with tools: rounds of request, reply and tool calls until the
 /// model answers in text, the cap is hit or the turn fails. Ends with exactly
 /// one `Done` or `Error` unless the receiver is gone. The total limit covers
@@ -262,6 +302,11 @@ async fn rounds(
     let limit = max_rounds(request.families, row);
     // The usage of each request, folded into the one the turn reports.
     let mut usage = UsageFold::default();
+    // Notes the user queued that went into a request this turn, in order,
+    // and the last one while its request has not been answered yet: it is
+    // said taken only then, so one the model never saw stays queued.
+    let mut sent_notes: Vec<String> = Vec::new();
+    let mut unsaid: Option<String> = None;
     while requests < limit && !tx.is_closed() {
         let body = if offer {
             profile.body(&tooled, &history, true, row)
@@ -283,6 +328,12 @@ async fn rounds(
                 round(timeouts, port, path, &body, gap, hold, decoder, tx).await
             }
         };
+        // The model answered the request that carried the note: say it.
+        let answered =
+            matches!(reply.end, Some(Ok(_))) || !reply.text.is_empty() || !reply.calls.is_empty();
+        if answered && let Some(note) = unsaid.take() {
+            let _ = tx.send(StreamEvent::NoteTaken(note)).await;
+        }
         let finish = match reply.end {
             Some(Ok(finish)) => finish,
             // A model that rejects `tools` is asked again as plain text,
@@ -403,12 +454,34 @@ async fn rounds(
             exchanges,
             nudge: None,
         });
+        // What the user queued meanwhile goes after this round's results,
+        // in the next request (chat-turn-input).
+        if let Some(note) = take_note(&mut history, &sent_notes) {
+            sent_notes.push(note.clone());
+            unsaid = Some(note);
+        }
     }
     if !tx.is_closed() {
         report(tx, usage, true).await;
         let _ = tx.send(StreamEvent::Notice(CAP_NOTICE.into())).await;
         let _ = tx.send(StreamEvent::Done(Finish::Stop)).await;
     }
+}
+
+/// Takes the text the user queued for this task's turn, if any, into the
+/// nudge of the last round: a user message after its tool results, after
+/// any nudge it already had. The text taken, for the app. A snapshot that
+/// still starts with notes already `sent` this turn (the app had not seen
+/// them taken yet) gives only what follows them.
+fn take_note(history: &mut [ToolRound], sent: &[String]) -> Option<String> {
+    let round = history.last_mut()?;
+    let (note, seen) = NOTES.try_with(Notes::take_seen).ok().flatten()?;
+    let note = unsent_part(&note, sent.get(seen..).unwrap_or_default())?;
+    round.nudge = Some(match round.nudge.take() {
+        Some(nudge) => format!("{nudge}\n\n{note}"),
+        None => note.clone(),
+    });
+    Some(note)
 }
 
 /// Sends the turn's usage, if any request reported some. It goes before the
@@ -563,4 +636,23 @@ fn push_capped(buf: &mut String, part: &str, cap: usize) {
         cut -= 1;
     }
     buf.push_str(&part[..cut]);
+}
+
+/// What of `snapshot`, the joined queue, the model has not had: the queue
+/// the app holds starts with the notes sent whose NoteTaken it has not seen
+/// yet, `unseen`, unless the user took them back. None when nothing is new.
+fn unsent_part(snapshot: &str, unseen: &[String]) -> Option<String> {
+    if unseen.is_empty() {
+        return Some(snapshot.to_owned());
+    }
+    let delivered = unseen.join("\n\n");
+    if snapshot == delivered {
+        return None;
+    }
+    Some(
+        snapshot
+            .strip_prefix(&format!("{delivered}\n\n"))
+            .unwrap_or(snapshot)
+            .to_owned(),
+    )
 }

@@ -33,7 +33,7 @@ A queued text MUST NOT reach the history or the conversation store until it is d
 #### Scenario: A note delivered inside a turn stays in history [auto]
 - GIVEN a turn that took the note `x` between tool rounds and then ended with an answer
 - WHEN the next message is sent
-- THEN the history sent to the engine holds the first user message, then `x`, then the answer
+- THEN the history sent to the engine holds one user message, the first user message then a blank line then `x`, then the answer, so the engine never gets two user messages in a row
 
 #### Scenario: Esc returns the queue to the composer [auto]
 - GIVEN a stream running, an empty composer and `later` queued
