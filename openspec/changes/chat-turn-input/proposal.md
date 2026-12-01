@@ -51,12 +51,12 @@ Out:
 - `sendable_indices` (`mod.rs:370`) drops a user message not followed by an assistant one. A note delivered mid-turn is stored as a user entry before the turn's assistant answer, and `sendable_indices` keeps consecutive user messages when the later one is followed by an answer, so the note stays in later history.
 - `Phase::Streaming` assumes the last message entry is the assistant message being written (`mod.rs:329-333`). The delivered note is inserted before that entry, not after it.
 
-## Open questions (owner)
+## Owner decisions (2026-12-01, each answered with the recommended option)
 
-1. **Edit or drop a queued message.** Proposed: Up with an empty composer takes the newest queued text back into the composer (it leaves the queue); Enter queues it again, clearing the composer drops it.
-2. **Several queued messages.** Proposed: delivered together as one user message, joined by a blank line, in the order typed.
-3. **Esc while messages are queued.** Proposed: Esc cancels the turn and puts the queued texts back in the composer (joined as in 2), so nothing typed is lost and nothing is sent unasked.
-4. **Order at turn end.** A turn end can also start an orchestrator continuation (`take_continue`, `mod.rs:975`), release held pane output (`pane-execution`, spec line 326) or start compaction (`app.rs:3609`). Proposed: a queued message goes first and replaces the continuation (the user's new words decide what happens next); compaction is skipped as any send does today (`mod.rs:1886`); held pane output is released by the new user message as the spec already says.
+1. **Edit or drop a queued message.** Decided: Up with an empty composer takes the newest queued text back into the composer (it leaves the queue); Enter queues it again, clearing the composer drops it.
+2. **Several queued messages.** Decided: delivered together as one user message, joined by a blank line, in the order typed.
+3. **Esc while messages are queued.** Decided: Esc cancels the turn and puts the queued texts back in the composer (joined as in 2), so nothing typed is lost and nothing is sent unasked.
+4. **Order at turn end.** A turn end can also start an orchestrator continuation (`take_continue`, `mod.rs:975`), release held pane output (`pane-execution`, spec line 326) or start compaction (`app.rs:3609`). Decided: a queued message goes first and replaces the continuation (the user's new words decide what happens next); compaction is skipped as any send does today (`mod.rs:1886`); held pane output is released by the new user message as the spec already says.
 
 ## Risks
 
@@ -68,4 +68,4 @@ Out:
 
 - `chat-pane`: Composer requirement (queue instead of refusal), new queued line, delivery and cancel scenarios.
 - `chat-engines`: mid-turn note in the local tool loop and claude wired turns (delta added in the tasks phase).
-- `modal-input`: Up in the chat composer with an empty composer (only if question 1 is accepted).
+- `modal-input`: Up in the chat composer with an empty composer (decision 1).

@@ -39,3 +39,13 @@ A queued text MUST NOT reach the history or the conversation store until it is d
 - GIVEN a stream running, an empty composer and `later` queued
 - WHEN Esc cancels the turn
 - THEN the turn ends, nothing is sent, the queue is empty and the composer holds `later`
+
+#### Scenario: Up takes the newest queued text back [auto]
+- GIVEN a stream running, an empty composer and `a` then `b` queued
+- WHEN Up is pressed
+- THEN the composer holds `b`, the only `queued` line reads `a` and nothing is sent
+
+#### Scenario: A turn end with a queued text drops the planned continuation [auto]
+- GIVEN an orchestrator turn with a pending continuation and `stop here` queued
+- WHEN the turn ends
+- THEN one ChatSend is emitted for a user message `stop here` and the continuation is not started

@@ -12,7 +12,7 @@ Order: 0 (owner decisions), then PR1 (queue, turn-end delivery, no runtime chang
 
 ## 0. Owner decisions
 
-- [ ] 0.1 Decide open questions 1-4 of `proposal.md` and write the answers into the proposal and the deltas.
+- [x] 0.1 Decide open questions 1-4 of `proposal.md` and write the answers into the proposal and the deltas (2026-12-01: all four as proposed).
 
 ## 1. PR1: queue and turn-end delivery
 
