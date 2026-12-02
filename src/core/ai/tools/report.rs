@@ -301,15 +301,23 @@ pub fn system_line(command: &str, report: &RunReport) -> Option<String> {
         }
         _ => {}
     }
-    let cd = report.cd_target.is_some()
-        || parse_for(command, true).is_ok_and(|safe| safe.verb() == Verb::Cd);
-    match &report.cwd {
-        Some((path, CwdSource::Proc)) if cd && report.end == End::Settled => Some(format!(
+    cd_folder(command, report).map(|path| {
+        format!(
             "pane {}: {} \u{2192} {}",
             report.number,
             shown_text(command),
             shown(path)
-        )),
+        )
+    })
+}
+
+/// The folder a `cd` settled in, when the system says so: the same cases as
+/// the `cd` line of [`system_line`] (an OSC 7 cwd is any program's claim).
+pub fn cd_folder<'a>(command: &str, report: &'a RunReport) -> Option<&'a Path> {
+    let cd = report.cd_target.is_some()
+        || parse_for(command, true).is_ok_and(|safe| safe.verb() == Verb::Cd);
+    match &report.cwd {
+        Some((path, CwdSource::Proc)) if cd && report.end == End::Settled => Some(path),
         _ => None,
     }
 }
