@@ -30,18 +30,24 @@ fn now() -> u64 {
 /// settled in `cwd` (read from the system, not from OSC 7).
 fn ran(command: &str, cwd: &str) -> (App, u64, Vec<Effect>) {
     let (mut a, turn) = run_live();
-    announce(&mut a, turn, 1, run(command));
+    let effects = ran_on(&mut a, turn, 1, command, cwd);
+    (a, turn, effects)
+}
+
+/// Call `call` of `turn` runs `command`, which settles in `cwd`.
+fn ran_on(a: &mut App, turn: u64, call: u64, command: &str, cwd: &str) -> Vec<Effect> {
+    announce(a, turn, call, run(command));
     a.update(AppEvent::Run(
         SHELL,
         RunEvent::Checked {
-            call: CallId(1),
+            call: CallId(call),
             cwd: "/launch".into(),
             cd_target: Some(cwd.into()),
         },
     ));
     let t0 = now();
     at(t0 + 10);
-    shell_output(&mut a, b"\r\n$ ");
+    shell_output(a, b"\r\n$ ");
     at(t0 + 400);
     let effects = a.update(AppEvent::Run(
         SHELL,
@@ -55,7 +61,7 @@ fn ran(command: &str, cwd: &str) -> (App, u64, Vec<Effect>) {
         effects.iter().any(|e| matches!(e, Effect::RunDone { .. })),
         "{effects:?}"
     );
-    (a, turn, effects)
+    effects
 }
 
 fn end_turn(a: &mut App, turn: u64) -> Vec<Effect> {
@@ -228,4 +234,146 @@ fn a_typed_cd_still_asks_and_moves() {
         Some(("/launch".to_owned(), PathBuf::from(OTHER)))
     );
     assert_eq!(folder_note(&a), None, "a typed /cd carries no note");
+}
+
+fn refused(why: Refusal) -> Result<Probed, Refusal> {
+    Err(why)
+}
+
+/// The turn ends and the follow probe it starts is answered with `result`.
+fn end_and_answer(a: &mut App, turn: u64, result: Result<Probed, Refusal>) {
+    let effects = end_turn(a, turn);
+    let [(_, purpose)] = follow_probes(&effects)[..] else {
+        panic!("expected one folder probe at the turn end, got {effects:?}");
+    };
+    a.update(AppEvent::FolderProbed {
+        pane: id2(),
+        purpose,
+        result,
+    });
+}
+
+// S11: a later `cd` back inside the chat's folder drops the earlier one.
+#[test]
+fn a_cd_back_inside_drops_the_pending_one() {
+    let (mut a, turn, _) = ran(&format!("cd {OTHER}"), OTHER);
+    ran_on(&mut a, turn, 2, "cd /launch/dev", "/launch/dev");
+    assert_eq!(follow_probes(&end_turn(&mut a, turn)), vec![]);
+}
+
+// A folder that only shares the name's start is not a subfolder.
+#[test]
+fn a_sibling_with_the_same_prefix_asks() {
+    let (mut a, turn, _) = ran("cd /launchpad", "/launchpad");
+    assert_eq!(follow_probes(&end_turn(&mut a, turn)).len(), 1);
+}
+
+// S4: a folder that cannot be the chat's asks nothing, says nothing and
+// moves nothing.
+#[test]
+fn a_refused_folder_never_asks_or_moves() {
+    let outside = Ok(Probed {
+        path: OTHER.into(),
+        verdict: Verdict::Outside,
+        drive: false,
+    });
+    for result in [
+        refused(Refusal::NotAllowed),
+        refused(Refusal::NotFound),
+        outside,
+    ] {
+        let (mut a, turn, _) = ran(&format!("cd {OTHER}"), OTHER);
+        end_and_answer(&mut a, turn, result.clone());
+        assert_eq!(folder_ask(&a), None, "{result:?}");
+        assert_eq!(chat_of(&a).origin_cwd(), Some(Path::new("/launch")));
+        assert!(
+            !system_lines(&a)
+                .iter()
+                .any(|l| l.contains("refused") || l.contains("not changed")),
+            "{result:?}: {:?}",
+            system_lines(&a)
+        );
+    }
+}
+
+// S1: `y` moves only when the last check finds the same folder; the line
+// does not speak of a `/cd` the user never typed.
+#[test]
+fn y_on_a_folder_that_changed_since_does_not_move() {
+    let mut a = asked();
+    let effects = a.update(key('y'));
+    let [(_, purpose)] = follow_probes(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    a.update(AppEvent::FolderProbed {
+        pane: id2(),
+        purpose,
+        result: concrete("/home/u/Else"),
+    });
+    assert_eq!(chat_of(&a).origin_cwd(), Some(Path::new("/launch")));
+    assert!(
+        system_lines(&a)
+            .iter()
+            .any(|l| l == "folder not changed: folder changed since it was checked"),
+        "{:?}",
+        system_lines(&a)
+    );
+}
+
+// S8, L12: a queued message goes first; the ask comes at the end of that
+// turn, once.
+#[test]
+fn a_queued_message_defers_the_ask_to_the_next_turn_end() {
+    let (mut a, turn, _) = ran(&format!("cd {OTHER}"), OTHER);
+    type_text(&mut a, "next");
+    a.update(super::chat_live::plain(KeyCode::Enter));
+    let effects = end_turn(&mut a, turn);
+    let next = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::ChatSend { turn, .. } => Some(*turn),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the queued text goes: {effects:?}"));
+    assert_eq!(follow_probes(&effects), vec![]);
+    end_and_answer(&mut a, next, concrete(OTHER));
+    assert_eq!(
+        folder_ask(&a),
+        Some(("/launch".to_owned(), PathBuf::from(OTHER)))
+    );
+}
+
+// A chat that got busy between the turn end and the probe's answer asks at
+// the next turn end instead of losing the ask.
+#[test]
+fn a_chat_busy_when_the_probe_answers_asks_at_the_next_turn_end() {
+    let (mut a, turn, _) = ran(&format!("cd {OTHER}"), OTHER);
+    let effects = end_turn(&mut a, turn);
+    let [(_, purpose)] = follow_probes(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    let next = match super::chat_live::ask(&mut a, "quick").as_slice() {
+        [Effect::ChatSend { turn, .. }] => *turn,
+        other => panic!("expected one ChatSend, got {other:?}"),
+    };
+    a.update(AppEvent::FolderProbed {
+        pane: id2(),
+        purpose,
+        result: concrete(OTHER),
+    });
+    assert_eq!(folder_ask(&a), None, "not while the model answers");
+    end_and_answer(&mut a, next, concrete(OTHER));
+    assert_eq!(
+        folder_ask(&a),
+        Some(("/launch".to_owned(), PathBuf::from(OTHER)))
+    );
+}
+
+// A closed chat leaves nothing behind.
+#[test]
+fn closing_the_chat_drops_its_follow() {
+    let (mut a, _, _) = ran(&format!("cd {OTHER}"), OTHER);
+    assert!(a.follow_folders.contains_key(&id2()));
+    a.remove_pane(id2());
+    assert!(!a.follow_folders.contains_key(&id2()));
 }

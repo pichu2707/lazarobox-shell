@@ -340,6 +340,23 @@ mod tests {
         }
     }
 
+    // chat-folder-follow: only a `cd` that settled, with the folder read
+    // from the system, names a folder to ask about.
+    #[test]
+    fn cd_folder_is_only_a_settled_cd_with_the_system_folder() {
+        let settled = report(End::Settled, None);
+        assert_eq!(cd_folder("cd ~", &settled), Some(Path::new("/home/u")));
+        assert_eq!(cd_folder("ls", &settled), None, "not a cd");
+        let osc7 = RunReport {
+            cwd: Some(("/home/u".into(), CwdSource::Osc7)),
+            ..report(End::Settled, None)
+        };
+        assert_eq!(cd_folder("cd ~", &osc7), None, "a program's claim");
+        for end in [End::TimedOut, End::Unconfirmed] {
+            assert_eq!(cd_folder("cd ~", &report(end, None)), None, "{end:?}");
+        }
+    }
+
     fn words_of(r: &RunReport) -> Words {
         words("ls -l", r, Some(NONCE))
     }

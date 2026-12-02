@@ -10,7 +10,6 @@ use crate::core::ai::{
     sanitize::clean,
 };
 
-/// The system line of a `/cd` that cannot go on.
 /// The note under the folder ask: why it came (a model's `cd`, not the
 /// user's `/cd`), and the limits of a broad folder.
 fn follow_note(follow: bool, broad: bool) -> Option<String> {
@@ -25,8 +24,15 @@ fn follow_note(follow: bool, broad: bool) -> Option<String> {
 /// Why the folder ask came after a model's `cd`.
 pub(super) const FOLLOW_NOTE: &str = "a command the model ran moved the pane here";
 
+/// The system line of a `/cd` that cannot go on.
 fn refused(reason: &str) -> String {
     format!("/cd refused: {reason}")
+}
+
+/// The system line of a move after a model's `cd` that cannot go on: the
+/// user typed no `/cd`.
+fn follow_refused(reason: &str) -> String {
+    format!("folder not changed: {reason}")
 }
 
 /// The `/cd` a chat waits for the answer of: its token and the argument as
@@ -259,14 +265,21 @@ impl App {
                 self.dirty = true;
                 let verdict = typed(result.as_ref().map(|probed| probed.verdict).map_err(|r| *r));
                 // The user did not ask for this move: a folder that cannot be
-                // the chat's, or a chat that got busy, asks nothing.
-                let allowed = verdict.is_ok() && result.is_ok() && busy.is_none();
-                if follow
-                    && (!allowed
-                        || chat.origin_cwd() == result.as_ref().ok().map(|p| p.path.as_path()))
-                {
-                    self.cd_requests.remove(&id);
-                    return Vec::new();
+                // the chat's asks nothing, and a chat that got busy since the
+                // turn end asks at the next one.
+                if follow {
+                    let here = chat.origin_cwd() == result.as_ref().ok().map(|p| p.path.as_path());
+                    if busy.is_some()
+                        && verdict.is_ok()
+                        && !here
+                        && let Ok(probed) = &result
+                    {
+                        self.follow_folders.insert(id, probed.path.clone());
+                    }
+                    if busy.is_some() || verdict.is_err() || here {
+                        self.cd_requests.remove(&id);
+                        return Vec::new();
+                    }
                 }
                 let line = match (busy, verdict, result) {
                     (Some(reason), ..) => refused(reason),
@@ -327,6 +340,7 @@ impl App {
         let same = result.ok().filter(|probed| {
             Some(&probed.path) == confirmed.as_ref() && typed(Ok(probed.verdict)).is_ok()
         });
+        let refused = if follow { follow_refused } else { refused };
         match (busy, same) {
             (Some(reason), _) => chat.push_system_line(refused(reason)),
             (None, None) => chat.push_system_line(refused("folder changed since it was checked")),
@@ -439,6 +453,7 @@ impl App {
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
         self.resume_folders.remove(&id);
         self.cd_requests.remove(&id);
+        self.follow_folders.remove(&id);
         self.opening.remove(&id);
         self.outside_open.remove(&id);
         self.forget_github_repo(id);
@@ -555,12 +570,18 @@ impl App {
             .and_then(PaneState::chat_state)
             .and_then(|chat| chat.approvals().pending())
             .is_some_and(|a| matches!(a.ask(), ApprovalAsk::Folder { checking: true, .. }));
+        let follow = self.cd_requests.get(&id).is_some_and(|r| r.follow);
         if checking {
             if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
                 self.close_approval(id, Reply::Decline);
                 self.cd_requests.remove(&id);
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-                    chat.push_system_line("/cd cancelled".to_owned());
+                    let line = if follow {
+                        "folder not changed"
+                    } else {
+                        "/cd cancelled"
+                    };
+                    chat.push_system_line(line.to_owned());
                 }
                 self.dirty = true;
             }
@@ -586,6 +607,7 @@ impl App {
         // Busy is checked again now: the chat may have changed while it waited.
         if let Some(reason) = self.folder_busy(id) {
             self.cd_requests.remove(&id);
+            let refused = if follow { follow_refused } else { refused };
             if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                 chat.push_system_line(refused(reason));
             }
