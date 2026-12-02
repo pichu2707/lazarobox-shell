@@ -1169,6 +1169,9 @@ pub struct App {
     resume_folders: HashMap<PaneId, (u64, i64, PathBuf)>,
     /// The `/cd` a chat waits for the probe of.
     cd_requests: HashMap<PaneId, folder::CdRequest>,
+    /// The folder a model's `cd` left a chat's pane in, outside the chat's
+    /// folder: asked about when the turn ends (chat-folder-follow).
+    follow_folders: HashMap<PaneId, PathBuf>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder
@@ -1371,6 +1374,7 @@ impl App {
             github_hinted: HashSet::new(),
             outside_open: HashSet::new(),
             cd_requests: HashMap::new(),
+            follow_folders: HashMap::new(),
             folder_seq: 0,
             hostname: None,
             dir_exists: |_| true,
@@ -3634,6 +3638,7 @@ impl App {
         // unless the user queued a message: that goes instead.
         if finished {
             effects.extend(self.send_queued_or_continue(id));
+            effects.extend(self.offer_follow(id));
         }
         // A note the turn took, or a queue the turn end sent, changed the
         // queue the running turn may take.
@@ -9645,6 +9650,7 @@ mod app_tests {
 
     /// The chat folder: busy refusals and the change (chat-folder).
     mod chat_folder;
+    mod chat_folder_follow;
 
     /// The grant prompt of a Windows drive folder (openspec `wsl-drive-access`).
     mod drive_grant;

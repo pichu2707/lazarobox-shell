@@ -301,15 +301,23 @@ pub fn system_line(command: &str, report: &RunReport) -> Option<String> {
         }
         _ => {}
     }
-    let cd = report.cd_target.is_some()
-        || parse_for(command, true).is_ok_and(|safe| safe.verb() == Verb::Cd);
-    match &report.cwd {
-        Some((path, CwdSource::Proc)) if cd && report.end == End::Settled => Some(format!(
+    cd_folder(command, report).map(|path| {
+        format!(
             "pane {}: {} \u{2192} {}",
             report.number,
             shown_text(command),
             shown(path)
-        )),
+        )
+    })
+}
+
+/// The folder a `cd` settled in, when the system says so: the same cases as
+/// the `cd` line of [`system_line`] (an OSC 7 cwd is any program's claim).
+pub fn cd_folder<'a>(command: &str, report: &'a RunReport) -> Option<&'a Path> {
+    let cd = report.cd_target.is_some()
+        || parse_for(command, true).is_ok_and(|safe| safe.verb() == Verb::Cd);
+    match &report.cwd {
+        Some((path, CwdSource::Proc)) if cd && report.end == End::Settled => Some(path),
         _ => None,
     }
 }
@@ -329,6 +337,23 @@ mod tests {
             output: output.map(str::to_owned),
             withheld: false,
             limits: Limits::Follow,
+        }
+    }
+
+    // chat-folder-follow: only a `cd` that settled, with the folder read
+    // from the system, names a folder to ask about.
+    #[test]
+    fn cd_folder_is_only_a_settled_cd_with_the_system_folder() {
+        let settled = report(End::Settled, None);
+        assert_eq!(cd_folder("cd ~", &settled), Some(Path::new("/home/u")));
+        assert_eq!(cd_folder("ls", &settled), None, "not a cd");
+        let osc7 = RunReport {
+            cwd: Some(("/home/u".into(), CwdSource::Osc7)),
+            ..report(End::Settled, None)
+        };
+        assert_eq!(cd_folder("cd ~", &osc7), None, "a program's claim");
+        for end in [End::TimedOut, End::Unconfirmed] {
+            assert_eq!(cd_folder("cd ~", &report(end, None)), None, "{end:?}");
         }
     }
 

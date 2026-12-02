@@ -27,7 +27,7 @@ use crate::core::ai::{
     tools::{
         Locality,
         capture::capture,
-        report::{cwd_result, system_line},
+        report::{cd_folder, cwd_result, system_line},
         settle::{Anchor, End, Key, Limits, Probe, Settle},
     },
 };
@@ -588,10 +588,19 @@ impl App {
                 resume: true,
             });
         }
-        if let Some(chat) = self.panes.get_mut(&chat).and_then(PaneState::chat_mut) {
-            chat.clear_run_fallbacks();
+        if let Some(state) = self.panes.get_mut(&chat).and_then(PaneState::chat_mut) {
+            state.clear_run_fallbacks();
             if let Some(line) = system_line(&command, &report) {
-                chat.push_system_line(line);
+                state.push_system_line(line);
+            }
+            // A `cd` out of the chat's folder is asked about when the turn
+            // ends; one back inside it drops the earlier one.
+            if let (Some(to), Some(folder)) = (cd_folder(&command, &report), state.origin_cwd()) {
+                if to.starts_with(folder) {
+                    self.follow_folders.remove(&chat);
+                } else {
+                    self.follow_folders.insert(chat, to.to_path_buf());
+                }
             }
         }
         self.dirty = true;

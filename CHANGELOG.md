@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The chat offers to follow the model's `cd`.** When a command the model ran in a pane was a `cd` that left the chat's folder, the chat asks, once the answer ends, whether its folder moves there too, with the same `y`/`n` confirmation as `/cd` and the note `a command the model ran moved the pane here`. Before, the chat kept working in its old folder, so a file the model wrote after `cd ~/Documents` still landed in the folder the chat was opened in. A `cd` into a subfolder asks nothing.
+
 ## [1.46.0] - 2026-12-01
 
 ### Added

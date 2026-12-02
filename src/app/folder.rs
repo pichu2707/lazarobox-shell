@@ -10,9 +10,29 @@ use crate::core::ai::{
     sanitize::clean,
 };
 
+/// The note under the folder ask: why it came (a model's `cd`, not the
+/// user's `/cd`), and the limits of a broad folder.
+fn follow_note(follow: bool, broad: bool) -> Option<String> {
+    let follow = follow.then_some(FOLLOW_NOTE);
+    let broad = broad.then_some("broad folder: the tools keep their limits");
+    match (follow, broad) {
+        (Some(follow), Some(broad)) => Some(format!("{follow}; {broad}")),
+        (one, other) => one.or(other).map(str::to_owned),
+    }
+}
+
+/// Why the folder ask came after a model's `cd`.
+pub(super) const FOLLOW_NOTE: &str = "a command the model ran moved the pane here";
+
 /// The system line of a `/cd` that cannot go on.
 fn refused(reason: &str) -> String {
     format!("/cd refused: {reason}")
+}
+
+/// The system line of a move after a model's `cd` that cannot go on: the
+/// user typed no `/cd`.
+fn follow_refused(reason: &str) -> String {
+    format!("folder not changed: {reason}")
 }
 
 /// The `/cd` a chat waits for the answer of: its token and the argument as
@@ -22,6 +42,9 @@ pub(super) struct CdRequest {
     arg: String,
     /// The folder the user confirmed, while the last check of it runs.
     confirm: Option<PathBuf>,
+    /// Asked after a model's `cd` (chat-folder-follow), not typed: the
+    /// composer holds no `/cd`, keeps its text, and a refusal is silent.
+    follow: bool,
 }
 
 /// A send waits for memory: it must not leave under another folder.
@@ -77,8 +100,10 @@ impl App {
     }
 
     fn change_folder(&mut self, id: PaneId, new: PathBuf, restore: bool) -> Vec<Effect> {
-        // A resume answer still on its way must not undo this choice.
+        // A resume answer still on its way must not undo this choice, and a
+        // model's `cd` noted under the old folder is not asked about.
         self.resume_folders.remove(&id);
+        self.follow_folders.remove(&id);
         self.end_grant_for_folder(id);
         let lowered = self.end_write_for_folder(id);
         self.end_auto_apply(id, super::write::WHY_FOLDER);
@@ -156,6 +181,7 @@ impl App {
                                 token,
                                 arg: typed.clone(),
                                 confirm: None,
+                                follow: false,
                             },
                         );
                         return vec![Effect::ProbeFolder {
@@ -172,6 +198,34 @@ impl App {
         Vec::new()
     }
 
+    /// The turn of chat `id` ended: a model's `cd` that left the chat's
+    /// folder is asked about now, with the `/cd` confirmation, when the chat
+    /// is free. A busy chat keeps it for the next turn end.
+    pub(super) fn offer_follow(&mut self, id: PaneId) -> Vec<Effect> {
+        if !self.follow_folders.contains_key(&id) || self.folder_busy(id).is_some() {
+            return Vec::new();
+        }
+        let Some(path) = self.follow_folders.remove(&id) else {
+            return Vec::new();
+        };
+        self.folder_seq += 1;
+        let token = self.folder_seq;
+        self.cd_requests.insert(
+            id,
+            CdRequest {
+                token,
+                arg: path.to_string_lossy().into_owned(),
+                confirm: None,
+                follow: true,
+            },
+        );
+        vec![Effect::ProbeFolder {
+            pane: id,
+            path,
+            purpose: Purpose::Cd(token),
+        }]
+    }
+
     /// The runtime judged a folder: a `/cd` goes on to the confirmation, a
     /// refused or unchanged one says why.
     pub(super) fn on_folder_probed(
@@ -183,6 +237,7 @@ impl App {
         let busy = self.folder_busy(id);
         let current = self.cd_requests.get(&id).map(|r| (r.token, r.arg.clone()));
         let confirming = self.cd_requests.get(&id).and_then(|r| r.confirm.clone());
+        let follow = self.cd_requests.get(&id).is_some_and(|r| r.follow);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -192,8 +247,10 @@ impl App {
             Purpose::Pick(picker) => self.on_pick_probed(id, picker, result),
             Purpose::Cd(token) | Purpose::Confirm(token) => {
                 // Only the answer of the latest command, still in the
-                // composer as it was submitted, counts.
+                // composer as it was submitted, counts; an ask after a
+                // model's `cd` has no command in the composer.
                 let same = match (current, parse_command(&chat.composer().text())) {
+                    (Some((latest, _)), _) if follow => latest == token,
                     (Some((latest, submitted)), Command::Cd(CdArg::Path(arg))) => {
                         latest == token && submitted == arg
                     }
@@ -203,10 +260,27 @@ impl App {
                     return Vec::new();
                 }
                 if matches!(purpose, Purpose::Confirm(_)) {
-                    return self.on_confirm_probed(id, confirming, result);
+                    return self.on_confirm_probed(id, confirming, follow, result);
                 }
                 self.dirty = true;
                 let verdict = typed(result.as_ref().map(|probed| probed.verdict).map_err(|r| *r));
+                // The user did not ask for this move: a folder that cannot be
+                // the chat's asks nothing, and a chat that got busy since the
+                // turn end asks at the next one.
+                if follow {
+                    let here = chat.origin_cwd() == result.as_ref().ok().map(|p| p.path.as_path());
+                    if busy.is_some()
+                        && verdict.is_ok()
+                        && !here
+                        && let Ok(probed) = &result
+                    {
+                        self.follow_folders.insert(id, probed.path.clone());
+                    }
+                    if busy.is_some() || verdict.is_err() || here {
+                        self.cd_requests.remove(&id);
+                        return Vec::new();
+                    }
+                }
                 let line = match (busy, verdict, result) {
                     (Some(reason), ..) => refused(reason),
                     (None, Err(refusal), _) => refused(refusal.text()),
@@ -229,8 +303,7 @@ impl App {
                                 |from| clean(&from.to_string_lossy()),
                             ),
                             to: probed.path,
-                            note: (verdict != Verdict::Concrete)
-                                .then(|| "broad folder: the tools keep their limits".to_owned()),
+                            note: follow_note(follow, verdict != Verdict::Concrete),
                             checking: false,
                         };
                         match chat.approvals_mut().request(ask, Origin::Block) {
@@ -252,6 +325,7 @@ impl App {
         &mut self,
         id: PaneId,
         confirmed: Option<PathBuf>,
+        follow: bool,
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
         self.cd_requests.remove(&id);
@@ -266,11 +340,16 @@ impl App {
         let same = result.ok().filter(|probed| {
             Some(&probed.path) == confirmed.as_ref() && typed(Ok(probed.verdict)).is_ok()
         });
+        let refused = if follow { follow_refused } else { refused };
         match (busy, same) {
             (Some(reason), _) => chat.push_system_line(refused(reason)),
             (None, None) => chat.push_system_line(refused("folder changed since it was checked")),
             (None, Some(probed)) => {
-                chat.composer_mut().clear();
+                // A typed `/cd` leaves the composer; after a model's `cd`
+                // it holds whatever the user is writing.
+                if !follow {
+                    chat.composer_mut().clear();
+                }
                 let effects = self.apply_folder(id, probed.path.clone());
                 self.offer_drive_grant(id, &probed);
                 return effects;
@@ -374,6 +453,7 @@ impl App {
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
         self.resume_folders.remove(&id);
         self.cd_requests.remove(&id);
+        self.follow_folders.remove(&id);
         self.opening.remove(&id);
         self.outside_open.remove(&id);
         self.forget_github_repo(id);
@@ -490,12 +570,18 @@ impl App {
             .and_then(PaneState::chat_state)
             .and_then(|chat| chat.approvals().pending())
             .is_some_and(|a| matches!(a.ask(), ApprovalAsk::Folder { checking: true, .. }));
+        let follow = self.cd_requests.get(&id).is_some_and(|r| r.follow);
         if checking {
             if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
                 self.close_approval(id, Reply::Decline);
                 self.cd_requests.remove(&id);
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-                    chat.push_system_line("/cd cancelled".to_owned());
+                    let line = if follow {
+                        "folder not changed"
+                    } else {
+                        "/cd cancelled"
+                    };
+                    chat.push_system_line(line.to_owned());
                 }
                 self.dirty = true;
             }
@@ -521,6 +607,7 @@ impl App {
         // Busy is checked again now: the chat may have changed while it waited.
         if let Some(reason) = self.folder_busy(id) {
             self.cd_requests.remove(&id);
+            let refused = if follow { follow_refused } else { refused };
             if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                 chat.push_system_line(refused(reason));
             }
