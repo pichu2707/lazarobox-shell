@@ -26,7 +26,7 @@ Re-slice after apply batch 1: S1a measured about 743 production lines against a 
 | S1a2 | `.gitignore` edit and the port (est.) | 215 | Low |
 | S1a3 | Runtime thread: load, save, ledger, machine id (est.) | 270 | Medium |
 | S1a4 | App routing and load lines (measured) | 70 | Low |
-| S1b | `pii.rs` and `screen.rs`: the never-store screen, pure | 250 | Low |
+| S1b | `pii.rs` and `screen.rs`: the never-store screen, pure (measured 549: pii 308 + screen 241, two commits, cut the PR between them if 400 is a hard limit) | 250 | Low |
 | S1b' | Save pipeline in `app/project_memory.rs`, outcome lines, approved summary and compaction saves | 240 | Low |
 | S1b2 | `chat/digest.rs`: cadence, history input, upsert by topic, first-save line | 200 | Low |
 | S1b2' | Local-engine policy, `/cost` usage record, close-time bound | 180 | Medium |
@@ -67,6 +67,7 @@ Deviations from the first slice list: S1b of the design was split into S1b and S
 | C10 | Cleanup | near duplicates | exact duplicates only (newest kept), superseded >30d, stale >30d (D10) |
 | C11 | Mirror topic | `chat/<kind>/<slug>` | `lzr/<id>`; slug/route accept `lzr/` (D12) |
 | C12 | Engram down | one line per run | failures queued in ledger, no new line (D12) |
+| C13 | PII mask text | personal data becomes `[REDACTED]` | per-kind labels of D8 (`[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]`, `[ID]` for DNI/NIE and SSN), owner decision 2026-12-03; secrets keep `[REDACTED]` |
 
 Task rule for C12: the existing engram-down notice path stays as is; the mirror adds no line.
 
@@ -94,13 +95,17 @@ Task rule for C12: the existing engram-down notice path stays as is; the mirror 
 
 ## S1b: Screen, PII, save pipeline (base: main after S1a)
 
-- [ ] 1b.1 RED `local/pii.rs` tests: email, phone, IBAN (valid and invalid checksum), card (Luhn), DNI/NIE letter, US SSN masked as `[REDACTED]` and counted; invalid checksums and plain text such as `we use a password manager` unchanged; idempotent; no panic on arbitrary and very long input.
-- [ ] 1b.2 RED `local/screen.rs` tests: secrets `sk-abcDEF1234567890`, `password=hunter2`, `ghp_...` and `<private>x</private>` never appear in any byte under `.lzr/`; 40 lines of compiler output rejected (`note not saved: looks like command output`); fenced >5 lines rejected; strong instruction markers rejected at save; weak markers flagged and kept; `N items redacted in saved note` count.
-- [ ] 1b.3 RED screen-at-load tests: a hand-edited note with a secret is masked on load; a strong-marker note is never injectable; weak flag preserved.
+- [x] 1b.1 RED `local/pii.rs` tests: email, phone, IBAN (valid and invalid checksum), card (Luhn), DNI/NIE letter, US SSN masked with their per-kind label (C13: `[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]`, `[ID]`) and counted; invalid checksums and plain text such as `we use a password manager` unchanged; idempotent; no panic on arbitrary and very long input.
+- [x] 1b.2 RED `local/screen.rs` tests: secrets `sk-abcDEF1234567890`, `password=hunter2`, `ghp_...` and `<private>x</private>` never appear in any byte under `.lzr/`; 40 lines of compiler output rejected (`note not saved: looks like command output`); fenced >5 lines rejected; strong instruction markers rejected at save; weak markers flagged and kept; `N items redacted in saved note` count.
+- [x] 1b.3 RED screen-at-load tests: a hand-edited note with a secret is masked on load; a strong-marker note is never injectable; weak flag preserved.
 - [ ] 1b.4 RED `app_tests/project_memory.rs`: one visible line per outcome (saved, redacted, refused kind, cut, gitignore added/failed, read-only, no git once per chat); lines are `Entry::System` and never reach the next request or any note.
-- [ ] 1b.5 GREEN hand-written linear `local/pii.rs` and `local/screen.rs` (clean, redact, pii, command-output shapes, instruction markers).
+- [x] (S1b: both modules and the pure `screen_loaded`; no wiring) 1b.5 GREEN hand-written linear `local/pii.rs` and `local/screen.rs` (clean, redact, pii, command-output shapes, instruction markers).
 - [ ] 1b.6 GREEN `app/project_memory.rs` save pipeline; approved summary and rolling compaction (`app/compact.rs`) saved locally regardless of `save_summaries`, upsert with origin `summary`, redacted, area of chat folder.
 - [ ] 1b.7 REFACTOR; CHANGELOG. Run exit gate.
+
+S1b apply note (2026-12-03, branch `feat/chat-memory-s1b`, commits `81b54fd9` pii and `3f0b381e` screen): measured production lines 549 against the 250 estimate (pii commit 308, screen commit 241; `pii.rs` 307 and `screen.rs` 239 plus 3 in `mod.rs` and `note.rs`, no blanks or comments); the forecast again ignored rustfmt layout and the checksum and false-positive controls. RED seen first against stubs: 17 of the 25 new tests failed (pii 6 of 11: email, phone, IBAN, card, DNI/NIE, SSN, counts; screen 11 of 14); after the C13 decision the tests were changed to expect the labels and 9 failed (7 pii, 2 screen) before the change, the 8 that passed against stubs were negative or vacuous cases (clean text unchanged, idempotence, hostile input). Decisions: PII masks are the per-kind labels of D8 (C13, owner decision 2026-12-03; secrets keep `[REDACTED]`), with per-kind counts kept in `pii::Counts`; the flag is `instruction-like`; `screen(text)` has no origin parameter (nothing differs by origin yet); the `clean` step stays in `NewNote::new` and `LocalNote::parse`; `screen_loaded` masks `text` only (area, refs and topic are not masked) and never refuses. After a privacy review (2026-12-03) the scanner was hardened, each case RED first (7 new tests failed: 6 pii, 1 screen): a valid card, IBAN or SSN inside a longer digit run is found by trying group-boundary prefixes longest first; a colon after a letter or dot (`IBAN:`, `DNI:`, `tel.:`) no longer hides a value but one after a digit still does; added plain 9-digit ES phones starting 6-9, dotted phones in three groups, parenthesised and `+44 (0)20` phones, lowercase IBAN, DNI with a dash and non-ASCII email local parts; `screen_loaded` now always sets `instruction-like`, dropping the last flag when a note holds the most flags. A second review added, each RED first (5 tests failed): an email ends at its last valid top-level domain (`joe@example.com-2024`), a value right after a masked span is judged in the first pass (`4111111111111111+34600123456`), a `00` international prefix with 11 to 15 digits is a phone, and a lowercase IBAN must be contiguous (a spaced lowercase one is not found, to avoid false positives on ordinary text). Known limits, left as they are: S3 the label colon rule lets `src/a.rs:612345678` mask as a phone; S4 a grouped run of 9 to 11 digits in groups of 4 or fewer is a phone even when it is a total (`Total 100 200 300`), and so are plain 9-digit tokens starting 6-9 and dotted numbers like `123.456.789`; S6 area, refs and topic are not screened (to handle in S1b'); S7 and S8 (from the review) are left as they are; a card is any 13-19 digit number with a valid Luhn sum, so a long id can be masked; phones with a dot or space group of five or more digits, extensions and non-ES/US layouts without a `+` are not found; names and customer data cannot be found by patterns.
+
+Left to S1b': 1b.4, 1b.6, wiring the screen into the save pipeline and the load path, the `N items redacted` and refusal lines as `Entry::System`, and the CHANGELOG entry (nothing user-visible yet).
 
 ## S1b2: Idle digest (base: main after S1b)
 
