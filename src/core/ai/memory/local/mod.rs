@@ -8,6 +8,7 @@ pub mod area;
 pub mod gitignore;
 pub mod ledger;
 pub mod note;
+pub mod pii;
 pub mod port;
 
 /// The store folder at the repository root.
