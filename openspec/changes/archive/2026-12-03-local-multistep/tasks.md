@@ -196,7 +196,7 @@ Does S1 need splitting? No, not up front. The design counts ~374 (eval.rs 170, s
 
     Verdict by `accept` (rule applied by hand to these rows; the harness writes the table, not `Row` values): Accepted. No combination sits at 4/5 on either side (no borderline), none was passing before (nothing fell below 4/5), and three rose: `qwen2.5:7b` read-only 2/5 to 3/5, `qwen3:14b` read-only 1/5 to 3/5 and `qwen3:14b` edit-existing 0/5 to 1/5. `qwen2.5:7b` write-and-test went 1/5 to 0/5 (not a pass before, so not a fall). Caveat: no combination passes (>= 4/5) on either side and the differences are 1-2 runs of 5 on tasks the closing rule barely touches, so they are noise at least as much as an effect; the table shows nothing that passed got worse. Raw tables: `LAZAROBOX_EVAL_OUT` files of each side.
 
-    Rerun needed: the live run above was Refused and was made on the first cut (a87d3740), before the review fixes that narrowed `without_tail` to a closed set. It must be rerun on the fixed commit before this box is checked; it was not run for the review fixes.
+    Rerun done: the live run above was Refused and was made on the first cut (a87d3740), before the review fixes that narrowed `without_tail` to a closed set. It was rerun on the fixed commit f2eb5539 (second live run below), and the owner accepted that result as noise on 2026-11-30.
 
     Known gap (W3, closed by S5.1b): a trailing emoji after a closing ("Let me know if you need anything else 😊") defeats the strip, because the closing is then not the end of a sentence the rule recognises; the answer is read as on main.
 
