@@ -1329,6 +1329,103 @@ async fn a_second_announcement_a_question_or_no_tools_ends_the_turn() {
     }
 }
 
+// Courtesy closings and an emoji tail around the answer (#442): the loop, with
+// real answers, reminds or ends the turn as the rules say.
+#[tokio::test]
+async fn a_closing_or_an_emoji_after_an_announced_step_still_gets_one_reminder() {
+    for answer in [
+        "I'll run pytest next. Let me know if you need anything else.",
+        "I'll run pytest next. Let me know if you need anything else \u{1F60A}",
+        "I'll run pytest next. Hope this helps! \u{1F60A}",
+    ] {
+        let fake = fake(vec![text(answer), text("Done")]).await;
+        let mut lab = lab(fake.port);
+        lab.chats.send(pane(1), 1, ask(&lab, true));
+        let events = finish(&mut lab.rx).await;
+        assert_eq!(next_step_reminders(&events), 1, "{answer}: {events:?}");
+        assert_eq!(events.last(), Some(&done()), "{answer}");
+        let bodies = fake.bodies();
+        assert_eq!(bodies.len(), 2, "{answer}");
+        let messages = bodies[1]["messages"].as_array().unwrap();
+        let n = messages.len();
+        assert_eq!(messages[n - 2]["content"], answer);
+        assert_eq!(
+            messages[n - 1]["content"],
+            crate::core::ai::chat::next_step::NEXT_STEP_REMINDER
+        );
+    }
+}
+
+// A question or an open request that holds a step phrase ends the turn with no
+// reminder, also behind an emoji. Each case flips if its rule breaks: with no
+// emoji strip the first one is read whole, step included, as an announcement
+// ("?" is not followed by a space); with no offer rule the others are too.
+#[tokio::test]
+async fn a_question_or_an_open_request_with_a_step_ends_the_turn() {
+    for answer in [
+        "I'll commit it now, okay?\u{1F60A}",
+        "Let me know which file to edit and I'll run pytest. \u{1F60A}",
+        "If you want, I'll run pytest.\u{1F60A}",
+    ] {
+        ends_with_no_reminder(answer).await;
+    }
+}
+
+// Plain answers that end the turn as before; they hold no step phrase, so they
+// pin the end-to-end behaviour and do not prove the closing or tail rules.
+#[tokio::test]
+async fn a_plain_sign_off_or_open_request_ends_the_turn() {
+    for answer in [
+        "Done, the test passes. Hope this helps! \u{1F60A}",
+        "Shall I commit it? \u{1F60A}",
+        "Let me know which file to edit.",
+    ] {
+        ends_with_no_reminder(answer).await;
+    }
+}
+
+/// One request, no reminder of any kind, and the turn is done.
+async fn ends_with_no_reminder(answer: &str) {
+    {
+        let fake = fake(vec![text(answer), text("never asked")]).await;
+        let mut lab = lab(fake.port);
+        lab.chats.send(pane(1), 1, ask(&lab, true));
+        let events = finish(&mut lab.rx).await;
+        assert_eq!(fake.bodies().len(), 1, "{answer}");
+        assert_eq!(next_step_reminders(&events), 0, "{answer}");
+        assert_eq!(
+            notices(&events, crate::core::ai::chat::next_step::STOPPED_NOTICE),
+            0,
+            "{answer}"
+        );
+        assert_eq!(events.last(), Some(&done()), "{answer}");
+    }
+}
+
+// A "ready for" sign-off hides behind a closing and an emoji no more than a
+// step does: it gets the "stopped before finishing" reminder.
+#[tokio::test]
+async fn a_ready_sign_off_behind_a_closing_and_an_emoji_gets_one_reminder() {
+    let answer = "Ready for next steps. Let me know if you need anything else \u{1F60A}";
+    let fake = fake(vec![text(answer), text("Done")]).await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    let stopped = crate::core::ai::chat::next_step::STOPPED_NOTICE;
+    assert_eq!(notices(&events, stopped), 1, "{events:?}");
+    assert_eq!(next_step_reminders(&events), 0, "{events:?}");
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(events.last(), Some(&done()));
+    let messages = bodies[1]["messages"].as_array().unwrap();
+    let n = messages.len();
+    assert_eq!(messages[n - 2]["content"], answer);
+    assert_eq!(
+        messages[n - 1]["content"],
+        crate::core::ai::chat::next_step::STOPPED_REMINDER
+    );
+}
+
 // #439: a turn that offers the write, exec or git write tools tells the model
 // it can change files and must finish every step; any other keeps the
 // "cannot change files" sentence.
@@ -2026,6 +2123,26 @@ async fn a_cut_answer_at_the_last_request_of_the_turn_gets_the_notice() {
     assert_eq!(fake.bodies().len(), limit, "{events:?}");
     assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 0, "{events:?}");
     assert_eq!(notices(&events, ollama::LENGTH_NOTICE), 1, "{events:?}");
+}
+
+// The continuation of a cut answer is judged as any answer: a closing after
+// its announced step still gets the turn's one reminder, and no more.
+#[tokio::test]
+async fn a_cut_answer_continued_with_a_closing_shares_the_single_reminder() {
+    let fake = fake(vec![
+        cut("Created the file."),
+        text(" I'll run pytest next. Let me know if you need anything else \u{1F60A}"),
+        text("I'll run pytest next. Hope this helps! \u{1F60A}"),
+        text("never asked"),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    assert_eq!(notices(&events, ollama::CONTINUE_NOTICE), 1, "{events:?}");
+    assert_eq!(next_step_reminders(&events), 1, "{events:?}");
+    assert_eq!(fake.bodies().len(), 3, "{events:?}");
+    assert_eq!(events.last(), Some(&done()), "{events:?}");
 }
 
 // A queued note between tool rounds (chat-turn-input, PR2) -------------------
