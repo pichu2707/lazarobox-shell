@@ -193,7 +193,8 @@ Left to S1b': 1b.4, 1b.6, wiring the screen into the save pipeline and the load 
 
 ### S1b PR B review fixes (2026-12-04)
 
-- Done: `screen` refuses a note that masking made longer than the cap (`Refusal::TooLong`, line `note not saved: too long once secrets and personal data are masked; save a shorter note`; nothing is truncated). The cap is 1000 characters, or 1500 (`READ_TEXT_CAP`) when the text came in over 1000 (a summary), so a saved note always reads back. `screen_loaded` is not guarded: its output is held in memory only; the store must write the note it parsed, never the screened one (test documents it; recheck when wiring in S1b').
+- Done: `screen` refuses a note that masking made longer than the cap (`Refusal::TooLong`, line `note not saved: too long once secrets and personal data are masked; save a shorter note`; nothing is truncated). `screen(text, cap)` takes the cap explicitly, never inferred from the input length; a saved note always reads back. `screen_loaded` is not guarded: its output is held in memory only; the store must write the note it parsed, never the screened one (test documents it; recheck when wiring in S1b'). S1b' recheck: the caller passes the cap for the origin of the note (C9: summary 1500, model note 600, other 1000).
+- Done (second review): a fence closer is the fence characters followed only by spaces or tabs (`` ```js `` does not close), a backtick opener with a backtick in its info string is not a fence, and a fence is indented by three spaces at most.
 - Done: `~~~` fences are recognised like backtick fences; a fence closes only with its own character and at least its length; an unclosed fence counts to the end; each block is counted on its own.
 - Done: a linear-time test for `screen` on large hostile input.
 
