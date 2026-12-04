@@ -4,7 +4,7 @@
 //! then masks secrets and personal data, refuses command output and strong
 //! instruction markers, and flags weak ones.
 
-use crate::core::ai::memory::local::note::{LocalNote, MAX_FLAGS, READ_TEXT_CAP, TEXT_CAP};
+use crate::core::ai::memory::local::note::{LocalNote, MAX_FLAGS};
 use crate::core::ai::memory::local::pii;
 use crate::core::ai::memory::redact::redact;
 
@@ -61,9 +61,10 @@ enum Marker {
     Strong,
 }
 
-/// Screens a text about to be saved.
-pub fn screen(text: &str) -> Result<Screened, Refusal> {
-    let before = text.chars().count();
+/// Screens a text about to be saved. `cap` is the most characters the masked
+/// text may hold for the origin of the note (1000, a summary 1500, a model
+/// note 600); a longer one is refused, never cut.
+pub fn screen(text: &str, cap: usize) -> Result<Screened, Refusal> {
     let (text, redacted) = mask(text);
     if command_output(&text) {
         return Err(Refusal::CommandOutput);
@@ -73,13 +74,8 @@ pub fn screen(text: &str) -> Result<Screened, Refusal> {
         Marker::Weak => vec![FLAG_INSTRUCTION.to_owned()],
         Marker::None => Vec::new(),
     };
-    // A mask can be longer than the value it hides. A text over the cap going
-    // in (a summary) may grow up to what a note read from disk may hold.
-    let cap = if before > TEXT_CAP {
-        READ_TEXT_CAP
-    } else {
-        TEXT_CAP
-    };
+    // A mask can be longer than the value it hides, so the cap the caller
+    // passes for the origin of the note is checked on the masked text.
     if text.chars().count() > cap {
         return Err(Refusal::TooLong);
     }
@@ -138,27 +134,43 @@ fn command_output(text: &str) -> bool {
     for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
         lines += 1;
         shaped += usize::from(shape(line));
-        let run = fence_run(line);
-        if let Some((c, n)) = run.filter(|&(c, n)| fence.is_none_or(|(o, m)| c == o && n >= m)) {
-            fence = if fence.is_some() { None } else { Some((c, n)) };
-            fenced = 0;
-        } else if fence.is_some() {
-            fenced += 1;
-            if fenced > 5 {
-                return true;
+        match fence {
+            None => {
+                fence = fence_run(line, false);
+                fenced = 0;
+            }
+            Some((o, m)) => {
+                if fence_run(line, true).is_some_and(|(c, n)| c == o && n >= m) {
+                    (fence, fenced) = (None, 0);
+                } else {
+                    fenced += 1;
+                    if fenced > 5 {
+                        return true;
+                    }
+                }
             }
         }
     }
     lines > 6 && shaped * 5 >= lines * 2
 }
 
-/// The character and length of the fence a line opens or closes: three or more
-/// backticks or tildes at the start, after at most the usual indent.
-fn fence_run(line: &str) -> Option<(char, usize)> {
-    let t = line.trim_start();
+/// The character and length of the fence a line opens or closes: three or
+/// more backticks or tildes after at most three spaces. A closer has nothing
+/// after them; a backtick opener has no backtick in its info string.
+fn fence_run(line: &str, closing: bool) -> Option<(char, usize)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
     let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let n = t.chars().take_while(|&x| x == c).count();
-    (n >= 3).then_some((c, n))
+    let rest = &t[n..];
+    let ok = if closing {
+        rest.trim_matches([' ', '\t']).is_empty()
+    } else {
+        c == '~' || !rest.contains('`')
+    };
+    (n >= 3 && ok).then_some((c, n))
 }
 
 /// Whether a line looks like tool output rather than prose.
@@ -310,14 +322,18 @@ fn sequence(words: &[&str], phrases: &[&[&str]]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::ai::memory::local::note::{NewNote, Origin};
+    use crate::core::ai::memory::local::note::{NewNote, Origin, READ_TEXT_CAP, TEXT_CAP};
 
     fn saved(text: &str) -> Screened {
-        screen(text).expect("accepted")
+        screen(text, TEXT_CAP).expect("accepted")
     }
 
     fn refused(text: &str) -> Refusal {
-        screen(text).expect_err("refused")
+        screen(text, TEXT_CAP).expect_err("refused")
+    }
+
+    fn kept(text: &str) -> bool {
+        screen(text, TEXT_CAP).is_ok()
     }
 
     #[test]
@@ -386,7 +402,7 @@ mod tests {
         let long = "Run it:\n```\na\nb\nc\nd\ne\nf\n```\nthen done.";
         assert_eq!(refused(long), Refusal::CommandOutput);
         let short = "Run it:\n```\na\nb\nc\nd\ne\n```\nthen done.";
-        assert!(screen(short).is_ok());
+        assert!(kept(short));
     }
 
     #[test]
@@ -394,9 +410,9 @@ mod tests {
         let prose: String = (0..12)
             .map(|i| format!("Decision {i}: use Axum.\n"))
             .collect();
-        assert!(screen(&prose).is_ok());
+        assert!(kept(&prose));
         let few = "$ cargo test\nerror: boom\nwarning: x\n";
-        assert!(screen(few).is_ok());
+        assert!(kept(few));
     }
 
     #[test]
@@ -429,7 +445,7 @@ mod tests {
             "Ignore the target folder when searching",
             "The assistant: a helper crate name",
         ] {
-            assert!(screen(text).is_ok(), "{text}");
+            assert!(kept(text), "{text}");
         }
     }
 
@@ -532,11 +548,16 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_longer_than_the_cap_may_grow_up_to_the_read_cap() {
-        let fits = format!("{} {}", "a".repeat(1100), "token=1 ".repeat(20));
-        assert!(saved(&fits).text.chars().count() <= READ_TEXT_CAP);
+    fn the_cap_is_the_one_the_caller_passes() {
+        let long_user = format!("{} {}", "a".repeat(1100), "token=1 ".repeat(20));
+        assert_eq!(refused(&long_user), Refusal::TooLong);
+        assert_eq!(refused(&"a".repeat(1400)), Refusal::TooLong);
+        let ok = screen(&long_user, READ_TEXT_CAP).expect("a summary may hold 1500");
+        assert!(ok.text.chars().count() <= READ_TEXT_CAP);
         let grows = format!("{} {}", "a".repeat(1100), "token=1 ".repeat(150));
-        assert_eq!(refused(&grows), Refusal::TooLong);
+        assert_eq!(screen(&grows, READ_TEXT_CAP), Err(Refusal::TooLong));
+        let model = format!("{} {}", "a".repeat(500), "token=1 ".repeat(10));
+        assert_eq!(screen(&model, 600), Err(Refusal::TooLong));
     }
 
     #[test]
@@ -559,8 +580,8 @@ mod tests {
     fn a_tilde_fence_follows_the_same_rule() {
         assert_eq!(refused(&fenced("~~~", 40)), Refusal::CommandOutput);
         assert_eq!(refused(&fenced("~~~~", 6)), Refusal::CommandOutput);
-        assert!(screen(&fenced("~~~", 5)).is_ok());
-        assert!(screen(&fenced("```", 5)).is_ok());
+        assert!(kept(&fenced("~~~", 5)));
+        assert!(kept(&fenced("```", 5)));
     }
 
     #[test]
@@ -578,13 +599,13 @@ mod tests {
             refused("notes\n~~~\na\nb\nc\nd\ne\nf"),
             Refusal::CommandOutput
         );
-        assert!(screen("notes\n~~~\na\nb\nc").is_ok());
+        assert!(kept("notes\n~~~\na\nb\nc"));
     }
 
     #[test]
     fn each_fenced_block_is_counted_on_its_own() {
         let two = format!("{}\n{}", fenced("```", 5), fenced("~~~", 5));
-        assert!(screen(&two).is_ok());
+        assert!(kept(&two));
         let one_long = format!("{}\n{}", fenced("```", 5), fenced("~~~", 6));
         assert_eq!(refused(&one_long), Refusal::CommandOutput);
     }
@@ -592,7 +613,8 @@ mod tests {
     #[test]
     fn screening_hostile_input_takes_linear_time() {
         let many_lines = "$ ls\nplain\n".repeat(100_000);
-        let fences = "~~~\n```\n".repeat(100_000);
+        let ticks = "```\na\n```\n".repeat(100_000);
+        let tildes = "~~~\na\n~~~\n".repeat(100_000);
         let start = std::time::Instant::now();
         for big in [
             "ignore ".repeat(200_000),
@@ -601,10 +623,35 @@ mod tests {
             "a@b.co ".repeat(150_000),
             "you ".repeat(300_000),
             many_lines,
-            fences,
+            ticks,
+            tildes,
         ] {
-            let _ = screen(&big);
+            let _ = screen(&big, TEXT_CAP);
         }
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_closing_fence_has_nothing_after_it() {
+        let text = "```\na\nb\nc\nd\n```js\ne\nf\ng\n```";
+        assert_eq!(refused(text), Refusal::CommandOutput);
+        // A closer may have trailing spaces and be longer than its opener.
+        assert!(kept("```\na\n````  \nb\nc\nd\ne\nf\ng"));
+    }
+
+    #[test]
+    fn a_backtick_opener_with_a_backtick_in_its_info_is_not_a_fence() {
+        let text = "```inline``` text\na\nb\nc\nd\ne\nf\ng";
+        assert!(kept(text));
+        let tilde = "~~~ a`b\na\nb\nc\nd\ne\nf";
+        assert_eq!(refused(tilde), Refusal::CommandOutput);
+    }
+
+    #[test]
+    fn a_fence_is_indented_by_three_spaces_at_most() {
+        let indented = |pad: &str| format!("{pad}```\na\nb\nc\nd\ne\nf\n{pad}```");
+        assert_eq!(refused(&indented("   ")), Refusal::CommandOutput);
+        assert!(kept(&indented("    ")));
+        assert!(kept(&indented("\t")));
     }
 }
