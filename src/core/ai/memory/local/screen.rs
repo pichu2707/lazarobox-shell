@@ -87,7 +87,7 @@ pub fn screen(text: &str, cap: usize) -> Result<Screened, Refusal> {
 }
 
 /// A note read from disk after the screen.
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Loaded {
     pub note: LocalNote,
     pub redacted: usize,
@@ -114,6 +114,12 @@ pub fn screen_loaded(mut note: LocalNote) -> Loaded {
         redacted,
         injectable: marker != Marker::Strong,
     }
+}
+
+/// `text` with its secrets and personal data masked: for a field that is not
+/// a note text, such as the area.
+pub fn masked(text: &str) -> String {
+    mask(text).0
 }
 
 /// `text` without secrets and personal data, and how many were masked.

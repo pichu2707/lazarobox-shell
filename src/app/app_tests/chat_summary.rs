@@ -35,7 +35,7 @@ fn chat_of(a: &App) -> &ChatState {
 }
 
 /// A chat with one answered exchange and its project known.
-fn ready_chat() -> App {
+pub(super) fn ready_chat() -> App {
     let mut a = with_answer(true, "We use Axum.");
     a.update(AppEvent::Memory(MemReply::Project {
         pane: chat_id(),
@@ -47,7 +47,7 @@ fn ready_chat() -> App {
 }
 
 /// The summary key; the turn and the request it sent.
-fn summarize(a: &mut App) -> (u64, ChatRequest) {
+pub(super) fn summarize(a: &mut App) -> (u64, ChatRequest) {
     let effects = press(a, "s");
     match effects.as_slice() {
         [
@@ -61,7 +61,7 @@ fn summarize(a: &mut App) -> (u64, ChatRequest) {
     }
 }
 
-fn delta(a: &mut App, turn: u64, text: &str) {
+pub(super) fn delta(a: &mut App, turn: u64, text: &str) {
     a.update(AppEvent::Chat(
         chat_id(),
         turn,
@@ -69,7 +69,7 @@ fn delta(a: &mut App, turn: u64, text: &str) {
     ));
 }
 
-fn done(a: &mut App, turn: u64) {
+pub(super) fn done(a: &mut App, turn: u64) {
     a.update(AppEvent::Chat(
         chat_id(),
         turn,

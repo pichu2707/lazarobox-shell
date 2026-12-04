@@ -6,6 +6,8 @@ use crate::core::ai::memory::kind::MemKind;
 
 /// The most characters a note text keeps; the rest is cut.
 pub const TEXT_CAP: usize = 1000;
+/// The most characters the text of a model note keeps.
+pub const MODEL_TEXT_CAP: usize = 600;
 /// The most characters a note read from disk may hold: the largest text any
 /// origin writes (a summary).
 pub const READ_TEXT_CAP: usize = 1500;
@@ -64,8 +66,10 @@ pub struct NewNote {
     pub text: String,
     pub origin: Origin,
     pub topic: Option<String>,
-    /// The text was longer than [`TEXT_CAP`] and was cut.
+    /// The text was longer than the cap of its origin and was cut.
     pub cut: bool,
+    /// Flags the screen set, kept with the note.
+    pub flags: Vec<String>,
 }
 
 impl NewNote {
@@ -76,19 +80,31 @@ impl NewNote {
             return Err(format!("note not saved: unknown kind {shown}"));
         };
         let text = strip_controls(text, true);
-        let cut = text.chars().count() > TEXT_CAP;
+        let cap = origin.cap();
+        let cut = text.chars().count() > cap;
         Ok(NewNote {
             kind,
             area: strip_controls(area, false).chars().take(AREA_CAP).collect(),
-            text: text.chars().take(TEXT_CAP).collect(),
+            text: text.chars().take(cap).collect(),
             origin,
             topic: None,
             cut,
+            flags: Vec::new(),
         })
     }
 }
 
 impl Origin {
+    /// The most characters the text of a note of this origin keeps: a
+    /// summary 1500, a model note 600, any other 1000 (C9).
+    pub fn cap(self) -> usize {
+        match self {
+            Origin::Summary => READ_TEXT_CAP,
+            Origin::Model => MODEL_TEXT_CAP,
+            Origin::User => TEXT_CAP,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Origin::User => "user",
@@ -153,7 +169,7 @@ impl LocalNote {
             updated: now,
             machine,
             pinned: false,
-            flags: Vec::new(),
+            flags: new.flags,
             extra: Map::new(),
         }
     }
@@ -274,6 +290,16 @@ mod tests {
     fn a_kind_outside_the_list_is_refused_with_its_line() {
         let err = NewNote::new("learning", ".", "x", Origin::Model).unwrap_err();
         assert_eq!(err, "note not saved: unknown kind learning");
+    }
+
+    #[test]
+    fn each_origin_keeps_its_own_cap() {
+        let cut = |origin, n| NewNote::new("decision", ".", &"a".repeat(n), origin).unwrap();
+        assert_eq!(cut(Origin::Summary, 1600).text.chars().count(), 1500);
+        assert_eq!(cut(Origin::Model, 700).text.chars().count(), 600);
+        assert_eq!(cut(Origin::User, 1100).text.chars().count(), 1000);
+        assert!(cut(Origin::Summary, 1600).cut && !cut(Origin::Summary, 1500).cut);
+        assert_eq!(Origin::Summary.cap(), 1500);
     }
 
     #[test]

@@ -152,6 +152,7 @@ fn a_save_outcome_shows_its_lines_and_never_reaches_the_model() {
     assert_eq!(
         systems(&a),
         [
+            "memory: saved to .lzr/ in this project",
             "added .lzr/ to .gitignore (remove the entry to share memory through git)",
             "memory not saved: /srv/app is read-only",
         ]
@@ -186,7 +187,13 @@ fn a_save_notice_is_a_visible_line() {
         gitignore: None,
         notice: Some("memory: the machine id was made again".into()),
     }));
-    assert_eq!(systems(&a), ["memory: the machine id was made again"]);
+    assert_eq!(
+        systems(&a),
+        [
+            "memory: saved to .lzr/ in this project",
+            "memory: the machine id was made again"
+        ]
+    );
     assert!(a.take_dirty());
 }
 

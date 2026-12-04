@@ -275,7 +275,17 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     let cut = new.cut;
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let id = ledger::note_id(&machine, nanos, counter, &new.text);
-    let note = LocalNote::from_new(new, id.clone(), machine, (nanos / 1_000_000_000) as i64);
+    let old = new
+        .topic
+        .as_deref()
+        .and_then(|topic| note_of_topic(&notes, &existing, topic));
+    let mut note = LocalNote::from_new(new, id, machine, (nanos / 1_000_000_000) as i64);
+    if let Some(old) = old {
+        // The same topic is the same note: it keeps its file, its birth and
+        // its pin, and its text is replaced.
+        (note.id, note.created, note.pinned) = (old.id, old.created, old.pinned);
+    }
+    let id = note.id.clone();
     let mut mine = Ledger::default();
     mine.record(&note);
     let merged = mine.merged(existing);
@@ -293,6 +303,21 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         created.then(|| gitignore::ensure(&root.store)),
         notice,
     ))
+}
+
+/// The note of this machine under `topic`, if one was saved: the upsert key.
+fn note_of_topic(notes: &Path, ledger: &Ledger, topic: &str) -> Option<LocalNote> {
+    let mut files: Vec<PathBuf> = fs::read_dir(notes)
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files.into_iter().take(MAX_NOTES).find_map(|file| {
+        let bytes = read_regular(&file, NOTE_CAP).ok()?;
+        let note = LocalNote::parse(&bytes).ok()?;
+        (note.topic.as_deref() == Some(topic) && ledger.is_local(&note)).then_some(note)
+    })
 }
 
 /// A write error as a typed failure: a permission or read-only error names
@@ -526,6 +551,20 @@ mod tests {
             )
         }
 
+        fn save_topic(&self, text: &str, topic: &str) -> LocalReply {
+            let mut note = NewNote::new("discovery", ".", text, Origin::Summary).unwrap();
+            note.topic = Some(topic.to_owned());
+            handle(
+                Some(&self.data),
+                None,
+                LocalCmd::Save {
+                    pane: PANE,
+                    root: self.root(),
+                    note,
+                },
+            )
+        }
+
         fn counts(&self) -> (usize, usize, usize, usize) {
             match self.load(&self.repo) {
                 LocalReply::Loaded {
@@ -538,6 +577,94 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_save_with_a_topic_replaces_the_note_of_that_topic() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id: first, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        let LocalReply::Saved { id: second, .. } = rig.save_topic("two", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        assert_eq!(first, second);
+        // Another topic, and a note without one, are other notes.
+        rig.save_topic("three", "chat/9-9/summary");
+        rig.save("plain");
+        let LocalReply::Loaded { notes, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        let mut texts: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
+        texts.sort_unstable();
+        assert_eq!(texts, ["plain", "three", "two"], "all trusted: ledger kept");
+    }
+
+    /// Rewrites the file of note `id` as `edit` changes it, and records it in
+    /// the ledger when `trusted`, like a save would.
+    fn edit_note(rig: &Rig, id: &str, trusted: bool, edit: impl FnOnce(&mut LocalNote)) {
+        let file = rig.notes_dir().join(format!("{id}.json"));
+        let mut note = LocalNote::parse(&fs::read(&file).unwrap()).unwrap();
+        edit(&mut note);
+        fs::write(&file, note.to_json()).unwrap();
+        if trusted {
+            let mut ledger = read_ledger(&rig.ledger_file()).unwrap();
+            ledger.record(&note);
+            fs::write(rig.ledger_file(), ledger.to_json()).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_upsert_keeps_the_birth_and_the_pin() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        edit_note(&rig, &id, true, |n| (n.created, n.pinned) = (5, true));
+        rig.save_topic("two", "chat/1-2/summary");
+        let LocalReply::Loaded { notes, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        let [note] = notes.as_slice() else {
+            panic!("{notes:?}");
+        };
+        assert_eq!(
+            (note.text.as_str(), note.created, note.pinned),
+            ("two", 5, true)
+        );
+        assert!(note.updated > 5);
+    }
+
+    #[test]
+    fn a_hand_edited_note_of_the_same_topic_is_not_overwritten() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        edit_note(&rig, &id, false, |n| n.text = "edited by hand".into());
+        let LocalReply::Saved { id: other, .. } = rig.save_topic("two", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        assert_ne!(id, other);
+        let kept = fs::read_to_string(rig.notes_dir().join(format!("{id}.json"))).unwrap();
+        assert!(kept.contains("edited by hand"));
+    }
+
+    #[test]
+    fn a_saved_flag_is_written_to_the_note() {
+        let rig = Rig::new();
+        let mut note = NewNote::new("decision", ".", "x", Origin::User).unwrap();
+        note.flags = vec!["instruction-like".to_owned()];
+        let cmd = LocalCmd::Save {
+            pane: PANE,
+            root: rig.root(),
+            note,
+        };
+        handle(Some(&rig.data), None, cmd);
+        let LocalReply::Loaded { notes, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        assert_eq!(notes[0].flags, ["instruction-like"]);
     }
 
     #[test]

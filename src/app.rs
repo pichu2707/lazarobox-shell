@@ -84,6 +84,7 @@ mod offer;
 mod orchestra;
 mod picker;
 mod probe;
+mod project_memory;
 mod review;
 mod run;
 mod run_resume;
@@ -9602,6 +9603,9 @@ mod app_tests {
 
     /// The local project memory in a chat view (chat-memory-local S1a).
     mod local_memory;
+
+    /// The save pipeline of the local memory (chat-memory-local S1b).
+    mod project_memory;
 
     /// The window an Ollama turn is budgeted against (model-context-window).
     mod ollama_window;

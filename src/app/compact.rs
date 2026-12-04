@@ -56,7 +56,11 @@ impl App {
             return vec![Effect::ChatCompactCancel(id)];
         }
         match chat.take_fresh_summary() {
-            Some(summary) => self.save_summary(id, summary),
+            Some(summary) => {
+                let mut effects = self.save_local_summary(id, &summary, false);
+                effects.extend(self.save_summary(id, summary));
+                effects
+            }
             None => Vec::new(),
         }
     }

@@ -14,6 +14,7 @@ use super::{
 };
 use crate::core::ai::memory::{
     context::ContextBlock,
+    local::{port::Root, screen::Loaded},
     port::{Reason, SaveId},
     reply::ProjectError,
 };
@@ -191,6 +192,20 @@ pub struct ChatMemory {
     save_floor: u64,
     /// The next session link replaces the stored one: the project changed.
     relink: bool,
+    /// Where the local notes of this chat's project are, once the load
+    /// answered; `None` outside a git repository or before the answer.
+    local_root: Option<Root>,
+    /// The notes of the project after the load screen.
+    local_notes: Vec<Loaded>,
+    /// The topic the local summary note of this chat is upserted under.
+    local_topic: Option<String>,
+    /// An approved summary was sent to the local store: a rolling one must
+    /// not replace it.
+    local_approved: bool,
+    /// The latest summary that found no root yet, and whether it was approved.
+    local_pending: Option<(String, bool)>,
+    /// Lines about a save in flight, shown when its answer arrives.
+    local_lines: Vec<String>,
 }
 
 impl ChatMemory {
@@ -215,6 +230,12 @@ impl ChatMemory {
             epoch: 0,
             relink: false,
             save_floor: 0,
+            local_root: None,
+            local_notes: Vec::new(),
+            local_topic: None,
+            local_approved: false,
+            local_pending: None,
+            local_lines: Vec::new(),
         }
     }
 
@@ -224,6 +245,58 @@ impl ChatMemory {
 }
 
 impl ChatState {
+    /// Keeps what the load of the local memory found.
+    pub fn set_local(&mut self, root: Option<Root>, notes: Vec<Loaded>) {
+        self.memory.local_root = root;
+        self.memory.local_notes = notes;
+    }
+
+    pub fn local_approved(&self) -> bool {
+        self.memory.local_approved
+    }
+
+    pub fn mark_local_approved(&mut self) {
+        self.memory.local_approved = true;
+    }
+
+    /// Keeps the summary that has nowhere to go yet; the latest wins, except
+    /// that a rolling one never replaces an approved one.
+    pub fn hold_local_summary(&mut self, text: &str, approved: bool) {
+        let held_approved = self.memory.local_pending.as_ref().is_some_and(|p| p.1);
+        if approved || !held_approved {
+            self.memory.local_pending = Some((text.to_owned(), approved));
+        }
+    }
+
+    pub fn take_local_summary(&mut self) -> Option<(String, bool)> {
+        self.memory.local_pending.take()
+    }
+
+    pub fn queue_local_line(&mut self, line: String) {
+        self.memory.local_lines.push(line);
+    }
+
+    pub fn take_local_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.memory.local_lines)
+    }
+
+    pub fn local_root(&self) -> Option<&Root> {
+        self.memory.local_root.as_ref()
+    }
+
+    pub fn local_notes(&self) -> &[Loaded] {
+        &self.memory.local_notes
+    }
+
+    /// The topic of the local summary note: the conversation's key when it has
+    /// one, otherwise one made from `fallback` and kept for the chat.
+    pub fn local_summary_topic(&mut self, fallback: impl FnOnce() -> String) -> String {
+        if let Some(key) = self.summary_key() {
+            return key;
+        }
+        self.memory.local_topic.get_or_insert_with(fallback).clone()
+    }
+
     pub fn readiness(&self) -> &Readiness {
         &self.memory.readiness
     }
@@ -573,6 +646,12 @@ impl ChatState {
         // project and is still linked when the id arrives.
         memory.notes.retain(|note| !note.linked);
         memory.ended = false;
+        memory.local_root = None;
+        memory.local_notes.clear();
+        memory.local_topic = None;
+        memory.local_approved = false;
+        memory.local_pending = None;
+        memory.local_lines.clear();
         self.approved_summary = None;
         self.entries.retain(|e| !matches!(e, Entry::Memory(_)));
         self.generation += 1;
