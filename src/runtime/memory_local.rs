@@ -275,7 +275,17 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     let cut = new.cut;
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let id = ledger::note_id(&machine, nanos, counter, &new.text);
-    let note = LocalNote::from_new(new, id.clone(), machine, (nanos / 1_000_000_000) as i64);
+    let old = new
+        .topic
+        .as_deref()
+        .and_then(|topic| note_of_topic(&notes, &existing, topic));
+    let mut note = LocalNote::from_new(new, id, machine, (nanos / 1_000_000_000) as i64);
+    if let Some(old) = old {
+        // The same topic is the same note: it keeps its file, its birth and
+        // its pin, and its text is replaced.
+        (note.id, note.created, note.pinned) = (old.id, old.created, old.pinned);
+    }
+    let id = note.id.clone();
     let mut mine = Ledger::default();
     mine.record(&note);
     let merged = mine.merged(existing);
@@ -293,6 +303,21 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         created.then(|| gitignore::ensure(&root.store)),
         notice,
     ))
+}
+
+/// The note of this machine under `topic`, if one was saved: the upsert key.
+fn note_of_topic(notes: &Path, ledger: &Ledger, topic: &str) -> Option<LocalNote> {
+    let mut files: Vec<PathBuf> = fs::read_dir(notes)
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files.into_iter().take(MAX_NOTES).find_map(|file| {
+        let bytes = read_regular(&file, NOTE_CAP).ok()?;
+        let note = LocalNote::parse(&bytes).ok()?;
+        (note.topic.as_deref() == Some(topic) && ledger.is_local(&note)).then_some(note)
+    })
 }
 
 /// A write error as a typed failure: a permission or read-only error names
@@ -526,6 +551,20 @@ mod tests {
             )
         }
 
+        fn save_topic(&self, text: &str, topic: &str) -> LocalReply {
+            let mut note = NewNote::new("discovery", ".", text, Origin::Summary).unwrap();
+            note.topic = Some(topic.to_owned());
+            handle(
+                Some(&self.data),
+                None,
+                LocalCmd::Save {
+                    pane: PANE,
+                    root: self.root(),
+                    note,
+                },
+            )
+        }
+
         fn counts(&self) -> (usize, usize, usize, usize) {
             match self.load(&self.repo) {
                 LocalReply::Loaded {
@@ -538,6 +577,44 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_save_with_a_topic_replaces_the_note_of_that_topic() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id: first, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        let LocalReply::Saved { id: second, .. } = rig.save_topic("two", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        assert_eq!(first, second);
+        // Another topic, and a note without one, are other notes.
+        rig.save_topic("three", "chat/9-9/summary");
+        rig.save("plain");
+        let LocalReply::Loaded { notes, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        let mut texts: Vec<&str> = notes.iter().map(|n| n.text.as_str()).collect();
+        texts.sort_unstable();
+        assert_eq!(texts, ["plain", "three", "two"], "all trusted: ledger kept");
+    }
+
+    #[test]
+    fn a_saved_flag_is_written_to_the_note() {
+        let rig = Rig::new();
+        let mut note = NewNote::new("decision", ".", "x", Origin::User).unwrap();
+        note.flags = vec!["instruction-like".to_owned()];
+        let cmd = LocalCmd::Save {
+            pane: PANE,
+            root: rig.root(),
+            note,
+        };
+        handle(Some(&rig.data), None, cmd);
+        let LocalReply::Loaded { notes, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        assert_eq!(notes[0].flags, ["instruction-like"]);
     }
 
     #[test]

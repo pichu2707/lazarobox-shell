@@ -3,7 +3,13 @@
 //! visible, display-only line.
 
 use super::*;
-use crate::core::ai::memory::local::port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE};
+use crate::core::ai::memory::local::{
+    port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE},
+    screen::screen_loaded,
+};
+
+/// The line that says a note reached `.lzr/`, once per chat.
+const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
 
 impl App {
     /// A conversation view opened (or changed folder): asks for the notes of
@@ -51,6 +57,22 @@ impl App {
                 ..
             }
         );
+        match reply {
+            // What this machine made is screened again: anyone may have
+            // edited a file since.
+            LocalReply::Loaded { root, notes, .. } => chat.set_local(
+                root.clone(),
+                notes.iter().cloned().map(screen_loaded).collect(),
+            ),
+            LocalReply::Saved { .. } => {
+                let said = crate::core::ai::chat::Entry::System(SAVED_LINE.to_owned());
+                if !chat.entries().contains(&said) {
+                    chat.push_system(SAVED_LINE);
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
         let lines: Vec<String> = reply
             .lines()
             .into_iter()

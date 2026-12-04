@@ -19,7 +19,7 @@ fn chat_id() -> PaneId {
     id2()
 }
 
-fn chat_of(a: &App) -> &ChatState {
+pub(super) fn chat_of(a: &App) -> &ChatState {
     match a.pane_view(chat_id()) {
         Some(PaneView::Chat(chat)) => chat,
         _ => panic!("pane 2 is not a chat"),
@@ -27,7 +27,7 @@ fn chat_of(a: &App) -> &ChatState {
 }
 
 /// An open chat on a ready ollama; `summarize` is assigned `model` when given.
-fn app(memory: bool, summarize: Option<&str>) -> App {
+pub(super) fn app(memory: bool, summarize: Option<&str>) -> App {
     let mut config = ai(memory);
     if let Some(model) = summarize {
         config.set(
@@ -77,7 +77,7 @@ fn app(memory: bool, summarize: Option<&str>) -> App {
 
 /// The effects of one exchange: the question sent, then the answer streamed.
 /// Returns the effects of the final `Done` and the request of the question.
-fn exchange(a: &mut App, size: usize) -> (Vec<Effect>, ChatRequest) {
+pub(super) fn exchange(a: &mut App, size: usize) -> (Vec<Effect>, ChatRequest) {
     a.chat_type(chat_id(), &"q".repeat(size));
     let sent = a.update(plain(KeyCode::Enter));
     let Some(Effect::ChatSend { turn, request, .. }) = sent
@@ -108,7 +108,7 @@ fn compaction_of(effects: &[Effect]) -> Option<(u64, ChatRequest)> {
 }
 
 /// Drives exchanges of 1000 characters until a run goes out.
-fn until_compaction(a: &mut App) -> (u64, ChatRequest) {
+pub(super) fn until_compaction(a: &mut App) -> (u64, ChatRequest) {
     for _ in 0..14 {
         let (end, _) = exchange(a, 1_000);
         if let Some(run) = compaction_of(&end) {
@@ -328,12 +328,12 @@ fn saved_key(effects: &[Effect]) -> Option<String> {
 
 /// Runs one compaction to its end with `summary` as the model's text and
 /// returns the effects of the final `Done`.
-fn summarized(a: &mut App, summary: &str) -> Vec<Effect> {
+pub(super) fn summarized(a: &mut App, summary: &str) -> Vec<Effect> {
     let (turn, _) = until_compaction(a);
     finish(a, turn, summary)
 }
 
-fn finish(a: &mut App, turn: u64, summary: &str) -> Vec<Effect> {
+pub(super) fn finish(a: &mut App, turn: u64, summary: &str) -> Vec<Effect> {
     a.update(AppEvent::Chat(
         chat_id(),
         turn,

@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **Chat summaries are saved in the local project memory.** The summary you approve with `Prefix s` and the rolling summary made as a conversation grows are saved in `.lzr/` at the git root as one note per conversation, replaced each time, in the area of the chat folder. They are saved whatever `save_summaries` says, which still governs engram only; `[ai.memory] local = false` saves nothing. The first save creates `.lzr/` and adds it to `.gitignore`, and the chat says so once (`memory: saved to .lzr/ in this project`). Before saving, the text is cut to 1500 characters (`note cut to 1500 characters`), secrets and personal data are masked (`N items redacted in saved note`, with `[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]`, `[ID]` or `[REDACTED]`) and a summary that looks like command output or an instruction to the model, or that masking made too long, is refused with a line that says why. A read-only folder says `memory not saved: <folder> is read-only`. Notes are screened again when they are read, since a file may have been edited by hand. All these lines are display-only: they never reach the model or a note.
+
 ## [1.47.0] - 2026-12-02
 
 ### Added

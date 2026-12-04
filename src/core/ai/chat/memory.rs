@@ -14,6 +14,7 @@ use super::{
 };
 use crate::core::ai::memory::{
     context::ContextBlock,
+    local::{port::Root, screen::Loaded},
     port::{Reason, SaveId},
     reply::ProjectError,
 };
@@ -191,6 +192,13 @@ pub struct ChatMemory {
     save_floor: u64,
     /// The next session link replaces the stored one: the project changed.
     relink: bool,
+    /// Where the local notes of this chat's project are, once the load
+    /// answered; `None` outside a git repository or before the answer.
+    local_root: Option<Root>,
+    /// The notes of the project after the load screen.
+    local_notes: Vec<Loaded>,
+    /// The topic the local summary note of this chat is upserted under.
+    local_topic: Option<String>,
 }
 
 impl ChatMemory {
@@ -215,6 +223,9 @@ impl ChatMemory {
             epoch: 0,
             relink: false,
             save_floor: 0,
+            local_root: None,
+            local_notes: Vec::new(),
+            local_topic: None,
         }
     }
 
@@ -224,6 +235,29 @@ impl ChatMemory {
 }
 
 impl ChatState {
+    /// Keeps what the load of the local memory found.
+    pub fn set_local(&mut self, root: Option<Root>, notes: Vec<Loaded>) {
+        self.memory.local_root = root;
+        self.memory.local_notes = notes;
+    }
+
+    pub fn local_root(&self) -> Option<&Root> {
+        self.memory.local_root.as_ref()
+    }
+
+    pub fn local_notes(&self) -> &[Loaded] {
+        &self.memory.local_notes
+    }
+
+    /// The topic of the local summary note: the conversation's key when it has
+    /// one, otherwise one made from `fallback` and kept for the chat.
+    pub fn local_summary_topic(&mut self, fallback: impl FnOnce() -> String) -> String {
+        if let Some(key) = self.summary_key() {
+            return key;
+        }
+        self.memory.local_topic.get_or_insert_with(fallback).clone()
+    }
+
     pub fn readiness(&self) -> &Readiness {
         &self.memory.readiness
     }
@@ -573,6 +607,9 @@ impl ChatState {
         // project and is still linked when the id arrives.
         memory.notes.retain(|note| !note.linked);
         memory.ended = false;
+        memory.local_root = None;
+        memory.local_notes.clear();
+        memory.local_topic = None;
         self.approved_summary = None;
         self.entries.retain(|e| !matches!(e, Entry::Memory(_)));
         self.generation += 1;
