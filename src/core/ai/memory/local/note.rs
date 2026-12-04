@@ -15,7 +15,7 @@ const AREA_CAP: usize = 200;
 const REF_CAP: usize = 300;
 const MAX_REFS: usize = 20;
 const FLAG_CAP: usize = 32;
-const MAX_FLAGS: usize = 8;
+pub const MAX_FLAGS: usize = 8;
 /// The visible line for a cut text.
 pub const CUT_LINE: &str = "note cut to 1000 characters";
 /// The schema version this build reads and writes.

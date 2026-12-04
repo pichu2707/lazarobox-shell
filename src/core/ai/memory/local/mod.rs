@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod note;
 pub mod pii;
 pub mod port;
+pub mod screen;
 
 /// The store folder at the repository root.
 pub const STORE_DIR: &str = ".lzr";
