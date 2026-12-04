@@ -111,7 +111,7 @@ When a chat with at least one assistant answer ends, its summary MUST be saved a
 - THEN it exits within 1 s and the line above is shown or logged as not saved
 
 ### Requirement: Never stored; redaction and personal data [S1]
-Notes MUST never hold secrets, keys, credentials, personal data, customer data or full command output. Every note, from any source, MUST pass the redaction pass of chat-memory before being written, then a personal-data pass that replaces email addresses, phone numbers and national ID numbers with `[REDACTED]`. Command output longer than 5 lines or 500 characters MUST be refused with the visible line `note not saved: looks like command output`. When redaction changes a note, the visible line is `N items redacted in saved note`. Redaction MUST be idempotent and MUST NOT panic.
+Notes MUST never hold secrets, keys, credentials, personal data, customer data or full command output. Every note, from any source, MUST pass the redaction pass of chat-memory before being written, then a personal-data pass that replaces email addresses, phone numbers and national ID numbers with `[REDACTED]`. Command output (more than 6 lines of which at least 40% have the shape of a shell prompt, log line, compiler message or stack frame, or a fenced block over 5 lines) MUST be refused with the visible line `note not saved: looks like command output`. A note that masking makes longer than the note cap MUST be refused with the visible line `note not saved: too long once secrets and personal data are masked; save a shorter note`, never truncated. When redaction changes a note, the visible line is `N items redacted in saved note`. Redaction MUST be idempotent and MUST NOT panic.
 
 #### Scenario: Secrets never reach disk
 - GIVEN a summary containing `sk-abcDEF1234567890` and `password=hunter2`
@@ -132,6 +132,11 @@ Notes MUST never hold secrets, keys, credentials, personal data, customer data o
 - GIVEN a note body that is 40 lines of compiler output
 - WHEN it is saved
 - THEN nothing is written and the visible line is `note not saved: looks like command output`
+
+#### Scenario: Masking grows the note past the cap
+- GIVEN a note of 1,000 characters made of `token=1 ` repeated
+- WHEN it is saved
+- THEN nothing is written and the visible line is `note not saved: too long once secrets and personal data are masked; save a shorter note`
 
 #### Scenario: Private region
 - GIVEN a note with `<private>x</private>`

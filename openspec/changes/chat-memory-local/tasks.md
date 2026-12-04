@@ -68,6 +68,7 @@ Deviations from the first slice list: S1b of the design was split into S1b and S
 | C11 | Mirror topic | `chat/<kind>/<slug>` | `lzr/<id>`; slug/route accept `lzr/` (D12) |
 | C12 | Engram down | one line per run | failures queued in ledger, no new line (D12) |
 | C13 | PII mask text | personal data becomes `[REDACTED]` | per-kind labels of D8 (`[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]`, `[ID]` for DNI/NIE and SSN), owner decision 2026-12-03; secrets keep `[REDACTED]` |
+| C14 | Command-output refusal | spec line: longer than 5 lines or 500 characters | follows D8 (same as C6): more than 6 lines with at least 40% shaped lines, or a fence over 5 lines; the spec line is updated to match |
 
 Task rule for C12: the existing engram-down notice path stays as is; the mirror adds no line.
 
@@ -189,3 +190,16 @@ Left to S1b': 1b.4, 1b.6, wiring the screen into the save pipeline and the load 
 - Minor: `create_dir_all` after `plain_store` is a TOCTOU window (same-user threat).
 - Minor: `exclude_path` trusts a fabricated `.git/modules/x` and rejects nested submodules.
 - Minor: an existing `memory.lock` wider than 0600 is not tightened.
+
+### S1b PR B review fixes (2026-12-04)
+
+- Done: `screen` refuses a note that masking made longer than the cap (`Refusal::TooLong`, line `note not saved: too long once secrets and personal data are masked; save a shorter note`; nothing is truncated). The cap is 1000 characters, or 1500 (`READ_TEXT_CAP`) when the text came in over 1000 (a summary), so a saved note always reads back. `screen_loaded` is not guarded: its output is held in memory only; the store must write the note it parsed, never the screened one (test documents it; recheck when wiring in S1b').
+- Done: `~~~` fences are recognised like backtick fences; a fence closes only with its own character and at least its length; an unclosed fence counts to the end; each block is counted on its own.
+- Done: a linear-time test for `screen` on large hostile input.
+
+### Known limits (issue #911, not fixed in S1b)
+
+- Spanish and short secret keys (`contraseña`, `clave`, `pwd`, `pass`) are not in the `redact.rs` KEYS list.
+- A card CVV and expiry date next to a masked card number stay in clear.
+- Role-tag false positives at line start: `Developer: Ana owns billing` and `System: Linux x86_64` are refused as strong markers.
+- The `ignore` window (five words) is loose: a verb, a qualifier and a target anywhere inside it count.
