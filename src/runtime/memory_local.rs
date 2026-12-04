@@ -600,6 +600,56 @@ mod tests {
         assert_eq!(texts, ["plain", "three", "two"], "all trusted: ledger kept");
     }
 
+    /// Rewrites the file of note `id` as `edit` changes it, and records it in
+    /// the ledger when `trusted`, like a save would.
+    fn edit_note(rig: &Rig, id: &str, trusted: bool, edit: impl FnOnce(&mut LocalNote)) {
+        let file = rig.notes_dir().join(format!("{id}.json"));
+        let mut note = LocalNote::parse(&fs::read(&file).unwrap()).unwrap();
+        edit(&mut note);
+        fs::write(&file, note.to_json()).unwrap();
+        if trusted {
+            let mut ledger = read_ledger(&rig.ledger_file()).unwrap();
+            ledger.record(&note);
+            fs::write(rig.ledger_file(), ledger.to_json()).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_upsert_keeps_the_birth_and_the_pin() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        edit_note(&rig, &id, true, |n| (n.created, n.pinned) = (5, true));
+        rig.save_topic("two", "chat/1-2/summary");
+        let LocalReply::Loaded { notes, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        let [note] = notes.as_slice() else {
+            panic!("{notes:?}");
+        };
+        assert_eq!(
+            (note.text.as_str(), note.created, note.pinned),
+            ("two", 5, true)
+        );
+        assert!(note.updated > 5);
+    }
+
+    #[test]
+    fn a_hand_edited_note_of_the_same_topic_is_not_overwritten() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        edit_note(&rig, &id, false, |n| n.text = "edited by hand".into());
+        let LocalReply::Saved { id: other, .. } = rig.save_topic("two", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        assert_ne!(id, other);
+        let kept = fs::read_to_string(rig.notes_dir().join(format!("{id}.json"))).unwrap();
+        assert!(kept.contains("edited by hand"));
+    }
+
     #[test]
     fn a_saved_flag_is_written_to_the_note() {
         let rig = Rig::new();

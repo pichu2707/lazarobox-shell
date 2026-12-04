@@ -108,13 +108,61 @@ fn a_later_summary_is_saved_under_the_same_topic() {
 }
 
 #[test]
-fn nothing_is_saved_without_a_root_or_with_the_switch_off() {
-    let mut a = app(true, Some("tiny"));
-    assert_eq!(local_saves(&summarized(&mut a, "- one")), []);
+fn the_switch_off_saves_nothing() {
     let mut config = super::chat_notes::ai(true);
     config.memory.local = false;
     let mut off = with_root(app(true, Some("tiny")).with_ai(config));
     assert_eq!(local_saves(&summarized(&mut off, "- one")), []);
+}
+
+fn loaded_without_root() -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: chat_id(),
+        epoch: 0,
+        root: None,
+        notes: Vec::new(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+    })
+}
+
+#[test]
+fn a_summary_before_the_load_answers_waits_and_the_latest_is_saved_then() {
+    let mut a = app(true, Some("tiny"));
+    assert_eq!(local_saves(&summarized(&mut a, "- one")), []);
+    assert_eq!(local_saves(&summarized(&mut a, "- two")), []);
+    let (note, saved_in) = one_save(&a.update(loaded_with(Vec::new())));
+    assert_eq!((note.text.as_str(), saved_in), ("- two", root()));
+    // Once: a later load does not save it again.
+    assert_eq!(local_saves(&a.update(loaded_with(Vec::new()))), []);
+}
+
+#[test]
+fn a_waiting_summary_is_dropped_when_the_folder_is_not_in_git() {
+    let mut a = app(true, Some("tiny"));
+    summarized(&mut a, "- one");
+    assert_eq!(local_saves(&a.update(loaded_without_root())), []);
+    assert_eq!(local_saves(&a.update(loaded_with(Vec::new()))), []);
+}
+
+#[test]
+fn a_rolling_summary_never_replaces_an_approved_one() {
+    let mut a = with_root(app(true, Some("tiny")));
+    exchange(&mut a, 10);
+    let (note, _) = one_save(&approved(&mut a, "We use Axum."));
+    assert_eq!(note.text, "We use Axum.");
+    assert_eq!(local_saves(&summarized(&mut a, "- rolling")), []);
+}
+
+#[test]
+fn a_blank_summary_is_not_saved() {
+    let mut a = with_root(ready_chat());
+    assert_eq!(local_saves(&approved(&mut a, "  \n ")), []);
+    let mut b = with_root(app(true, Some("tiny")));
+    assert_eq!(local_saves(&summarized(&mut b, "   ")), []);
 }
 
 #[test]
@@ -143,10 +191,22 @@ fn personal_data_is_masked_with_its_label_and_counted() {
     let effects = summarized(&mut a, "- mail ana@example.com and joe@example.org");
     let (note, _) = one_save(&effects);
     assert_eq!(note.text, "- mail [EMAIL] and [EMAIL]");
+    // Said when the save is answered, not when it is sent.
+    assert!(!systems(&a).iter().any(|l| l.contains("redacted")));
+    a.update(saved(false, None));
     assert!(systems(&a).contains(&"2 items redacted in saved note".to_owned()));
     let mut one = with_root(app(true, Some("tiny")));
     summarized(&mut one, "- mail ana@example.com");
+    one.update(saved(false, None));
     assert!(systems(&one).contains(&"1 item redacted in saved note".to_owned()));
+    // A failed save drops the line: it was not saved.
+    let mut failed = with_root(app(true, Some("tiny")));
+    summarized(&mut failed, "- mail ana@example.com");
+    failed.update(AppEvent::LocalMemory(LocalReply::Failed {
+        pane: chat_id(),
+        failure: Failure::Io("disk full".into()),
+    }));
+    assert!(!systems(&failed).iter().any(|l| l.contains("redacted")));
 }
 
 #[test]
@@ -183,6 +243,7 @@ fn a_summary_over_its_cap_is_cut_and_says_so() {
     let effects = summarized(&mut a, &"ab ".repeat(600));
     let (note, _) = one_save(&effects);
     assert_eq!(note.text.chars().count(), 1500);
+    a.update(saved(false, None));
     assert!(systems(&a).contains(&"note cut to 1500 characters".to_owned()));
 }
 
@@ -227,6 +288,7 @@ fn outcome_lines_are_system_entries_and_never_reach_the_next_request() {
     let mut a = with_root(app(true, Some("tiny")));
     summarized(&mut a, "- mail ana@example.com here");
     a.update(saved(false, Some(GitignoreOutcome::Added)));
+    assert!(systems(&a).iter().any(|l| l.contains("redacted")));
     let (_, request) = exchange(&mut a, 10);
     for message in &request.messages {
         assert!(!message.content.contains("redacted in saved note"));

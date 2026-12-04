@@ -57,7 +57,7 @@ impl App {
         }
         match chat.take_fresh_summary() {
             Some(summary) => {
-                let mut effects = self.save_local_summary(id, &summary);
+                let mut effects = self.save_local_summary(id, &summary, false);
                 effects.extend(self.save_summary(id, summary));
                 effects
             }

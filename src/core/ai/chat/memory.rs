@@ -199,6 +199,13 @@ pub struct ChatMemory {
     local_notes: Vec<Loaded>,
     /// The topic the local summary note of this chat is upserted under.
     local_topic: Option<String>,
+    /// An approved summary was sent to the local store: a rolling one must
+    /// not replace it.
+    local_approved: bool,
+    /// The latest summary that found no root yet, and whether it was approved.
+    local_pending: Option<(String, bool)>,
+    /// Lines about a save in flight, shown when its answer arrives.
+    local_lines: Vec<String>,
 }
 
 impl ChatMemory {
@@ -226,6 +233,9 @@ impl ChatMemory {
             local_root: None,
             local_notes: Vec::new(),
             local_topic: None,
+            local_approved: false,
+            local_pending: None,
+            local_lines: Vec::new(),
         }
     }
 
@@ -239,6 +249,35 @@ impl ChatState {
     pub fn set_local(&mut self, root: Option<Root>, notes: Vec<Loaded>) {
         self.memory.local_root = root;
         self.memory.local_notes = notes;
+    }
+
+    pub fn local_approved(&self) -> bool {
+        self.memory.local_approved
+    }
+
+    pub fn mark_local_approved(&mut self) {
+        self.memory.local_approved = true;
+    }
+
+    /// Keeps the summary that has nowhere to go yet; the latest wins, except
+    /// that a rolling one never replaces an approved one.
+    pub fn hold_local_summary(&mut self, text: &str, approved: bool) {
+        let held_approved = self.memory.local_pending.as_ref().is_some_and(|p| p.1);
+        if approved || !held_approved {
+            self.memory.local_pending = Some((text.to_owned(), approved));
+        }
+    }
+
+    pub fn take_local_summary(&mut self) -> Option<(String, bool)> {
+        self.memory.local_pending.take()
+    }
+
+    pub fn queue_local_line(&mut self, line: String) {
+        self.memory.local_lines.push(line);
+    }
+
+    pub fn take_local_lines(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.memory.local_lines)
     }
 
     pub fn local_root(&self) -> Option<&Root> {
@@ -610,6 +649,9 @@ impl ChatState {
         memory.local_root = None;
         memory.local_notes.clear();
         memory.local_topic = None;
+        memory.local_approved = false;
+        memory.local_pending = None;
+        memory.local_lines.clear();
         self.approved_summary = None;
         self.entries.retain(|e| !matches!(e, Entry::Memory(_)));
         self.generation += 1;

@@ -57,21 +57,32 @@ impl App {
                 ..
             }
         );
+        let mut pending = None;
         match reply {
             // What this machine made is screened again: anyone may have
             // edited a file since.
-            LocalReply::Loaded { root, notes, .. } => chat.set_local(
-                root.clone(),
-                notes.iter().cloned().map(screen_loaded).collect(),
-            ),
+            LocalReply::Loaded { root, notes, .. } => {
+                chat.set_local(
+                    root.clone(),
+                    notes.iter().cloned().map(screen_loaded).collect(),
+                );
+                // A summary that waited for the root goes now; without a
+                // repository the line of the load is all there is to say.
+                let held = chat.take_local_summary();
+                pending = held.filter(|_| root.is_some());
+            }
             LocalReply::Saved { .. } => {
                 let said = crate::core::ai::chat::Entry::System(SAVED_LINE.to_owned());
                 if !chat.entries().contains(&said) {
                     chat.push_system(SAVED_LINE);
                     self.dirty = true;
                 }
+                for line in chat.take_local_lines() {
+                    chat.push_system(line);
+                    self.dirty = true;
+                }
             }
-            _ => {}
+            LocalReply::Failed { .. } => drop(chat.take_local_lines()),
         }
         let lines: Vec<String> = reply
             .lines()
@@ -87,6 +98,9 @@ impl App {
         for line in lines {
             chat.push_system(line);
         }
-        Vec::new()
+        match pending {
+            Some((text, approved)) => self.save_local_summary(id, &text, approved),
+            None => Vec::new(),
+        }
     }
 }

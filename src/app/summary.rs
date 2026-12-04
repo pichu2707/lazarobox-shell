@@ -133,7 +133,7 @@ impl App {
                 self.notice = Some(KEPT.to_owned());
                 // The local store takes it too, now: it needs no session end.
                 let kept = chat.approved_summary().unwrap_or_default().to_owned();
-                return self.save_local_summary(id, &kept);
+                return self.save_local_summary(id, &kept, true);
             }
         }
         Vec::new()

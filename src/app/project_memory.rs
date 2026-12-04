@@ -17,17 +17,31 @@ impl App {
     /// is cut to the cap of its origin, then screened for that cap: a refusal
     /// saves nothing and says why. Nothing happens with the switch off or
     /// before the load told where the project's memory is.
-    pub(super) fn save_local_summary(&mut self, id: PaneId, text: &str) -> Vec<Effect> {
-        if !self.ai.memory.local {
+    pub(super) fn save_local_summary(
+        &mut self,
+        id: PaneId,
+        text: &str,
+        approved: bool,
+    ) -> Vec<Effect> {
+        if !self.ai.memory.local || text.trim().is_empty() {
             return Vec::new();
         }
         let born = (self.wall)();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
+        // D7: the approved summary wins over the rolling one.
+        if chat.local_approved() && !approved {
+            return Vec::new();
+        }
         let Some(root) = chat.local_root().cloned() else {
+            // The load has not answered: the latest waits for it.
+            chat.hold_local_summary(text, approved);
             return Vec::new();
         };
+        if approved {
+            chat.mark_local_approved();
+        }
         let topic = chat.local_summary_topic(|| format!("chat/p{}-{born}/summary", id.number()));
         let cap = Origin::Summary.cap();
         let area = masked(&root.area);
@@ -35,7 +49,7 @@ impl App {
             return Vec::new();
         };
         if note.cut {
-            chat.push_system(format!("note cut to {cap} characters"));
+            chat.queue_local_line(format!("note cut to {cap} characters"));
             note.cut = false;
         }
         match screen(&note.text, cap) {
@@ -46,7 +60,7 @@ impl App {
             }
             Ok(screened) => {
                 if let Some(line) = screened.line() {
-                    chat.push_system(line);
+                    chat.queue_local_line(line);
                 }
                 (note.text, note.flags) = (screened.text, screened.flags);
             }
