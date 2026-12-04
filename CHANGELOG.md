@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.48.0] - 2026-12-04
+
 ### Added
 
 - **Chat summaries are saved in the local project memory.** The summary you approve with `Prefix s` and the rolling summary made as a conversation grows are saved in `.lzr/` at the git root as one note per conversation, replaced each time, in the area of the chat folder. They are saved whatever `save_summaries` says, which still governs engram only; `[ai.memory] local = false` saves nothing. The first save creates `.lzr/` and adds it to `.gitignore`, and the chat says so once (`memory: saved to .lzr/ in this project`). Before saving, the text is cut to 1500 characters (`note cut to 1500 characters`), secrets and personal data are masked (`N items redacted in saved note`, with `[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]`, `[ID]` or `[REDACTED]`) and a summary that looks like command output or an instruction to the model, or that masking made too long, is refused with a line that says why. A read-only folder says `memory not saved: <folder> is read-only`. The approved summary is saved only when engram memory is on, because `Prefix s` needs it; the rolling summary is saved either way, and an approved summary is never replaced by a rolling one. A summary made before the project memory has loaded waits for it, and is dropped outside git. Notes are screened again when they are read, since a file may have been edited by hand. All these lines are display-only: they never reach the model or a note.
@@ -3358,7 +3360,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.47.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.48.0...HEAD
+[1.48.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.47.0...v1.48.0
 [1.47.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.46.0...v1.47.0
 [1.46.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.45.0...v1.46.0
 [1.45.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.44.1...v1.45.0
