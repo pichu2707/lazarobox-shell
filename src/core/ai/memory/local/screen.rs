@@ -4,7 +4,7 @@
 //! then masks secrets and personal data, refuses command output and strong
 //! instruction markers, and flags weak ones.
 
-use crate::core::ai::memory::local::note::{LocalNote, MAX_FLAGS};
+use crate::core::ai::memory::local::note::{LocalNote, MAX_FLAGS, READ_TEXT_CAP, TEXT_CAP};
 use crate::core::ai::memory::local::pii;
 use crate::core::ai::memory::redact::redact;
 
@@ -36,6 +36,8 @@ impl Screened {
 pub enum Refusal {
     CommandOutput,
     Instruction,
+    /// Masking made the text grow past what a note may hold.
+    TooLong,
 }
 
 impl Refusal {
@@ -44,6 +46,9 @@ impl Refusal {
         match self {
             Refusal::CommandOutput => "note not saved: looks like command output",
             Refusal::Instruction => "note not saved: looks like an instruction to the model",
+            Refusal::TooLong => {
+                "note not saved: too long once secrets and personal data are masked; save a shorter note"
+            }
         }
     }
 }
@@ -58,6 +63,7 @@ enum Marker {
 
 /// Screens a text about to be saved.
 pub fn screen(text: &str) -> Result<Screened, Refusal> {
+    let before = text.chars().count();
     let (text, redacted) = mask(text);
     if command_output(&text) {
         return Err(Refusal::CommandOutput);
@@ -67,6 +73,16 @@ pub fn screen(text: &str) -> Result<Screened, Refusal> {
         Marker::Weak => vec![FLAG_INSTRUCTION.to_owned()],
         Marker::None => Vec::new(),
     };
+    // A mask can be longer than the value it hides. A text over the cap going
+    // in (a summary) may grow up to what a note read from disk may hold.
+    let cap = if before > TEXT_CAP {
+        READ_TEXT_CAP
+    } else {
+        TEXT_CAP
+    };
+    if text.chars().count() > cap {
+        return Err(Refusal::TooLong);
+    }
     Ok(Screened {
         text,
         redacted,
@@ -115,14 +131,18 @@ fn mask(text: &str) -> (String, usize) {
 /// a log line, a compiler message or a stack frame; or a fenced block of more
 /// than 5 lines.
 fn command_output(text: &str) -> bool {
-    let (mut in_fence, mut fenced) = (false, 0);
+    // The fence being read: its character and length. A closing fence uses the
+    // same character, at least as long.
+    let (mut fence, mut fenced): (Option<(char, usize)>, usize) = (None, 0);
     let (mut lines, mut shaped) = (0, 0);
     for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
         lines += 1;
         shaped += usize::from(shape(line));
-        if line.trim_start().starts_with("```") {
-            (in_fence, fenced) = (!in_fence, 0);
-        } else if in_fence {
+        let run = fence_run(line);
+        if let Some((c, n)) = run.filter(|&(c, n)| fence.is_none_or(|(o, m)| c == o && n >= m)) {
+            fence = if fence.is_some() { None } else { Some((c, n)) };
+            fenced = 0;
+        } else if fence.is_some() {
             fenced += 1;
             if fenced > 5 {
                 return true;
@@ -130,6 +150,15 @@ fn command_output(text: &str) -> bool {
         }
     }
     lines > 6 && shaped * 5 >= lines * 2
+}
+
+/// The character and length of the fence a line opens or closes: three or more
+/// backticks or tildes at the start, after at most the usual indent.
+fn fence_run(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start();
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = t.chars().take_while(|&x| x == c).count();
+    (n >= 3).then_some((c, n))
 }
 
 /// Whether a line looks like tool output rather than prose.
@@ -475,5 +504,107 @@ mod tests {
         let again = saved(&first.text);
         assert_eq!(again.text, first.text);
         assert_eq!(again.redacted, 0);
+    }
+
+    #[test]
+    fn a_note_that_grows_past_the_cap_once_masked_is_refused() {
+        for text in [
+            "token=1 ".repeat(125),
+            "x@y.co ".repeat(140),
+            format!("{}{}", "a".repeat(900), " token=1".repeat(12)),
+        ] {
+            assert!(text.chars().count() <= TEXT_CAP, "fixture fits the cap");
+            let r = refused(&text);
+            assert_eq!(r, Refusal::TooLong);
+            assert_eq!(
+                r.line(),
+                "note not saved: too long once secrets and personal data are masked; save a shorter note"
+            );
+        }
+    }
+
+    #[test]
+    fn a_masked_note_inside_the_cap_is_kept() {
+        let text = "token=1 ".repeat(50);
+        let s = saved(&text);
+        assert!(s.text.chars().count() <= TEXT_CAP);
+        assert_eq!(s.redacted, 50);
+    }
+
+    #[test]
+    fn a_summary_longer_than_the_cap_may_grow_up_to_the_read_cap() {
+        let fits = format!("{} {}", "a".repeat(1100), "token=1 ".repeat(20));
+        assert!(saved(&fits).text.chars().count() <= READ_TEXT_CAP);
+        let grows = format!("{} {}", "a".repeat(1100), "token=1 ".repeat(150));
+        assert_eq!(refused(&grows), Refusal::TooLong);
+    }
+
+    #[test]
+    fn a_loaded_note_may_grow_when_masked_because_it_is_never_written_back() {
+        // `screen_loaded` output is only held in memory for the prompt; the
+        // store writes the note it parsed, so growth here cannot make a file
+        // unreadable. Wiring must keep it that way.
+        let text = "token=1 ".repeat(125);
+        let l = screen_loaded(note(&text, &[]));
+        assert!(l.note.text.chars().count() > TEXT_CAP);
+        assert!(l.injectable);
+    }
+
+    fn fenced(fence: &str, lines: usize) -> String {
+        let body: String = (0..lines).map(|i| format!("line {i}\n")).collect();
+        format!("Run it:\n{fence}\n{body}{fence}\nthen done.")
+    }
+
+    #[test]
+    fn a_tilde_fence_follows_the_same_rule() {
+        assert_eq!(refused(&fenced("~~~", 40)), Refusal::CommandOutput);
+        assert_eq!(refused(&fenced("~~~~", 6)), Refusal::CommandOutput);
+        assert!(screen(&fenced("~~~", 5)).is_ok());
+        assert!(screen(&fenced("```", 5)).is_ok());
+    }
+
+    #[test]
+    fn a_fence_closes_only_with_its_own_character() {
+        // The backtick lines are content of the tilde block, so it holds 6.
+        let text = "~~~\na\nb\n```\nc\nd\ne\n~~~";
+        assert_eq!(refused(text), Refusal::CommandOutput);
+        let text = "```\na\nb\n~~~\nc\nd\ne\n```";
+        assert_eq!(refused(text), Refusal::CommandOutput);
+    }
+
+    #[test]
+    fn an_unclosed_fence_counts_to_the_end() {
+        assert_eq!(
+            refused("notes\n~~~\na\nb\nc\nd\ne\nf"),
+            Refusal::CommandOutput
+        );
+        assert!(screen("notes\n~~~\na\nb\nc").is_ok());
+    }
+
+    #[test]
+    fn each_fenced_block_is_counted_on_its_own() {
+        let two = format!("{}\n{}", fenced("```", 5), fenced("~~~", 5));
+        assert!(screen(&two).is_ok());
+        let one_long = format!("{}\n{}", fenced("```", 5), fenced("~~~", 6));
+        assert_eq!(refused(&one_long), Refusal::CommandOutput);
+    }
+
+    #[test]
+    fn screening_hostile_input_takes_linear_time() {
+        let many_lines = "$ ls\nplain\n".repeat(100_000);
+        let fences = "~~~\n```\n".repeat(100_000);
+        let start = std::time::Instant::now();
+        for big in [
+            "ignore ".repeat(200_000),
+            "ignore all ".repeat(100_000),
+            "token=".repeat(200_000),
+            "a@b.co ".repeat(150_000),
+            "you ".repeat(300_000),
+            many_lines,
+            fences,
+        ] {
+            let _ = screen(&big);
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 }
