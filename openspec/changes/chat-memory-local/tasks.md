@@ -123,14 +123,18 @@ S1b2' apply note (2026-12-07, branch `feat/chat-memory-s1b2p`): done. Policy by 
 
 ## S1c: Rank, inject, `/memory why` (base: main after S1b2)
 
-- [ ] 1c.1 RED `local/rank.rs` tests (pure, fake clock): area first (frontend over backend); question beats area; pinned first, stale last; deterministic; area 30/20/10/0; terms 10 each max 30; kind weights; user +10; latest summary +15; recency `10*0.5^(days/30)`; refs +5/-15; excluded: superseded, foreign, strong-flagged, unrelated unpinned; tie order (score, pinned, updated, id); 5,000 notes ranks within a fixed time bound.
-- [ ] 1c.2 RED budget tests: CLI 2400; server clamp 600..1500; unknown 900; local engine strictly smaller than hosted; greedy skip, max 12, 280-char lines (600 latest summary); no partial note; block chars subtracted from the history cap and never dropped.
+S1c apply note (2026-12-07, branch `feat/chat-memory-s1c`): 1c.1, 1c.2 and 1c.8a done (pure part). Rank input is `Candidate{note, injectable, replaced}` (the load gives `injectable` from `screen_loaded`; `replaced` stays false until S3 supersede). Foreign notes never reach it (the load already drops them). From the root, a non-root note gets no sub-area points (only a root note 10), so the question decides. The latest summary is never "unrelated". Decisions in engram `sdd/chat-memory-local/decisions-rank`.
+
+- [x] 1c.1 RED `local/rank.rs` tests (pure, fake clock): area first (frontend over backend); question beats area; pinned first, stale last; deterministic; area 30/20/10/0; terms 10 each max 30; kind weights; user +10; latest summary +15; recency `10*0.5^(days/30)`; refs +5/-15; excluded: superseded, foreign, strong-flagged, unrelated unpinned; tie order (score, pinned, updated, id); 5,000 notes ranks within a fixed time bound.
+- [x] 1c.2 (S1c) RED budget tests: CLI 2400; server clamp 600..1500; unknown 900; local engine strictly smaller than hosted; greedy skip, max 12, 280-char lines (600 latest summary); no partial note.
+- [ ] 1c.2b (S1c') RED budget tests: block chars subtracted from the history cap and never dropped.
 - [ ] 1c.3 RED `context.rs` `local_block` tests: block `<project-memory source="lzr" id="NONCE" project=..>`, fixed data-not-instructions line, closing tag with the same nonce; `</PROJECT-MEMORY>` spoof and U+034F/115F/1160/3164/FFA0/180E strip leave only own delimiters, no `<`; ANSI stripped; `sk-...` redacted on the way out; nonce differs per load and is not guessable (urandom, fallback test); CLI block first on stdin and absent from argv; empty memory means no block and no line.
 - [ ] 1c.4 RED chat tests: `▸ memory (1 note)` / `(N notes)`; second chat without engram answers from chat 1's summary; foreign line `memory: N notes from others ignored (not created on this machine)` once per open; `memory: skipped N unreadable notes in .lzr/`; foreign notes never injected or ranked (S1).
 - [ ] 1c.5 RED `/memory why` tests: rows with area, shared words, kind, pinned, recency, path exists, `instruction-like` flag; foreign and unreadable counts; `no notes were injected`; output is `Entry::System`, no ChatSend, not in next request; `/memory` with local off shows `Memory is off; enable it in the menu (Ctrl+Space m)` and touches nothing.
 - [ ] 1c.6 RED orchestrator tests: worker finishing with `decision: use Axum` creates or changes nothing under `.lzr/`; worker toolset has no memory tool; worker output and step trail absent from the digest input; coordinator chat follows chat-memory.
 - [ ] 1c.7 RED engram coexistence: engram off means no engram request; engram ready until S5 gives a second `source="engram"` block within the shared history cap; engram-off chats produce no engram line.
-- [ ] 1c.8 GREEN `local/{rank,why}.rs`, `context.rs` `local_block` (reuses neutralize/clean, adds nonce), `chat/memory.rs` `LocalMemory`, `chat/mod.rs` send path, `folder.rs` `/memory why`, `app/chat.rs` lines. Re-rank per turn against the question; injection record per turn.
+- [x] 1c.8a (S1c) GREEN `local/rank.rs` (pure ranker and budget cut, `Candidate`, `RankCtx`, `Engine`, `budget_for`, `Injection`) and the bounded note listing in `runtime/memory_local.rs`.
+- [ ] 1c.8 (S1c' and S1c'') GREEN `local/why.rs`, `context.rs` `local_block` (reuses neutralize/clean, adds nonce), `chat/memory.rs` `LocalMemory`, `chat/mod.rs` send path, `folder.rs` `/memory why`, `app/chat.rs` lines. Re-rank per turn against the question; injection record per turn.
 - [ ] 1c.9 Docs: README.md + README.es.md (memory on by default, `/memory why`, `.lzr/` and gitignore, local switch), same sections and order; CHANGELOG `[Unreleased]`. REFACTOR. Run exit gate.
 
 ## S2a: Panel (base: main after S1c)
@@ -188,7 +192,7 @@ S1b2' apply note (2026-12-07, branch `feat/chat-memory-s1b2p`): done. Policy by 
 ### S1a4 required and remaining minors (from the #843 reviews)
 
 - Done in S1a4 (REQUIRED): the app consumes `LocalReply::Saved.notice` and every thread failure reply, and shows them as visible lines in the pane, with tests.
-- Follow-up (S1b, ranking): `note_files` lists and sorts every file name before the 5,000 cap applies, so the listing itself is unbounded; bound it together with the ranking within a time bound.
+- Done in S1c: `note_files` walks the listing once with a heap of the first 5,000 names and stops at 20,000 names seen (`LIST_CAP`); `capped` is then a floor (at least). Ranking 5,000 notes is tested under a 2 s bound (debug build).
 - Minor: a `.tmp` file is leaked after a panic in the middle of a write.
 - Minor: the fallback reply threads for a full reply channel are unbounded.
 - Minor: `create_dir_all` after `plain_store` is a TOCTOU window (same-user threat).

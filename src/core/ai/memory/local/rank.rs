@@ -1,0 +1,638 @@
+//! Ranks the local notes against a question and cuts them to a byte budget.
+//! Pure: the clock and the check of a referenced path come from the caller.
+
+use std::collections::HashSet;
+
+use crate::core::ai::memory::{kind::MemKind, local::note::LocalNote, local::note::Origin};
+
+/// The most notes one turn injects.
+pub const MAX_PICKED: usize = 12;
+/// Budget for a CLI engine, in bytes of rendered notes.
+pub const CLI_BUDGET: usize = 2400;
+/// Budget for a local server whose window is not known.
+pub const UNKNOWN_WINDOW_BUDGET: usize = 900;
+const SERVER_MIN: usize = 600;
+const SERVER_MAX: usize = 1500;
+/// Characters of a note text in its line; the latest summary gets more.
+const LINE_CAP: usize = 280;
+const SUMMARY_LINE_CAP: usize = 600;
+const DAY_SECS: f64 = 86_400.0;
+/// Files named in a question that count as in play, and shared terms scored.
+const MAX_FILES: usize = 8;
+const MAX_TERMS: usize = 3;
+
+/// Where the answer comes from, which sets the budget.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Engine {
+    Cli,
+    Server { window_tokens: Option<usize> },
+}
+
+/// Bytes of rendered notes a turn may inject: a local server gets 3% of its
+/// window (4 bytes a token) between 600 and 1500, always below a CLI.
+pub fn budget_for(engine: Engine) -> usize {
+    match engine {
+        Engine::Cli => CLI_BUDGET,
+        Engine::Server {
+            window_tokens: Some(tokens),
+        } => (tokens.saturating_mul(12) / 100).clamp(SERVER_MIN, SERVER_MAX),
+        Engine::Server {
+            window_tokens: None,
+        } => UNKNOWN_WINDOW_BUDGET,
+    }
+}
+
+/// A note read from disk with what the load decided about it.
+pub struct Candidate<'a> {
+    pub note: &'a LocalNote,
+    /// False for a note with a strong instruction marker.
+    pub injectable: bool,
+    /// True when another note replaced it.
+    pub replaced: bool,
+}
+
+pub struct RankCtx<'a> {
+    /// The area of the chat folder, `.` at the root.
+    pub area: &'a str,
+    pub question: &'a str,
+    pub now: i64,
+    /// Whether a repository-relative path still exists.
+    pub ref_exists: &'a dyn Fn(&str) -> bool,
+}
+
+/// The points of one note, by part.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Parts {
+    pub area: i32,
+    pub terms: i32,
+    pub kind: i32,
+    pub pinned: i32,
+    pub user: i32,
+    pub summary: i32,
+    pub recency: i32,
+    pub refs: i32,
+}
+
+impl Parts {
+    pub fn total(&self) -> i32 {
+        self.area
+            + self.terms
+            + self.kind
+            + self.pinned
+            + self.user
+            + self.summary
+            + self.recency
+            + self.refs
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pick {
+    pub id: String,
+    pub parts: Parts,
+    pub total: i32,
+    /// Bytes of the line and its line break.
+    pub bytes: usize,
+    pub line: String,
+}
+
+/// Notes left out, by reason.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Counts {
+    pub replaced: usize,
+    pub untrusted: usize,
+    pub unrelated: usize,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Injection {
+    pub budget: usize,
+    pub used: usize,
+    pub picked: Vec<Pick>,
+    /// Ranked notes that did not fit: id and score.
+    pub over_budget: Vec<(String, i32)>,
+    pub excluded: Counts,
+}
+
+/// Ranks `candidates` against the question and fills `budget` from the top.
+pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection {
+    let mut out = Injection {
+        budget,
+        ..Injection::default()
+    };
+    let latest = latest_summary(candidates);
+    let cwd = components(ctx.area);
+    let files = files_in_play(ctx.question);
+    let question = terms(ctx.question).collect::<HashSet<_>>();
+    let mut scored: Vec<(&LocalNote, Parts)> = Vec::new();
+    for c in candidates {
+        if c.replaced {
+            out.excluded.replaced += 1;
+            continue;
+        }
+        if !c.injectable {
+            out.excluded.untrusted += 1;
+            continue;
+        }
+        let note = c.note;
+        let is_latest = latest == Some(note.id.as_str());
+        let area = area_points(&components(&note.area), &cwd, &files);
+        let shared = shared_terms(note, &question);
+        if area == 0 && shared == 0 && !note.pinned && !is_latest {
+            out.excluded.unrelated += 1;
+            continue;
+        }
+        let parts = Parts {
+            area,
+            terms: 10 * shared,
+            kind: kind_points(note.kind),
+            pinned: if note.pinned { 20 } else { 0 },
+            user: if note.origin == Origin::User { 10 } else { 0 },
+            summary: if is_latest { 15 } else { 0 },
+            recency: recency_points(note.updated, ctx.now),
+            refs: refs_points(&note.refs, ctx.ref_exists),
+        };
+        scored.push((note, parts));
+    }
+    scored.sort_by(|(a, pa), (b, pb)| {
+        pb.total()
+            .cmp(&pa.total())
+            .then(b.pinned.cmp(&a.pinned))
+            .then(b.updated.cmp(&a.updated))
+            .then(a.id.cmp(&b.id))
+    });
+    for (note, parts) in scored {
+        let total = parts.total();
+        let latest_note = parts.summary > 0;
+        let line = render(
+            note,
+            if latest_note {
+                SUMMARY_LINE_CAP
+            } else {
+                LINE_CAP
+            },
+        );
+        let bytes = line.len() + 1;
+        if out.picked.len() < MAX_PICKED && out.used + bytes <= budget {
+            out.used += bytes;
+            out.picked.push(Pick {
+                id: note.id.clone(),
+                parts,
+                total,
+                bytes,
+                line,
+            });
+        } else {
+            out.over_budget.push((note.id.clone(), total));
+        }
+    }
+    out
+}
+
+/// The newest summary note that may be injected.
+fn latest_summary<'a>(candidates: &[Candidate<'a>]) -> Option<&'a str> {
+    candidates
+        .iter()
+        .filter(|c| c.injectable && !c.replaced && c.note.origin == Origin::Summary)
+        .max_by(|a, b| {
+            a.note
+                .updated
+                .cmp(&b.note.updated)
+                .then(b.note.id.cmp(&a.note.id))
+        })
+        .map(|c| c.note.id.as_str())
+}
+
+/// `- [kind · area] text (n-xxxx)` with the text on one line and cut.
+fn render(note: &LocalNote, cap: usize) -> String {
+    let flat: String = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text: String = flat.chars().take(cap).collect();
+    let short: String = note.id.chars().take(6).collect();
+    format!(
+        "- [{} · {}] {} ({})",
+        note.kind.as_str(),
+        note.area,
+        text,
+        short
+    )
+}
+
+fn kind_points(kind: MemKind) -> i32 {
+    match kind {
+        MemKind::Decision | MemKind::Architecture => 10,
+        MemKind::Preference => 9,
+        MemKind::Bugfix => 7,
+        MemKind::Config | MemKind::Pattern => 6,
+        MemKind::Discovery => 4,
+    }
+}
+
+/// `10 * 0.5^(days / 30)`, rounded; a note from the future counts as new.
+fn recency_points(updated: i64, now: i64) -> i32 {
+    let days = (now.saturating_sub(updated).max(0) as f64) / DAY_SECS;
+    (10.0 * 0.5_f64.powf(days / 30.0)).round() as i32
+}
+
+/// +5 when every ref exists, -15 when one is missing, 0 without refs.
+fn refs_points(refs: &[String], exists: &dyn Fn(&str) -> bool) -> i32 {
+    if refs.is_empty() {
+        0
+    } else if refs.iter().all(|r| exists(r)) {
+        5
+    } else {
+        -15
+    }
+}
+
+/// The lowercase parts of a `/`-joined path, without empty or `.` parts.
+fn components(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// 30 when the note area holds the chat folder or a file in play, 20 for a
+/// sub-area of the chat folder (below the root), 10 for a root note.
+fn area_points(note: &[String], cwd: &[String], files: &[Vec<String>]) -> i32 {
+    if note.is_empty() {
+        return 10;
+    }
+    let holds = |path: &[String]| path.starts_with(note);
+    if holds(cwd) || files.iter().any(|f| holds(f)) {
+        30
+    } else if !cwd.is_empty() && note.starts_with(cwd) {
+        20
+    } else {
+        0
+    }
+}
+
+/// The path-like words of a question: they hold a `/`.
+fn files_in_play(question: &str) -> Vec<Vec<String>> {
+    question
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| ",;:!?()\"'`.".contains(c)))
+        .filter(|w| w.contains('/'))
+        .take(MAX_FILES)
+        .map(components)
+        .collect()
+}
+
+const STOPWORDS: [&str; 24] = [
+    "the", "and", "for", "with", "that", "this", "what", "why", "how", "does", "are", "you", "not",
+    "from", "del", "los", "las", "una", "que", "por", "con", "para", "como", "pero",
+];
+
+/// Lowercase words of at least 3 characters, without the stop words.
+fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+}
+
+/// How many distinct question terms the note shares, at most `MAX_TERMS`.
+fn shared_terms(note: &LocalNote, question: &HashSet<String>) -> i32 {
+    if question.is_empty() {
+        return 0;
+    }
+    let mut found: HashSet<String> = HashSet::new();
+    let words = terms(&note.text)
+        .chain(terms(&note.area))
+        .chain(note.refs.iter().flat_map(|r| terms(r).collect::<Vec<_>>()));
+    for word in words {
+        if question.contains(&word) {
+            found.insert(word);
+            if found.len() >= MAX_TERMS {
+                break;
+            }
+        }
+    }
+    found.len() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::ai::memory::local::note::NewNote;
+
+    const NOW: i64 = 1_700_000_000;
+
+    fn note(id: &str, area: &str, kind: &str, text: &str) -> LocalNote {
+        let new = NewNote::new(kind, area, text, Origin::Model).expect("note");
+        LocalNote::from_new(new, id.into(), "m-1".into(), NOW)
+    }
+
+    fn run(notes: &[LocalNote], area: &str, question: &str, budget: usize) -> Injection {
+        let all: Vec<Candidate> = notes
+            .iter()
+            .map(|note| Candidate {
+                note,
+                injectable: true,
+                replaced: false,
+            })
+            .collect();
+        rank(&all, &ctx(area, question), budget)
+    }
+
+    fn ctx<'a>(area: &'a str, question: &'a str) -> RankCtx<'a> {
+        RankCtx {
+            area,
+            question,
+            now: NOW,
+            ref_exists: &|_| true,
+        }
+    }
+
+    fn ids(out: &Injection) -> Vec<&str> {
+        out.picked.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_chat_area_ranks_first() {
+        let notes = [
+            note("n-back", "backend", "decision", "alpha"),
+            note("n-front", "frontend", "decision", "alpha"),
+        ];
+        let out = run(&notes, "frontend", "hello", 2400);
+        assert_eq!(ids(&out), ["n-front"]);
+        assert_eq!(out.excluded.unrelated, 1);
+        let root = run(&notes, ".", "alpha", 2400);
+        assert_eq!(root.picked.len(), 2);
+    }
+
+    #[test]
+    fn a_question_about_the_topic_beats_the_area() {
+        let notes = [
+            note("n-front", "frontend", "discovery", "colors of the theme"),
+            note("n-back", "backend", "decision", "API timeout is 30 seconds"),
+        ];
+        let out = run(
+            &notes,
+            "frontend",
+            "why does the backend API timeout?",
+            2400,
+        );
+        assert_eq!(ids(&out), ["n-back", "n-front"]);
+        assert_eq!(out.picked[0].parts.terms, 30);
+    }
+
+    #[test]
+    fn pinned_first_and_stale_last() {
+        let mut pinned = note("n-a", "frontend", "decision", "alpha");
+        pinned.pinned = true;
+        let plain = note("n-b", "frontend", "decision", "alpha");
+        let mut stale = note("n-c", "frontend", "decision", "alpha");
+        stale.refs = vec!["gone.rs".into()];
+        let notes = [stale, plain, pinned];
+        let all: Vec<Candidate> = notes
+            .iter()
+            .map(|note| Candidate {
+                note,
+                injectable: true,
+                replaced: false,
+            })
+            .collect();
+        let missing = |path: &str| path != "gone.rs";
+        let ctx = RankCtx {
+            ref_exists: &missing,
+            ..ctx("frontend", "")
+        };
+        let out = rank(&all, &ctx, 2400);
+        assert_eq!(ids(&out), ["n-a", "n-b", "n-c"]);
+        assert_eq!(out.picked[2].parts.refs, -15);
+    }
+
+    #[test]
+    fn the_same_input_gives_the_same_order() {
+        let notes: Vec<LocalNote> = (0..20)
+            .map(|i| note(&format!("n-{i:02}"), "frontend", "decision", "same text"))
+            .collect();
+        let a = run(&notes, "frontend", "same", 2400);
+        let b = run(&notes, "frontend", "same", 2400);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn the_parts_follow_the_design() {
+        let mut n = note("n-1", "frontend/src", "preference", "use tokens");
+        n.origin = Origin::User;
+        n.updated = NOW - 30 * 86_400;
+        n.refs = vec!["a.rs".into()];
+        n.pinned = true;
+        let out = run(&[n], "frontend/src", "tokens", 2400);
+        let p = out.picked[0].parts;
+        assert_eq!(
+            p,
+            Parts {
+                area: 30,
+                terms: 10,
+                kind: 9,
+                pinned: 20,
+                user: 10,
+                summary: 0,
+                recency: 5,
+                refs: 5
+            }
+        );
+        assert_eq!(out.picked[0].total, 89);
+    }
+
+    #[test]
+    fn the_area_points_are_30_20_10_and_0() {
+        let notes = [
+            note("n-in", "frontend", "decision", "x"),
+            note("n-sub", "frontend/src/ui", "decision", "x"),
+            note("n-root", ".", "decision", "x"),
+            note("n-other", "backend", "decision", "x"),
+        ];
+        let out = run(&notes, "frontend/src", "", 2400);
+        let area = |id: &str| out.picked.iter().find(|p| p.id == id).map(|p| p.parts.area);
+        assert_eq!(area("n-in"), Some(30));
+        assert_eq!(area("n-sub"), Some(20));
+        assert_eq!(area("n-root"), Some(10));
+        assert_eq!(area("n-other"), None);
+        // A file named in the question puts its area in play.
+        let files = run(&notes, "frontend/src", "see backend/api/mod.rs", 2400);
+        let backend = files.picked.iter().find(|p| p.id == "n-other");
+        assert_eq!(backend.map(|p| p.parts.area), Some(30));
+    }
+
+    #[test]
+    fn terms_are_ten_each_to_thirty_with_stop_words_out() {
+        let n = note("n-1", "docs", "decision", "alpha beta gamma delta");
+        let out = run(&[n], ".", "the alpha beta gamma delta", 2400);
+        assert_eq!(out.picked[0].parts.terms, 30);
+        let n = note("n-2", ".", "decision", "the and for");
+        let out = run(&[n], ".", "the and for", 2400);
+        assert_eq!(out.picked[0].parts.terms, 0);
+    }
+
+    #[test]
+    fn kind_weights_and_recency() {
+        let weights = [
+            ("decision", 10),
+            ("architecture", 10),
+            ("preference", 9),
+            ("bugfix", 7),
+            ("config", 6),
+            ("pattern", 6),
+            ("discovery", 4),
+        ];
+        for (kind, points) in weights {
+            let out = run(&[note("n-1", ".", kind, "x")], ".", "", 2400);
+            assert_eq!(out.picked[0].parts.kind, points, "{kind}");
+        }
+        assert_eq!(recency_points(NOW, NOW), 10);
+        assert_eq!(recency_points(NOW - 60 * 86_400, NOW), 3);
+        assert_eq!(recency_points(NOW + 99, NOW), 10);
+    }
+
+    #[test]
+    fn the_latest_summary_gets_15_and_is_never_unrelated() {
+        let mut old = note("n-old", "backend", "discovery", "x");
+        old.origin = Origin::Summary;
+        old.updated = NOW - 100;
+        let mut new = note("n-new", "backend", "discovery", "x");
+        new.origin = Origin::Summary;
+        let out = run(&[old, new], "frontend", "hello", 2400);
+        assert_eq!(ids(&out), ["n-new"]);
+        assert_eq!(out.picked[0].parts.summary, 15);
+        assert_eq!(out.excluded.unrelated, 1);
+    }
+
+    #[test]
+    fn replaced_untrusted_and_unrelated_notes_are_left_out() {
+        let notes = [
+            note("n-ok", "frontend", "decision", "x"),
+            note("n-old", "frontend", "decision", "x"),
+            note("n-bad", "frontend", "decision", "x"),
+            note("n-far", "backend", "decision", "x"),
+        ];
+        let flags = [(true, false), (true, true), (false, false), (true, false)];
+        let all: Vec<Candidate> = notes
+            .iter()
+            .zip(flags)
+            .map(|(note, (injectable, replaced))| Candidate {
+                note,
+                injectable,
+                replaced,
+            })
+            .collect();
+        let out = rank(&all, &ctx("frontend", ""), 2400);
+        assert_eq!(ids(&out), ["n-ok"]);
+        assert_eq!(
+            out.excluded,
+            Counts {
+                replaced: 1,
+                untrusted: 1,
+                unrelated: 1
+            }
+        );
+        // An unrelated note that is pinned stays.
+        let mut far = note("n-pin", "backend", "decision", "x");
+        far.pinned = true;
+        assert_eq!(ids(&run(&[far], "frontend", "", 2400)), ["n-pin"]);
+    }
+
+    #[test]
+    fn ties_break_by_pinned_then_newer_then_id() {
+        let mut a = note("n-c", ".", "decision", "x");
+        a.updated = NOW - 3600;
+        let mut b = note("n-b", ".", "decision", "x");
+        b.updated = NOW - 3600;
+        let c = note("n-z", ".", "decision", "x");
+        let out = run(&[a, b, c], ".", "", 2400);
+        assert_eq!(ids(&out), ["n-z", "n-b", "n-c"]);
+    }
+
+    #[test]
+    fn the_budget_by_engine() {
+        assert_eq!(budget_for(Engine::Cli), 2400);
+        let server = |tokens| {
+            budget_for(Engine::Server {
+                window_tokens: tokens,
+            })
+        };
+        assert_eq!(server(None), 900);
+        assert_eq!(server(Some(1_000)), 600);
+        assert_eq!(server(Some(8_000)), 960);
+        assert_eq!(server(Some(1_000_000)), 1500);
+        assert_eq!(server(Some(usize::MAX)), 1500);
+        assert!(server(Some(1_000_000)) < budget_for(Engine::Cli));
+    }
+
+    #[test]
+    fn the_cut_skips_what_does_not_fit_and_never_cuts_a_note() {
+        let long = "w".repeat(250);
+        let notes = [
+            note("n-1", ".", "decision", &long),
+            note("n-2", ".", "decision", &long),
+            note("n-3", ".", "decision", "short"),
+        ];
+        // Each long line is about 275 bytes: 3.5 of them do not fit in 600.
+        let one = run(&notes[..1], ".", "", 2400).picked[0].bytes;
+        let out = run(&notes, ".", "", one * 2 + one / 2);
+        assert_eq!(ids(&out), ["n-1", "n-2", "n-3"]);
+        let tight = run(&notes, ".", "", one + 40);
+        assert_eq!(ids(&tight), ["n-1", "n-3"]);
+        assert_eq!(tight.over_budget.len(), 1);
+        assert_eq!(tight.over_budget[0].0, "n-2");
+        assert!(tight.used <= tight.budget);
+    }
+
+    #[test]
+    fn at_most_twelve_notes_with_lines_cut_at_280_and_600() {
+        let notes: Vec<LocalNote> = (0..15)
+            .map(|i| note(&format!("n-{i:02}"), ".", "decision", "x"))
+            .collect();
+        assert_eq!(run(&notes, ".", "", 2400).picked.len(), MAX_PICKED);
+        let text = "y".repeat(900);
+        let plain = run(&[note("n-1", ".", "decision", &text)], ".", "", 2400);
+        assert!(plain.picked[0].line.contains(&"y".repeat(280)));
+        assert!(!plain.picked[0].line.contains(&"y".repeat(281)));
+        let mut summary = note("n-2", ".", "decision", &text);
+        summary.origin = Origin::Summary;
+        let latest = run(&[summary], ".", "", 2400);
+        assert!(latest.picked[0].line.contains(&"y".repeat(600)));
+        assert!(!latest.picked[0].line.contains(&"y".repeat(601)));
+    }
+
+    #[test]
+    fn a_line_is_one_line_with_the_kind_area_and_short_id() {
+        let n = note(
+            "n-3f9aabbccddeeff00",
+            "frontend",
+            "decision",
+            "Use\nAxum\n\nnow",
+        );
+        let out = run(&[n], "frontend", "", 2400);
+        assert_eq!(
+            out.picked[0].line,
+            "- [decision · frontend] Use Axum now (n-3f9a)"
+        );
+        assert_eq!(out.picked[0].bytes, out.picked[0].line.len() + 1);
+    }
+
+    #[test]
+    fn five_thousand_notes_rank_within_a_time_bound() {
+        let notes: Vec<LocalNote> = (0..5000)
+            .map(|i| {
+                let text = format!("note {i} about thing{} and {}", i % 50, "word ".repeat(200));
+                let mut n = note(
+                    &format!("n-{i:05}"),
+                    &format!("area{}/sub", i % 40),
+                    "bugfix",
+                    &text,
+                );
+                n.refs = vec!["a.rs".into(); 5];
+                n
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let out = run(&notes, "area3", "why thing7 and area3 fail", 2400);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(out.used <= 2400 && out.picked.len() <= MAX_PICKED);
+    }
+}
