@@ -268,10 +268,11 @@ impl ChatState {
         self.tags_edited = false;
         // The summary belongs to the conversation that left: it must not reach
         // this one, and a run still in flight for the old one is dropped.
-        if self.compaction.running() {
+        if self.compaction.running() || self.digest.running() {
             self.turn += 1;
         }
         self.compaction.reset();
+        self.digest.reset();
         self.end_side_run(true);
         self.store = super::store::PaneStore::open(conversation);
         // A resumed conversation opens with no grant, the drive grant too:

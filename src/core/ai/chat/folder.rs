@@ -299,7 +299,7 @@ impl ChatState {
             Some("an approval is pending")
         } else if running {
             Some("a command is running")
-        } else if self.phase != Phase::Idle || self.compaction.running() {
+        } else if self.phase != Phase::Idle || self.compaction.running() || self.digest.running() {
             Some("the model is answering")
         } else if self.batch_badge.is_some() || self.orphan.is_some() {
             Some("writes are staged or proposed")

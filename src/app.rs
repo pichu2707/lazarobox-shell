@@ -69,6 +69,7 @@ mod compact;
 mod connector;
 mod context;
 mod cost;
+mod digest;
 mod folder;
 mod github;
 mod handoff;
@@ -3536,6 +3537,12 @@ impl App {
             effects.extend(self.store_effects(id));
             return effects;
         }
+        // The idle digest is a side run too: its usage is a row of its own.
+        if chat.is_digest_turn(turn) {
+            let mut effects = self.on_digest(id, event);
+            effects.extend(self.store_effects(id));
+            return effects;
+        }
         let live = turn == chat.turn() && chat.phase() != Phase::Idle;
         // Only a final `Done` is a clean end; an error or the answer cap
         // (a delta that ends the turn) count as `Error`.
@@ -3631,6 +3638,7 @@ impl App {
                 chat.note_clean_end();
             }
             effects.extend(self.start_compaction(id));
+            effects.extend(self.start_digest(id));
         }
         if llamacpp_failed {
             effects.extend(self.request_detection());
@@ -9628,6 +9636,9 @@ mod app_tests {
 
     /// Rolling compaction of the history (chat-memory S3, S4, S8).
     mod chat_compact;
+
+    /// The idle digest of the local memory (chat-memory-local S1b2).
+    mod chat_digest;
     mod local_only_flight;
 
     /// Usage rows and the notice for a lost one (ai-cost 1b).

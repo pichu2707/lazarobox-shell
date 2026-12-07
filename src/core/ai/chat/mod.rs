@@ -21,6 +21,7 @@ pub mod composer;
 pub mod copy;
 pub mod cost_view;
 pub mod dashboard;
+pub mod digest;
 pub mod engine;
 pub mod folder;
 pub mod folder_picker;
@@ -478,6 +479,7 @@ pub struct ChatState {
     summarizing: Option<String>,
     /// The rolling summary of the history that left the window (see `compact`).
     compaction: compact::Compaction,
+    digest: digest::Digest,
     /// The summary draft, while it is open over the conversation.
     draft: Option<summary::SummaryDraft>,
     /// The summary the user approved: sent once, with the session end.
@@ -702,6 +704,7 @@ impl ChatState {
             editor: None,
             summarizing: None,
             compaction: compact::Compaction::default(),
+            digest: digest::Digest::default(),
             draft: None,
             approved_summary: None,
             tag: None,
@@ -2044,8 +2047,10 @@ impl ChatState {
             summarized = true;
         }
         self.compaction.cancel();
+        self.digest.cancel();
         self.end_side_run(true);
         self.compaction.sent(room);
+        self.digest.sent();
         let memory_text = memory.as_deref().unwrap_or_default();
         // The app put the last reported external tools in the reserve when
         // the turn offers tools.
@@ -2566,6 +2571,8 @@ mod auto_apply_tests;
 mod compact_tests;
 #[cfg(test)]
 mod context_tests;
+#[cfg(test)]
+mod digest_tests;
 #[cfg(test)]
 mod end_note_tests;
 #[cfg(test)]

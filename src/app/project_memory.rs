@@ -54,7 +54,12 @@ impl App {
         }
         match screen(&note.text, cap) {
             Err(refusal) => {
-                chat.push_system(refusal.line());
+                // A rolling or digest run repeats itself: its refusal shows once.
+                if approved {
+                    chat.push_system(refusal.line());
+                } else {
+                    chat.say_once(refusal.line().to_owned());
+                }
                 self.dirty = true;
                 return Vec::new();
             }
