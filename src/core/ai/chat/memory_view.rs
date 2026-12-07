@@ -40,9 +40,15 @@ const MIN_HEAD: usize = 8;
 const PAGE: usize = 3;
 /// Below this many columns a row drops its age and machine.
 const NARROW: usize = 60;
-/// Every note the panel lists was made on this machine and kept by the
-/// ledger: the load drops the others.
+/// Where an own note was made.
 const MACHINE: &str = "this machine";
+/// Where a trusted note from others was made.
+const OTHER: &str = "other";
+/// What `p` and `d` say on a note from others: it is the repository's, not
+/// this machine's.
+pub const OTHERS_NOTE: &str = "a note from others cannot be pinned or deleted here";
+/// What `t` says when no note from others exists.
+pub const NO_OTHERS: &str = "no notes from others";
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NoteRow {
@@ -55,6 +61,8 @@ pub struct NoteRow {
     text: String,
     refs: Vec<String>,
     age: String,
+    /// A trusted note from others.
+    other: bool,
 }
 
 /// What a rebuilt panel takes over from the one it replaces: the note being
@@ -64,6 +72,7 @@ pub struct Carry {
     draft: Option<Composer>,
     confirm: Option<String>,
     confirm_clean: bool,
+    confirm_trust: Option<bool>,
 }
 
 /// What a key asks of the app.
@@ -88,6 +97,10 @@ pub enum MemoryKey {
     Cleanup,
     /// The user declined the cleanup.
     CleanupDeclined,
+    /// The user answered the question about notes from others.
+    Trust(bool),
+    /// The user left the question about notes from others unanswered.
+    TrustKept,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -103,6 +116,11 @@ pub struct MemoryView {
     confirm: Option<String>,
     /// A cleanup was asked and waits for its `y`.
     confirm_clean: bool,
+    /// How many notes from others are not used.
+    strangers: usize,
+    /// `t` asked: `true` to trust the notes not used, `false` to stop using
+    /// the trusted ones.
+    confirm_trust: Option<bool>,
     /// Notes whose delete was sent and has not been answered.
     deleting: Vec<String>,
     /// What the list says when it has no row.
@@ -155,6 +173,7 @@ impl MemoryView {
                 text: l.note.text.clone(),
                 refs: l.note.refs.clone(),
                 age: age(l.note.updated, now),
+                other: l.other,
             })
             .collect();
         Self {
@@ -168,6 +187,8 @@ impl MemoryView {
             empty: NO_NOTES,
             draft: None,
             confirm_clean: false,
+            strangers: 0,
+            confirm_trust: None,
         }
     }
 
@@ -182,6 +203,7 @@ impl MemoryView {
             draft: self.draft.clone(),
             confirm: self.confirm.clone(),
             confirm_clean: self.confirm_clean,
+            confirm_trust: self.confirm_trust,
         }
     }
 
@@ -200,6 +222,7 @@ impl MemoryView {
         self.deleting = deleting;
         self.draft = carry.draft;
         self.confirm_clean = carry.confirm_clean;
+        self.confirm_trust = carry.confirm_trust;
         // A question about a note that is gone has nothing to ask.
         self.confirm = carry
             .confirm
@@ -219,6 +242,21 @@ impl MemoryView {
     /// The question of a pending delete in at most `width` columns, naming
     /// the note by the head of its text.
     pub fn confirm_prompt(&self, width: usize) -> Option<String> {
+        match self.confirm_trust {
+            Some(true) => {
+                return Some(format!(
+                    "trust {} note{} from others? y trusts, n declines, any other key leaves it",
+                    self.strangers,
+                    if self.strangers == 1 { "" } else { "s" }
+                ));
+            }
+            Some(false) => {
+                return Some(
+                    "stop using notes from others? y stops, any other key keeps".to_owned(),
+                );
+            }
+            None => {}
+        }
         if self.confirm_clean {
             return Some("clean up duplicates and stale notes? y cleans, any key keeps".to_owned());
         }
@@ -236,6 +274,13 @@ impl MemoryView {
             (tail, width.saturating_sub(front.width() + tail.width()))
         };
         Some(format!("{front}{}{tail}", cut(&row.head, room)))
+    }
+
+    /// Tells the panel how many notes from others are not used, so `t` can
+    /// ask about them.
+    pub fn with_strangers(mut self, strangers: usize) -> Self {
+        self.strangers = strangers;
+        self
     }
 
     /// Says `empty` instead of `no notes yet` while the list has no row.
@@ -300,7 +345,11 @@ impl MemoryView {
         );
         let front = format!("{marks}{} · {}  ", row.kind, row.area);
         let tail = if width >= NARROW {
-            format!("  ({}, {MACHINE})", row.age)
+            format!(
+                "  ({}, {})",
+                row.age,
+                if row.other { OTHER } else { MACHINE }
+            )
         } else {
             String::new()
         };
@@ -371,6 +420,14 @@ impl MemoryView {
                 MemoryKey::CleanupDeclined
             };
         }
+        if let Some(trusting) = self.confirm_trust.take() {
+            let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
+            return match key.code {
+                KeyCode::Char('y') if plain => MemoryKey::Trust(trusting),
+                KeyCode::Char('n') if plain && trusting => MemoryKey::Trust(false),
+                _ => MemoryKey::TrustKept,
+            };
+        }
         if let Some(id) = self.confirm.take() {
             // Only a plain `y` deletes; anything else, even Esc, keeps the
             // note and does nothing more.
@@ -405,6 +462,14 @@ impl MemoryView {
             }
             KeyCode::Char('c') => self.draft = Some(Composer::with_cap(DRAFT_CAP)),
             KeyCode::Char('x') => self.confirm_clean = true,
+            KeyCode::Char('t') if self.strangers > 0 => self.confirm_trust = Some(true),
+            KeyCode::Char('t') if self.rows.iter().any(|r| r.other) => {
+                self.confirm_trust = Some(false);
+            }
+            KeyCode::Char('t') => self.note = Some(NO_OTHERS),
+            KeyCode::Char('p' | 'd') if self.rows.get(self.selected).is_some_and(|r| r.other) => {
+                self.note = Some(OTHERS_NOTE);
+            }
             KeyCode::Char('p') => match self.rows.get(self.selected) {
                 Some(row) => {
                     return MemoryKey::Pin {

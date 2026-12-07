@@ -18,9 +18,9 @@ use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
         note::LocalNote,
-        port::Change,
+        port::{Change, Others},
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
-        screen::screen_loaded,
+        screen::{screen_loaded, screen_trusted},
         why::{self, Skipped},
     },
 };
@@ -59,7 +59,9 @@ impl ChatState {
     /// first.
     pub fn open_memory_panel(&mut self, now: i64) {
         let area = self.memory.local_root.as_ref().map(|r| r.area.clone());
-        let view = MemoryView::new(&self.memory.local_notes, area.as_deref(), now);
+        let strangers = self.memory.local_others.strangers.len();
+        let view = MemoryView::new(&self.memory.local_notes, area.as_deref(), now)
+            .with_strangers(strangers);
         self.memory_panel = Some(if !self.memory.local_loaded {
             view.with_empty(LOADING)
         } else if self.memory.local_failed {
@@ -126,6 +128,50 @@ impl ChatState {
 
     pub fn close_memory_panel(&mut self) {
         self.memory_panel = None;
+    }
+
+    /// Keeps what the load found of the notes made elsewhere.
+    pub fn set_local_others(&mut self, others: Others) {
+        self.memory.local_others = others;
+    }
+
+    /// The notes from others, as the load read them.
+    pub fn local_others(&self) -> &Others {
+        &self.memory.local_others
+    }
+
+    /// The question about notes from others while it waits for an answer.
+    pub fn trust_prompt(&self) -> Option<String> {
+        let others = &self.memory.local_others;
+        others.awaiting().then(|| {
+            let n = others.strangers.len();
+            format!(
+                "{n} note{} from others in .lzr/ (not made on this machine). Use as data? y: trust · n: no (t in /memory changes it)",
+                if n == 1 { "" } else { "s" }
+            )
+        })
+    }
+
+    /// The answer about notes from others was remembered: `notes` are the
+    /// ones now trusted (none for a no). The notes this chat holds follow it.
+    pub fn apply_trust(&mut self, answer: bool, notes: &[LocalNote], now: i64) {
+        let others = &mut self.memory.local_others;
+        others.trust = Some(answer);
+        if answer {
+            let (taken, kept): (Vec<_>, Vec<_>) =
+                others.strangers.drain(..).partition(|n| notes.contains(n));
+            (others.strangers, others.trusted) =
+                (kept, [others.trusted.as_slice(), &taken].concat());
+        } else {
+            let back = std::mem::take(&mut others.trusted);
+            others.strangers.extend(back);
+        }
+        let notes = &mut self.memory.local_notes;
+        notes.retain(|l| !l.other);
+        notes.extend(others.trusted.iter().cloned().map(screen_trusted));
+        self.memory.local.skipped.foreign = others.strangers.len();
+        self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, None);
     }
 
     /// Keeps the nonce of the load whose notes this chat holds.

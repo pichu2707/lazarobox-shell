@@ -620,3 +620,103 @@ fn a_rebuilt_panel_keeps_the_editor_and_the_pending_questions() {
         "no hidden prompt"
     );
 }
+
+// S3: notes from others and the `t` key ------------------------------------------
+
+fn trusted(mut l: Loaded) -> Loaded {
+    l.other = true;
+    l
+}
+
+fn char_key(c: char) -> KeyEvent {
+    key(KeyCode::Char(c))
+}
+
+#[test]
+fn a_trusted_note_says_other_and_an_own_note_says_this_machine() {
+    let notes = vec![
+        note("n-a", ".", "decision", "own note", 1),
+        trusted(note("n-b", ".", "decision", "their note", 2)),
+    ];
+    let view = MemoryView::new(&notes, None, NOW);
+    let own = ids(&view).iter().position(|i| *i == "n-a").unwrap();
+    let theirs = ids(&view).iter().position(|i| *i == "n-b").unwrap();
+    assert!(view.row_text(own, 120).contains("this machine"));
+    let row = view.row_text(theirs, 120);
+    assert!(row.contains("2 days old, other)"), "{row}");
+    assert!(!row.contains("this machine"), "{row}");
+}
+
+#[test]
+fn a_note_from_others_cannot_be_pinned_or_deleted_from_the_panel() {
+    let mut view = MemoryView::new(
+        &[trusted(note("n-b", ".", "decision", "theirs", 1))],
+        None,
+        NOW,
+    );
+    assert_eq!(view.on_key(&char_key('p')), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(OTHERS_NOTE));
+    assert_eq!(view.on_key(&char_key('d')), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(OTHERS_NOTE));
+    assert_eq!(view.confirm_prompt(80), None, "no delete is asked");
+}
+
+#[test]
+fn t_asks_about_the_notes_not_used_and_y_trusts_n_declines_and_anything_else_leaves_it() {
+    let ask = |n| {
+        let mut view = MemoryView::new(&three(), None, NOW).with_strangers(n);
+        assert_eq!(view.on_key(&char_key('t')), MemoryKey::Handled);
+        view
+    };
+    let mut view = ask(2);
+    let prompt = view.confirm_prompt(120).expect("asks");
+    assert_eq!(
+        prompt,
+        "trust 2 notes from others? y trusts, n declines, any other key leaves it"
+    );
+    assert_eq!(view.on_key(&char_key('y')), MemoryKey::Trust(true));
+    assert_eq!(
+        ask(1).confirm_prompt(120).unwrap().split('?').next(),
+        Some("trust 1 note from others")
+    );
+    let mut view = ask(2);
+    assert_eq!(view.on_key(&char_key('n')), MemoryKey::Trust(false));
+    let mut view = ask(2);
+    assert_eq!(view.on_key(&key(KeyCode::Esc)), MemoryKey::TrustKept);
+    assert_eq!(view.confirm_prompt(120), None, "the question is over");
+}
+
+#[test]
+fn t_with_trusted_notes_and_none_waiting_asks_to_stop_using_them() {
+    let notes = vec![trusted(note("n-b", ".", "decision", "theirs", 1))];
+    let ask = || {
+        let mut view = MemoryView::new(&notes, None, NOW);
+        view.on_key(&char_key('t'));
+        view
+    };
+    assert_eq!(
+        ask().confirm_prompt(120).as_deref(),
+        Some("stop using notes from others? y stops, any other key keeps")
+    );
+    assert_eq!(ask().on_key(&char_key('y')), MemoryKey::Trust(false));
+    // `n` keeps them: nothing is declined by a question that only offers to stop.
+    assert_eq!(ask().on_key(&char_key('n')), MemoryKey::TrustKept);
+}
+
+#[test]
+fn t_with_no_note_from_others_says_so() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    assert_eq!(view.on_key(&char_key('t')), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(NO_OTHERS));
+    assert_eq!(view.confirm_prompt(80), None);
+}
+
+#[test]
+fn the_question_survives_a_rebuilt_panel() {
+    let mut view = MemoryView::new(&three(), None, NOW).with_strangers(2);
+    view.on_key(&char_key('t'));
+    let carry = view.carry();
+    let mut rebuilt = MemoryView::new(&three(), None, NOW).with_strangers(2);
+    rebuilt.restore(None, 0, Vec::new(), carry);
+    assert!(rebuilt.confirm_prompt(120).is_some());
+}

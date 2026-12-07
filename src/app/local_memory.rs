@@ -3,11 +3,11 @@
 //! visible, display-only line.
 
 use super::*;
-use crate::core::ai::chat::{folder::MemoryArg, memory_view::MemoryKey};
+use crate::core::ai::chat::{Phase, folder::MemoryArg, memory_view::MemoryKey};
 use crate::core::ai::memory::local::{
     note::{NewNote, Origin},
     port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE, Root},
-    screen::{masked, screen, screen_loaded},
+    screen::{masked, screen, screen_loaded, screen_trusted},
 };
 
 /// The line that says a note reached `.lzr/`, once per chat.
@@ -27,6 +27,9 @@ const CLEANUP_DECLINED_LINE: &str = "memory: cleanup cancelled";
 
 /// The line after the user left the note editor without a note.
 const DROPPED_LINE: &str = "memory: note not added";
+
+/// The line after the user left the question about notes from others open.
+const TRUST_KEPT_LINE: &str = "memory: trust decision unchanged";
 
 /// What a pin or delete says with no project to write to.
 const NO_PROJECT_LINE: &str = "memory: no project to change notes in";
@@ -58,6 +61,21 @@ fn user_note(chat: &mut ChatState, pane: PaneId, root: Root, text: &str) -> Opti
         }
     }
     Some(LocalCmd::Save { pane, root, note })
+}
+
+/// The command that remembers an answer about notes from others: a yes names
+/// the notes the chat holds back, as they were read.
+fn trust_cmd(chat: &ChatState, pane: PaneId, root: Root, answer: bool) -> LocalCmd {
+    LocalCmd::Trust {
+        pane,
+        root,
+        answer,
+        notes: if answer {
+            chat.local_others().strangers.clone()
+        } else {
+            Vec::new()
+        },
+    }
 }
 
 /// The notice of a save after the first one of a chat.
@@ -183,10 +201,57 @@ impl App {
                 chat.push_system(NO_PROJECT_LINE);
                 None
             }
+            (Some(MemoryKey::TrustKept), _) => {
+                chat.push_system(TRUST_KEPT_LINE);
+                None
+            }
+            (Some(MemoryKey::Trust(answer)), Some(root)) => Some(trust_cmd(chat, id, root, answer)),
+            (Some(MemoryKey::Trust(_)), None) => {
+                chat.push_system(NO_PROJECT_LINE);
+                None
+            }
             (Some(MemoryKey::Handled) | None, _) => None,
         };
         self.dirty = true;
         cmd.map(Effect::LocalMemory).into_iter().collect()
+    }
+
+    /// The question about notes from others, when it may show in chat `id`:
+    /// idle, nothing else answering keys, memory on.
+    pub(super) fn trust_prompt(&self, id: PaneId) -> Option<String> {
+        let chat = self.panes.get(&id)?.chat_state()?;
+        let quiet = self.ai.memory.local
+            && chat.phase() == Phase::Idle
+            && !self.memory_view_open(id)
+            && self.server_offer_prompt(id).is_none()
+            && self.orch_guidance(id).is_none();
+        quiet.then(|| chat.trust_prompt()).flatten()
+    }
+
+    /// A key with the question on screen: a plain `y` trusts the notes and `n`
+    /// declines, on an empty composer only. Every other key is the chat's.
+    pub(super) fn answer_trust(
+        &mut self,
+        id: PaneId,
+        key: &KeyEvent,
+        repeat: bool,
+    ) -> Option<Vec<Effect>> {
+        let answer = match key.code {
+            KeyCode::Char('y') => true,
+            KeyCode::Char('n') => false,
+            _ => return None,
+        };
+        if repeat || key.kind != KeyEventKind::Press || key.modifiers != KeyModifiers::NONE {
+            return None;
+        }
+        self.trust_prompt(id)?;
+        let chat = self.panes.get(&id)?.chat_state()?;
+        if !chat.composer().text().is_empty() {
+            return None;
+        }
+        let cmd = trust_cmd(chat, id, chat.local_root().cloned()?, answer);
+        self.dirty = true;
+        Some(vec![Effect::LocalMemory(cmd)])
     }
 
     /// A paste while the panel is shown: it goes into the note editor, when
@@ -236,7 +301,9 @@ impl App {
         // The same for what a cleanup removed and for a note the user wrote
         // (the store of that one is the store of the chat that wrote it).
         let store = match reply {
-            LocalReply::Cleaned { store, .. } => Some(store.clone()),
+            LocalReply::Cleaned { store, .. } | LocalReply::Trusted { store, .. } => {
+                Some(store.clone())
+            }
             LocalReply::Saved { note: Some(_), .. } => self
                 .panes
                 .get(&id)
@@ -254,6 +321,9 @@ impl App {
             {
                 match reply {
                     LocalReply::Cleaned { removed, .. } => other.apply_local_removed(removed, now),
+                    LocalReply::Trusted { answer, notes, .. } => {
+                        other.apply_trust(*answer, notes, now);
+                    }
                     LocalReply::Saved {
                         note: Some(note), ..
                     } => other.add_local_note(note.clone(), now),
@@ -284,14 +354,18 @@ impl App {
                 nonce,
                 foreign,
                 unreadable,
+                others,
                 ..
             } => {
                 chat.set_local_nonce(nonce.clone());
                 chat.set_local_skipped(*foreign, *unreadable);
                 chat.set_local(
                     root.clone(),
-                    notes.iter().cloned().map(screen_loaded).collect(),
+                    (notes.iter().cloned().map(screen_loaded))
+                        .chain(others.trusted.iter().cloned().map(screen_trusted))
+                        .collect(),
                 );
+                chat.set_local_others(others.clone());
                 chat.set_local_loaded(true);
                 // An open panel shows what the load found, not what it had.
                 if chat.memory_panel().is_some() {

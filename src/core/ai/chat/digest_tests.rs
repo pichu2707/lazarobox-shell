@@ -525,6 +525,7 @@ fn summary_note(topic: &str, updated: i64) -> crate::core::ai::memory::local::sc
         note: LocalNote::from_new(new, format!("n-{updated}"), "m-1".into(), updated),
         redacted: 0,
         injectable: true,
+        other: false,
     }
 }
 
