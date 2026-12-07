@@ -655,6 +655,10 @@ impl App {
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
+        // Local memory off means no note leaves either.
+        if !self.ai.memory.local {
+            chat.set_local(None, Vec::new());
+        }
         let Some(system) = chat.prompt().map(str::to_owned) else {
             return Vec::new();
         };

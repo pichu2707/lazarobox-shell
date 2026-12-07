@@ -1,0 +1,269 @@
+//! The local notes in a turn (chat-memory-local): ranked against the
+//! question, wrapped under the nonce of the load and kept as the record of
+//! the turn.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use super::{ChatState, Entry, adapters, memory::MemoryLine};
+use crate::core::ai::memory::{
+    context::{ContextBlock, local_block},
+    local::rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
+};
+
+/// The nonce of the load and what the last turn injected.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct LocalMemory {
+    nonce: String,
+    /// What each ref was found to be, for this load.
+    refs: HashMap<String, bool>,
+    last: Option<(u64, Injection)>,
+}
+
+impl LocalMemory {
+    /// A new load: what refs were found to be is asked again.
+    pub(super) fn forget_refs(&mut self) {
+        self.refs.clear();
+    }
+}
+
+impl ChatState {
+    /// Keeps the nonce of the load whose notes this chat holds.
+    pub fn set_local_nonce(&mut self, nonce: String) {
+        self.memory.local.nonce = nonce;
+    }
+
+    /// The turn and what it injected from the local notes, while the chat
+    /// holds any.
+    pub fn local_injection(&self) -> Option<(u64, &Injection)> {
+        self.memory
+            .local
+            .last
+            .as_ref()
+            .map(|(turn, inj)| (*turn, inj))
+    }
+
+    /// The memory text a turn carries: the block of the local notes ranked
+    /// against `question` first, then the engram block. The line at the top of
+    /// the transcript shows what the turn carries. `None` for an engine that
+    /// cannot carry it.
+    pub(super) fn turn_memory(&mut self, question: &str, engine: &str) -> Option<String> {
+        if !adapters::carries_memory(engine) {
+            return None;
+        }
+        let local = self.local_block_for(question, engine);
+        let engram = self.memory.injected().cloned();
+        let blocks = local.iter().chain(engram.iter());
+        let text = blocks.clone().map(|b| b.text.as_str()).collect::<Vec<_>>();
+        self.set_memory_line(text.join("\n\n"), blocks.map(|b| b.notes).sum());
+        let blocks: Vec<String> = local.into_iter().chain(engram).map(|b| b.text).collect();
+        (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+    }
+
+    /// Ranks the local notes against the question for the turn about to be
+    /// sent, wraps what fits and records the turn.
+    fn local_block_for(&mut self, question: &str, engine: &str) -> Option<ContextBlock> {
+        let refs = std::mem::take(&mut self.memory.local.refs);
+        let memory = &self.memory;
+        let (Some(root), false) = (memory.local_root.as_ref(), memory.local_notes.is_empty())
+        else {
+            self.memory.local.refs = refs;
+            self.memory.local.last = None;
+            return None;
+        };
+        let candidates: Vec<Candidate> = memory
+            .local_notes
+            .iter()
+            .map(|l| Candidate {
+                note: &l.note,
+                injectable: l.injectable,
+                replaced: false,
+            })
+            .collect();
+        let kind = if adapters::is_cli_engine(engine) {
+            Engine::Cli
+        } else {
+            Engine::Server {
+                window_tokens: self.window,
+            }
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let store = root.store.clone();
+        let cache = RefCell::new(refs);
+        let left = Cell::new(REF_CHECKS);
+        let ref_exists = |r: &str| -> Option<bool> {
+            cached_ref(&mut cache.borrow_mut(), &left, r, |r| {
+                ref_is_there(&store, r)
+            })
+        };
+        let ctx = RankCtx {
+            area: &root.area,
+            question,
+            now,
+            ref_exists: &ref_exists,
+        };
+        let mut inj = rank(&candidates, &ctx, budget_for(kind));
+        let project = root
+            .store
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let block = local_block(&mut inj, &memory.local.nonce, &project);
+        if block.is_none() {
+            // Nothing was injected, so the record claims nothing.
+            inj.over_budget
+                .extend(inj.picked.drain(..).map(|p| (p.id, p.total)));
+            inj.used = 0;
+        }
+        self.memory.local.last = Some((self.turn + 1, inj));
+        self.memory.local.refs = cache.into_inner();
+        block
+    }
+
+    /// Shows what the turn carries: the line is made, updated or removed.
+    fn set_memory_line(&mut self, text: String, notes: usize) {
+        let at = self
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::Memory(_)));
+        match (at, notes) {
+            (Some(at), 0) => {
+                self.entries.remove(at);
+            }
+            (Some(at), _) => {
+                if let Entry::Memory(line) = &mut self.entries[at] {
+                    line.text = text;
+                    line.notes = notes;
+                }
+            }
+            (None, 0) => {}
+            (None, _) => self.entries.insert(
+                0,
+                Entry::Memory(MemoryLine {
+                    text,
+                    notes,
+                    expanded: false,
+                }),
+            ),
+        }
+    }
+}
+
+/// The ref checks one turn may make; the rest count as not checked (0 points,
+/// not stale). So on a cold first turn with more than this many refs the
+/// unchecked ones score 0, and ranking converges over the next sends as the
+/// cache fills. The cache lives for one load: a file deleted mid-chat is
+/// noticed on the next load.
+const REF_CHECKS: usize = 64;
+
+/// What a ref is: the cache first, else one of the `left` checks. `None`
+/// when the checks ran out.
+fn cached_ref(
+    cache: &mut HashMap<String, bool>,
+    left: &Cell<usize>,
+    r: &str,
+    probe: impl FnOnce(&str) -> bool,
+) -> Option<bool> {
+    if let Some(&known) = cache.get(r) {
+        return Some(known);
+    }
+    if left.get() == 0 {
+        return None;
+    }
+    left.set(left.get() - 1);
+    let found = probe(r);
+    cache.insert(r.to_owned(), found);
+    Some(found)
+}
+
+/// Whether a repository-relative path is there: a leading `./` is dropped,
+/// and the path counts only when it resolves (links included) to a place
+/// inside the project. A link that leaves the project never counts.
+fn ref_is_there(store: &Path, r: &str) -> bool {
+    let parts: Vec<Component> = Path::new(r)
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    if parts.is_empty() || !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let (Ok(root), Ok(found)) = (
+        store.canonicalize(),
+        store.join(parts.iter().collect::<PathBuf>()).canonicalize(),
+    ) else {
+        return false;
+    };
+    found.starts_with(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_are_capped_cached_and_the_rest_are_not_checked() {
+        let (mut cache, left, calls) = (HashMap::new(), Cell::new(REF_CHECKS), Cell::new(0));
+        let probe = |_: &str| {
+            calls.set(calls.get() + 1);
+            false
+        };
+        let seen: Vec<Option<bool>> = (0..REF_CHECKS + 36)
+            .map(|n| cached_ref(&mut cache, &left, &format!("f{n}"), probe))
+            .collect();
+        assert_eq!(calls.get(), REF_CHECKS);
+        assert_eq!(
+            seen.iter().filter(|s| **s == Some(false)).count(),
+            REF_CHECKS
+        );
+        assert!(seen[REF_CHECKS..].iter().all(Option::is_none));
+        // A path already known is answered from the cache, with no check left.
+        assert_eq!(cached_ref(&mut cache, &left, "f0", probe), Some(false));
+        assert_eq!(calls.get(), REF_CHECKS);
+    }
+
+    #[test]
+    fn a_new_load_asks_again() {
+        let mut memory = LocalMemory::default();
+        memory.refs.insert("a".into(), true);
+        memory.forget_refs();
+        assert!(memory.refs.is_empty());
+    }
+
+    #[test]
+    fn a_ref_must_resolve_inside_the_project() {
+        let store = tempfile::tempdir().unwrap();
+        std::fs::create_dir(store.path().join("src")).unwrap();
+        std::fs::write(store.path().join("src/a.rs"), "x").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "x").unwrap();
+        assert!(ref_is_there(store.path(), "src/a.rs"));
+        assert!(!ref_is_there(store.path(), "src/gone.rs"));
+        assert!(ref_is_there(store.path(), "./src/a.rs"), "a leading ./");
+        assert!(ref_is_there(store.path(), "./src/./a.rs"));
+        assert!(!ref_is_there(store.path(), "."));
+        assert!(!ref_is_there(store.path(), "./"));
+        assert!(!ref_is_there(store.path(), "../x"));
+        assert!(!ref_is_there(store.path(), "/etc/passwd"));
+        assert!(!ref_is_there(store.path(), ""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(outside.path(), store.path().join("link")).unwrap();
+            symlink(outside.path().join("secret"), store.path().join("file")).unwrap();
+            symlink(store.path().join("src"), store.path().join("inner")).unwrap();
+            assert!(!ref_is_there(store.path(), "link"), "a link to a folder");
+            assert!(!ref_is_there(store.path(), "link/secret"), "through a link");
+            assert!(!ref_is_there(store.path(), "file"), "a link to a file");
+            assert!(
+                ref_is_there(store.path(), "inner"),
+                "a link inside the project"
+            );
+            assert!(ref_is_there(store.path(), "inner/a.rs"), "through it");
+        }
+    }
+}

@@ -64,7 +64,10 @@ impl App {
         match reply {
             // What this machine made is screened again: anyone may have
             // edited a file since.
-            LocalReply::Loaded { root, notes, .. } => {
+            LocalReply::Loaded {
+                root, notes, nonce, ..
+            } => {
+                chat.set_local_nonce(nonce.clone());
                 chat.set_local(
                     root.clone(),
                     notes.iter().cloned().map(screen_loaded).collect(),

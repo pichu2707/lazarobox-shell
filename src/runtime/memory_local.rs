@@ -155,6 +155,35 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
     }
 }
 
+/// The nonce of one load and whether it is weak: 16 bytes of `/dev/urandom`,
+/// or when that cannot be read, the clock, the process and a counter.
+fn fresh_nonce() -> (String, bool) {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut seed = [0u8; 16];
+    let random = fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .is_ok()
+        .then_some(seed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    nonce_of(random, nanos, std::process::id(), counter)
+}
+
+/// The nonce from `random` bytes when there are any, else a weak one.
+fn nonce_of(random: Option<[u8; 16]>, nanos: u128, pid: u32, counter: u64) -> (String, bool) {
+    match random {
+        Some(seed) => (ledger::nonce(&seed), false),
+        None => (nonce_from_clock(nanos, pid, counter), true),
+    }
+}
+
+/// The nonce without randomness: the clock, the process and a counter hashed.
+fn nonce_from_clock(nanos: u128, pid: u32, counter: u64) -> String {
+    ledger::nonce(format!("{nanos}-{pid}-{counter}").as_bytes())
+}
+
 fn load(
     data: Option<&Path>,
     home: Option<&Path>,
@@ -162,6 +191,7 @@ fn load(
     epoch: u32,
     cwd: &str,
 ) -> LocalReply {
+    let (nonce, weak_nonce) = fresh_nonce();
     let Some((store, work)) = workspace::memory_root(Path::new(cwd), home) else {
         return LocalReply::Loaded {
             pane,
@@ -173,6 +203,8 @@ fn load(
             newer: 0,
             capped: 0,
             ledger: None,
+            nonce,
+            weak_nonce,
         };
     };
     let area = area_of(&work.to_string_lossy(), cwd).unwrap_or_else(|| ".".to_owned());
@@ -211,6 +243,8 @@ fn load(
         newer,
         capped,
         ledger: ledger_error,
+        nonce,
+        weak_nonce,
     }
 }
 
@@ -601,6 +635,50 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn each_load_has_its_own_nonce() {
+        let rig = Rig::new();
+        let nonce = |rig: &Rig| match rig.load(&rig.repo) {
+            LocalReply::Loaded { nonce, .. } => nonce,
+            other => panic!("{other:?}"),
+        };
+        let (a, b) = (nonce(&rig), nonce(&rig));
+        assert_eq!((a.len(), b.len()), (32, 32));
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_load_without_a_repository_has_a_nonce_too() {
+        let rig = Rig::new();
+        let plain = rig.data.join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let LocalReply::Loaded { nonce, .. } = rig.load(&plain) else {
+            panic!("not loaded");
+        };
+        assert_eq!(nonce.len(), 32);
+    }
+
+    #[test]
+    fn without_randomness_the_time_the_process_and_a_counter_still_differ() {
+        let a = nonce_from_clock(1, 7, 0);
+        assert_eq!(a, nonce_from_clock(1, 7, 0));
+        assert_ne!(a, nonce_from_clock(1, 7, 1), "counter");
+        assert_ne!(a, nonce_from_clock(2, 7, 0), "time");
+        assert_ne!(a, nonce_from_clock(1, 8, 0), "process");
+        assert_eq!(a.len(), 32);
+    }
+
+    #[test]
+    fn a_weak_nonce_is_marked_only_without_a_random_source() {
+        let (strong, weak) = nonce_of(Some([7; 16]), 1, 2, 3);
+        assert!(!weak);
+        assert_eq!(strong, ledger::nonce(&[7; 16]));
+        let (fallback, weak) = nonce_of(None, 1, 2, 3);
+        assert!(weak);
+        assert_eq!(fallback, nonce_from_clock(1, 2, 3));
     }
 
     #[test]

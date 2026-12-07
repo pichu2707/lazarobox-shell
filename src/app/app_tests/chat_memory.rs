@@ -1298,3 +1298,51 @@ fn switching_to_an_engine_that_carries_it_shows_the_line_and_back_hides_it() {
     a.update(AppEvent::ConfigSaved);
     assert_eq!(head(&a), None);
 }
+
+/// 6: `[ai.memory] local = false` through the send path sends no local note,
+/// and the line keeps only what engram gave.
+#[test]
+fn turning_local_off_sends_no_local_block_and_the_line_drops_its_count() {
+    use crate::core::ai::memory::local::{
+        note::{LocalNote, NewNote, Origin},
+        port::{LocalReply, Root},
+    };
+    let (mut a, _) = opened(true);
+    project(&mut a);
+    context(&mut a, Some(block(3)));
+    let new = NewNote::new("decision", ".", "We chose Axum.", Origin::Summary).unwrap();
+    a.update(AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: chat_id(),
+        epoch: 0,
+        root: Some(Root {
+            store: "/srv/app".into(),
+            area: ".".into(),
+        }),
+        notes: vec![LocalNote::from_new(
+            new,
+            "n-1".into(),
+            "m-1".into(),
+            1_700_000_000,
+        )],
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "abc123".into(),
+        weak_nonce: false,
+    }));
+    let first = send(&mut a, "what did we decide?");
+    assert!(
+        first
+            .memory
+            .as_deref()
+            .is_some_and(|m| m.contains("source=\"lzr\""))
+    );
+    assert_eq!(head(&a).as_deref(), Some("▸ memory (4 notes)"));
+    finish_turn(&mut a);
+    a.ai.memory.local = false;
+    let second = send(&mut a, "and now?");
+    assert_eq!(second.memory, Some(block(3).text));
+    assert_eq!(head(&a).as_deref(), Some("▸ memory (3 notes)"));
+}

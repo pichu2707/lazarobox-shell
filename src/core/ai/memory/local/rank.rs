@@ -19,6 +19,8 @@ const SERVER_MAX: usize = 1500;
 /// Characters of a note text in its line; the latest summary gets more.
 const LINE_CAP: usize = 280;
 const SUMMARY_LINE_CAP: usize = 600;
+/// The most bytes a small budget gives the latest summary line.
+const SUMMARY_ROOM_MAX: usize = 640;
 const DAY_SECS: f64 = 86_400.0;
 /// Files named in a question that count as in play, and shared terms scored.
 const MAX_FILES: usize = 8;
@@ -39,7 +41,10 @@ pub enum Engine {
 }
 
 /// Bytes of rendered notes a turn may inject: a local server gets 3% of its
-/// window (4 bytes a token) between 600 and 1500, always below a CLI.
+/// window (4 bytes a token) between 600 and 1500, always below a CLI. It
+/// counts the lines of the notes only: the opening and closing delimiters and
+/// the data line are outside it, and the send path counts the whole block when
+/// it fits the history (`fit()`).
 pub fn budget_for(engine: Engine) -> usize {
     match engine {
         Engine::Cli => CLI_BUDGET,
@@ -66,8 +71,9 @@ pub struct RankCtx<'a> {
     pub area: &'a str,
     pub question: &'a str,
     pub now: i64,
-    /// Whether a repository-relative path still exists.
-    pub ref_exists: &'a dyn Fn(&str) -> bool,
+    /// Whether a repository-relative path still exists; `None` when it was
+    /// not checked (the caller's cap): such a ref scores nothing.
+    pub ref_exists: &'a dyn Fn(&str) -> Option<bool>,
 }
 
 /// The points of one note, by part.
@@ -176,7 +182,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
     // picked: until then a note counts with the most refs can add (+5), and a
     // stale one drops back and the next is looked at. Notes never reached stay
     // unchecked. Each path is asked once.
-    let mut known: HashMap<String, bool> = HashMap::new();
+    let mut known: HashMap<String, Option<bool>> = HashMap::new();
     let mut check = |note: &LocalNote| {
         let mut exists = |r: &str| {
             *known
@@ -206,8 +212,9 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             out.over_budget.push((note.id.clone(), total));
         }
     };
-    // The latest summary goes first, cut to a third of the budget so the other
-    // notes keep room: it is never lost to them.
+    // The latest summary goes first, cut to a third of the budget (up to half
+    // on a small one, at most 640 bytes) so the other notes keep room: it is
+    // never lost to them.
     if let Some(at) = scored.iter().position(|(_, p)| p.summary > 0) {
         let (note, mut parts) = scored.swap_remove(at);
         parts.refs = check(note);
@@ -216,7 +223,11 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             &mut picks,
             note,
             &parts,
-            render(note, SUMMARY_LINE_CAP, Some(budget / 3)),
+            render(
+                note,
+                SUMMARY_LINE_CAP,
+                Some((budget / 3).max((budget / 2).min(SUMMARY_ROOM_MAX))),
+            ),
         );
     }
     let mut heap: BinaryHeap<Key> = scored
@@ -330,14 +341,21 @@ fn recency_points(updated: i64, now: i64) -> i32 {
     (10.0 * 0.5_f64.powf(days / 30.0)).round() as i32
 }
 
-/// +5 when every ref exists, -15 when one is missing, 0 without refs.
-fn refs_points(refs: &[String], exists: &mut dyn FnMut(&str) -> bool) -> i32 {
+/// +5 when every ref exists, -15 when one is missing, 0 without refs or when
+/// one was not checked and none is missing.
+fn refs_points(refs: &[String], exists: &mut dyn FnMut(&str) -> Option<bool>) -> i32 {
     if refs.is_empty() {
         0
-    } else if refs.iter().all(|r| exists(r)) {
-        5
     } else {
-        -15
+        let mut unknown = false;
+        for r in refs {
+            match exists(r) {
+                Some(false) => return -15,
+                None => unknown = true,
+                Some(true) => {}
+            }
+        }
+        if unknown { 0 } else { 5 }
     }
 }
 
@@ -439,7 +457,7 @@ mod tests {
             area,
             question,
             now: NOW,
-            ref_exists: &|_| true,
+            ref_exists: &|_| Some(true),
         }
     }
 
@@ -509,6 +527,44 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_summary_text_has_room_on_a_small_and_a_big_budget() {
+        let mut n = note("n-1", ".", "decision", &"x".repeat(900));
+        n.origin = Origin::Summary;
+        let text = |budget| {
+            let out = run(std::slice::from_ref(&n), ".", "", budget);
+            assert!(out.used <= budget);
+            out.picked[0].line.matches('x').count()
+        };
+        // Half of the smallest server budget, less the line around the text.
+        let small = text(600);
+        assert!((250..=300).contains(&small), "{small}");
+        // A CLI budget keeps the whole 600 characters.
+        assert_eq!(text(2400), 600);
+    }
+
+    #[test]
+    fn a_ref_that_was_not_checked_scores_nothing_and_is_not_stale() {
+        let mut n = note("n-1", ".", "decision", "alpha");
+        n.refs = vec!["a.rs".into(), "b.rs".into()];
+        let all = [Candidate {
+            note: &n,
+            injectable: true,
+            replaced: false,
+        }];
+        let score = |exists: &dyn Fn(&str) -> Option<bool>| {
+            let ctx = RankCtx {
+                ref_exists: exists,
+                ..ctx(".", "alpha")
+            };
+            rank(&all, &ctx, 2400).picked[0].parts.refs
+        };
+        assert_eq!(score(&|_| None), 0);
+        assert_eq!(score(&|r| (r == "a.rs").then_some(true)), 0, "one unknown");
+        assert_eq!(score(&|r| (r == "a.rs").then_some(false)), -15);
+        assert_eq!(score(&|_| Some(true)), 5);
+    }
+
+    #[test]
     fn a_long_area_is_cut_in_the_line() {
         let area = "a/".repeat(100);
         let out = run(&[note("n-1", &area, "decision", "x")], &area, "", 2400);
@@ -561,7 +617,7 @@ mod tests {
         let check = |path: &str| {
             calls.set(calls.get() + 1);
             let stale = path.strip_prefix('f').and_then(|p| p.split('_').next());
-            !stale.is_some_and(|i| i.parse::<usize>().is_ok_and(|i| i < 20))
+            Some(!stale.is_some_and(|i| i.parse::<usize>().is_ok_and(|i| i < 20)))
         };
         let all: Vec<Candidate> = notes
             .iter()
@@ -610,7 +666,7 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let check = |_: &str| {
             calls.set(calls.get() + 1);
-            true
+            Some(true)
         };
         let all: Vec<Candidate> = notes
             .iter()
@@ -632,7 +688,7 @@ mod tests {
 
     #[test]
     fn the_latest_summary_is_cut_to_the_room_left_by_a_better_note() {
-        let mut plain = note("n-1", ".", "decision", &"p".repeat(280));
+        let mut plain = note("n-1", ".", "decision", &"p".repeat(200));
         plain.pinned = true;
         let mut summary = note("n-2", ".", "decision", &"s".repeat(900));
         summary.origin = Origin::Summary;
@@ -690,7 +746,7 @@ mod tests {
                 replaced: false,
             })
             .collect();
-        let missing = |path: &str| path != "gone.rs";
+        let missing = |path: &str| Some(path != "gone.rs");
         let ctx = RankCtx {
             ref_exists: &missing,
             ..ctx("frontend", "")

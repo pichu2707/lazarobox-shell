@@ -1,13 +1,14 @@
 //! The local project memory in a chat view (chat-memory-local S1a): the load
 //! at project entry, the config switch and one visible line per outcome.
 
-use super::chat_notes::{CWD, ai, systems};
+use super::chat_notes::{CWD, ai, systems, type_text};
 use super::*;
 use crate::core::ai::{
     EngineState, Status,
     chat::prompts::Resolved,
     memory::local::{
         gitignore::GitignoreOutcome,
+        note::{LocalNote, NewNote, Origin},
         port::{Failure, LocalCmd, LocalReply, Root},
     },
 };
@@ -70,7 +71,76 @@ fn loaded(epoch: u32, root: bool, foreign: usize, unreadable: usize) -> AppEvent
         newer: 0,
         capped: 0,
         ledger: None,
+        nonce: String::new(),
+        weak_nonce: false,
     })
+}
+
+/// A load of the project with `notes`, under the nonce `abc123`.
+fn loaded_with(notes: Vec<LocalNote>, foreign: usize) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: chat_id(),
+        epoch: 0,
+        root: Some(Root {
+            store: "/srv/app".into(),
+            area: ".".into(),
+        }),
+        notes,
+        foreign,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "abc123".into(),
+        weak_nonce: false,
+    })
+}
+
+fn summary_note() -> LocalNote {
+    let new = NewNote::new("decision", ".", "We chose Axum.", Origin::Summary).unwrap();
+    LocalNote::from_new(new, "n-1".into(), "m-1".into(), 1_700_000_000)
+}
+
+/// Types `text` and returns the memory the turn carries.
+fn memory_of_turn(a: &mut App, text: &str) -> Option<String> {
+    type_text(a, text);
+    match a
+        .update(AppEvent::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )))
+        .as_slice()
+    {
+        [Effect::ChatSend { request, .. }, ..] => request.memory.clone(),
+        other => panic!("expected a ChatSend, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_notes_of_a_load_reach_the_next_turn_as_a_block_with_the_nonce_of_that_load() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(vec![summary_note()], 0));
+    let memory = memory_of_turn(&mut a, "what did we decide?").expect("a block");
+    assert!(memory.contains("source=\"lzr\" id=\"abc123\""), "{memory}");
+    assert!(memory.contains("We chose Axum."));
+}
+
+#[test]
+fn notes_from_others_are_said_once_and_never_injected() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(Vec::new(), 3));
+    let line = "memory: 3 notes from others ignored (not created on this machine)";
+    assert_eq!(systems(&a), [line]);
+    assert_eq!(memory_of_turn(&mut a, "hi"), None);
+    assert_eq!(systems(&a), [line], "not repeated by the turn");
+}
+
+#[test]
+fn with_the_local_switch_off_nothing_is_injected() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(vec![summary_note()], 0));
+    a.ai.memory.local = false;
+    assert_eq!(memory_of_turn(&mut a, "what did we decide?"), None);
 }
 
 #[test]
@@ -254,6 +324,8 @@ fn a_load_that_hit_the_note_cap_says_how_many_were_not_read() {
         newer: 0,
         capped: 3,
         ledger: None,
+        nonce: String::new(),
+        weak_nonce: false,
     }));
     assert_eq!(
         systems(&a),
