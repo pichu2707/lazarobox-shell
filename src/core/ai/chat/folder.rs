@@ -94,6 +94,8 @@ pub enum Command {
 pub enum MemoryArg {
     /// `/memory why`: what the last turn injected, and why.
     Why,
+    /// `/memory`: the panel of the project notes.
+    Panel,
     /// Anything else: refused with a usage line, nothing is sent.
     Other,
 }
@@ -116,6 +118,7 @@ pub fn parse_command(text: &str) -> Command {
         "/cost" if rest.is_empty() => Command::Cost,
         "/cost" => Command::CostArgs,
         "/memory" if rest == "why" => Command::Memory(MemoryArg::Why),
+        "/memory" if rest.is_empty() => Command::Memory(MemoryArg::Panel),
         "/memory" => Command::Memory(MemoryArg::Other),
         "/github" if rest.is_empty() => Command::Github,
         "/github" => Command::GithubArgs,

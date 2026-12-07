@@ -468,7 +468,7 @@ fn memory_with_other_text_says_how_to_use_it() {
     let (mut a, _) = opened(true);
     a.update(loaded(0, true, 0, 0));
     assert_eq!(ask_why(&mut a, "/memory list"), vec![]);
-    assert_eq!(systems(&a), ["usage: /memory why"]);
+    assert_eq!(systems(&a), ["usage: /memory or /memory why"]);
 }
 
 // ---- engram coexistence (1c.7) ---------------------------------------------
@@ -518,4 +518,103 @@ fn a_new_load_clears_the_record_of_the_old_folder() {
         systems(&a).last().map(String::as_str),
         Some("no notes were injected")
     );
+}
+
+// ---- /memory panel (2a.1) ---------------------------------------------------
+
+fn key_of(a: &mut App, code: KeyCode) -> Vec<Effect> {
+    a.update(AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+fn panel(a: &App) -> Option<&crate::core::ai::chat::memory_view::MemoryView> {
+    chat_of(a).memory_panel()
+}
+
+fn two_notes() -> Vec<LocalNote> {
+    let make = |id: &str, area: &str, text: &str, at: i64| {
+        let new = NewNote::new("decision", area, text, Origin::Summary).unwrap();
+        LocalNote::from_new(new, id.into(), "m-1".into(), at)
+    };
+    vec![
+        make("n-1", "web", "web uses Vite", 1_700_000_000),
+        make("n-2", ".", "We chose Axum.", 1_700_000_100),
+    ]
+}
+
+#[test]
+fn memory_opens_the_panel_over_the_conversation_and_sends_nothing() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    let before = chat_of(&a).messages().count();
+    assert_eq!(ask_why(&mut a, "/memory"), vec![]);
+    assert_eq!(composer(&a), "");
+    let view = panel(&a).expect("the panel is open");
+    // The notes of the chat folder (`.`) come first.
+    let ids: Vec<&str> = view.rows().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["n-2", "n-1"]);
+    assert!(!chat_of(&a).conversation_shown());
+    assert_eq!(chat_of(&a).messages().count(), before);
+    assert_eq!(
+        systems(&a),
+        Vec::<String>::new(),
+        "no line, the panel is the answer"
+    );
+}
+
+#[test]
+fn the_panel_keys_move_expand_and_close_it_and_typing_does_not_reach_the_composer() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    ask_why(&mut a, "/memory");
+    key_of(&mut a, KeyCode::Down);
+    assert_eq!(panel(&a).map(|v| v.selected()), Some(1));
+    let folded = panel(&a).map(|v| v.body(80).len()).unwrap();
+    key_of(&mut a, KeyCode::Enter);
+    assert!(panel(&a).map(|v| v.body(80).len()).unwrap() > folded);
+    type_text(&mut a, "hello");
+    assert_eq!(composer(&a), "", "keys go to the panel");
+    key_of(&mut a, KeyCode::Esc);
+    assert!(panel(&a).is_none());
+    assert!(chat_of(&a).conversation_shown());
+}
+
+#[test]
+fn an_empty_store_opens_the_panel_with_no_notes_yet() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(Vec::new(), 0));
+    ask_why(&mut a, "/memory");
+    let view = panel(&a).expect("the panel is open");
+    assert_eq!(view.body(40), [("no notes yet".to_owned(), false)]);
+}
+
+#[test]
+fn p_says_pinning_is_not_ready_instead_of_failing_silently() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    ask_why(&mut a, "/memory");
+    assert_eq!(key_of(&mut a, KeyCode::Char('p')), vec![]);
+    assert_eq!(
+        a.notice.as_deref(),
+        Some("memory: pinning notes is not ready yet")
+    );
+    assert!(panel(&a).is_some(), "the panel stays open");
+}
+
+#[test]
+fn a_paste_does_not_reach_the_composer_behind_the_panel() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    ask_why(&mut a, "/memory");
+    a.update(AppEvent::Paste("pasted".into()));
+    assert_eq!(composer(&a), "");
+}
+
+#[test]
+fn with_local_memory_off_the_panel_does_not_open() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    a.ai.memory.local = false;
+    ask_why(&mut a, "/memory");
+    assert!(panel(&a).is_none());
+    assert_eq!(systems(&a), [OFF_LINE]);
 }

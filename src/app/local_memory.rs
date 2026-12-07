@@ -3,7 +3,7 @@
 //! visible, display-only line.
 
 use super::*;
-use crate::core::ai::chat::folder::MemoryArg;
+use crate::core::ai::chat::{folder::MemoryArg, memory_view::MemoryKey};
 use crate::core::ai::memory::local::{
     port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE},
     screen::screen_loaded,
@@ -15,8 +15,11 @@ const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
 /// What `/memory` says when the local memory is off.
 const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)";
 
-/// What `/memory` says to anything but `why`.
-const USAGE_LINE: &str = "usage: /memory why";
+/// What `/memory` says to anything but `why` and nothing.
+const USAGE_LINE: &str = "usage: /memory or /memory why";
+
+/// What `p` says until a pin can be saved.
+const PIN_NOT_READY: &str = "memory: pinning notes is not ready yet";
 
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
@@ -54,15 +57,42 @@ impl App {
             return Vec::new();
         };
         chat.composer_mut().clear();
+        if local && arg == MemoryArg::Panel {
+            chat.open_memory_panel(now);
+            self.dirty = true;
+            return Vec::new();
+        }
         let lines = match (local, arg) {
             (false, _) => vec![OFF_LINE.to_owned()],
-            (true, MemoryArg::Other) => vec![USAGE_LINE.to_owned()],
+            (true, MemoryArg::Other | MemoryArg::Panel) => vec![USAGE_LINE.to_owned()],
             (true, MemoryArg::Why) => chat.why_lines(now),
         };
         for line in lines {
             chat.push_system(line);
         }
         self.dirty = true;
+        Vec::new()
+    }
+
+    /// Whether chat `id` shows the `/memory` panel.
+    pub(super) fn memory_panel_open(&self, id: PaneId) -> bool {
+        self.panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .is_some_and(|chat| chat.memory_panel().is_some())
+    }
+
+    /// A key while the panel of chat `id` is shown.
+    pub(super) fn on_memory_key(&mut self, id: PaneId, key: &KeyEvent) -> Vec<Effect> {
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            match chat.memory_panel_mut().map(|view| view.on_key(key)) {
+                Some(MemoryKey::Close) => chat.close_memory_panel(),
+                // A pin needs the store thread (the next slice): say so.
+                Some(MemoryKey::Pin(_)) => self.notice = Some(PIN_NOT_READY.to_owned()),
+                Some(MemoryKey::Handled) | None => {}
+            }
+            self.dirty = true;
+        }
         Vec::new()
     }
 

@@ -309,7 +309,7 @@ fn a_double_slash_escapes_cost() {
 // ---- /memory (chat-memory-local 1c.5) -------------------------------------
 
 #[test]
-fn memory_why_is_the_command_and_other_text_after_memory_is_refused() {
+fn memory_opens_the_panel_why_explains_and_other_text_after_memory_is_refused() {
     assert_eq!(
         parse_command("/memory why"),
         Command::Memory(MemoryArg::Why)
@@ -318,7 +318,11 @@ fn memory_why_is_the_command_and_other_text_after_memory_is_refused() {
         parse_command("  /memory\twhy \n"),
         Command::Memory(MemoryArg::Why)
     );
-    assert_eq!(parse_command("/memory"), Command::Memory(MemoryArg::Other));
+    assert_eq!(parse_command("/memory"), Command::Memory(MemoryArg::Panel));
+    assert_eq!(
+        parse_command(" /memory \n"),
+        Command::Memory(MemoryArg::Panel)
+    );
     assert_eq!(
         parse_command("/memory why now"),
         Command::Memory(MemoryArg::Other)

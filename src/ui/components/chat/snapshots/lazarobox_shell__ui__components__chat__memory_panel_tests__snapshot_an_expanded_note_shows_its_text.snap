@@ -1,0 +1,14 @@
+---
+source: src/ui/components/chat/memory_panel_tests.rs
+expression: shown
+---
+Project memory · 3 notes
+★  pattern · src/api  Errors are typed.
+   decision · src/api  Use Axum for the…
+  Use Axum for the api, with tower
+  layers for tracing and auth.
+  Second line.
+   bugfix · web  The web build needs no…
+
+
+↑↓ move · Enter expand · Esc close
