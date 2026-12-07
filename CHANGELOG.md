@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.50.0] - 2026-12-07
+
 ### Added
 
 - **`/memory` opens a panel with the notes of the project.** Type it in a chat to see each note as a row (`kind · area`, the first line, its age and `this machine`; the age and the machine drop below 60 columns), with `★` for a pinned note and `⚑` for one that reads like an order. `↑`/`↓` move, `Enter` expands the note (`PgUp`/`PgDn` scroll a long one), `Esc` closes. While the notes load it says `loading the project memory…`, outside a git repository `no project: this folder is not in a git repository`, and when the memory thread cannot read them `the project memory is unavailable (see the memory line above)`. It says `no notes yet` on an empty store and never sends anything to the model. `p` pins the selected note (or unpins it): a pinned note ranks higher on the next turn (pinned adds 20 points). `d` asks `delete "<start of the note>" (n-ab12)? y deletes, any key keeps` (the short id only when there is room); only `y` deletes, any other key keeps the note. Each action leaves one line (`memory: note pinned`, `unpinned`, `deleted` or `kept`), a failure says why, and the panel (same note selected, or its neighbour after a delete) and the notes every open chat of the project sends refresh. Only notes made on this machine can be pinned or deleted, and nothing touches engram. The keys line shows `p`, `d` and `PgUp`/`PgDn`. Anything else after `/memory` says `usage: /memory or /memory why`.
@@ -3376,7 +3378,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.49.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.50.0...HEAD
+[1.50.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.49.0...v1.50.0
 [1.49.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.48.0...v1.49.0
 [1.48.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.47.0...v1.48.0
 [1.47.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.46.0...v1.47.0
