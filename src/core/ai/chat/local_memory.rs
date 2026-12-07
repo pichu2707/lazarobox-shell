@@ -30,9 +30,11 @@ pub struct LocalMemory {
 }
 
 impl LocalMemory {
-    /// A new load: what refs were found to be is asked again.
+    /// A new load: what refs were found to be is asked again, and the record
+    /// of the old notes is no longer current.
     pub(super) fn forget_refs(&mut self) {
         self.refs.clear();
+        self.last = None;
     }
 }
 
@@ -77,6 +79,7 @@ impl ChatState {
     /// cannot carry it.
     pub(super) fn turn_memory(&mut self, question: &str, engine: &str) -> Option<String> {
         if !adapters::carries_memory(engine) {
+            self.memory.local.last = None;
             return None;
         }
         let local = self.local_block_for(question, engine);

@@ -333,11 +333,12 @@ fn turning_local_off_mid_chat_drops_its_count_from_the_line() {
             .is_some_and(|m| m.contains("source=\"lzr\""))
     );
     assert_eq!(head(&state).as_deref(), Some("▸ memory (3 notes)"));
-    state.set_local(None, Vec::new());
     let (turn, _) = state
         .local_injection()
         .map(|(t, _)| (t, ()))
-        .expect("old record");
+        .expect("a record");
+    state.set_local(None, Vec::new());
+    assert!(state.local_injection().is_none(), "no stale record");
     answer(&mut state, turn, "ok");
     let second = request_of(&mut state, "again");
     assert_eq!(
@@ -360,4 +361,24 @@ fn turning_local_off_without_engram_removes_the_line() {
     state.set_local(None, Vec::new());
     assert_eq!(request_of(&mut state, "again").memory, None);
     assert_eq!(head(&state), None);
+}
+
+// A record from before an engine switch or a new load is not shown as current.
+#[test]
+fn an_engine_that_cannot_carry_memory_clears_the_record() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    request_on(&mut state, "claude", "hi");
+    let (turn, _) = state.local_injection().expect("a record");
+    answer(&mut state, turn, "ok");
+    request_on(&mut state, "opencode", "again");
+    assert!(state.local_injection().is_none());
+    assert_eq!(state.why_lines(NOW), ["no notes were injected"]);
+}
+
+#[test]
+fn a_new_load_clears_the_record() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    request_on(&mut state, "claude", "hi");
+    state.set_local(None, Vec::new());
+    assert!(state.local_injection().is_none());
 }

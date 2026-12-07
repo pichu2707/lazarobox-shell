@@ -1627,16 +1627,16 @@ The chat remembers a project on its own: it is **on by default** and needs no en
 
 | Topic | What happens |
 |---|---|
-| Where | `.lzr/memory/notes/`, one small JSON file per note. The first save creates `.lzr/` and adds it to `.gitignore`, and the chat says so. Remove that entry to share notes through git. |
+| Where | `.lzr/memory/notes/`, one small JSON file per note. The first save creates `.lzr/` and adds it to `.gitignore`, and the chat says so. Notes that came from others are not used (yet), so removing that entry does not share memory. |
 | What is saved | The summary of each conversation (approved with `Prefix s`, rolling, or the idle digest). Secrets and personal data are masked first. |
 | What is sent | Each turn, the notes ranked against your question and the files in play, as data (never instructions), within a byte budget that comes off the history. The line `▸ memory (N notes)` shows how many. |
 | What is not used | Notes from others (a clone or a pull) or edited outside lazarobox. The chat counts them instead. |
 | Engram | Independent. With engram off, lazarobox makes no engram request and shows no engram line. With it on, its block follows the local one. |
 | Workers | Orchestrator workers never save notes, and their output never becomes one. |
 
-**See what a turn used:** type `/memory why`. It lists each injected note with its area, shared words, kind, score parts, age, whether its paths still exist, and `instruction-like` when a note reads like an order. Then it counts what was left out (over budget, not trusted, unrelated) and the notes skipped on disk. It is shown in the chat only: it is not sent to the model and not part of the next request. With `/memory why` before any turn it says `no notes were injected`.
+**See what a turn used:** type `/memory why`. It lists each injected note with its area, shared words, kind, score parts, age, whether its paths still exist, and `instruction-like` when a note reads like an order. Then it counts what was left out (over budget, not trusted, replaced, unrelated) and the notes skipped on disk. It is shown in the chat only: it is not sent to the model and not part of the next request. It says `no notes were injected` when the last turn injected nothing.
 
-**Turn it off:** set `local = false` in `[ai.memory]` in `config.toml` (the menu has no row for it yet). Nothing is then read or written in `.lzr/`, and `/memory` says `Memory is off; enable it in the menu (Ctrl+Space m)`.
+**Turn it off:** set `local = false` in `[ai.memory]` in `config.toml` (the menu has no row for it yet). Nothing is then read or written in `.lzr/`, and `/memory` says `Memory is off; set local = true under [ai.memory] in config.toml`.
 
 ### Agent orchestrator (experimental)
 

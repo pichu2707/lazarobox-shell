@@ -91,6 +91,8 @@ fn row(pick: &Pick, notes: &[Loaded], now: i64) -> String {
         if l.note.flags.iter().any(|f| f == FLAG_INSTRUCTION) {
             row.push_str(&format!(" · {FLAG_INSTRUCTION}"));
         }
+    } else {
+        row.push_str(" · (note no longer loaded)");
     }
     row
 }
@@ -253,6 +255,14 @@ mod tests {
             out[n - 1],
             "  from disk: 3 notes from others ignored · 1 unreadable skipped"
         );
+    }
+
+    #[test]
+    fn a_pick_whose_note_is_gone_says_so() {
+        let notes = [loaded("n-1", "src/api", "decision", "Use Axum today", 0)];
+        let inj = ranked(&notes, "axum", 2400);
+        let out = lines(Some((3, &inj)), &[], NOW, Skipped::default());
+        assert!(out[1].ends_with(" · (note no longer loaded)"), "{out:?}");
     }
 
     #[test]

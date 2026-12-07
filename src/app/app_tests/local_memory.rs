@@ -347,7 +347,7 @@ fn a_dead_thread_says_so_once_however_many_loads_it_fails() {
 
 // ---- /memory why (1c.5) -----------------------------------------------------
 
-const OFF_LINE: &str = "Memory is off; enable it in the menu (Ctrl+Space m)";
+const OFF_LINE: &str = "Memory is off; set local = true under [ai.memory] in config.toml";
 
 fn enter(a: &mut App) -> Vec<Effect> {
     a.update(AppEvent::Key(KeyEvent::new(
@@ -507,4 +507,15 @@ fn the_engram_check_above_is_not_vacuous_with_engram_on() {
     a.update(cwd_event(CWD));
     let effects = press(&mut a, "c");
     assert!(engram_effects(&effects) > 0, "{effects:?}");
+}
+
+#[test]
+fn a_new_load_clears_the_record_of_the_old_folder() {
+    let (mut a, _) = after_a_turn();
+    a.update(loaded_with(Vec::new(), 0));
+    ask_why(&mut a, "/memory why");
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("no notes were injected")
+    );
 }

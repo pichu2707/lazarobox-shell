@@ -115,3 +115,14 @@ fn worker_text_is_in_neither_the_history_nor_the_memory_of_the_next_turn() {
         .any(|e| matches!(e, Entry::System(s) if s.contains("use Axum")));
     assert!(!shown, "worker text is not a line of the chat");
 }
+
+#[test]
+fn the_coordinators_own_summary_does_write_so_the_check_above_is_not_vacuous() {
+    let (mut a, _) = running();
+    a.update(loaded());
+    let effects = a.save_local_summary(chat_id(), "We chose Axum.", false);
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::LocalMemory(_))),
+        "{effects:?}"
+    );
+}

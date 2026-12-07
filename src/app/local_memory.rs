@@ -13,7 +13,7 @@ use crate::core::ai::memory::local::{
 const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
 
 /// What `/memory` says when the local memory is off.
-const OFF_LINE: &str = "Memory is off; enable it in the menu (Ctrl+Space m)";
+const OFF_LINE: &str = "Memory is off; set local = true under [ai.memory] in config.toml";
 
 /// What `/memory` says to anything but `why`.
 const USAGE_LINE: &str = "usage: /memory why";

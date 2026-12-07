@@ -4,6 +4,8 @@
 use super::*;
 use crate::core::ai::tools::registry_with;
 
+// TODO(S4): when `Family::Memory` exists, assert no worker toolset holds it
+// instead of matching tool names.
 #[test]
 fn no_toolset_offers_a_memory_tool() {
     for toolset in [
