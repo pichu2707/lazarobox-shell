@@ -1621,6 +1621,23 @@ La barra de estado muestra `mem: ready`, `mem: checking` o `mem: unavailable`.
 
 Límites: la memoria se envía con la conversación a los adaptadores de Ollama, claude, codex y gemini (en los tres CLIs, **al proveedor**).
 
+### Memoria local del proyecto (`.lzr/`)
+
+El chat recuerda un proyecto por sí solo: está **activada por defecto** y no necesita engram. Las notas viven en `.lzr/`, en la raíz de git, y las mejores para tu pregunta van primero en cada petición.
+
+| Tema | Qué ocurre |
+|---|---|
+| Dónde | `.lzr/memory/notes/`, un JSON pequeño por nota. El primer guardado crea `.lzr/` y lo añade a `.gitignore`, y el chat lo avisa. Quita esa entrada para compartir las notas por git. |
+| Qué se guarda | El resumen de cada conversación (el que apruebas con `Prefix s`, el continuo o el digest en reposo). Antes se enmascaran secretos y datos personales. |
+| Qué se envía | En cada turno, las notas ordenadas según tu pregunta y los archivos en juego, como datos (nunca instrucciones), dentro de un presupuesto de bytes que se descuenta del historial. La línea `▸ memory (N notes)` indica cuántas. |
+| Qué no se usa | Las notas de otros (un clon o un pull) o editadas fuera de lazarobox. El chat las cuenta en su lugar. |
+| Engram | Independiente. Con engram apagado, lazarobox no hace ninguna petición a engram ni muestra su línea. Con engram activo, su bloque va después del local. |
+| Workers | Los workers del orquestador nunca guardan notas, y su salida nunca se convierte en una. |
+
+**Ver qué usó un turno:** escribe `/memory why`. Lista cada nota inyectada con su área, las palabras compartidas, el tipo, las partes de la puntuación, la edad, si sus rutas siguen existiendo y `instruction-like` cuando una nota parece una orden. Después cuenta lo que se dejó fuera (por presupuesto, sin confianza, sin relación) y las notas saltadas en disco. Solo se muestra en el chat: no se envía al modelo ni forma parte de la siguiente petición. Si se usa antes de cualquier turno, dice `no notes were injected`.
+
+**Apagarla:** pon `local = false` en `[ai.memory]` de `config.toml` (el menú aún no tiene una fila para esto). Entonces no se lee ni se escribe nada en `.lzr/`, y `/memory` responde `Memory is off; enable it in the menu (Ctrl+Space m)`.
+
 ### Orquestador de agentes (experimental)
 
 El orquestador reparte un trabajo de varios pasos entre **workers**: un modelo coordina y cada worker es un turno sin estado del motor que el menú asigna a su tarea (`general`, `code`, `chat`, `review` o `summarize`). lazarobox nunca elige motor ni modelo por ti. Está **desactivado por defecto** y no cambia nada mientras no lo actives.
