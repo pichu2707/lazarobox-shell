@@ -83,10 +83,10 @@ The check is idempotent because the edit runs only when the folder was just crea
 **Cut:**
 
 1. Sort by score descending. Ties go to pinned, then newer `updated`, then id.
-2. Render one line per note, `- [kind · area] text (n-xxxx)`. Text is cut at 280 chars, or 600 for the latest summary.
+2. Render one line per note, `- [kind · area] text (n-xxxx)`. Text is cut at 280 chars, or 600 for the latest summary. The latest summary line also gets at most `max(budget/3, min(budget/2, 640))` bytes (300 at a budget of 600 and 800 at 2400), so a small server still holds about 270 characters of it. Picks are listed in score order, not in placement order (the summary is placed first).
 3. Fill greedily: a line that does not fit is skipped and the next one is tried. Stop at 12 notes.
 
-The block still comes off the history budget through `budget::budget(…, memory, …)`.
+The block still comes off the history budget through `budget::budget(…, memory, …)`. The data budget is measured on the final bytes: `local_block` cleans each line, turns `<` into the 3-byte `‹`, masks tokens, and then keeps lines greedily (the latest summary first) while the total stays within the budget; a line that no longer fits moves from `picked` to `over_budget` in the turn's record.
 
 ### D6 Block
 
