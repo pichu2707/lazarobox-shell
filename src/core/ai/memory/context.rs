@@ -401,6 +401,7 @@ mod tests {
                 total: 10,
                 bytes: line.len() + 1,
                 line: line.into(),
+                shared: Vec::new(),
             }
         }
 

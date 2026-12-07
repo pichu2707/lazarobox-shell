@@ -567,6 +567,7 @@ impl App {
                 self.grant_refused(id, ToolToggle::Exec);
                 return Vec::new();
             }
+            Command::Memory(arg) => return self.memory_submit(id, arg),
             Command::Feedback(words) => return self.feedback_submit(id, &words),
             Command::Escaped(unescaped) => text = unescaped,
             Command::Plain => {}

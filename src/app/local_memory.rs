@@ -3,6 +3,7 @@
 //! visible, display-only line.
 
 use super::*;
+use crate::core::ai::chat::folder::MemoryArg;
 use crate::core::ai::memory::local::{
     port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE},
     screen::screen_loaded,
@@ -10,6 +11,12 @@ use crate::core::ai::memory::local::{
 
 /// The line that says a note reached `.lzr/`, once per chat.
 const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
+
+/// What `/memory` says when the local memory is off.
+const OFF_LINE: &str = "Memory is off; enable it in the menu (Ctrl+Space m)";
+
+/// What `/memory` says to anything but `why`.
+const USAGE_LINE: &str = "usage: /memory why";
 
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
@@ -36,6 +43,27 @@ impl App {
             epoch,
             cwd,
         })]
+    }
+
+    /// `/memory`: clears the composer and shows, as display-only lines, what
+    /// the last turn injected. With the local memory off it says so and reads
+    /// nothing.
+    pub(super) fn memory_submit(&mut self, id: PaneId, arg: MemoryArg) -> Vec<Effect> {
+        let (local, now) = (self.ai.memory.local, (self.wall)());
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        chat.composer_mut().clear();
+        let lines = match (local, arg) {
+            (false, _) => vec![OFF_LINE.to_owned()],
+            (true, MemoryArg::Other) => vec![USAGE_LINE.to_owned()],
+            (true, MemoryArg::Why) => chat.why_lines(now),
+        };
+        for line in lines {
+            chat.push_system(line);
+        }
+        self.dirty = true;
+        Vec::new()
     }
 
     /// An answer of the local memory thread. Every outcome that needs a word
@@ -65,9 +93,15 @@ impl App {
             // What this machine made is screened again: anyone may have
             // edited a file since.
             LocalReply::Loaded {
-                root, notes, nonce, ..
+                root,
+                notes,
+                nonce,
+                foreign,
+                unreadable,
+                ..
             } => {
                 chat.set_local_nonce(nonce.clone());
+                chat.set_local_skipped(*foreign, *unreadable);
                 chat.set_local(
                     root.clone(),
                     notes.iter().cloned().map(screen_loaded).collect(),

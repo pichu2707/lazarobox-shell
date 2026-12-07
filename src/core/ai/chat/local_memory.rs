@@ -12,7 +12,10 @@ use std::{
 use super::{ChatState, Entry, adapters, memory::MemoryLine};
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
-    local::rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
+    local::{
+        rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
+        why::{self, Skipped},
+    },
 };
 
 /// The nonce of the load and what the last turn injected.
@@ -21,6 +24,8 @@ pub struct LocalMemory {
     nonce: String,
     /// What each ref was found to be, for this load.
     refs: HashMap<String, bool>,
+    /// What the load skipped, for `/memory why`.
+    skipped: Skipped,
     last: Option<(u64, Injection)>,
 }
 
@@ -35,6 +40,25 @@ impl ChatState {
     /// Keeps the nonce of the load whose notes this chat holds.
     pub fn set_local_nonce(&mut self, nonce: String) {
         self.memory.local.nonce = nonce;
+    }
+
+    /// Keeps what the load left out, for `/memory why`.
+    pub fn set_local_skipped(&mut self, foreign: usize, unreadable: usize) {
+        self.memory.local.skipped = Skipped {
+            foreign,
+            unreadable,
+        };
+    }
+
+    /// The lines of `/memory why`: what the last turn injected and why.
+    pub fn why_lines(&self, now: i64) -> Vec<String> {
+        let last = self.local_injection();
+        why::lines(
+            last,
+            &self.memory.local_notes,
+            now,
+            self.memory.local.skipped,
+        )
     }
 
     /// The turn and what it injected from the local notes, while the chat
