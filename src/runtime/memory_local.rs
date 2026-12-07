@@ -271,6 +271,12 @@ fn load(
                     .map(|b| LocalNote::parse(&b))
                 {
                     Some(Ok(note)) if ledger.is_local(&note) => notes.push(note),
+                    // A note from others counts only under its own file name: a
+                    // copy under another name is one more note not used, never
+                    // held or trusted a second time.
+                    Some(Ok(note)) if file.file_stem().is_none_or(|s| *s != *note.id) => {
+                        foreign += 1;
+                    }
                     Some(Ok(note)) if ledger.is_trusted(&note) => others.trusted.push(note),
                     Some(Ok(note)) => {
                         foreign += 1;
@@ -1849,6 +1855,32 @@ mod tests {
         rig.save("mine");
         let (kept, _) = others_of(&rig);
         assert_eq!((kept.trust, kept.trusted.len()), (Some(true), 1));
+    }
+
+    #[test]
+    fn a_verbatim_copy_under_another_file_name_is_never_held_or_trusted_twice() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "use Axum");
+        // Sorts before the real file, so it is read first.
+        let copy = fs::read_to_string(rig.notes_dir().join("n-team1.json")).unwrap();
+        fs::write(rig.notes_dir().join("n-copy.json"), copy).unwrap();
+        let (others, foreign) = others_of(&rig);
+        assert_eq!(others.strangers.len(), 1, "one note, once");
+        assert_eq!(foreign, 2, "the copy is still counted as not used");
+        answer(&rig, true, others.strangers);
+        let (after, foreign) = others_of(&rig);
+        assert_eq!(
+            (after.trusted.len(), after.strangers.len(), foreign),
+            (1, 0, 1)
+        );
+        // Another note's content under a trusted note's name is not trusted.
+        let other = fs::read_to_string(rig.notes_dir().join("n-copy.json")).unwrap();
+        fs::write(
+            rig.notes_dir().join("n-team1.json"),
+            other.replace("n-team1", "n-evil"),
+        )
+        .unwrap();
+        assert_eq!(others_of(&rig).0.trusted.len(), 0);
     }
 
     #[test]

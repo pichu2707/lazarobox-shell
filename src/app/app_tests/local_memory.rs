@@ -1455,66 +1455,113 @@ fn trusted_reply(answer: bool, notes: Vec<LocalNote>) -> AppEvent {
     })
 }
 
+const WAITING: &str = "memory: 2 notes from others (not created on this machine): open /memory to review them; t trusts or not";
+
+/// The trust answer sent by the `t` question of the open panel.
+fn trust_in_panel(a: &mut App, answer: char) -> Vec<LocalCmd> {
+    key_of(a, KeyCode::Char('t'));
+    local_cmds(&key_of(a, KeyCode::Char(answer)))
+}
+
+fn trust_cmd(answer: bool) -> LocalCmd {
+    LocalCmd::Trust {
+        pane: chat_id(),
+        root: root(),
+        answer,
+        notes: if answer { two_strangers() } else { Vec::new() },
+    }
+}
+
 #[test]
-fn notes_from_others_wait_behind_a_question_and_are_not_used_meanwhile() {
+fn notes_from_others_wait_behind_a_hint_that_points_to_the_panel_and_are_not_used() {
     let mut a = asked();
-    assert_eq!(
-        systems(&a),
-        ["memory: 2 notes from others (not created on this machine): not used until you answer"]
-    );
-    let hint = a
-        .chat_guidance(chat_id())
-        .expect("the question is on screen");
+    assert_eq!(systems(&a), [WAITING]);
+    let hint = a.chat_guidance(chat_id()).expect("the hint is on screen");
     assert!(hint.starts_with("2 notes from others"), "{hint}");
+    assert!(hint.contains("open /memory to review them"), "{hint}");
+    assert!(
+        a.guidance_is_hint(chat_id()),
+        "drawn muted, not as a problem"
+    );
     assert_eq!(memory_of_turn(&mut a, "how do we deploy docker?"), None);
 }
 
 #[test]
-fn y_on_an_empty_composer_trusts_the_notes_through_the_store_thread() {
+fn typing_yes_or_no_with_the_hint_showing_sends_the_text_and_decides_nothing() {
+    for text in ["yes, deploy it with docker", "no, deploy it with make"] {
+        let mut a = asked();
+        type_text(&mut a, text);
+        assert_eq!(composer(&a), text, "no letter was eaten");
+        let effects = enter(&mut a);
+        assert!(
+            matches!(effects.as_slice(), [Effect::ChatSend { request, .. }, ..]
+                if request.messages.last().is_some_and(|m| m.content == text)),
+            "{effects:?}"
+        );
+        assert_eq!(local_cmds(&effects), vec![], "no decision was made");
+        assert!(chat_of(&a).local_others().awaiting(), "still undecided");
+    }
+}
+
+#[test]
+fn the_notes_from_others_are_listed_read_only_and_marked_not_used() {
     let mut a = asked();
-    let effects = key_of(&mut a, KeyCode::Char('y'));
-    assert_eq!(
-        local_cmds(&effects),
-        vec![LocalCmd::Trust {
-            pane: chat_id(),
-            root: root(),
-            answer: true,
-            notes: two_strangers(),
-        }]
+    ask_why(&mut a, "/memory");
+    let view = panel(&a).expect("open");
+    assert_eq!(view.rows().len(), 2);
+    let row = view.row_text(0, 120);
+    assert!(
+        row.contains("deploy with docker") && row.contains("not used)"),
+        "{row}"
     );
-    assert_eq!(composer(&a), "", "the key did not reach the composer");
+    key_of(&mut a, KeyCode::Enter);
+    assert!(panel(&a).expect("open").is_expanded());
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('p'))), vec![]);
+}
+
+#[test]
+fn t_then_y_trusts_the_notes_through_the_store_thread_and_they_join_the_next_turn() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    assert_eq!(trust_in_panel(&mut a, 'y'), vec![trust_cmd(true)]);
     // Nothing is used until the thread remembers the answer.
-    assert!(a.chat_guidance(chat_id()).is_some());
+    assert!(chat_of(&a).local_notes().is_empty());
     a.update(trusted_reply(true, two_strangers()));
     assert_eq!(
         systems(&a).last().map(String::as_str),
         Some("memory: 2 notes from others trusted; used as data only")
     );
     assert_eq!(a.chat_guidance(chat_id()), None);
+    key_of(&mut a, KeyCode::Esc);
     let memory = memory_of_turn(&mut a, "how do we deploy docker?").expect("a block");
     assert!(memory.contains("deploy with docker on friday"), "{memory}");
 }
 
 #[test]
-fn n_declines_and_the_notes_stay_unused() {
+fn t_then_n_declines_and_the_notes_stay_unused() {
     let mut a = asked();
-    let effects = key_of(&mut a, KeyCode::Char('n'));
-    assert_eq!(
-        local_cmds(&effects),
-        vec![LocalCmd::Trust {
-            pane: chat_id(),
-            root: root(),
-            answer: false,
-            notes: Vec::new(),
-        }]
-    );
+    ask_why(&mut a, "/memory");
+    assert_eq!(trust_in_panel(&mut a, 'n'), vec![trust_cmd(false)]);
     a.update(trusted_reply(false, Vec::new()));
     assert_eq!(
         systems(&a).last().map(String::as_str),
         Some("memory: notes from others are not used (t in /memory changes this)")
     );
     assert_eq!(a.chat_guidance(chat_id()), None);
+    key_of(&mut a, KeyCode::Esc);
     assert_eq!(memory_of_turn(&mut a, "how do we deploy docker?"), None);
+}
+
+#[test]
+fn t_then_another_key_keeps_the_question_and_says_so() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    assert_eq!(trust_in_panel(&mut a, 'x'), vec![]);
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: trust decision unchanged")
+    );
+    assert!(chat_of(&a).local_others().awaiting());
 }
 
 #[test]
@@ -1529,33 +1576,19 @@ fn a_decline_is_not_asked_again_at_the_next_load_and_the_ignored_line_comes_back
 }
 
 #[test]
-fn only_a_bare_y_or_n_on_an_empty_composer_answers() {
-    let mut a = asked();
-    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('a'))), vec![]);
-    assert_eq!(composer(&a), "a");
-    // Typed text is a message, not an answer.
-    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
-    assert_eq!(composer(&a), "ay");
-    assert!(a.chat_guidance(chat_id()).is_some(), "the question stays");
-}
-
-#[test]
-fn the_question_does_not_answer_under_the_panel_or_while_a_turn_runs() {
-    let mut a = asked();
-    ask_why(&mut a, "/memory");
-    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
+fn the_hint_hides_while_a_turn_runs() {
     let (mut busy, _) = opened(true);
     busy.update(load_asking(chat_id(), two_strangers(), None));
     type_text(&mut busy, "hello");
     enter(&mut busy);
-    assert_eq!(busy.chat_guidance(chat_id()), None, "hidden while busy");
-    assert_eq!(local_cmds(&key_of(&mut busy, KeyCode::Char('y'))), vec![]);
+    assert_eq!(busy.chat_guidance(chat_id()), None);
 }
 
 #[test]
 fn a_failed_answer_is_said_and_the_question_stays() {
     let mut a = asked();
-    key_of(&mut a, KeyCode::Char('y'));
+    ask_why(&mut a, "/memory");
+    trust_in_panel(&mut a, 'y');
     a.update(AppEvent::LocalMemory(LocalReply::TrustFailed {
         pane: chat_id(),
         reason: "disk full".into(),
@@ -1564,25 +1597,14 @@ fn a_failed_answer_is_said_and_the_question_stays() {
         systems(&a).last().map(String::as_str),
         Some("memory: could not save the answer (disk full); notes from others stay unused")
     );
-    assert!(a.chat_guidance(chat_id()).is_some());
+    assert!(chat_of(&a).local_others().awaiting());
 }
 
 #[test]
-fn t_in_the_panel_asks_and_the_rows_say_other_after_a_yes_and_vanish_after_a_stop() {
+fn trusted_rows_read_other_and_a_stop_returns_them_to_the_unused_list() {
     let mut a = asked();
     ask_why(&mut a, "/memory");
-    key_of(&mut a, KeyCode::Char('t'));
-    let prompt = panel(&a).and_then(|v| v.confirm_prompt(120)).expect("asks");
-    assert!(prompt.starts_with("trust 2 notes from others?"), "{prompt}");
-    assert_eq!(
-        local_cmds(&key_of(&mut a, KeyCode::Char('y'))),
-        vec![LocalCmd::Trust {
-            pane: chat_id(),
-            root: root(),
-            answer: true,
-            notes: two_strangers(),
-        }]
-    );
+    trust_in_panel(&mut a, 'y');
     a.update(trusted_reply(true, two_strangers()));
     let view = panel(&a).expect("still open");
     assert_eq!(view.rows().len(), 2);
@@ -1591,7 +1613,6 @@ fn t_in_the_panel_asks_and_the_rows_say_other_after_a_yes_and_vanish_after_a_sto
         "{}",
         view.row_text(0, 120)
     );
-    // Now `t` offers to stop, and a yes asks the thread to forget.
     key_of(&mut a, KeyCode::Char('t'));
     assert!(
         panel(&a)
@@ -1600,38 +1621,33 @@ fn t_in_the_panel_asks_and_the_rows_say_other_after_a_yes_and_vanish_after_a_sto
     );
     assert_eq!(
         local_cmds(&key_of(&mut a, KeyCode::Char('y'))),
-        vec![LocalCmd::Trust {
-            pane: chat_id(),
-            root: root(),
-            answer: false,
-            notes: Vec::new(),
-        }]
+        vec![trust_cmd(false)]
     );
     a.update(trusted_reply(false, Vec::new()));
-    assert_eq!(panel(&a).expect("open").rows().len(), 0);
-    // Declined, but the notes are kept: `t` asks again.
-    key_of(&mut a, KeyCode::Char('t'));
+    let view = panel(&a).expect("open");
     assert!(
-        panel(&a)
-            .and_then(|v| v.confirm_prompt(120))
-            .is_some_and(|p| p.starts_with("trust 2 notes"))
+        view.row_text(0, 120).contains("not used)"),
+        "listed again, not used"
     );
+    assert_eq!(chat_of(&a).local_notes().len(), 0);
 }
 
 #[test]
-fn a_leaving_of_the_question_says_so() {
+fn a_yes_with_no_notes_left_to_trust_does_nothing_and_says_so() {
     let mut a = asked();
     ask_why(&mut a, "/memory");
     key_of(&mut a, KeyCode::Char('t'));
-    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('x'))), vec![]);
+    // Another chat's answer trusted them all while the question was open.
+    a.update(trusted_reply(true, two_strangers()));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
     assert_eq!(
         systems(&a).last().map(String::as_str),
-        Some("memory: trust decision unchanged")
+        Some("memory: no notes from others to trust")
     );
 }
 
 #[test]
-fn an_answer_reaches_every_chat_on_the_store_that_holds_the_notes() {
+fn an_answer_reaches_every_chat_on_the_store_that_holds_the_notes_and_says_so_there() {
     let mut a = asked();
     press(&mut a, "c");
     let second = a.focused();
@@ -1647,4 +1663,13 @@ fn an_answer_reaches_every_chat_on_the_store_that_holds_the_notes() {
     assert_eq!(chat_at(&a, second).trust_prompt(), None);
     assert_eq!(chat_at(&a, second).local_notes().len(), 2);
     assert!(chat_at(&a, second).local_notes().iter().all(|l| l.other));
+    let line = Entry::System("memory: 2 notes from others trusted; used as data only".into());
+    for pane in [chat_id(), second] {
+        let said = chat_at(&a, pane)
+            .entries()
+            .iter()
+            .filter(|e| **e == line)
+            .count();
+        assert_eq!(said, 1, "pane {pane:?} says it once");
+    }
 }

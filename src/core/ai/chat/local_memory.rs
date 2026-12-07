@@ -59,9 +59,11 @@ impl ChatState {
     /// first.
     pub fn open_memory_panel(&mut self, now: i64) {
         let area = self.memory.local_root.as_ref().map(|r| r.area.clone());
-        let strangers = self.memory.local_others.strangers.len();
+        let unused: Vec<_> = (self.memory.local_others.strangers.iter().cloned())
+            .map(screen_loaded)
+            .collect();
         let view = MemoryView::new(&self.memory.local_notes, area.as_deref(), now)
-            .with_strangers(strangers);
+            .with_unused(&unused, now);
         self.memory_panel = Some(if !self.memory.local_loaded {
             view.with_empty(LOADING)
         } else if self.memory.local_failed {
@@ -146,7 +148,7 @@ impl ChatState {
         others.awaiting().then(|| {
             let n = others.strangers.len();
             format!(
-                "{n} note{} from others in .lzr/ (not made on this machine). Use as data? y: trust · n: no (t in /memory changes it)",
+                "{n} note{} from others in .lzr/ (not made on this machine): open /memory to review them; t trusts or not",
                 if n == 1 { "" } else { "s" }
             )
         })
@@ -168,7 +170,13 @@ impl ChatState {
         }
         let notes = &mut self.memory.local_notes;
         notes.retain(|l| !l.other);
-        notes.extend(others.trusted.iter().cloned().map(screen_trusted));
+        notes.extend(
+            others
+                .trusted
+                .iter()
+                .cloned()
+                .map(|n| screen_trusted(n, now)),
+        );
         self.memory.local.skipped.foreign = others.strangers.len();
         self.memory.local.forget_refs();
         self.refresh_memory_panel(now, None);

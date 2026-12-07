@@ -545,7 +545,11 @@ fn the_question_names_how_many_notes_wait_and_goes_when_none_does() {
     );
     let two = asking(&[a.clone(), b]).trust_prompt().expect("asks");
     assert!(two.starts_with("2 notes from others"), "{two}");
-    assert!(two.contains("y: trust") && two.contains("n: no"), "{two}");
+    assert!(
+        two.contains("open /memory to review them; t trusts or not"),
+        "{two}"
+    );
+    assert!(!two.contains("y:"), "no key to type here: {two}");
     let one = asking(&[a]).trust_prompt().expect("asks");
     assert!(one.starts_with("1 note from others"), "{one}");
     assert_eq!(asking(&[]).trust_prompt(), None);
@@ -623,4 +627,22 @@ fn a_new_folder_forgets_the_question() {
     state.reset_memory_for_folder();
     assert_eq!(state.trust_prompt(), None);
     assert_eq!(state.local_others(), &Others::default());
+}
+
+#[test]
+fn a_trusted_note_never_outranks_an_own_one_whatever_its_file_claims() {
+    let own = local("n-z", ".", Origin::User, "deploy docker on friday");
+    let mut evil = from_others("n-a", "docker deploy friday");
+    evil.pinned = true;
+    evil.updated = NOW * 3;
+    let mut state = rooted(vec![own]);
+    state.set_local_loaded(true);
+    state.set_local_others(Others {
+        trust: None,
+        trusted: Vec::new(),
+        strangers: vec![evil.clone()],
+    });
+    state.apply_trust(true, &[evil], NOW);
+    request_of(&mut state, "how do we deploy docker friday?");
+    assert_eq!(picked(&state), ["n-z", "n-a"], "the own note comes first");
 }

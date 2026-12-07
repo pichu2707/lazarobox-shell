@@ -44,6 +44,8 @@ const NARROW: usize = 60;
 const MACHINE: &str = "this machine";
 /// Where a trusted note from others was made.
 const OTHER: &str = "other";
+/// Where a note from others that is not used was made.
+const UNUSED: &str = "other, not used";
 /// What `p` and `d` say on a note from others: it is the repository's, not
 /// this machine's.
 pub const OTHERS_NOTE: &str = "a note from others cannot be pinned or deleted here";
@@ -63,6 +65,8 @@ pub struct NoteRow {
     age: String,
     /// A trusted note from others.
     other: bool,
+    /// A note from others that is listed but not used.
+    unused: bool,
 }
 
 /// What a rebuilt panel takes over from the one it replaces: the note being
@@ -174,6 +178,7 @@ impl MemoryView {
                 refs: l.note.refs.clone(),
                 age: age(l.note.updated, now),
                 other: l.other,
+                unused: false,
             })
             .collect();
         Self {
@@ -245,9 +250,12 @@ impl MemoryView {
         match self.confirm_trust {
             Some(true) => {
                 return Some(format!(
-                    "trust {} note{} from others? y trusts, n declines, any other key leaves it",
-                    self.strangers,
-                    if self.strangers == 1 { "" } else { "s" }
+                    "trust {} from others? y trusts, n declines, any other key leaves it",
+                    if self.strangers == 1 {
+                        "this note".to_owned()
+                    } else {
+                        format!("these {} notes", self.strangers)
+                    }
                 ));
             }
             Some(false) => {
@@ -276,10 +284,15 @@ impl MemoryView {
         Some(format!("{front}{}{tail}", cut(&row.head, room)))
     }
 
-    /// Tells the panel how many notes from others are not used, so `t` can
-    /// ask about them.
-    pub fn with_strangers(mut self, strangers: usize) -> Self {
-        self.strangers = strangers;
+    /// Lists the notes from others that are not used, read-only, under the
+    /// others.
+    pub fn with_unused(mut self, notes: &[Loaded], now: i64) -> Self {
+        let rows = Self::new(notes, None, now).rows;
+        self.strangers = rows.len();
+        self.rows.extend(rows.into_iter().map(|row| NoteRow {
+            unused: true,
+            ..row
+        }));
         self
     }
 
@@ -348,7 +361,11 @@ impl MemoryView {
             format!(
                 "  ({}, {})",
                 row.age,
-                if row.other { OTHER } else { MACHINE }
+                match (row.unused, row.other) {
+                    (true, _) => UNUSED,
+                    (_, true) => OTHER,
+                    _ => MACHINE,
+                }
             )
         } else {
             String::new()
@@ -467,7 +484,12 @@ impl MemoryView {
                 self.confirm_trust = Some(false);
             }
             KeyCode::Char('t') => self.note = Some(NO_OTHERS),
-            KeyCode::Char('p' | 'd') if self.rows.get(self.selected).is_some_and(|r| r.other) => {
+            KeyCode::Char('p' | 'd')
+                if self
+                    .rows
+                    .get(self.selected)
+                    .is_some_and(|r| r.other || r.unused) =>
+            {
                 self.note = Some(OTHERS_NOTE);
             }
             KeyCode::Char('p') => match self.rows.get(self.selected) {

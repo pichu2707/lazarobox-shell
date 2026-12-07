@@ -271,7 +271,7 @@ impl LocalReply {
                     *foreign,
                     if others.awaiting() {
                         format!(
-                            "memory: {} from others (not created on this machine): not used until you answer",
+                            "memory: {} from others (not created on this machine): open /memory to review them; t trusts or not",
                             notes(others.strangers.len())
                         )
                     } else {
@@ -663,7 +663,7 @@ mod tests {
     fn a_pending_decision_replaces_the_ignored_line_with_the_wait() {
         let wait = |n: &str| {
             format!(
-                "memory: {n} from others (not created on this machine): not used until you answer"
+                "memory: {n} from others (not created on this machine): open /memory to review them; t trusts or not"
             )
         };
         assert_eq!(others_load(2, None, 2).lines(), [wait("2 notes")]);

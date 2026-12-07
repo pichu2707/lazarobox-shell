@@ -314,16 +314,6 @@ impl App {
         {
             return effects;
         }
-        // The question about notes from others, in the conversation view only.
-        if !self.memory_view_open(id)
-            && !self.tag_editor_open(id)
-            && !self.list_open(id)
-            && !self.cost_open(id)
-            && !self.applied_open(id)
-            && let Some(effects) = self.answer_trust(id, &key, repeat)
-        {
-            return effects;
-        }
         let mods = key.modifiers;
         let plain = mods - KeyModifiers::SHIFT == KeyModifiers::NONE;
         // The failure alert of the pane's run, in the conversation view only:
@@ -523,14 +513,12 @@ impl App {
         if chat.phase() != Phase::Idle {
             return None;
         }
-        if let Some(trust) = self.trust_prompt(id) {
-            return Some(trust);
-        }
         if let Some(star) = self.star_prompt(id) {
             return Some(star.to_owned());
         }
         self.orch_refusal(id)
             .or_else(|| guidance(&self.turn_availability(id)))
+            .or_else(|| self.trust_prompt(id))
             .or_else(|| self.delegate_line(id))
             .or_else(|| self.github_hint(id))
             .or_else(|| self.toggle_hint(id))

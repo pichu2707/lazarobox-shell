@@ -28,6 +28,9 @@ const CLEANUP_DECLINED_LINE: &str = "memory: cleanup cancelled";
 /// The line after the user left the note editor without a note.
 const DROPPED_LINE: &str = "memory: note not added";
 
+/// The line after a yes when no note from others is left to trust.
+const NO_STRANGERS_LINE: &str = "memory: no notes from others to trust";
+
 /// The line after the user left the question about notes from others open.
 const TRUST_KEPT_LINE: &str = "memory: trust decision unchanged";
 
@@ -205,6 +208,10 @@ impl App {
                 chat.push_system(TRUST_KEPT_LINE);
                 None
             }
+            (Some(MemoryKey::Trust(true)), Some(_)) if chat.local_others().strangers.is_empty() => {
+                chat.push_system(NO_STRANGERS_LINE);
+                None
+            }
             (Some(MemoryKey::Trust(answer)), Some(root)) => Some(trust_cmd(chat, id, root, answer)),
             (Some(MemoryKey::Trust(_)), None) => {
                 chat.push_system(NO_PROJECT_LINE);
@@ -226,32 +233,6 @@ impl App {
             && self.server_offer_prompt(id).is_none()
             && self.orch_guidance(id).is_none();
         quiet.then(|| chat.trust_prompt()).flatten()
-    }
-
-    /// A key with the question on screen: a plain `y` trusts the notes and `n`
-    /// declines, on an empty composer only. Every other key is the chat's.
-    pub(super) fn answer_trust(
-        &mut self,
-        id: PaneId,
-        key: &KeyEvent,
-        repeat: bool,
-    ) -> Option<Vec<Effect>> {
-        let answer = match key.code {
-            KeyCode::Char('y') => true,
-            KeyCode::Char('n') => false,
-            _ => return None,
-        };
-        if repeat || key.kind != KeyEventKind::Press || key.modifiers != KeyModifiers::NONE {
-            return None;
-        }
-        self.trust_prompt(id)?;
-        let chat = self.panes.get(&id)?.chat_state()?;
-        if !chat.composer().text().is_empty() {
-            return None;
-        }
-        let cmd = trust_cmd(chat, id, chat.local_root().cloned()?, answer);
-        self.dirty = true;
-        Some(vec![Effect::LocalMemory(cmd)])
     }
 
     /// A paste while the panel is shown: it goes into the note editor, when
@@ -313,16 +294,20 @@ impl App {
             _ => None,
         };
         if let Some(store) = store {
-            for other in self
+            for (pane, other) in self
                 .panes
-                .values_mut()
-                .filter_map(PaneState::chat_mut)
-                .filter(|chat| chat.local_root().is_some_and(|r| r.store == store))
+                .iter_mut()
+                .filter_map(|(pane, state)| Some((*pane, state.chat_mut()?)))
+                .filter(|(_, chat)| chat.local_root().is_some_and(|r| r.store == store))
             {
                 match reply {
                     LocalReply::Cleaned { removed, .. } => other.apply_local_removed(removed, now),
                     LocalReply::Trusted { answer, notes, .. } => {
                         other.apply_trust(*answer, notes, now);
+                        // The pane that asked says it below, with the rest.
+                        if pane != id {
+                            reply.lines().into_iter().for_each(|l| other.push_system(l));
+                        }
                     }
                     LocalReply::Saved {
                         note: Some(note), ..
@@ -362,7 +347,13 @@ impl App {
                 chat.set_local(
                     root.clone(),
                     (notes.iter().cloned().map(screen_loaded))
-                        .chain(others.trusted.iter().cloned().map(screen_trusted))
+                        .chain(
+                            others
+                                .trusted
+                                .iter()
+                                .cloned()
+                                .map(|n| screen_trusted(n, now)),
+                        )
                         .collect(),
                 );
                 chat.set_local_others(others.clone());
