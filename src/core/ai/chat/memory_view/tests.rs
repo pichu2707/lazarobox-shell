@@ -441,3 +441,103 @@ fn a_failed_delete_frees_only_its_own_note() {
     view.forget_deleting(&first);
     assert_eq!(view.deleting(), [second]);
 }
+
+fn typed(view: &mut MemoryView, text: &str) {
+    for c in text.chars() {
+        view.on_key(&key(KeyCode::Char(c)));
+    }
+}
+
+#[test]
+fn c_opens_an_editor_where_every_key_is_text_and_enter_creates() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    assert_eq!(view.on_key(&key(KeyCode::Char('c'))), MemoryKey::Handled);
+    assert!(view.draft().is_some());
+    assert_eq!(view.title(), "New note · Enter saves · Esc cancels");
+    // The command keys are letters here, and nothing reaches the list.
+    typed(&mut view, "pdxc ok");
+    assert_eq!(view.on_key(&key(KeyCode::Down)), MemoryKey::Handled);
+    assert_eq!(view.selected(), 0);
+    assert_eq!(
+        view.on_key(&key(KeyCode::Enter)),
+        MemoryKey::Create("pdxc ok".into())
+    );
+    assert!(view.draft().is_none());
+    assert_eq!(view.title(), "Project memory · 3 notes");
+}
+
+#[test]
+fn the_editor_edits_in_place() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('c')));
+    typed(&mut view, "usx");
+    view.on_key(&key(KeyCode::Backspace));
+    typed(&mut view, "e");
+    view.on_key(&key(KeyCode::Home));
+    typed(&mut view, "> ");
+    view.on_key(&key(KeyCode::End));
+    typed(&mut view, "!");
+    view.on_key(&key(KeyCode::Left));
+    view.on_key(&key(KeyCode::Left));
+    view.on_key(&key(KeyCode::Delete));
+    assert_eq!(view.draft().unwrap().text(), "> us!");
+}
+
+#[test]
+fn esc_leaves_the_editor_but_not_the_panel() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('c')));
+    typed(&mut view, "half");
+    assert_eq!(view.on_key(&key(KeyCode::Esc)), MemoryKey::Dropped);
+    assert!(view.draft().is_none());
+    assert_eq!(view.on_key(&key(KeyCode::Esc)), MemoryKey::Close);
+}
+
+#[test]
+fn an_empty_note_is_not_created_and_the_editor_stays() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('c')));
+    typed(&mut view, "  ");
+    assert_eq!(view.on_key(&key(KeyCode::Enter)), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(EMPTY_NOTE));
+    assert!(view.draft().is_some());
+    typed(&mut view, "x");
+    assert_eq!(view.note(), None, "typing clears the note");
+}
+
+#[test]
+fn control_chords_are_not_text_and_ctrl_c_does_not_close() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('c')));
+    view.on_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    view.on_key(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
+    assert_eq!(view.draft().unwrap().text(), "");
+    assert!(view.draft().is_some());
+}
+
+#[test]
+fn x_asks_for_a_cleanup_and_c_with_no_notes_still_opens_the_editor() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    assert_eq!(view.on_key(&key(KeyCode::Char('x'))), MemoryKey::Cleanup);
+    let mut empty = MemoryView::new(&[], None, NOW);
+    empty.on_key(&key(KeyCode::Char('c')));
+    assert!(empty.draft().is_some());
+}
+
+#[test]
+fn a_declined_delete_prompt_swallows_c_and_x() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('d')));
+    assert_eq!(view.on_key(&key(KeyCode::Char('x'))), MemoryKey::Kept);
+    assert!(view.draft().is_none());
+}
+
+#[test]
+fn the_editor_holds_up_to_twice_the_note_cap() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('c')));
+    for _ in 0..2 * TEXT_CAP + 10 {
+        view.on_key(&key(KeyCode::Char('a')));
+    }
+    assert_eq!(view.draft().unwrap().len(), 2 * TEXT_CAP);
+}

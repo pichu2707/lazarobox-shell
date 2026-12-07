@@ -113,6 +113,7 @@ fn saved() -> AppEvent {
         cut: false,
         gitignore: None,
         notice: None,
+        note: None,
     })
 }
 

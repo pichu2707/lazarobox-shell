@@ -30,7 +30,7 @@ pub mod guidance;
 pub mod history;
 pub mod leaked_thinking;
 pub mod list;
-mod local_memory;
+pub(crate) mod local_memory;
 pub mod memory;
 pub mod memory_view;
 pub mod model_profiles;

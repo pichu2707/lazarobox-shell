@@ -70,6 +70,7 @@ fn saved(cut: bool, gitignore: Option<GitignoreOutcome>) -> AppEvent {
         cut,
         gitignore,
         notice: None,
+        note: None,
     })
 }
 

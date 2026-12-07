@@ -1,9 +1,10 @@
 ---
 source: src/ui/components/chat/memory_panel_tests.rs
+assertion_line: 119
 expression: shown
 ---
 Project memory
 no notes yet
 
 
-↑↓ · Enter open · p pin · d delete · Esc
+p pin · c new · d del · x clean · Esc

@@ -23,13 +23,15 @@ use super::{
     bounded_read::{ReadError, read_regular},
     workspace,
 };
+use crate::core::ai::chat::local_memory::ref_is_there;
 use crate::core::{
     ai::memory::local::{
         NOTES_DIR, STORE_DIR,
         area::area_of,
+        cleanup,
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
-        note::{LocalNote, NewNote, Unreadable},
+        note::{LocalNote, NewNote, Origin, Unreadable},
         port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Root},
     },
     layout::PaneId,
@@ -143,12 +145,13 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
     match cmd {
         LocalCmd::Load { pane, epoch, cwd } => load(data, home, pane, epoch, &cwd),
         LocalCmd::Save { pane, root, note } => match save(data, &root, note) {
-            Ok((id, cut, gitignore, notice)) => LocalReply::Saved {
+            Ok((id, cut, gitignore, notice, note)) => LocalReply::Saved {
                 pane,
                 id,
                 cut,
                 gitignore,
                 notice,
+                note,
             },
             Err(failure) => LocalReply::Failed { pane, failure },
         },
@@ -169,6 +172,15 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
         ),
         LocalCmd::Delete { pane, root, id } => act_on(data, pane, &root, id, Change::Deleted),
+        LocalCmd::Cleanup { pane, root } => match clean_up(data, &root) {
+            Ok((removed, notice)) => LocalReply::Cleaned {
+                pane,
+                store: root.store,
+                removed,
+                notice,
+            },
+            Err(reason) => LocalReply::CleanFailed { pane, reason },
+        },
     }
 }
 
@@ -314,7 +326,13 @@ fn smallest_names(entries: impl Iterator<Item = PathBuf>) -> (Vec<PathBuf>, usiz
 
 /// What a save made: the note id, whether the text was cut, the `.gitignore`
 /// outcome and a notice.
-type Saved = (String, bool, Option<GitignoreOutcome>, Option<String>);
+type Saved = (
+    String,
+    bool,
+    Option<GitignoreOutcome>,
+    Option<String>,
+    Option<LocalNote>,
+);
 
 /// Refuses a store whose `.lzr`, `memory` or `notes` folder is a link: what
 /// is read or written through it would not be in the repository.
@@ -352,7 +370,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let cut = new.cut;
+    let (cut, user) = (new.cut, new.origin == Origin::User);
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let id = ledger::note_id(&machine, nanos, counter, &new.text);
     let old = new
@@ -382,6 +400,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         cut,
         created.then(|| gitignore::ensure(&root.store)),
         notice,
+        user.then_some(note),
     ))
 }
 
@@ -481,6 +500,57 @@ fn change_note(
         );
     }
     Ok(None)
+}
+
+/// Removes the duplicate and stale notes of this machine (D10), under the
+/// same lock, ledger and path rules as a delete: only a note the ledger
+/// vouches for, in a file named by its own id, is touched. Returns the ids
+/// removed and a notice for what could not be finished.
+fn clean_up(data: Option<&Path>, root: &Root) -> Result<(Vec<String>, Option<String>), String> {
+    let data = data.ok_or("private data folder unavailable")?;
+    let io = |e: io::Error| e.to_string();
+    private_dir(&data.join("memory")).map_err(io)?;
+    let _lock = lock(&data.join("memory.lock")).map_err(io)?;
+    let ledger_file = ledger_path(data, &root.store);
+    let mut ledger = read_ledger(&ledger_file)
+        .map_err(|_| "the private ledger is damaged or newer; it was left as it is")?;
+    let (files, _) = note_files(&root.store).map_err(io)?;
+    let mine: Vec<(PathBuf, LocalNote)> = files
+        .into_iter()
+        .filter(|file| fs::symlink_metadata(file).is_ok_and(|m| m.is_file()))
+        .filter_map(|file| {
+            let note = LocalNote::parse(&read_regular(&file, NOTE_CAP).ok()?).ok()?;
+            let named = file.file_stem().is_some_and(|s| *s == *note.id);
+            (named && ledger.is_local(&note)).then_some((file, note))
+        })
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let notes: Vec<LocalNote> = mine.iter().map(|(_, note)| note.clone()).collect();
+    let exists = |path: &str| ref_is_there(&root.store, path);
+    let doomed: Vec<String> = cleanup::plan(&notes, now, &exists)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let (mut removed, mut stuck) = (Vec::new(), 0);
+    for (file, note) in mine.iter().filter(|(_, n)| doomed.contains(&n.id)) {
+        match fs::remove_file(file) {
+            Ok(()) => removed.push(note.id.clone()),
+            Err(_) => stuck += 1,
+        }
+    }
+    let mut notice = Vec::new();
+    if stuck > 0 {
+        notice.push(format!("{stuck} could not be removed"));
+    }
+    if !removed.is_empty() {
+        removed.iter().for_each(|id| drop(ledger.own.remove(id)));
+        if write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).is_err() {
+            notice.push("their ledger entries could not be removed".to_owned());
+        }
+    }
+    Ok((removed, (!notice.is_empty()).then(|| notice.join("; "))))
 }
 
 /// The note of this machine under `topic`, if one was saved: the upsert key.
@@ -1696,6 +1766,128 @@ mod tests {
             (&before.text, &before.topic, before.created, before.updated)
         );
         assert!(after.pinned);
+    }
+
+    // ---- cleanup (S2b) ------------------------------------------------------
+
+    fn clean(rig: &Rig) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Cleanup {
+                pane: PANE,
+                root: rig.root(),
+            },
+        )
+    }
+
+    fn removed(reply: LocalReply) -> Vec<String> {
+        match reply {
+            LocalReply::Cleaned { mut removed, .. } => {
+                removed.sort();
+                removed
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn old_in(rig: &Rig, id: &str, area: &str) {
+        edit_note(rig, id, true, |n| {
+            (n.updated, n.area) = (1, area.to_owned())
+        });
+    }
+
+    #[test]
+    fn a_cleanup_removes_duplicates_and_stale_notes_and_nothing_else() {
+        let rig = Rig::new();
+        let (first, newest) = (saved_id(&rig, "use Axum"), saved_id(&rig, "use Axum"));
+        edit_note(&rig, &first, true, |n| n.updated = 1);
+        let stale = saved_id(&rig, "old thing");
+        old_in(&rig, &stale, "gone");
+        let pinned = saved_id(&rig, "old pinned");
+        old_in(&rig, &pinned, "gone");
+        edit_note(&rig, &pinned, true, |n| n.pinned = true);
+        let there = saved_id(&rig, "old but area is there");
+        old_in(&rig, &there, "frontend");
+        let fresh = saved_id(&rig, "fresh");
+        let hand = saved_id(&rig, "edited by hand");
+        old_in(&rig, &hand, "gone");
+        edit_note(&rig, &hand, false, |n| n.text = "edited".to_owned());
+        let reply = clean(&rig);
+        let mut want = vec![first.clone(), stale.clone()];
+        want.sort();
+        assert_eq!(removed(reply.clone()), want);
+        assert_eq!(reply.lines(), ["memory: cleanup: removed 2 notes"]);
+        for gone in [&first, &stale] {
+            assert!(!rig.notes_dir().join(format!("{gone}.json")).exists());
+        }
+        for kept in [&newest, &pinned, &there, &fresh, &hand] {
+            assert!(rig.notes_dir().join(format!("{kept}.json")).exists());
+        }
+        let ledger = fs::read_to_string(rig.ledger_file()).unwrap();
+        assert!(
+            !ledger.contains(&stale) && ledger.contains(&pinned),
+            "{ledger}"
+        );
+        let (notes, foreign) = loaded_notes(&rig);
+        assert_eq!((notes.len(), foreign), (4, 1));
+    }
+
+    #[test]
+    fn a_cleanup_with_nothing_to_remove_still_answers() {
+        let rig = Rig::new();
+        saved_id(&rig, "fresh");
+        let reply = clean(&rig);
+        assert_eq!(reply.lines(), ["memory: cleanup: removed 0 notes"]);
+        assert_eq!(removed(reply), Vec::<String>::new());
+        assert_eq!(rig.counts(), (1, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_cleanup_with_no_store_yet_removes_nothing() {
+        let rig = Rig::new();
+        assert!(removed(clean(&rig)).is_empty());
+        assert!(
+            !rig.repo.join(".lzr").exists(),
+            "a cleanup never makes the store"
+        );
+    }
+
+    #[test]
+    fn a_damaged_ledger_stops_a_cleanup_and_is_left_as_it_is() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "gone");
+        fs::write(rig.ledger_file(), "{ not json").unwrap();
+        let reply = clean(&rig);
+        assert!(
+            matches!(&reply, LocalReply::CleanFailed { reason, .. } if reason.contains("ledger")),
+            "{reply:?}"
+        );
+        assert!(reply.lines()[0].starts_with("memory: cleanup failed ("));
+        assert!(rig.notes_dir().join(format!("{id}.json")).exists());
+        assert_eq!(fs::read_to_string(rig.ledger_file()).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_copy_of_a_note_under_another_file_name_is_not_removed_by_a_cleanup() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "gone");
+        let copy = rig.notes_dir().join("copy.json");
+        fs::copy(rig.notes_dir().join(format!("{id}.json")), &copy).unwrap();
+        assert_eq!(removed(clean(&rig)), [id]);
+        assert!(copy.exists());
+    }
+
+    #[test]
+    fn a_ref_that_exists_keeps_an_old_note() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "gone");
+        fs::write(rig.repo.join("kept.rs"), "").unwrap();
+        edit_note(&rig, &id, true, |n| n.refs = vec!["kept.rs".to_owned()]);
+        assert!(removed(clean(&rig)).is_empty());
     }
 
     /// Runs `body` with `dir` made read-only (`mode`), then restores it.

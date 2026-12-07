@@ -7,8 +7,9 @@ use std::cell::Cell;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{cost_view::CLOSE_FIRST, wrap::wrap_words};
+use super::{composer::Composer, cost_view::CLOSE_FIRST, wrap::wrap_words};
 use crate::core::ai::memory::local::{
+    note::TEXT_CAP,
     screen::{FLAG_INSTRUCTION, Loaded},
     why::age,
 };
@@ -27,6 +28,11 @@ pub const NOTHING_SELECTED: &str = "no note to pin";
 pub const ALREADY_DELETING: &str = "this note is already being deleted";
 /// What `d` says with no note to act on.
 pub const NOTHING_TO_DELETE: &str = "no note to delete";
+/// What Enter says on an empty note.
+pub const EMPTY_NOTE: &str = "write the note first";
+/// The most characters the editor holds: past the note cap, so a long paste is
+/// cut to the cap with its visible line instead of being dropped silently.
+const DRAFT_CAP: usize = 2 * TEXT_CAP;
 /// The least columns of a note's head the delete prompt keeps before it drops
 /// the short id.
 const MIN_HEAD: usize = 8;
@@ -65,6 +71,12 @@ pub enum MemoryKey {
     Delete(String),
     /// The user declined to delete: the note stays.
     Kept,
+    /// The user wrote a note and pressed Enter: its text, still to be checked.
+    Create(String),
+    /// The user left the editor without a note.
+    Dropped,
+    /// Remove the duplicate and stale notes.
+    Cleanup,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -82,6 +94,8 @@ pub struct MemoryView {
     deleting: Vec<String>,
     /// What the list says when it has no row.
     empty: &'static str,
+    /// The note being written, while the editor is open.
+    draft: Option<Composer>,
 }
 
 /// `text` cut to `room` columns of display width, ending in `…` when cut.
@@ -139,6 +153,7 @@ impl MemoryView {
             confirm: None,
             deleting: Vec::new(),
             empty: NO_NOTES,
+            draft: None,
         }
     }
 
@@ -202,6 +217,19 @@ impl MemoryView {
         self.expanded.is_some()
     }
 
+    /// Pasted text goes into the editor, when it is open.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.paste(text);
+            self.note = None;
+        }
+    }
+
+    /// The note being written, while the editor is open.
+    pub fn draft(&self) -> Option<&Composer> {
+        self.draft.as_ref()
+    }
+
     pub fn rows(&self) -> &[NoteRow] {
         &self.rows
     }
@@ -216,6 +244,9 @@ impl MemoryView {
     }
 
     pub fn title(&self) -> String {
+        if self.draft.is_some() {
+            return "New note · Enter saves · Esc cancels".to_owned();
+        }
         match self.rows.len() {
             0 => "Project memory".to_owned(),
             1 => "Project memory · 1 note".to_owned(),
@@ -295,6 +326,9 @@ impl MemoryView {
     /// A key on the panel.
     pub fn on_key(&mut self, key: &KeyEvent) -> MemoryKey {
         self.note = None;
+        if self.draft.is_some() {
+            return self.on_draft_key(key);
+        }
         if let Some(id) = self.confirm.take() {
             // Only a plain `y` deletes; anything else, even Esc, keeps the
             // note and does nothing more.
@@ -327,6 +361,8 @@ impl MemoryView {
                     None => Some(self.selected),
                 };
             }
+            KeyCode::Char('c') => self.draft = Some(Composer::with_cap(DRAFT_CAP)),
+            KeyCode::Char('x') => return MemoryKey::Cleanup,
             KeyCode::Char('p') => match self.rows.get(self.selected) {
                 Some(row) => {
                     return MemoryKey::Pin {
@@ -343,6 +379,37 @@ impl MemoryView {
                 }
                 None => self.note = Some(NOTHING_TO_DELETE),
             },
+            _ => {}
+        }
+        MemoryKey::Handled
+    }
+
+    /// A key in the editor: letters are text, Enter creates, Esc drops.
+    fn on_draft_key(&mut self, key: &KeyEvent) -> MemoryKey {
+        let Some(draft) = self.draft.as_mut() else {
+            return MemoryKey::Handled;
+        };
+        let plain = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => {
+                self.draft = None;
+                return MemoryKey::Dropped;
+            }
+            KeyCode::Enter if draft.text().trim().is_empty() => self.note = Some(EMPTY_NOTE),
+            KeyCode::Enter => {
+                let text = draft.take();
+                self.draft = None;
+                return MemoryKey::Create(text);
+            }
+            KeyCode::Char(c) if plain => draft.insert(c),
+            KeyCode::Backspace => draft.backspace(),
+            KeyCode::Delete => draft.delete(),
+            KeyCode::Left => draft.left(),
+            KeyCode::Right => draft.right(),
+            KeyCode::Home => draft.home(),
+            KeyCode::End => draft.end(),
             _ => {}
         }
         MemoryKey::Handled

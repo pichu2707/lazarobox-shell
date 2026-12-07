@@ -5,8 +5,9 @@
 use super::*;
 use crate::core::ai::chat::{folder::MemoryArg, memory_view::MemoryKey};
 use crate::core::ai::memory::local::{
-    port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE},
-    screen::screen_loaded,
+    note::{CUT_LINE, NewNote, Origin},
+    port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE, Root},
+    screen::{masked, screen, screen_loaded},
 };
 
 /// The line that says a note reached `.lzr/`, once per chat.
@@ -21,8 +22,42 @@ const USAGE_LINE: &str = "usage: /memory or /memory why";
 /// The line after a delete the user declined.
 const KEPT_LINE: &str = "memory: note kept";
 
+/// The line after the user left the note editor without a note.
+const DROPPED_LINE: &str = "memory: note not added";
+
 /// What a pin or delete says with no project to write to.
 const NO_PROJECT_LINE: &str = "memory: no project to change notes in";
+
+/// The note the user wrote in the panel, checked like any other: the cut, the
+/// screen and the redaction each say what they did. A refusal says why and
+/// saves nothing.
+fn user_note(chat: &mut ChatState, pane: PaneId, root: Root, text: &str) -> Option<LocalCmd> {
+    let area = masked(&root.area);
+    let mut note = match NewNote::new("decision", &area, text, Origin::User) {
+        Ok(note) => note,
+        Err(line) => {
+            chat.push_system(line);
+            return None;
+        }
+    };
+    if note.cut {
+        chat.push_system(CUT_LINE);
+        note.cut = false;
+    }
+    match screen(&note.text, Origin::User.cap()) {
+        Err(refusal) => {
+            chat.push_system(refusal.line());
+            return None;
+        }
+        Ok(screened) => {
+            if let Some(line) = screened.line() {
+                chat.push_system(line);
+            }
+            (note.text, note.flags) = (screened.text, screened.flags);
+        }
+    }
+    Some(LocalCmd::Save { pane, root, note })
+}
 
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
@@ -123,10 +158,34 @@ impl App {
                 chat.push_system(NO_PROJECT_LINE);
                 None
             }
+            (Some(MemoryKey::Dropped), _) => {
+                chat.push_system(DROPPED_LINE);
+                None
+            }
+            (Some(MemoryKey::Cleanup), Some(root)) => Some(LocalCmd::Cleanup { pane: id, root }),
+            (Some(MemoryKey::Create(text)), Some(root)) => user_note(chat, id, root, &text),
+            (Some(MemoryKey::Cleanup | MemoryKey::Create(_)), None) => {
+                chat.push_system(NO_PROJECT_LINE);
+                None
+            }
             (Some(MemoryKey::Handled) | None, _) => None,
         };
         self.dirty = true;
         cmd.map(Effect::LocalMemory).into_iter().collect()
+    }
+
+    /// A paste while the panel is shown: it goes into the note editor, when
+    /// that is open.
+    pub(super) fn memory_paste(&mut self, id: PaneId, text: &str) {
+        if let Some(view) = self
+            .panes
+            .get_mut(&id)
+            .and_then(PaneState::chat_mut)
+            .and_then(ChatState::memory_panel_mut)
+        {
+            view.paste(text);
+            self.dirty = true;
+        }
     }
 
     /// An answer of the local memory thread. Every outcome that needs a word
@@ -156,6 +215,35 @@ impl App {
                 .filter(|chat| chat.local_root().is_some_and(|r| r.store == *store))
             {
                 other.apply_local_change(note, *change, now);
+            }
+            self.dirty = true;
+        }
+        // The same for what a cleanup removed and for a note the user wrote
+        // (the store of that one is the store of the chat that wrote it).
+        let store = match reply {
+            LocalReply::Cleaned { store, .. } => Some(store.clone()),
+            LocalReply::Saved { note: Some(_), .. } => self
+                .panes
+                .get(&id)
+                .and_then(PaneState::chat_state)
+                .and_then(|chat| chat.local_root())
+                .map(|root| root.store.clone()),
+            _ => None,
+        };
+        if let Some(store) = store {
+            for other in self
+                .panes
+                .values_mut()
+                .filter_map(PaneState::chat_mut)
+                .filter(|chat| chat.local_root().is_some_and(|r| r.store == store))
+            {
+                match reply {
+                    LocalReply::Cleaned { removed, .. } => other.apply_local_removed(removed, now),
+                    LocalReply::Saved {
+                        note: Some(note), ..
+                    } => other.add_local_note(note.clone(), now),
+                    _ => {}
+                }
             }
             self.dirty = true;
         }
@@ -200,6 +288,8 @@ impl App {
                 let held = chat.take_local_summary();
                 pending = held.filter(|_| root.is_some());
             }
+            // The user's own note says so in its lines; it is not a summary.
+            LocalReply::Saved { note: Some(_), .. } => {}
             LocalReply::Saved { .. } => {
                 let said = crate::core::ai::chat::Entry::System(SAVED_LINE.to_owned());
                 if chat.entries().contains(&said) {
@@ -215,7 +305,9 @@ impl App {
                 }
             }
             // The chats followed above; this one says it below.
-            LocalReply::Changed { .. } => {}
+            LocalReply::Changed { .. }
+            | LocalReply::Cleaned { .. }
+            | LocalReply::CleanFailed { .. } => {}
             LocalReply::NoteFailed { id: note, .. } => {
                 if let Some(view) = chat.memory_panel_mut() {
                     view.forget_deleting(note);

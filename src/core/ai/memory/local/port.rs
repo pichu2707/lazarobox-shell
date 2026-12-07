@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use super::{
+    cleanup,
     gitignore::GitignoreOutcome,
     ledger::LedgerError,
     note::{CUT_LINE, LocalNote, NewNote},
@@ -53,6 +54,8 @@ pub enum LocalCmd {
         root: Root,
         id: String,
     },
+    /// Remove the duplicate and stale notes of this machine (D10).
+    Cleanup { pane: PaneId, root: Root },
 }
 
 /// What a panel action did to a note.
@@ -125,6 +128,21 @@ pub enum LocalReply {
         gitignore: Option<GitignoreOutcome>,
         /// Something the save did on its own that the user should know.
         notice: Option<String>,
+        /// The note as written, when the user made it: the chats show it.
+        note: Option<LocalNote>,
+    },
+    /// A cleanup ran: the ids it removed, possibly none.
+    Cleaned {
+        pane: PaneId,
+        store: PathBuf,
+        removed: Vec<String>,
+        /// Something the cleanup could not finish that the user should know.
+        notice: Option<String>,
+    },
+    /// A cleanup could not run.
+    CleanFailed {
+        pane: PaneId,
+        reason: String,
     },
     /// A pin, unpin or delete went through.
     Changed {
@@ -156,7 +174,8 @@ impl LocalCmd {
             Self::Load { pane, .. }
             | Self::Save { pane, .. }
             | Self::Pin { pane, .. }
-            | Self::Delete { pane, .. } => *pane,
+            | Self::Delete { pane, .. }
+            | Self::Cleanup { pane, .. } => *pane,
         }
     }
 }
@@ -167,6 +186,8 @@ impl LocalReply {
             Self::Loaded { pane, .. }
             | Self::Saved { pane, .. }
             | Self::Changed { pane, .. }
+            | Self::Cleaned { pane, .. }
+            | Self::CleanFailed { pane, .. }
             | Self::NoteFailed { pane, .. }
             | Self::Failed { pane, .. } => *pane,
         }
@@ -231,13 +252,24 @@ impl LocalReply {
                 cut,
                 gitignore,
                 notice,
+                note,
                 ..
             } => cut
                 .then(|| CUT_LINE.to_owned())
                 .into_iter()
                 .chain(gitignore.iter().filter_map(GitignoreOutcome::line))
                 .chain(notice.clone())
+                .chain(note.is_some().then(|| "memory: note added".to_owned()))
                 .collect(),
+            Self::Cleaned {
+                removed, notice, ..
+            } => vec![match notice {
+                Some(notice) => format!("{} ({notice})", cleanup::line(removed.len())),
+                None => cleanup::line(removed.len()),
+            }],
+            Self::CleanFailed { reason, .. } => {
+                vec![format!("memory: cleanup failed ({reason})")]
+            }
             Self::Changed { change, notice, .. } => vec![match notice {
                 Some(notice) => format!("memory: note {} ({notice})", change.done()),
                 None => format!("memory: note {}", change.done()),
@@ -417,6 +449,7 @@ mod tests {
             cut: true,
             gitignore: Some(GitignoreOutcome::Added),
             notice: None,
+            note: None,
         };
         assert_eq!(
             saved.lines(),

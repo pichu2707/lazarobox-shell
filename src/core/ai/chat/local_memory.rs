@@ -17,8 +17,10 @@ use super::{
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
+        note::LocalNote,
         port::Change,
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
+        screen::screen_loaded,
         why::{self, Skipped},
     },
 };
@@ -81,6 +83,23 @@ impl ChatState {
         }
         self.memory.local.forget_refs();
         self.refresh_memory_panel(now, Some(id));
+    }
+
+    /// A cleanup removed `ids`: this chat forgets them, like a delete.
+    pub fn apply_local_removed(&mut self, ids: &[String], now: i64) {
+        self.memory
+            .local_notes
+            .retain(|l| !ids.contains(&l.note.id));
+        self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, None);
+    }
+
+    /// A note the user wrote was saved: this chat holds it from now on,
+    /// screened like a loaded one.
+    pub fn add_local_note(&mut self, note: LocalNote, now: i64) {
+        self.memory.local_notes.push(screen_loaded(note));
+        self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, None);
     }
 
     /// Draws an open panel again over the notes the chat holds, on the same
@@ -280,7 +299,7 @@ fn cached_ref(
 /// Whether a repository-relative path is there: a leading `./` is dropped,
 /// and the path counts only when it resolves (links included) to a place
 /// inside the project. A link that leaves the project never counts.
-fn ref_is_there(store: &Path, r: &str) -> bool {
+pub(crate) fn ref_is_there(store: &Path, r: &str) -> bool {
     let parts: Vec<Component> = Path::new(r)
         .components()
         .filter(|c| *c != Component::CurDir)
