@@ -22,10 +22,10 @@ const USAGE_LINE: &str = "usage: /memory or /memory why";
 /// The line after a delete the user declined.
 const KEPT_LINE: &str = "memory: note kept";
 
-/// The line after the user left the note editor without a note.
 /// The line after a cleanup the user declined.
 const CLEANUP_DECLINED_LINE: &str = "memory: cleanup cancelled";
 
+/// The line after the user left the note editor without a note.
 const DROPPED_LINE: &str = "memory: note not added";
 
 /// What a pin or delete says with no project to write to.

@@ -166,6 +166,8 @@ S2b apply note (2026-12-08, branch `feat/chat-memory-s2b`): 2b.1, 2b.2 and 2b.3 
 
 S2b review fixes (PR #924): a stale note needs the area and every ref *definitely gone* (`definitely_gone` in the runtime: `symlink_metadata` NotFound on a real-folder walk; links, errors and anything unsure count as not gone) under the store AND the work root of the chat (`Cleanup` carries `cwd`); user notes are never stale and win a duplicate group; `x` asks first; the editor draws the empty-note line; a rebuilt panel keeps the draft and the pending question; Ctrl+C in the editor says close-first and AltGr is text; the cut line comes with the saved note; a capped listing says how many notes were checked. The line is `memory cleanup: removed N notes` (spec wording).
 
+S2b last review round (PR #924): `checkout_is_partial` turns the stale rule off (duplicates still go) with a sparse checkout (`core.sparseCheckout` true, or a non-empty `info/sparse-checkout`) or any linked worktree (non-empty `worktrees/`), or when the git folder cannot be read; the line adds `(stale notes kept: sparse checkout or several worktrees)`. Known limit: a note about a folder missing only from the current branch can still be removed after 30 days (the user confirmed with `x`). The empty-note message is skipped in a panel under 4 rows high.
+
 ## S3: Trust prompt (base: main after S2b)
 
 - [ ] 3.1 RED tests: one prompt per project when foreign notes exist; yes joins retrieval as data and is remembered (ledger `trust`, `trusted{id:hash}`); decline remembered, never injected after; new or changed foreign notes ask again, at most once per chat entry; key `t` in panel; instruction-like foreign notes follow C5.

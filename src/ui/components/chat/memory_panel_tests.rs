@@ -310,3 +310,22 @@ fn the_cleanup_question_replaces_the_keys_line() {
         "{shown}"
     );
 }
+
+#[test]
+fn the_empty_note_message_never_covers_a_list_row() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    for code in [KeyCode::Char('c'), KeyCode::Enter] {
+        view.on_key(&KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    // Three rows high: title, one list row, the editor. No free row, no message.
+    let short = text(&draw(&chat, 40, 3));
+    let rows: Vec<&str> = short.lines().collect();
+    assert!(rows[1].contains("Errors are typed"), "{short}");
+    assert!(!short.contains("write the note first"), "{short}");
+    // Four rows high there is one: the message, and the row above it intact.
+    let four = text(&draw(&chat, 40, 4));
+    let rows: Vec<&str> = four.lines().collect();
+    assert!(rows[1].contains("Errors are typed"), "{four}");
+    assert_eq!(rows[2], "write the note first", "{four}");
+}

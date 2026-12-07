@@ -41,7 +41,10 @@ impl ChatView<'_> {
         );
         // Row 0 is the title and the last row the keys; the rows between are
         // the window on the list, centred on the selected note.
-        let window = usize::from(area.height.saturating_sub(2));
+        // While editing, a message takes the row above the editor when there is
+        // one to spare (title, a list row, the message, the editor).
+        let message = view.draft().and(view.note()).filter(|_| area.height >= 4);
+        let window = usize::from(area.height.saturating_sub(2 + u16::from(message.is_some())));
         let lines = view.body(usize::from(area.width));
         // An expanded note starts at the top, so its text is what is read.
         let at = view.selected_line(usize::from(area.width));
@@ -62,7 +65,7 @@ impl ChatView<'_> {
         let last = area.height.saturating_sub(1).max(1);
         if let Some(draft) = view.draft() {
             // What the last key could not do shows just above the editor.
-            if let Some(note) = view.note() {
+            if let Some(note) = message {
                 put(
                     buf,
                     last.saturating_sub(1),

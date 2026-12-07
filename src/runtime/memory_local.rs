@@ -541,7 +541,8 @@ fn clean_up(
     {
         roots.push(work);
     }
-    let gone = |path: &str| roots.iter().all(|r| definitely_gone(r, path));
+    let partial = checkout_is_partial(&root.store);
+    let gone = |path: &str| !partial && roots.iter().all(|r| definitely_gone(r, path));
     let doomed: Vec<String> = cleanup::plan(&notes, now, &gone)
         .into_iter()
         .map(|(id, _)| id)
@@ -557,6 +558,9 @@ fn clean_up(
     if seen > checked {
         notice.push(format!("only the first {checked} notes were checked"));
     }
+    if partial {
+        notice.push("stale notes kept: sparse checkout or several worktrees".to_owned());
+    }
     if stuck > 0 {
         notice.push(format!("{stuck} could not be removed"));
     }
@@ -567,6 +571,36 @@ fn clean_up(
         }
     }
     Ok((removed, (!notice.is_empty()).then(|| notice.join("; "))))
+}
+
+/// Whether a folder missing from this checkout may still be there in another:
+/// a sparse checkout leaves folders out, and a note may come from a linked
+/// worktree on another branch. Anything unreadable counts as yes: the stale
+/// rule then stays off.
+fn checkout_is_partial(store: &Path) -> bool {
+    let git = store.join(".git");
+    if !fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
+        return true;
+    }
+    let unsure = |e: &io::Error| e.kind() != ErrorKind::NotFound;
+    let worktrees = match fs::read_dir(git.join("worktrees")) {
+        Ok(mut dir) => dir.next().is_some(),
+        Err(e) => unsure(&e),
+    };
+    let sparse_file = match read_regular(&git.join("info/sparse-checkout"), 1 << 20) {
+        Ok(bytes) => bytes.iter().any(|b| !b.is_ascii_whitespace()),
+        Err(ReadError::Missing) => false,
+        Err(_) => true,
+    };
+    let sparse_config = match read_regular(&git.join("config"), 1 << 20) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).lines().any(|line| {
+            let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            line.eq_ignore_ascii_case("sparsecheckout=true")
+        }),
+        Err(ReadError::Missing) => false,
+        Err(_) => true,
+    };
+    worktrees || sparse_file || sparse_config
 }
 
 /// Whether `path` (relative to `root`) is certainly not there: every step of
@@ -2004,8 +2038,67 @@ mod tests {
             n.refs = vec!["a/only_here.rs".to_owned()]
         });
         assert!(removed(clean_in(&rig, &wt.join("a"))).is_empty());
-        // From the main checkout alone the same note is gone for good.
-        assert_eq!(removed(clean(&rig)), [id]);
+        // With a worktree around, the stale rule is off altogether.
+        assert!(removed(clean(&rig)).is_empty());
+    }
+
+    const KEPT: &str =
+        "memory cleanup: removed 1 note (stale notes kept: sparse checkout or several worktrees)";
+
+    /// An old note on a folder that is not there, and a duplicate pair.
+    fn stale_and_duplicates(rig: &Rig) -> String {
+        let id = saved_id(rig, "old");
+        old_in(rig, &id, "gone");
+        for _ in 0..2 {
+            let dup = saved_id(rig, "same");
+            edit_note(rig, &dup, true, |n| n.origin = Origin::Model);
+        }
+        id
+    }
+
+    #[test]
+    fn a_sparse_checkout_turns_the_stale_rule_off_but_not_the_duplicates() {
+        for (file, text) in [
+            ("config", "[core]\n\tsparseCheckout = true\n"),
+            ("info/sparse-checkout", "/src/\n"),
+        ] {
+            let rig = Rig::new();
+            let id = stale_and_duplicates(&rig);
+            let at = rig.repo.join(".git").join(file);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, text).unwrap();
+            let reply = clean(&rig);
+            assert_eq!(reply.lines(), [KEPT], "{file}");
+            assert!(
+                rig.notes_dir().join(format!("{id}.json")).exists(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn linked_worktrees_turn_the_stale_rule_off_but_not_the_duplicates() {
+        let rig = Rig::new();
+        let id = stale_and_duplicates(&rig);
+        rig.linked_worktree();
+        assert_eq!(clean(&rig).lines(), [KEPT]);
+        assert!(rig.notes_dir().join(format!("{id}.json")).exists());
+    }
+
+    #[test]
+    fn an_empty_sparse_file_or_a_false_setting_changes_nothing() {
+        let rig = Rig::new();
+        let id = stale_and_duplicates(&rig);
+        fs::create_dir_all(rig.repo.join(".git/info")).unwrap();
+        fs::write(rig.repo.join(".git/info/sparse-checkout"), "").unwrap();
+        fs::write(
+            rig.repo.join(".git/config"),
+            "[core]\n\tsparseCheckout = false\n",
+        )
+        .unwrap();
+        fs::create_dir_all(rig.repo.join(".git/worktrees")).unwrap();
+        assert_eq!(clean(&rig).lines(), ["memory cleanup: removed 2 notes"]);
+        assert!(!rig.notes_dir().join(format!("{id}.json")).exists());
     }
 
     #[test]
