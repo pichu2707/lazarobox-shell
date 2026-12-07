@@ -1,0 +1,223 @@
+//! The idle digest in the app (chat-memory-local S1b2): a side run after a
+//! turn, the save under the topic of the conversation, and its visible lines.
+
+use super::chat_compact::{chat_of, exchange, finish};
+use super::chat_notes::{CWD, ai, systems};
+use super::*;
+use crate::core::ai::{
+    EngineState, Status,
+    chat::{
+        engine::{ChatError, ChatRequest, StreamEvent},
+        summary::SUMMARY_PROMPT,
+    },
+    config::{Assignment, Task},
+    memory::local::{
+        note::{NewNote, Origin},
+        port::{LocalCmd, LocalReply, Root},
+    },
+};
+
+fn chat_id() -> PaneId {
+    id2()
+}
+
+/// An open chat on `engine` whose project memory is known.
+fn app(engine: &'static str, local: bool) -> App {
+    let mut config = ai(false);
+    config.set(
+        Task::Chat,
+        Assignment {
+            engine: Some(engine.into()),
+            model: Some("m".into()),
+        },
+    );
+    config.memory.local = local;
+    let mut a = launched(80, 25).with_ai(config);
+    a.update(cwd_event(CWD));
+    a.update(AppEvent::EnginesDetected(Detection {
+        engines: vec![EngineState {
+            binary: None,
+            id: engine,
+            status: Status::Available,
+            models: vec!["m".to_owned()],
+            version: None,
+            model_labels: Vec::new(),
+            diagnostics: Default::default(),
+        }],
+        ..Default::default()
+    }));
+    press(&mut a, "c");
+    a.update(AppEvent::PromptReady(
+        chat_id(),
+        crate::core::ai::chat::prompts::Resolved {
+            text: "system".into(),
+            notices: Vec::new(),
+        },
+    ));
+    a
+}
+
+fn with_root(mut a: App) -> App {
+    a.update(AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: chat_id(),
+        epoch: 0,
+        root: Some(Root {
+            store: "/srv/app".into(),
+            area: "src".into(),
+        }),
+        notes: Vec::new(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+    }));
+    a.take_dirty();
+    a
+}
+
+fn digest_of(effects: &[Effect]) -> Option<(u64, ChatRequest)> {
+    effects.iter().find_map(|e| match e {
+        Effect::ChatCompact { turn, request, .. } => Some((*turn, request.clone())),
+        _ => None,
+    })
+}
+
+/// Two exchanges of 600 characters: the second one makes a digest due.
+fn until_digest(a: &mut App) -> (u64, ChatRequest) {
+    let (first, _) = exchange(a, 600);
+    assert_eq!(digest_of(&first), None, "one turn is too soon");
+    let (second, _) = exchange(a, 600);
+    digest_of(&second).expect("a digest run")
+}
+
+fn saves(effects: &[Effect]) -> Vec<NewNote> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::LocalMemory(LocalCmd::Save { note, .. }) => Some(note.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn saved() -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Saved {
+        pane: chat_id(),
+        id: "n-1".into(),
+        cut: false,
+        gitignore: None,
+        notice: None,
+    })
+}
+
+#[test]
+fn a_run_goes_out_after_the_second_turn_on_a_cloud_engine() {
+    let mut a = with_root(app("claude", true));
+    let (turn, request) = until_digest(&mut a);
+    assert_eq!(request.engine, "claude");
+    assert_eq!(request.system, SUMMARY_PROMPT.trim_end());
+    assert_eq!(turn, chat_of(&a).turn());
+    assert_eq!(chat_of(&a).phase(), Phase::Idle, "the pane stays free");
+}
+
+#[test]
+fn a_kept_digest_is_saved_under_the_topic_of_the_conversation() {
+    let mut a = with_root(app("claude", true));
+    a.panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .expect("a chat")
+        .set_created(7, 100);
+    let (turn, _) = until_digest(&mut a);
+    let notes = saves(&finish(&mut a, turn, "- we chose Axum"));
+    let [note] = notes.as_slice() else {
+        panic!("{notes:?}");
+    };
+    assert_eq!(note.origin, Origin::Summary);
+    assert_eq!(note.kind.as_str(), "discovery");
+    assert_eq!(note.text, "- we chose Axum");
+    assert_eq!(note.topic.as_deref(), Some("chat/7-100/summary"));
+}
+
+#[test]
+fn a_digest_over_the_cap_is_cut_and_says_so() {
+    let mut a = with_root(app("claude", true));
+    let (turn, _) = until_digest(&mut a);
+    let long = "word ".repeat(400);
+    let notes = saves(&finish(&mut a, turn, &long));
+    assert_eq!(notes[0].text.chars().count(), 1500);
+    a.update(saved());
+    assert!(systems(&a).contains(&"note cut to 1500 characters".to_owned()));
+}
+
+#[test]
+fn the_first_save_says_so_in_a_line_and_the_next_in_a_notice() {
+    let mut a = with_root(app("claude", true));
+    let (turn, _) = until_digest(&mut a);
+    finish(&mut a, turn, "- one");
+    a.update(saved());
+    let line = "memory: saved to .lzr/ in this project";
+    assert_eq!(systems(&a).iter().filter(|s| s.as_str() == line).count(), 1);
+    assert_eq!(a.notice(), None);
+    a.update(saved());
+    assert_eq!(a.notice(), Some("memory: summary updated in .lzr/"));
+    assert_eq!(systems(&a).iter().filter(|s| s.as_str() == line).count(), 1);
+}
+
+#[test]
+fn a_failed_run_says_why_once() {
+    let mut a = with_root(app("claude", true));
+    let (turn, _) = until_digest(&mut a);
+    let effects = a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::Error(ChatError::Failed("boom".into())),
+    ));
+    assert!(saves(&effects).is_empty());
+    assert_eq!(
+        systems(&a),
+        vec!["memory: summary not saved: boom".to_owned()]
+    );
+}
+
+#[test]
+fn a_local_engine_gets_no_digest_in_this_slice() {
+    let mut a = with_root(app("ollama", true));
+    for _ in 0..4 {
+        let (end, _) = exchange(&mut a, 600);
+        assert_eq!(digest_of(&end), None);
+    }
+}
+
+#[test]
+fn nothing_runs_before_the_load_told_the_root() {
+    let mut a = app("claude", true);
+    for _ in 0..3 {
+        let (end, _) = exchange(&mut a, 600);
+        assert_eq!(digest_of(&end), None);
+    }
+}
+
+#[test]
+fn nothing_runs_with_the_local_switch_off() {
+    let mut a = with_root(app("claude", false));
+    for _ in 0..3 {
+        let (end, _) = exchange(&mut a, 600);
+        assert_eq!(digest_of(&end), None);
+    }
+}
+
+#[test]
+fn a_rolling_summary_is_not_replaced_by_a_digest() {
+    let mut a = with_root(app("claude", true));
+    a.panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .expect("a chat")
+        .mark_local_rolled();
+    for _ in 0..3 {
+        let (end, _) = exchange(&mut a, 600);
+        assert_eq!(digest_of(&end), None);
+    }
+}

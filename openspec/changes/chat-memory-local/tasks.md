@@ -110,12 +110,15 @@ S1b' apply note (2026-12-04, branch `feat/chat-memory-s1b-wire`): done. The save
 
 ## S1b2: Idle digest (base: main after S1b)
 
-- [ ] 1b2.1 RED `chat/digest.rs` cadence tests with fake clock/engine: runs after the 2nd user turn then every 3, needs >=800 new chars, uses sendable history only (no reasoning, no `Entry::System`, no memory block, no worker output); note topic `chat/<id>-<born>/summary`, resumed chat reuses newest `chat/<id>-` topic; kind `discovery`, origin `summary`, <=1500 chars; first save line then transient notice.
+S1b2 apply note (2026-12-07, branch `feat/chat-memory-s1b2`): first half done (1b2.1, 1b2.5a), ~388 production lines. The digest runs only on cloud CLI engines (`locality(engine) == Cloud`); local engines get none until S1b2' brings the policy (1b2.2). It is gated on a known project root, the local switch, and an approved or rolling summary never being replaced (`ChatMemory.local_rolled`). Side run label is already `memory digest`; the `/cost` view model check (1b2.3) and the close-time bound (1b2.4) stay in S1b2'. Failure line `memory: summary not saved: <reason>` is shown once per reason per chat. App tests (`chat_digest.rs`) were written after the glue; the core tests had RED first (14 of 18 failed against stubs).
+
+- [x] 1b2.1 RED `chat/digest.rs` cadence tests with fake clock/engine: runs after the 2nd user turn then every 3, needs >=800 new chars, uses sendable history only (no reasoning, no `Entry::System`, no memory block, no worker output); note topic `chat/<id>-<born>/summary`, resumed chat reuses newest `chat/<id>-` topic; kind `discovery`, origin `summary`, <=1500 chars; first save line then transient notice.
 - [ ] 1b2.2 RED local-engine policy tests: small input budget and short output cap (named constants, tunable); never starts while a stream runs or a send is queued; a send during a digest cancels it and proceeds without waiting; postponed to next idle; skipped when the local server is busy or `history + block + digest input` exceeds the known window (unknown window: conservative skip); one visible line per skip/failure reason.
 - [ ] 1b2.3 RED usage test: digest usage is recorded as its own entry (label `memory digest`) and appears in the `/cost` view model, for local and paid CLI engines.
 - [ ] 1b2.4 RED close tests: quit holds at most 1 s (engine that never answers); latest digest is kept; no answer means no save and no line; failed attempt shows `memory: summary not saved: <reason>`.
-- [ ] 1b2.5 GREEN `chat/digest.rs` (side run like `begin_compaction`, `SUMMARY_PROMPT`), policy by engine kind, usage record through the existing usage ledger, close handling in `app/project_memory.rs`.
-- [ ] 1b2.6 Record the decision under engram topic `sdd/chat-memory-local/decisions-digest`; CHANGELOG. Run exit gate.
+- [x] 1b2.5a GREEN `chat/digest.rs` (side run like `begin_compaction`, `SUMMARY_PROMPT`): cadence, sendable-history input, topic upsert, first-save line then notice, failure line; cloud CLI engines only.
+- [ ] 1b2.5b GREEN policy by engine kind (local engines), usage record label through the existing usage ledger, close handling in `app/project_memory.rs` (S1b2').
+- [ ] 1b2.6 (S1b2' part; the cadence decision is recorded under `sdd/chat-memory-local/decisions-digest`) Record the decision under engram topic `sdd/chat-memory-local/decisions-digest`; CHANGELOG. Run exit gate.
 
 ## S1c: Rank, inject, `/memory why` (base: main after S1b2)
 

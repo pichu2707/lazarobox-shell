@@ -260,6 +260,7 @@ impl ChatState {
             content: INSTRUCTION.to_owned(),
         });
         self.compaction.cancel();
+        self.digest.cancel();
         self.end_side_run(true);
         self.turn += 1;
         self.phase = Phase::Waiting { slow: false };

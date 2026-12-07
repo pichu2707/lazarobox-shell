@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **An idle digest keeps the project memory up to date.** While a chat on a cloud CLI engine (claude, codex, gemini) is idle, a background run writes its summary note in `.lzr/` after the second user turn and then every third, when at least 800 new characters were added. It reads only the conversation text (no reasoning, no system lines, no memory block), goes through the same screen and 1500-character cap as every summary, and updates the same note of the conversation (a resumed chat reuses the newest note of its conversation). The first save says `memory: saved to .lzr/ in this project`; later updates show a short notice, and a run that fails says `memory: summary not saved: <reason>` once per reason. A send supersedes the run, an approved or rolling summary is never replaced by a digest, and `[ai.memory] local = false` turns it off. Local engines (Ollama, llama.cpp, LM Studio, vLLM) get no digest yet.
+
 ## [1.48.0] - 2026-12-04
 
 ### Added

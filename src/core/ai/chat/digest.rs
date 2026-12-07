@@ -1,0 +1,245 @@
+//! The idle digest (chat-memory-local D7): while a conversation is idle, a
+//! side run writes its summary note. It follows `begin_compaction`: it takes
+//! no stream slot, a send supersedes it, and the request holds the sendable
+//! history only (no reasoning, no system line, no memory block).
+//!
+//! In this slice it runs only on a cloud CLI engine: the policy for local
+//! engines (small budget, busy server, window check) is a later slice.
+
+use super::{
+    ChatState, Entry, Follow, Phase,
+    compact::MESSAGE_CAP,
+    engine::{
+        Availability, ChatError, ChatMessage, ChatRequest, Role, StreamEvent, Tools, build_context,
+        history_chars, locality,
+    },
+    summary::{COLLECT_CAP, INSTRUCTION, SUMMARY_PROMPT},
+    usage::SideRun,
+};
+use crate::core::ai::{
+    memory::{context::neutralize, redact::redact},
+    sanitize::clean,
+    tools::Locality,
+};
+
+/// The user turn after which the first digest is due.
+pub const FIRST_TURN: usize = 2;
+/// How many turns pass between two digests.
+pub const EVERY: usize = 3;
+/// The fewest characters of history added since the last digest.
+pub const MIN_NEW_CHARS: usize = 800;
+/// The most characters of history one digest request carries.
+pub const INPUT_CAP: usize = 24_000;
+/// What a failed run says, before the reason.
+pub const NOT_SAVED: &str = "memory: summary not saved: ";
+
+/// The bookkeeping of the digest of one conversation.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Digest {
+    /// User turns sent.
+    turns: usize,
+    /// The turn count at which the next digest is due; 0 before the first.
+    due: usize,
+    /// Characters of sendable history at the last digest.
+    seen: usize,
+    run: Option<String>,
+    /// The text a run kept and nobody took yet.
+    fresh: Option<String>,
+    /// The reasons already shown in this chat.
+    said: Vec<String>,
+}
+
+impl Digest {
+    /// A send went out.
+    pub(super) fn sent(&mut self) {
+        self.turns += 1;
+    }
+
+    /// A newer turn supersedes the run in flight.
+    pub(super) fn cancel(&mut self) {
+        self.run = None;
+    }
+
+    /// A different conversation: nothing of the old one may reach it.
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn running(&self) -> bool {
+        self.run.is_some()
+    }
+}
+
+/// The line for a run that failed: one per reason per chat.
+fn reason_of(error: &ChatError) -> String {
+    match error {
+        ChatError::Interrupted => "the engine stopped before it finished".to_owned(),
+        ChatError::Truncated => "the answer was too long".to_owned(),
+        ChatError::Failed(why) | ChatError::Jail(why) => {
+            let why: String = clean(why).chars().take(120).collect();
+            if why.trim().is_empty() {
+                "the engine reported a problem".to_owned()
+            } else {
+                why
+            }
+        }
+    }
+}
+
+impl ChatState {
+    /// Starts a digest run when one is due: the second user turn, then every
+    /// third, with at least 800 new characters, an idle pane and a known
+    /// project memory. `None` otherwise, and always for an engine that is not
+    /// a cloud CLI (a later slice owns the local policy).
+    pub fn begin_digest(&mut self, availability: &Availability) -> Option<(u64, ChatRequest)> {
+        let Availability::Ready { engine, model } = availability else {
+            return None;
+        };
+        if self.phase != Phase::Idle
+            || self.closing
+            || self.summarizing.is_some()
+            || self.compaction.running()
+            || self.digest.running()
+            || self.digest.turns < self.digest.due.max(FIRST_TURN)
+            || self.memory_local_root_missing()
+            || self.local_approved()
+            || self.local_rolled()
+            || locality(engine) != Some(Locality::Cloud)
+        {
+            return None;
+        }
+        let all: Vec<&super::Msg> = self.messages().collect();
+        let (_, history) = super::sendable_history(&all);
+        let total: usize = history.iter().map(|m| m.content.chars().count()).sum();
+        if total.saturating_sub(self.digest.seen) < MIN_NEW_CHARS {
+            return None;
+        }
+        // Redacted before the cap, so a secret is not split by it.
+        let redacted: Vec<ChatMessage> = history
+            .into_iter()
+            .map(|m| ChatMessage {
+                role: m.role,
+                content: redact(&clean(&m.content))
+                    .text
+                    .chars()
+                    .take(MESSAGE_CAP)
+                    .collect(),
+            })
+            .collect();
+        let room = history_chars(engine)
+            .min(INPUT_CAP)
+            .saturating_sub(SUMMARY_PROMPT.len() + INSTRUCTION.len());
+        let mut transcript = String::new();
+        for message in build_context(&redacted, room).messages {
+            let who = if message.role == Role::User {
+                "User"
+            } else {
+                "Assistant"
+            };
+            transcript.push_str(&format!("{who}: {}\n", neutralize(message.content)));
+        }
+        self.turn += 1;
+        self.digest.due = self.digest.turns + EVERY;
+        self.digest.seen = total;
+        self.digest.run = Some(String::new());
+        self.side_run = Some(SideRun::new("memory digest", engine, model.as_deref()));
+        Some((
+            self.turn,
+            ChatRequest {
+                local_only: false,
+                drive_grant: None,
+                cache: Default::default(),
+                families: crate::core::ai::tools::registry::FamilySet::LEGACY,
+                engine: engine.clone(),
+                model: model.clone(),
+                system: SUMMARY_PROMPT.trim_end().to_owned(),
+                memory: None,
+                tools: Tools::Off,
+                messages: vec![ChatMessage {
+                    role: Role::User,
+                    content: format!(
+                        "<conversation>\n{transcript}</conversation>\n\n{INSTRUCTION}"
+                    ),
+                }],
+                ollama: Default::default(),
+                github_read: false,
+            },
+        ))
+    }
+
+    /// The engine and turn belong to the digest run in flight.
+    pub fn is_digest_turn(&self, turn: u64) -> bool {
+        turn == self.turn && self.digest.running()
+    }
+
+    /// The text a run kept, once.
+    pub fn take_fresh_digest(&mut self) -> Option<String> {
+        self.digest.fresh.take()
+    }
+
+    /// One event of the run: text is collected and kept when the run ends
+    /// well. Any other end shows one line per reason per chat.
+    pub fn apply_digest(&mut self, event: StreamEvent) -> Follow {
+        match event {
+            StreamEvent::Delta(text) => {
+                let Some(run) = self.digest.run.as_mut() else {
+                    return Follow::Nothing;
+                };
+                if run.len() + text.len() > COLLECT_CAP {
+                    self.fail_digest("the answer was too long".to_owned());
+                    // Anything the engine still sends belongs to a turn nobody awaits.
+                    self.turn += 1;
+                    return Follow::CancelEngine;
+                }
+                run.push_str(&text);
+            }
+            StreamEvent::Done(_) => self.keep_digest(),
+            StreamEvent::Error(error) => self.fail_digest(reason_of(&error)),
+            StreamEvent::Usage(usage) => {
+                if self.digest.running()
+                    && let Some(run) = self.side_run.as_mut()
+                {
+                    run.add(*usage);
+                }
+            }
+            StreamEvent::Slow
+            | StreamEvent::Reading
+            | StreamEvent::Notice(_)
+            | StreamEvent::ThinkingDelta(_)
+            | StreamEvent::ToolCall { .. }
+            | StreamEvent::ToolResult { .. }
+            | StreamEvent::ExternalTools(_)
+            | StreamEvent::GithubStarted
+            | StreamEvent::NoteTaken(_) => {}
+        }
+        Follow::Nothing
+    }
+
+    /// The run ended well: its text, cleaned and redacted, waits for the app.
+    fn keep_digest(&mut self) {
+        let Some(text) = self.digest.run.take() else {
+            return;
+        };
+        self.end_side_run(false);
+        let text = redact(&clean(&text)).text;
+        if text.trim().is_empty() {
+            return self.say_not_saved("the model sent no summary".to_owned());
+        }
+        self.digest.fresh = Some(text.trim().to_owned());
+    }
+
+    fn fail_digest(&mut self, reason: String) {
+        self.digest.run = None;
+        self.end_side_run(true);
+        self.say_not_saved(reason);
+    }
+
+    fn say_not_saved(&mut self, reason: String) {
+        if !self.digest.said.contains(&reason) {
+            self.entries
+                .push(Entry::System(format!("{NOT_SAVED}{reason}")));
+            self.generation += 1;
+            self.digest.said.push(reason);
+        }
+    }
+}

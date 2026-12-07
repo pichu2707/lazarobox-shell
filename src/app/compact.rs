@@ -5,7 +5,10 @@
 
 use super::*;
 use crate::core::ai::{
-    chat::{compact::SUMMARY_NOTICE, engine::availability_for},
+    chat::{
+        compact::SUMMARY_NOTICE,
+        engine::{Availability, availability_for},
+    },
     config::{CompactionMode, Task},
     memory::{
         kind::MemKind,
@@ -21,15 +24,7 @@ impl App {
         if self.ai.compaction() == CompactionMode::Off {
             return Vec::new();
         }
-        // Chat content only goes to the engine the user picked for it: the
-        // `summarize` task when set explicitly, the chat engine otherwise
-        // (never the `general` fallback of an unset `summarize`).
-        let task = if self.ai.get(Task::Summarize).engine.is_some() {
-            Task::Summarize
-        } else {
-            Task::Chat
-        };
-        let availability = availability_for(task, &self.ai, self.engines.as_ref(), self.jail);
+        let availability = self.side_availability();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -41,6 +36,19 @@ impl App {
             }],
             None => Vec::new(),
         }
+    }
+
+    /// Whether the engine of a side run (compaction, digest) is ready. Chat
+    /// content only goes to the engine the user picked for it: the
+    /// `summarize` task when set explicitly, the chat engine otherwise (never
+    /// the `general` fallback of an unset `summarize`).
+    pub(super) fn side_availability(&self) -> Availability {
+        let task = if self.ai.get(Task::Summarize).engine.is_some() {
+            Task::Summarize
+        } else {
+            Task::Chat
+        };
+        availability_for(task, &self.ai, self.engines.as_ref(), self.jail)
     }
 
     /// One event of a compaction run of chat `id`. A redraw only when the
@@ -58,6 +66,9 @@ impl App {
         match chat.take_fresh_summary() {
             Some(summary) => {
                 let mut effects = self.save_local_summary(id, &summary, false);
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                    chat.mark_local_rolled();
+                }
                 effects.extend(self.save_summary(id, summary));
                 effects
             }

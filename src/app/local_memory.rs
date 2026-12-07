@@ -11,6 +11,9 @@ use crate::core::ai::memory::local::{
 /// The line that says a note reached `.lzr/`, once per chat.
 const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
 
+/// The notice of a save after the first one of a chat.
+const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
+
 impl App {
     /// A conversation view opened (or changed folder): asks for the notes of
     /// its project, once. Reads only, and never when `[ai.memory] local` is
@@ -73,7 +76,10 @@ impl App {
             }
             LocalReply::Saved { .. } => {
                 let said = crate::core::ai::chat::Entry::System(SAVED_LINE.to_owned());
-                if !chat.entries().contains(&said) {
+                if chat.entries().contains(&said) {
+                    // Later saves are transient: the line is shown once.
+                    self.notice = Some(UPDATED_NOTICE.to_owned());
+                } else {
                     chat.push_system(SAVED_LINE);
                     self.dirty = true;
                 }

@@ -38,7 +38,7 @@ pub const MIN_TURNS: usize = 3;
 /// Messages folded beyond the ones already out: the next exchange pushes them out.
 const LEAD: usize = 2;
 /// The most characters of one message a run reads.
-const MESSAGE_CAP: usize = 4_000;
+pub(super) const MESSAGE_CAP: usize = 4_000;
 /// The most characters of dropped text one run reads.
 pub const INPUT_CAP: usize = 24_000;
 /// The most characters of the rolling summary.
@@ -147,7 +147,9 @@ impl Compaction {
 impl ChatState {
     /// The engine and model of the compaction run in flight.
     pub fn compaction_target(&self) -> Option<(&str, Option<&str>)> {
-        self.compaction.run.as_ref()?;
+        if self.compaction.run.is_none() && !self.digest.running() {
+            return None;
+        }
         let run = self.side_run.as_ref()?;
         Some((run.engine(), run.model()))
     }
@@ -157,6 +159,7 @@ impl ChatState {
     /// belongs to a turn nobody awaits.
     pub fn stop_compaction(&mut self) {
         self.compaction.cancel();
+        self.digest.cancel();
         self.end_side_run(true);
         self.turn += 1;
     }
@@ -202,6 +205,7 @@ impl ChatState {
             || !adapters::carries_memory(engine)
             || self.compaction.turns < MIN_TURNS
             || self.compaction.run.is_some()
+            || self.digest.running()
         {
             return None;
         }

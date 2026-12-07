@@ -14,7 +14,7 @@ use super::{
 };
 use crate::core::ai::memory::{
     context::ContextBlock,
-    local::{port::Root, screen::Loaded},
+    local::{note::Origin, port::Root, screen::Loaded},
     port::{Reason, SaveId},
     reply::ProjectError,
 };
@@ -202,6 +202,9 @@ pub struct ChatMemory {
     /// An approved summary was sent to the local store: a rolling one must
     /// not replace it.
     local_approved: bool,
+    /// A rolling compaction summary was sent to the local store: the digest
+    /// never replaces it (D7).
+    local_rolled: bool,
     /// The latest summary that found no root yet, and whether it was approved.
     local_pending: Option<(String, bool)>,
     /// Lines about a save in flight, shown when its answer arrives.
@@ -234,6 +237,7 @@ impl ChatMemory {
             local_notes: Vec::new(),
             local_topic: None,
             local_approved: false,
+            local_rolled: false,
             local_pending: None,
             local_lines: Vec::new(),
         }
@@ -253,6 +257,19 @@ impl ChatState {
 
     pub fn local_approved(&self) -> bool {
         self.memory.local_approved
+    }
+
+    pub fn local_rolled(&self) -> bool {
+        self.memory.local_rolled
+    }
+
+    pub fn mark_local_rolled(&mut self) {
+        self.memory.local_rolled = true;
+    }
+
+    /// Whether the load of the local memory has not told its root yet.
+    pub(super) fn memory_local_root_missing(&self) -> bool {
+        self.memory.local_root.is_none()
     }
 
     pub fn mark_local_approved(&mut self) {
@@ -294,7 +311,28 @@ impl ChatState {
         if let Some(key) = self.summary_key() {
             return key;
         }
-        self.memory.local_topic.get_or_insert_with(fallback).clone()
+        // A resumed chat has no key: it takes the newest summary topic of its
+        // own conversation (`chat/<id>-`) among the notes loaded, so its
+        // digest updates that note instead of adding another.
+        let prefix = self.memory.conversation.map(|id| format!("chat/{id}-"));
+        let reused = prefix.and_then(|prefix| {
+            self.memory
+                .local_notes
+                .iter()
+                .filter(|l| l.note.origin == Origin::Summary)
+                .filter(|l| {
+                    l.note
+                        .topic
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with(&prefix))
+                })
+                .max_by_key(|l| l.note.updated)
+                .and_then(|l| l.note.topic.clone())
+        });
+        self.memory
+            .local_topic
+            .get_or_insert_with(|| reused.unwrap_or_else(fallback))
+            .clone()
     }
 
     pub fn readiness(&self) -> &Readiness {
@@ -650,6 +688,7 @@ impl ChatState {
         memory.local_notes.clear();
         memory.local_topic = None;
         memory.local_approved = false;
+        memory.local_rolled = false;
         memory.local_pending = None;
         memory.local_lines.clear();
         self.approved_summary = None;
