@@ -190,7 +190,7 @@ fn a_delete_waiting_for_its_answer_says_so_in_place_of_the_keys() {
     let keys = last_line(&chat, 60);
     // n-3 is pinned and first.
     assert!(
-        keys.contains("delete \"Errors are typed.\"? y deletes, any key keeps"),
+        keys.contains("delete \"Errors are typed.\" (n-3)? y deletes, any key keeps"),
         "{keys}"
     );
 }

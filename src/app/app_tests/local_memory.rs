@@ -592,6 +592,7 @@ fn changed(id: &str, change: Change) -> AppEvent {
         pane: chat_id(),
         id: id.to_owned(),
         change,
+        store: "/srv/app".into(),
         notice: None,
     })
 }
@@ -702,6 +703,8 @@ fn a_failed_pin_or_delete_says_why_and_changes_nothing() {
     let mut a = open_panel_on_two_notes();
     a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
         pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
         change: Change::Deleted,
         reason: "disk full".into(),
     }));
@@ -714,16 +717,92 @@ fn a_failed_pin_or_delete_says_why_and_changes_nothing() {
 }
 
 #[test]
-fn an_answer_for_a_closed_chat_changes_nothing() {
+fn a_change_answered_for_a_closed_pane_still_reaches_the_chats_on_the_store() {
     let (mut a, _) = opened(true);
     a.update(loaded_with(two_notes(), 0));
-    a.update(AppEvent::LocalMemory(LocalReply::Changed {
-        pane: PaneId::FIRST,
-        id: "n-2".into(),
-        change: Change::Deleted,
-        notice: None,
-    }));
+    let from = |pane, store: &str| {
+        AppEvent::LocalMemory(LocalReply::Changed {
+            pane,
+            id: "n-2".into(),
+            change: Change::Deleted,
+            store: store.into(),
+            notice: None,
+        })
+    };
+    // Another store: nothing changes.
+    a.update(from(PaneId::FIRST, "/srv/else"));
     assert_eq!(chat_of(&a).local_notes().len(), 2);
+    // The acting pane is gone, the sibling on the store still follows.
+    a.update(from(PaneId::FIRST, "/srv/app"));
+    assert_eq!(chat_of(&a).local_notes().len(), 1);
+    assert_eq!(systems(&a), Vec::<String>::new(), "no one to tell");
+}
+
+#[test]
+fn a_chat_in_another_subfolder_of_the_same_repo_follows_a_change() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    press(&mut a, "c");
+    let second = a.focused();
+    a.update(AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: second,
+        epoch: chat_at(&a, second).memory_epoch(),
+        root: Some(Root {
+            store: "/srv/app".into(),
+            area: "web".into(),
+        }),
+        notes: two_notes(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "n".into(),
+        weak_nonce: false,
+    }));
+    a.update(changed("n-2", Change::Deleted));
+    assert_eq!(chat_at(&a, second).local_notes().len(), 1);
+}
+
+#[test]
+fn a_failure_frees_only_the_note_it_names_and_a_thread_failure_frees_all() {
+    let mut a = open_panel_on_two_notes();
+    for _ in 0..2 {
+        key_of(&mut a, KeyCode::Char('d'));
+        key_of(&mut a, KeyCode::Char('y'));
+        key_of(&mut a, KeyCode::Down);
+    }
+    assert_eq!(panel(&a).unwrap().deleting().len(), 2);
+    a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
+        pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
+        change: Change::Deleted,
+        reason: "disk full".into(),
+    }));
+    assert_eq!(panel(&a).unwrap().deleting(), ["n-1"]);
+    a.update(AppEvent::LocalMemory(LocalReply::Failed {
+        pane: chat_id(),
+        failure: Failure::Io("disk full".into()),
+    }));
+    assert!(panel(&a).unwrap().deleting().is_empty());
+}
+
+#[test]
+fn a_load_that_answers_keeps_the_selected_note_and_the_pending_deletes() {
+    let mut a = open_panel_on_two_notes();
+    key_of(&mut a, KeyCode::Down);
+    key_of(&mut a, KeyCode::Char('d'));
+    key_of(&mut a, KeyCode::Char('y'));
+    let epoch = chat_of(&a).memory_epoch();
+    let mut event = loaded_with(two_notes(), 0);
+    if let AppEvent::LocalMemory(LocalReply::Loaded { epoch: e, .. }) = &mut event {
+        *e = epoch;
+    }
+    a.update(event);
+    let view = panel(&a).expect("still open");
+    assert_eq!(view.selected_id(), Some("n-1"));
+    assert_eq!(view.deleting(), ["n-1"]);
 }
 
 #[test]
@@ -766,6 +845,8 @@ fn a_failed_delete_frees_the_note_to_be_deleted_again() {
     assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
     a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
         pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
         change: Change::Deleted,
         reason: "disk full".into(),
     }));

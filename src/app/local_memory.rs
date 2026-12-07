@@ -140,6 +140,25 @@ impl App {
         {
             return Vec::new();
         }
+        // Every chat on the store holds the same notes, so they all follow,
+        // even when the pane that asked is gone or left the folder.
+        if let LocalReply::Changed {
+            id: note,
+            change,
+            store,
+            ..
+        } = reply
+        {
+            for other in self
+                .panes
+                .values_mut()
+                .filter_map(PaneState::chat_mut)
+                .filter(|chat| chat.local_root().is_some_and(|r| r.store == *store))
+            {
+                other.apply_local_change(note, *change, now);
+            }
+            self.dirty = true;
+        }
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -153,7 +172,6 @@ impl App {
             }
         );
         let mut pending = None;
-        let mut shared = None;
         match reply {
             // What this machine made is screened again: anyone may have
             // edited a file since.
@@ -174,7 +192,7 @@ impl App {
                 chat.set_local_loaded(true);
                 // An open panel shows what the load found, not what it had.
                 if chat.memory_panel().is_some() {
-                    chat.open_memory_panel(now);
+                    chat.refresh_memory_panel(now, None);
                     self.dirty = true;
                 }
                 // A summary that waited for the root goes now; without a
@@ -196,20 +214,19 @@ impl App {
                     self.dirty = true;
                 }
             }
-            LocalReply::Changed {
-                id: note, change, ..
-            } => {
-                chat.apply_local_change(note, *change, now);
-                shared = chat.local_root().cloned().map(|r| (r, note, *change));
-                self.dirty = true;
-            }
-            LocalReply::NoteFailed { .. } => {
+            // The chats followed above; this one says it below.
+            LocalReply::Changed { .. } => {}
+            LocalReply::NoteFailed { id: note, .. } => {
                 if let Some(view) = chat.memory_panel_mut() {
-                    view.clear_deleting();
+                    view.forget_deleting(note);
                 }
             }
             LocalReply::Failed { failure, .. } => {
                 drop(chat.take_local_lines());
+                // Nothing the thread had on its way is going to be answered.
+                if let Some(view) = chat.memory_panel_mut() {
+                    view.clear_deleting();
+                }
                 // The thread could not answer the load that was waiting.
                 if matches!(failure, Failure::Unavailable(_)) && !chat.local_loaded() {
                     chat.set_local_failed();
@@ -233,17 +250,6 @@ impl App {
         self.dirty |= !lines.is_empty();
         for line in lines {
             chat.push_system(line);
-        }
-        // Other chats on the same store hold the same notes: they follow.
-        if let Some((root, note, change)) = shared {
-            for other in self
-                .panes
-                .iter_mut()
-                .filter_map(|(pane, state)| (*pane != id).then(|| state.chat_mut()).flatten())
-                .filter(|other| other.local_root() == Some(&root))
-            {
-                other.apply_local_change(note, change, now);
-            }
         }
         match pending {
             Some((text, approved)) => self.save_local_summary(id, &text, approved),

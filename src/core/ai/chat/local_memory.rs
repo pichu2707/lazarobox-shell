@@ -80,9 +80,16 @@ impl ChatState {
             l.note.pinned = change == Change::Pinned;
         }
         self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, Some(id));
+    }
+
+    /// Draws an open panel again over the notes the chat holds, on the same
+    /// note (or the same row, when it is gone) and with the same deletes on
+    /// their way, except `answered`.
+    pub fn refresh_memory_panel(&mut self, now: i64, answered: Option<&str>) {
         let kept = self.memory_panel.as_ref().map(|view| {
             let mut deleting = view.deleting().to_vec();
-            deleting.retain(|d| d != id);
+            deleting.retain(|d| Some(d.as_str()) != answered);
             (
                 view.selected_id().map(str::to_owned),
                 view.selected(),

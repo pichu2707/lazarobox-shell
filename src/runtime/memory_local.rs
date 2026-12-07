@@ -398,10 +398,13 @@ fn act_on(
             pane,
             id,
             change,
+            store: root.store.clone(),
             notice,
         },
         Err(reason) => LocalReply::NoteFailed {
             pane,
+            id,
+            store: root.store.clone(),
             change,
             reason,
         },
@@ -409,9 +412,14 @@ fn act_on(
 }
 
 /// Pins, unpins or deletes one note. Only a note of this machine that nobody
-/// edited (the ledger vouches for it) is touched: the others belong to the
-/// repository, and a delete there would dirty it. A pin writes the ledger
-/// first, like a save, so a note on disk is never left unclaimed.
+/// edited (the ledger vouches for it) is touched, and only when the file name
+/// and the note's `id` agree: the others belong to the repository, and a
+/// delete there would dirty it. A pin writes the ledger first, like a save, so
+/// a note on disk is never left unclaimed; if the note write then fails, the
+/// old ledger is written back, so the note stays trusted and unchanged (and
+/// the error says so if that rollback fails too). A delete removes the file
+/// first; a failed ledger rewrite afterwards leaves an inert entry and comes
+/// back as a notice.
 fn change_note(
     data: Option<&Path>,
     root: &Root,
@@ -1586,6 +1594,7 @@ mod tests {
                 pane: PANE,
                 id: id.clone(),
                 change: Change::Pinned,
+                store: rig.repo.clone(),
                 notice: None
             }
         );

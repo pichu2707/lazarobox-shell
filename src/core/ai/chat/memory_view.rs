@@ -27,6 +27,9 @@ pub const NOTHING_SELECTED: &str = "no note to pin";
 pub const ALREADY_DELETING: &str = "this note is already being deleted";
 /// What `d` says with no note to act on.
 pub const NOTHING_TO_DELETE: &str = "no note to delete";
+/// The least columns of a note's head the delete prompt keeps before it drops
+/// the short id.
+const MIN_HEAD: usize = 8;
 /// Lines of an expanded text a page key scrolls.
 const PAGE: usize = 3;
 /// Below this many columns a row drops its age and machine.
@@ -159,9 +162,14 @@ impl MemoryView {
         self.deleting = deleting;
     }
 
-    /// No delete is on its way any more (an answer came, or it failed).
+    /// No delete is on its way any more (the thread failed as a whole).
     pub fn clear_deleting(&mut self) {
         self.deleting.clear();
+    }
+
+    /// The delete of `id` was answered with a failure: it can be asked again.
+    pub fn forget_deleting(&mut self, id: &str) {
+        self.deleting.retain(|d| d != id);
     }
 
     /// The question of a pending delete in at most `width` columns, naming
@@ -170,7 +178,16 @@ impl MemoryView {
         let id = self.confirm.as_deref()?;
         let row = self.rows.iter().find(|r| r.id == id)?;
         let (front, tail) = ("delete \"", "\"? y deletes, any key keeps");
-        let room = width.saturating_sub(front.width() + tail.width());
+        // The short id tells apart notes that start the same; it goes in only
+        // when the head still has room, and the head is what gets cut.
+        let short: String = row.id.chars().take(6).collect();
+        let tag = format!("\" ({short})? y deletes, any key keeps");
+        let room_with_tag = width.saturating_sub(front.width() + tag.width());
+        let (tail, room) = if room_with_tag >= MIN_HEAD.min(row.head.width()) {
+            (tag.as_str(), room_with_tag)
+        } else {
+            (tail, width.saturating_sub(front.width() + tail.width()))
+        };
         Some(format!("{front}{}{tail}", cut(&row.head, room)))
     }
 

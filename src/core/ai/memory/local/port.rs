@@ -131,13 +131,17 @@ pub enum LocalReply {
         pane: PaneId,
         id: String,
         change: Change,
+        /// The store the change was made in: chats on it follow.
+        store: PathBuf,
         /// Something the action could not finish that the user should know.
         notice: Option<String>,
     },
     /// A pin, unpin or delete did not go through: the note is as it was.
     NoteFailed {
         pane: PaneId,
+        id: String,
         change: Change,
+        store: PathBuf,
         reason: String,
     },
     Failed {
@@ -458,6 +462,7 @@ mod tests {
             pane: PaneId::FIRST,
             id: "n-1".into(),
             change,
+            store: "/r".into(),
             notice: None,
         };
         assert_eq!(changed(Change::Pinned).lines(), ["memory: note pinned"]);
@@ -471,6 +476,7 @@ mod tests {
             pane: PaneId::FIRST,
             id: "n-1".into(),
             change: Change::Deleted,
+            store: "/r".into(),
             notice: Some("its ledger entry could not be removed".into()),
         };
         assert_eq!(
@@ -483,6 +489,8 @@ mod tests {
     fn a_failed_pin_or_delete_says_the_action_and_why() {
         let failed = |change| LocalReply::NoteFailed {
             pane: PaneId::FIRST,
+            id: "n-1".into(),
+            store: "/r".into(),
             change,
             reason: "not a note of this machine".into(),
         };

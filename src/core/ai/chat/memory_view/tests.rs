@@ -349,7 +349,7 @@ fn the_prompt_names_the_note_and_is_cut_to_fit_the_width() {
     // n-c is first: "errors are typed".
     assert_eq!(
         view.confirm_prompt(80).as_deref(),
-        Some("delete \"errors are typed\"? y deletes, any key keeps")
+        Some("delete \"errors are typed\" (n-c)? y deletes, any key keeps")
     );
     for width in [60, 40] {
         let prompt = view.confirm_prompt(width).expect("still asks");
@@ -403,4 +403,41 @@ fn a_second_delete_of_a_note_already_on_its_way_is_not_asked() {
     view.clear_deleting();
     view.on_key(&key(KeyCode::Char('d')));
     assert!(view.confirm_prompt(80).is_some());
+}
+
+#[test]
+fn the_prompt_adds_the_short_id_when_there_is_room_and_cuts_the_head_first() {
+    let long = Loaded {
+        ..note(
+            "n-abcdef0123456789",
+            ".",
+            "decision",
+            "use Axum for every service",
+            1,
+        )
+    };
+    let mut view = MemoryView::new(&[long], None, NOW);
+    view.on_key(&key(KeyCode::Char('d')));
+    let wide = view.confirm_prompt(80).unwrap();
+    assert!(wide.contains("(n-abcd)"), "{wide}");
+    let mid = view.confirm_prompt(60).unwrap();
+    assert!(mid.contains("(n-abcd)") && mid.contains('…'), "{mid}");
+    assert!(mid.width() <= 60, "{mid}");
+    let narrow = view.confirm_prompt(40).unwrap();
+    assert!(!narrow.contains("(n-"), "no room for the id: {narrow}");
+}
+
+#[test]
+fn a_failed_delete_frees_only_its_own_note() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    for _ in 0..2 {
+        view.on_key(&key(KeyCode::Char('d')));
+        view.on_key(&key(KeyCode::Char('y')));
+        view.on_key(&key(KeyCode::Down));
+    }
+    assert_eq!(view.deleting().len(), 2);
+    let first = view.deleting()[0].clone();
+    let second = view.deleting()[1].clone();
+    view.forget_deleting(&first);
+    assert_eq!(view.deleting(), [second]);
 }
