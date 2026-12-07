@@ -806,3 +806,50 @@ fn a_chat_uses_an_engine_while_a_turn_or_a_side_run_is_on_it() {
     };
     assert!(state.uses_engine("ollama"), "a turn in flight");
 }
+
+// review of PR #918 -----------------------------------------------------------
+
+#[test]
+fn a_send_on_the_engine_drops_a_local_digest_and_the_cadence_stands() {
+    let mut state = on_local(Some(32_768), 600);
+    state.begin_digest(&local()).expect("run");
+    assert!(!state.stop_local_digest_on("vllm"), "another engine");
+    assert!(state.digest.running());
+    assert!(state.stop_local_digest_on("ollama"));
+    assert!(!state.digest.running());
+    assert!(systems(&state).is_empty(), "no line");
+    assert!(
+        state.begin_digest(&local()).is_some(),
+        "retried at next idle"
+    );
+}
+
+#[test]
+fn a_cloud_digest_is_not_dropped_by_a_send_on_its_engine() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.begin_digest(&cloud()).expect("run");
+    assert!(!state.stop_local_digest_on("claude"));
+    assert!(state.digest.running());
+}
+
+#[test]
+fn the_local_window_check_counts_two_characters_per_token_and_is_exact_at_the_edge() {
+    let mut probe = on_local(Some(1_000_000), 600);
+    let (_, request) = probe.begin_digest(&local()).expect("run");
+    let chars = request.messages[0].content.chars().count();
+    let need = (DIGEST_PROMPT.chars().count() + chars).div_ceil(2) + LOCAL_OUTPUT_TOKENS;
+    let mut exact = on_local(Some(need), 600);
+    assert!(exact.begin_digest(&local()).is_some(), "window == need");
+    let mut under = on_local(Some(need - 1), 600);
+    assert!(under.begin_digest(&local()).is_none(), "window < need");
+}
+
+#[test]
+fn a_cut_never_splits_a_multibyte_character() {
+    assert_eq!(cut_at_line("ééé\nééé", 4), "ééé");
+    assert_eq!(cut_at_line("ééé\nééé", 3), "ééé");
+    assert_eq!(cut_at_line("ééé\nééé", 2), "éé");
+    assert_eq!(cut_at_line("日本語", 2), "日本");
+}

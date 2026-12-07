@@ -9,7 +9,6 @@
 
 use super::{
     ChatState, Follow, Phase,
-    budget::estimate_tokens,
     compact::MESSAGE_CAP,
     engine::{
         Availability, ChatError, ChatMessage, ChatRequest, Finish, Role, StreamEvent, Tools,
@@ -38,7 +37,7 @@ pub const LOCAL_INPUT_CAP: usize = 6_000;
 /// The most bytes a digest answer may have on a local server.
 pub const LOCAL_OUTPUT_CAP: usize = 3_000;
 /// The tokens a local request leaves free for the answer.
-const LOCAL_OUTPUT_TOKENS: usize = 1_000;
+pub(super) const LOCAL_OUTPUT_TOKENS: usize = 1_000;
 
 /// Where a digest goes, which decides its budget.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -264,7 +263,9 @@ impl ChatState {
             self.say_not_saved("the model window is unknown".to_owned());
             return false;
         };
-        let need = estimate_tokens(DIGEST_PROMPT) + estimate_tokens(content) + LOCAL_OUTPUT_TOKENS;
+        // Worst case for a small model's tokenizer: two characters a token.
+        let chars = DIGEST_PROMPT.chars().count() + content.chars().count();
+        let need = chars.div_ceil(2) + LOCAL_OUTPUT_TOKENS;
         if need > window {
             self.say_not_saved("the digest does not fit the model window".to_owned());
         }
@@ -275,6 +276,16 @@ impl ChatState {
     pub fn uses_engine(&self, engine: &str) -> bool {
         let side = self.compaction_target().map(|(e, _)| e);
         (self.phase != Phase::Idle && self.in_flight_target().0 == engine) || side == Some(engine)
+    }
+
+    /// A send went to `engine`: a local digest of this chat on it is dropped
+    /// like a send drops it, so the user's turn never queues behind it. The
+    /// cadence stands and it is tried again at the next idle turn.
+    pub fn stop_local_digest_on(&mut self, engine: &str) -> bool {
+        let local = self.side_run.as_ref().is_some_and(|run| {
+            run.engine() == engine && mode_of(engine, run.model()) == Some(Mode::Local)
+        });
+        local && self.stop_digest()
     }
 
     /// The window in tokens of the engine the next digest goes to.

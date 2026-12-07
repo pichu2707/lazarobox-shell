@@ -357,3 +357,88 @@ fn a_rolling_summary_that_is_saved_blocks_digests() {
     summarized(&mut a, "- rolled");
     assert!(chat_of(&a).local_rolled());
 }
+
+/// A second chat pane next to the first one, ready to send.
+fn second_pane(a: &mut App) -> PaneId {
+    press(a, "c");
+    let second = a.focused();
+    assert_ne!(second, chat_id());
+    a.update(AppEvent::PromptReady(
+        second,
+        crate::core::ai::chat::prompts::Resolved {
+            text: "system".into(),
+            notices: Vec::new(),
+        },
+    ));
+    second
+}
+
+#[test]
+fn a_send_in_another_chat_drops_a_local_digest_on_the_same_server() {
+    let mut a = with_window(with_root(app("llamacpp", true)), "llamacpp", 16_384);
+    until_digest(&mut a);
+    assert!(chat_of(&a).uses_engine("llamacpp"));
+    let second = second_pane(&mut a);
+    a.chat_type(second, "hello");
+    let sent = a.update(plain(KeyCode::Enter));
+    assert!(sent.iter().any(|e| matches!(e, Effect::ChatSend { .. })));
+    assert!(
+        sent.contains(&Effect::ChatCompactCancel(chat_id())),
+        "{sent:?}"
+    );
+    assert!(!chat_of(&a).uses_engine("llamacpp"));
+    assert!(systems(&a).is_empty(), "no line for a drop");
+}
+
+#[test]
+fn a_send_in_another_chat_leaves_a_cloud_digest_alone() {
+    let mut a = with_root(app("claude", true));
+    until_digest(&mut a);
+    let second = second_pane(&mut a);
+    a.chat_type(second, "hello");
+    let sent = a.update(plain(KeyCode::Enter));
+    assert!(!sent.contains(&Effect::ChatCompactCancel(chat_id())));
+    assert!(chat_of(&a).uses_engine("claude"));
+}
+
+#[test]
+fn a_local_digest_waits_while_another_chat_streams_on_the_server() {
+    let mut a = with_window(with_root(app("llamacpp", true)), "llamacpp", 16_384);
+    exchange(&mut a, 600);
+    let second = second_pane(&mut a);
+    a.chat_type(second, "hello");
+    a.update(plain(KeyCode::Enter));
+    a.set_focus(chat_id());
+    let (end, _) = exchange(&mut a, 600);
+    assert_eq!(digest_of(&end), None);
+    assert_eq!(
+        systems(&a),
+        vec!["memory: summary not saved: the local server is busy".to_owned()]
+    );
+}
+
+#[test]
+fn the_window_of_an_ollama_model_is_its_own_held_to_the_cap() {
+    let mut a = app("ollama", true);
+    let ready = crate::core::ai::chat::engine::Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("m".into()),
+    };
+    assert_eq!(a.side_window(&ready), None, "unknown without a listing");
+    a.update(AppEvent::EnginesDetected(Detection {
+        engines: Vec::new(),
+        model_facts: vec![crate::core::ai::ModelFacts {
+            engine: "ollama",
+            name: "m".into(),
+            params: None,
+            digest: None,
+            tools: Default::default(),
+            window: Some(1_000_000),
+            cloud: false,
+        }],
+        ..Default::default()
+    }));
+    let cap = a.ai.ollama_options().num_ctx_cap;
+    assert!(cap < 1_000_000);
+    assert_eq!(a.side_window(&ready), Some(cap));
+}

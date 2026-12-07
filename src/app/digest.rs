@@ -50,7 +50,7 @@ impl App {
     }
 
     /// The window in tokens of the engine a digest goes to, as a send reads it.
-    fn side_window(&self, availability: &Availability) -> Option<usize> {
+    pub(super) fn side_window(&self, availability: &Availability) -> Option<usize> {
         let Availability::Ready { engine, model } = availability else {
             return None;
         };
@@ -87,5 +87,21 @@ impl App {
             })
             .map(|&id| Effect::ChatCompactCancel(id))
             .collect()
+    }
+
+    /// A turn of chat `id` goes to `engine`: the local digests of the other
+    /// chats on it stop, so the turn does not queue behind a background run.
+    pub(super) fn stop_digests_on(&mut self, id: PaneId, engine: &str) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for (&other, pane) in &mut self.panes {
+            if other != id
+                && pane
+                    .chat_mut()
+                    .is_some_and(|c| c.stop_local_digest_on(engine))
+            {
+                effects.push(Effect::ChatCompactCancel(other));
+            }
+        }
+        effects
     }
 }
