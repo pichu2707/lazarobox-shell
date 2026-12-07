@@ -12,9 +12,9 @@ use crate::core::ai::chat::{
 use crate::core::ai::memory::port::Reason;
 
 impl App {
-    /// Whether chat `id` has a memory view (note editor or summary draft) open.
+    /// Whether chat `id` has a memory view (note editor, summary draft or the `/memory` panel) open.
     pub(super) fn memory_view_open(&self, id: PaneId) -> bool {
-        self.note_editor_open(id) || self.summary_draft_open(id)
+        self.note_editor_open(id) || self.summary_draft_open(id) || self.memory_panel_open(id)
     }
 
     /// Whether chat `id` has its summary draft open.

@@ -197,6 +197,10 @@ pub struct ChatMemory {
     pub(super) local_root: Option<Root>,
     /// The notes of the project after the load screen.
     pub(super) local_notes: Vec<Loaded>,
+    /// The load of the project notes answered (or needs no answer).
+    pub(super) local_loaded: bool,
+    /// The load failed: the thread could not read the notes.
+    pub(super) local_failed: bool,
     /// The nonce of the load and the last turn's injection.
     pub(super) local: super::local_memory::LocalMemory,
     /// The topic the local summary note of this chat is upserted under.
@@ -237,6 +241,8 @@ impl ChatMemory {
             save_floor: 0,
             local_root: None,
             local_notes: Vec::new(),
+            local_loaded: false,
+            local_failed: false,
             local: Default::default(),
             local_topic: None,
             local_approved: false,
@@ -257,6 +263,22 @@ impl ChatState {
         self.memory.local.forget_refs();
         self.memory.local_root = root;
         self.memory.local_notes = notes;
+    }
+
+    /// Says whether the load of the notes has answered: asking again clears it.
+    pub fn set_local_loaded(&mut self, loaded: bool) {
+        self.memory.local_loaded = loaded;
+        self.memory.local_failed = false;
+    }
+
+    pub fn local_loaded(&self) -> bool {
+        self.memory.local_loaded
+    }
+
+    /// The load that was waiting failed: the panel says so instead of loading.
+    pub fn set_local_failed(&mut self) {
+        self.memory.local_loaded = true;
+        self.memory.local_failed = true;
     }
 
     pub fn local_approved(&self) -> bool {
@@ -695,6 +717,8 @@ impl ChatState {
         memory.ended = false;
         memory.local_root = None;
         memory.local_notes.clear();
+        memory.local_loaded = false;
+        memory.local_failed = false;
         memory.local = Default::default();
         memory.local_topic = None;
         memory.local_approved = false;

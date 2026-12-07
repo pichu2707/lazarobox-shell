@@ -156,6 +156,7 @@ impl<'a> ChatView<'a> {
         }
         if self.chat.list().is_some()
             || self.chat.cost().is_some()
+            || self.chat.memory_panel().is_some()
             || self.chat.applied_view().is_some()
         {
             return None;
@@ -385,6 +386,7 @@ impl ChatView<'_> {
             && self.chat.folder_picker().is_none()
             && self.chat.list().is_none()
             && self.chat.cost().is_none()
+            && self.chat.memory_panel().is_none()
             && self.chat.applied_view().is_none()
             && self.chat.note_editor().is_none()
             && self.chat.summary_draft().is_none()
@@ -408,6 +410,10 @@ impl ChatView<'_> {
         }
         if let Some(view) = self.chat.cost() {
             self.render_cost(view, area, buf);
+            return;
+        }
+        if let Some(view) = self.chat.memory_panel() {
+            self.render_memory_panel(view, area, buf);
             return;
         }
         if let Some(view) = self.chat.applied_view() {
@@ -524,6 +530,9 @@ mod guidance_tests;
 mod list;
 #[cfg(test)]
 mod list_tests;
+mod memory;
+#[cfg(test)]
+mod memory_panel_tests;
 #[cfg(test)]
 mod memory_tests;
 mod note;

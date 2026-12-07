@@ -101,8 +101,8 @@ fn warned() -> MenuState {
 
 // Spec (config-menu): Sections and items are data, Descriptor integrity.
 #[test]
-fn the_memory_descriptor_is_well_formed_and_closes_the_chat_tab() {
-    let memory = &CHAT_SECTION.items[CHAT_SECTION.items.len() - 1];
+fn the_memory_descriptor_is_well_formed_and_precedes_local_memory() {
+    let memory = &CHAT_SECTION.items[CHAT_SECTION.items.len() - 2];
     assert_eq!(memory.label, "Memory");
     let ItemKind::Draft(AiChoice {
         value: DraftValue::Flag(row),
@@ -114,7 +114,7 @@ fn the_memory_descriptor_is_well_formed_and_closes_the_chat_tab() {
     assert_eq!((row.table, row.key), ("ai.memory", "enabled"));
     assert_eq!(row.values, ["off", "on"]);
     let labels: Vec<_> = CHAT_SECTION.items.iter().map(|i| i.label).collect();
-    assert_eq!(labels, ["Profile", "Context", "Memory"]);
+    assert_eq!(labels, ["Profile", "Context", "Memory", "Local memory"]);
 }
 
 // Spec: Navigation, Task rows in order, Wrap.
@@ -122,10 +122,12 @@ fn the_memory_descriptor_is_well_formed_and_closes_the_chat_tab() {
 fn navigation_visits_memory_last_on_the_chat_tab_and_wraps() {
     let mut menu = fresh();
     menu.goto("Profile");
-    for label in ["Context", "Memory", "Profile"] {
+    for label in ["Context", "Memory", "Local memory", "Profile"] {
         press(&mut menu, KeyCode::Char('j'));
         assert_eq!(selected_label(&menu), label);
     }
+    press(&mut menu, KeyCode::Up);
+    assert_eq!(selected_label(&menu), "Local memory");
     press(&mut menu, KeyCode::Up);
     assert_eq!(selected_label(&menu), "Memory");
     press(&mut menu, KeyCode::Up);
@@ -497,4 +499,60 @@ fn y_accepts_at_the_smallest_size_that_fits() {
 #[test]
 fn an_unknown_terminal_size_counts_as_fitting() {
     assert!(warned().fits_warning());
+}
+
+// S2a: the `Local memory` row writes `ai.memory.local` and needs no warning.
+fn local_value(menu: &MenuState) -> String {
+    menu.all_rows(&Config::default())
+        .iter()
+        .find_map(|row| match row {
+            Row::Item {
+                label: "Local memory",
+                value,
+                ..
+            } => value.as_deref().map(str::to_owned),
+            _ => None,
+        })
+        .expect("a Local memory row")
+}
+
+#[test]
+fn local_memory_is_on_by_default_and_toggles_without_the_privacy_warning() {
+    let mut menu = fresh();
+    assert_eq!(local_value(&menu), "on");
+    menu.goto("Local memory");
+    press(&mut menu, KeyCode::Char('l'));
+    assert!(!menu.in_warning());
+    assert_eq!(local_value(&menu), "off");
+    assert!(!menu.ai_draft().memory.local);
+    press(&mut menu, KeyCode::Char('l'));
+    assert_eq!(local_value(&menu), "on");
+}
+
+#[test]
+fn local_memory_off_is_saved_as_only_the_local_key() {
+    let mut menu = fresh();
+    menu.goto("Local memory");
+    press(&mut menu, KeyCode::Char('l'));
+    let edits = menu.edits(&Config::default());
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(
+        (edits[0].table, edits[0].key, &*edits[0].value),
+        ("ai.memory", "local", "false")
+    );
+    assert!(edits[0].is_flag());
+}
+
+#[test]
+fn local_memory_does_not_depend_on_the_engram_acknowledgement() {
+    let mut menu = menu_with(MemoryConfig {
+        enabled: false,
+        acknowledged: false,
+        ..ACKED
+    });
+    menu.goto("Local memory");
+    press(&mut menu, KeyCode::Char('l'));
+    assert_eq!(local_value(&menu), "off");
+    let memory = menu.ai_draft().memory;
+    assert!(!memory.enabled && !memory.acknowledged);
 }

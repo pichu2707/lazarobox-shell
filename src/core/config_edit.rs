@@ -1029,6 +1029,16 @@ other = 1
     }
 
     #[test]
+    fn the_local_flag_is_written_as_a_boolean_and_read_back() {
+        let out = apply_edit(Some("[ai.memory]\nport = 8123\n"), &[flag("local", false)]).unwrap();
+        assert_eq!(out, "[ai.memory]\nport = 8123\nlocal = false\n");
+        let (memory, notice) = memory_of(&out);
+        assert!(!memory.local, "{out:?}");
+        assert_eq!(notice, None, "{out:?}");
+        assert!(flag("local", true).is_flag());
+    }
+
+    #[test]
     fn turning_memory_off_keeps_the_acknowledgement() {
         let existing = "[ai.memory]\nenabled = true\nacknowledged = true\n";
         let out = apply_edit(Some(existing), &[flag("enabled", false)]).unwrap();

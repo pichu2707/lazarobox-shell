@@ -1,0 +1,12 @@
+---
+source: src/ui/components/chat/memory_panel_tests.rs
+expression: "text(&draw(&chat_with(notes()), 80, 8))"
+---
+Project memory · 3 notes
+★  pattern · src/api  Errors are typed.  (9 days old, this machine)
+   decision · src/api  Use Axum for the api, with t…  (3 days old, this machine)
+   bugfix · web  The web build needs node 20.  (1 day old, this machine)
+
+
+
+↑↓ move · Enter expand · Esc close

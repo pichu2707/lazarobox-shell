@@ -159,7 +159,7 @@ const TOOLS_ORDER: [&str; 10] = [
     "Orchestrator",
 ];
 
-const CHAT_ORDER: [&str; 3] = ["Profile", "Context", "Memory"];
+const CHAT_ORDER: [&str; 4] = ["Profile", "Context", "Memory", "Local memory"];
 
 // Spec: Descriptor integrity, Sections and items are data.
 #[test]
@@ -383,6 +383,7 @@ fn the_ai_section_lists_the_task_rows_and_the_static_rows_with_their_values() {
             "Profile=programmer",
             "Context=on",
             "Memory=off",
+            "Local memory=on",
         ]
     );
     assert_eq!(

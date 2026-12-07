@@ -169,7 +169,7 @@ The summary key (see modal-input) behaves as before for engram: in a conversatio
 ## ADDED Requirements
 
 ### Requirement: Memory view and `/memory why` command [S1, S2]
-The chat MUST accept `/memory why` (see memory-retrieval) in S1, and `/memory` (the panel to see, pin and delete notes, see project-memory-store) in S2. Both are display-only: never sent to the model, never stored as messages. With local memory off, `/memory` MUST show `Memory is off; set local = true under [ai.memory] in config.toml`.
+The chat MUST accept `/memory why` (see memory-retrieval) in S1, and `/memory` (the panel to see, pin and delete notes, see project-memory-store) in S2. Both are display-only: never sent to the model, never stored as messages. With local memory off, `/memory` MUST show `Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)`.
 
 #### Scenario: Command is not a message [auto]
 - GIVEN an idle chat

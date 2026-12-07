@@ -372,6 +372,9 @@ impl App {
         if self.cost_open(id) {
             return self.on_cost_key(id, &key);
         }
+        if self.memory_panel_open(id) {
+            return self.on_memory_key(id, &key);
+        }
         if self.applied_open(id) {
             return self.on_applied_key(id, &key, repeat);
         }
@@ -447,7 +450,11 @@ impl App {
             return;
         }
         // The list and the cost view take keys only: a paste is not one.
-        if self.list_open(id) || self.cost_open(id) || self.applied_open(id) {
+        if self.list_open(id)
+            || self.cost_open(id)
+            || self.applied_open(id)
+            || self.memory_panel_open(id)
+        {
             return;
         }
         if self.note_editor_open(id) {

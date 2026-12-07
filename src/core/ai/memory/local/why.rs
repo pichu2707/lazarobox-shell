@@ -97,7 +97,8 @@ fn row(pick: &Pick, notes: &[Loaded], now: i64) -> String {
     row
 }
 
-fn age(updated: i64, now: i64) -> String {
+/// How old a note is, in whole days.
+pub fn age(updated: i64, now: i64) -> String {
     match now.saturating_sub(updated).max(0) / 86_400 {
         0 => "today".to_owned(),
         1 => "1 day old".to_owned(),

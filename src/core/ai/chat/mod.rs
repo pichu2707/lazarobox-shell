@@ -32,6 +32,7 @@ pub mod leaked_thinking;
 pub mod list;
 mod local_memory;
 pub mod memory;
+pub mod memory_view;
 pub mod model_profiles;
 pub mod next_step;
 pub mod note;
@@ -530,6 +531,8 @@ pub struct ChatState {
     usage_config: crate::core::ai::config::UsageConfig,
     /// The `/cost` overlay, while it is shown over the conversation.
     cost: Option<cost_view::CostView>,
+    /// The `/memory` panel, while it is shown over the conversation.
+    memory_panel: Option<memory_view::MemoryView>,
     /// What this pane used, kept in memory for the `this session` line of `/cost`.
     session_usage: usage_view::Session,
     /// Usage of ended runs the store has not been told about yet.
@@ -727,6 +730,7 @@ impl ChatState {
             turn_usage: None,
             usage_config: crate::core::ai::config::UsageConfig::default(),
             cost: None,
+            memory_panel: None,
             session_usage: usage_view::Session::default(),
             usage_outbox: Vec::new(),
             side_run: None,
@@ -1708,6 +1712,7 @@ impl ChatState {
             && self.folder_picker().is_none()
             && self.list().is_none()
             && self.cost().is_none()
+            && self.memory_panel().is_none()
             && self.applied_view().is_none()
             && self.note_editor().is_none()
             && self.summary_draft().is_none()

@@ -9,7 +9,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use super::{ChatState, Entry, adapters, memory::MemoryLine};
+use super::{
+    ChatState, Entry, adapters,
+    memory::MemoryLine,
+    memory_view::{LOADING, MemoryView, NO_PROJECT, UNAVAILABLE},
+};
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
@@ -39,6 +43,35 @@ impl LocalMemory {
 }
 
 impl ChatState {
+    /// The `/memory` panel, while it is shown.
+    pub fn memory_panel(&self) -> Option<&MemoryView> {
+        self.memory_panel.as_ref()
+    }
+
+    pub fn memory_panel_mut(&mut self) -> Option<&mut MemoryView> {
+        self.memory_panel.as_mut()
+    }
+
+    /// Shows the panel of the notes this chat holds, those of its own folder
+    /// first.
+    pub fn open_memory_panel(&mut self, now: i64) {
+        let area = self.memory.local_root.as_ref().map(|r| r.area.clone());
+        let view = MemoryView::new(&self.memory.local_notes, area.as_deref(), now);
+        self.memory_panel = Some(if !self.memory.local_loaded {
+            view.with_empty(LOADING)
+        } else if self.memory.local_failed {
+            view.with_empty(UNAVAILABLE)
+        } else if self.memory.local_root.is_none() {
+            view.with_empty(NO_PROJECT)
+        } else {
+            view
+        });
+    }
+
+    pub fn close_memory_panel(&mut self) {
+        self.memory_panel = None;
+    }
+
     /// Keeps the nonce of the load whose notes this chat holds.
     pub fn set_local_nonce(&mut self, nonce: String) {
         self.memory.local.nonce = nonce;

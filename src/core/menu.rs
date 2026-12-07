@@ -724,7 +724,7 @@ pub static TOOLS_SECTION: Section = Section {
     ],
 };
 
-/// The Chat tab: `Profile`, `Context` and `Memory`.
+/// The Chat tab: `Profile`, `Context`, `Memory` and `Local memory`.
 pub static CHAT_SECTION: Section = Section {
     title: "Chat",
     items: &[
@@ -782,6 +782,23 @@ pub static CHAT_SECTION: Section = Section {
                     set: |c, on| c.memory.acknowledged = on,
                     warn: true,
                 }),
+            }),
+        },
+        Item {
+            label: "Local memory",
+            kind: ItemKind::Draft(AiChoice {
+                value: DraftValue::Flag(Choice {
+                    table: MEMORY_TABLE,
+                    key: "local",
+                    values: &["off", "on"],
+                    get: |c| usize::from(c.memory.local),
+                    set: |c, i| c.memory.local = i == 1,
+                }),
+                rank: 35,
+                caution: false,
+                badge: None,
+                test: false,
+                second: None,
             }),
         },
     ],
