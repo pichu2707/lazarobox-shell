@@ -162,13 +162,13 @@ On a possible conflict the user is asked in the existing confirm-prompt pattern:
 
 ### D10 Cleanup (S2)
 
-Cleanup runs on load and from the panel. It deletes only own notes and never pinned or foreign ones, because deleting foreign files would dirty a shared repo. The line is `memory: cleaned up N notes (x duplicates, y replaced, z stale)`.
+Cleanup runs on key `x` in the panel only, with confirmation (`clean up duplicates and stale notes? y cleans, any key keeps`; a plain `y` proceeds, any other key says `memory: cleanup cancelled`). It never runs on load: a load stays read-only, and a run with a line at every chat open would be noise. It deletes only own notes and never pinned or foreign ones, because deleting foreign files would dirty a shared repo, and it follows the same ledger, lock and path rules as a delete. The line is `memory cleanup: removed N notes` (singular for 1, also with 0), with `(...)` for what could not be finished or for a capped listing (`only the first N notes were checked`).
 
 It removes:
 
-- exact duplicates (normalized text, kind and area): the newest is kept;
-- superseded notes older than 30 days: the trace survives in `supersedes.head`;
-- stale notes older than 30 days: every ref is gone and the area path is gone.
+- duplicates (text with spacing normalized, same kind and area): the newest is kept, and a note of origin `user` is kept over the others;
+- stale notes older than 30 days: the area path and every ref are *definitely gone*, never a user note. A path is definitely gone only when walking it from a root meets `NotFound` on a real folder; a link, a permission or IO error, or anything unsure counts as not gone. It must be gone under the store and under the work root of the acting chat (a linked worktree or a sparse checkout may hold it);
+- superseded notes older than 30 days: the trace survives in `supersedes.head`. Deferred to S4b, because no note carries `supersedes` or `replaced_by` until conflicts exist.
 
 ### D11 Panel `/memory` (S2)
 

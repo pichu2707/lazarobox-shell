@@ -373,13 +373,13 @@ fn the_prompt_names_the_note_and_is_cut_to_fit_the_width() {
 fn a_rebuilt_panel_keeps_the_note_or_the_neighbour() {
     let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
     // Order: n-c, n-a, n-b.
-    view.restore(Some("n-b"), 0, Vec::new());
+    view.restore(Some("n-b"), 0, Vec::new(), Carry::default());
     assert_eq!(view.selected_id(), Some("n-b"));
-    view.restore(Some("n-gone"), 1, Vec::new());
+    view.restore(Some("n-gone"), 1, Vec::new(), Carry::default());
     assert_eq!(view.selected_id(), Some("n-a"));
-    view.restore(Some("n-gone"), 9, Vec::new());
+    view.restore(Some("n-gone"), 9, Vec::new(), Carry::default());
     assert_eq!(view.selected_id(), Some("n-b"), "clamped");
-    view.restore(None, 0, vec!["n-a".into()]);
+    view.restore(None, 0, vec!["n-a".into()], Carry::default());
     assert_eq!(view.deleting(), ["n-a"]);
 }
 
@@ -518,7 +518,13 @@ fn control_chords_are_not_text_and_ctrl_c_does_not_close() {
 #[test]
 fn x_asks_for_a_cleanup_and_c_with_no_notes_still_opens_the_editor() {
     let mut view = MemoryView::new(&three(), None, NOW);
-    assert_eq!(view.on_key(&key(KeyCode::Char('x'))), MemoryKey::Cleanup);
+    assert_eq!(view.on_key(&key(KeyCode::Char('x'))), MemoryKey::Handled);
+    assert_eq!(
+        view.confirm_prompt(80).as_deref(),
+        Some("clean up duplicates and stale notes? y cleans, any key keeps")
+    );
+    assert_eq!(view.on_key(&key(KeyCode::Char('y'))), MemoryKey::Cleanup);
+    assert_eq!(view.confirm_prompt(80), None);
     let mut empty = MemoryView::new(&[], None, NOW);
     empty.on_key(&key(KeyCode::Char('c')));
     assert!(empty.draft().is_some());
@@ -540,4 +546,77 @@ fn the_editor_holds_up_to_twice_the_note_cap() {
         view.on_key(&key(KeyCode::Char('a')));
     }
     assert_eq!(view.draft().unwrap().len(), 2 * TEXT_CAP);
+}
+
+#[test]
+fn any_other_key_declines_the_cleanup_and_does_nothing_else() {
+    for code in [
+        KeyCode::Esc,
+        KeyCode::Char('n'),
+        KeyCode::Enter,
+        KeyCode::Char('x'),
+    ] {
+        let mut view = MemoryView::new(&three(), None, NOW);
+        view.on_key(&key(KeyCode::Char('x')));
+        assert_eq!(
+            view.on_key(&key(code)),
+            MemoryKey::CleanupDeclined,
+            "{code:?}"
+        );
+        assert_eq!(view.confirm_prompt(80), None);
+        assert!(view.draft().is_none());
+    }
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('x')));
+    let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+    assert_eq!(
+        view.on_key(&ctrl_y),
+        MemoryKey::CleanupDeclined,
+        "only a plain y"
+    );
+}
+
+#[test]
+fn ctrl_c_in_the_editor_says_it_is_not_a_cancel_and_altgr_chars_are_text() {
+    let mut view = MemoryView::new(&three(), None, NOW);
+    view.on_key(&key(KeyCode::Char('c')));
+    view.on_key(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(view.note(), Some(CLOSE_FIRST));
+    assert!(view.draft().is_some());
+    // AltGr arrives as Ctrl+Alt: `@` on a Spanish layout.
+    let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    view.on_key(&KeyEvent::new(KeyCode::Char('@'), altgr));
+    assert_eq!(view.draft().unwrap().text(), "@");
+    assert_eq!(view.note(), None);
+}
+
+#[test]
+fn a_rebuilt_panel_keeps_the_editor_and_the_pending_questions() {
+    let mut old = MemoryView::new(&three(), None, NOW);
+    old.on_key(&key(KeyCode::Char('c')));
+    typed(&mut old, "half a note");
+    let carry = old.carry();
+    let mut fresh = MemoryView::new(&three(), None, NOW);
+    fresh.restore(None, 0, Vec::new(), carry);
+    assert_eq!(fresh.draft().unwrap().text(), "half a note");
+
+    let mut old = MemoryView::new(&three(), None, NOW);
+    old.on_key(&key(KeyCode::Char('x')));
+    let mut fresh = MemoryView::new(&three(), None, NOW);
+    fresh.restore(None, 0, Vec::new(), old.carry());
+    assert!(fresh.confirm_prompt(80).is_some());
+
+    // A delete prompt for a note that is gone is dropped, not kept hidden.
+    let mut old = MemoryView::new(&three(), None, NOW);
+    old.on_key(&key(KeyCode::Char('d')));
+    let gone: Vec<Loaded> = three().into_iter().skip(1).collect();
+    let id = old.selected_id().unwrap().to_owned();
+    let gone: Vec<Loaded> = gone.into_iter().filter(|l| l.note.id != id).collect();
+    let mut fresh = MemoryView::new(&gone, None, NOW);
+    fresh.restore(None, 0, Vec::new(), old.carry());
+    assert_eq!(
+        fresh.on_key(&key(KeyCode::Char('j'))),
+        MemoryKey::Handled,
+        "no hidden prompt"
+    );
 }

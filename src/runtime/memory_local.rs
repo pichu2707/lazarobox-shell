@@ -11,7 +11,7 @@ use std::{
         io::AsRawFd,
     },
     panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc,
@@ -23,7 +23,6 @@ use super::{
     bounded_read::{ReadError, read_regular},
     workspace,
 };
-use crate::core::ai::chat::local_memory::ref_is_there;
 use crate::core::{
     ai::memory::local::{
         NOTES_DIR, STORE_DIR,
@@ -172,7 +171,7 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
         ),
         LocalCmd::Delete { pane, root, id } => act_on(data, pane, &root, id, Change::Deleted),
-        LocalCmd::Cleanup { pane, root } => match clean_up(data, &root) {
+        LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
             Ok((removed, notice)) => LocalReply::Cleaned {
                 pane,
                 store: root.store,
@@ -506,7 +505,12 @@ fn change_note(
 /// same lock, ledger and path rules as a delete: only a note the ledger
 /// vouches for, in a file named by its own id, is touched. Returns the ids
 /// removed and a notice for what could not be finished.
-fn clean_up(data: Option<&Path>, root: &Root) -> Result<(Vec<String>, Option<String>), String> {
+fn clean_up(
+    data: Option<&Path>,
+    home: Option<&Path>,
+    root: &Root,
+    cwd: &str,
+) -> Result<(Vec<String>, Option<String>), String> {
     let data = data.ok_or("private data folder unavailable")?;
     let io = |e: io::Error| e.to_string();
     private_dir(&data.join("memory")).map_err(io)?;
@@ -514,7 +518,8 @@ fn clean_up(data: Option<&Path>, root: &Root) -> Result<(Vec<String>, Option<Str
     let ledger_file = ledger_path(data, &root.store);
     let mut ledger = read_ledger(&ledger_file)
         .map_err(|_| "the private ledger is damaged or newer; it was left as it is")?;
-    let (files, _) = note_files(&root.store).map_err(io)?;
+    let (files, seen) = note_files(&root.store).map_err(io)?;
+    let checked = files.len();
     let mine: Vec<(PathBuf, LocalNote)> = files
         .into_iter()
         .filter(|file| fs::symlink_metadata(file).is_ok_and(|m| m.is_file()))
@@ -528,8 +533,16 @@ fn clean_up(data: Option<&Path>, root: &Root) -> Result<(Vec<String>, Option<Str
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let notes: Vec<LocalNote> = mine.iter().map(|(_, note)| note.clone()).collect();
-    let exists = |path: &str| ref_is_there(&root.store, path);
-    let doomed: Vec<String> = cleanup::plan(&notes, now, &exists)
+    // A path is gone only where it is gone under the store and under the work
+    // root of the chat (a linked worktree or a sparse checkout may hold it).
+    let mut roots = vec![root.store.clone()];
+    if let Some((_, work)) = workspace::memory_root(Path::new(cwd), home)
+        && work != root.store
+    {
+        roots.push(work);
+    }
+    let gone = |path: &str| roots.iter().all(|r| definitely_gone(r, path));
+    let doomed: Vec<String> = cleanup::plan(&notes, now, &gone)
         .into_iter()
         .map(|(id, _)| id)
         .collect();
@@ -541,6 +554,9 @@ fn clean_up(data: Option<&Path>, root: &Root) -> Result<(Vec<String>, Option<Str
         }
     }
     let mut notice = Vec::new();
+    if seen > checked {
+        notice.push(format!("only the first {checked} notes were checked"));
+    }
     if stuck > 0 {
         notice.push(format!("{stuck} could not be removed"));
     }
@@ -551,6 +567,31 @@ fn clean_up(data: Option<&Path>, root: &Root) -> Result<(Vec<String>, Option<Str
         }
     }
     Ok((removed, (!notice.is_empty()).then(|| notice.join("; "))))
+}
+
+/// Whether `path` (relative to `root`) is certainly not there: every step of
+/// the walk from `root` is a real folder until one says `NotFound`. A link, a
+/// permission or IO error, a file where a folder should be, or a path that
+/// does not stay inside `root` is unsure, which counts as not gone. A delete
+/// rests on this, so it never takes "cannot tell" for "gone".
+fn definitely_gone(root: &Path, path: &str) -> bool {
+    let parts: Vec<Component> = Path::new(path)
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    if parts.is_empty() || !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let mut at = root.to_owned();
+    for part in parts {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            Ok(meta) if meta.is_dir() => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The note of this machine under `topic`, if one was saved: the upsert key.
@@ -1777,6 +1818,7 @@ mod tests {
             LocalCmd::Cleanup {
                 pane: PANE,
                 root: rig.root(),
+                cwd: rig.repo.to_string_lossy().into_owned(),
             },
         )
     }
@@ -1793,7 +1835,7 @@ mod tests {
 
     fn old_in(rig: &Rig, id: &str, area: &str) {
         edit_note(rig, id, true, |n| {
-            (n.updated, n.area) = (1, area.to_owned())
+            (n.updated, n.area, n.origin) = (1, area.to_owned(), Origin::Model)
         });
     }
 
@@ -1801,6 +1843,8 @@ mod tests {
     fn a_cleanup_removes_duplicates_and_stale_notes_and_nothing_else() {
         let rig = Rig::new();
         let (first, newest) = (saved_id(&rig, "use Axum"), saved_id(&rig, "use Axum"));
+        edit_note(&rig, &first, true, |n| n.origin = Origin::Model);
+        edit_note(&rig, &newest, true, |n| n.origin = Origin::Model);
         edit_note(&rig, &first, true, |n| n.updated = 1);
         let stale = saved_id(&rig, "old thing");
         old_in(&rig, &stale, "gone");
@@ -1817,7 +1861,7 @@ mod tests {
         let mut want = vec![first.clone(), stale.clone()];
         want.sort();
         assert_eq!(removed(reply.clone()), want);
-        assert_eq!(reply.lines(), ["memory: cleanup: removed 2 notes"]);
+        assert_eq!(reply.lines(), ["memory cleanup: removed 2 notes"]);
         for gone in [&first, &stale] {
             assert!(!rig.notes_dir().join(format!("{gone}.json")).exists());
         }
@@ -1838,7 +1882,7 @@ mod tests {
         let rig = Rig::new();
         saved_id(&rig, "fresh");
         let reply = clean(&rig);
-        assert_eq!(reply.lines(), ["memory: cleanup: removed 0 notes"]);
+        assert_eq!(reply.lines(), ["memory cleanup: removed 0 notes"]);
         assert_eq!(removed(reply), Vec::<String>::new());
         assert_eq!(rig.counts(), (1, 0, 0, 0));
     }
@@ -1878,6 +1922,121 @@ mod tests {
         fs::copy(rig.notes_dir().join(format!("{id}.json")), &copy).unwrap();
         assert_eq!(removed(clean(&rig)), [id]);
         assert!(copy.exists());
+    }
+
+    fn clean_in(rig: &Rig, cwd: &Path) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Cleanup {
+                pane: PANE,
+                root: rig.root(),
+                cwd: cwd.to_string_lossy().into_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_path_is_gone_only_when_every_step_says_not_found() {
+        let rig = Rig::new();
+        let root = &rig.repo;
+        fs::create_dir_all(root.join("real/dir")).unwrap();
+        fs::write(root.join("real/file"), "").unwrap();
+        assert!(definitely_gone(root, "missing/x.rs"));
+        assert!(definitely_gone(root, "real/nope.rs"));
+        assert!(!definitely_gone(root, "real/dir"), "it is there");
+        assert!(
+            !definitely_gone(root, "real/file/below"),
+            "a file is no folder: unsure"
+        );
+        assert!(!definitely_gone(root, ".."), "outside the root: unsure");
+        assert!(!definitely_gone(root, "/etc"), "absolute: unsure");
+        assert!(!definitely_gone(root, ""), "nothing named: unsure");
+    }
+
+    #[test]
+    fn a_link_makes_a_path_unsure() {
+        let rig = Rig::new();
+        let out = rig._tmp.path().join("outside");
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, rig.repo.join("link")).unwrap();
+        assert!(!definitely_gone(&rig.repo, "link"));
+        assert!(
+            !definitely_gone(&rig.repo, "link/missing.rs"),
+            "below a link"
+        );
+        std::os::unix::fs::symlink("nowhere", rig.repo.join("dangling")).unwrap();
+        assert!(!definitely_gone(&rig.repo, "dangling"));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_makes_a_path_unsure() {
+        if is_root() {
+            return;
+        }
+        let rig = Rig::new();
+        let locked = rig.repo.join("locked");
+        fs::create_dir_all(locked.join("in")).unwrap();
+        with_mode(&locked, 0o000, || {
+            assert!(!definitely_gone(&rig.repo, "locked/in/x.rs"));
+        });
+    }
+
+    #[test]
+    fn an_old_note_whose_area_is_a_link_out_of_the_project_is_kept() {
+        let rig = Rig::new();
+        let out = rig._tmp.path().join("outside");
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, rig.repo.join("shared")).unwrap();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "shared");
+        assert!(removed(clean(&rig)).is_empty());
+    }
+
+    #[test]
+    fn a_path_that_exists_only_in_the_work_root_keeps_the_note() {
+        let rig = Rig::new();
+        let wt = rig.linked_worktree();
+        fs::write(wt.join("a/only_here.rs"), "").unwrap();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "a");
+        edit_note(&rig, &id, true, |n| {
+            n.refs = vec!["a/only_here.rs".to_owned()]
+        });
+        assert!(removed(clean_in(&rig, &wt.join("a"))).is_empty());
+        // From the main checkout alone the same note is gone for good.
+        assert_eq!(removed(clean(&rig)), [id]);
+    }
+
+    #[test]
+    fn user_notes_are_never_stale_and_win_a_duplicate_group() {
+        let rig = Rig::new();
+        let mine = saved_id(&rig, "mine");
+        old_in(&rig, &mine, "gone");
+        edit_note(&rig, &mine, true, |n| n.origin = Origin::User);
+        let (a, b) = (saved_id(&rig, "same"), saved_id(&rig, "same"));
+        edit_note(&rig, &a, true, |n| n.updated = 1);
+        edit_note(&rig, &b, true, |n| n.origin = Origin::Model);
+        assert_eq!(removed(clean(&rig)), [b]);
+        assert!(rig.notes_dir().join(format!("{mine}.json")).exists());
+        assert!(rig.notes_dir().join(format!("{a}.json")).exists());
+    }
+
+    #[test]
+    fn a_capped_listing_says_how_many_notes_were_checked() {
+        let rig = Rig::new();
+        rig.save("one");
+        let notes = rig.notes_dir();
+        for i in 0..=MAX_NOTES {
+            fs::write(notes.join(format!("z{i:05}.json")), "{").unwrap();
+        }
+        let line = clean(&rig).lines().remove(0);
+        assert_eq!(
+            line,
+            format!(
+                "memory cleanup: removed 0 notes (only the first {MAX_NOTES} notes were checked)"
+            )
+        );
     }
 
     #[test]

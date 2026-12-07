@@ -5,7 +5,7 @@
 use super::*;
 use crate::core::ai::chat::{folder::MemoryArg, memory_view::MemoryKey};
 use crate::core::ai::memory::local::{
-    note::{CUT_LINE, NewNote, Origin},
+    note::{NewNote, Origin},
     port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE, Root},
     screen::{masked, screen, screen_loaded},
 };
@@ -23,6 +23,9 @@ const USAGE_LINE: &str = "usage: /memory or /memory why";
 const KEPT_LINE: &str = "memory: note kept";
 
 /// The line after the user left the note editor without a note.
+/// The line after a cleanup the user declined.
+const CLEANUP_DECLINED_LINE: &str = "memory: cleanup cancelled";
+
 const DROPPED_LINE: &str = "memory: note not added";
 
 /// What a pin or delete says with no project to write to.
@@ -40,10 +43,8 @@ fn user_note(chat: &mut ChatState, pane: PaneId, root: Root, text: &str) -> Opti
             return None;
         }
     };
-    if note.cut {
-        chat.push_system(CUT_LINE);
-        note.cut = false;
-    }
+    // `note.cut` stays set: the thread says `note cut to 1000 characters` with
+    // the answer, so the line comes only when the note is really saved.
     match screen(&note.text, Origin::User.cap()) {
         Err(refusal) => {
             chat.push_system(refusal.line());
@@ -158,11 +159,25 @@ impl App {
                 chat.push_system(NO_PROJECT_LINE);
                 None
             }
+            (Some(MemoryKey::CleanupDeclined), _) => {
+                chat.push_system(CLEANUP_DECLINED_LINE);
+                None
+            }
             (Some(MemoryKey::Dropped), _) => {
                 chat.push_system(DROPPED_LINE);
                 None
             }
-            (Some(MemoryKey::Cleanup), Some(root)) => Some(LocalCmd::Cleanup { pane: id, root }),
+            (Some(MemoryKey::Cleanup), Some(root)) => {
+                let cwd = chat.origin_cwd().map(|p| p.to_string_lossy().into_owned());
+                if cwd.is_none() {
+                    chat.push_system(NO_PROJECT_LINE);
+                }
+                cwd.map(|cwd| LocalCmd::Cleanup {
+                    pane: id,
+                    root,
+                    cwd,
+                })
+            }
             (Some(MemoryKey::Create(text)), Some(root)) => user_note(chat, id, root, &text),
             (Some(MemoryKey::Cleanup | MemoryKey::Create(_)), None) => {
                 chat.push_system(NO_PROJECT_LINE);

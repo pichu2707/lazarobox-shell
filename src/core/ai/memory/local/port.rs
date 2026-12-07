@@ -55,7 +55,13 @@ pub enum LocalCmd {
         id: String,
     },
     /// Remove the duplicate and stale notes of this machine (D10).
-    Cleanup { pane: PaneId, root: Root },
+    /// `cwd` is the chat folder: its work root, next to the store, is a place a
+    /// path may still be.
+    Cleanup {
+        pane: PaneId,
+        root: Root,
+        cwd: String,
+    },
 }
 
 /// What a panel action did to a note.

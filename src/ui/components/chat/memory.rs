@@ -61,6 +61,15 @@ impl ChatView<'_> {
         }
         let last = area.height.saturating_sub(1).max(1);
         if let Some(draft) = view.draft() {
+            // What the last key could not do shows just above the editor.
+            if let Some(note) = view.note() {
+                put(
+                    buf,
+                    last.saturating_sub(1),
+                    note,
+                    base.fg(theme.warning_orange),
+                );
+            }
             let room = usize::from(area.width).saturating_sub(2);
             let (shown, col) = draft.window(room);
             put(

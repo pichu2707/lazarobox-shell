@@ -57,6 +57,15 @@ pub struct NoteRow {
     age: String,
 }
 
+/// What a rebuilt panel takes over from the one it replaces: the note being
+/// written and the questions waiting for a key.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Carry {
+    draft: Option<Composer>,
+    confirm: Option<String>,
+    confirm_clean: bool,
+}
+
 /// What a key asks of the app.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MemoryKey {
@@ -75,8 +84,10 @@ pub enum MemoryKey {
     Create(String),
     /// The user left the editor without a note.
     Dropped,
-    /// Remove the duplicate and stale notes.
+    /// Remove the duplicate and stale notes: the user confirmed.
     Cleanup,
+    /// The user declined the cleanup.
+    CleanupDeclined,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -90,6 +101,8 @@ pub struct MemoryView {
     note: Option<&'static str>,
     /// The note a `d` asked about, until the next key answers.
     confirm: Option<String>,
+    /// A cleanup was asked and waits for its `y`.
+    confirm_clean: bool,
     /// Notes whose delete was sent and has not been answered.
     deleting: Vec<String>,
     /// What the list says when it has no row.
@@ -154,12 +167,22 @@ impl MemoryView {
             deleting: Vec::new(),
             empty: NO_NOTES,
             draft: None,
+            confirm_clean: false,
         }
     }
 
     /// The id of the selected note.
     pub fn selected_id(&self) -> Option<&str> {
         self.rows.get(self.selected).map(|r| r.id.as_str())
+    }
+
+    /// What a rebuilt panel keeps of this one.
+    pub fn carry(&self) -> Carry {
+        Carry {
+            draft: self.draft.clone(),
+            confirm: self.confirm.clone(),
+            confirm_clean: self.confirm_clean,
+        }
     }
 
     /// The notes whose delete has not been answered.
@@ -170,11 +193,17 @@ impl MemoryView {
     /// Puts a rebuilt panel back where it was: on the note `id` when it is
     /// still listed, else on the row at `index` (the neighbour of a deleted
     /// note), kept inside the list.
-    pub fn restore(&mut self, id: Option<&str>, index: usize, deleting: Vec<String>) {
+    pub fn restore(&mut self, id: Option<&str>, index: usize, deleting: Vec<String>, carry: Carry) {
         self.selected = id
             .and_then(|id| self.rows.iter().position(|r| r.id == id))
             .unwrap_or_else(|| index.min(self.rows.len().saturating_sub(1)));
         self.deleting = deleting;
+        self.draft = carry.draft;
+        self.confirm_clean = carry.confirm_clean;
+        // A question about a note that is gone has nothing to ask.
+        self.confirm = carry
+            .confirm
+            .filter(|id| self.rows.iter().any(|r| r.id == *id));
     }
 
     /// No delete is on its way any more (the thread failed as a whole).
@@ -190,6 +219,9 @@ impl MemoryView {
     /// The question of a pending delete in at most `width` columns, naming
     /// the note by the head of its text.
     pub fn confirm_prompt(&self, width: usize) -> Option<String> {
+        if self.confirm_clean {
+            return Some("clean up duplicates and stale notes? y cleans, any key keeps".to_owned());
+        }
         let id = self.confirm.as_deref()?;
         let row = self.rows.iter().find(|r| r.id == id)?;
         let (front, tail) = ("delete \"", "\"? y deletes, any key keeps");
@@ -329,6 +361,16 @@ impl MemoryView {
         if self.draft.is_some() {
             return self.on_draft_key(key);
         }
+        if self.confirm_clean {
+            self.confirm_clean = false;
+            let yes =
+                key.code == KeyCode::Char('y') && !key.modifiers.contains(KeyModifiers::CONTROL);
+            return if yes {
+                MemoryKey::Cleanup
+            } else {
+                MemoryKey::CleanupDeclined
+            };
+        }
         if let Some(id) = self.confirm.take() {
             // Only a plain `y` deletes; anything else, even Esc, keeps the
             // note and does nothing more.
@@ -362,7 +404,7 @@ impl MemoryView {
                 };
             }
             KeyCode::Char('c') => self.draft = Some(Composer::with_cap(DRAFT_CAP)),
-            KeyCode::Char('x') => return MemoryKey::Cleanup,
+            KeyCode::Char('x') => self.confirm_clean = true,
             KeyCode::Char('p') => match self.rows.get(self.selected) {
                 Some(row) => {
                     return MemoryKey::Pin {
@@ -389,9 +431,9 @@ impl MemoryView {
         let Some(draft) = self.draft.as_mut() else {
             return MemoryKey::Handled;
         };
-        let plain = !key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        // AltGr arrives as Ctrl+Alt: that is a typed character, not a chord.
+        let mods = key.modifiers;
+        let plain = mods.contains(KeyModifiers::CONTROL) == mods.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => {
                 self.draft = None;
@@ -402,6 +444,9 @@ impl MemoryView {
                 let text = draft.take();
                 self.draft = None;
                 return MemoryKey::Create(text);
+            }
+            KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) && !plain => {
+                self.note = Some(CLOSE_FIRST);
             }
             KeyCode::Char(c) if plain => draft.insert(c),
             KeyCode::Backspace => draft.backspace(),

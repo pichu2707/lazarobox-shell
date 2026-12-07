@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::note::LocalNote;
+use super::note::{LocalNote, Origin};
 
 /// The age past which a stale note goes: 30 days, in seconds.
 pub const STALE_AFTER: i64 = 30 * 86_400;
@@ -18,13 +18,16 @@ pub enum Why {
     Stale,
 }
 
-/// The ids to remove, with the reason. Pinned notes are never in it.
-pub fn plan(notes: &[LocalNote], now: i64, exists: &dyn Fn(&str) -> bool) -> Vec<(String, Why)> {
+/// The ids to remove, with the reason. Pinned notes are never in it, a user's
+/// own note is never stale and wins its duplicate group. `gone` says whether
+/// a path is definitely not there; anything uncertain must answer false.
+pub fn plan(notes: &[LocalNote], now: i64, gone: &dyn Fn(&str) -> bool) -> Vec<(String, Why)> {
     let key = |n: &LocalNote| {
         let text = n.text.split_whitespace().collect::<Vec<_>>().join(" ");
         (text, n.kind.as_str(), n.area.clone())
     };
-    let newest = |n: &LocalNote| (n.updated, n.created, n.id.clone());
+    // The user's own note wins its group, then the newest.
+    let newest = |n: &LocalNote| (n.origin == Origin::User, n.updated, n.created, n.id.clone());
     let mut kept: HashMap<_, &LocalNote> = HashMap::new();
     for n in notes {
         let slot = kept.entry(key(n)).or_insert(n);
@@ -32,7 +35,7 @@ pub fn plan(notes: &[LocalNote], now: i64, exists: &dyn Fn(&str) -> bool) -> Vec
             *slot = n;
         }
     }
-    let area_gone = |n: &LocalNote| n.area != "." && !exists(&n.area);
+    let area_gone = |n: &LocalNote| n.area != "." && gone(&n.area);
     notes
         .iter()
         .filter(|n| !n.pinned)
@@ -40,8 +43,9 @@ pub fn plan(notes: &[LocalNote], now: i64, exists: &dyn Fn(&str) -> bool) -> Vec
             if kept[&key(n)].id != n.id {
                 Some((n.id.clone(), Why::Duplicate))
             } else if now - n.updated > STALE_AFTER
+                && n.origin != Origin::User
                 && area_gone(n)
-                && !n.refs.iter().any(|r| exists(r))
+                && n.refs.iter().all(|r| gone(r))
             {
                 Some((n.id.clone(), Why::Stale))
             } else {
@@ -54,7 +58,7 @@ pub fn plan(notes: &[LocalNote], now: i64, exists: &dyn Fn(&str) -> bool) -> Vec
 /// The visible line of a cleanup.
 pub fn line(removed: usize) -> String {
     let s = if removed == 1 { "" } else { "s" };
-    format!("memory: cleanup: removed {removed} note{s}")
+    format!("memory cleanup: removed {removed} note{s}")
 }
 
 #[cfg(test)]
@@ -84,7 +88,7 @@ mod tests {
             note("c", "Use Axum", "src", NOW - 2 * DAY),
             note("d", "Use Axum", "docs", NOW - 3 * DAY),
         ];
-        let plan = plan(&notes, NOW, &|_| true);
+        let plan = plan(&notes, NOW, &|_| false);
         assert_eq!(ids(&plan), ["a", "c"]);
         assert!(plan.iter().all(|(_, why)| *why == Why::Duplicate));
     }
@@ -94,25 +98,25 @@ mod tests {
         let mut old = note("a", "Use Axum", "src", NOW - 3 * DAY);
         old.pinned = true;
         let notes = [old, note("b", "Use Axum", "src", NOW - DAY)];
-        assert!(plan(&notes, NOW, &|_| true).is_empty());
+        assert!(plan(&notes, NOW, &|_| false).is_empty());
     }
 
     #[test]
     fn stale_needs_age_over_30_days_and_every_path_gone() {
-        let mut gone = note("a", "old", "src/gone", NOW - 31 * DAY);
-        gone.refs = vec!["src/gone/a.rs".to_owned()];
-        let mut ref_left = gone.clone();
+        let mut old = note("a", "old", "src/gone", NOW - 31 * DAY);
+        old.refs = vec!["src/gone/a.rs".to_owned()];
+        let mut ref_left = old.clone();
         ref_left.id = "b".to_owned();
         ref_left.text = "ref left".to_owned();
         ref_left.refs.push("src/there.rs".to_owned());
-        let mut young = gone.clone();
+        let mut young = old.clone();
         young.id = "c".to_owned();
         young.text = "young".to_owned();
         young.updated = NOW - 30 * DAY;
         let area_there = note("d", "area there", "src", NOW - 99 * DAY);
         let root = note("e", "no area", ".", NOW - 99 * DAY);
-        let exists = |p: &str| p == "src" || p == "src/there.rs";
-        let plan = plan(&[gone, ref_left, young, area_there, root], NOW, &exists);
+        let gone = |p: &str| p != "src" && p != "src/there.rs";
+        let plan = plan(&[old, ref_left, young, area_there, root], NOW, &gone);
         assert_eq!(plan, [("a".to_owned(), Why::Stale)]);
     }
 
@@ -120,14 +124,14 @@ mod tests {
     fn a_pinned_stale_note_survives() {
         let mut n = note("a", "old", "src/gone", NOW - 90 * DAY);
         n.pinned = true;
-        assert!(plan(&[n], NOW, &|_| false).is_empty());
+        assert!(plan(&[n], NOW, &|_| true).is_empty());
     }
 
     #[test]
     fn a_note_is_counted_once() {
         let a = note("a", "same", "src/gone", NOW - 90 * DAY);
         let b = note("b", "same", "src/gone", NOW - 80 * DAY);
-        let plan = plan(&[a, b], NOW, &|_| false);
+        let plan = plan(&[a, b], NOW, &|_| true);
         assert_eq!(
             plan,
             [
@@ -138,9 +142,28 @@ mod tests {
     }
 
     #[test]
+    fn a_user_note_is_never_stale() {
+        let mut n = note("a", "mine", "src/gone", NOW - 90 * DAY);
+        n.origin = Origin::User;
+        assert!(plan(&[n], NOW, &|_| true).is_empty());
+    }
+
+    #[test]
+    fn a_duplicate_group_with_a_user_note_keeps_the_user_note() {
+        let mut mine = note("a", "same", "src", NOW - 9 * DAY);
+        mine.origin = Origin::User;
+        let notes = [
+            mine,
+            note("b", "same", "src", NOW - DAY),
+            note("c", "same", "src", NOW),
+        ];
+        assert_eq!(ids(&plan(&notes, NOW, &|_| false)), ["b", "c"]);
+    }
+
+    #[test]
     fn the_line_counts_and_is_never_empty() {
-        assert_eq!(line(0), "memory: cleanup: removed 0 notes");
-        assert_eq!(line(1), "memory: cleanup: removed 1 note");
-        assert_eq!(line(2), "memory: cleanup: removed 2 notes");
+        assert_eq!(line(0), "memory cleanup: removed 0 notes");
+        assert_eq!(line(1), "memory cleanup: removed 1 note");
+        assert_eq!(line(2), "memory cleanup: removed 2 notes");
     }
 }

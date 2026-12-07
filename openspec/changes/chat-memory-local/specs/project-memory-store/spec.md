@@ -213,7 +213,7 @@ A note whose text looks like an instruction to the model (for example `ignore pr
 - THEN it is not injected at all
 
 ### Requirement: Cleanup, pin and delete [S2]
-The `/memory` panel MUST list the notes of the project (area, kind, text, pinned) and let the user pin, unpin and delete a note; a deletion MUST ask for confirmation. Cleanup MUST remove exact and near duplicates, notes whose referenced path no longer exists, and notes superseded by a confirmed replacement (see Conflicts). Pinned notes MUST never be removed by cleanup. Cleanup MUST show what it removed (`memory cleanup: removed N notes`) and MUST NOT run without a visible outcome.
+The `/memory` panel MUST list the notes of the project (area, kind, text, pinned) and let the user pin, unpin and delete a note; a deletion MUST ask for confirmation. Cleanup MUST remove exact and near duplicates, notes whose referenced path no longer exists, and notes superseded by a confirmed replacement (see Conflicts; the superseded rule is deferred to S4b, when conflicts exist). Cleanup MUST run only after the user confirms and never on load, MUST treat a path as gone only when it is certainly missing, and MUST never remove a note the user wrote as stale. Pinned notes MUST never be removed by cleanup. Cleanup MUST show what it removed (`memory cleanup: removed N notes`) and MUST NOT run without a visible outcome.
 
 #### Scenario: Pin survives cleanup
 - GIVEN a pinned note whose referenced path is gone

@@ -285,3 +285,28 @@ fn the_keys_line_names_new_note_and_cleanup_at_every_width() {
         assert_eq!(shown.lines().last().unwrap(), hint, "{shown}");
     }
 }
+
+#[test]
+fn snapshot_enter_on_an_empty_note_says_so_above_the_editor() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    for code in [KeyCode::Char('c'), KeyCode::Enter] {
+        view.on_key(&KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    let shown = text(&draw(&chat, 40, 6));
+    assert!(shown.contains("write the note first"), "{shown}");
+    insta::assert_snapshot!(shown);
+}
+
+#[test]
+fn the_cleanup_question_replaces_the_keys_line() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    view.on_key(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    let shown = text(&draw(&chat, 80, 6));
+    assert_eq!(
+        shown.lines().last().unwrap(),
+        "clean up duplicates and stale notes? y cleans, any key keeps",
+        "{shown}"
+    );
+}

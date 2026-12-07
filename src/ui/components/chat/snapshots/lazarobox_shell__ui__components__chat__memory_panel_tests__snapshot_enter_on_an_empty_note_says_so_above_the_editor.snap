@@ -1,0 +1,10 @@
+---
+source: src/ui/components/chat/memory_panel_tests.rs
+expression: shown
+---
+New note · Enter saves · Esc cancels
+★  pattern · src/api  Errors are typed.
+   decision · src/api  Use Axum for the…
+   bugfix · web  The web build needs no…
+write the note first
+>

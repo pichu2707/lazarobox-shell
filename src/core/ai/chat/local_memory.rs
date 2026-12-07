@@ -113,12 +113,13 @@ impl ChatState {
                 view.selected_id().map(str::to_owned),
                 view.selected(),
                 deleting,
+                view.carry(),
             )
         });
-        if let Some((selected, index, deleting)) = kept {
+        if let Some((selected, index, deleting, carry)) = kept {
             self.open_memory_panel(now);
             if let Some(view) = self.memory_panel.as_mut() {
-                view.restore(selected.as_deref(), index, deleting);
+                view.restore(selected.as_deref(), index, deleting, carry);
             }
         }
     }
@@ -299,7 +300,7 @@ fn cached_ref(
 /// Whether a repository-relative path is there: a leading `./` is dropped,
 /// and the path counts only when it resolves (links included) to a place
 /// inside the project. A link that leaves the project never counts.
-pub(crate) fn ref_is_there(store: &Path, r: &str) -> bool {
+fn ref_is_there(store: &Path, r: &str) -> bool {
     let parts: Vec<Component> = Path::new(r)
         .components()
         .filter(|c| *c != Component::CurDir)
