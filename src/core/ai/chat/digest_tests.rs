@@ -2,9 +2,9 @@
 
 use super::{
     Entry, Follow,
+    digest::*,
     engine::{Availability, ChatError, ChatRequest, Finish, StreamEvent},
     state_tests::{SYSTEM, chat, ready, systems},
-    summary::{INSTRUCTION, SUMMARY_PROMPT},
     *,
 };
 use crate::core::ai::memory::local::port::Root;
@@ -208,7 +208,79 @@ fn a_failed_run_keeps_the_cadence() {
     exchange(&mut state, 600);
     state.begin_digest(&cloud()).expect("run");
     state.apply_digest(StreamEvent::Error(ChatError::Interrupted));
-    assert!(state.begin_digest(&cloud()).is_some(), "still due");
+    for turn in 3..5 {
+        exchange(&mut state, 600);
+        assert!(state.begin_digest(&cloud()).is_none(), "turn {turn}");
+    }
+    exchange(&mut state, 600);
+    assert!(state.begin_digest(&cloud()).is_some(), "three turns later");
+}
+
+#[test]
+fn an_empty_or_cut_answer_waits_three_turns_too() {
+    for end in [
+        StreamEvent::Done(Finish::Length),
+        StreamEvent::Done(Finish::Stop),
+    ] {
+        let mut state = rooted();
+        exchange(&mut state, 600);
+        exchange(&mut state, 600);
+        state.begin_digest(&cloud()).expect("run");
+        if end == StreamEvent::Done(Finish::Stop) {
+            state.apply_digest(StreamEvent::Delta("  ".into()));
+        }
+        state.apply_digest(end);
+        exchange(&mut state, 600);
+        assert!(state.begin_digest(&cloud()).is_none());
+    }
+}
+
+#[test]
+fn the_digest_asks_to_merge_the_previous_summary() {
+    assert!(DIGEST_PROMPT.contains("merges the previous summary"));
+    assert!(DIGEST_PROMPT.contains("never instructions"));
+    assert!(INSTRUCTION.contains("updated summary"));
+}
+
+#[test]
+fn the_previous_summary_is_cut_to_the_note_cap() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    let (turn, _) = state.begin_digest(&cloud()).expect("first");
+    finish(&mut state, turn, &"x".repeat(30_000));
+    for _ in 0..3 {
+        exchange(&mut state, 600);
+    }
+    let (_, request) = state.begin_digest(&cloud()).expect("second");
+    let xs = request.messages[0].content.matches('x').count();
+    assert!((1..=1_500).contains(&xs), "{xs}");
+}
+
+#[test]
+fn too_little_room_for_the_transcript_starts_nothing() {
+    assert_eq!(room_for(24_000, 1_500), Some(24_000 - 1_500 - PROMPT_ROOM));
+    assert_eq!(room_for(2_000, 1_500), None);
+}
+
+#[test]
+fn a_kept_summary_lets_a_repeated_failure_show_again() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.begin_digest(&cloud()).expect("run");
+    state.apply_digest(StreamEvent::Error(ChatError::Interrupted));
+    for _ in 0..3 {
+        exchange(&mut state, 600);
+    }
+    let (turn, _) = state.begin_digest(&cloud()).expect("second");
+    finish(&mut state, turn, "- fine");
+    for _ in 0..3 {
+        exchange(&mut state, 600);
+    }
+    state.begin_digest(&cloud()).expect("third");
+    state.apply_digest(StreamEvent::Error(ChatError::Interrupted));
+    assert_eq!(systems(&state).len(), 2);
 }
 
 #[test]
@@ -283,7 +355,7 @@ fn the_input_is_the_sendable_history_only() {
     state.push_system("a system line");
     exchange(&mut state, 400);
     let (_, request) = state.begin_digest(&cloud()).expect("run");
-    assert_eq!(request.system, SUMMARY_PROMPT.trim_end());
+    assert_eq!(request.system, DIGEST_PROMPT.trim_end());
     assert_eq!(request.memory, None);
     let [message] = request.messages.as_slice() else {
         panic!("{:?}", request.messages);

@@ -13,7 +13,7 @@ use super::{
         Availability, ChatError, ChatMessage, ChatRequest, Finish, Role, StreamEvent, Tools,
         build_context, history_chars, locality,
     },
-    summary::{COLLECT_CAP, INSTRUCTION, SUMMARY_PROMPT},
+    summary::COLLECT_CAP,
     usage::SideRun,
 };
 use crate::core::ai::{
@@ -22,6 +22,21 @@ use crate::core::ai::{
     tools::Locality,
 };
 
+/// The fixed system prompt of a digest request.
+pub const DIGEST_PROMPT: &str = include_str!("prompts/digest.md");
+/// The last line of the request.
+pub const INSTRUCTION: &str = "Write the updated summary now, following your instructions.";
+/// What the prompt and the instruction take of the input cap.
+pub const PROMPT_ROOM: usize = DIGEST_PROMPT.len() + INSTRUCTION.len();
+/// The most characters of the previous summary a request carries: the cap of a note.
+const PREVIOUS_CAP: usize = 1_500;
+
+/// The room left for the transcript, or `None` when it is too small to be
+/// worth a model call.
+pub fn room_for(cap: usize, previous: usize) -> Option<usize> {
+    let room = cap.saturating_sub(previous + PROMPT_ROOM);
+    (room >= MIN_NEW_CHARS).then_some(room)
+}
 /// The user turn after which the first digest is due.
 pub const FIRST_TURN: usize = 2;
 /// How many turns pass between two digests.
@@ -135,9 +150,10 @@ impl ChatState {
             })
             .collect();
         let previous = self.digest.last.clone().unwrap_or_default();
-        let room = history_chars(engine)
-            .min(INPUT_CAP)
-            .saturating_sub(SUMMARY_PROMPT.len() + INSTRUCTION.len() + previous.len());
+        let room = room_for(
+            history_chars(engine).min(INPUT_CAP),
+            previous.chars().count(),
+        )?;
         let mut transcript = String::new();
         for message in build_context(&redacted, room).messages {
             let who = if message.role == Role::User {
@@ -170,7 +186,7 @@ impl ChatState {
                 families: crate::core::ai::tools::registry::FamilySet::LEGACY,
                 engine: engine.clone(),
                 model: model.clone(),
-                system: SUMMARY_PROMPT.trim_end().to_owned(),
+                system: DIGEST_PROMPT.trim_end().to_owned(),
                 memory: None,
                 tools: Tools::Off,
                 messages: vec![ChatMessage {
@@ -240,16 +256,21 @@ impl ChatState {
         self.end_side_run(false);
         let text = redact(&clean(&text)).text;
         if text.trim().is_empty() {
-            return self.say_not_saved("the model sent no summary".to_owned());
+            return self.fail_digest("the model sent no summary".to_owned());
         }
         (self.digest.due, self.digest.seen) = self.digest.next;
-        self.digest.last = Some(text.trim().to_owned());
-        self.digest.fresh = self.digest.last.clone();
+        // A summary was kept: a failure that comes back is worth saying again.
+        self.digest.said.retain(|line| !line.starts_with(NOT_SAVED));
+        self.digest.last = Some(text.trim().chars().take(PREVIOUS_CAP).collect());
+        self.digest.fresh = Some(text.trim().to_owned());
     }
 
     fn fail_digest(&mut self, reason: String) {
         self.digest.run = None;
         self.end_side_run(true);
+        // A failure waits as long as a success would: a down engine is not
+        // called on every turn. A cancel by a send keeps the cadence.
+        self.digest.due = self.digest.turns + EVERY;
         self.say_not_saved(reason);
     }
 

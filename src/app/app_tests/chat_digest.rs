@@ -8,8 +8,8 @@ use super::*;
 use crate::core::ai::{
     EngineState, Status,
     chat::{
+        digest::DIGEST_PROMPT,
         engine::{ChatError, ChatRequest, Finish, StreamEvent},
-        summary::SUMMARY_PROMPT,
     },
     config::{Assignment, Task},
     memory::local::{
@@ -117,7 +117,7 @@ fn a_run_goes_out_after_the_second_turn_on_a_cloud_engine() {
     let mut a = with_root(app("claude", true));
     let (turn, request) = until_digest(&mut a);
     assert_eq!(request.engine, "claude");
-    assert_eq!(request.system, SUMMARY_PROMPT.trim_end());
+    assert_eq!(request.system, DIGEST_PROMPT.trim_end());
     assert_eq!(turn, chat_of(&a).turn());
     assert_eq!(chat_of(&a).phase(), Phase::Idle, "the pane stays free");
 }
