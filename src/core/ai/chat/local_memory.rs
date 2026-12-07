@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     fs,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -155,7 +155,11 @@ impl ChatState {
     }
 }
 
-/// The ref checks one turn may make; the rest count as not checked.
+/// The ref checks one turn may make; the rest count as not checked (0 points,
+/// not stale). So on a cold first turn with more than this many refs the
+/// unchecked ones score 0, and ranking converges over the next sends as the
+/// cache fills. The cache lives for one load: a file deleted mid-chat is
+/// noticed on the next load.
 const REF_CHECKS: usize = 64;
 
 /// What a ref is: the cache first, else one of the `left` checks. `None`
@@ -178,18 +182,24 @@ fn cached_ref(
     Some(found)
 }
 
-/// Whether a repository-relative path is there.
+/// Whether a repository-relative path is there: a leading `./` is dropped,
+/// and the path counts only when it resolves (links included) to a place
+/// inside the project. A link that leaves the project never counts.
 fn ref_is_there(store: &Path, r: &str) -> bool {
-    let path = Path::new(r);
-    let plain = path.components().all(|c| matches!(c, Component::Normal(_)));
-    let mut at = store.to_path_buf();
-    plain
-        && !r.is_empty()
-        && path.components().all(|c| {
-            at.push(c);
-            // A link is never followed: the ref may not leave the project.
-            fs::symlink_metadata(&at).is_ok_and(|m| !m.file_type().is_symlink())
-        })
+    let parts: Vec<Component> = Path::new(r)
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    if parts.is_empty() || !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let (Ok(root), Ok(found)) = (
+        store.canonicalize(),
+        store.join(parts.iter().collect::<PathBuf>()).canonicalize(),
+    ) else {
+        return false;
+    };
+    found.starts_with(root)
 }
 
 #[cfg(test)]
@@ -226,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ref_must_stay_inside_the_project_and_cross_no_link() {
+    fn a_ref_must_resolve_inside_the_project() {
         let store = tempfile::tempdir().unwrap();
         std::fs::create_dir(store.path().join("src")).unwrap();
         std::fs::write(store.path().join("src/a.rs"), "x").unwrap();
@@ -234,6 +244,10 @@ mod tests {
         std::fs::write(outside.path().join("secret"), "x").unwrap();
         assert!(ref_is_there(store.path(), "src/a.rs"));
         assert!(!ref_is_there(store.path(), "src/gone.rs"));
+        assert!(ref_is_there(store.path(), "./src/a.rs"), "a leading ./");
+        assert!(ref_is_there(store.path(), "./src/./a.rs"));
+        assert!(!ref_is_there(store.path(), "."));
+        assert!(!ref_is_there(store.path(), "./"));
         assert!(!ref_is_there(store.path(), "../x"));
         assert!(!ref_is_there(store.path(), "/etc/passwd"));
         assert!(!ref_is_there(store.path(), ""));
@@ -246,7 +260,11 @@ mod tests {
             assert!(!ref_is_there(store.path(), "link"), "a link to a folder");
             assert!(!ref_is_there(store.path(), "link/secret"), "through a link");
             assert!(!ref_is_there(store.path(), "file"), "a link to a file");
-            assert!(!ref_is_there(store.path(), "inner/a.rs"), "even inside");
+            assert!(
+                ref_is_there(store.path(), "inner"),
+                "a link inside the project"
+            );
+            assert!(ref_is_there(store.path(), "inner/a.rs"), "through it");
         }
     }
 }
