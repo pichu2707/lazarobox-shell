@@ -176,58 +176,82 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
     // picked: until then a note counts with the most refs can add (+5), and a
     // stale one drops back and the next is looked at. Notes never reached stay
     // unchecked. Each path is asked once.
-    let mut heap: BinaryHeap<Key> = scored
-        .iter()
-        .enumerate()
-        .map(|(i, (note, parts))| Key::new(note, parts, i, false))
-        .collect();
     let mut known: HashMap<String, bool> = HashMap::new();
-    // Room kept for the latest summary until it has been looked at.
-    let mut reserve = if scored.iter().any(|(_, p)| p.summary > 0) {
-        budget / 4
-    } else {
-        0
-    };
-    while let Some(key) = heap.pop() {
-        let (note, parts) = &mut scored[key.idx];
-        if !key.done {
-            let mut exists = |r: &str| {
-                *known
-                    .entry(r.to_owned())
-                    .or_insert_with(|| (ctx.ref_exists)(r))
-            };
-            parts.refs = refs_points(&note.refs, &mut exists);
-            heap.push(Key::new(note, parts, key.idx, true));
-            continue;
-        }
-        let total = parts.total();
-        let latest_note = parts.summary > 0;
-        let (line, held) = if latest_note {
-            (render(note, SUMMARY_LINE_CAP, Some(budget - out.used)), 0)
-        } else {
-            (render(note, LINE_CAP, None), reserve)
+    let mut check = |note: &LocalNote| {
+        let mut exists = |r: &str| {
+            *known
+                .entry(r.to_owned())
+                .or_insert_with(|| (ctx.ref_exists)(r))
         };
-        let bytes = line.len() + 1;
-        let slots = MAX_PICKED - usize::from(reserve > 0 && !latest_note);
-        if out.picked.len() < slots && out.used + bytes + held <= budget {
+        refs_points(&note.refs, &mut exists)
+    };
+    let mut picks: Vec<(Pick, bool, i64)> = Vec::new();
+    let place = |out: &mut Injection,
+                 picks: &mut Vec<(Pick, bool, i64)>,
+                 note: &LocalNote,
+                 parts: &Parts,
+                 line: String| {
+        let (total, bytes) = (parts.total(), line.len() + 1);
+        if picks.len() < MAX_PICKED && out.used + bytes <= budget {
             out.used += bytes;
-            out.picked.push(Pick {
+            let pick = Pick {
                 id: note.id.clone(),
                 parts: *parts,
                 total,
                 bytes,
                 line,
-            });
+            };
+            picks.push((pick, note.pinned, note.updated));
         } else {
             out.over_budget.push((note.id.clone(), total));
         }
-        if latest_note {
-            reserve = 0;
-        }
-        if out.picked.len() >= MAX_PICKED || out.used >= budget {
+    };
+    // The latest summary goes first, cut to a third of the budget so the other
+    // notes keep room: it is never lost to them.
+    if let Some(at) = scored.iter().position(|(_, p)| p.summary > 0) {
+        let (note, mut parts) = scored.swap_remove(at);
+        parts.refs = check(note);
+        place(
+            &mut out,
+            &mut picks,
+            note,
+            &parts,
+            render(note, SUMMARY_LINE_CAP, Some(budget / 3)),
+        );
+    }
+    let mut heap: BinaryHeap<Key> = scored
+        .iter()
+        .enumerate()
+        .map(|(i, (note, parts))| Key::new(note, parts, i, false))
+        .collect();
+    while let Some(key) = heap.pop() {
+        if picks.len() >= MAX_PICKED || out.used >= budget {
+            heap.push(key);
             break;
         }
+        let (note, parts) = &mut scored[key.idx];
+        if !key.done {
+            parts.refs = check(note);
+            heap.push(Key::new(note, parts, key.idx, true));
+            continue;
+        }
+        place(
+            &mut out,
+            &mut picks,
+            note,
+            parts,
+            render(note, LINE_CAP, None),
+        );
     }
+    // What was not reached still ranks: listed by its best-case total.
+    for key in heap.into_sorted_vec().into_iter().rev() {
+        out.over_budget.push((key.id.0.to_owned(), key.total));
+    }
+    // Shown by score; ties by pin, then newer, then id.
+    picks.sort_by(|(a, pa, ua), (b, pb, ub)| {
+        (b.total, pb, ub, &a.id).cmp(&(a.total, pa, ua, &b.id))
+    });
+    out.picked = picks.into_iter().map(|(pick, ..)| pick).collect();
     out
 }
 
@@ -556,6 +580,54 @@ mod tests {
         assert!(out.picked.iter().all(|p| p.parts.refs == 5));
         assert!(out.picked.iter().all(|p| p.id.as_str() >= "n-00020"));
         assert!(calls.get() <= (MAX_PICKED + 20) * 3, "{}", calls.get());
+    }
+
+    #[test]
+    fn over_budget_lists_every_ranked_note_that_did_not_fit() {
+        let notes: Vec<LocalNote> = (0..20)
+            .map(|i| note(&format!("n-{i:02}"), ".", "decision", "x"))
+            .collect();
+        let out = run(&notes, ".", "", 2400);
+        assert_eq!(out.picked.len(), MAX_PICKED);
+        assert_eq!(out.over_budget.len(), 8);
+        assert_eq!(out.over_budget[0].0, "n-12");
+    }
+
+    #[test]
+    fn a_low_ranked_summary_is_picked_without_checking_the_whole_store() {
+        let mut notes: Vec<LocalNote> = (0..5000)
+            .map(|i| {
+                let mut n = note(&format!("n-{i:05}"), ".", "decision", "x");
+                n.refs = (0..3).map(|j| format!("f{i}_{j}.rs")).collect();
+                n
+            })
+            .collect();
+        let mut summary = note("n-sum", "backend", "discovery", "old");
+        summary.origin = Origin::Summary;
+        summary.updated = NOW - 400 * 86_400;
+        summary.refs = vec!["s.rs".into()];
+        notes.push(summary);
+        let calls = std::cell::Cell::new(0);
+        let check = |_: &str| {
+            calls.set(calls.get() + 1);
+            true
+        };
+        let all: Vec<Candidate> = notes
+            .iter()
+            .map(|note| Candidate {
+                note,
+                injectable: true,
+                replaced: false,
+            })
+            .collect();
+        let ctx = RankCtx {
+            ref_exists: &check,
+            ..ctx(".", "")
+        };
+        let out = rank(&all, &ctx, 2400);
+        assert!(ids(&out).contains(&"n-sum"));
+        assert_eq!(out.picked.len(), MAX_PICKED);
+        assert!(calls.get() <= (MAX_PICKED - 1) * 3 + 1, "{}", calls.get());
     }
 
     #[test]
