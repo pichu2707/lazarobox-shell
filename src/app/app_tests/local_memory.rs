@@ -1,7 +1,7 @@
 //! The local project memory in a chat view (chat-memory-local S1a): the load
 //! at project entry, the config switch and one visible line per outcome.
 
-use super::chat_history::chat_of;
+use super::chat_history::{chat_at, chat_of};
 use super::chat_notes::{CWD, ai, systems, type_text};
 use super::*;
 use crate::core::ai::{
@@ -10,7 +10,7 @@ use crate::core::ai::{
     memory::local::{
         gitignore::GitignoreOutcome,
         note::{LocalNote, NewNote, Origin},
-        port::{Failure, LocalCmd, LocalReply, Root},
+        port::{Change, Failure, LocalCmd, LocalReply, Root},
     },
 };
 
@@ -587,17 +587,322 @@ fn an_empty_store_opens_the_panel_with_no_notes_yet() {
     assert_eq!(view.body(40), [("no notes yet".to_owned(), false)]);
 }
 
-#[test]
-fn p_says_pinning_is_not_ready_instead_of_failing_silently() {
+fn changed(id: &str, change: Change) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Changed {
+        pane: chat_id(),
+        id: id.to_owned(),
+        change,
+        store: "/srv/app".into(),
+        notice: None,
+    })
+}
+
+fn open_panel_on_two_notes() -> App {
     let (mut a, _) = opened(true);
     a.update(loaded_with(two_notes(), 0));
     ask_why(&mut a, "/memory");
-    assert_eq!(key_of(&mut a, KeyCode::Char('p')), vec![]);
+    a
+}
+
+fn root() -> Root {
+    Root {
+        store: "/srv/app".into(),
+        area: ".".into(),
+    }
+}
+
+#[test]
+fn p_pins_the_selected_note_through_the_store_thread() {
+    let mut a = open_panel_on_two_notes();
+    // n-2 is first (the chat folder); a second `p` after the answer unpins.
     assert_eq!(
-        a.notice.as_deref(),
-        Some("memory: pinning notes is not ready yet")
+        local_cmds(&key_of(&mut a, KeyCode::Char('p'))),
+        vec![LocalCmd::Pin {
+            pane: chat_id(),
+            root: root(),
+            id: "n-2".into(),
+            pinned: true
+        }]
     );
+    assert_eq!(a.notice, None, "no not-ready notice any more");
     assert!(panel(&a).is_some(), "the panel stays open");
+    // Nothing changed until the thread answers.
+    assert!(chat_of(&a).local_notes().iter().all(|l| !l.note.pinned));
+    a.update(changed("n-2", Change::Pinned));
+    assert!(chat_of(&a).local_notes().iter().any(|l| l.note.pinned));
+    assert_eq!(systems(&a), ["memory: note pinned"]);
+    let first = panel(&a).expect("open").row_text(0, 80);
+    assert!(first.starts_with("★ "), "{first}");
+    assert_eq!(
+        local_cmds(&key_of(&mut a, KeyCode::Char('p'))),
+        vec![LocalCmd::Pin {
+            pane: chat_id(),
+            root: root(),
+            id: "n-2".into(),
+            pinned: false
+        }]
+    );
+    a.update(changed("n-2", Change::Unpinned));
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: note unpinned")
+    );
+    assert!(chat_of(&a).local_notes().iter().all(|l| !l.note.pinned));
+}
+
+#[test]
+fn d_then_y_deletes_through_the_store_thread_and_d_then_another_key_keeps() {
+    let mut a = open_panel_on_two_notes();
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('d'))), vec![]);
+    assert!(
+        panel(&a).and_then(|v| v.confirm_prompt(80)).is_some(),
+        "it asks first"
+    );
+    assert_eq!(
+        local_cmds(&key_of(&mut a, KeyCode::Char('y'))),
+        vec![LocalCmd::Delete {
+            pane: chat_id(),
+            root: root(),
+            id: "n-2".into()
+        }]
+    );
+    // The note stays until the thread says it is gone.
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
+    a.update(changed("n-2", Change::Deleted));
+    assert_eq!(chat_of(&a).local_notes().len(), 1);
+    let ids: Vec<&str> = panel(&a)
+        .expect("open")
+        .rows()
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(ids, ["n-1"]);
+    assert_eq!(systems(&a), ["memory: note deleted"]);
+
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('n'))), vec![]);
+    assert_eq!(chat_of(&a).local_notes().len(), 1);
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: note kept")
+    );
+    assert!(panel(&a).is_some(), "declining does not close the panel");
+}
+
+#[test]
+fn a_declining_esc_keeps_the_note_and_the_panel() {
+    let mut a = open_panel_on_two_notes();
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Esc)), vec![]);
+    assert!(panel(&a).is_some());
+    assert_eq!(systems(&a), ["memory: note kept"]);
+}
+
+#[test]
+fn a_failed_pin_or_delete_says_why_and_changes_nothing() {
+    let mut a = open_panel_on_two_notes();
+    a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
+        pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
+        change: Change::Deleted,
+        reason: "disk full".into(),
+    }));
+    assert_eq!(
+        systems(&a),
+        ["memory: could not delete the note (disk full)"]
+    );
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
+    assert_eq!(panel(&a).map(|v| v.rows().len()), Some(2));
+}
+
+#[test]
+fn a_change_answered_for_a_closed_pane_still_reaches_the_chats_on_the_store() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    let from = |pane, store: &str| {
+        AppEvent::LocalMemory(LocalReply::Changed {
+            pane,
+            id: "n-2".into(),
+            change: Change::Deleted,
+            store: store.into(),
+            notice: None,
+        })
+    };
+    // Another store: nothing changes.
+    a.update(from(PaneId::FIRST, "/srv/else"));
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
+    // The acting pane is gone, the sibling on the store still follows.
+    a.update(from(PaneId::FIRST, "/srv/app"));
+    assert_eq!(chat_of(&a).local_notes().len(), 1);
+    assert_eq!(systems(&a), Vec::<String>::new(), "no one to tell");
+}
+
+#[test]
+fn a_chat_in_another_subfolder_of_the_same_repo_follows_a_change() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    press(&mut a, "c");
+    let second = a.focused();
+    a.update(AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: second,
+        epoch: chat_at(&a, second).memory_epoch(),
+        root: Some(Root {
+            store: "/srv/app".into(),
+            area: "web".into(),
+        }),
+        notes: two_notes(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "n".into(),
+        weak_nonce: false,
+    }));
+    a.update(changed("n-2", Change::Deleted));
+    assert_eq!(chat_at(&a, second).local_notes().len(), 1);
+}
+
+#[test]
+fn a_failure_frees_only_the_note_it_names_and_a_thread_failure_frees_all() {
+    let mut a = open_panel_on_two_notes();
+    for _ in 0..2 {
+        key_of(&mut a, KeyCode::Char('d'));
+        key_of(&mut a, KeyCode::Char('y'));
+        key_of(&mut a, KeyCode::Down);
+    }
+    assert_eq!(panel(&a).unwrap().deleting().len(), 2);
+    a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
+        pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
+        change: Change::Deleted,
+        reason: "disk full".into(),
+    }));
+    assert_eq!(panel(&a).unwrap().deleting(), ["n-1"]);
+    a.update(AppEvent::LocalMemory(LocalReply::Failed {
+        pane: chat_id(),
+        failure: Failure::Io("disk full".into()),
+    }));
+    assert!(panel(&a).unwrap().deleting().is_empty());
+}
+
+#[test]
+fn a_load_that_answers_keeps_the_selected_note_and_the_pending_deletes() {
+    let mut a = open_panel_on_two_notes();
+    key_of(&mut a, KeyCode::Down);
+    key_of(&mut a, KeyCode::Char('d'));
+    key_of(&mut a, KeyCode::Char('y'));
+    let epoch = chat_of(&a).memory_epoch();
+    let mut event = loaded_with(two_notes(), 0);
+    if let AppEvent::LocalMemory(LocalReply::Loaded { epoch: e, .. }) = &mut event {
+        *e = epoch;
+    }
+    a.update(event);
+    let view = panel(&a).expect("still open");
+    assert_eq!(view.selected_id(), Some("n-1"));
+    assert_eq!(view.deleting(), ["n-1"]);
+}
+
+#[test]
+fn a_pin_or_delete_without_a_project_says_so() {
+    let (mut a, _) = opened(true);
+    a.update(AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: chat_id(),
+        epoch: 0,
+        root: None,
+        notes: two_notes(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: String::new(),
+        weak_nonce: false,
+    }));
+    ask_why(&mut a, "/memory");
+    assert!(panel(&a).is_some(), "the notes are listed");
+    let before = systems(&a).len();
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('p'))), vec![]);
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: no project to change notes in")
+    );
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
+    assert_eq!(systems(&a).len(), before + 2);
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
+}
+
+#[test]
+fn a_failed_delete_frees_the_note_to_be_deleted_again() {
+    let mut a = open_panel_on_two_notes();
+    key_of(&mut a, KeyCode::Char('d'));
+    key_of(&mut a, KeyCode::Char('y'));
+    // A second delete of the same note, before the answer, is not asked.
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
+    a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
+        pane: chat_id(),
+        id: "n-2".into(),
+        store: "/srv/app".into(),
+        change: Change::Deleted,
+        reason: "disk full".into(),
+    }));
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(
+        local_cmds(&key_of(&mut a, KeyCode::Char('y'))).len(),
+        1,
+        "it can be tried again"
+    );
+}
+
+#[test]
+fn a_change_reaches_every_chat_on_the_same_store_and_no_other() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    press(&mut a, "c");
+    let second = a.focused();
+    assert_ne!(second, chat_id());
+    let load = |a: &App, pane, store: &str| {
+        AppEvent::LocalMemory(LocalReply::Loaded {
+            pane,
+            epoch: chat_at(a, pane).memory_epoch(),
+            root: Some(Root {
+                store: store.into(),
+                area: ".".into(),
+            }),
+            notes: two_notes(),
+            foreign: 0,
+            unreadable: 0,
+            newer: 0,
+            capped: 0,
+            ledger: None,
+            nonce: "n".into(),
+            weak_nonce: false,
+        })
+    };
+    let event = load(&a, second, "/srv/app");
+    a.update(event);
+    a.update(changed("n-2", Change::Pinned));
+    let pinned = |a: &App, id| {
+        chat_at(a, id)
+            .local_notes()
+            .iter()
+            .filter(|l| l.note.pinned)
+            .count()
+    };
+    assert_eq!((pinned(&a, chat_id()), pinned(&a, second)), (1, 1));
+    // The line is said where the user acted.
+    assert_eq!(systems(&a), ["memory: note pinned"]);
+    a.update(changed("n-2", Change::Deleted));
+    assert_eq!(chat_at(&a, second).local_notes().len(), 1);
+    // A chat on another store is left alone.
+    let event = load(&a, second, "/srv/other");
+    a.update(event);
+    a.update(changed("n-1", Change::Deleted));
+    assert_eq!(chat_at(&a, second).local_notes().len(), 2);
 }
 
 #[test]

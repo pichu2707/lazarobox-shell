@@ -18,8 +18,11 @@ const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Sp
 /// What `/memory` says to anything but `why` and nothing.
 const USAGE_LINE: &str = "usage: /memory or /memory why";
 
-/// What `p` says until a pin can be saved.
-const PIN_NOT_READY: &str = "memory: pinning notes is not ready yet";
+/// The line after a delete the user declined.
+const KEPT_LINE: &str = "memory: note kept";
+
+/// What a pin or delete says with no project to write to.
+const NO_PROJECT_LINE: &str = "memory: no project to change notes in";
 
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
@@ -84,18 +87,46 @@ impl App {
             .is_some_and(|chat| chat.memory_panel().is_some())
     }
 
-    /// A key while the panel of chat `id` is shown.
+    /// A key while the panel of chat `id` is shown. A pin or a delete goes to
+    /// the store thread; the chat changes when the thread answers.
     pub(super) fn on_memory_key(&mut self, id: PaneId, key: &KeyEvent) -> Vec<Effect> {
-        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-            match chat.memory_panel_mut().map(|view| view.on_key(key)) {
-                Some(MemoryKey::Close) => chat.close_memory_panel(),
-                // A pin needs the store thread (the next slice): say so.
-                Some(MemoryKey::Pin(_)) => self.notice = Some(PIN_NOT_READY.to_owned()),
-                Some(MemoryKey::Handled) | None => {}
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        let asked = chat.memory_panel_mut().map(|view| view.on_key(key));
+        let root = chat.local_root().cloned();
+        let cmd = match (asked, root) {
+            (Some(MemoryKey::Close), _) => {
+                chat.close_memory_panel();
+                None
             }
-            self.dirty = true;
-        }
-        Vec::new()
+            (Some(MemoryKey::Kept), _) => {
+                chat.push_system(KEPT_LINE);
+                None
+            }
+            (Some(MemoryKey::Pin { id: note, pinned }), Some(root)) => Some(LocalCmd::Pin {
+                pane: id,
+                root,
+                id: note,
+                pinned,
+            }),
+            (Some(MemoryKey::Delete(note)), Some(root)) => Some(LocalCmd::Delete {
+                pane: id,
+                root,
+                id: note,
+            }),
+            (Some(MemoryKey::Pin { .. } | MemoryKey::Delete(_)), None) => {
+                // Not expected (a note is listed under a root), but never silent.
+                if let Some(view) = chat.memory_panel_mut() {
+                    view.clear_deleting();
+                }
+                chat.push_system(NO_PROJECT_LINE);
+                None
+            }
+            (Some(MemoryKey::Handled) | None, _) => None,
+        };
+        self.dirty = true;
+        cmd.map(Effect::LocalMemory).into_iter().collect()
     }
 
     /// An answer of the local memory thread. Every outcome that needs a word
@@ -108,6 +139,25 @@ impl App {
             && !self.memory_epoch_is(id, *epoch)
         {
             return Vec::new();
+        }
+        // Every chat on the store holds the same notes, so they all follow,
+        // even when the pane that asked is gone or left the folder.
+        if let LocalReply::Changed {
+            id: note,
+            change,
+            store,
+            ..
+        } = reply
+        {
+            for other in self
+                .panes
+                .values_mut()
+                .filter_map(PaneState::chat_mut)
+                .filter(|chat| chat.local_root().is_some_and(|r| r.store == *store))
+            {
+                other.apply_local_change(note, *change, now);
+            }
+            self.dirty = true;
         }
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
@@ -142,7 +192,7 @@ impl App {
                 chat.set_local_loaded(true);
                 // An open panel shows what the load found, not what it had.
                 if chat.memory_panel().is_some() {
-                    chat.open_memory_panel(now);
+                    chat.refresh_memory_panel(now, None);
                     self.dirty = true;
                 }
                 // A summary that waited for the root goes now; without a
@@ -164,8 +214,19 @@ impl App {
                     self.dirty = true;
                 }
             }
+            // The chats followed above; this one says it below.
+            LocalReply::Changed { .. } => {}
+            LocalReply::NoteFailed { id: note, .. } => {
+                if let Some(view) = chat.memory_panel_mut() {
+                    view.forget_deleting(note);
+                }
+            }
             LocalReply::Failed { failure, .. } => {
                 drop(chat.take_local_lines());
+                // Nothing the thread had on its way is going to be answered.
+                if let Some(view) = chat.memory_panel_mut() {
+                    view.clear_deleting();
+                }
                 // The thread could not answer the load that was waiting.
                 if matches!(failure, Failure::Unavailable(_)) && !chat.local_loaded() {
                     chat.set_local_failed();

@@ -17,6 +17,7 @@ use super::{
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
+        port::Change,
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
         why::{self, Skipped},
     },
@@ -66,6 +67,41 @@ impl ChatState {
         } else {
             view
         });
+    }
+
+    /// A pin, unpin or delete went through: the notes this chat holds follow
+    /// it, so the next turn ranks with the pin and never injects a deleted
+    /// note, and an open panel is drawn again.
+    pub fn apply_local_change(&mut self, id: &str, change: Change, now: i64) {
+        let notes = &mut self.memory.local_notes;
+        if change == Change::Deleted {
+            notes.retain(|l| l.note.id != id);
+        } else if let Some(l) = notes.iter_mut().find(|l| l.note.id == id) {
+            l.note.pinned = change == Change::Pinned;
+        }
+        self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, Some(id));
+    }
+
+    /// Draws an open panel again over the notes the chat holds, on the same
+    /// note (or the same row, when it is gone) and with the same deletes on
+    /// their way, except `answered`.
+    pub fn refresh_memory_panel(&mut self, now: i64, answered: Option<&str>) {
+        let kept = self.memory_panel.as_ref().map(|view| {
+            let mut deleting = view.deleting().to_vec();
+            deleting.retain(|d| Some(d.as_str()) != answered);
+            (
+                view.selected_id().map(str::to_owned),
+                view.selected(),
+                deleting,
+            )
+        });
+        if let Some((selected, index, deleting)) = kept {
+            self.open_memory_panel(now);
+            if let Some(view) = self.memory_panel.as_mut() {
+                view.restore(selected.as_deref(), index, deleting);
+            }
+        }
     }
 
     pub fn close_memory_panel(&mut self) {

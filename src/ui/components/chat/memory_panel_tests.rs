@@ -152,6 +152,49 @@ fn the_note_replaces_the_keys_line() {
     assert!(shown.ends_with("no note to pin"), "{shown}");
 }
 
+fn last_line(chat: &ChatState, width: u16) -> String {
+    text(&draw(chat, width, 8))
+        .lines()
+        .last()
+        .unwrap_or("")
+        .to_owned()
+}
+
+#[test]
+fn the_keys_line_shows_pin_and_delete_even_at_40_columns() {
+    let chat = chat_with(notes());
+    let keys = last_line(&chat, 40);
+    for key in ["p pin", "d delete", "Esc"] {
+        assert!(keys.contains(key), "{keys}");
+    }
+}
+
+#[test]
+fn an_expanded_note_shows_the_page_keys_pin_and_delete() {
+    let mut chat = chat_with(notes());
+    chat.memory_panel_mut()
+        .expect("open")
+        .on_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let keys = last_line(&chat, 40);
+    for key in ["PgUp/PgDn", "p pin", "d delete"] {
+        assert!(keys.contains(key), "{keys}");
+    }
+}
+
+#[test]
+fn a_delete_waiting_for_its_answer_says_so_in_place_of_the_keys() {
+    let mut chat = chat_with(notes());
+    chat.memory_panel_mut()
+        .expect("open")
+        .on_key(&KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+    let keys = last_line(&chat, 60);
+    // n-3 is pinned and first.
+    assert!(
+        keys.contains("delete \"Errors are typed.\" (n-3)? y deletes, any key keeps"),
+        "{keys}"
+    );
+}
+
 #[test]
 fn tiny_panes_do_not_panic() {
     for (w, h) in [(10, 2), (1, 1), (0, 0), (40, 1), (3, 30), (1, 9)] {

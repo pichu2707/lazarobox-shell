@@ -11,10 +11,10 @@ use ratatui::{
 use super::{ChatView, fill};
 use crate::core::ai::chat::memory_view::MemoryView;
 
-/// The keys line.
-const HINT: &str = "↑↓ move · Enter expand · Esc close";
+/// The keys line (40 columns, so nothing is cut on the narrowest pane).
+const HINT: &str = "↑↓ · Enter open · p pin · d delete · Esc";
 /// The keys line while a note is expanded.
-const HINT_OPEN: &str = "↑↓ move · PgUp/PgDn text · Esc close";
+const HINT_OPEN: &str = "↑↓ · PgUp/PgDn · p pin · d delete · Esc";
 
 impl ChatView<'_> {
     /// Draws the memory panel over `area`.
@@ -53,10 +53,12 @@ impl ChatView<'_> {
             };
             put(buf, 1 + u16::try_from(n).unwrap_or(0), line, style);
         }
-        let (keys, style) = match view.note() {
-            Some(note) => (note, base.fg(theme.warning_orange)),
-            None if view.is_expanded() => (HINT_OPEN, base.fg(theme.text_muted)),
-            None => (HINT, base.fg(theme.text_muted)),
+        let prompt = view.confirm_prompt(usize::from(area.width));
+        let (keys, style) = match (prompt.as_deref(), view.note()) {
+            (Some(ask), _) => (ask, base.fg(theme.warning_orange)),
+            (None, Some(note)) => (note, base.fg(theme.warning_orange)),
+            (None, None) if view.is_expanded() => (HINT_OPEN, base.fg(theme.text_muted)),
+            (None, None) => (HINT, base.fg(theme.text_muted)),
         };
         put(buf, area.height.saturating_sub(1).max(1), keys, style);
     }

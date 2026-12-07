@@ -10,7 +10,7 @@ use crate::core::ai::memory::{
     context::{ContextBlock, DATA_LINE},
     local::{
         note::{LocalNote, NewNote, Origin},
-        port::Root,
+        port::{Change, Root},
         screen::{Loaded, screen_loaded},
     },
 };
@@ -381,4 +381,140 @@ fn a_new_load_clears_the_record() {
     request_on(&mut state, "claude", "hi");
     state.set_local(None, Vec::new());
     assert!(state.local_injection().is_none());
+}
+
+// S2a': pin, unpin and delete from the panel -------------------------------------
+
+fn picked(state: &ChatState) -> Vec<String> {
+    let (_, inj) = state.local_injection().expect("a turn was recorded");
+    inj.picked.iter().map(|p| p.id.clone()).collect()
+}
+
+#[test]
+fn a_pinned_note_ranks_first_on_the_next_turn() {
+    let notes = vec![
+        local("n-a", ".", Origin::Summary, "deploy with docker"),
+        local("n-b", ".", Origin::Summary, "deploy with nix"),
+    ];
+    let mut state = rooted(notes);
+    request_of(&mut state, "how do we deploy?");
+    assert_eq!(
+        picked(&state),
+        ["n-a", "n-b"],
+        "equal: the id breaks the tie"
+    );
+    answer(&mut state, 1, "ok");
+    state.apply_local_change("n-b", Change::Pinned, NOW);
+    request_of(&mut state, "how do we deploy?");
+    assert_eq!(picked(&state), ["n-b", "n-a"]);
+    answer(&mut state, 2, "ok");
+    state.apply_local_change("n-b", Change::Unpinned, NOW);
+    request_of(&mut state, "how do we deploy?");
+    assert_eq!(picked(&state), ["n-a", "n-b"]);
+}
+
+#[test]
+fn a_deleted_note_is_never_injected_again() {
+    let notes = vec![
+        local("n-a", ".", Origin::Summary, "deploy with docker"),
+        local("n-b", ".", Origin::Summary, "deploy with nix"),
+    ];
+    let mut state = rooted(notes);
+    request_of(&mut state, "how do we deploy?");
+    answer(&mut state, 1, "ok");
+    state.apply_local_change("n-a", Change::Deleted, NOW);
+    assert!(state.local_injection().is_none(), "the old record is stale");
+    let memory = request_of(&mut state, "how do we deploy?")
+        .memory
+        .expect("a block");
+    assert!(memory.contains("deploy with nix") && !memory.contains("docker"));
+    assert_eq!(state.local_notes().len(), 1);
+}
+
+#[test]
+fn an_open_panel_is_drawn_again_after_a_change() {
+    let notes = vec![
+        local("n-a", ".", Origin::Summary, "deploy with docker"),
+        local("n-b", ".", Origin::Summary, "deploy with nix"),
+    ];
+    let mut state = rooted(notes);
+    state.set_local_loaded(true);
+    state.open_memory_panel(NOW);
+    state.apply_local_change("n-a", Change::Deleted, NOW);
+    let ids: Vec<&str> = state
+        .memory_panel()
+        .expect("still open")
+        .rows()
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(ids, ["n-b"]);
+    state.close_memory_panel();
+    state.apply_local_change("n-b", Change::Pinned, NOW);
+    assert!(
+        state.memory_panel().is_none(),
+        "a closed panel stays closed"
+    );
+}
+
+fn three_in_a_panel() -> ChatState {
+    let mut state = rooted(vec![
+        local("n-a", ".", Origin::Summary, "deploy with docker"),
+        local("n-b", ".", Origin::Summary, "deploy with nix"),
+        local("n-c", ".", Origin::Summary, "deploy with make"),
+    ]);
+    state.set_local_loaded(true);
+    state.open_memory_panel(NOW);
+    state
+}
+
+fn down(state: &mut ChatState, times: usize) {
+    let key = ratatui::crossterm::event::KeyEvent::new(
+        ratatui::crossterm::event::KeyCode::Down,
+        ratatui::crossterm::event::KeyModifiers::NONE,
+    );
+    for _ in 0..times {
+        state.memory_panel_mut().expect("open").on_key(&key);
+    }
+}
+
+#[test]
+fn a_pin_keeps_the_same_note_selected_where_it_moves_to() {
+    let mut state = three_in_a_panel();
+    down(&mut state, 2);
+    state.apply_local_change("n-c", Change::Pinned, NOW);
+    let view = state.memory_panel().expect("open");
+    assert_eq!(view.selected_id(), Some("n-c"));
+    assert_eq!(view.selected(), 0, "the pinned note moved to the top");
+}
+
+#[test]
+fn a_delete_selects_the_neighbour_and_the_last_row_the_one_before() {
+    let mut state = three_in_a_panel();
+    down(&mut state, 1);
+    state.apply_local_change("n-b", Change::Deleted, NOW);
+    assert_eq!(state.memory_panel().unwrap().selected_id(), Some("n-c"));
+    state.apply_local_change("n-c", Change::Deleted, NOW);
+    assert_eq!(state.memory_panel().unwrap().selected_id(), Some("n-a"));
+}
+
+#[test]
+fn a_change_of_another_note_leaves_the_selection_and_the_pending_deletes() {
+    let mut state = three_in_a_panel();
+    down(&mut state, 1);
+    for c in ['d', 'y'] {
+        state
+            .memory_panel_mut()
+            .unwrap()
+            .on_key(&ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Char(c),
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            ));
+    }
+    state.apply_local_change("n-a", Change::Pinned, NOW);
+    let view = state.memory_panel().unwrap();
+    assert_eq!(view.selected_id(), Some("n-b"));
+    assert_eq!(view.deleting(), ["n-b"]);
+    state.apply_local_change("n-b", Change::Deleted, NOW);
+    assert!(state.memory_panel().unwrap().deleting().is_empty());
 }
