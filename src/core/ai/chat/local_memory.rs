@@ -9,7 +9,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use super::{ChatState, Entry, adapters, memory::MemoryLine, memory_view::MemoryView};
+use super::{
+    ChatState, Entry, adapters,
+    memory::MemoryLine,
+    memory_view::{LOADING, MemoryView, NO_PROJECT},
+};
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
@@ -52,11 +56,14 @@ impl ChatState {
     /// first.
     pub fn open_memory_panel(&mut self, now: i64) {
         let area = self.memory.local_root.as_ref().map(|r| r.area.clone());
-        self.memory_panel = Some(MemoryView::new(
-            &self.memory.local_notes,
-            area.as_deref(),
-            now,
-        ));
+        let view = MemoryView::new(&self.memory.local_notes, area.as_deref(), now);
+        self.memory_panel = Some(if !self.memory.local_loaded {
+            view.with_empty(LOADING)
+        } else if self.memory.local_root.is_none() {
+            view.with_empty(NO_PROJECT)
+        } else {
+            view
+        });
     }
 
     pub fn close_memory_panel(&mut self) {

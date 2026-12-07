@@ -33,6 +33,7 @@ fn chat_with(notes: Vec<LocalNote>) -> ChatState {
         area: "src/api".into(),
     };
     chat.set_local(Some(root), notes.into_iter().map(screen_loaded).collect());
+    chat.set_local_loaded(true);
     chat.open_memory_panel(NOW);
     chat
 }
@@ -172,4 +173,29 @@ fn the_panel_hides_the_composer_cursor() {
     let chat = chat_with(notes());
     let area = Rect::new(0, 0, 80, 12);
     assert_eq!(ChatView::new(&chat, &theme()).cursor(area), None);
+}
+
+#[test]
+fn a_long_expanded_note_can_be_read_to_its_end_in_a_narrow_pane() {
+    let long = (0..30)
+        .map(|n| format!("word{n:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chat = chat_with(vec![
+        note("n-a", "src/api", "decision", "first", 0),
+        note("n-b", "src/api", "decision", &long, 1),
+    ]);
+    let view = chat.memory_panel_mut().expect("open");
+    for code in [KeyCode::Down, KeyCode::Enter] {
+        view.on_key(&KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    let top = text(&draw(&chat, 20, 6));
+    assert!(top.contains("decision") && top.contains("word00"), "{top}");
+    for _ in 0..40 {
+        chat.memory_panel_mut()
+            .expect("open")
+            .on_key(&KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    }
+    let end = text(&draw(&chat, 20, 6));
+    assert!(end.contains("decision") && end.contains("word29"), "{end}");
 }

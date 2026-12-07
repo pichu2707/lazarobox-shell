@@ -13,6 +13,8 @@ use crate::core::ai::chat::memory_view::MemoryView;
 
 /// The keys line.
 const HINT: &str = "↑↓ move · Enter expand · Esc close";
+/// The keys line while a note is expanded.
+const HINT_OPEN: &str = "↑↓ move · PgUp/PgDn text · Esc close";
 
 impl ChatView<'_> {
     /// Draws the memory panel over `area`.
@@ -35,10 +37,14 @@ impl ChatView<'_> {
         // the window on the list, centred on the selected note.
         let window = usize::from(area.height.saturating_sub(2));
         let lines = view.body(usize::from(area.width));
-        let from = view
-            .selected_line(usize::from(area.width))
-            .saturating_sub(window / 2)
-            .min(lines.len().saturating_sub(window));
+        // An expanded note starts at the top, so its text is what is read.
+        let at = view.selected_line(usize::from(area.width));
+        let from = if view.is_expanded() {
+            at
+        } else {
+            at.saturating_sub(window / 2)
+                .min(lines.len().saturating_sub(window))
+        };
         for (n, (line, selected)) in lines.iter().skip(from).take(window).enumerate() {
             let style = if *selected {
                 base.fg(theme.primary_cyan)
@@ -49,6 +55,7 @@ impl ChatView<'_> {
         }
         let (keys, style) = match view.note() {
             Some(note) => (note, base.fg(theme.warning_orange)),
+            None if view.is_expanded() => (HINT_OPEN, base.fg(theme.text_muted)),
             None => (HINT, base.fg(theme.text_muted)),
         };
         put(buf, area.height.saturating_sub(1).max(1), keys, style);

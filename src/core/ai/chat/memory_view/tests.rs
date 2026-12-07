@@ -219,3 +219,65 @@ fn a_zero_width_body_does_not_panic() {
         let _ = view.row_text(0, width);
     }
 }
+
+fn long_note() -> Vec<Loaded> {
+    let long = (0..30)
+        .map(|n| format!("word{n:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    vec![note("n-l", "src", "decision", &long, 0)]
+}
+
+#[test]
+fn page_keys_scroll_the_text_of_an_expanded_note_and_the_row_stays() {
+    let mut view = MemoryView::new(&long_note(), None, NOW);
+    view.on_key(&key(KeyCode::PageDown));
+    assert_eq!(view.body(20).len(), 1, "folded: nothing to scroll");
+    view.on_key(&key(KeyCode::Enter));
+    let first = view.body(20);
+    view.on_key(&key(KeyCode::PageDown));
+    let after = view.body(20);
+    assert_ne!(first, after);
+    assert!(after[0].0.contains("decision"), "{after:?}");
+    for _ in 0..50 {
+        view.on_key(&key(KeyCode::PageDown));
+    }
+    let end = view.body(20);
+    assert!(
+        end.last().is_some_and(|(l, _)| l.contains("word29")),
+        "{end:?}"
+    );
+    assert!(end.len() >= 2, "the end is never empty");
+    for _ in 0..60 {
+        view.on_key(&key(KeyCode::PageUp));
+    }
+    assert_eq!(view.body(20), first);
+}
+
+#[test]
+fn folding_or_moving_resets_the_text_scroll() {
+    let mut view = MemoryView::new(&long_note(), None, NOW);
+    let folded_then_open = |view: &mut MemoryView| {
+        view.on_key(&key(KeyCode::Enter));
+        view.body(20)
+    };
+    let first = folded_then_open(&mut view);
+    view.on_key(&key(KeyCode::PageDown));
+    view.on_key(&key(KeyCode::Enter));
+    assert_eq!(folded_then_open(&mut view), first);
+}
+
+#[test]
+fn the_row_is_cut_by_display_width_not_by_characters() {
+    use unicode_width::UnicodeWidthStr;
+    let wide = "日本語".repeat(30);
+    let view = MemoryView::new(&[note("n-w", "src", "decision", &wide, 0)], None, NOW);
+    for width in [20, 40, 80, 120] {
+        let row = view.row_text(0, width);
+        assert!(
+            UnicodeWidthStr::width(row.as_str()) <= width,
+            "{width}: {row}"
+        );
+    }
+    assert!(view.row_text(0, 40).ends_with('…'));
+}

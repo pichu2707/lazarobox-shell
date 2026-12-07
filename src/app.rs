@@ -2681,6 +2681,7 @@ impl App {
         let mut stop_download = false;
         let mut lowered = Vec::new();
         let mut turned_on = false;
+        let local_was = self.ai.memory.local;
         if let Some(menu) = self.menu.take() {
             // The wizard goes with the menu: its download must not run on.
             stop_download = menu.install_downloading();
@@ -2734,6 +2735,19 @@ impl App {
             effects.extend(self.stop_cloud_work());
         }
         effects.extend(self.sync_tools());
+        // Local memory turned on reads the notes of every chat, which opened
+        // while it was off and never asked.
+        if !local_was && self.ai.memory.local {
+            let chats: Vec<PaneId> = self
+                .panes
+                .iter()
+                .filter(|(_, pane)| pane.chat_state().is_some())
+                .map(|(id, _)| *id)
+                .collect();
+            for id in chats {
+                effects.extend(self.begin_local_memory(id));
+            }
+        }
         if stop_download {
             effects.push(Effect::Install(InstallAsk::Cancel));
         }

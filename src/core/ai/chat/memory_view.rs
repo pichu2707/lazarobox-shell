@@ -2,7 +2,10 @@
 //! notes of the project as rows, the selection and one expanded note. Pure:
 //! the pane draws it.
 
+use std::cell::Cell;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{cost_view::CLOSE_FIRST, wrap::wrap_words};
 use crate::core::ai::memory::local::{
@@ -12,8 +15,14 @@ use crate::core::ai::memory::local::{
 
 /// Shown on an empty store.
 pub const NO_NOTES: &str = "no notes yet";
+/// Shown while the load of the project notes has not answered.
+pub const LOADING: &str = "loading the project memory…";
+/// Shown when the chat folder is not in a git repository.
+pub const NO_PROJECT: &str = "no project: this folder is not in a git repository";
 /// What `p` says with no note to act on.
 pub const NOTHING_SELECTED: &str = "no note to pin";
+/// Lines of an expanded text a page key scrolls.
+const PAGE: usize = 3;
 /// Below this many columns a row drops its age and machine.
 const NARROW: usize = 60;
 /// Every note the panel lists was made on this machine and kept by the
@@ -47,7 +56,33 @@ pub struct MemoryView {
     rows: Vec<NoteRow>,
     selected: usize,
     expanded: Option<usize>,
+    /// Lines of the expanded text scrolled off; a draw brings it back within
+    /// the text.
+    detail_scroll: Cell<usize>,
     note: Option<&'static str>,
+    /// What the list says when it has no row.
+    empty: &'static str,
+}
+
+/// `text` cut to `room` columns of display width, ending in `…` when cut.
+fn cut(text: &str, room: usize) -> String {
+    if text.width() <= room {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > room {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    if room > 0 {
+        out.push('…');
+    }
+    out
 }
 
 impl MemoryView {
@@ -79,8 +114,21 @@ impl MemoryView {
             rows,
             selected: 0,
             expanded: None,
+            detail_scroll: Cell::new(0),
             note: None,
+            empty: NO_NOTES,
         }
+    }
+
+    /// Says `empty` instead of `no notes yet` while the list has no row.
+    pub fn with_empty(mut self, empty: &'static str) -> Self {
+        self.empty = empty;
+        self
+    }
+
+    /// Whether a note shows its text under its row.
+    pub fn is_expanded(&self) -> bool {
+        self.expanded.is_some()
     }
 
     pub fn rows(&self) -> &[NoteRow] {
@@ -122,25 +170,22 @@ impl MemoryView {
         } else {
             String::new()
         };
-        let room = width.saturating_sub(front.chars().count() + tail.chars().count());
-        let head = if row.head.chars().count() > room {
-            let kept: String = row.head.chars().take(room.saturating_sub(1)).collect();
-            if room == 0 {
-                kept
-            } else {
-                format!("{kept}…")
-            }
-        } else {
-            row.head.clone()
-        };
-        format!("{front}{head}{tail}").chars().take(width).collect()
+        let room = width.saturating_sub(front.width() + tail.width());
+        let line = format!("{front}{}{tail}", cut(&row.head, room));
+        let mut used = 0;
+        line.chars()
+            .take_while(|c| {
+                used += c.width().unwrap_or(0);
+                used <= width
+            })
+            .collect()
     }
 
     /// The lines of the list at `width` columns, each with whether it is the
     /// selected row. The expanded note adds its text and refs below its row.
     pub fn body(&self, width: usize) -> Vec<(String, bool)> {
         if self.rows.is_empty() {
-            return vec![(NO_NOTES.to_owned(), false)];
+            return vec![(self.empty.to_owned(), false)];
         }
         let mut lines = Vec::new();
         for (i, row) in self.rows.iter().enumerate() {
@@ -155,7 +200,14 @@ impl MemoryView {
                 if !row.refs.is_empty() {
                     detail.extend(wrap_words(&format!("refs: {}", row.refs.join(", ")), room));
                 }
-                lines.extend(detail.into_iter().map(|d| (format!("  {d}"), false)));
+                let skip = self.detail_scroll.get().min(detail.len().saturating_sub(1));
+                self.detail_scroll.set(skip);
+                lines.extend(
+                    detail
+                        .into_iter()
+                        .skip(skip)
+                        .map(|d| (format!("  {d}"), false)),
+                );
             }
         }
         lines
@@ -179,7 +231,15 @@ impl MemoryView {
             }
             KeyCode::Up | KeyCode::Char('k') => self.go(self.selected.saturating_sub(1)),
             KeyCode::Down | KeyCode::Char('j') => self.go(self.selected + 1),
+            KeyCode::PageDown if self.expanded.is_some() => {
+                self.detail_scroll.set(self.detail_scroll.get() + PAGE);
+            }
+            KeyCode::PageUp if self.expanded.is_some() => {
+                self.detail_scroll
+                    .set(self.detail_scroll.get().saturating_sub(PAGE));
+            }
             KeyCode::Enter if !self.rows.is_empty() => {
+                self.detail_scroll.set(0);
                 self.expanded = match self.expanded {
                     Some(_) => None,
                     None => Some(self.selected),
@@ -199,6 +259,7 @@ impl MemoryView {
         let to = to.min(self.rows.len().saturating_sub(1));
         if to != self.selected {
             self.expanded = None;
+            self.detail_scroll.set(0);
         }
         self.selected = to;
     }

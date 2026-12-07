@@ -37,9 +37,11 @@ impl App {
         };
         let Some(cwd) = chat.origin_cwd().map(|p| p.to_string_lossy().into_owned()) else {
             chat.push_system(NO_GIT_LINE);
+            chat.set_local_loaded(true);
             self.dirty = true;
             return Vec::new();
         };
+        chat.set_local_loaded(false);
         let epoch = chat.memory_epoch();
         vec![Effect::LocalMemory(LocalCmd::Load {
             pane: id,
@@ -101,6 +103,7 @@ impl App {
     /// answer for a closed pane or for the folder the chat left is dropped.
     pub(super) fn on_local_reply(&mut self, reply: &LocalReply) -> Vec<Effect> {
         let id = reply.pane();
+        let now = (self.wall)();
         if let LocalReply::Loaded { epoch, .. } = reply
             && !self.memory_epoch_is(id, *epoch)
         {
@@ -136,6 +139,12 @@ impl App {
                     root.clone(),
                     notes.iter().cloned().map(screen_loaded).collect(),
                 );
+                chat.set_local_loaded(true);
+                // An open panel shows what the load found, not what it had.
+                if chat.memory_panel().is_some() {
+                    chat.open_memory_panel(now);
+                    self.dirty = true;
+                }
                 // A summary that waited for the root goes now; without a
                 // repository the line of the load is all there is to say.
                 let held = chat.take_local_summary();
