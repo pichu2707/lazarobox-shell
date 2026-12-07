@@ -717,6 +717,7 @@ impl App {
                 self.hide_server_offer(id);
                 // The conversation is saved before the engine starts.
                 let mut effects = self.store_effects(id);
+                effects.extend(self.stop_digests_on(id, &request.engine));
                 let effect = self.turn_effect(id, turn, *request, attach);
                 self.arm_feedback_hint(id, turn, &effect);
                 effects.push(effect);

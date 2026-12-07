@@ -8,8 +8,10 @@ use super::*;
 use crate::core::ai::{
     EngineState, Status,
     chat::{
-        digest::DIGEST_PROMPT,
+        digest::{DIGEST_PROMPT, LOCAL_INPUT_CAP},
         engine::{ChatError, ChatRequest, Finish, StreamEvent},
+        store::StoreCmd,
+        usage::TurnUsage,
     },
     config::{Assignment, Task},
     memory::local::{
@@ -182,13 +184,83 @@ fn a_failed_run_says_why_once() {
     );
 }
 
+/// `app(engine)` whose server reported a window of `tokens`.
+fn with_window(mut a: App, engine: &'static str, tokens: usize) -> App {
+    a.update(AppEvent::EnginesDetected(Detection {
+        engines: vec![EngineState {
+            binary: None,
+            id: engine,
+            status: Status::Available,
+            models: vec!["m".to_owned()],
+            version: None,
+            model_labels: Vec::new(),
+            diagnostics: Default::default(),
+        }],
+        windows: vec![(engine, tokens)],
+        ..Default::default()
+    }));
+    a
+}
+
 #[test]
-fn a_local_engine_gets_no_digest_in_this_slice() {
+fn a_local_engine_with_a_known_window_gets_a_small_digest() {
+    let mut a = with_window(with_root(app("llamacpp", true)), "llamacpp", 16_384);
+    let (_, request) = until_digest(&mut a);
+    assert_eq!(request.engine, "llamacpp");
+    assert!(request.messages[0].content.len() <= LOCAL_INPUT_CAP + 200);
+}
+
+#[test]
+fn a_local_engine_with_an_unknown_window_says_why_and_starts_nothing() {
     let mut a = with_root(app("ollama", true));
-    for _ in 0..4 {
+    for _ in 0..3 {
         let (end, _) = exchange(&mut a, 600);
         assert_eq!(digest_of(&end), None);
     }
+    assert_eq!(
+        systems(&a),
+        vec!["memory: summary not saved: the model window is unknown".to_owned()]
+    );
+}
+
+#[test]
+fn quitting_drops_a_digest_in_flight_and_never_waits_for_it() {
+    let mut a = with_root(app("claude", true).with_chat_history());
+    let (turn, _) = until_digest(&mut a);
+    a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::usage(TurnUsage {
+            input: Some(100),
+            output: Some(20),
+            ..TurnUsage::default()
+        }),
+    ));
+    let effects = a.quit_effects();
+    assert!(effects.contains(&Effect::ChatCompactCancel(chat_id())));
+    assert!(effects.contains(&Effect::Quit));
+    assert!(saves(&effects).is_empty(), "no answer, no save");
+    assert!(systems(&a).is_empty(), "and no line");
+    let rows: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Store(StoreCmd::RecordUsage { role, usage, .. }) if role != "chat" => {
+                Some((role.clone(), usage.partial))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, vec![("memory digest".to_owned(), true)]);
+}
+
+#[test]
+fn the_latest_kept_digest_is_already_saved_when_the_app_quits() {
+    let mut a = with_root(app("claude", true));
+    let (turn, _) = until_digest(&mut a);
+    assert_eq!(saves(&finish(&mut a, turn, "- the latest")).len(), 1);
+    let effects = a.quit_effects();
+    assert!(saves(&effects).is_empty());
+    assert!(!effects.contains(&Effect::ChatCompactCancel(chat_id())));
 }
 
 #[test]
@@ -284,4 +356,89 @@ fn a_rolling_summary_that_is_saved_blocks_digests() {
     let mut a = with_root(chat_compact::app(false, Some("tiny")));
     summarized(&mut a, "- rolled");
     assert!(chat_of(&a).local_rolled());
+}
+
+/// A second chat pane next to the first one, ready to send.
+fn second_pane(a: &mut App) -> PaneId {
+    press(a, "c");
+    let second = a.focused();
+    assert_ne!(second, chat_id());
+    a.update(AppEvent::PromptReady(
+        second,
+        crate::core::ai::chat::prompts::Resolved {
+            text: "system".into(),
+            notices: Vec::new(),
+        },
+    ));
+    second
+}
+
+#[test]
+fn a_send_in_another_chat_drops_a_local_digest_on_the_same_server() {
+    let mut a = with_window(with_root(app("llamacpp", true)), "llamacpp", 16_384);
+    until_digest(&mut a);
+    assert!(chat_of(&a).uses_engine("llamacpp"));
+    let second = second_pane(&mut a);
+    a.chat_type(second, "hello");
+    let sent = a.update(plain(KeyCode::Enter));
+    assert!(sent.iter().any(|e| matches!(e, Effect::ChatSend { .. })));
+    assert!(
+        sent.contains(&Effect::ChatCompactCancel(chat_id())),
+        "{sent:?}"
+    );
+    assert!(!chat_of(&a).uses_engine("llamacpp"));
+    assert!(systems(&a).is_empty(), "no line for a drop");
+}
+
+#[test]
+fn a_send_in_another_chat_leaves_a_cloud_digest_alone() {
+    let mut a = with_root(app("claude", true));
+    until_digest(&mut a);
+    let second = second_pane(&mut a);
+    a.chat_type(second, "hello");
+    let sent = a.update(plain(KeyCode::Enter));
+    assert!(!sent.contains(&Effect::ChatCompactCancel(chat_id())));
+    assert!(chat_of(&a).uses_engine("claude"));
+}
+
+#[test]
+fn a_local_digest_waits_while_another_chat_streams_on_the_server() {
+    let mut a = with_window(with_root(app("llamacpp", true)), "llamacpp", 16_384);
+    exchange(&mut a, 600);
+    let second = second_pane(&mut a);
+    a.chat_type(second, "hello");
+    a.update(plain(KeyCode::Enter));
+    a.set_focus(chat_id());
+    let (end, _) = exchange(&mut a, 600);
+    assert_eq!(digest_of(&end), None);
+    assert_eq!(
+        systems(&a),
+        vec!["memory: summary not saved: the local server is busy".to_owned()]
+    );
+}
+
+#[test]
+fn the_window_of_an_ollama_model_is_its_own_held_to_the_cap() {
+    let mut a = app("ollama", true);
+    let ready = crate::core::ai::chat::engine::Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("m".into()),
+    };
+    assert_eq!(a.side_window(&ready), None, "unknown without a listing");
+    a.update(AppEvent::EnginesDetected(Detection {
+        engines: Vec::new(),
+        model_facts: vec![crate::core::ai::ModelFacts {
+            engine: "ollama",
+            name: "m".into(),
+            params: None,
+            digest: None,
+            tools: Default::default(),
+            window: Some(1_000_000),
+            cloud: false,
+        }],
+        ..Default::default()
+    }));
+    let cap = a.ai.ollama_options().num_ctx_cap;
+    assert!(cap < 1_000_000);
+    assert_eq!(a.side_window(&ready), Some(cap));
 }
