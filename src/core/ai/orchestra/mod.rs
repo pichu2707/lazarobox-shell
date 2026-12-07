@@ -170,6 +170,8 @@ mod limit_run_tests;
 #[cfg(test)]
 mod limit_tests;
 #[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
 mod persist_tests;
 #[cfg(test)]
 mod rdd_tests;

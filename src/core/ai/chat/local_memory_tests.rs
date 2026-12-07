@@ -256,6 +256,29 @@ fn the_local_block_comes_off_the_history_cap_and_is_never_dropped() {
     );
 }
 
+// 1c.7: the engram block shares the history cap with the local one.
+#[test]
+fn both_blocks_come_off_the_one_history_cap() {
+    let long = "x".repeat(1300);
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, &"s".repeat(600))]);
+    state.inject_memory(engram_block(2));
+    for _ in 0..4 {
+        let SendOutcome::Sent { turn, .. } = state.send(&long, &ready(), SYSTEM) else {
+            panic!("refused");
+        };
+        answer(&mut state, turn, &long);
+    }
+    let request = request_of(&mut state, &long);
+    let memory = request.memory.as_deref().expect("both blocks");
+    assert!(memory.contains("source=\"lzr\"") && memory.contains("source=\"engram\""));
+    let both = memory.chars().count();
+    assert!(
+        history_chars_of(&request) <= SERVER_HISTORY_CHARS - both,
+        "history {} plus both blocks {both} stays within the cap",
+        history_chars_of(&request)
+    );
+}
+
 #[test]
 fn a_cli_gets_the_block_first_on_stdin_and_never_in_its_arguments() {
     use crate::core::ai::chat::adapters::{Adapter, Invocation};
@@ -310,11 +333,12 @@ fn turning_local_off_mid_chat_drops_its_count_from_the_line() {
             .is_some_and(|m| m.contains("source=\"lzr\""))
     );
     assert_eq!(head(&state).as_deref(), Some("▸ memory (3 notes)"));
-    state.set_local(None, Vec::new());
     let (turn, _) = state
         .local_injection()
         .map(|(t, _)| (t, ()))
-        .expect("old record");
+        .expect("a record");
+    state.set_local(None, Vec::new());
+    assert!(state.local_injection().is_none(), "no stale record");
     answer(&mut state, turn, "ok");
     let second = request_of(&mut state, "again");
     assert_eq!(
@@ -337,4 +361,24 @@ fn turning_local_off_without_engram_removes_the_line() {
     state.set_local(None, Vec::new());
     assert_eq!(request_of(&mut state, "again").memory, None);
     assert_eq!(head(&state), None);
+}
+
+// A record from before an engine switch or a new load is not shown as current.
+#[test]
+fn an_engine_that_cannot_carry_memory_clears_the_record() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    request_on(&mut state, "claude", "hi");
+    let (turn, _) = state.local_injection().expect("a record");
+    answer(&mut state, turn, "ok");
+    request_on(&mut state, "opencode", "again");
+    assert!(state.local_injection().is_none());
+    assert_eq!(state.why_lines(NOW), ["no notes were injected"]);
+}
+
+#[test]
+fn a_new_load_clears_the_record() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    request_on(&mut state, "claude", "hi");
+    state.set_local(None, Vec::new());
+    assert!(state.local_injection().is_none());
 }

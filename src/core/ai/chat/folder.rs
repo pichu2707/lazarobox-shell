@@ -63,6 +63,8 @@ pub enum Command {
     Cost,
     /// `/cost` followed by text: refused with a notice, nothing is sent.
     CostArgs,
+    /// The user-only `/memory` command (chat-memory-local).
+    Memory(MemoryArg),
     /// The user-only `/github` command: asks to let this chat read the
     /// repository's issues and pull requests.
     Github,
@@ -87,7 +89,16 @@ pub enum Command {
     Feedback(String),
 }
 
-/// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/applied`, `/github`,
+/// What follows `/memory`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MemoryArg {
+    /// `/memory why`: what the last turn injected, and why.
+    Why,
+    /// Anything else: refused with a usage line, nothing is sent.
+    Other,
+}
+
+/// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/applied`, `/memory`, `/github`,
 /// `/write`, `/exec` and `/feedback` are commands (the text is the token, or
 /// the token followed by whitespace); `//cd`, `//cost`, `//github`,
 /// `//write`, `//exec` and `//feedback` escape them.
@@ -104,6 +115,8 @@ pub fn parse_command(text: &str) -> Command {
         )),
         "/cost" if rest.is_empty() => Command::Cost,
         "/cost" => Command::CostArgs,
+        "/memory" if rest == "why" => Command::Memory(MemoryArg::Why),
+        "/memory" => Command::Memory(MemoryArg::Other),
         "/github" if rest.is_empty() => Command::Github,
         "/github" => Command::GithubArgs,
         "/applied" if rest.is_empty() => Command::Applied,
@@ -113,9 +126,8 @@ pub fn parse_command(text: &str) -> Command {
         "/exec" if rest.is_empty() => Command::Exec,
         "/exec" => Command::ExecArgs,
         "/feedback" => Command::Feedback(rest.to_owned()),
-        "//cd" | "//cost" | "//applied" | "//github" | "//write" | "//exec" | "//feedback" => {
-            Command::Escaped(text[1..].to_owned())
-        }
+        "//cd" | "//cost" | "//applied" | "//memory" | "//github" | "//write" | "//exec"
+        | "//feedback" => Command::Escaped(text[1..].to_owned()),
         _ => Command::Plain,
     }
 }

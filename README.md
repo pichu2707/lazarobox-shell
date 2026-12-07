@@ -1621,6 +1621,23 @@ The status bar shows `mem: ready`, `mem: checking` or `mem: unavailable`.
 
 Limits: the memory is sent with the conversation to the Ollama, claude, codex and gemini adapters (on the three CLIs, **to the provider**).
 
+### Local project memory (`.lzr/`)
+
+The chat remembers a project on its own: it is **on by default** and needs no engram. Notes live in `.lzr/` at the git root, and the best ones for your question go first in each request.
+
+| Topic | What happens |
+|---|---|
+| Where | `.lzr/memory/notes/`, one small JSON file per note. The first save creates `.lzr/` and adds it to `.gitignore`, and the chat says so. Notes that came from others are not used (yet), so removing that entry does not share memory. |
+| What is saved | The summary of each conversation (approved with `Prefix s`, rolling, or the idle digest). Secrets and personal data are masked first. |
+| What is sent | Each turn, the notes ranked against your question and the files in play, as data (never instructions), within a byte budget that comes off the history. The line `▸ memory (N notes)` shows how many. |
+| What is not used | Notes from others (a clone or a pull) or edited outside lazarobox. The chat counts them instead. |
+| Engram | Independent. With engram off, lazarobox makes no engram request and shows no engram line. With it on, its block follows the local one. |
+| Workers | Orchestrator workers never save notes, and their output never becomes one. |
+
+**See what a turn used:** type `/memory why`. It lists each injected note with its area, shared words, kind, score parts, age, whether its paths still exist, and `instruction-like` when a note reads like an order. Then it counts what was left out (over budget, not trusted, replaced, unrelated) and the notes skipped on disk. It is shown in the chat only: it is not sent to the model and not part of the next request. It says `no notes were injected` when the last turn injected nothing.
+
+**Turn it off:** set `local = false` in `[ai.memory]` in `config.toml` (the menu has no row for it yet). Nothing is then read or written in `.lzr/`, and `/memory` says `Memory is off; set local = true under [ai.memory] in config.toml`.
+
 ### Agent orchestrator (experimental)
 
 The orchestrator splits a multi-step job among **workers**: one model coordinates and each worker is a stateless turn of the engine the menu assigns to its task (`general`, `code`, `chat`, `review` or `summarize`). lazarobox never chooses engine or model for you. It is **off by default** and changes nothing until you turn it on.

@@ -110,6 +110,8 @@ pub struct Pick {
     /// Bytes of the line and its line break.
     pub bytes: usize,
     pub line: String,
+    /// The question words the note shares, sorted.
+    pub shared: Vec<String>,
 }
 
 /// Notes left out, by reason.
@@ -140,7 +142,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
     let cwd = components(ctx.area);
     let files = files_in_play(ctx.question);
     let question = terms(ctx.question).collect::<HashSet<_>>();
-    let mut scored: Vec<(&LocalNote, Parts)> = Vec::new();
+    let mut scored: Vec<(&LocalNote, Parts, Vec<String>)> = Vec::new();
     for c in candidates {
         if c.replaced {
             out.excluded.replaced += 1;
@@ -162,13 +164,13 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             .collect();
         let area = area_points(&comps, &cwd, &files, !named.is_empty());
         let shared = shared_terms(note, &question, &named);
-        if area == 0 && shared == 0 && !note.pinned && !is_latest {
+        if area == 0 && shared.is_empty() && !note.pinned && !is_latest {
             out.excluded.unrelated += 1;
             continue;
         }
         let parts = Parts {
             area,
-            terms: 10 * shared,
+            terms: 10 * shared.len() as i32,
             kind: kind_points(note.kind),
             pinned: if note.pinned { 20 } else { 0 },
             user: if note.origin == Origin::User { 10 } else { 0 },
@@ -176,7 +178,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             recency: recency_points(note.updated, ctx.now),
             refs: 0,
         };
-        scored.push((note, parts));
+        scored.push((note, parts, shared));
     }
     // Refs touch the disk, so they are checked as a note comes up to be
     // picked: until then a note counts with the most refs can add (+5), and a
@@ -196,6 +198,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
                  picks: &mut Vec<(Pick, bool, i64)>,
                  note: &LocalNote,
                  parts: &Parts,
+                 shared: Vec<String>,
                  line: String| {
         let (total, bytes) = (parts.total(), line.len() + 1);
         if picks.len() < MAX_PICKED && out.used + bytes <= budget {
@@ -206,6 +209,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
                 total,
                 bytes,
                 line,
+                shared,
             };
             picks.push((pick, note.pinned, note.updated));
         } else {
@@ -215,14 +219,15 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
     // The latest summary goes first, cut to a third of the budget (up to half
     // on a small one, at most 640 bytes) so the other notes keep room: it is
     // never lost to them.
-    if let Some(at) = scored.iter().position(|(_, p)| p.summary > 0) {
-        let (note, mut parts) = scored.swap_remove(at);
+    if let Some(at) = scored.iter().position(|(_, p, _)| p.summary > 0) {
+        let (note, mut parts, shared) = scored.swap_remove(at);
         parts.refs = check(note);
         place(
             &mut out,
             &mut picks,
             note,
             &parts,
+            shared,
             render(
                 note,
                 SUMMARY_LINE_CAP,
@@ -233,14 +238,14 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
     let mut heap: BinaryHeap<Key> = scored
         .iter()
         .enumerate()
-        .map(|(i, (note, parts))| Key::new(note, parts, i, false))
+        .map(|(i, (note, parts, _))| Key::new(note, parts, i, false))
         .collect();
     while let Some(key) = heap.pop() {
         if picks.len() >= MAX_PICKED || out.used >= budget {
             heap.push(key);
             break;
         }
-        let (note, parts) = &mut scored[key.idx];
+        let (note, parts, shared) = &mut scored[key.idx];
         if !key.done {
             parts.refs = check(note);
             heap.push(Key::new(note, parts, key.idx, true));
@@ -251,6 +256,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             &mut picks,
             note,
             parts,
+            std::mem::take(shared),
             render(note, LINE_CAP, None),
         );
     }
@@ -408,10 +414,10 @@ fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|w| !STOPWORDS.contains(&w.as_str()))
 }
 
-/// How many distinct question terms the note shares, at most `MAX_TERMS`.
-fn shared_terms(note: &LocalNote, question: &HashSet<String>, skip: &[&str]) -> i32 {
+/// The distinct question terms the note shares, at most `MAX_TERMS`, sorted.
+fn shared_terms(note: &LocalNote, question: &HashSet<String>, skip: &[&str]) -> Vec<String> {
     if question.is_empty() {
-        return 0;
+        return Vec::new();
     }
     let mut found: HashSet<String> = HashSet::new();
     let words = terms(&note.text)
@@ -425,7 +431,9 @@ fn shared_terms(note: &LocalNote, question: &HashSet<String>, skip: &[&str]) -> 
             }
         }
     }
-    found.len() as i32
+    let mut found: Vec<String> = found.into_iter().collect();
+    found.sort();
+    found
 }
 
 #[cfg(test)]
@@ -463,6 +471,20 @@ mod tests {
 
     fn ids(out: &Injection) -> Vec<&str> {
         out.picked.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_pick_names_the_question_words_it_shares() {
+        let notes = [note(
+            "n-1",
+            "src/api",
+            "decision",
+            "Use Axum for the router",
+        )];
+        let out = run(&notes, ".", "which axum router", 2400);
+        assert_eq!(out.picked[0].shared, ["axum", "router"]);
+        let out = run(&notes, "src/api", "hello", 2400);
+        assert!(out.picked[0].shared.is_empty());
     }
 
     #[test]

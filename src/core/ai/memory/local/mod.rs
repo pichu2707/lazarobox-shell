@@ -12,6 +12,7 @@ pub mod pii;
 pub mod port;
 pub mod rank;
 pub mod screen;
+pub mod why;
 
 /// The store folder at the repository root.
 pub const STORE_DIR: &str = ".lzr";

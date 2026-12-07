@@ -9528,6 +9528,8 @@ mod app_tests {
     /// The handoffs of a run in engram, and the degraded mode.
     mod orchestra_handoffs;
     mod orchestra_limit;
+    /// A worker's output never becomes a note (chat-memory-local).
+    mod orchestra_memory;
     /// The one-time provider notice of an orchestrating pane.
     mod orchestra_notice;
     /// The run-scoped override picked from a failure alert.

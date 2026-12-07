@@ -1,11 +1,12 @@
 //! The local project memory in a chat view (chat-memory-local S1a): the load
 //! at project entry, the config switch and one visible line per outcome.
 
+use super::chat_history::chat_of;
 use super::chat_notes::{CWD, ai, systems, type_text};
 use super::*;
 use crate::core::ai::{
     EngineState, Status,
-    chat::prompts::Resolved,
+    chat::{Entry, engine::Finish, prompts::Resolved},
     memory::local::{
         gitignore::GitignoreOutcome,
         note::{LocalNote, NewNote, Origin},
@@ -342,4 +343,179 @@ fn a_dead_thread_says_so_once_however_many_loads_it_fails() {
     assert_eq!(systems(&a).len(), 1);
     a.update(failed(Failure::Unavailable("another reason".into())));
     assert_eq!(systems(&a).len(), 2);
+}
+
+// ---- /memory why (1c.5) -----------------------------------------------------
+
+const OFF_LINE: &str = "Memory is off; set local = true under [ai.memory] in config.toml";
+
+fn enter(a: &mut App) -> Vec<Effect> {
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )))
+}
+
+fn ask_why(a: &mut App, text: &str) -> Vec<Effect> {
+    type_text(a, text);
+    enter(a)
+}
+
+fn composer(a: &App) -> String {
+    a.panes
+        .get(&chat_id())
+        .and_then(PaneState::chat_state)
+        .map(|c| c.composer().text())
+        .unwrap_or_default()
+}
+
+/// A chat with a loaded note and a first turn that is still running.
+fn after_a_turn() -> (App, u64) {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(vec![summary_note()], 3));
+    type_text(&mut a, "what did we decide about axum?");
+    let turn = match enter(&mut a).as_slice() {
+        [Effect::ChatSend { turn, .. }, ..] => *turn,
+        other => panic!("expected a ChatSend, got {other:?}"),
+    };
+    (a, turn)
+}
+
+#[test]
+fn memory_why_lists_the_injected_notes_without_a_request_or_a_message() {
+    let (mut a, _) = after_a_turn();
+    let before = chat_of(&a).messages().count();
+    let effects = ask_why(&mut a, "/memory why");
+    assert_eq!(effects, vec![], "nothing is sent or asked");
+    assert_eq!(composer(&a), "");
+    assert_eq!(chat_of(&a).messages().count(), before);
+    let lines = systems(&a);
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("memory why · turn 1 · 1 note"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(lines[at + 1].starts_with("  n-1 decision · ."), "{lines:?}");
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("  from disk: 3 notes from others ignored")
+    );
+}
+
+#[test]
+fn memory_why_is_display_only_and_never_reaches_the_next_request() {
+    let (mut a, turn) = after_a_turn();
+    ask_why(&mut a, "/memory why");
+    a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::Delta("Axum.".into()),
+    ));
+    a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::Done(Finish::Stop),
+    ));
+    type_text(&mut a, "and the router?");
+    let effects = enter(&mut a);
+    let Some(Effect::ChatSend { request, .. }) = effects.first() else {
+        panic!("{effects:?}");
+    };
+    let sent: String = request.messages.iter().map(|m| m.content.clone()).collect();
+    assert!(
+        !sent.contains("memory why") && !sent.contains("from disk"),
+        "{sent}"
+    );
+    assert!(!sent.contains("/memory"), "{sent}");
+}
+
+#[test]
+fn memory_why_before_any_turn_says_no_notes_were_injected() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(Vec::new(), 0));
+    assert_eq!(ask_why(&mut a, "/memory why"), vec![]);
+    assert_eq!(systems(&a), ["no notes were injected"]);
+}
+
+#[test]
+fn memory_why_counts_what_the_load_skipped() {
+    let (mut a, _) = opened(true);
+    a.update(loaded(0, true, 5, 2));
+    ask_why(&mut a, "/memory why");
+    let lines = systems(&a);
+    assert_eq!(
+        lines[2..],
+        [
+            "no notes were injected",
+            "  from disk: 5 notes from others ignored · 2 unreadable skipped",
+        ]
+    );
+}
+
+#[test]
+fn with_local_memory_off_memory_says_so_and_touches_nothing() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(vec![summary_note()], 0));
+    a.ai.memory.local = false;
+    for text in ["/memory why", "/memory"] {
+        assert_eq!(ask_why(&mut a, text), vec![], "{text}");
+        assert_eq!(composer(&a), "");
+    }
+    assert_eq!(systems(&a), [OFF_LINE, OFF_LINE]);
+}
+
+#[test]
+fn memory_with_other_text_says_how_to_use_it() {
+    let (mut a, _) = opened(true);
+    a.update(loaded(0, true, 0, 0));
+    assert_eq!(ask_why(&mut a, "/memory list"), vec![]);
+    assert_eq!(systems(&a), ["usage: /memory why"]);
+}
+
+// ---- engram coexistence (1c.7) ---------------------------------------------
+
+fn engram_effects(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Memory(_)))
+        .count()
+}
+
+#[test]
+fn with_engram_off_the_chat_makes_no_engram_request_and_shows_no_engram_line() {
+    let (mut a, opened_with) = opened(true);
+    let mut effects = opened_with;
+    effects.extend(a.update(loaded_with(vec![summary_note()], 0)));
+    type_text(&mut a, "what did we decide?");
+    effects.extend(enter(&mut a));
+    assert_eq!(engram_effects(&effects), 0, "{effects:?}");
+    let entries = chat_of(&a).entries();
+    assert!(
+        !entries
+            .iter()
+            .any(|e| matches!(e, Entry::System(s) if s.contains("engram")))
+    );
+    // The local notes still went, and the line counts only them.
+    assert_eq!(
+        chat_of(&a).local_injection().map(|(_, i)| i.picked.len()),
+        Some(1)
+    );
+}
+
+#[test]
+fn the_engram_check_above_is_not_vacuous_with_engram_on() {
+    let mut a = launched(80, 25).with_ai(ai(true));
+    a.update(cwd_event(CWD));
+    let effects = press(&mut a, "c");
+    assert!(engram_effects(&effects) > 0, "{effects:?}");
+}
+
+#[test]
+fn a_new_load_clears_the_record_of_the_old_folder() {
+    let (mut a, _) = after_a_turn();
+    a.update(loaded_with(Vec::new(), 0));
+    ask_why(&mut a, "/memory why");
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("no notes were injected")
+    );
 }
