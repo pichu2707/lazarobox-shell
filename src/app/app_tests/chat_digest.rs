@@ -75,6 +75,7 @@ fn with_root(mut a: App) -> App {
         capped: 0,
         ledger: None,
         nonce: String::new(),
+        weak_nonce: false,
     }));
     a.take_dirty();
     a

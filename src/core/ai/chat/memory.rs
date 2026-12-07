@@ -254,6 +254,7 @@ impl ChatMemory {
 impl ChatState {
     /// Keeps what the load of the local memory found.
     pub fn set_local(&mut self, root: Option<Root>, notes: Vec<Loaded>) {
+        self.memory.local.forget_refs();
         self.memory.local_root = root;
         self.memory.local_notes = notes;
     }

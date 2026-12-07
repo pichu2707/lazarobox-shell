@@ -73,6 +73,8 @@ pub enum LocalReply {
         /// Unguessable, new for each load: the id in the delimiters of the
         /// block this load's notes are injected in. Empty means none.
         nonce: String,
+        /// The nonce came from the clock: no system random source.
+        weak_nonce: bool,
     },
     Saved {
         pane: PaneId,
@@ -118,6 +120,7 @@ impl LocalReply {
                 newer,
                 capped,
                 ledger,
+                weak_nonce,
                 ..
             } => [
                 (
@@ -144,6 +147,10 @@ impl LocalReply {
                 (
                     *newer,
                     format!("memory: skipped {} made by a newer lazarobox", notes(*newer)),
+                ),
+                (
+                    usize::from(*weak_nonce),
+                    "memory: no system random source; using a weaker id".to_owned(),
                 ),
                 (
                     *capped,
@@ -208,7 +215,45 @@ mod tests {
             capped: 0,
             ledger: None,
             nonce: String::new(),
+            weak_nonce: false,
         }
+    }
+
+    #[test]
+    fn a_weak_nonce_is_said_once_with_the_load() {
+        let weak = |weak_nonce| match loaded(true, 0, 0, 0) {
+            LocalReply::Loaded {
+                pane,
+                epoch,
+                root,
+                notes,
+                foreign,
+                unreadable,
+                newer,
+                capped,
+                ledger,
+                nonce,
+                ..
+            } => LocalReply::Loaded {
+                pane,
+                epoch,
+                root,
+                notes,
+                foreign,
+                unreadable,
+                newer,
+                capped,
+                ledger,
+                nonce,
+                weak_nonce,
+            },
+            other => other,
+        };
+        assert_eq!(weak(false).lines(), Vec::<String>::new());
+        assert_eq!(
+            weak(true).lines(),
+            ["memory: no system random source; using a weaker id"]
+        );
     }
 
     #[test]
@@ -235,6 +280,7 @@ mod tests {
                 capped,
                 ledger: Some(ledger),
                 nonce: String::new(),
+                weak_nonce: false,
             },
             other => other,
         };

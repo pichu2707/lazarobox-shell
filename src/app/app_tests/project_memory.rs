@@ -34,6 +34,7 @@ fn loaded_with(notes: Vec<LocalNote>) -> AppEvent {
         capped: 0,
         ledger: None,
         nonce: String::new(),
+        weak_nonce: false,
     })
 }
 
@@ -128,6 +129,7 @@ fn loaded_without_root() -> AppEvent {
         capped: 0,
         ledger: None,
         nonce: String::new(),
+        weak_nonce: false,
     })
 }
 

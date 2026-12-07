@@ -276,3 +276,65 @@ fn a_cli_gets_the_block_first_on_stdin_and_never_in_its_arguments() {
         "{argv}"
     );
 }
+
+#[test]
+fn without_a_nonce_the_record_claims_no_injected_note() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    state.set_local_nonce(String::new());
+    assert_eq!(request_of(&mut state, "hi").memory, None);
+    let (_, inj) = state.local_injection().expect("record");
+    assert!(inj.picked.is_empty(), "{:?}", inj.picked);
+    assert_eq!(inj.used, 0);
+    assert_eq!(inj.over_budget.len(), 1);
+    assert_eq!(inj.over_budget[0].0, "n-1");
+}
+
+fn engram_block(notes: usize) -> ContextBlock {
+    let text = "<project-memory source=\"engram\" project=\"p\">\n- [x] **e**\n</project-memory>";
+    ContextBlock {
+        bytes: text.len(),
+        notes,
+        text: text.into(),
+    }
+}
+
+#[test]
+fn turning_local_off_mid_chat_drops_its_count_from_the_line() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    state.inject_memory(engram_block(2));
+    let first = request_of(&mut state, "hi");
+    assert!(
+        first
+            .memory
+            .as_deref()
+            .is_some_and(|m| m.contains("source=\"lzr\""))
+    );
+    assert_eq!(head(&state).as_deref(), Some("▸ memory (3 notes)"));
+    state.set_local(None, Vec::new());
+    let (turn, _) = state
+        .local_injection()
+        .map(|(t, _)| (t, ()))
+        .expect("old record");
+    answer(&mut state, turn, "ok");
+    let second = request_of(&mut state, "again");
+    assert_eq!(
+        second.memory.as_deref(),
+        Some(engram_block(2).text.as_str())
+    );
+    assert_eq!(head(&state).as_deref(), Some("▸ memory (2 notes)"));
+    assert!(state.local_injection().is_none(), "no stale record");
+}
+
+#[test]
+fn turning_local_off_without_engram_removes_the_line() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    let (turn, _) = match state.send("hi", &ready(), SYSTEM) {
+        SendOutcome::Sent { turn, request } => (turn, request),
+        SendOutcome::Refused => panic!("refused"),
+    };
+    assert_eq!(head(&state).as_deref(), Some("▸ memory (1 note)"));
+    answer(&mut state, turn, "ok");
+    state.set_local(None, Vec::new());
+    assert_eq!(request_of(&mut state, "again").memory, None);
+    assert_eq!(head(&state), None);
+}

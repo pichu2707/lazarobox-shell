@@ -72,6 +72,7 @@ fn loaded(epoch: u32, root: bool, foreign: usize, unreadable: usize) -> AppEvent
         capped: 0,
         ledger: None,
         nonce: String::new(),
+        weak_nonce: false,
     })
 }
 
@@ -91,6 +92,7 @@ fn loaded_with(notes: Vec<LocalNote>, foreign: usize) -> AppEvent {
         capped: 0,
         ledger: None,
         nonce: "abc123".into(),
+        weak_nonce: false,
     })
 }
 
@@ -323,6 +325,7 @@ fn a_load_that_hit_the_note_cap_says_how_many_were_not_read() {
         capped: 3,
         ledger: None,
         nonce: String::new(),
+        weak_nonce: false,
     }));
     assert_eq!(
         systems(&a),
