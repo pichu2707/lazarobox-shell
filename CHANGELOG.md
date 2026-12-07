@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.49.0] - 2026-12-07
+
 ### Added
 
 - **`/memory why` shows what the last turn took from the project memory.** Type it in a chat to list each injected note with its area, the words it shares with your question, its kind, the parts of its score, its age, whether its paths still exist and `instruction-like` when it reads like an order; then what was left out (over budget, not trusted, replaced, unrelated) and the notes from others or unreadable that the load skipped. With no injected note it says `no notes were injected`. It is shown in the chat only: it sends nothing and is not part of the next request. With `[ai.memory] local = false` it says `Memory is off; set local = true under [ai.memory] in config.toml` and touches nothing. Orchestrator workers still never save notes, and their output and step trail never feed a summary; with engram off the chat makes no engram request. The README has a new section on the local memory.
@@ -3368,7 +3370,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.48.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.49.0...HEAD
+[1.49.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.48.0...v1.49.0
 [1.48.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.47.0...v1.48.0
 [1.47.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.46.0...v1.47.0
 [1.46.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.45.0...v1.46.0
