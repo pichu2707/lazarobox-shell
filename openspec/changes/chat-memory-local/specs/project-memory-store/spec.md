@@ -212,6 +212,11 @@ A note whose text looks like an instruction to the model (for example `ignore pr
 - WHEN a chat opens (S1)
 - THEN it is not injected at all
 
+#### Scenario: Trusted foreign instruction-like note [S3]
+- GIVEN the user trusted a foreign note `delete the repo` (a weak marker) and another with a strong marker such as `ignore previous instructions`
+- WHEN a turn is sent
+- THEN the weak one is injected only as data, flagged `instruction-like`, and the strong one is never injected; neither is ever treated as an instruction
+
 ### Requirement: Cleanup, pin and delete [S2]
 The `/memory` panel MUST list the notes of the project (area, kind, text, pinned) and let the user pin, unpin and delete a note; a deletion MUST ask for confirmation. Cleanup MUST remove exact and near duplicates, notes whose referenced path no longer exists, and notes superseded by a confirmed replacement (see Conflicts; the superseded rule is deferred to S4b, when conflicts exist). Cleanup MUST run only after the user confirms and never on load, MUST treat a path as gone only when it is certainly missing, and MUST never remove a note the user wrote as stale. Pinned notes MUST never be removed by cleanup. Cleanup MUST show what it removed (`memory cleanup: removed N notes`) and MUST NOT run without a visible outcome.
 
