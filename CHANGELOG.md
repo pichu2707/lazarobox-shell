@@ -10,13 +10,15 @@ baseline.
 
 ## [Unreleased]
 
-## [1.49.0] - 2026-12-07
-
 ### Added
 
 - **`/memory` opens a panel with the notes of the project.** Type it in a chat to see each note as a row (`kind · area`, the first line, its age and `this machine`; the age and the machine drop below 60 columns), with `★` for a pinned note and `⚑` for one that reads like an order. `↑`/`↓` move, `Enter` expands the note (`PgUp`/`PgDn` scroll a long one), `Esc` closes. While the notes load it says `loading the project memory…`, and outside a git repository `no project: this folder is not in a git repository`. It says `no notes yet` on an empty store and never sends anything to the model. `p` says `memory: pinning notes is not ready yet` until pin and delete land in the next update. Anything else after `/memory` says `usage: /memory or /memory why`.
 
 - **The menu has a `Local memory` row.** In the **Chat** tab (`Ctrl+Space` `m`, then `5`), next to the engram **Memory** row, it switches the project memory in `.lzr/` on or off and saves `[ai.memory] local`; no privacy warning, because nothing leaves the machine. Turning it on loads the notes of the open chats at once. With it off, `/memory` says `Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)`.
+
+## [1.49.0] - 2026-12-07
+
+### Added
 
 - **`/memory why` shows what the last turn took from the project memory.** Type it in a chat to list each injected note with its area, the words it shares with your question, its kind, the parts of its score, its age, whether its paths still exist and `instruction-like` when it reads like an order; then what was left out (over budget, not trusted, replaced, unrelated) and the notes from others or unreadable that the load skipped. With no injected note it says `no notes were injected`. It is shown in the chat only: it sends nothing and is not part of the next request. With `[ai.memory] local = false` it says `Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)` and touches nothing. Orchestrator workers still never save notes, and their output and step trail never feed a summary; with engram off the chat makes no engram request. The README has a new section on the local memory.
 
