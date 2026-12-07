@@ -69,7 +69,7 @@ Deviations from the first slice list: S1b of the design was split into S1b and S
 | C12 | Engram down | one line per run | failures queued in ledger, no new line (D12) |
 | C13 | PII mask text | personal data becomes `[REDACTED]` | per-kind labels of D8 (`[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]`, `[ID]` for DNI/NIE and SSN), owner decision 2026-12-03; secrets keep `[REDACTED]` |
 | C14 | Command-output refusal | spec line: longer than 5 lines or 500 characters | follows D8 (same as C6): more than 6 lines with at least 40% shaped lines, or a fence over 5 lines; the spec line is updated to match |
-| C15 | Question beats area | area 30 only for the chat folder or a file in play, so a topic question ties 30 against 30 (terms cap 30) | a bare question word equal to a component of the note area also puts that area in play (30), following the spec wording "words shared with the question and the files in play"; `and/or` and URLs are not files (S1c) |
+| C15 | Question beats area | area 30 only for the chat folder or a file in play, so a topic question ties 30 against 30 (terms cap 30) | a bare question word equal to a component of the note area (4+ characters, not a generic one: src, lib, app, core, test, tests, docs, pkg, cmd, internal) also puts that area in play (30) and is then not counted again as a term, following the spec wording "words shared with the question and the files in play"; `and/or` and URLs are not files (S1c) |
 
 Task rule for C12: the existing engram-down notice path stays as is; the mirror adds no line.
 
@@ -193,7 +193,7 @@ S1c apply note (2026-12-07, branch `feat/chat-memory-s1c`): 1c.1, 1c.2 and 1c.8a
 ### S1a4 required and remaining minors (from the #843 reviews)
 
 - Done in S1a4 (REQUIRED): the app consumes `LocalReply::Saved.notice` and every thread failure reply, and shows them as visible lines in the pane, with tests.
-- Done in S1c: `note_files` walks the listing once with a heap of the first 5,000 names and stops at 20,000 names seen (`LIST_CAP`); `capped` is then a floor (at least). Ranking 5,000 notes is tested under a 2 s bound (debug build). The listing stops after 20,000 entries of any kind. Refs are checked (each path once) only for the best 100 notes by score without refs; deeper notes keep refs 0.
+- Done in S1c: `note_files` walks the listing once with a heap of the first 5,000 names and stops at 20,000 names seen (`LIST_CAP`); `capped` is then a floor (at least). Ranking 5,000 notes is tested under a 2 s bound (debug build). The listing stops after 20,000 entries of any kind. Refs are checked lazily (each path once) as a note comes up to be picked; a stale note drops back and the next is checked; notes never reached stay unchecked.
 - Minor: a `.tmp` file is leaked after a panic in the middle of a write.
 - Minor: the fallback reply threads for a full reply channel are unbounded.
 - Minor: `create_dir_all` after `plain_store` is a TOCTOU window (same-user threat).

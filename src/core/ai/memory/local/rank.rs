@@ -1,7 +1,10 @@
 //! Ranks the local notes against a question and cuts them to a byte budget.
 //! Pure: the clock and the check of a referenced path come from the caller.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet},
+};
 
 use crate::core::ai::memory::{kind::MemKind, local::note::LocalNote, local::note::Origin};
 
@@ -20,8 +23,11 @@ const DAY_SECS: f64 = 86_400.0;
 /// Files named in a question that count as in play, and shared terms scored.
 const MAX_FILES: usize = 8;
 const MAX_TERMS: usize = 3;
-/// Notes whose refs are checked: the best ones before the refs.
-const REF_WINDOW: usize = 100;
+/// Area words too common to say which part of the project a question is about.
+const GENERIC_AREAS: [&str; 10] = [
+    "src", "lib", "app", "core", "test", "tests", "docs", "pkg", "cmd", "internal",
+];
+
 /// Characters of the area in a line.
 const AREA_CAP: usize = 60;
 
@@ -140,8 +146,16 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
         }
         let note = c.note;
         let is_latest = latest == Some(note.id.as_str());
-        let area = area_points(&components(&note.area), &cwd, &files, &question);
-        let shared = shared_terms(note, &question);
+        let comps = components(&note.area);
+        let named: Vec<&str> = comps
+            .iter()
+            .map(String::as_str)
+            .filter(|c| {
+                c.chars().count() >= 4 && !GENERIC_AREAS.contains(c) && question.contains(*c)
+            })
+            .collect();
+        let area = area_points(&comps, &cwd, &files, !named.is_empty());
+        let shared = shared_terms(note, &question, &named);
         if area == 0 && shared == 0 && !note.pinned && !is_latest {
             out.excluded.unrelated += 1;
             continue;
@@ -158,39 +172,48 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
         };
         scored.push((note, parts));
     }
-    let by_rank = |(a, pa): &(&LocalNote, Parts), (b, pb): &(&LocalNote, Parts)| {
-        pb.total()
-            .cmp(&pa.total())
-            .then(b.pinned.cmp(&a.pinned))
-            .then(b.updated.cmp(&a.updated))
-            .then(a.id.cmp(&b.id))
-    };
-    scored.sort_by(by_rank);
-    // Refs touch the disk: only the best notes get them, each path once.
+    // Refs touch the disk, so they are checked as a note comes up to be
+    // picked: until then a note counts with the most refs can add (+5), and a
+    // stale one drops back and the next is looked at. Notes never reached stay
+    // unchecked. Each path is asked once.
+    let mut heap: BinaryHeap<Key> = scored
+        .iter()
+        .enumerate()
+        .map(|(i, (note, parts))| Key::new(note, parts, i, false))
+        .collect();
     let mut known: HashMap<String, bool> = HashMap::new();
-    for (note, parts) in scored.iter_mut().take(REF_WINDOW) {
-        let mut exists = |r: &str| {
-            *known
-                .entry(r.to_owned())
-                .or_insert_with(|| (ctx.ref_exists)(r))
-        };
-        parts.refs = refs_points(&note.refs, &mut exists);
-    }
-    scored.sort_by(by_rank);
-    for (note, parts) in scored {
+    // Room kept for the latest summary until it has been looked at.
+    let mut reserve = if scored.iter().any(|(_, p)| p.summary > 0) {
+        budget / 4
+    } else {
+        0
+    };
+    while let Some(key) = heap.pop() {
+        let (note, parts) = &mut scored[key.idx];
+        if !key.done {
+            let mut exists = |r: &str| {
+                *known
+                    .entry(r.to_owned())
+                    .or_insert_with(|| (ctx.ref_exists)(r))
+            };
+            parts.refs = refs_points(&note.refs, &mut exists);
+            heap.push(Key::new(note, parts, key.idx, true));
+            continue;
+        }
         let total = parts.total();
         let latest_note = parts.summary > 0;
-        let line = if latest_note {
-            render(note, SUMMARY_LINE_CAP, Some(budget))
+        let (line, held) = if latest_note {
+            (render(note, SUMMARY_LINE_CAP, Some(budget - out.used)), 0)
         } else {
-            render(note, LINE_CAP, None)
+            (render(note, LINE_CAP, None), reserve)
         };
         let bytes = line.len() + 1;
-        if out.picked.len() < MAX_PICKED && out.used + bytes <= budget {
+        let slots = MAX_PICKED - usize::from(reserve > 0 && !latest_note);
+        if out.picked.len() < slots && out.used + bytes + held <= budget {
             out.used += bytes;
             out.picked.push(Pick {
                 id: note.id.clone(),
-                parts,
+                parts: *parts,
                 total,
                 bytes,
                 line,
@@ -198,8 +221,39 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
         } else {
             out.over_budget.push((note.id.clone(), total));
         }
+        if latest_note {
+            reserve = 0;
+        }
+        if out.picked.len() >= MAX_PICKED || out.used >= budget {
+            break;
+        }
     }
     out
+}
+
+/// Heap key: the best note is the greatest. A note not yet checked for refs
+/// counts with the best case (+5).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Key<'a> {
+    total: i32,
+    pinned: bool,
+    updated: i64,
+    id: Reverse<&'a str>,
+    idx: usize,
+    done: bool,
+}
+
+impl<'a> Key<'a> {
+    fn new(note: &'a LocalNote, parts: &Parts, idx: usize, done: bool) -> Key<'a> {
+        Key {
+            total: parts.total() + if done { 0 } else { 5 },
+            pinned: note.pinned,
+            updated: note.updated,
+            id: Reverse(&note.id),
+            idx,
+            done,
+        }
+    }
 }
 
 /// The newest summary note that may be injected.
@@ -272,19 +326,14 @@ fn components(path: &str) -> Vec<String> {
 }
 
 /// 30 when the note area holds the chat folder, a file in play or a word of
-/// the question, 20 for a
+/// the question (a whole, specific area word), 20 for a
 /// sub-area of the chat folder (below the root), 10 for a root note.
-fn area_points(
-    note: &[String],
-    cwd: &[String],
-    files: &[Vec<String>],
-    question: &HashSet<String>,
-) -> i32 {
+fn area_points(note: &[String], cwd: &[String], files: &[Vec<String>], named: bool) -> i32 {
     if note.is_empty() {
         return 10;
     }
     let holds = |path: &[String]| path.starts_with(note);
-    if holds(cwd) || files.iter().any(|f| holds(f)) || note.iter().any(|c| question.contains(c)) {
+    if holds(cwd) || files.iter().any(|f| holds(f)) || named {
         30
     } else if !cwd.is_empty() && note.starts_with(cwd) {
         20
@@ -318,7 +367,7 @@ fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// How many distinct question terms the note shares, at most `MAX_TERMS`.
-fn shared_terms(note: &LocalNote, question: &HashSet<String>) -> i32 {
+fn shared_terms(note: &LocalNote, question: &HashSet<String>, skip: &[&str]) -> i32 {
     if question.is_empty() {
         return 0;
     }
@@ -327,7 +376,7 @@ fn shared_terms(note: &LocalNote, question: &HashSet<String>) -> i32 {
         .chain(terms(&note.area))
         .chain(note.refs.iter().flat_map(|r| terms(r).collect::<Vec<_>>()));
     for word in words {
-        if question.contains(&word) {
+        if question.contains(&word) && !skip.contains(&word.as_str()) {
             found.insert(word);
             if found.len() >= MAX_TERMS {
                 break;
@@ -402,7 +451,7 @@ mod tests {
         assert_eq!(ids(&out), ["n-back", "n-front"]);
         assert_eq!(
             (out.picked[0].parts.area, out.picked[0].parts.terms),
-            (30, 30)
+            (30, 20)
         );
     }
 
@@ -475,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn refs_are_checked_for_a_bounded_number_of_notes() {
+    fn a_stale_note_drops_out_and_the_next_one_is_checked_too() {
         let notes: Vec<LocalNote> = (0..5000)
             .map(|i| {
                 let mut n = note(&format!("n-{i:05}"), ".", "decision", "x");
@@ -484,9 +533,11 @@ mod tests {
             })
             .collect();
         let calls = std::cell::Cell::new(0);
-        let counting = |_: &str| {
+        // The first 20 notes (the best by id) have a missing path.
+        let check = |path: &str| {
             calls.set(calls.get() + 1);
-            true
+            let stale = path.strip_prefix('f').and_then(|p| p.split('_').next());
+            !stale.is_some_and(|i| i.parse::<usize>().is_ok_and(|i| i < 20))
         };
         let all: Vec<Candidate> = notes
             .iter()
@@ -497,11 +548,58 @@ mod tests {
             })
             .collect();
         let ctx = RankCtx {
-            ref_exists: &counting,
+            ref_exists: &check,
             ..ctx(".", "")
         };
-        rank(&all, &ctx, 2400);
-        assert!(calls.get() <= 3 * REF_WINDOW, "{}", calls.get());
+        let out = rank(&all, &ctx, 2400);
+        assert_eq!(out.picked.len(), MAX_PICKED);
+        assert!(out.picked.iter().all(|p| p.parts.refs == 5));
+        assert!(out.picked.iter().all(|p| p.id.as_str() >= "n-00020"));
+        assert!(calls.get() <= (MAX_PICKED + 20) * 3, "{}", calls.get());
+    }
+
+    #[test]
+    fn the_latest_summary_is_cut_to_the_room_left_by_a_better_note() {
+        let mut plain = note("n-1", ".", "decision", &"p".repeat(280));
+        plain.pinned = true;
+        let mut summary = note("n-2", ".", "decision", &"s".repeat(900));
+        summary.origin = Origin::Summary;
+        let out = run(&[plain, summary], ".", "", 600);
+        assert_eq!(ids(&out), ["n-1", "n-2"]);
+        assert!(out.used <= 600);
+    }
+
+    #[test]
+    fn a_generic_or_short_area_word_does_not_put_the_area_in_play() {
+        let notes = [note("n-1", "backend/src", "decision", "x")];
+        let out = run(&notes, "frontend", "fix the src bug", 2400);
+        assert_eq!(out.picked[0].parts.area, 0);
+        assert_eq!(out.picked[0].parts.terms, 10);
+        let mut short = note("n-2", "ui", "decision", "y");
+        short.pinned = true;
+        let out = run(&[short], "frontend", "the ui", 2400);
+        assert_eq!(out.picked[0].parts.area, 0);
+    }
+
+    #[test]
+    fn frontend_src_beats_backend_src_when_the_question_names_frontend() {
+        let notes = [
+            note("n-back", "backend/src", "decision", "x"),
+            note("n-front", "frontend/src", "decision", "x"),
+        ];
+        let out = run(&notes, ".", "a bug in the frontend src", 2400);
+        assert_eq!(ids(&out), ["n-front", "n-back"]);
+        assert_eq!(out.picked[1].parts.area, 0);
+    }
+
+    #[test]
+    fn an_area_word_is_not_also_counted_as_a_term() {
+        let notes = [note("n-1", "backend", "decision", "limits")];
+        let out = run(&notes, "frontend", "the backend", 2400);
+        assert_eq!(
+            (out.picked[0].parts.area, out.picked[0].parts.terms),
+            (30, 0)
+        );
     }
 
     #[test]
