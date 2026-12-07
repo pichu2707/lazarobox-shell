@@ -452,7 +452,8 @@ impl App {
         let memory_on = self.ai.memory.active();
         let new_id = self.session_id;
         // The text a closing chat has written so far is saved first.
-        let mut effects = self.close_store_effects(ids);
+        let mut effects = self.stop_digests(ids);
+        effects.extend(self.close_store_effects(ids));
         for id in ids {
             let Some(chat) = self.panes.get_mut(id).and_then(PaneState::chat_mut) else {
                 continue;

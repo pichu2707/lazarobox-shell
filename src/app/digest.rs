@@ -4,6 +4,7 @@
 //! pipeline as every summary.
 
 use super::*;
+use crate::core::ai::{chat::engine::Availability, window::ollama_num_ctx};
 
 impl App {
     /// A turn of chat `id` ended well: asks for a digest run when one is due.
@@ -13,9 +14,13 @@ impl App {
             return Vec::new();
         }
         let availability = self.side_availability();
+        let window = self.side_window(&availability);
+        let busy = self.server_busy(id, &availability);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
+        chat.set_digest_window(window);
+        chat.set_server_busy(busy);
         match chat.begin_digest(&availability) {
             Some((turn, request)) => vec![Effect::ChatCompact {
                 pane: id,
@@ -42,5 +47,45 @@ impl App {
             Some(text) => self.save_local_summary(id, &text, false),
             None => Vec::new(),
         }
+    }
+
+    /// The window in tokens of the engine a digest goes to, as a send reads it.
+    fn side_window(&self, availability: &Availability) -> Option<usize> {
+        let Availability::Ready { engine, model } = availability else {
+            return None;
+        };
+        if engine == "ollama" {
+            let max = model
+                .as_deref()
+                .and_then(|m| self.engines.as_ref()?.model_window(engine, m));
+            return ollama_num_ctx(max, self.ai.ollama_options().num_ctx_cap);
+        }
+        self.engines.as_ref().and_then(|d| d.window(engine))
+    }
+
+    /// Whether a chat other than `id` is using the engine the digest goes to.
+    fn server_busy(&self, id: PaneId, availability: &Availability) -> bool {
+        let Availability::Ready { engine, .. } = availability else {
+            return false;
+        };
+        self.panes
+            .iter()
+            .filter(|&(&other, _)| other != id)
+            .filter_map(|(_, pane)| pane.chat_state())
+            .any(|chat| chat.uses_engine(engine))
+    }
+
+    /// The chats among `ids` are closing: a digest in flight is dropped, with
+    /// no save and no line, so nothing waits for a model on the way out.
+    pub(super) fn stop_digests(&mut self, ids: &[PaneId]) -> Vec<Effect> {
+        ids.iter()
+            .filter(|id| {
+                self.panes
+                    .get_mut(id)
+                    .and_then(PaneState::chat_mut)
+                    .is_some_and(ChatState::stop_digest)
+            })
+            .map(|&id| Effect::ChatCompactCancel(id))
+            .collect()
     }
 }

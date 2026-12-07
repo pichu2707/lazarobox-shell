@@ -4,7 +4,7 @@ use super::{
     Entry, Follow,
     digest::*,
     engine::{Availability, ChatError, ChatRequest, Finish, StreamEvent},
-    state_tests::{SYSTEM, chat, ready, systems},
+    state_tests::{SYSTEM, chat, systems},
     *,
 };
 use crate::core::ai::memory::local::port::Root;
@@ -104,14 +104,6 @@ fn a_run_in_flight_blocks_another() {
     exchange(&mut state, 600);
     assert!(state.begin_digest(&cloud()).is_some());
     assert!(state.begin_digest(&cloud()).is_none());
-}
-
-#[test]
-fn it_does_not_run_on_a_local_engine_in_this_slice() {
-    let mut state = rooted();
-    exchange(&mut state, 600);
-    exchange(&mut state, 600);
-    assert!(state.begin_digest(&ready()).is_none());
 }
 
 #[test]
@@ -308,18 +300,6 @@ fn an_answer_cut_by_length_is_not_saved() {
         systems(&state),
         vec!["memory: summary not saved: the answer was too long"]
     );
-}
-
-#[test]
-fn an_ollama_cloud_model_gets_no_digest_yet() {
-    let mut state = rooted();
-    exchange(&mut state, 600);
-    exchange(&mut state, 600);
-    let cloud_model = Availability::Ready {
-        engine: "ollama".into(),
-        model: Some("gpt-oss:120b-cloud".into()),
-    };
-    assert!(state.begin_digest(&cloud_model).is_none());
 }
 
 #[test]
@@ -547,4 +527,282 @@ fn a_new_chat_keeps_the_key_of_its_conversation() {
         state.local_summary_topic(|| "fallback".into()),
         "chat/7-100/summary"
     );
+}
+
+// local engines and the engine kind (1b2.2) ---------------------------------
+
+fn local() -> Availability {
+    Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("m".into()),
+    }
+}
+
+/// A chat on a local engine with a known window, two answered exchanges in.
+fn on_local(window: Option<usize>, size: usize) -> ChatState {
+    let mut state = rooted();
+    state.set_digest_window(window);
+    for _ in 0..2 {
+        let SendOutcome::Sent { turn, .. } = state.send(&"q".repeat(size), &local(), SYSTEM) else {
+            panic!("refused");
+        };
+        state.apply(turn, StreamEvent::Delta("a".repeat(size)));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+    }
+    state
+}
+
+#[test]
+fn the_engine_kind_decides_the_policy() {
+    let kind = |engine: &str, model: Option<&str>| mode_of(engine, model);
+    assert_eq!(kind("claude", Some("sonnet")), Some(Mode::Cloud));
+    for engine in ["ollama", "llamacpp", "lmstudio", "vllm"] {
+        assert_eq!(kind(engine, Some("m")), Some(Mode::Local), "{engine}");
+    }
+    assert_eq!(kind("nope", None), None);
+}
+
+#[test]
+fn an_ollama_cloud_model_is_treated_as_cloud_because_it_leaves_the_machine() {
+    assert_eq!(
+        mode_of("ollama", Some("gpt-oss:120b-cloud")),
+        Some(Mode::Cloud)
+    );
+    assert_eq!(mode_of("ollama", Some("glm:cloud")), Some(Mode::Cloud));
+    assert_eq!(mode_of("ollama", None), Some(Mode::Cloud), "fails closed");
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    let model = Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("gpt-oss:120b-cloud".into()),
+    };
+    assert!(state.begin_digest(&model).is_some(), "no window needed");
+}
+
+#[test]
+fn a_local_engine_digests_with_a_small_input_budget() {
+    let mut state = on_local(Some(32_768), 3_000);
+    let (_, request) = state.begin_digest(&local()).expect("a run");
+    assert!(request.messages[0].content.len() <= LOCAL_INPUT_CAP + 200);
+    assert!(state.digest.running());
+}
+
+#[test]
+fn a_local_engine_with_an_unknown_window_is_skipped_with_a_line() {
+    let mut state = on_local(None, 600);
+    assert!(state.begin_digest(&local()).is_none());
+    assert_eq!(
+        systems(&state),
+        vec!["memory: summary not saved: the model window is unknown"]
+    );
+    assert!(state.begin_digest(&local()).is_none());
+    assert_eq!(systems(&state).len(), 1, "one line per reason");
+}
+
+#[test]
+fn a_digest_that_does_not_fit_the_window_is_skipped_with_a_line() {
+    let mut state = on_local(Some(600), 600);
+    assert!(state.begin_digest(&local()).is_none());
+    assert_eq!(
+        systems(&state),
+        vec!["memory: summary not saved: the digest does not fit the model window"]
+    );
+}
+
+#[test]
+fn a_busy_local_server_postpones_the_digest_to_the_next_idle() {
+    let mut state = on_local(Some(32_768), 600);
+    state.set_server_busy(true);
+    assert!(state.begin_digest(&local()).is_none());
+    assert_eq!(
+        systems(&state),
+        vec!["memory: summary not saved: the local server is busy"]
+    );
+    state.set_server_busy(false);
+    assert!(state.begin_digest(&local()).is_some(), "the cadence stood");
+}
+
+#[test]
+fn a_busy_flag_does_not_stop_a_cloud_digest() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.set_server_busy(true);
+    assert!(state.begin_digest(&cloud()).is_some());
+}
+
+#[test]
+fn a_local_answer_past_its_short_cap_stops_the_engine() {
+    let mut state = on_local(Some(32_768), 600);
+    state.begin_digest(&local()).expect("a run");
+    let follow = state.apply_digest(StreamEvent::Delta("x".repeat(LOCAL_OUTPUT_CAP + 1)));
+    assert_eq!(follow, Follow::CancelEngine);
+    assert_eq!(
+        systems(&state),
+        vec!["memory: summary not saved: the answer was too long"]
+    );
+}
+
+#[test]
+fn a_cloud_answer_may_pass_the_local_cap() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.begin_digest(&cloud()).expect("a run");
+    let follow = state.apply_digest(StreamEvent::Delta("x".repeat(LOCAL_OUTPUT_CAP + 1)));
+    assert_eq!(follow, Follow::Nothing);
+}
+
+// the previous summary is cut at a line (PR #917 follow-up) -----------------
+
+#[test]
+fn the_previous_summary_is_cut_at_a_line_not_in_the_middle() {
+    assert_eq!(cut_at_line("- a\n- b", 100), "- a\n- b");
+    assert_eq!(cut_at_line("- aaa\n- bbb\n- ccc", 13), "- aaa\n- bbb");
+    assert_eq!(cut_at_line("- aaa\n- bbb\n- ccc", 12), "- aaa\n- bbb");
+    assert_eq!(cut_at_line("- aaa\n- bbb\n- ccc", 11), "- aaa\n- bbb");
+    assert_eq!(cut_at_line("- aaa\n- bbb\n- ccc", 10), "- aaa");
+    assert_eq!(
+        cut_at_line("abcdefghij", 4),
+        "abcd",
+        "one long line is cut hard"
+    );
+}
+
+#[test]
+fn the_kept_previous_summary_ends_on_a_whole_bullet() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    let (turn, _) = state.begin_digest(&cloud()).expect("first");
+    let long: String = (0..200)
+        .map(|i| format!("- bullet number {i:03}\n"))
+        .collect();
+    finish(&mut state, turn, &long);
+    for _ in 0..3 {
+        exchange(&mut state, 600);
+    }
+    let (_, request) = state.begin_digest(&cloud()).expect("second");
+    let content = &request.messages[0].content;
+    let body = content
+        .split("<previous-summary>\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n</previous-summary>").next())
+        .expect("a previous summary");
+    assert!(
+        body.lines().all(|l| l.len() == "- bullet number 000".len()),
+        "{body}"
+    );
+}
+
+// usage (1b2.3) -------------------------------------------------------------
+
+mod usage {
+    use super::*;
+    use crate::core::ai::chat::{store::StoreCmd, usage::TurnUsage};
+    use crate::core::layout::PaneId;
+
+    fn rows(state: &mut ChatState) -> Vec<(String, String, bool)> {
+        state
+            .store_cmds(PaneId::FIRST, &[])
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                StoreCmd::RecordUsage {
+                    engine,
+                    role,
+                    usage,
+                    ..
+                } if role != "chat" => Some((role, engine, usage.partial)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn used() -> StreamEvent {
+        StreamEvent::usage(TurnUsage {
+            input: Some(120),
+            output: Some(30),
+            ..TurnUsage::default()
+        })
+    }
+
+    #[test]
+    fn a_digest_on_a_paid_cli_engine_is_a_memory_digest_row() {
+        let mut state = rooted();
+        exchange(&mut state, 600);
+        exchange(&mut state, 600);
+        state.store_cmds(PaneId::FIRST, &[]);
+        let (turn, _) = state.begin_digest(&cloud()).expect("run");
+        state.apply_digest(used());
+        finish(&mut state, turn, "- kept");
+        assert_eq!(
+            rows(&mut state),
+            vec![("memory digest".to_owned(), "claude".to_owned(), false)]
+        );
+        let session = state.session_usage().rows();
+        assert!(
+            session
+                .iter()
+                .any(|r| r.engine == "claude" && r.total == Some(150) && r.turns < r.records),
+            "{session:?}"
+        );
+    }
+
+    #[test]
+    fn a_digest_dropped_at_close_is_a_partial_row() {
+        let mut state = rooted();
+        exchange(&mut state, 600);
+        exchange(&mut state, 600);
+        state.store_cmds(PaneId::FIRST, &[]);
+        state.begin_digest(&cloud()).expect("run");
+        state.apply_digest(used());
+        assert!(state.stop_digest());
+        assert_eq!(
+            rows(&mut state),
+            vec![("memory digest".to_owned(), "claude".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn a_digest_on_a_local_engine_is_a_row_too_and_a_failed_one_is_partial() {
+        let mut state = on_local(Some(32_768), 600);
+        state.store_cmds(PaneId::FIRST, &[]);
+        state.begin_digest(&local()).expect("run");
+        state.apply_digest(used());
+        state.apply_digest(StreamEvent::Error(ChatError::Interrupted));
+        assert_eq!(
+            rows(&mut state),
+            vec![("memory digest".to_owned(), "ollama".to_owned(), true)]
+        );
+    }
+}
+
+// close (1b2.4) -------------------------------------------------------------
+
+#[test]
+fn closing_drops_a_digest_in_flight_without_a_line() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.begin_digest(&cloud()).expect("run");
+    assert!(state.stop_digest(), "a run was dropped");
+    assert!(!state.digest.running());
+    assert!(systems(&state).is_empty(), "no answer, no line");
+    assert!(state.take_fresh_digest().is_none());
+    assert!(!state.stop_digest(), "nothing left to drop");
+}
+
+#[test]
+fn a_chat_uses_an_engine_while_a_turn_or_a_side_run_is_on_it() {
+    let mut state = on_local(Some(32_768), 600);
+    assert!(!state.uses_engine("ollama"), "idle");
+    state.begin_digest(&local()).expect("run");
+    assert!(state.uses_engine("ollama"));
+    assert!(!state.uses_engine("vllm"));
+    state.stop_digest();
+    let SendOutcome::Sent { .. } = state.send("next", &local(), SYSTEM) else {
+        panic!("refused");
+    };
+    assert!(state.uses_engine("ollama"), "a turn in flight");
 }

@@ -8,8 +8,10 @@ use super::*;
 use crate::core::ai::{
     EngineState, Status,
     chat::{
-        digest::DIGEST_PROMPT,
+        digest::{DIGEST_PROMPT, LOCAL_INPUT_CAP},
         engine::{ChatError, ChatRequest, Finish, StreamEvent},
+        store::StoreCmd,
+        usage::TurnUsage,
     },
     config::{Assignment, Task},
     memory::local::{
@@ -182,13 +184,83 @@ fn a_failed_run_says_why_once() {
     );
 }
 
+/// `app(engine)` whose server reported a window of `tokens`.
+fn with_window(mut a: App, engine: &'static str, tokens: usize) -> App {
+    a.update(AppEvent::EnginesDetected(Detection {
+        engines: vec![EngineState {
+            binary: None,
+            id: engine,
+            status: Status::Available,
+            models: vec!["m".to_owned()],
+            version: None,
+            model_labels: Vec::new(),
+            diagnostics: Default::default(),
+        }],
+        windows: vec![(engine, tokens)],
+        ..Default::default()
+    }));
+    a
+}
+
 #[test]
-fn a_local_engine_gets_no_digest_in_this_slice() {
+fn a_local_engine_with_a_known_window_gets_a_small_digest() {
+    let mut a = with_window(with_root(app("llamacpp", true)), "llamacpp", 16_384);
+    let (_, request) = until_digest(&mut a);
+    assert_eq!(request.engine, "llamacpp");
+    assert!(request.messages[0].content.len() <= LOCAL_INPUT_CAP + 200);
+}
+
+#[test]
+fn a_local_engine_with_an_unknown_window_says_why_and_starts_nothing() {
     let mut a = with_root(app("ollama", true));
-    for _ in 0..4 {
+    for _ in 0..3 {
         let (end, _) = exchange(&mut a, 600);
         assert_eq!(digest_of(&end), None);
     }
+    assert_eq!(
+        systems(&a),
+        vec!["memory: summary not saved: the model window is unknown".to_owned()]
+    );
+}
+
+#[test]
+fn quitting_drops_a_digest_in_flight_and_never_waits_for_it() {
+    let mut a = with_root(app("claude", true).with_chat_history());
+    let (turn, _) = until_digest(&mut a);
+    a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::usage(TurnUsage {
+            input: Some(100),
+            output: Some(20),
+            ..TurnUsage::default()
+        }),
+    ));
+    let effects = a.quit_effects();
+    assert!(effects.contains(&Effect::ChatCompactCancel(chat_id())));
+    assert!(effects.contains(&Effect::Quit));
+    assert!(saves(&effects).is_empty(), "no answer, no save");
+    assert!(systems(&a).is_empty(), "and no line");
+    let rows: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Store(StoreCmd::RecordUsage { role, usage, .. }) if role != "chat" => {
+                Some((role.clone(), usage.partial))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, vec![("memory digest".to_owned(), true)]);
+}
+
+#[test]
+fn the_latest_kept_digest_is_already_saved_when_the_app_quits() {
+    let mut a = with_root(app("claude", true));
+    let (turn, _) = until_digest(&mut a);
+    assert_eq!(saves(&finish(&mut a, turn, "- the latest")).len(), 1);
+    let effects = a.quit_effects();
+    assert!(saves(&effects).is_empty());
+    assert!(!effects.contains(&Effect::ChatCompactCancel(chat_id())));
 }
 
 #[test]
