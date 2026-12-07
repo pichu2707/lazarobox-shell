@@ -347,7 +347,7 @@ fn a_dead_thread_says_so_once_however_many_loads_it_fails() {
 
 // ---- /memory why (1c.5) -----------------------------------------------------
 
-const OFF_LINE: &str = "Memory is off; set local = true under [ai.memory] in config.toml";
+const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)";
 
 fn enter(a: &mut App) -> Vec<Effect> {
     a.update(AppEvent::Key(KeyEvent::new(

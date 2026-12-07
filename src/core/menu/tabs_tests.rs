@@ -48,7 +48,7 @@ const TOOLS: [&str; 10] = [
     "Orchestrator",
 ];
 
-const CHAT: [&str; 3] = ["Profile", "Context", "Memory"];
+const CHAT: [&str; 4] = ["Profile", "Context", "Memory", "Local memory"];
 
 fn with_mods(m: &mut MenuState, code: KeyCode, mods: KeyModifiers, repeat: bool) -> MenuCommand {
     m.on_key(&KeyEvent::new(code, mods), repeat, &mut Config::default())

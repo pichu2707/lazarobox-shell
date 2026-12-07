@@ -145,7 +145,7 @@ S1c'' apply note (2026-12-07, branch `feat/chat-memory-s1cpp`): 1c.5, 1c.6, 1c.7
 
 ## S2a: Panel (base: main after S1c)
 
-S2a note: when the menu row for `local` exists, restore the menu wording of the `/memory` off line (`Memory is off; enable it in the menu (Ctrl+Space m)`) in code, README EN/ES, CHANGELOG and the chat-memory spec.
+S2a note (done in S2a, first work unit): the menu row `Local memory` exists (Chat tab, rank 35, key `ai.memory.local`), and the off line now reads `Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)`; it names the exact path, so it is true. Original note: when the menu row for `local` exists, restore the menu wording of the `/memory` off line (`Memory is off; enable it in the menu (Ctrl+Space m)`) in code, README EN/ES, CHANGELOG and the chat-memory spec.
 
 - [ ] 2a.1 RED `memory_view.rs` + `ui/components/chat/memory.rs`: insta snapshots at 40/80/120 columns; `no notes yet` on empty store; 10x2 and 1x1 do not panic; keys arrows, Enter, p, Esc; 40-col drops age/machine.
 - [ ] 2a.2 RED pin and delete: pin raises the pinned score and ranks first next turn; `d` then `y` deletes, `d` then decline keeps; ledger updated; visible line per action.

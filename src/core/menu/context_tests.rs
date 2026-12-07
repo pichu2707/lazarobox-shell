@@ -49,7 +49,7 @@ fn context_edit(value: &'static str) -> ConfigEdit {
 #[test]
 fn the_context_row_follows_profile_and_precedes_memory() {
     let labels: Vec<&str> = CHAT_SECTION.items.iter().map(|i| i.label).collect();
-    assert_eq!(labels, ["Profile", "Context", "Memory"]);
+    assert_eq!(labels, ["Profile", "Context", "Memory", "Local memory"]);
     let context = &CHAT_SECTION.items[1];
     assert!(matches!(&context.kind, ItemKind::Draft(c) if c.key() == "context"));
 }
@@ -62,7 +62,11 @@ fn context_sits_between_profile_and_memory_and_navigation_wraps_through_them() {
     press(&mut m, 'j');
     assert_eq!(selected_label(&m), "Memory");
     press(&mut m, 'j');
+    assert_eq!(selected_label(&m), "Local memory");
+    press(&mut m, 'j');
     assert_eq!(selected_label(&m), "Profile", "wraps inside the Chat tab");
+    press(&mut m, 'k');
+    assert_eq!(selected_label(&m), "Local memory");
     press(&mut m, 'k');
     assert_eq!(selected_label(&m), "Memory");
     press(&mut m, 'k');

@@ -85,8 +85,8 @@ pub struct ConfigEdit {
 }
 
 impl ConfigEdit {
-    /// An edit of an owned memory flag (`ai.memory.enabled` or
-    /// `.acknowledged`).
+    /// An edit of an owned memory flag (`ai.memory.enabled`, `.acknowledged`
+    /// or `.local`).
     pub fn memory_flag(key: &'static str, on: bool) -> Self {
         Self {
             table: MEMORY_TABLE,
@@ -179,7 +179,8 @@ impl ConfigEdit {
     /// owned key holds a string; `ai.memory.port` is owned but never edited.
     pub fn is_flag(&self) -> bool {
         (self.table.is_empty() && self.key == "mouse")
-            || (self.table == MEMORY_TABLE && matches!(self.key, "enabled" | "acknowledged"))
+            || (self.table == MEMORY_TABLE
+                && matches!(self.key, "enabled" | "acknowledged" | "local"))
             || (self.table == "ai" && matches!(self.key, "context" | "notify_sound" | "local_only"))
             || (self.table == TOOLS_TABLE
                 && (self.key == "enabled" || ToolToggle::ALL.iter().any(|t| t.key() == self.key)))

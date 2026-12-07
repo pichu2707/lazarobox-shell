@@ -60,7 +60,7 @@ fn the_profile_row_opens_the_chat_tab() {
         .filter(|i| matches!(&i.kind, ItemKind::Draft(c) if c.key() == "profile"))
         .count();
     assert_eq!(kinds, 1);
-    assert_eq!(CHAT_SECTION.items.len(), 3);
+    assert_eq!(CHAT_SECTION.items.len(), 4);
 }
 
 // Spec (config-menu): Task rows in order, Wrap.
@@ -73,7 +73,11 @@ fn profile_opens_the_chat_tab_before_context_in_navigation() {
     press(&mut m, 'k');
     assert_eq!(selected_label(&m), "Profile");
     press(&mut m, 'k');
-    assert_eq!(selected_label(&m), "Memory", "wraps inside the Chat tab");
+    assert_eq!(
+        selected_label(&m),
+        "Local memory",
+        "wraps inside the Chat tab"
+    );
 }
 
 // Spec (config-menu): AI section rows.
