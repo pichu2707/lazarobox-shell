@@ -6,7 +6,7 @@ use super::chat_notes::{CWD, ai, systems, type_text};
 use super::*;
 use crate::core::ai::{
     EngineState, Status,
-    chat::{engine::Finish, prompts::Resolved},
+    chat::{Entry, engine::Finish, prompts::Resolved},
     memory::local::{
         gitignore::GitignoreOutcome,
         note::{LocalNote, NewNote, Origin},
@@ -469,4 +469,42 @@ fn memory_with_other_text_says_how_to_use_it() {
     a.update(loaded(0, true, 0, 0));
     assert_eq!(ask_why(&mut a, "/memory list"), vec![]);
     assert_eq!(systems(&a), ["usage: /memory why"]);
+}
+
+// ---- engram coexistence (1c.7) ---------------------------------------------
+
+fn engram_effects(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Memory(_)))
+        .count()
+}
+
+#[test]
+fn with_engram_off_the_chat_makes_no_engram_request_and_shows_no_engram_line() {
+    let (mut a, opened_with) = opened(true);
+    let mut effects = opened_with;
+    effects.extend(a.update(loaded_with(vec![summary_note()], 0)));
+    type_text(&mut a, "what did we decide?");
+    effects.extend(enter(&mut a));
+    assert_eq!(engram_effects(&effects), 0, "{effects:?}");
+    let entries = chat_of(&a).entries();
+    assert!(
+        !entries
+            .iter()
+            .any(|e| matches!(e, Entry::System(s) if s.contains("engram")))
+    );
+    // The local notes still went, and the line counts only them.
+    assert_eq!(
+        chat_of(&a).local_injection().map(|(_, i)| i.picked.len()),
+        Some(1)
+    );
+}
+
+#[test]
+fn the_engram_check_above_is_not_vacuous_with_engram_on() {
+    let mut a = launched(80, 25).with_ai(ai(true));
+    a.update(cwd_event(CWD));
+    let effects = press(&mut a, "c");
+    assert!(engram_effects(&effects) > 0, "{effects:?}");
 }

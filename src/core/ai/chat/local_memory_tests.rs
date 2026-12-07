@@ -256,6 +256,29 @@ fn the_local_block_comes_off_the_history_cap_and_is_never_dropped() {
     );
 }
 
+// 1c.7: the engram block shares the history cap with the local one.
+#[test]
+fn both_blocks_come_off_the_one_history_cap() {
+    let long = "x".repeat(1300);
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, &"s".repeat(600))]);
+    state.inject_memory(engram_block(2));
+    for _ in 0..4 {
+        let SendOutcome::Sent { turn, .. } = state.send(&long, &ready(), SYSTEM) else {
+            panic!("refused");
+        };
+        answer(&mut state, turn, &long);
+    }
+    let request = request_of(&mut state, &long);
+    let memory = request.memory.as_deref().expect("both blocks");
+    assert!(memory.contains("source=\"lzr\"") && memory.contains("source=\"engram\""));
+    let both = memory.chars().count();
+    assert!(
+        history_chars_of(&request) <= SERVER_HISTORY_CHARS - both,
+        "history {} plus both blocks {both} stays within the cap",
+        history_chars_of(&request)
+    );
+}
+
 #[test]
 fn a_cli_gets_the_block_first_on_stdin_and_never_in_its_arguments() {
     use crate::core::ai::chat::adapters::{Adapter, Invocation};
