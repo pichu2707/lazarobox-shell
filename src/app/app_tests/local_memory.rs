@@ -10,7 +10,7 @@ use crate::core::ai::{
     memory::local::{
         gitignore::GitignoreOutcome,
         note::{LocalNote, NewNote, Origin},
-        port::{Failure, LocalCmd, LocalReply, Root},
+        port::{Change, Failure, LocalCmd, LocalReply, Root},
     },
 };
 
@@ -587,17 +587,138 @@ fn an_empty_store_opens_the_panel_with_no_notes_yet() {
     assert_eq!(view.body(40), [("no notes yet".to_owned(), false)]);
 }
 
-#[test]
-fn p_says_pinning_is_not_ready_instead_of_failing_silently() {
+fn changed(id: &str, change: Change) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Changed {
+        pane: chat_id(),
+        id: id.to_owned(),
+        change,
+    })
+}
+
+fn open_panel_on_two_notes() -> App {
     let (mut a, _) = opened(true);
     a.update(loaded_with(two_notes(), 0));
     ask_why(&mut a, "/memory");
-    assert_eq!(key_of(&mut a, KeyCode::Char('p')), vec![]);
+    a
+}
+
+fn root() -> Root {
+    Root {
+        store: "/srv/app".into(),
+        area: ".".into(),
+    }
+}
+
+#[test]
+fn p_pins_the_selected_note_through_the_store_thread() {
+    let mut a = open_panel_on_two_notes();
+    // n-2 is first (the chat folder); a second `p` after the answer unpins.
     assert_eq!(
-        a.notice.as_deref(),
-        Some("memory: pinning notes is not ready yet")
+        local_cmds(&key_of(&mut a, KeyCode::Char('p'))),
+        vec![LocalCmd::Pin {
+            pane: chat_id(),
+            root: root(),
+            id: "n-2".into(),
+            pinned: true
+        }]
     );
+    assert_eq!(a.notice, None, "no not-ready notice any more");
     assert!(panel(&a).is_some(), "the panel stays open");
+    // Nothing changed until the thread answers.
+    assert!(chat_of(&a).local_notes().iter().all(|l| !l.note.pinned));
+    a.update(changed("n-2", Change::Pinned));
+    assert!(chat_of(&a).local_notes().iter().any(|l| l.note.pinned));
+    assert_eq!(systems(&a), ["memory: note pinned"]);
+    let first = panel(&a).expect("open").row_text(0, 80);
+    assert!(first.starts_with("★ "), "{first}");
+    assert_eq!(
+        local_cmds(&key_of(&mut a, KeyCode::Char('p'))),
+        vec![LocalCmd::Pin {
+            pane: chat_id(),
+            root: root(),
+            id: "n-2".into(),
+            pinned: false
+        }]
+    );
+    a.update(changed("n-2", Change::Unpinned));
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: note unpinned")
+    );
+    assert!(chat_of(&a).local_notes().iter().all(|l| !l.note.pinned));
+}
+
+#[test]
+fn d_then_y_deletes_through_the_store_thread_and_d_then_another_key_keeps() {
+    let mut a = open_panel_on_two_notes();
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('d'))), vec![]);
+    assert!(panel(&a).and_then(|v| v.note()).is_some(), "it asks first");
+    assert_eq!(
+        local_cmds(&key_of(&mut a, KeyCode::Char('y'))),
+        vec![LocalCmd::Delete {
+            pane: chat_id(),
+            root: root(),
+            id: "n-2".into()
+        }]
+    );
+    // The note stays until the thread says it is gone.
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
+    a.update(changed("n-2", Change::Deleted));
+    assert_eq!(chat_of(&a).local_notes().len(), 1);
+    let ids: Vec<&str> = panel(&a)
+        .expect("open")
+        .rows()
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(ids, ["n-1"]);
+    assert_eq!(systems(&a), ["memory: note deleted"]);
+
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('n'))), vec![]);
+    assert_eq!(chat_of(&a).local_notes().len(), 1);
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: note kept")
+    );
+    assert!(panel(&a).is_some(), "declining does not close the panel");
+}
+
+#[test]
+fn a_declining_esc_keeps_the_note_and_the_panel() {
+    let mut a = open_panel_on_two_notes();
+    key_of(&mut a, KeyCode::Char('d'));
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Esc)), vec![]);
+    assert!(panel(&a).is_some());
+    assert_eq!(systems(&a), ["memory: note kept"]);
+}
+
+#[test]
+fn a_failed_pin_or_delete_says_why_and_changes_nothing() {
+    let mut a = open_panel_on_two_notes();
+    a.update(AppEvent::LocalMemory(LocalReply::NoteFailed {
+        pane: chat_id(),
+        change: Change::Deleted,
+        reason: "disk full".into(),
+    }));
+    assert_eq!(
+        systems(&a),
+        ["memory: could not delete the note (disk full)"]
+    );
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
+    assert_eq!(panel(&a).map(|v| v.rows().len()), Some(2));
+}
+
+#[test]
+fn an_answer_for_a_closed_chat_changes_nothing() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(two_notes(), 0));
+    a.update(AppEvent::LocalMemory(LocalReply::Changed {
+        pane: PaneId::FIRST,
+        id: "n-2".into(),
+        change: Change::Deleted,
+    }));
+    assert_eq!(chat_of(&a).local_notes().len(), 2);
 }
 
 #[test]

@@ -18,8 +18,8 @@ const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Sp
 /// What `/memory` says to anything but `why` and nothing.
 const USAGE_LINE: &str = "usage: /memory or /memory why";
 
-/// What `p` says until a pin can be saved.
-const PIN_NOT_READY: &str = "memory: pinning notes is not ready yet";
+/// The line after a delete the user declined.
+const KEPT_LINE: &str = "memory: note kept";
 
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
@@ -84,18 +84,39 @@ impl App {
             .is_some_and(|chat| chat.memory_panel().is_some())
     }
 
-    /// A key while the panel of chat `id` is shown.
+    /// A key while the panel of chat `id` is shown. A pin or a delete goes to
+    /// the store thread; the chat changes when the thread answers.
     pub(super) fn on_memory_key(&mut self, id: PaneId, key: &KeyEvent) -> Vec<Effect> {
-        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
-            match chat.memory_panel_mut().map(|view| view.on_key(key)) {
-                Some(MemoryKey::Close) => chat.close_memory_panel(),
-                // A pin needs the store thread (the next slice): say so.
-                Some(MemoryKey::Pin(_)) => self.notice = Some(PIN_NOT_READY.to_owned()),
-                Some(MemoryKey::Handled) | None => {}
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        let asked = chat.memory_panel_mut().map(|view| view.on_key(key));
+        let root = chat.local_root().cloned();
+        let cmd = match (asked, root) {
+            (Some(MemoryKey::Close), _) => {
+                chat.close_memory_panel();
+                None
             }
-            self.dirty = true;
-        }
-        Vec::new()
+            (Some(MemoryKey::Kept), _) => {
+                chat.push_system(KEPT_LINE);
+                None
+            }
+            (Some(MemoryKey::Pin { id: note, pinned }), Some(root)) => Some(LocalCmd::Pin {
+                pane: id,
+                root,
+                id: note,
+                pinned,
+            }),
+            (Some(MemoryKey::Delete(note)), Some(root)) => Some(LocalCmd::Delete {
+                pane: id,
+                root,
+                id: note,
+            }),
+            // A note is listed only under a root, so there is always one.
+            _ => None,
+        };
+        self.dirty = true;
+        cmd.map(Effect::LocalMemory).into_iter().collect()
     }
 
     /// An answer of the local memory thread. Every outcome that needs a word
@@ -164,6 +185,13 @@ impl App {
                     self.dirty = true;
                 }
             }
+            LocalReply::Changed {
+                id: note, change, ..
+            } => {
+                chat.apply_local_change(note, *change, now);
+                self.dirty = true;
+            }
+            LocalReply::NoteFailed { .. } => {}
             LocalReply::Failed { failure, .. } => {
                 drop(chat.take_local_lines());
                 // The thread could not answer the load that was waiting.

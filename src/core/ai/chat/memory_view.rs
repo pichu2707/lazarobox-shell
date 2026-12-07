@@ -23,6 +23,10 @@ pub const NO_PROJECT: &str = "no project: this folder is not in a git repository
 pub const UNAVAILABLE: &str = "the project memory is unavailable (see the memory line above)";
 /// What `p` says with no note to act on.
 pub const NOTHING_SELECTED: &str = "no note to pin";
+/// What the keys line says while a delete waits for its answer.
+pub const CONFIRM_DELETE: &str = "delete this note? y deletes, any key keeps";
+/// What `d` says with no note to act on.
+pub const NOTHING_TO_DELETE: &str = "no note to delete";
 /// Lines of an expanded text a page key scrolls.
 const PAGE: usize = 3;
 /// Below this many columns a row drops its age and machine.
@@ -49,8 +53,15 @@ pub struct NoteRow {
 pub enum MemoryKey {
     Handled,
     Close,
-    /// Pin the note with this id.
-    Pin(String),
+    /// Pin (`pinned`) or unpin the note with this id.
+    Pin {
+        id: String,
+        pinned: bool,
+    },
+    /// Delete the note with this id: the user confirmed.
+    Delete(String),
+    /// The user declined to delete: the note stays.
+    Kept,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -62,6 +73,8 @@ pub struct MemoryView {
     /// the text.
     detail_scroll: Cell<usize>,
     note: Option<&'static str>,
+    /// The note a `d` asked about, until the next key answers.
+    confirm: Option<String>,
     /// What the list says when it has no row.
     empty: &'static str,
 }
@@ -118,6 +131,7 @@ impl MemoryView {
             expanded: None,
             detail_scroll: Cell::new(0),
             note: None,
+            confirm: None,
             empty: NO_NOTES,
         }
     }
@@ -226,6 +240,17 @@ impl MemoryView {
     /// A key on the panel.
     pub fn on_key(&mut self, key: &KeyEvent) -> MemoryKey {
         self.note = None;
+        if let Some(id) = self.confirm.take() {
+            // Only a plain `y` deletes; anything else, even Esc, keeps the
+            // note and does nothing more.
+            let yes =
+                key.code == KeyCode::Char('y') && !key.modifiers.contains(KeyModifiers::CONTROL);
+            return if yes {
+                MemoryKey::Delete(id)
+            } else {
+                MemoryKey::Kept
+            };
+        }
         match key.code {
             KeyCode::Esc => return MemoryKey::Close,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -248,8 +273,20 @@ impl MemoryView {
                 };
             }
             KeyCode::Char('p') => match self.rows.get(self.selected) {
-                Some(row) => return MemoryKey::Pin(row.id.clone()),
+                Some(row) => {
+                    return MemoryKey::Pin {
+                        id: row.id.clone(),
+                        pinned: !row.pinned,
+                    };
+                }
                 None => self.note = Some(NOTHING_SELECTED),
+            },
+            KeyCode::Char('d') => match self.rows.get(self.selected) {
+                Some(row) => {
+                    self.confirm = Some(row.id.clone());
+                    self.note = Some(CONFIRM_DELETE);
+                }
+                None => self.note = Some(NOTHING_TO_DELETE),
             },
             _ => {}
         }

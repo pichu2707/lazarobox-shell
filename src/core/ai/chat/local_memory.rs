@@ -17,6 +17,7 @@ use super::{
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
+        port::Change,
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
         why::{self, Skipped},
     },
@@ -66,6 +67,22 @@ impl ChatState {
         } else {
             view
         });
+    }
+
+    /// A pin, unpin or delete went through: the notes this chat holds follow
+    /// it, so the next turn ranks with the pin and never injects a deleted
+    /// note, and an open panel is drawn again.
+    pub fn apply_local_change(&mut self, id: &str, change: Change, now: i64) {
+        let notes = &mut self.memory.local_notes;
+        if change == Change::Deleted {
+            notes.retain(|l| l.note.id != id);
+        } else if let Some(l) = notes.iter_mut().find(|l| l.note.id == id) {
+            l.note.pinned = change == Change::Pinned;
+        }
+        self.memory.local.forget_refs();
+        if self.memory_panel.is_some() {
+            self.open_memory_panel(now);
+        }
     }
 
     pub fn close_memory_panel(&mut self) {

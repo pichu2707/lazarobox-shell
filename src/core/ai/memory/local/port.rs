@@ -40,6 +40,47 @@ pub enum LocalCmd {
         root: Root,
         note: NewNote,
     },
+    /// Pin (`pinned`) or unpin one note of this machine.
+    Pin {
+        pane: PaneId,
+        root: Root,
+        id: String,
+        pinned: bool,
+    },
+    /// Delete one note of this machine. The panel asks the user first.
+    Delete {
+        pane: PaneId,
+        root: Root,
+        id: String,
+    },
+}
+
+/// What a panel action did to a note.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change {
+    Pinned,
+    Unpinned,
+    Deleted,
+}
+
+impl Change {
+    /// The verb of the action, for a failure line.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Pinned => "pin",
+            Self::Unpinned => "unpin",
+            Self::Deleted => "delete",
+        }
+    }
+
+    /// What the visible line says happened.
+    fn done(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinned",
+            Self::Unpinned => "unpinned",
+            Self::Deleted => "deleted",
+        }
+    }
 }
 
 /// Why a note was not written.
@@ -85,6 +126,18 @@ pub enum LocalReply {
         /// Something the save did on its own that the user should know.
         notice: Option<String>,
     },
+    /// A pin, unpin or delete went through.
+    Changed {
+        pane: PaneId,
+        id: String,
+        change: Change,
+    },
+    /// A pin, unpin or delete did not go through: the note is as it was.
+    NoteFailed {
+        pane: PaneId,
+        change: Change,
+        reason: String,
+    },
     Failed {
         pane: PaneId,
         failure: Failure,
@@ -94,7 +147,10 @@ pub enum LocalReply {
 impl LocalCmd {
     pub fn pane(&self) -> PaneId {
         match self {
-            Self::Load { pane, .. } | Self::Save { pane, .. } => *pane,
+            Self::Load { pane, .. }
+            | Self::Save { pane, .. }
+            | Self::Pin { pane, .. }
+            | Self::Delete { pane, .. } => *pane,
         }
     }
 }
@@ -102,9 +158,11 @@ impl LocalCmd {
 impl LocalReply {
     pub fn pane(&self) -> PaneId {
         match self {
-            Self::Loaded { pane, .. } | Self::Saved { pane, .. } | Self::Failed { pane, .. } => {
-                *pane
-            }
+            Self::Loaded { pane, .. }
+            | Self::Saved { pane, .. }
+            | Self::Changed { pane, .. }
+            | Self::NoteFailed { pane, .. }
+            | Self::Failed { pane, .. } => *pane,
         }
     }
 
@@ -174,6 +232,13 @@ impl LocalReply {
                 .chain(gitignore.iter().filter_map(GitignoreOutcome::line))
                 .chain(notice.clone())
                 .collect(),
+            Self::Changed { change, .. } => vec![format!("memory: note {}", change.done())],
+            Self::NoteFailed { change, reason, .. } => {
+                vec![format!(
+                    "memory: could not {} the note ({reason})",
+                    change.verb()
+                )]
+            }
             Self::Failed {
                 failure: Failure::ReadOnly(path),
                 ..
@@ -380,5 +445,54 @@ mod tests {
             failed(Failure::Io("disk full".into())).lines(),
             ["memory: cannot write .lzr/ (disk full); notes from this chat are not saved"]
         );
+    }
+
+    #[test]
+    fn a_pin_unpin_or_delete_says_what_happened() {
+        let changed = |change| LocalReply::Changed {
+            pane: PaneId::FIRST,
+            id: "n-1".into(),
+            change,
+        };
+        assert_eq!(changed(Change::Pinned).lines(), ["memory: note pinned"]);
+        assert_eq!(changed(Change::Unpinned).lines(), ["memory: note unpinned"]);
+        assert_eq!(changed(Change::Deleted).lines(), ["memory: note deleted"]);
+    }
+
+    #[test]
+    fn a_failed_pin_or_delete_says_the_action_and_why() {
+        let failed = |change| LocalReply::NoteFailed {
+            pane: PaneId::FIRST,
+            change,
+            reason: "not a note of this machine".into(),
+        };
+        assert_eq!(
+            failed(Change::Pinned).lines(),
+            ["memory: could not pin the note (not a note of this machine)"]
+        );
+        assert_eq!(
+            failed(Change::Deleted).lines(),
+            ["memory: could not delete the note (not a note of this machine)"]
+        );
+    }
+
+    #[test]
+    fn the_new_commands_belong_to_their_pane() {
+        let root = Root {
+            store: "/r".into(),
+            area: ".".into(),
+        };
+        let pin = LocalCmd::Pin {
+            pane: PaneId::FIRST,
+            root: root.clone(),
+            id: "n-1".into(),
+            pinned: true,
+        };
+        let del = LocalCmd::Delete {
+            pane: PaneId::FIRST,
+            root,
+            id: "n-1".into(),
+        };
+        assert_eq!((pin.pane(), del.pane()), (PaneId::FIRST, PaneId::FIRST));
     }
 }

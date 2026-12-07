@@ -170,9 +170,67 @@ fn p_asks_to_pin_the_selected_note_and_esc_closes() {
     view.on_key(&key(KeyCode::Down));
     assert_eq!(
         view.on_key(&key(KeyCode::Char('p'))),
-        MemoryKey::Pin("n-a".into())
+        MemoryKey::Pin {
+            id: "n-a".into(),
+            pinned: true
+        }
     );
     assert_eq!(view.on_key(&key(KeyCode::Esc)), MemoryKey::Close);
+}
+
+#[test]
+fn p_on_a_pinned_note_asks_to_unpin_it() {
+    let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
+    // n-c is pinned and first.
+    assert_eq!(
+        view.on_key(&key(KeyCode::Char('p'))),
+        MemoryKey::Pin {
+            id: "n-c".into(),
+            pinned: false
+        }
+    );
+}
+
+#[test]
+fn d_asks_first_and_only_y_deletes() {
+    let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
+    view.on_key(&key(KeyCode::Down));
+    assert_eq!(view.on_key(&key(KeyCode::Char('d'))), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(CONFIRM_DELETE));
+    assert_eq!(
+        view.on_key(&key(KeyCode::Char('y'))),
+        MemoryKey::Delete("n-a".into())
+    );
+    assert_eq!(view.note(), None);
+}
+
+#[test]
+fn any_other_key_after_d_keeps_the_note() {
+    for code in [
+        KeyCode::Char('n'),
+        KeyCode::Esc,
+        KeyCode::Enter,
+        KeyCode::Down,
+        KeyCode::Char('d'),
+        KeyCode::Char('p'),
+    ] {
+        let mut view = MemoryView::new(&three(), None, NOW);
+        view.on_key(&key(KeyCode::Char('d')));
+        assert_eq!(view.on_key(&key(code)), MemoryKey::Kept, "{code:?}");
+        assert_eq!(view.note(), None);
+        assert_eq!(view.selected(), 0, "the declining key does nothing else");
+        assert!(!view.is_expanded());
+        // The panel is still open and asks again from scratch.
+        assert_eq!(view.on_key(&key(KeyCode::Char('y'))), MemoryKey::Handled);
+    }
+}
+
+#[test]
+fn d_on_an_empty_store_says_there_is_nothing_to_delete() {
+    let mut view = MemoryView::new(&[], None, NOW);
+    assert_eq!(view.on_key(&key(KeyCode::Char('d'))), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(NOTHING_TO_DELETE));
+    assert_eq!(view.on_key(&key(KeyCode::Char('y'))), MemoryKey::Handled);
 }
 
 #[test]

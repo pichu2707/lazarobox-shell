@@ -11,10 +11,10 @@ use ratatui::{
 use super::{ChatView, fill};
 use crate::core::ai::chat::memory_view::MemoryView;
 
-/// The keys line.
-const HINT: &str = "↑↓ move · Enter expand · Esc close";
+/// The keys line (40 columns, so nothing is cut on the narrowest pane).
+const HINT: &str = "↑↓ · Enter open · p pin · d delete · Esc";
 /// The keys line while a note is expanded.
-const HINT_OPEN: &str = "↑↓ move · PgUp/PgDn text · Esc close";
+const HINT_OPEN: &str = "↑↓ · PgUp/PgDn · p pin · d delete · Esc";
 
 impl ChatView<'_> {
     /// Draws the memory panel over `area`.

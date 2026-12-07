@@ -30,7 +30,7 @@ use crate::core::{
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
         note::{LocalNote, NewNote, Unreadable},
-        port::{Failure, LocalCmd, LocalReply, MAX_NOTES, Root},
+        port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Root},
     },
     layout::PaneId,
 };
@@ -152,6 +152,23 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
             Err(failure) => LocalReply::Failed { pane, failure },
         },
+        LocalCmd::Pin {
+            pane,
+            root,
+            id,
+            pinned,
+        } => act_on(
+            data,
+            pane,
+            &root,
+            id,
+            if pinned {
+                Change::Pinned
+            } else {
+                Change::Unpinned
+            },
+        ),
+        LocalCmd::Delete { pane, root, id } => act_on(data, pane, &root, id, Change::Deleted),
     }
 }
 
@@ -366,6 +383,68 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         created.then(|| gitignore::ensure(&root.store)),
         notice,
     ))
+}
+
+/// Runs a pin, unpin or delete to its reply.
+fn act_on(
+    data: Option<&Path>,
+    pane: PaneId,
+    root: &Root,
+    id: String,
+    change: Change,
+) -> LocalReply {
+    match change_note(data, root, &id, change) {
+        Ok(()) => LocalReply::Changed { pane, id, change },
+        Err(reason) => LocalReply::NoteFailed {
+            pane,
+            change,
+            reason,
+        },
+    }
+}
+
+/// Pins, unpins or deletes one note. Only a note of this machine that nobody
+/// edited (the ledger vouches for it) is touched: the others belong to the
+/// repository, and a delete there would dirty it. A pin writes the ledger
+/// first, like a save, so a note on disk is never left unclaimed.
+fn change_note(data: Option<&Path>, root: &Root, id: &str, change: Change) -> Result<(), String> {
+    let data = data.ok_or("private data folder unavailable")?;
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("that is not a note id".to_owned());
+    }
+    let io = |e: io::Error| e.to_string();
+    private_dir(&data.join("memory")).map_err(io)?;
+    let _lock = lock(&data.join("memory.lock")).map_err(io)?;
+    let ledger_file = ledger_path(data, &root.store);
+    let mut ledger = read_ledger(&ledger_file)
+        .map_err(|_| "the private ledger is damaged or newer; it was left as it is")?;
+    plain_store(&root.store).map_err(io)?;
+    let file = root
+        .store
+        .join(STORE_DIR)
+        .join(NOTES_DIR)
+        .join(format!("{id}.json"));
+    let mut note = fs::symlink_metadata(&file)
+        .is_ok_and(|m| m.is_file())
+        .then(|| read_regular(&file, NOTE_CAP).ok())
+        .flatten()
+        .and_then(|bytes| LocalNote::parse(&bytes).ok())
+        .ok_or("the note is not in .lzr/ any more")?;
+    if !ledger.is_local(&note) {
+        return Err("the note was not made on this machine, or was edited".to_owned());
+    }
+    if change == Change::Deleted {
+        fs::remove_file(&file).map_err(io)?;
+        // The file is gone, which is what was asked: an entry the ledger
+        // keeps for it is inert, so a failed rewrite is not an error.
+        ledger.own.remove(id);
+        let _ = write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600);
+        return Ok(());
+    }
+    note.pinned = change == Change::Pinned;
+    ledger.record(&note);
+    write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).map_err(io)?;
+    write_atomic(&file, note.to_json().as_bytes(), 0o644).map_err(io)
 }
 
 /// The note of this machine under `topic`, if one was saved: the upsert key.
@@ -1419,5 +1498,165 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    // ---- pin, unpin and delete (S2a') ---------------------------------------
+
+    fn saved_id(rig: &Rig, text: &str) -> String {
+        match rig.save(text) {
+            LocalReply::Saved { id, .. } => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn pin(rig: &Rig, id: &str, pinned: bool) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Pin {
+                pane: PANE,
+                root: rig.root(),
+                id: id.to_owned(),
+                pinned,
+            },
+        )
+    }
+
+    fn delete(rig: &Rig, id: &str) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Delete {
+                pane: PANE,
+                root: rig.root(),
+                id: id.to_owned(),
+            },
+        )
+    }
+
+    fn loaded_notes(rig: &Rig) -> (Vec<LocalNote>, usize) {
+        match rig.load(&rig.repo) {
+            LocalReply::Loaded { notes, foreign, .. } => (notes, foreign),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn failed_reason(reply: LocalReply) -> String {
+        match reply {
+            LocalReply::NoteFailed { reason, .. } => reason,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pin_marks_the_note_and_the_ledger_still_trusts_it() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        assert_eq!(
+            pin(&rig, &id, true),
+            LocalReply::Changed {
+                pane: PANE,
+                id: id.clone(),
+                change: Change::Pinned
+            }
+        );
+        let (notes, foreign) = loaded_notes(&rig);
+        assert_eq!(foreign, 0, "the ledger hash follows the note");
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].pinned);
+        assert_eq!(notes[0].text, "use Axum");
+    }
+
+    #[test]
+    fn an_unpin_clears_the_mark() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        pin(&rig, &id, true);
+        assert!(matches!(
+            pin(&rig, &id, false),
+            LocalReply::Changed {
+                change: Change::Unpinned,
+                ..
+            }
+        ));
+        let (notes, foreign) = loaded_notes(&rig);
+        assert_eq!((notes.len(), foreign, notes[0].pinned), (1, 0, false));
+    }
+
+    #[test]
+    fn a_delete_removes_the_file_and_the_ledger_entry() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        let keep = saved_id(&rig, "use Tokio");
+        assert!(matches!(
+            delete(&rig, &id),
+            LocalReply::Changed {
+                change: Change::Deleted,
+                ..
+            }
+        ));
+        assert!(!rig.notes_dir().join(format!("{id}.json")).exists());
+        let (notes, foreign) = loaded_notes(&rig);
+        assert_eq!((notes.len(), foreign), (1, 0));
+        assert_eq!(notes[0].id, keep);
+        let ledger = fs::read_to_string(rig.ledger_file()).unwrap();
+        assert!(!ledger.contains(&id) && ledger.contains(&keep), "{ledger}");
+    }
+
+    #[test]
+    fn a_note_that_is_not_this_machines_is_never_pinned_or_deleted() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        let file = rig.notes_dir().join(format!("{id}.json"));
+        // Edited by hand: the ledger no longer trusts it.
+        let edited = fs::read_to_string(&file).unwrap().replace("Axum", "Actix");
+        fs::write(&file, &edited).unwrap();
+        for reply in [pin(&rig, &id, true), delete(&rig, &id)] {
+            let reason = failed_reason(reply);
+            assert!(reason.contains("not made on this machine"), "{reason}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), edited, "left as it was");
+    }
+
+    #[test]
+    fn an_unknown_or_unsafe_id_is_refused_and_touches_nothing_outside_the_store() {
+        let rig = Rig::new();
+        saved_id(&rig, "use Axum");
+        let outside = rig.repo.join("outside.json");
+        fs::write(&outside, "x").unwrap();
+        for id in ["n-0000000000000000", "../../outside", "a/b", ""] {
+            let reason = failed_reason(delete(&rig, id));
+            assert!(!reason.is_empty());
+            assert!(!failed_reason(pin(&rig, id, true)).is_empty());
+        }
+        assert!(outside.exists());
+        assert_eq!(loaded_notes(&rig).0.len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_ledger_stops_a_delete_and_is_left_as_it_is() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        fs::write(rig.ledger_file(), "not json").unwrap();
+        let reason = failed_reason(delete(&rig, &id));
+        assert!(reason.contains("ledger"), "{reason}");
+        assert!(rig.notes_dir().join(format!("{id}.json")).exists());
+        assert_eq!(fs::read_to_string(rig.ledger_file()).unwrap(), "not json");
+    }
+
+    #[test]
+    fn a_pin_keeps_the_text_the_topic_and_the_dates() {
+        let rig = Rig::new();
+        let LocalReply::Saved { id, .. } = rig.save_topic("one", "chat/1-2/summary") else {
+            panic!("not saved");
+        };
+        let before = loaded_notes(&rig).0.remove(0);
+        pin(&rig, &id, true);
+        let after = loaded_notes(&rig).0.remove(0);
+        assert_eq!(
+            (&after.text, &after.topic, after.created, after.updated),
+            (&before.text, &before.topic, before.created, before.updated)
+        );
+        assert!(after.pinned);
     }
 }
