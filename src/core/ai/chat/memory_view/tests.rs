@@ -196,7 +196,9 @@ fn d_asks_first_and_only_y_deletes() {
     let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
     view.on_key(&key(KeyCode::Down));
     assert_eq!(view.on_key(&key(KeyCode::Char('d'))), MemoryKey::Handled);
-    assert_eq!(view.note(), Some(CONFIRM_DELETE));
+    let prompt = view.confirm_prompt(80).expect("it asks");
+    assert!(prompt.contains("use Axum for the api"), "{prompt}");
+    assert!(prompt.ends_with("y deletes, any key keeps"), "{prompt}");
     assert_eq!(
         view.on_key(&key(KeyCode::Char('y'))),
         MemoryKey::Delete("n-a".into())
@@ -217,7 +219,7 @@ fn any_other_key_after_d_keeps_the_note() {
         let mut view = MemoryView::new(&three(), None, NOW);
         view.on_key(&key(KeyCode::Char('d')));
         assert_eq!(view.on_key(&key(code)), MemoryKey::Kept, "{code:?}");
-        assert_eq!(view.note(), None);
+        assert_eq!(view.confirm_prompt(80), None);
         assert_eq!(view.selected(), 0, "the declining key does nothing else");
         assert!(!view.is_expanded());
         // The panel is still open and asks again from scratch.
@@ -338,4 +340,67 @@ fn the_row_is_cut_by_display_width_not_by_characters() {
         );
     }
     assert!(view.row_text(0, 40).ends_with('…'));
+}
+
+#[test]
+fn the_prompt_names_the_note_and_is_cut_to_fit_the_width() {
+    let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
+    view.on_key(&key(KeyCode::Char('d')));
+    // n-c is first: "errors are typed".
+    assert_eq!(
+        view.confirm_prompt(80).as_deref(),
+        Some("delete \"errors are typed\"? y deletes, any key keeps")
+    );
+    for width in [60, 40] {
+        let prompt = view.confirm_prompt(width).expect("still asks");
+        assert!(prompt.width() <= width, "{width}: {prompt}");
+    }
+    for width in [1, 0] {
+        assert!(view.confirm_prompt(width).is_some(), "no panic at {width}");
+    }
+    let narrow = view.confirm_prompt(40).unwrap();
+    assert!(
+        narrow.ends_with("y deletes, any key keeps") && narrow.contains('…'),
+        "{narrow}"
+    );
+    assert_eq!(
+        MemoryView::new(&three(), None, NOW).confirm_prompt(80),
+        None
+    );
+}
+
+#[test]
+fn a_rebuilt_panel_keeps_the_note_or_the_neighbour() {
+    let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
+    // Order: n-c, n-a, n-b.
+    view.restore(Some("n-b"), 0, Vec::new());
+    assert_eq!(view.selected_id(), Some("n-b"));
+    view.restore(Some("n-gone"), 1, Vec::new());
+    assert_eq!(view.selected_id(), Some("n-a"));
+    view.restore(Some("n-gone"), 9, Vec::new());
+    assert_eq!(view.selected_id(), Some("n-b"), "clamped");
+    view.restore(None, 0, vec!["n-a".into()]);
+    assert_eq!(view.deleting(), ["n-a"]);
+}
+
+#[test]
+fn a_second_delete_of_a_note_already_on_its_way_is_not_asked() {
+    let mut view = MemoryView::new(&three(), Some("src/api"), NOW);
+    view.on_key(&key(KeyCode::Char('d')));
+    assert_eq!(
+        view.on_key(&key(KeyCode::Char('y'))),
+        MemoryKey::Delete("n-c".into())
+    );
+    assert_eq!(view.on_key(&key(KeyCode::Char('d'))), MemoryKey::Handled);
+    assert_eq!(view.note(), Some(ALREADY_DELETING));
+    assert_eq!(view.confirm_prompt(80), None);
+    // Another note can still be deleted, and an answer frees the first.
+    view.on_key(&key(KeyCode::Down));
+    view.on_key(&key(KeyCode::Char('d')));
+    assert!(view.confirm_prompt(80).is_some());
+    view.on_key(&key(KeyCode::Esc));
+    view.on_key(&key(KeyCode::Up));
+    view.clear_deleting();
+    view.on_key(&key(KeyCode::Char('d')));
+    assert!(view.confirm_prompt(80).is_some());
 }

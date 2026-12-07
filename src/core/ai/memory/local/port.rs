@@ -131,6 +131,8 @@ pub enum LocalReply {
         pane: PaneId,
         id: String,
         change: Change,
+        /// Something the action could not finish that the user should know.
+        notice: Option<String>,
     },
     /// A pin, unpin or delete did not go through: the note is as it was.
     NoteFailed {
@@ -232,7 +234,10 @@ impl LocalReply {
                 .chain(gitignore.iter().filter_map(GitignoreOutcome::line))
                 .chain(notice.clone())
                 .collect(),
-            Self::Changed { change, .. } => vec![format!("memory: note {}", change.done())],
+            Self::Changed { change, notice, .. } => vec![match notice {
+                Some(notice) => format!("memory: note {} ({notice})", change.done()),
+                None => format!("memory: note {}", change.done()),
+            }],
             Self::NoteFailed { change, reason, .. } => {
                 vec![format!(
                     "memory: could not {} the note ({reason})",
@@ -453,10 +458,25 @@ mod tests {
             pane: PaneId::FIRST,
             id: "n-1".into(),
             change,
+            notice: None,
         };
         assert_eq!(changed(Change::Pinned).lines(), ["memory: note pinned"]);
         assert_eq!(changed(Change::Unpinned).lines(), ["memory: note unpinned"]);
         assert_eq!(changed(Change::Deleted).lines(), ["memory: note deleted"]);
+    }
+
+    #[test]
+    fn a_notice_of_a_change_is_part_of_its_line() {
+        let reply = LocalReply::Changed {
+            pane: PaneId::FIRST,
+            id: "n-1".into(),
+            change: Change::Deleted,
+            notice: Some("its ledger entry could not be removed".into()),
+        };
+        assert_eq!(
+            reply.lines(),
+            ["memory: note deleted (its ledger entry could not be removed)"]
+        );
     }
 
     #[test]

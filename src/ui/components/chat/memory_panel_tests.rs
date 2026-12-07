@@ -188,7 +188,11 @@ fn a_delete_waiting_for_its_answer_says_so_in_place_of_the_keys() {
         .expect("open")
         .on_key(&KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
     let keys = last_line(&chat, 60);
-    assert!(keys.contains("delete this note? y deletes"), "{keys}");
+    // n-3 is pinned and first.
+    assert!(
+        keys.contains("delete \"Errors are typed.\"? y deletes, any key keeps"),
+        "{keys}"
+    );
 }
 
 #[test]

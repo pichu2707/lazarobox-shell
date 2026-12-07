@@ -23,8 +23,8 @@ pub const NO_PROJECT: &str = "no project: this folder is not in a git repository
 pub const UNAVAILABLE: &str = "the project memory is unavailable (see the memory line above)";
 /// What `p` says with no note to act on.
 pub const NOTHING_SELECTED: &str = "no note to pin";
-/// What the keys line says while a delete waits for its answer.
-pub const CONFIRM_DELETE: &str = "delete this note? y deletes, any key keeps";
+/// What `d` says on a note whose delete is already on its way.
+pub const ALREADY_DELETING: &str = "this note is already being deleted";
 /// What `d` says with no note to act on.
 pub const NOTHING_TO_DELETE: &str = "no note to delete";
 /// Lines of an expanded text a page key scrolls.
@@ -75,6 +75,8 @@ pub struct MemoryView {
     note: Option<&'static str>,
     /// The note a `d` asked about, until the next key answers.
     confirm: Option<String>,
+    /// Notes whose delete was sent and has not been answered.
+    deleting: Vec<String>,
     /// What the list says when it has no row.
     empty: &'static str,
 }
@@ -132,8 +134,44 @@ impl MemoryView {
             detail_scroll: Cell::new(0),
             note: None,
             confirm: None,
+            deleting: Vec::new(),
             empty: NO_NOTES,
         }
+    }
+
+    /// The id of the selected note.
+    pub fn selected_id(&self) -> Option<&str> {
+        self.rows.get(self.selected).map(|r| r.id.as_str())
+    }
+
+    /// The notes whose delete has not been answered.
+    pub fn deleting(&self) -> &[String] {
+        &self.deleting
+    }
+
+    /// Puts a rebuilt panel back where it was: on the note `id` when it is
+    /// still listed, else on the row at `index` (the neighbour of a deleted
+    /// note), kept inside the list.
+    pub fn restore(&mut self, id: Option<&str>, index: usize, deleting: Vec<String>) {
+        self.selected = id
+            .and_then(|id| self.rows.iter().position(|r| r.id == id))
+            .unwrap_or_else(|| index.min(self.rows.len().saturating_sub(1)));
+        self.deleting = deleting;
+    }
+
+    /// No delete is on its way any more (an answer came, or it failed).
+    pub fn clear_deleting(&mut self) {
+        self.deleting.clear();
+    }
+
+    /// The question of a pending delete in at most `width` columns, naming
+    /// the note by the head of its text.
+    pub fn confirm_prompt(&self, width: usize) -> Option<String> {
+        let id = self.confirm.as_deref()?;
+        let row = self.rows.iter().find(|r| r.id == id)?;
+        let (front, tail) = ("delete \"", "\"? y deletes, any key keeps");
+        let room = width.saturating_sub(front.width() + tail.width());
+        Some(format!("{front}{}{tail}", cut(&row.head, room)))
     }
 
     /// Says `empty` instead of `no notes yet` while the list has no row.
@@ -245,11 +283,11 @@ impl MemoryView {
             // note and does nothing more.
             let yes =
                 key.code == KeyCode::Char('y') && !key.modifiers.contains(KeyModifiers::CONTROL);
-            return if yes {
-                MemoryKey::Delete(id)
-            } else {
-                MemoryKey::Kept
-            };
+            if !yes {
+                return MemoryKey::Kept;
+            }
+            self.deleting.push(id.clone());
+            return MemoryKey::Delete(id);
         }
         match key.code {
             KeyCode::Esc => return MemoryKey::Close,
@@ -282,9 +320,9 @@ impl MemoryView {
                 None => self.note = Some(NOTHING_SELECTED),
             },
             KeyCode::Char('d') => match self.rows.get(self.selected) {
+                Some(row) if self.deleting.contains(&row.id) => self.note = Some(ALREADY_DELETING),
                 Some(row) => {
                     self.confirm = Some(row.id.clone());
-                    self.note = Some(CONFIRM_DELETE);
                 }
                 None => self.note = Some(NOTHING_TO_DELETE),
             },

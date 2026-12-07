@@ -21,6 +21,9 @@ const USAGE_LINE: &str = "usage: /memory or /memory why";
 /// The line after a delete the user declined.
 const KEPT_LINE: &str = "memory: note kept";
 
+/// What a pin or delete says with no project to write to.
+const NO_PROJECT_LINE: &str = "memory: no project to change notes in";
+
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
 
@@ -112,8 +115,15 @@ impl App {
                 root,
                 id: note,
             }),
-            // A note is listed only under a root, so there is always one.
-            _ => None,
+            (Some(MemoryKey::Pin { .. } | MemoryKey::Delete(_)), None) => {
+                // Not expected (a note is listed under a root), but never silent.
+                if let Some(view) = chat.memory_panel_mut() {
+                    view.clear_deleting();
+                }
+                chat.push_system(NO_PROJECT_LINE);
+                None
+            }
+            (Some(MemoryKey::Handled) | None, _) => None,
         };
         self.dirty = true;
         cmd.map(Effect::LocalMemory).into_iter().collect()
@@ -143,6 +153,7 @@ impl App {
             }
         );
         let mut pending = None;
+        let mut shared = None;
         match reply {
             // What this machine made is screened again: anyone may have
             // edited a file since.
@@ -189,9 +200,14 @@ impl App {
                 id: note, change, ..
             } => {
                 chat.apply_local_change(note, *change, now);
+                shared = chat.local_root().cloned().map(|r| (r, note, *change));
                 self.dirty = true;
             }
-            LocalReply::NoteFailed { .. } => {}
+            LocalReply::NoteFailed { .. } => {
+                if let Some(view) = chat.memory_panel_mut() {
+                    view.clear_deleting();
+                }
+            }
             LocalReply::Failed { failure, .. } => {
                 drop(chat.take_local_lines());
                 // The thread could not answer the load that was waiting.
@@ -217,6 +233,17 @@ impl App {
         self.dirty |= !lines.is_empty();
         for line in lines {
             chat.push_system(line);
+        }
+        // Other chats on the same store hold the same notes: they follow.
+        if let Some((root, note, change)) = shared {
+            for other in self
+                .panes
+                .iter_mut()
+                .filter_map(|(pane, state)| (*pane != id).then(|| state.chat_mut()).flatten())
+                .filter(|other| other.local_root() == Some(&root))
+            {
+                other.apply_local_change(note, change, now);
+            }
         }
         match pending {
             Some((text, approved)) => self.save_local_summary(id, &text, approved),

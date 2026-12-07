@@ -53,10 +53,12 @@ impl ChatView<'_> {
             };
             put(buf, 1 + u16::try_from(n).unwrap_or(0), line, style);
         }
-        let (keys, style) = match view.note() {
-            Some(note) => (note, base.fg(theme.warning_orange)),
-            None if view.is_expanded() => (HINT_OPEN, base.fg(theme.text_muted)),
-            None => (HINT, base.fg(theme.text_muted)),
+        let prompt = view.confirm_prompt(usize::from(area.width));
+        let (keys, style) = match (prompt.as_deref(), view.note()) {
+            (Some(ask), _) => (ask, base.fg(theme.warning_orange)),
+            (None, Some(note)) => (note, base.fg(theme.warning_orange)),
+            (None, None) if view.is_expanded() => (HINT_OPEN, base.fg(theme.text_muted)),
+            (None, None) => (HINT, base.fg(theme.text_muted)),
         };
         put(buf, area.height.saturating_sub(1).max(1), keys, style);
     }

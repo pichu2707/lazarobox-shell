@@ -80,8 +80,20 @@ impl ChatState {
             l.note.pinned = change == Change::Pinned;
         }
         self.memory.local.forget_refs();
-        if self.memory_panel.is_some() {
+        let kept = self.memory_panel.as_ref().map(|view| {
+            let mut deleting = view.deleting().to_vec();
+            deleting.retain(|d| d != id);
+            (
+                view.selected_id().map(str::to_owned),
+                view.selected(),
+                deleting,
+            )
+        });
+        if let Some((selected, index, deleting)) = kept {
             self.open_memory_panel(now);
+            if let Some(view) = self.memory_panel.as_mut() {
+                view.restore(selected.as_deref(), index, deleting);
+            }
         }
     }
 

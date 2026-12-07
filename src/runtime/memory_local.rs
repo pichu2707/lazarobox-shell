@@ -394,7 +394,12 @@ fn act_on(
     change: Change,
 ) -> LocalReply {
     match change_note(data, root, &id, change) {
-        Ok(()) => LocalReply::Changed { pane, id, change },
+        Ok(notice) => LocalReply::Changed {
+            pane,
+            id,
+            change,
+            notice,
+        },
         Err(reason) => LocalReply::NoteFailed {
             pane,
             change,
@@ -407,7 +412,12 @@ fn act_on(
 /// edited (the ledger vouches for it) is touched: the others belong to the
 /// repository, and a delete there would dirty it. A pin writes the ledger
 /// first, like a save, so a note on disk is never left unclaimed.
-fn change_note(data: Option<&Path>, root: &Root, id: &str, change: Change) -> Result<(), String> {
+fn change_note(
+    data: Option<&Path>,
+    root: &Root,
+    id: &str,
+    change: Change,
+) -> Result<Option<String>, String> {
     let data = data.ok_or("private data folder unavailable")?;
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("that is not a note id".to_owned());
@@ -430,6 +440,11 @@ fn change_note(data: Option<&Path>, root: &Root, id: &str, change: Change) -> Re
         .flatten()
         .and_then(|bytes| LocalNote::parse(&bytes).ok())
         .ok_or("the note is not in .lzr/ any more")?;
+    if note.id != id {
+        // A copy under another name: it is another note's content, so
+        // acting on this file would act on the wrong note.
+        return Err("the file holds another note's id".to_owned());
+    }
     if !ledger.is_local(&note) {
         return Err("the note was not made on this machine, or was edited".to_owned());
     }
@@ -438,13 +453,26 @@ fn change_note(data: Option<&Path>, root: &Root, id: &str, change: Change) -> Re
         // The file is gone, which is what was asked: an entry the ledger
         // keeps for it is inert, so a failed rewrite is not an error.
         ledger.own.remove(id);
-        let _ = write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600);
-        return Ok(());
+        let kept = write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).is_err();
+        return Ok(kept.then(|| "its ledger entry could not be removed".to_owned()));
     }
+    let old_ledger = ledger.clone();
     note.pinned = change == Change::Pinned;
     ledger.record(&note);
     write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).map_err(io)?;
-    write_atomic(&file, note.to_json().as_bytes(), 0o644).map_err(io)
+    if let Err(e) = write_atomic(&file, note.to_json().as_bytes(), 0o644) {
+        // The ledger already holds the new hash: put the old one back, or the
+        // note on disk would read as edited and drop out of the panel.
+        return Err(
+            match write_atomic(&ledger_file, old_ledger.to_json().as_bytes(), 0o600) {
+                Ok(()) => e.to_string(),
+                Err(back) => format!(
+                    "{e}; the ledger could not be put back ({back}), so the note may read as edited"
+                ),
+            },
+        );
+    }
+    Ok(None)
 }
 
 /// The note of this machine under `topic`, if one was saved: the upsert key.
@@ -1557,7 +1585,8 @@ mod tests {
             LocalReply::Changed {
                 pane: PANE,
                 id: id.clone(),
-                change: Change::Pinned
+                change: Change::Pinned,
+                notice: None
             }
         );
         let (notes, foreign) = loaded_notes(&rig);
@@ -1658,5 +1687,67 @@ mod tests {
             (&before.text, &before.topic, before.created, before.updated)
         );
         assert!(after.pinned);
+    }
+
+    /// Runs `body` with `dir` made read-only (`mode`), then restores it.
+    fn with_mode(dir: &Path, mode: u32, body: impl FnOnce()) {
+        let old = fs::metadata(dir).unwrap().permissions();
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+        body();
+        fs::set_permissions(dir, old).unwrap();
+    }
+
+    #[test]
+    fn a_pin_whose_note_write_fails_leaves_the_note_trusted_and_unchanged() {
+        if is_root() {
+            return;
+        }
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        with_mode(&rig.notes_dir(), 0o555, || {
+            let reason = failed_reason(pin(&rig, &id, true));
+            assert!(!reason.is_empty());
+        });
+        let (notes, foreign) = loaded_notes(&rig);
+        assert_eq!(foreign, 0, "the ledger was put back");
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].pinned);
+        // And the pin works once the folder can be written again.
+        assert!(matches!(pin(&rig, &id, true), LocalReply::Changed { .. }));
+        assert!(loaded_notes(&rig).0[0].pinned);
+    }
+
+    #[test]
+    fn a_delete_whose_ledger_rewrite_fails_says_so() {
+        if is_root() {
+            return;
+        }
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        with_mode(&rig.data.join("memory"), 0o500, || {
+            let LocalReply::Changed { notice, change, .. } = delete(&rig, &id) else {
+                panic!("not deleted");
+            };
+            assert_eq!(change, Change::Deleted);
+            assert_eq!(
+                notice.as_deref(),
+                Some("its ledger entry could not be removed")
+            );
+        });
+        assert!(!rig.notes_dir().join(format!("{id}.json")).exists());
+    }
+
+    #[test]
+    fn a_copy_of_a_note_under_another_file_name_is_refused() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "use Axum");
+        let copy = rig.notes_dir().join("n-copy.json");
+        fs::copy(rig.notes_dir().join(format!("{id}.json")), &copy).unwrap();
+        for reply in [pin(&rig, "n-copy", true), delete(&rig, "n-copy")] {
+            let reason = failed_reason(reply);
+            assert!(reason.contains("another note"), "{reason}");
+        }
+        assert!(copy.exists(), "the copy is left alone");
+        assert!(rig.notes_dir().join(format!("{id}.json")).exists());
     }
 }
