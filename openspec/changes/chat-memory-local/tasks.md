@@ -158,9 +158,11 @@ S2a' apply note (2026-12-07, branch `feat/chat-memory-s2ap`): 2a.2 and 2a.3 done
 
 ## S2b: Cleanup and user notes (base: main after S2a)
 
-- [ ] 2b.1 RED cleanup (D10): own notes only; never pinned or foreign; exact duplicates keep newest; superseded >30d; stale >30d (refs and area gone); `memory cleanup: removed N notes`; pinned stale survives; no run without a line.
-- [ ] 2b.2 RED user note editor (key `c`): origin `user`, same screen/redaction/size rules, lines on refusal.
-- [ ] 2b.3 GREEN `local/cleanup.rs`, editor wiring. CHANGELOG; README pair. Run exit gate.
+- [x] 2b.1 RED cleanup (D10): own notes only; never pinned or foreign; exact duplicates keep newest; superseded >30d; stale >30d (refs and area gone); `memory cleanup: removed N notes`; pinned stale survives; no run without a line.
+- [x] 2b.2 RED user note editor (key `c`): origin `user`, same screen/redaction/size rules, lines on refusal.
+- [x] 2b.3 GREEN `local/cleanup.rs`, editor wiring. CHANGELOG; README pair. Run exit gate.
+
+S2b apply note (2026-12-08, branch `feat/chat-memory-s2b`): 2b.1, 2b.2 and 2b.3 done; S2 is complete. `local/cleanup.rs` (pure: `plan(notes, now, exists)` and `line(n)`) and `LocalCmd::Cleanup` / `LocalReply::Cleaned` / `CleanFailed` run in the store thread (`clean_up` in `runtime/memory_local.rs`) under the lock, with the ledger and `plain_store` rules of a delete: only a note the ledger vouches for, in a file named by its id, is removed; one ledger rewrite at the end. Cleanup runs only on key `x` in the panel (D-C1: not on load, which stays read-only and would need a line at every chat open); it removes exact duplicates (text with collapsed whitespace, kind, area; the newest stays) and notes not updated for more than 30 days whose refs and area folder are all gone; never pinned, foreign or hand-edited notes. The line is `memory: cleanup: removed N notes` (also with 0), `(…)` when a file or a ledger entry could not be removed, `memory: cleanup failed (…)` otherwise. "Superseded for more than 30 days" is not implemented: no note carries `supersedes` or `replaced_by` until conflicts (S4b); the line has no per-reason breakdown. The editor (`c`) is a `Composer` held by `MemoryView` (`draft`, cap 2000 so a long paste is cut to 1000 with `note cut to 1000 characters` instead of being dropped); Enter returns `MemoryKey::Create`, the app cuts, screens and masks like a summary and sends `LocalCmd::Save` (origin user, kind decision, no topic); `LocalReply::Saved` carries `note: Some(..)` only for a user note so every chat on the store adds it, and says `memory: note added`. A refusal loses the typed text (it says why). Follow-ups: kind choice for user notes; superseded cleanup with S4b; a confirm before `x` if users ask for it.
 
 ## S3: Trust prompt (base: main after S2b)
 
