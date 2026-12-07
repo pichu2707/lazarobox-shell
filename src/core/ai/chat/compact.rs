@@ -359,6 +359,15 @@ impl ChatState {
 
 #[cfg(test)]
 impl Compaction {
+    pub(super) fn run_for_test(&mut self) {
+        self.run = Some(Run {
+            turn: 0,
+            text: String::new(),
+            upto: 0,
+            count: 0,
+        });
+    }
+
     pub(super) fn set_for_test(&mut self, text: String) {
         self.summary = Some(text);
         self.folded = 1;

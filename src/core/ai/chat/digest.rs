@@ -7,11 +7,11 @@
 //! engines (small budget, busy server, window check) is a later slice.
 
 use super::{
-    ChatState, Entry, Follow, Phase,
+    ChatState, Follow, Phase,
     compact::MESSAGE_CAP,
     engine::{
-        Availability, ChatError, ChatMessage, ChatRequest, Role, StreamEvent, Tools, build_context,
-        history_chars, locality,
+        Availability, ChatError, ChatMessage, ChatRequest, Finish, Role, StreamEvent, Tools,
+        build_context, history_chars, locality,
     },
     summary::{COLLECT_CAP, INSTRUCTION, SUMMARY_PROMPT},
     usage::SideRun,
@@ -30,6 +30,7 @@ pub const EVERY: usize = 3;
 pub const MIN_NEW_CHARS: usize = 800;
 /// The most characters of history one digest request carries.
 pub const INPUT_CAP: usize = 24_000;
+const TOO_LONG: &str = "the answer was too long";
 /// What a failed run says, before the reason.
 pub const NOT_SAVED: &str = "memory: summary not saved: ";
 
@@ -43,9 +44,14 @@ pub struct Digest {
     /// Characters of sendable history at the last digest.
     seen: usize,
     run: Option<String>,
+    /// The cadence the run in flight commits when it keeps a summary: a
+    /// cancelled or failed run spends none.
+    next: (usize, usize),
+    /// The last text kept: the next run updates it instead of starting over.
+    last: Option<String>,
     /// The text a run kept and nobody took yet.
     fresh: Option<String>,
-    /// The reasons already shown in this chat.
+    /// The lines already shown in this chat.
     said: Vec<String>,
 }
 
@@ -74,7 +80,7 @@ impl Digest {
 fn reason_of(error: &ChatError) -> String {
     match error {
         ChatError::Interrupted => "the engine stopped before it finished".to_owned(),
-        ChatError::Truncated => "the answer was too long".to_owned(),
+        ChatError::Truncated => TOO_LONG.to_owned(),
         ChatError::Failed(why) | ChatError::Jail(why) => {
             let why: String = clean(why).chars().take(120).collect();
             if why.trim().is_empty() {
@@ -101,6 +107,8 @@ impl ChatState {
             || self.compaction.running()
             || self.digest.running()
             || self.digest.turns < self.digest.due.max(FIRST_TURN)
+            || !self.queued.is_empty()
+            || self.orch_continue.is_some()
             || self.memory_local_root_missing()
             || self.local_approved()
             || self.local_rolled()
@@ -126,9 +134,10 @@ impl ChatState {
                     .collect(),
             })
             .collect();
+        let previous = self.digest.last.clone().unwrap_or_default();
         let room = history_chars(engine)
             .min(INPUT_CAP)
-            .saturating_sub(SUMMARY_PROMPT.len() + INSTRUCTION.len());
+            .saturating_sub(SUMMARY_PROMPT.len() + INSTRUCTION.len() + previous.len());
         let mut transcript = String::new();
         for message in build_context(&redacted, room).messages {
             let who = if message.role == Role::User {
@@ -139,10 +148,19 @@ impl ChatState {
             transcript.push_str(&format!("{who}: {}\n", neutralize(message.content)));
         }
         self.turn += 1;
-        self.digest.due = self.digest.turns + EVERY;
-        self.digest.seen = total;
+        self.digest.next = (self.digest.turns + EVERY, total);
         self.digest.run = Some(String::new());
         self.side_run = Some(SideRun::new("memory digest", engine, model.as_deref()));
+        let mut content = String::new();
+        if !previous.is_empty() {
+            content.push_str(&format!(
+                "<previous-summary>\n{}\n</previous-summary>\n",
+                neutralize(clean(&previous))
+            ));
+        }
+        content.push_str(&format!(
+            "<conversation>\n{transcript}</conversation>\n\n{INSTRUCTION}"
+        ));
         Some((
             self.turn,
             ChatRequest {
@@ -157,9 +175,7 @@ impl ChatState {
                 tools: Tools::Off,
                 messages: vec![ChatMessage {
                     role: Role::User,
-                    content: format!(
-                        "<conversation>\n{transcript}</conversation>\n\n{INSTRUCTION}"
-                    ),
+                    content,
                 }],
                 ollama: Default::default(),
                 github_read: false,
@@ -186,13 +202,14 @@ impl ChatState {
                     return Follow::Nothing;
                 };
                 if run.len() + text.len() > COLLECT_CAP {
-                    self.fail_digest("the answer was too long".to_owned());
+                    self.fail_digest(TOO_LONG.to_owned());
                     // Anything the engine still sends belongs to a turn nobody awaits.
                     self.turn += 1;
                     return Follow::CancelEngine;
                 }
                 run.push_str(&text);
             }
+            StreamEvent::Done(Finish::Length) => self.fail_digest(TOO_LONG.to_owned()),
             StreamEvent::Done(_) => self.keep_digest(),
             StreamEvent::Error(error) => self.fail_digest(reason_of(&error)),
             StreamEvent::Usage(usage) => {
@@ -225,7 +242,9 @@ impl ChatState {
         if text.trim().is_empty() {
             return self.say_not_saved("the model sent no summary".to_owned());
         }
-        self.digest.fresh = Some(text.trim().to_owned());
+        (self.digest.due, self.digest.seen) = self.digest.next;
+        self.digest.last = Some(text.trim().to_owned());
+        self.digest.fresh = self.digest.last.clone();
     }
 
     fn fail_digest(&mut self, reason: String) {
@@ -235,11 +254,14 @@ impl ChatState {
     }
 
     fn say_not_saved(&mut self, reason: String) {
-        if !self.digest.said.contains(&reason) {
-            self.entries
-                .push(Entry::System(format!("{NOT_SAVED}{reason}")));
-            self.generation += 1;
-            self.digest.said.push(reason);
+        self.say_once(format!("{NOT_SAVED}{reason}"));
+    }
+
+    /// Shows `line` once per chat: a digest repeats itself, its lines must not.
+    pub fn say_once(&mut self, line: String) {
+        if !self.digest.said.contains(&line) {
+            self.digest.said.push(line.clone());
+            self.push_system(line);
         }
     }
 }

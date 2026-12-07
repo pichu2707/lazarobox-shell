@@ -285,6 +285,11 @@ impl ChatState {
         }
     }
 
+    /// A summary waits for the load of the local memory.
+    pub fn local_summary_held(&self) -> bool {
+        self.memory.local_pending.is_some()
+    }
+
     pub fn take_local_summary(&mut self) -> Option<(String, bool)> {
         self.memory.local_pending.take()
     }

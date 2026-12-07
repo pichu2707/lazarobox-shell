@@ -66,7 +66,10 @@ impl App {
         match chat.take_fresh_summary() {
             Some(summary) => {
                 let mut effects = self.save_local_summary(id, &summary, false);
-                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                let saved = effects.iter().any(|e| matches!(e, Effect::LocalMemory(_)));
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+                    && (saved || chat.local_summary_held())
+                {
                     chat.mark_local_rolled();
                 }
                 effects.extend(self.save_summary(id, summary));

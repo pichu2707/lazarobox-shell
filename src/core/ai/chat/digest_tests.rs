@@ -155,6 +155,119 @@ fn a_busy_pane_starts_nothing() {
     assert!(state.begin_digest(&cloud()).is_none());
 }
 
+// review fixes ---------------------------------------------------------------
+
+/// One exchange with `q` characters asked and `a` answered.
+fn exchange_of(state: &mut ChatState, q: usize, a: usize) {
+    let SendOutcome::Sent { turn, .. } = state.send(&"q".repeat(q), &cloud(), SYSTEM) else {
+        panic!("refused");
+    };
+    state.apply(turn, StreamEvent::Delta("a".repeat(a)));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+}
+
+#[test]
+fn the_800_character_rule_holds_at_the_boundary() {
+    for (second, due) in [(199, false), (200, true)] {
+        let mut state = rooted();
+        exchange_of(&mut state, 200, 200);
+        exchange_of(&mut state, 200, second);
+        assert_eq!(state.begin_digest(&cloud()).is_some(), due, "{second}");
+    }
+}
+
+#[test]
+fn the_next_digest_updates_the_last_one() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    let (turn, _) = state.begin_digest(&cloud()).expect("first");
+    finish(&mut state, turn, "- early decision: Axum");
+    for _ in 0..3 {
+        exchange(&mut state, 600);
+    }
+    let (_, request) = state.begin_digest(&cloud()).expect("second");
+    let content = &request.messages[0].content;
+    assert!(content.contains("<previous-summary>\n- early decision: Axum\n</previous-summary>"));
+}
+
+#[test]
+fn a_cancelled_run_keeps_the_cadence() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.begin_digest(&cloud()).expect("run");
+    exchange(&mut state, 10);
+    assert!(state.begin_digest(&cloud()).is_some(), "still due");
+}
+
+#[test]
+fn a_failed_run_keeps_the_cadence() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.begin_digest(&cloud()).expect("run");
+    state.apply_digest(StreamEvent::Error(ChatError::Interrupted));
+    assert!(state.begin_digest(&cloud()).is_some(), "still due");
+}
+
+#[test]
+fn a_queued_message_or_a_continuation_blocks_the_start() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    assert!(state.queue("next question"));
+    assert!(state.begin_digest(&cloud()).is_none());
+    state.take_queued();
+    assert!(state.begin_digest(&cloud()).is_some());
+}
+
+#[test]
+fn an_answer_cut_by_length_is_not_saved() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    let (turn, _) = state.begin_digest(&cloud()).expect("run");
+    assert!(state.is_digest_turn(turn));
+    state.apply_digest(StreamEvent::Delta("- half a summ".into()));
+    state.apply_digest(StreamEvent::Done(Finish::Length));
+    assert_eq!(state.take_fresh_digest(), None);
+    assert_eq!(
+        systems(&state),
+        vec!["memory: summary not saved: the answer was too long"]
+    );
+}
+
+#[test]
+fn an_ollama_cloud_model_gets_no_digest_yet() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    let cloud_model = Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("gpt-oss:120b-cloud".into()),
+    };
+    assert!(state.begin_digest(&cloud_model).is_none());
+}
+
+#[test]
+fn a_rolling_summary_is_not_replaced() {
+    let mut state = rooted();
+    state.mark_local_rolled();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    assert!(state.begin_digest(&cloud()).is_none());
+}
+
+#[test]
+fn a_compaction_run_blocks_the_digest() {
+    let mut state = rooted();
+    exchange(&mut state, 600);
+    exchange(&mut state, 600);
+    state.compaction.run_for_test();
+    assert!(state.begin_digest(&cloud()).is_none());
+}
+
 // the input -----------------------------------------------------------------
 
 #[test]
