@@ -214,12 +214,12 @@ fn load(
     }
 }
 
-/// The most note names looked at in one listing; a folder with more is read
+/// The most directory entries looked at in one listing; a folder with more is read
 /// as if it ended there.
 const LIST_CAP: usize = 4 * MAX_NOTES;
 
 /// The note files of a store: the first `MAX_NOTES` by name, sorted, and how
-/// many names were seen (at least; the listing stops at `LIST_CAP`). A store
+/// many note names were seen (at least; the listing stops after `LIST_CAP` entries). A store
 /// that does not exist yet has none.
 fn note_files(store: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
     plain_store(store)?;
@@ -228,29 +228,33 @@ fn note_files(store: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(e) => return Err(e),
     };
-    Ok(smallest_names(dir))
+    Ok(smallest_names(
+        dir.filter_map(|entry| Some(entry.ok()?.path())),
+    ))
 }
 
 /// The note files of a folder, as [`note_files`] gives them.
 fn list_notes(notes: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
-    Ok(smallest_names(fs::read_dir(notes)?))
+    Ok(smallest_names(
+        fs::read_dir(notes)?.filter_map(|entry| Some(entry.ok()?.path())),
+    ))
 }
 
 /// Walks the listing once, keeping only the `MAX_NOTES` smallest names in a
 /// heap: no sort or allocation over every name, and a stop at `LIST_CAP`.
-fn smallest_names(dir: fs::ReadDir) -> (Vec<PathBuf>, usize) {
+fn smallest_names(entries: impl Iterator<Item = PathBuf>) -> (Vec<PathBuf>, usize) {
     let mut heap = std::collections::BinaryHeap::with_capacity(MAX_NOTES + 1);
-    let mut seen = 0;
-    for path in dir.filter_map(|entry| Some(entry.ok()?.path())) {
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
+    let (mut seen, mut looked) = (0, 0);
+    for path in entries {
+        looked += 1;
+        if path.extension().is_some_and(|ext| ext == "json") {
+            seen += 1;
+            heap.push(path);
+            if heap.len() > MAX_NOTES {
+                heap.pop();
+            }
         }
-        seen += 1;
-        heap.push(path);
-        if heap.len() > MAX_NOTES {
-            heap.pop();
-        }
-        if seen >= LIST_CAP {
+        if looked >= LIST_CAP {
             break;
         }
     }
@@ -1012,11 +1016,38 @@ mod tests {
         for i in 0..(LIST_CAP + 5) {
             fs::write(dir.join(format!("n{i:06}.json")), "").unwrap();
         }
-        fs::write(dir.join("readme.txt"), "").unwrap();
         let (files, seen) = list_notes(&dir).unwrap();
         assert_eq!((files.len(), seen), (MAX_NOTES, LIST_CAP));
         assert!(files.windows(2).all(|w| w[0] < w[1]));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_listing_keeps_exactly_the_first_names() {
+        let dir = std::env::temp_dir().join(format!("lzr-first-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..(MAX_NOTES + 10) {
+            fs::write(dir.join(format!("n{i:05}.json")), "").unwrap();
+        }
+        let (files, seen) = list_notes(&dir).unwrap();
+        let first: Vec<PathBuf> = (0..MAX_NOTES)
+            .map(|i| dir.join(format!("n{i:05}.json")))
+            .collect();
+        assert_eq!((files, seen), (first, MAX_NOTES + 10));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_listing_stops_on_every_entry_not_only_json_names() {
+        let pulled = std::cell::Cell::new(0);
+        let entries = (0..LIST_CAP * 5).map(|i| {
+            pulled.set(pulled.get() + 1);
+            PathBuf::from(format!("x{i}.txt"))
+        });
+        let (files, _) = smallest_names(entries);
+        assert!(files.is_empty());
+        assert!(pulled.get() <= LIST_CAP, "{}", pulled.get());
     }
 
     // M3: a repository at HOME is never a project.

@@ -1,7 +1,7 @@
 //! Ranks the local notes against a question and cuts them to a byte budget.
 //! Pure: the clock and the check of a referenced path come from the caller.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::core::ai::memory::{kind::MemKind, local::note::LocalNote, local::note::Origin};
 
@@ -20,6 +20,10 @@ const DAY_SECS: f64 = 86_400.0;
 /// Files named in a question that count as in play, and shared terms scored.
 const MAX_FILES: usize = 8;
 const MAX_TERMS: usize = 3;
+/// Notes whose refs are checked: the best ones before the refs.
+const REF_WINDOW: usize = 100;
+/// Characters of the area in a line.
+const AREA_CAP: usize = 60;
 
 /// Where the answer comes from, which sets the budget.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,7 +140,7 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
         }
         let note = c.note;
         let is_latest = latest == Some(note.id.as_str());
-        let area = area_points(&components(&note.area), &cwd, &files);
+        let area = area_points(&components(&note.area), &cwd, &files, &question);
         let shared = shared_terms(note, &question);
         if area == 0 && shared == 0 && !note.pinned && !is_latest {
             out.excluded.unrelated += 1;
@@ -150,28 +154,37 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             user: if note.origin == Origin::User { 10 } else { 0 },
             summary: if is_latest { 15 } else { 0 },
             recency: recency_points(note.updated, ctx.now),
-            refs: refs_points(&note.refs, ctx.ref_exists),
+            refs: 0,
         };
         scored.push((note, parts));
     }
-    scored.sort_by(|(a, pa), (b, pb)| {
+    let by_rank = |(a, pa): &(&LocalNote, Parts), (b, pb): &(&LocalNote, Parts)| {
         pb.total()
             .cmp(&pa.total())
             .then(b.pinned.cmp(&a.pinned))
             .then(b.updated.cmp(&a.updated))
             .then(a.id.cmp(&b.id))
-    });
+    };
+    scored.sort_by(by_rank);
+    // Refs touch the disk: only the best notes get them, each path once.
+    let mut known: HashMap<String, bool> = HashMap::new();
+    for (note, parts) in scored.iter_mut().take(REF_WINDOW) {
+        let mut exists = |r: &str| {
+            *known
+                .entry(r.to_owned())
+                .or_insert_with(|| (ctx.ref_exists)(r))
+        };
+        parts.refs = refs_points(&note.refs, &mut exists);
+    }
+    scored.sort_by(by_rank);
     for (note, parts) in scored {
         let total = parts.total();
         let latest_note = parts.summary > 0;
-        let line = render(
-            note,
-            if latest_note {
-                SUMMARY_LINE_CAP
-            } else {
-                LINE_CAP
-            },
-        );
+        let line = if latest_note {
+            render(note, SUMMARY_LINE_CAP, Some(budget))
+        } else {
+            render(note, LINE_CAP, None)
+        };
         let bytes = line.len() + 1;
         if out.picked.len() < MAX_PICKED && out.used + bytes <= budget {
             out.used += bytes;
@@ -204,17 +217,23 @@ fn latest_summary<'a>(candidates: &[Candidate<'a>]) -> Option<&'a str> {
 }
 
 /// `- [kind · area] text (n-xxxx)` with the text on one line and cut.
-fn render(note: &LocalNote, cap: usize) -> String {
+fn render(note: &LocalNote, cap: usize, room: Option<usize>) -> String {
     let flat: String = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text: String = flat.chars().take(cap).collect();
+    let area: String = note.area.chars().take(AREA_CAP).collect();
     let short: String = note.id.chars().take(6).collect();
-    format!(
-        "- [{} · {}] {} ({})",
-        note.kind.as_str(),
-        note.area,
-        text,
-        short
-    )
+    let head = format!("- [{} · {}] ", note.kind.as_str(), area);
+    let tail = format!(" ({short})");
+    // `room` is the bytes the whole line and its break may take.
+    let mut left = room.map(|r| r.saturating_sub(head.len() + tail.len() + 1));
+    let mut text = String::new();
+    for c in flat.chars().take(cap) {
+        if left.is_some_and(|l| l < c.len_utf8()) {
+            break;
+        }
+        left = left.map(|l| l - c.len_utf8());
+        text.push(c);
+    }
+    format!("{head}{text}{tail}")
 }
 
 fn kind_points(kind: MemKind) -> i32 {
@@ -234,7 +253,7 @@ fn recency_points(updated: i64, now: i64) -> i32 {
 }
 
 /// +5 when every ref exists, -15 when one is missing, 0 without refs.
-fn refs_points(refs: &[String], exists: &dyn Fn(&str) -> bool) -> i32 {
+fn refs_points(refs: &[String], exists: &mut dyn FnMut(&str) -> bool) -> i32 {
     if refs.is_empty() {
         0
     } else if refs.iter().all(|r| exists(r)) {
@@ -252,14 +271,20 @@ fn components(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// 30 when the note area holds the chat folder or a file in play, 20 for a
+/// 30 when the note area holds the chat folder, a file in play or a word of
+/// the question, 20 for a
 /// sub-area of the chat folder (below the root), 10 for a root note.
-fn area_points(note: &[String], cwd: &[String], files: &[Vec<String>]) -> i32 {
+fn area_points(
+    note: &[String],
+    cwd: &[String],
+    files: &[Vec<String>],
+    question: &HashSet<String>,
+) -> i32 {
     if note.is_empty() {
         return 10;
     }
     let holds = |path: &[String]| path.starts_with(note);
-    if holds(cwd) || files.iter().any(|f| holds(f)) {
+    if holds(cwd) || files.iter().any(|f| holds(f)) || note.iter().any(|c| question.contains(c)) {
         30
     } else if !cwd.is_empty() && note.starts_with(cwd) {
         20
@@ -273,7 +298,7 @@ fn files_in_play(question: &str) -> Vec<Vec<String>> {
     question
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| ",;:!?()\"'`.".contains(c)))
-        .filter(|w| w.contains('/'))
+        .filter(|w| w.contains('/') && !w.contains("://") && !w.eq_ignore_ascii_case("and/or"))
         .take(MAX_FILES)
         .map(components)
         .collect()
@@ -365,7 +390,7 @@ mod tests {
     #[test]
     fn a_question_about_the_topic_beats_the_area() {
         let notes = [
-            note("n-front", "frontend", "discovery", "colors of the theme"),
+            note("n-front", "frontend", "decision", "colors of the theme"),
             note("n-back", "backend", "decision", "API timeout is 30 seconds"),
         ];
         let out = run(
@@ -375,7 +400,108 @@ mod tests {
             2400,
         );
         assert_eq!(ids(&out), ["n-back", "n-front"]);
-        assert_eq!(out.picked[0].parts.terms, 30);
+        assert_eq!(
+            (out.picked[0].parts.area, out.picked[0].parts.terms),
+            (30, 30)
+        );
+    }
+
+    #[test]
+    fn an_area_word_in_the_question_puts_the_area_in_play_without_the_text() {
+        let notes = [
+            note("n-front", "frontend", "decision", "colors of the theme"),
+            note("n-back", "backend", "decision", "limits are low"),
+        ];
+        let out = run(&notes, "frontend", "what about the backend?", 2400);
+        assert_eq!(ids(&out), ["n-back", "n-front"]);
+        assert_eq!(out.picked[0].parts.area, 30);
+    }
+
+    #[test]
+    fn and_or_and_urls_are_not_files_in_play() {
+        assert!(files_in_play("use this and/or that, see https://a.b/c/d").is_empty());
+        assert_eq!(files_in_play("open src/lib.rs now").len(), 1);
+    }
+
+    #[test]
+    fn the_latest_summary_fits_the_smallest_server_budget() {
+        let mut n = note("n-1", ".", "decision", &"s".repeat(900));
+        n.origin = Origin::Summary;
+        let budget = budget_for(Engine::Server {
+            window_tokens: Some(1_000),
+        });
+        let out = run(&[n], ".", "", budget);
+        assert_eq!(ids(&out), ["n-1"]);
+        assert!(out.used <= budget);
+    }
+
+    #[test]
+    fn a_long_area_is_cut_in_the_line() {
+        let area = "a/".repeat(100);
+        let out = run(&[note("n-1", &area, "decision", "x")], &area, "", 2400);
+        assert!(out.picked[0].line.len() < 150);
+    }
+
+    #[test]
+    fn a_pinned_note_wins_an_equal_total() {
+        // Pinned: root area 10 + discovery 4 + pin 20; plain: area 30 + 4.
+        let mut pinned = note("n-z", ".", "discovery", "x");
+        pinned.pinned = true;
+        let plain = note("n-a", "frontend", "discovery", "x");
+        let out = run(&[plain, pinned], "frontend", "", 2400);
+        assert_eq!(out.picked[0].total, out.picked[1].total);
+        assert_eq!(ids(&out), ["n-z", "n-a"]);
+    }
+
+    #[test]
+    fn input_order_does_not_change_the_result() {
+        let notes: Vec<LocalNote> = (0..12)
+            .map(|i| {
+                let mut n = note(&format!("n-{i:02}"), "frontend", "decision", "same");
+                n.updated = NOW - (i % 3) * 3600;
+                n.pinned = i % 5 == 0;
+                n
+            })
+            .collect();
+        let base = run(&notes, "frontend", "same", 2400);
+        let mut reversed = notes.clone();
+        reversed.reverse();
+        let shuffled: Vec<LocalNote> = [7, 2, 11, 0, 5, 9, 1, 8, 3, 10, 4, 6]
+            .iter()
+            .map(|&i| notes[i].clone())
+            .collect();
+        assert_eq!(run(&reversed, "frontend", "same", 2400), base);
+        assert_eq!(run(&shuffled, "frontend", "same", 2400), base);
+    }
+
+    #[test]
+    fn refs_are_checked_for_a_bounded_number_of_notes() {
+        let notes: Vec<LocalNote> = (0..5000)
+            .map(|i| {
+                let mut n = note(&format!("n-{i:05}"), ".", "decision", "x");
+                n.refs = (0..3).map(|j| format!("f{i}_{j}.rs")).collect();
+                n
+            })
+            .collect();
+        let calls = std::cell::Cell::new(0);
+        let counting = |_: &str| {
+            calls.set(calls.get() + 1);
+            true
+        };
+        let all: Vec<Candidate> = notes
+            .iter()
+            .map(|note| Candidate {
+                note,
+                injectable: true,
+                replaced: false,
+            })
+            .collect();
+        let ctx = RankCtx {
+            ref_exists: &counting,
+            ..ctx(".", "")
+        };
+        rank(&all, &ctx, 2400);
+        assert!(calls.get() <= 3 * REF_WINDOW, "{}", calls.get());
     }
 
     #[test]
