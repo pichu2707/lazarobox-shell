@@ -182,9 +182,9 @@ fn load(
     };
     let (mut notes, mut foreign, mut unreadable, mut newer, mut capped) = (Vec::new(), 0, 0, 0, 0);
     match note_files(&store) {
-        Ok(files) => {
-            capped = files.len().saturating_sub(MAX_NOTES);
-            for file in files.into_iter().take(MAX_NOTES) {
+        Ok((files, seen)) => {
+            capped = seen.saturating_sub(files.len());
+            for file in files {
                 let plain = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
                 match read_regular(&file, NOTE_CAP)
                     .ok()
@@ -214,22 +214,51 @@ fn load(
     }
 }
 
-/// The note files of a store, sorted by name. A store that does not exist yet
-/// has none.
-fn note_files(store: &Path) -> io::Result<Vec<PathBuf>> {
+/// The most directory entries looked at in one listing; a folder with more is read
+/// as if it ended there.
+const LIST_CAP: usize = 4 * MAX_NOTES;
+
+/// The note files of a store: the first `MAX_NOTES` by name, sorted, and how
+/// many note names were seen (at least; the listing stops after `LIST_CAP` entries). A store
+/// that does not exist yet has none.
+fn note_files(store: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
     plain_store(store)?;
     let dir = match fs::read_dir(store.join(STORE_DIR).join(NOTES_DIR)) {
         Ok(dir) => dir,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(e) => return Err(e),
     };
-    let mut files: Vec<PathBuf> = dir
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    files.sort();
-    Ok(files)
+    Ok(smallest_names(
+        dir.filter_map(|entry| Some(entry.ok()?.path())),
+    ))
+}
+
+/// The note files of a folder, as [`note_files`] gives them.
+fn list_notes(notes: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
+    Ok(smallest_names(
+        fs::read_dir(notes)?.filter_map(|entry| Some(entry.ok()?.path())),
+    ))
+}
+
+/// Walks the listing once, keeping only the `MAX_NOTES` smallest names in a
+/// heap: no sort or allocation over every name, and a stop at `LIST_CAP`.
+fn smallest_names(entries: impl Iterator<Item = PathBuf>) -> (Vec<PathBuf>, usize) {
+    let mut heap = std::collections::BinaryHeap::with_capacity(MAX_NOTES + 1);
+    let (mut seen, mut looked) = (0, 0);
+    for path in entries {
+        looked += 1;
+        if path.extension().is_some_and(|ext| ext == "json") {
+            seen += 1;
+            heap.push(path);
+            if heap.len() > MAX_NOTES {
+                heap.pop();
+            }
+        }
+        if looked >= LIST_CAP {
+            break;
+        }
+    }
+    (heap.into_sorted_vec(), seen)
 }
 
 /// What a save made: the note id, whether the text was cut, the `.gitignore`
@@ -307,13 +336,8 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
 
 /// The note of this machine under `topic`, if one was saved: the upsert key.
 fn note_of_topic(notes: &Path, ledger: &Ledger, topic: &str) -> Option<LocalNote> {
-    let mut files: Vec<PathBuf> = fs::read_dir(notes)
-        .ok()?
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    files.sort();
-    files.into_iter().take(MAX_NOTES).find_map(|file| {
+    let (files, _) = list_notes(notes).ok()?;
+    files.into_iter().find_map(|file| {
         let bytes = read_regular(&file, NOTE_CAP).ok()?;
         let note = LocalNote::parse(&bytes).ok()?;
         (note.topic.as_deref() == Some(topic) && ledger.is_local(&note)).then_some(note)
@@ -980,6 +1004,50 @@ mod tests {
         };
         // The saved note sorts first and is read; the cap cuts the last two.
         assert_eq!((notes.len(), unreadable, capped), (1, MAX_NOTES - 1, 2));
+    }
+
+    // The listing itself is bounded: it stops at `LIST_CAP` names and keeps
+    // the first `MAX_NOTES` by name.
+    #[test]
+    fn the_listing_stops_at_its_cap_and_keeps_the_first_names_sorted() {
+        let dir = std::env::temp_dir().join(format!("lzr-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..(LIST_CAP + 5) {
+            fs::write(dir.join(format!("n{i:06}.json")), "").unwrap();
+        }
+        let (files, seen) = list_notes(&dir).unwrap();
+        assert_eq!((files.len(), seen), (MAX_NOTES, LIST_CAP));
+        assert!(files.windows(2).all(|w| w[0] < w[1]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_listing_keeps_exactly_the_first_names() {
+        let dir = std::env::temp_dir().join(format!("lzr-first-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..(MAX_NOTES + 10) {
+            fs::write(dir.join(format!("n{i:05}.json")), "").unwrap();
+        }
+        let (files, seen) = list_notes(&dir).unwrap();
+        let first: Vec<PathBuf> = (0..MAX_NOTES)
+            .map(|i| dir.join(format!("n{i:05}.json")))
+            .collect();
+        assert_eq!((files, seen), (first, MAX_NOTES + 10));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_listing_stops_on_every_entry_not_only_json_names() {
+        let pulled = std::cell::Cell::new(0);
+        let entries = (0..LIST_CAP * 5).map(|i| {
+            pulled.set(pulled.get() + 1);
+            PathBuf::from(format!("x{i}.txt"))
+        });
+        let (files, _) = smallest_names(entries);
+        assert!(files.is_empty());
+        assert!(pulled.get() <= LIST_CAP, "{}", pulled.get());
     }
 
     // M3: a repository at HOME is never a project.
