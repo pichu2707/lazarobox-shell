@@ -1,0 +1,278 @@
+//! The local notes in a turn (chat-memory-local 1c.2b, 1c.3, 1c.4, 1c.8).
+
+use super::{
+    engine::{ChatRequest, Finish, SERVER_HISTORY_CHARS, StreamEvent},
+    state_tests::{SYSTEM, chat, ready},
+    transcript::LineKind,
+    *,
+};
+use crate::core::ai::memory::{
+    context::{ContextBlock, DATA_LINE},
+    local::{
+        note::{LocalNote, NewNote, Origin},
+        port::Root,
+        screen::{Loaded, screen_loaded},
+    },
+};
+
+const NOW: i64 = 1_700_000_000;
+
+fn local(id: &str, area: &str, origin: Origin, text: &str) -> Loaded {
+    let new = NewNote::new("decision", area, text, origin).expect("note");
+    screen_loaded(LocalNote::from_new(new, id.into(), "m-1".into(), NOW))
+}
+
+fn rooted(notes: Vec<Loaded>) -> ChatState {
+    let mut state = chat();
+    state.set_local(
+        Some(Root {
+            store: "/srv/widget".into(),
+            area: ".".into(),
+        }),
+        notes,
+    );
+    state.set_local_nonce("a1b2c3".into());
+    state
+}
+
+fn availability(engine: &str) -> Availability {
+    Availability::Ready {
+        engine: engine.into(),
+        model: None,
+    }
+}
+
+fn request_on(state: &mut ChatState, engine: &str, text: &str) -> ChatRequest {
+    match state.send(text, &availability(engine), SYSTEM) {
+        SendOutcome::Sent { request, .. } => *request,
+        SendOutcome::Refused => panic!("refused"),
+    }
+}
+
+fn request_of(state: &mut ChatState, text: &str) -> ChatRequest {
+    match state.send(text, &ready(), SYSTEM) {
+        SendOutcome::Sent { request, .. } => *request,
+        SendOutcome::Refused => panic!("refused"),
+    }
+}
+
+fn head(state: &ChatState) -> Option<String> {
+    state
+        .lines(60)
+        .iter()
+        .find(|l| l.kind == LineKind::ReasoningHead)
+        .map(|l| l.text.clone())
+}
+
+fn answer(state: &mut ChatState, turn: u64, text: &str) {
+    state.apply(turn, StreamEvent::Delta(text.into()));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+}
+
+// 1c.3 / 1c.4 ----------------------------------------------------------------
+
+#[test]
+fn a_second_chat_without_engram_answers_from_the_summary_of_the_first() {
+    let summary = local("n-sum", ".", Origin::Summary, "We chose Axum for the API.");
+    let mut state = rooted(vec![summary]);
+    let request = request_of(&mut state, "what did we decide?");
+    let memory = request.memory.expect("a block");
+    assert!(
+        memory.starts_with("<project-memory source=\"lzr\" id=\"a1b2c3\" project=\"widget\">\n")
+    );
+    assert!(memory.contains(DATA_LINE));
+    assert!(memory.contains("We chose Axum for the API."));
+    assert!(memory.ends_with("\n</project-memory id=\"a1b2c3\">"));
+    assert_eq!(head(&state).as_deref(), Some("▸ memory (1 note)"));
+}
+
+#[test]
+fn the_line_counts_the_notes_of_the_block() {
+    let notes = vec![
+        local("n-1", ".", Origin::User, "use Axum for the api"),
+        local("n-2", ".", Origin::User, "api errors are plain text"),
+    ];
+    let mut state = rooted(notes);
+    request_of(&mut state, "api?");
+    assert_eq!(head(&state).as_deref(), Some("▸ memory (2 notes)"));
+}
+
+#[test]
+fn no_note_no_nonce_or_an_unrelated_question_means_no_block_and_no_line() {
+    let mut empty = rooted(Vec::new());
+    assert_eq!(request_of(&mut empty, "hi").memory, None);
+    assert_eq!(head(&empty), None);
+
+    let mut no_nonce = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    no_nonce.set_local_nonce(String::new());
+    assert_eq!(request_of(&mut no_nonce, "hi").memory, None);
+    assert_eq!(head(&no_nonce), None);
+
+    let mut unrelated = rooted(vec![local("n-1", "backend", Origin::User, "Axum")]);
+    assert_eq!(request_of(&mut unrelated, "hi").memory, None);
+    assert_eq!(head(&unrelated), None);
+}
+
+#[test]
+fn a_note_that_the_load_barred_is_never_injected() {
+    let mut barred = local("n-1", ".", Origin::Summary, "plain text");
+    barred.injectable = false;
+    let mut state = rooted(vec![barred]);
+    assert_eq!(request_of(&mut state, "plain").memory, None);
+}
+
+#[test]
+fn the_block_is_ranked_again_for_each_question() {
+    let notes = vec![
+        local("n-1", "ui", Origin::User, "the colors use a dark theme"),
+        local("n-2", "db", Origin::User, "postgres runs in docker"),
+    ];
+    let mut state = rooted(notes);
+    let (turn, first) = match state.send("which colors?", &ready(), SYSTEM) {
+        SendOutcome::Sent { turn, request } => (turn, request),
+        SendOutcome::Refused => panic!("refused"),
+    };
+    assert!(
+        first
+            .memory
+            .as_deref()
+            .is_some_and(|m| m.contains("dark theme"))
+    );
+    assert!(
+        first
+            .memory
+            .as_deref()
+            .is_some_and(|m| !m.contains("postgres"))
+    );
+    answer(&mut state, turn, "ok");
+    let second = request_of(&mut state, "and postgres?");
+    let memory = second.memory.expect("block");
+    assert!(memory.contains("postgres") && !memory.contains("dark theme"));
+}
+
+#[test]
+fn each_turn_keeps_its_injection_record() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    assert!(state.local_injection().is_none());
+    let (turn, _) = match state.send("hi", &ready(), SYSTEM) {
+        SendOutcome::Sent { turn, request } => (turn, request),
+        SendOutcome::Refused => panic!("refused"),
+    };
+    let (recorded, inj) = state.local_injection().expect("record");
+    assert_eq!(recorded, turn);
+    assert_eq!(inj.picked.len(), 1);
+    assert_eq!(inj.picked[0].id, "n-1");
+    answer(&mut state, turn, "ok");
+    let (turn2, _) = match state.send("again", &ready(), SYSTEM) {
+        SendOutcome::Sent { turn, request } => (turn, request),
+        SendOutcome::Refused => panic!("refused"),
+    };
+    assert_eq!(state.local_injection().map(|r| r.0), Some(turn2));
+}
+
+#[test]
+fn the_record_matches_the_block_after_the_sanitizing() {
+    let note = local("n-1", ".", Origin::Summary, &"<".repeat(150));
+    let mut state = rooted(vec![note]);
+    // A server of the smallest window: 600 bytes of notes at most.
+    state.set_window(Some(1_000));
+    let request = request_of(&mut state, "hi");
+    let (_, inj) = state.local_injection().expect("record");
+    let memory = request
+        .memory
+        .expect("the summary is kept, cut to the room");
+    let data: usize = memory
+        .lines()
+        .skip(2)
+        .take(inj.picked.len())
+        .map(|l| l.len() + 1)
+        .sum();
+    assert!(data <= inj.budget, "{data} > {}", inj.budget);
+    assert_eq!(inj.used, data);
+    assert_eq!(memory.matches('<').count(), 2);
+}
+
+#[test]
+fn an_engine_that_cannot_carry_the_block_gets_no_local_block_and_no_line() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    assert_eq!(request_on(&mut state, "opencode", "hi").memory, None);
+    assert_eq!(head(&state), None);
+}
+
+#[test]
+fn the_local_block_goes_first_and_the_engram_block_after_it() {
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
+    let engram = "<project-memory source=\"engram\" project=\"p\">\n- [x] **e**\n</project-memory>";
+    state.inject_memory(ContextBlock {
+        bytes: engram.len(),
+        notes: 2,
+        text: engram.into(),
+    });
+    let memory = request_on(&mut state, "claude", "hi")
+        .memory
+        .expect("block");
+    let local_at = memory.find("source=\"lzr\"").expect("local");
+    let engram_at = memory.find("source=\"engram\"").expect("engram");
+    assert_eq!(memory.find("<project-memory"), Some(0));
+    assert!(local_at < engram_at);
+    assert_eq!(head(&state).as_deref(), Some("▸ memory (3 notes)"));
+}
+
+// 1c.2b ----------------------------------------------------------------------
+
+fn history_chars_of(request: &ChatRequest) -> usize {
+    request
+        .messages
+        .iter()
+        .map(|m| m.content.chars().count())
+        .sum()
+}
+
+#[test]
+fn the_local_block_comes_off_the_history_cap_and_is_never_dropped() {
+    let long = "x".repeat(1300);
+    let fill = |state: &mut ChatState| {
+        for _ in 0..4 {
+            let SendOutcome::Sent { turn, .. } = state.send(&long, &ready(), SYSTEM) else {
+                panic!("refused");
+            };
+            answer(state, turn, &long);
+        }
+    };
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, &"s".repeat(600))]);
+    fill(&mut state);
+    let request = request_of(&mut state, &long);
+    let memory = request.memory.as_deref().expect("the block is kept whole");
+    assert!(memory.contains(&"s".repeat(300)));
+    let block = memory.chars().count();
+    assert!(
+        history_chars_of(&request) <= SERVER_HISTORY_CHARS - block,
+        "history {} plus the block {block} stays within the cap",
+        history_chars_of(&request)
+    );
+    assert!(
+        request.messages.len() < 9,
+        "the oldest were omitted, not the block"
+    );
+}
+
+#[test]
+fn a_cli_gets_the_block_first_on_stdin_and_never_in_its_arguments() {
+    use crate::core::ai::chat::adapters::{Adapter, Invocation};
+    let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "We chose Axum.")]);
+    let request = request_on(&mut state, "claude", "hello there");
+    let Invocation::Process(job) = Adapter::Claude.build(&request) else {
+        panic!("not a process");
+    };
+    let stdin = String::from_utf8_lossy(&job.stdin).into_owned();
+    assert!(
+        stdin.starts_with("<project-memory source=\"lzr\""),
+        "{stdin}"
+    );
+    assert!(stdin.contains("We chose Axum."));
+    let argv = job.args.join(" ");
+    assert!(
+        !argv.contains("project-memory") && !argv.contains("Axum"),
+        "{argv}"
+    );
+}

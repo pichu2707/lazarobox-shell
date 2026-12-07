@@ -117,6 +117,11 @@ pub fn machine_id(entropy: &[u8]) -> String {
     format!("m-{}", short_hash(&[entropy]))
 }
 
+/// 32 hex digits of the SHA-256 of random `entropy`: the nonce of one load.
+pub fn nonce(entropy: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(entropy))[..32].to_owned()
+}
+
 /// The ledger file name of a store root: 16 hex digits of its hash.
 pub fn ledger_name(root: &Path) -> String {
     format!("{}.json", short_hash(&[root.to_string_lossy().as_bytes()]))

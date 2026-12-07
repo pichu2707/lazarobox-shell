@@ -19,6 +19,8 @@ const SERVER_MAX: usize = 1500;
 /// Characters of a note text in its line; the latest summary gets more.
 const LINE_CAP: usize = 280;
 const SUMMARY_LINE_CAP: usize = 600;
+/// The most bytes a small budget gives the latest summary line.
+const SUMMARY_ROOM_MAX: usize = 640;
 const DAY_SECS: f64 = 86_400.0;
 /// Files named in a question that count as in play, and shared terms scored.
 const MAX_FILES: usize = 8;
@@ -206,8 +208,9 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             out.over_budget.push((note.id.clone(), total));
         }
     };
-    // The latest summary goes first, cut to a third of the budget so the other
-    // notes keep room: it is never lost to them.
+    // The latest summary goes first, cut to a third of the budget (up to half
+    // on a small one, at most 640 bytes) so the other notes keep room: it is
+    // never lost to them.
     if let Some(at) = scored.iter().position(|(_, p)| p.summary > 0) {
         let (note, mut parts) = scored.swap_remove(at);
         parts.refs = check(note);
@@ -216,7 +219,11 @@ pub fn rank(candidates: &[Candidate], ctx: &RankCtx, budget: usize) -> Injection
             &mut picks,
             note,
             &parts,
-            render(note, SUMMARY_LINE_CAP, Some(budget / 3)),
+            render(
+                note,
+                SUMMARY_LINE_CAP,
+                Some((budget / 3).max((budget / 2).min(SUMMARY_ROOM_MAX))),
+            ),
         );
     }
     let mut heap: BinaryHeap<Key> = scored
@@ -509,6 +516,22 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_summary_text_has_room_on_a_small_and_a_big_budget() {
+        let mut n = note("n-1", ".", "decision", &"x".repeat(900));
+        n.origin = Origin::Summary;
+        let text = |budget| {
+            let out = run(std::slice::from_ref(&n), ".", "", budget);
+            assert!(out.used <= budget);
+            out.picked[0].line.matches('x').count()
+        };
+        // Half of the smallest server budget, less the line around the text.
+        let small = text(600);
+        assert!((250..=300).contains(&small), "{small}");
+        // A CLI budget keeps the whole 600 characters.
+        assert_eq!(text(2400), 600);
+    }
+
+    #[test]
     fn a_long_area_is_cut_in_the_line() {
         let area = "a/".repeat(100);
         let out = run(&[note("n-1", &area, "decision", "x")], &area, "", 2400);
@@ -632,7 +655,7 @@ mod tests {
 
     #[test]
     fn the_latest_summary_is_cut_to_the_room_left_by_a_better_note() {
-        let mut plain = note("n-1", ".", "decision", &"p".repeat(280));
+        let mut plain = note("n-1", ".", "decision", &"p".repeat(200));
         plain.pinned = true;
         let mut summary = note("n-2", ".", "decision", &"s".repeat(900));
         summary.origin = Origin::Summary;

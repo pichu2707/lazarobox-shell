@@ -30,6 +30,7 @@ pub mod guidance;
 pub mod history;
 pub mod leaked_thinking;
 pub mod list;
+mod local_memory;
 pub mod memory;
 pub mod model_profiles;
 pub mod next_step;
@@ -2002,9 +2003,7 @@ impl ChatState {
         // the history may take, and the newest message is kept whole whatever
         // is left. Only an adapter that carries it gets the block, and only
         // then does it take budget.
-        let mut memory = adapters::carries_memory(engine)
-            .then(|| self.memory.injected().map(|block| block.text.clone()))
-            .flatten();
+        let mut memory = self.turn_memory(text, engine);
         let told = std::mem::take(&mut self.told);
         let system = std::iter::once(system)
             .chain(told.iter().map(String::as_str))
@@ -2583,6 +2582,8 @@ mod folder_tests;
 mod github_block_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod local_memory_tests;
 #[cfg(test)]
 mod memory_line_tests;
 #[cfg(test)]

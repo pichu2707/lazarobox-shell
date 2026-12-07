@@ -70,6 +70,9 @@ pub enum LocalReply {
         capped: usize,
         /// The private ledger could not be used: nothing is trusted.
         ledger: Option<LedgerError>,
+        /// Unguessable, new for each load: the id in the delimiters of the
+        /// block this load's notes are injected in. Empty means none.
+        nonce: String,
     },
     Saved {
         pane: PaneId,
@@ -204,6 +207,7 @@ mod tests {
             newer,
             capped: 0,
             ledger: None,
+            nonce: String::new(),
         }
     }
 
@@ -230,6 +234,7 @@ mod tests {
                 newer,
                 capped,
                 ledger: Some(ledger),
+                nonce: String::new(),
             },
             other => other,
         };

@@ -33,9 +33,9 @@ const UNEXPECTED_REPLY: &str = "engram sent an unexpected reply";
 /// given, and the text it was given (shown when the line is unfolded).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MemoryLine {
-    text: String,
-    notes: usize,
-    expanded: bool,
+    pub(super) text: String,
+    pub(super) notes: usize,
+    pub(super) expanded: bool,
 }
 
 impl MemoryLine {
@@ -176,7 +176,7 @@ pub struct ChatMemory {
     /// How many note editors this chat opened: the number of the open one.
     editors: u64,
     /// The block the next turns carry, once the context reply arrived.
-    injected: Option<ContextBlock>,
+    pub(super) injected: Option<ContextBlock>,
     context: Fetch,
     /// When the project request was sent, while it awaits its answer.
     resolving_since: Option<Instant>,
@@ -194,9 +194,11 @@ pub struct ChatMemory {
     relink: bool,
     /// Where the local notes of this chat's project are, once the load
     /// answered; `None` outside a git repository or before the answer.
-    local_root: Option<Root>,
+    pub(super) local_root: Option<Root>,
     /// The notes of the project after the load screen.
-    local_notes: Vec<Loaded>,
+    pub(super) local_notes: Vec<Loaded>,
+    /// The nonce of the load and the last turn's injection.
+    pub(super) local: super::local_memory::LocalMemory,
     /// The topic the local summary note of this chat is upserted under.
     local_topic: Option<String>,
     /// An approved summary was sent to the local store: a rolling one must
@@ -235,6 +237,7 @@ impl ChatMemory {
             save_floor: 0,
             local_root: None,
             local_notes: Vec::new(),
+            local: Default::default(),
             local_topic: None,
             local_approved: false,
             local_rolled: false,
@@ -691,6 +694,7 @@ impl ChatState {
         memory.ended = false;
         memory.local_root = None;
         memory.local_notes.clear();
+        memory.local = Default::default();
         memory.local_topic = None;
         memory.local_approved = false;
         memory.local_rolled = false;
