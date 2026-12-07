@@ -74,6 +74,7 @@ fn loaded(epoch: u32, root: bool, foreign: usize, unreadable: usize) -> AppEvent
         ledger: None,
         nonce: String::new(),
         weak_nonce: false,
+        others: Default::default(),
     })
 }
 
@@ -94,6 +95,7 @@ fn loaded_with(notes: Vec<LocalNote>, foreign: usize) -> AppEvent {
         ledger: None,
         nonce: "abc123".into(),
         weak_nonce: false,
+        others: Default::default(),
     })
 }
 
@@ -329,6 +331,7 @@ fn a_load_that_hit_the_note_cap_says_how_many_were_not_read() {
         ledger: None,
         nonce: String::new(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     assert_eq!(
         systems(&a),
@@ -761,6 +764,7 @@ fn a_chat_in_another_subfolder_of_the_same_repo_follows_a_change() {
         ledger: None,
         nonce: "n".into(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     a.update(changed("n-2", Change::Deleted));
     assert_eq!(chat_at(&a, second).local_notes().len(), 1);
@@ -822,6 +826,7 @@ fn a_pin_or_delete_without_a_project_says_so() {
         ledger: None,
         nonce: String::new(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     ask_why(&mut a, "/memory");
     assert!(panel(&a).is_some(), "the notes are listed");
@@ -883,6 +888,7 @@ fn a_change_reaches_every_chat_on_the_same_store_and_no_other() {
             ledger: None,
             nonce: "n".into(),
             weak_nonce: false,
+            others: Default::default(),
         })
     };
     let event = load(&a, second, "/srv/app");
@@ -1171,6 +1177,7 @@ fn a_cleanup_reaches_every_chat_on_the_store_even_when_its_pane_is_gone() {
         ledger: None,
         nonce: "n".into(),
         weak_nonce: false,
+        others: Default::default(),
     });
     a.update(event);
     a.update(AppEvent::LocalMemory(LocalReply::Cleaned {
@@ -1334,6 +1341,7 @@ fn a_refresh_from_another_chat_keeps_the_editor_of_this_one() {
         ledger: None,
         nonce: "n".into(),
         weak_nonce: false,
+        others: Default::default(),
     });
     a.update(event);
     ask_why(&mut a, "/memory");

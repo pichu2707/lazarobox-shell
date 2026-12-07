@@ -24,6 +24,12 @@ pub enum LedgerError {
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Ledger {
     pub own: BTreeMap<String, String>,
+    /// The answer to the question about notes from others: `Some(true)`
+    /// trusts the ones in `trusted`, `Some(false)` declines, `None` is not
+    /// asked yet.
+    pub trust: Option<bool>,
+    /// `{id: content hash}` of the foreign notes the user trusted.
+    pub trusted: BTreeMap<String, String>,
     extra: Map<String, Value>,
 }
 
@@ -46,15 +52,29 @@ impl Ledger {
         let Some(Value::Object(own)) = root.remove("own") else {
             return Err(LedgerError::Damaged);
         };
+        let trust = match root.remove("trust") {
+            None => None,
+            Some(Value::Bool(answer)) => Some(answer),
+            Some(_) => return Err(LedgerError::Damaged),
+        };
+        let trusted = match root.remove("trusted") {
+            None => Map::new(),
+            Some(Value::Object(map)) => map,
+            Some(_) => return Err(LedgerError::Damaged),
+        };
         let mut ledger = Ledger {
             own: BTreeMap::new(),
+            trust,
+            trusted: BTreeMap::new(),
             extra: root,
         };
-        for (id, hash) in own {
-            let Value::String(hash) = hash else {
-                return Err(LedgerError::Damaged);
-            };
-            ledger.own.insert(id, hash);
+        for (map, hashes) in [(own, &mut ledger.own), (trusted, &mut ledger.trusted)] {
+            for (id, hash) in map {
+                let Value::String(hash) = hash else {
+                    return Err(LedgerError::Damaged);
+                };
+                hashes.insert(id, hash);
+            }
         }
         Ok(ledger)
     }
@@ -63,6 +83,12 @@ impl Ledger {
         let mut root = self.extra.clone();
         root.insert("v".to_owned(), VERSION.into());
         root.insert("own".to_owned(), json!(self.own));
+        if let Some(answer) = self.trust {
+            root.insert("trust".to_owned(), answer.into());
+        }
+        if !self.trusted.is_empty() {
+            root.insert("trusted".to_owned(), json!(self.trusted));
+        }
         let mut text = serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default();
         text.push('\n');
         text
@@ -73,6 +99,16 @@ impl Ledger {
         self.own
             .get(&note.id)
             .is_some_and(|hash| *hash == content_hash(note))
+    }
+
+    /// Whether `note` is a foreign note the user trusted and nobody changed
+    /// since.
+    pub fn is_trusted(&self, note: &LocalNote) -> bool {
+        self.trust == Some(true)
+            && self
+                .trusted
+                .get(&note.id)
+                .is_some_and(|hash| *hash == content_hash(note))
     }
 
     pub fn record(&mut self, note: &LocalNote) {
@@ -191,11 +227,11 @@ mod tests {
 
     #[test]
     fn the_ledger_round_trips_with_its_version_and_keeps_unknown_keys() {
-        let mut ledger = Ledger::parse(r#"{"v":1,"own":{},"trust":{"x":1}}"#).unwrap();
+        let mut ledger = Ledger::parse(r#"{"v":1,"own":{},"mirrored":{"x":1}}"#).unwrap();
         ledger.record(&note("a"));
         let text = ledger.to_json();
         assert!(
-            text.contains("\"v\": 1") && text.contains("\"trust\""),
+            text.contains("\"v\": 1") && text.contains("\"mirrored\""),
             "{text}"
         );
         assert_eq!(Ledger::parse(&text), Ok(ledger));
@@ -229,6 +265,63 @@ mod tests {
         theirs.record(&b);
         let merged = mine.merged(theirs);
         assert!(merged.is_local(&a) && merged.is_local(&b));
+    }
+
+    #[test]
+    fn the_trust_answer_and_the_trusted_notes_round_trip() {
+        let n = note("from a teammate");
+        let text = format!(
+            r#"{{"v":1,"own":{{}},"trust":true,"trusted":{{"{}":"{}"}}}}"#,
+            n.id,
+            content_hash(&n)
+        );
+        let ledger = Ledger::parse(&text).unwrap();
+        assert_eq!(ledger.trust, Some(true));
+        assert!(ledger.is_trusted(&n));
+        assert_eq!(Ledger::parse(&ledger.to_json()), Ok(ledger));
+        let declined = Ledger::parse(r#"{"v":1,"own":{},"trust":false}"#).unwrap();
+        assert_eq!(declined.trust, Some(false));
+        assert!(declined.to_json().contains("\"trust\": false"));
+        // Not asked yet writes no key at all.
+        assert!(!Ledger::default().to_json().contains("trust"));
+    }
+
+    #[test]
+    fn a_note_is_trusted_only_while_trust_is_yes_and_its_hash_matches() {
+        let n = note("use Axum");
+        let mut ledger = Ledger::default();
+        ledger.trusted.insert(n.id.clone(), content_hash(&n));
+        assert!(!ledger.is_trusted(&n), "not asked yet");
+        ledger.trust = Some(false);
+        assert!(!ledger.is_trusted(&n), "declined");
+        ledger.trust = Some(true);
+        assert!(ledger.is_trusted(&n));
+        let json = n.to_json().replace("use Axum", "use Actix");
+        let edited = LocalNote::parse(json.as_bytes()).unwrap();
+        assert!(!ledger.is_trusted(&edited), "changed after it was trusted");
+        assert!(!ledger.is_trusted(&note("new one")), "never trusted");
+    }
+
+    #[test]
+    fn a_trust_field_of_the_wrong_type_is_damaged_never_ignored() {
+        for bad in [
+            r#"{"v":1,"own":{},"trust":"yes"}"#,
+            r#"{"v":1,"own":{},"trusted":[]}"#,
+            r#"{"v":1,"own":{},"trusted":{"n-1":3}}"#,
+        ] {
+            assert_eq!(Ledger::parse(bad), Err(LedgerError::Damaged), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_keeps_the_trust_another_writer_set() {
+        let (mut mine, mut theirs) = (Ledger::default(), Ledger::default());
+        mine.record(&note("a"));
+        theirs.trust = Some(true);
+        theirs.trusted.insert("n-1".into(), "h".into());
+        let merged = mine.merged(theirs);
+        assert_eq!(merged.trust, Some(true));
+        assert_eq!(merged.trusted.len(), 1);
     }
 
     #[test]

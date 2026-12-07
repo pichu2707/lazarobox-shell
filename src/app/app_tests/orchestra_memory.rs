@@ -41,6 +41,7 @@ fn loaded() -> AppEvent {
         ledger: None,
         nonce: "abc123".into(),
         weak_nonce: false,
+        others: Default::default(),
     })
 }
 

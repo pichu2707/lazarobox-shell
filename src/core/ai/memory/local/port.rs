@@ -26,6 +26,25 @@ pub struct Root {
     pub area: String,
 }
 
+/// What a load found of the notes made elsewhere (a clone, a pull, a teammate).
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Others {
+    /// The remembered answer: `None` is not asked yet.
+    pub trust: Option<bool>,
+    /// Foreign notes the user trusted and nobody changed since: used as data.
+    pub trusted: Vec<LocalNote>,
+    /// Foreign notes not used, as read from disk: what an answer names.
+    pub strangers: Vec<LocalNote>,
+}
+
+impl Others {
+    /// Whether notes from others wait for an answer: some are not used and
+    /// the user has not declined.
+    pub fn awaiting(&self) -> bool {
+        self.trust != Some(false) && !self.strangers.is_empty()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LocalCmd {
     /// Read the notes of the project of `cwd`, once, at project entry. `epoch`
@@ -61,6 +80,14 @@ pub enum LocalCmd {
         pane: PaneId,
         root: Root,
         cwd: String,
+    },
+    /// Remember the answer about notes from others. `notes` are the ones the
+    /// user was asked about: a yes trusts exactly those, as they were read.
+    Trust {
+        pane: PaneId,
+        root: Root,
+        answer: bool,
+        notes: Vec<LocalNote>,
     },
 }
 
@@ -125,6 +152,8 @@ pub enum LocalReply {
         nonce: String,
         /// The nonce came from the clock: no system random source.
         weak_nonce: bool,
+        /// The notes made elsewhere.
+        others: Others,
     },
     Saved {
         pane: PaneId,
@@ -144,6 +173,19 @@ pub enum LocalReply {
         removed: Vec<String>,
         /// Something the cleanup could not finish that the user should know.
         notice: Option<String>,
+    },
+    /// The answer about notes from others was remembered: `notes` are the ones
+    /// now trusted (none for a no).
+    Trusted {
+        pane: PaneId,
+        store: PathBuf,
+        answer: bool,
+        notes: Vec<LocalNote>,
+    },
+    /// The answer could not be remembered: nothing changed.
+    TrustFailed {
+        pane: PaneId,
+        reason: String,
     },
     /// A cleanup could not run.
     CleanFailed {
@@ -181,7 +223,8 @@ impl LocalCmd {
             | Self::Save { pane, .. }
             | Self::Pin { pane, .. }
             | Self::Delete { pane, .. }
-            | Self::Cleanup { pane, .. } => *pane,
+            | Self::Cleanup { pane, .. }
+            | Self::Trust { pane, .. } => *pane,
         }
     }
 }
@@ -194,6 +237,8 @@ impl LocalReply {
             | Self::Changed { pane, .. }
             | Self::Cleaned { pane, .. }
             | Self::CleanFailed { pane, .. }
+            | Self::Trusted { pane, .. }
+            | Self::TrustFailed { pane, .. }
             | Self::NoteFailed { pane, .. }
             | Self::Failed { pane, .. } => *pane,
         }
@@ -212,6 +257,7 @@ impl LocalReply {
                 capped,
                 ledger,
                 weak_nonce,
+                others,
                 ..
             } => [
                 (
@@ -223,10 +269,17 @@ impl LocalReply {
                 ),
                 (
                     *foreign,
-                    format!(
-                        "memory: {} from others ignored (not created on this machine)",
-                        notes(*foreign)
-                    ),
+                    if others.awaiting() {
+                        format!(
+                            "memory: {} from others (not created on this machine): not used until you answer",
+                            notes(others.strangers.len())
+                        )
+                    } else {
+                        format!(
+                            "memory: {} from others ignored (not created on this machine)",
+                            notes(*foreign)
+                        )
+                    },
                 ),
                 (
                     *unreadable,
@@ -273,6 +326,20 @@ impl LocalReply {
                 Some(notice) => format!("{} ({notice})", cleanup::line(removed.len())),
                 None => cleanup::line(removed.len()),
             }],
+            Self::Trusted {
+                answer: true,
+                notes: trusted,
+                ..
+            } => vec![format!(
+                "memory: {} from others trusted; used as data only",
+                notes(trusted.len())
+            )],
+            Self::Trusted { answer: false, .. } => {
+                vec!["memory: notes from others are not used (t in /memory changes this)".to_owned()]
+            }
+            Self::TrustFailed { reason, .. } => vec![format!(
+                "memory: could not save the answer ({reason}); notes from others stay unused"
+            )],
             Self::CleanFailed { reason, .. } => {
                 vec![format!("memory: cleanup failed ({reason})")]
             }
@@ -328,6 +395,7 @@ mod tests {
             ledger: None,
             nonce: String::new(),
             weak_nonce: false,
+            others: Others::default(),
         }
     }
 
@@ -358,6 +426,7 @@ mod tests {
                 ledger,
                 nonce,
                 weak_nonce,
+                others: Others::default(),
             },
             other => other,
         };
@@ -393,6 +462,7 @@ mod tests {
                 ledger: Some(ledger),
                 nonce: String::new(),
                 weak_nonce: false,
+                others: Others::default(),
             },
             other => other,
         };
@@ -541,6 +611,124 @@ mod tests {
             failed(Change::Deleted).lines(),
             ["memory: could not delete the note (not a note of this machine)"]
         );
+    }
+
+    fn stranger(text: &str) -> LocalNote {
+        use crate::core::ai::memory::local::{
+            ledger::note_id,
+            note::{NewNote, Origin},
+        };
+        let new = NewNote::new("decision", ".", text, Origin::User).unwrap();
+        LocalNote::from_new(new, note_id("m-other", 1, 1, text), "m-other".into(), 1)
+    }
+
+    fn others_load(foreign: usize, trust: Option<bool>, strangers: usize) -> LocalReply {
+        let LocalReply::Loaded {
+            pane,
+            epoch,
+            root,
+            notes,
+            unreadable,
+            newer,
+            capped,
+            ledger,
+            nonce,
+            weak_nonce,
+            ..
+        } = loaded(true, foreign, 0, 0)
+        else {
+            unreachable!()
+        };
+        LocalReply::Loaded {
+            pane,
+            epoch,
+            root,
+            notes,
+            foreign,
+            unreadable,
+            newer,
+            capped,
+            ledger,
+            nonce,
+            weak_nonce,
+            others: Others {
+                trust,
+                trusted: Vec::new(),
+                strangers: (0..strangers).map(|i| stranger(&format!("n{i}"))).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_pending_decision_replaces_the_ignored_line_with_the_wait() {
+        let wait = |n: &str| {
+            format!(
+                "memory: {n} from others (not created on this machine): not used until you answer"
+            )
+        };
+        assert_eq!(others_load(2, None, 2).lines(), [wait("2 notes")]);
+        assert_eq!(others_load(1, None, 1).lines(), [wait("1 note")]);
+        // Trusted before, one new note after a pull: asked again.
+        assert_eq!(others_load(1, Some(true), 1).lines(), [wait("1 note")]);
+    }
+
+    #[test]
+    fn a_decline_keeps_the_ignored_line_and_asks_nothing() {
+        assert_eq!(
+            others_load(2, Some(false), 2).lines(),
+            ["memory: 2 notes from others ignored (not created on this machine)"]
+        );
+        // The S1 line for a load that holds nothing back (damaged ledger).
+        assert_eq!(
+            others_load(3, None, 0).lines(),
+            ["memory: 3 notes from others ignored (not created on this machine)"]
+        );
+    }
+
+    #[test]
+    fn the_answer_says_what_it_did() {
+        let said = |answer, n| {
+            LocalReply::Trusted {
+                pane: PaneId::FIRST,
+                store: "/r".into(),
+                answer,
+                notes: (0..n).map(|i| stranger(&format!("t{i}"))).collect(),
+            }
+            .lines()
+        };
+        assert_eq!(
+            said(true, 2),
+            ["memory: 2 notes from others trusted; used as data only"]
+        );
+        assert_eq!(
+            said(true, 1),
+            ["memory: 1 note from others trusted; used as data only"]
+        );
+        assert_eq!(
+            said(false, 0),
+            ["memory: notes from others are not used (t in /memory changes this)"]
+        );
+        let failed = LocalReply::TrustFailed {
+            pane: PaneId::FIRST,
+            reason: "disk full".into(),
+        };
+        assert_eq!(
+            failed.lines(),
+            ["memory: could not save the answer (disk full); notes from others stay unused"]
+        );
+    }
+
+    #[test]
+    fn awaiting_needs_notes_not_used_and_no_decline() {
+        let others = |trust, n: usize| Others {
+            trust,
+            trusted: Vec::new(),
+            strangers: (0..n).map(|i| stranger(&format!("w{i}"))).collect(),
+        };
+        assert!(others(None, 1).awaiting());
+        assert!(others(Some(true), 2).awaiting());
+        assert!(!others(Some(false), 2).awaiting());
+        assert!(!others(None, 0).awaiting());
     }
 
     #[test]

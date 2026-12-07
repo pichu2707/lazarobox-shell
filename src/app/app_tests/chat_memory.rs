@@ -1331,6 +1331,7 @@ fn turning_local_off_sends_no_local_block_and_the_line_drops_its_count() {
         ledger: None,
         nonce: "abc123".into(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     let first = send(&mut a, "what did we decide?");
     assert!(

@@ -321,6 +321,8 @@ impl App {
             }
             // The chats followed above; this one says it below.
             LocalReply::Changed { .. }
+            | LocalReply::Trusted { .. }
+            | LocalReply::TrustFailed { .. }
             | LocalReply::Cleaned { .. }
             | LocalReply::CleanFailed { .. } => {}
             LocalReply::NoteFailed { id: note, .. } => {
