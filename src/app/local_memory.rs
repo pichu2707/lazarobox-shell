@@ -164,7 +164,17 @@ impl App {
                     self.dirty = true;
                 }
             }
-            LocalReply::Failed { .. } => drop(chat.take_local_lines()),
+            LocalReply::Failed { failure, .. } => {
+                drop(chat.take_local_lines());
+                // The thread could not answer the load that was waiting.
+                if matches!(failure, Failure::Unavailable(_)) && !chat.local_loaded() {
+                    chat.set_local_failed();
+                    if chat.memory_panel().is_some() {
+                        chat.open_memory_panel(now);
+                        self.dirty = true;
+                    }
+                }
+            }
         }
         let lines: Vec<String> = reply
             .lines()

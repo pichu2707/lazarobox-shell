@@ -708,3 +708,58 @@ fn a_load_that_answers_while_the_panel_is_open_rebuilds_it() {
     a.update(loaded_with(Vec::new(), 0));
     assert_eq!(body(&a), ["no notes yet"]);
 }
+
+// ---- failed load and chats still opening (re-review of #922) ----------------
+
+fn unavailable() -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Failed {
+        pane: chat_id(),
+        failure: Failure::Unavailable("no thread".into()),
+    })
+}
+
+#[test]
+fn a_failed_load_ends_the_loading_state_of_the_panel() {
+    let (mut a, _) = opened(true);
+    ask_why(&mut a, "/memory");
+    assert_eq!(body(&a), ["loading the project memory…"]);
+    a.update(unavailable());
+    assert_eq!(
+        body(&a),
+        ["the project memory is unavailable (see the memory line above)"]
+    );
+}
+
+#[test]
+fn a_panel_opened_after_a_failed_load_says_it_is_unavailable_and_a_reload_clears_it() {
+    let (mut a, _) = opened(true);
+    a.update(unavailable());
+    ask_why(&mut a, "/memory");
+    assert_eq!(
+        body(&a),
+        ["the project memory is unavailable (see the memory line above)"]
+    );
+    key_of(&mut a, KeyCode::Esc);
+    a.update(loaded_with(Vec::new(), 0));
+    ask_why(&mut a, "/memory");
+    assert_eq!(body(&a), ["no notes yet"]);
+}
+
+#[test]
+fn a_failed_save_after_the_load_does_not_hide_the_notes_state() {
+    let (mut a, _) = opened(true);
+    a.update(loaded_with(Vec::new(), 0));
+    a.update(unavailable());
+    ask_why(&mut a, "/memory");
+    assert_eq!(body(&a), ["no notes yet"]);
+}
+
+#[test]
+fn turning_local_memory_on_skips_a_chat_that_is_still_choosing_its_folder() {
+    let (mut a, _) = opened(false);
+    a.opening.insert(chat_id());
+    let effects = flip_local_in_the_menu(&mut a);
+    assert!(a.ai.memory.local);
+    assert_eq!(local_cmds(&effects), vec![]);
+    assert_eq!(systems(&a), Vec::<String>::new(), "no false no-git line");
+}

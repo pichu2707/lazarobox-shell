@@ -19,6 +19,8 @@ pub const NO_NOTES: &str = "no notes yet";
 pub const LOADING: &str = "loading the project memory…";
 /// Shown when the chat folder is not in a git repository.
 pub const NO_PROJECT: &str = "no project: this folder is not in a git repository";
+/// Shown when the memory thread could not load the notes.
+pub const UNAVAILABLE: &str = "the project memory is unavailable (see the memory line above)";
 /// What `p` says with no note to act on.
 pub const NOTHING_SELECTED: &str = "no note to pin";
 /// Lines of an expanded text a page key scrolls.

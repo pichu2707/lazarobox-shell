@@ -12,7 +12,7 @@ use std::{
 use super::{
     ChatState, Entry, adapters,
     memory::MemoryLine,
-    memory_view::{LOADING, MemoryView, NO_PROJECT},
+    memory_view::{LOADING, MemoryView, NO_PROJECT, UNAVAILABLE},
 };
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
@@ -59,6 +59,8 @@ impl ChatState {
         let view = MemoryView::new(&self.memory.local_notes, area.as_deref(), now);
         self.memory_panel = Some(if !self.memory.local_loaded {
             view.with_empty(LOADING)
+        } else if self.memory.local_failed {
+            view.with_empty(UNAVAILABLE)
         } else if self.memory.local_root.is_none() {
             view.with_empty(NO_PROJECT)
         } else {

@@ -2745,6 +2745,10 @@ impl App {
                 .map(|(id, _)| *id)
                 .collect();
             for id in chats {
+                // A chat still choosing its folder loads when it is settled.
+                if self.opening.contains(&id) {
+                    continue;
+                }
                 effects.extend(self.begin_local_memory(id));
             }
         }
