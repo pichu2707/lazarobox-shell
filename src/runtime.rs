@@ -36,6 +36,7 @@ pub mod folder;
 pub mod gguf;
 pub mod gh;
 pub mod google_client;
+pub mod gpu;
 pub mod hf;
 pub mod jail;
 pub mod jobs;

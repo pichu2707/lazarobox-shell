@@ -757,11 +757,14 @@ pub async fn detect_all(
     // None waits on another: the model scan is off the executor, the `/props`
     // probe and the `/api/show` calls (the only POST detection sends, to
     // Ollama alone) are on the network.
-    let (models, windows, facts) = tokio::join!(
+    let (models, windows, facts, machine) = tokio::join!(
         local_models(&detection, model_dirs),
         windows(&detection, ports),
-        show_phase(&detection, ports, show)
+        show_phase(&detection, ports, show),
+        // `nvidia-smi`, the first time only.
+        super::gpu::machine(&env.path)
     );
+    detection.machine = machine;
     detection.local_models = models;
     detection.windows = windows;
     detection.model_facts = facts;
