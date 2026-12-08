@@ -59,7 +59,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
     let board = app.board();
     if let Some(board) = board {
         let body = within(frame, screen.body);
-        frame.render_widget(TaskBoard::new(board, theme), body);
+        frame.render_widget(TaskBoard::new(app, board, theme), body);
     }
     let (shown, separators): (&[_], &[_]) = match board {
         Some(_) => (&[], &[]),

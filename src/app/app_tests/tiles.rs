@@ -1,0 +1,146 @@
+//! The chat tiles of the task board (task-board S3b): one tile per chat, its
+//! tail, its chip, the totals and the paging.
+
+use ratatui::{Terminal, backend::TestBackend};
+
+use super::chat_live::{chat_id, ready_app};
+use super::*;
+use crate::{
+    core::{
+        ai::memory::local::port::{LocalReply, TasksReply},
+        tasks::store::Store,
+    },
+    ui::theme::LazaroboxTheme,
+};
+
+/// `chats` chat panes in one tab (the first is pane 2), each with a line.
+fn chats(chats: usize) -> App {
+    let mut a = ready_app();
+    // One chat per tab: the overview lists every tab.
+    for _ in 1..chats {
+        press(&mut a, "tn");
+        press(&mut a, "c");
+    }
+    let ids: Vec<PaneId> = a
+        .panes
+        .iter()
+        .filter(|(_, p)| p.chat_state().is_some())
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        let chat = a.panes.get_mut(&id).and_then(PaneState::chat_mut).unwrap();
+        chat.push_system_line(format!("working on pane {}", id.number()));
+        chat.push_system_line("tests are green\u{7}".to_owned());
+    }
+    a
+}
+
+fn open(a: &mut App) {
+    press(a, "B");
+    let reply = TasksReply::Loaded(Store::empty());
+    let pane = PaneId::FIRST;
+    a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        pane,
+        seq: 1,
+        reply,
+    }));
+}
+
+fn screen(a: &App, size: (u16, u16)) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+    terminal
+        .draw(|f| crate::ui::render(f, a, &LazaroboxTheme::default()))
+        .unwrap();
+    let buf = terminal.backend().buffer().clone();
+    (0..size.1)
+        .map(|y| {
+            let row: String = (0..size.0).map(|x| buf[(x, y)].symbol()).collect();
+            row.trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn sized(chats_n: usize, size: (u16, u16)) -> App {
+    let mut a = chats(chats_n);
+    a.update(AppEvent::Resize {
+        cols: size.0,
+        rows: size.1,
+    });
+    open(&mut a);
+    a
+}
+
+#[test]
+fn one_tile_per_chat_idle_and_in_pane_order() {
+    let mut a = chats(2);
+    open(&mut a);
+    let tiles = a.board_tiles();
+    assert_eq!(tiles.len(), 2);
+    assert!(tiles.iter().all(|t| t.chip.label() == "idle"), "{tiles:?}");
+    assert!(tiles[0].key.pane() < tiles[1].key.pane());
+}
+
+#[test]
+fn the_tail_shows_the_last_rows_of_the_chat_clean() {
+    let a = sized(1, (140, 30));
+    let rows = screen(&a, (140, 30));
+    let text = rows.join("\n");
+    assert!(text.contains("• tests are green"), "{text}");
+    assert!(!text.contains('\u{7}'));
+    assert_eq!(chat_id(), a.board_tiles()[0].key.pane());
+}
+
+#[test]
+fn the_footer_counts_the_chips_and_the_page() {
+    let a = sized(4, (80, 25));
+    let rows = screen(&a, (80, 25));
+    let footer = rows.iter().find(|r| r.contains("agents")).unwrap();
+    assert!(footer.contains("4 agents · 4 live"), "{footer:?}");
+    assert!(footer.contains("page 1/2"), "{footer:?}");
+}
+
+#[test]
+fn page_keys_turn_the_grid_and_stop_at_both_ends() {
+    let mut a = sized(4, (80, 25));
+    let first = screen(&a, (80, 25)).join("\n");
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char(']'),
+        KeyModifiers::NONE,
+    )));
+    assert!(a.notice().is_none(), "{:?}", a.notice());
+    let second = screen(&a, (80, 25));
+    assert!(second.iter().any(|r| r.contains("page 2/2")));
+    assert_ne!(second.join("\n"), first);
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::PageDown,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(a.notice(), Some("tasks: this is the last page"));
+}
+
+#[test]
+fn chat_tiles_80x24() {
+    insta::assert_snapshot!(screen(&sized(3, (80, 24)), (80, 24)).join("\n"));
+}
+
+#[test]
+fn chat_tiles_140x30() {
+    insta::assert_snapshot!(screen(&sized(5, (140, 30)), (140, 30)).join("\n"));
+}
+
+#[test]
+fn tiles_never_panic_down_to_1x1() {
+    let a = sized(4, (140, 30));
+    for size in [
+        (1, 1),
+        (2, 1),
+        (1, 2),
+        (10, 2),
+        (30, 3),
+        (56, 7),
+        (60, 6),
+        (80, 24),
+    ] {
+        screen(&a, size);
+    }
+}

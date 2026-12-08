@@ -224,6 +224,18 @@ struct Marks {
 /// The prefix of the selected worker row.
 const SELECTED_PREFIX: &str = "> ";
 
+/// The rows of one entry on its own, with no mark: what a tile of the task
+/// board shows of an entry.
+pub fn entry_lines(entry: &Entry, width: usize) -> Vec<Line> {
+    let mut out = Vec::new();
+    let marks = Marks {
+        hint: false,
+        selected: false,
+    };
+    entry_rows(entry, width, marks, &mut out);
+    out
+}
+
 fn entry_rows(entry: &Entry, width: usize, marks: Marks, out: &mut Vec<Line>) {
     let hint = marks.hint;
     match entry {

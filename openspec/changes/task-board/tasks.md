@@ -97,9 +97,9 @@ Shipped as two PRs: S1c (editing) and S1c2 (paste, field notices, hold window).
 
 ## S3b: Chat tiles (PR 6, needs layer 1 S1)
 
-- [ ] 6.1 RED `core/tasks/tail.rs`: `tail_only_last_entries`, `tail_4kib_per_entry`, `tail_stops_at_rows`, `cache_keyed_pane_generation_width`, `no_chat_linecache_eviction`.
-- [ ] 6.2 RED: `chips_waiting_running_idle_failed`, `tile_order_waiting_running_idle_ended`, `totals_count_chips`, `tile_holds_no_secrets`.
-- [ ] 6.3 GREEN: tail, chips, `src/app/tasks/tiles.rs`; render insta `chat_tiles_80x24`, `chat_tiles_140x30`. Docs.
+- [x] 6.1 RED `core/tasks/tail.rs`: `tail_only_last_entries`, `tail_4kib_per_entry`, `tail_stops_at_rows`, `cache_keyed_pane_generation_width`, `no_chat_linecache_eviction`.
+- [x] 6.2 RED: `chips_waiting_running_idle_failed`, `tile_order_waiting_running_idle_ended`, `totals_count_chips`, `tile_holds_no_secrets`.
+- [x] 6.3 GREEN: tail, chips, `src/app/tasks/tiles.rs`; render insta `chat_tiles_80x24`, `chat_tiles_140x30`. Docs.
 
 ## S4: Terminal agents (PR 7, needs layer 1 S1)
 

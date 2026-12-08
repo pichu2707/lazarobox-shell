@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 
 pub mod field;
 pub mod store;
+pub mod tail;
 pub mod tiles;
 
 /// The longest title, in characters.
