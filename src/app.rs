@@ -98,6 +98,8 @@ mod scroll;
 mod star;
 mod summary;
 mod tags;
+mod tasks;
+pub use tasks::Board;
 mod tool;
 mod typed_run;
 mod write;
@@ -151,6 +153,8 @@ pub enum InputMode {
     Links,
     /// The agent overview is open; `App.agents` holds its selection.
     Agents,
+    /// The task board covers the tab; `App.tasks` holds it.
+    Tasks,
     /// The config menu is open; `App.menu` holds its state (invariant:
     /// `menu.is_some() == (input == Menu)`).
     Menu,
@@ -193,6 +197,7 @@ impl InputMode {
             Self::Menu => "MENU",
             Self::Links => "LINKS",
             Self::Agents => "AGENTS",
+            Self::Tasks => "TASKS",
         }
     }
 }
@@ -1304,6 +1309,8 @@ pub struct App {
     alerts: AlertGroup,
     /// Whether the status line already said that desktop notices fail.
     desktop_lost_said: bool,
+    /// The open task board; `input` is `Tasks` while it is `Some`.
+    tasks: Option<tasks::Board>,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1460,6 +1467,7 @@ impl App {
             agent_clock: AgentClock::default(),
             alerts: AlertGroup::default(),
             desktop_lost_said: false,
+            tasks: None,
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -2658,6 +2666,7 @@ impl App {
                 | InputMode::Resize
                 | InputMode::Links
                 | InputMode::Agents
+                | InputMode::Tasks
         );
         effects.extend(match self.input {
             InputMode::Terminal => self.on_terminal_key(key, held),
@@ -2670,6 +2679,7 @@ impl App {
             InputMode::Menu => self.on_menu_key(&key, held),
             InputMode::Links => self.on_link_list_key(&key, held),
             InputMode::Agents => self.on_agents_key(&key, held),
+            InputMode::Tasks => self.on_board_key(&key, held),
         });
         // The rest of the hold of the key that closed a modal view is not
         // typed into the pane under it.
@@ -3279,6 +3289,7 @@ impl App {
                 PrefixAction::ShowCommands
                 | PrefixAction::ShowLinks
                 | PrefixAction::ShowAgents
+                | PrefixAction::OpenTasks
                 | PrefixAction::NewTab
                 | PrefixAction::NextTab
                 | PrefixAction::PrevTab
@@ -3301,6 +3312,7 @@ impl App {
             Step::Run(PrefixAction::OpenMenu) => self.open_menu(),
             Step::Run(PrefixAction::ShowLinks) => self.open_link_list(),
             Step::Run(PrefixAction::ShowAgents) => self.open_agents(),
+            Step::Run(PrefixAction::OpenTasks) => self.open_board(),
             Step::Run(PrefixAction::OpenChat) => self.open_chat_pane(),
             // They would open a view under the folder picker.
             Step::Run(
@@ -9815,6 +9827,7 @@ mod app_tests {
 
     /// The GitHub star prompt (goal #744).
     mod star;
+    mod tasks;
 
     /// Enter on the Updates row: the install pane and the copy fallback.
     mod update_install;

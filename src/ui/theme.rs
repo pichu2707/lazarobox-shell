@@ -90,7 +90,9 @@ impl LazaroboxTheme {
             InputMode::Copy(_) | InputMode::ChatCopy(_) => self.primary_cyan,
             InputMode::Resize => self.ai_purple,
             InputMode::Confirm(_) => self.error_red,
-            InputMode::Menu | InputMode::Links | InputMode::Agents => self.info_blue,
+            InputMode::Menu | InputMode::Links | InputMode::Agents | InputMode::Tasks => {
+                self.info_blue
+            }
         }
     }
 

@@ -1,0 +1,34 @@
+---
+source: src/ui/components/task_board.rs
+expression: "screen((140, 30), Some(sample())).join(\"\\n\")"
+---
+#2 doing ⎇ Move the cache behind a trait no agents
+  no live agent
+#4 review ⎇ Review the parser change
+  no live agent
+#1 todo Fix login redirect loop on the …
+  no live agent
+#3 done Write the release notes
+  no live agent
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+4 tasks · 0 agents · 0 live   Up/Down select · [ ] page · Esc close
+ ◐ TASKS  /srv/app                                                                                                                   zsh

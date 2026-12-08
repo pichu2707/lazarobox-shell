@@ -537,3 +537,24 @@ fn parse_agents_case_sensitive() {
     assert_eq!(parse_command("/agentss"), Command::Plain);
     assert_eq!(parse_command("what does /agents do"), Command::Plain);
 }
+
+// ---- /tasks (task-board S1b) -----------------------------------------------
+
+#[test]
+fn parse_tasks_exact() {
+    assert_eq!(parse_command("/tasks"), Command::Tasks);
+    assert_eq!(parse_command("  /tasks \n"), Command::Tasks);
+}
+
+#[test]
+fn parse_tasks_args_refused() {
+    assert_eq!(parse_command("/tasks now"), Command::TasksArgs);
+    assert_eq!(parse_command("/tasks\tx y"), Command::TasksArgs);
+}
+
+#[test]
+fn parse_tasks_case_sensitive() {
+    assert_eq!(parse_command("/Tasks"), Command::Plain);
+    assert_eq!(parse_command("/taskss"), Command::Plain);
+    assert_eq!(parse_command("//tasks"), Command::Escaped("/tasks".into()));
+}
