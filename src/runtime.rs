@@ -2459,10 +2459,15 @@ impl Panes {
                 Effect::Bell => self.bell = true,
                 // The core table decides; the send returns at once (its own
                 // task owns the timeout and the reaping).
-                Effect::Notify { mode, body, sound } => {
-                    self.bell |= rings_at_once(mode);
-                    let fallback =
-                        bell_after_failed_desktop(mode).then(|| Arc::clone(&self.late_bell));
+                Effect::Notify {
+                    mode,
+                    body,
+                    sound,
+                    bell,
+                } => {
+                    self.bell |= bell && rings_at_once(mode);
+                    let fallback = (bell && bell_after_failed_desktop(mode))
+                        .then(|| Arc::clone(&self.late_bell));
                     (self.desktop_send)(body, fallback);
                     if sound {
                         (self.sound_send)();
@@ -3788,6 +3793,7 @@ mod tests {
             mode,
             body: "Answer ready in pane 2".to_owned(),
             sound: false,
+            bell: true,
         }
     }
 
@@ -3803,6 +3809,7 @@ mod tests {
             mode: NotifyMode::Auto,
             body: "x".to_owned(),
             sound: true,
+            bell: true,
         }]);
         assert_eq!(*plays.borrow(), 1);
     }
@@ -3891,6 +3898,41 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    // An agent alert (agent-overview S3) never rings: not at once in `auto`,
+    // not later when `desktop` finds no desktop.
+    #[test]
+    fn runtime_rings_only_when_bell() {
+        for mode in [NotifyMode::Auto, NotifyMode::Desktop] {
+            let (mut panes, sent) = desktop_panes();
+            panes.apply(vec![Effect::Notify {
+                mode,
+                body: "Agent failed in pane 2".to_owned(),
+                sound: false,
+                bell: false,
+            }]);
+            panes.stage_bell();
+            assert!(panes.host_out.is_empty(), "{mode:?}");
+            assert_eq!(
+                *sent.borrow(),
+                vec![("Agent failed in pane 2".to_owned(), false)],
+                "no fallback armed: {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_desktop_alert_no_bel() {
+        let (mut panes, _sent) = desktop_panes();
+        panes.apply(vec![Effect::Notify {
+            mode: NotifyMode::Auto,
+            body: "x".to_owned(),
+            sound: true,
+            bell: false,
+        }]);
+        panes.stage_bell();
+        assert!(!panes.host_out.contains(&0x07));
     }
 
     #[test]
