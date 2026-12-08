@@ -63,7 +63,7 @@ RED
 - [x] S1b.3 Test: secrets masked in tool results and notes add to the `Masked` count of the turn; one notice line per turn.
 
 GREEN
-- [x] S1b.4 E2 wrapper inside `ToolHost::dispatch` (`host.rs:391`, the only constructor of `TurnDispatch`) using `TurnScope.locality`/`ollama_cloud` as the cloud answer.
+- [x] S1b.4 E2 wrapper inside `ToolHost::dispatch` (`host.rs:391`, the only constructor of `TurnDispatch`) using `TurnScope.locality`/`ollama_cloud` as the cloud answer. `ollama_cloud` is not recomputed from the model name: `Chats::open_session` and the orchestra worker session take it from `LiveServers::is_cloud` (the same answer as the request path, including a model the daemon lists as remote under a local name), and `Dispatch::cloud` is a required method.
 - [x] S1b.5 E3 at the two `NOTES` take sites.
 - [x] S1b.6 Carry the masked counts to the turn's notice. `CHANGELOG.md` [Unreleased] line.
 
