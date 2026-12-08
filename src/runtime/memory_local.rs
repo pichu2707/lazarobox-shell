@@ -274,6 +274,7 @@ fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
         };
         match store::commit(disk, mine) {
             Commit::Conflict(disk) => Ok(TasksReply::Conflict(disk)),
+            Commit::Refused(why) => Ok(TasksReply::Failed(Failure::Io(why))),
             Commit::Saved(store) => {
                 write_atomic(&file, store::encode(&store).as_bytes(), 0o644)
                     .map_err(|e| failure(&e, &lzr))?;
