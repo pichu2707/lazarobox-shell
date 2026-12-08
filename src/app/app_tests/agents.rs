@@ -2,7 +2,7 @@
 //! `Ctrl+Space A` open it, rows come from every tab, the keys select and
 //! jump, and no key does nothing without saying so.
 
-use super::chat_live::{chat_id, chat_of, composer, ready_app, repeat, type_text};
+use super::chat_live::{chat_id, chat_of, composer, finish, ready_app, repeat, type_text};
 use super::orchestra_run::{RUN, event, row, running};
 use super::tool_approval::{announce, live, read};
 use super::*;
@@ -527,4 +527,24 @@ fn a_refused_open_keeps_the_panel_and_the_selection() {
     assert_eq!(a.active, 1, "no tab switch");
     assert_eq!(chat_of(&a).selected_worker(), None);
     assert!(notice(&a).contains("Close this view"), "{}", notice(&a));
+}
+
+// ---- the board's spinner ---------------------------------------------------
+
+#[test]
+fn board_animates_while_a_worker_runs_and_no_chat_streams() {
+    let (mut a, turn) = running();
+    for id in [1, 2] {
+        a.update(event(row(RUN, id, WorkerStatus::Running)));
+    }
+    a.update(finish(turn));
+    assert!(!a.animating(), "no chat streams: {:?}", a.streams());
+    press(&mut a, "B");
+    assert!(a.board().is_some());
+    assert!(a.animating(), "a running tile needs the tick");
+    let frame = a.anim_frame();
+    a.update(AppEvent::AnimTick);
+    assert_ne!(a.anim_frame(), frame, "the spinner advances");
+    tap(&mut a, KeyCode::Esc);
+    assert!(!a.animating(), "closed board, nothing animates");
 }
