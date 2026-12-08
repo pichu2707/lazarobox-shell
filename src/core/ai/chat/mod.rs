@@ -2140,6 +2140,7 @@ impl ChatState {
                 messages: context.messages,
                 ollama: Default::default(),
                 github_read: false,
+                cloud: None,
             }),
         }
     }

@@ -80,6 +80,11 @@ pub struct ChatRequest {
     /// from the config when the turn starts. Ollama's `keep_alive` is sent
     /// unset too, as [`DEFAULT_KEEP_ALIVE`](crate::core::ai::DEFAULT_KEEP_ALIVE).
     pub cache: crate::core::ai::CacheOptions,
+    /// Whether the turn leaves the machine, judged once when the turn starts
+    /// (`LiveServers::cloud_of`) and used by the request mask, the tool
+    /// results and the notes alike. `None` until the runtime stamps it; no
+    /// adapter reads it, so the bytes an engine receives do not depend on it.
+    pub cloud: Option<bool>,
 }
 
 /// The per-turn options Ollama takes beside the messages. Every turn of a

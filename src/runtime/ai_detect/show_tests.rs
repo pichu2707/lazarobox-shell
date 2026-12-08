@@ -595,6 +595,7 @@ async fn a_finished_detection_feeds_the_windows_to_the_live_servers() {
         families: crate::core::ai::tools::registry::FamilySet::LEGACY,
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
         cache: Default::default(),
     };
     live.stamp(&mut request);
@@ -645,6 +646,7 @@ async fn a_failed_probe_on_the_next_run_keeps_the_last_known_window() {
         families: crate::core::ai::tools::registry::FamilySet::LEGACY,
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
         cache: Default::default(),
     };
     live.stamp(&mut request);

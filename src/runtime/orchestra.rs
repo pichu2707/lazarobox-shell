@@ -1936,7 +1936,12 @@ impl RunManager {
             families: spec.families,
             ollama: Default::default(),
             github_read: false,
+            cloud: None,
         };
+        // Judged once for this worker turn: the session and the runner use it.
+        if let Some(live) = &self.live {
+            live.cloud_of(&mut request);
+        }
         let key = WorkerKey {
             run: live.run.id(),
             worker: id,
@@ -2053,12 +2058,9 @@ impl RunManager {
         debug_assert!(!families.contains(Family::PaneRead));
         let model = spec.model.as_deref().unwrap_or("default");
         // The same answer the runner gives the request of this turn.
-        let cloud = match &self.live {
-            Some(live) => live.is_cloud(&request.engine, request.model.as_deref()),
-            None => {
-                crate::core::ai::guard::is_cloud(&request.engine, request.model.as_deref(), None)
-            }
-        };
+        let cloud = request.cloud.unwrap_or_else(|| {
+            crate::core::ai::guard::is_cloud(&request.engine, request.model.as_deref(), None)
+        });
         let scope = TurnScope {
             events: Route::forward(&route),
             locality,

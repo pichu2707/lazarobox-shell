@@ -186,6 +186,7 @@ fn a_real_codex_reaches_openai_through_the_jail() {
         families: FamilySet::LEGACY,
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
         drive_grant: None,
         local_only: false,
     };
