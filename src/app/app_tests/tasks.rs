@@ -1,5 +1,5 @@
-//! The task board screen (task-board S1b): opening it, reading it, closing
-//! it. Nothing here writes a task.
+//! The task board screen (task-board S1b, S1c): opening it, reading it,
+//! closing it, and creating, renaming, moving and deleting tasks.
 
 use super::chat_history::{ask, chat_of, conversation};
 use super::chat_notes::systems;
@@ -10,7 +10,7 @@ use crate::core::{
         port::{Failure, LocalCmd, LocalReply, TasksReply},
     },
     tasks::{
-        Task, TaskId,
+        Task, TaskId, TaskState,
         store::{ReadOnly, Store},
     },
 };
@@ -39,6 +39,8 @@ fn store(titles: &[&str]) -> Store {
         let id = TaskId(u32::try_from(n + 1).unwrap());
         store.tasks.push(Task::new(id, title, 10).unwrap());
     }
+    store.rev = 7;
+    store.next_id = u32::try_from(titles.len() + 1).unwrap();
     store
 }
 
@@ -374,4 +376,271 @@ fn a_stale_failure_stays_visible_but_does_not_block_the_newer_board() {
     ));
     assert!(a.board().is_some_and(|b| b.loading_now()));
     assert!(a.notice().is_some_and(|n| n.contains("disk full")));
+}
+
+fn enter() -> AppEvent {
+    AppEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+}
+
+fn typed(a: &mut App, text: &str) {
+    for c in text.chars() {
+        a.update_settled(key(c));
+    }
+}
+
+fn saves(effects: &[Effect]) -> Vec<Store> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::LocalMemory(LocalCmd::TasksSave { store, .. }) => Some(store.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the `.lzr` thread answers to a save: the store with the next `rev`.
+fn settle(a: &mut App, mut store: Store) {
+    store.rev += 1;
+    let saved = TasksReply::Saved {
+        store,
+        gitignore: None,
+    };
+    a.update(answer(0, PaneId::FIRST, saved));
+}
+
+fn the_save(effects: &[Effect]) -> Store {
+    let mut all = saves(effects);
+    assert_eq!(all.len(), 1, "{effects:?}");
+    all.remove(0)
+}
+
+fn prompt(a: &App) -> Option<String> {
+    Some(a.board()?.prompt(80)?.0)
+}
+
+#[test]
+fn create_saves_with_rev() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+    typed(&mut a, "Fix login");
+    let effects = a.update_settled(enter());
+    assert!(!effects.iter().any(|e| matches!(e, Effect::WritePty(..))));
+    let sent = the_save(&effects);
+    assert_eq!((sent.rev, sent.next_id, sent.tasks.len()), (7, 3, 2));
+    let new = &sent.tasks[1];
+    assert_eq!(
+        (new.id, new.title.as_str(), new.state),
+        (TaskId(2), "Fix login", TaskState::Todo)
+    );
+    assert_eq!(prompt(&a), None, "the field closed");
+    settle(&mut a, sent);
+    assert_eq!(a.board().map(|b| b.tasks().len()), Some(2));
+    assert_eq!(selected(&a), Some(TaskId(2)), "the new task is selected");
+}
+
+#[test]
+fn rename_saves() {
+    let mut a = open(&["a", "b"]);
+    a.update_settled(key('r'));
+    assert!(prompt(&a).is_some_and(|p| p.contains('a')));
+    typed(&mut a, "x");
+    let sent = the_save(&a.update_settled(enter()));
+    let task = &sent.tasks[0];
+    assert_eq!((task.id, task.title.as_str()), (TaskId(1), "ax"));
+    assert_ne!(task.updated, 10);
+    settle(&mut a, sent);
+    assert_eq!(
+        selected(&a),
+        Some(TaskId(1)),
+        "the renamed task stays selected"
+    );
+}
+
+#[test]
+fn move_state_saves() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('m'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("review")));
+    let sent = the_save(&a.update_settled(key('2')));
+    assert_eq!(sent.tasks[0].state, TaskState::Review);
+    assert_ne!(sent.tasks[0].updated, 10);
+}
+
+#[test]
+fn move_chooser_keeps_open_on_other_keys_and_esc_cancels() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('m'));
+    assert!(a.update_settled(key('x')).is_empty());
+    assert!(a.notice().is_some());
+    assert!(prompt(&a).is_some());
+    let_go();
+    assert!(a.update_settled(key('3')).is_empty(), "todo is where it is");
+    assert!(a.notice().is_some_and(|n| n.contains("already")));
+    a.update_settled(key('m'));
+    assert!(a.update_settled(esc()).is_empty());
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.input(), InputMode::Tasks, "Esc closes the chooser only");
+}
+
+#[test]
+fn delete_confirm_then_saves() {
+    let mut a = open(&["a", "b"]);
+    a.update_settled(key('d'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("delete")));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert_eq!(sent.tasks.len(), 1);
+    assert_eq!(sent.tasks[0].id, TaskId(2));
+    assert_eq!(sent.next_id, 3, "ids are never handed out again");
+    settle(&mut a, sent);
+    assert_eq!(selected(&a), Some(TaskId(2)));
+}
+
+#[test]
+fn delete_declined_noop() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('d'));
+    assert!(a.update_settled(key('x')).is_empty());
+    assert!(a.notice().is_some());
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.board().map(|b| b.tasks().len()), Some(1));
+    a.update_settled(key('y'));
+    assert_eq!(
+        a.board().map(|b| b.tasks().len()),
+        Some(1),
+        "y alone deletes nothing"
+    );
+}
+
+#[test]
+fn delete_refused_with_a_worktree() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let mut tasks = store(&["a"]);
+    tasks.tasks[0].worktree = Some("../app-task-1".into());
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(tasks)));
+    assert!(a.update_settled(key('d')).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("worktree")));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn save_conflict_notice_reloads() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, "b");
+    a.update_settled(enter());
+    let mut disk = store(&["z", "y", "x"]);
+    disk.rev = 9;
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert_eq!(a.board().map(|b| b.tasks().len()), Some(3));
+    assert!(a.notice().is_some_and(|n| n.contains("changed")));
+    a.update_settled(key('n'));
+    assert!(
+        prompt(&a).is_some(),
+        "a new edit is possible after the reload"
+    );
+}
+
+#[test]
+fn a_failed_save_says_so_and_unblocks() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, "b");
+    a.update_settled(enter());
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(0, PaneId::FIRST, failed));
+    assert!(a.notice().is_some_and(|n| n.contains("disk full")));
+    assert_eq!(
+        a.board().map(|b| b.tasks().len()),
+        Some(1),
+        "nothing was applied"
+    );
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some());
+}
+
+#[test]
+fn a_second_edit_waits_for_the_save() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, "b");
+    a.update_settled(enter());
+    assert!(a.update_settled(key('n')).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("saving")));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn readonly_refuses_with_notice() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    for _ in 0..2 {
+        assert!(a.update_settled(key('n')).is_empty());
+        assert!(a.notice().is_some(), "still reading");
+        let_go();
+        a.update(reply(PaneId::FIRST, TasksReply::ReadOnly(ReadOnly::Newer)));
+    }
+    let effects = a.update_settled(key('n'));
+    assert!(saves(&effects).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("read-only")));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn empty_title_notice() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, "   ");
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("empty")));
+    assert!(prompt(&a).is_some(), "the field stays for a fix");
+    for _ in 0..81 {
+        a.update_settled(key('x'));
+    }
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("80")));
+    assert!(prompt(&a).is_some());
+}
+
+#[test]
+fn edit_keys_on_an_empty_board_say_so() {
+    let mut a = open(&[]);
+    for c in ['r', 'm', 'd'] {
+        assert!(a.update_settled(key(c)).is_empty());
+        assert!(a.notice().is_some_and(|n| n.contains("no task")), "{c}");
+        assert_eq!(prompt(&a), None);
+    }
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some(), "create works on an empty board");
+}
+
+#[test]
+fn the_field_takes_keys_and_the_closing_keys_only_close_it() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    // `j`, `d` and `q` are text here, not board keys.
+    typed(&mut a, "jdq");
+    assert!(prompt(&a).is_some_and(|p| p.contains("jdq")));
+    let ctrl_c = AppEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(a.update_settled(ctrl_c).is_empty());
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.input(), InputMode::Tasks, "the board stays open");
+    a.update_settled(key('n'));
+    assert!(a.update_settled(esc()).is_empty());
+    assert_eq!((prompt(&a), a.input()), (None, InputMode::Tasks));
+}
+
+#[test]
+fn held_create_key_opens_the_field_once_and_types_nothing() {
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('n'));
+    at(&mut a, 1_010, key('n'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+    assert_eq!(
+        a.board().and_then(|b| b.prompt(80)).map(|p| p.1),
+        Some(Some(10))
+    );
 }

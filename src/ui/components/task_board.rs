@@ -21,8 +21,8 @@ use crate::{
     ui::theme::LazaroboxTheme,
 };
 
-const KEYS: &str = "Up/Down select · [ ] page · Esc close";
-const NO_TASKS: &str = "no tasks yet";
+const KEYS: &str = "n new · r rename · m move · d delete · Esc close";
+const NO_TASKS: &str = "no tasks · n creates one";
 const NO_AGENTS: &str = "no agents";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
@@ -83,11 +83,28 @@ impl<'a> TaskBoard<'a> {
     }
 
     fn footer(&self, area: Rect, buf: &mut Buffer, base: Style) {
+        let width = usize::from(area.width);
+        // A key that waits for more takes the whole row.
+        if let Some((line, cursor)) = self.board.prompt(width) {
+            buf.set_stringn(
+                area.x,
+                area.y,
+                &line,
+                width,
+                base.fg(self.theme.primary_cyan),
+            );
+            let cell = cursor
+                .and_then(|c| u16::try_from(c).ok())
+                .filter(|c| *c < area.width);
+            if let Some(c) = cell {
+                buf[(area.x + c, area.y)].set_style(base.add_modifier(Modifier::REVERSED));
+            }
+            return;
+        }
         let count = self.board.tasks().len();
         let s = if count == 1 { "" } else { "s" };
         // The keys come last: a narrow footer cuts them before the totals.
         let text = format!("{count} task{s} · 0 agents · 0 live   {KEYS}");
-        let width = usize::from(area.width);
         buf.set_stringn(area.x, area.y, text, width, base.fg(self.theme.text_muted));
     }
 }
@@ -169,6 +186,11 @@ mod tests {
 
     /// The screen of an app of `(w, h)` with the board open on `tasks`.
     fn screen(size: (u16, u16), tasks: Option<Store>) -> Vec<String> {
+        screen_after(size, tasks, "")
+    }
+
+    /// The same, after `keys` were pressed on the board.
+    fn screen_after(size: (u16, u16), tasks: Option<Store>, keys: &str) -> Vec<String> {
         let mut app = App::new(size.0, size.1).with_env(Some("/bin/zsh"), None, "/srv/app".into());
         let key = |c, mods| AppEvent::Key(KeyEvent::new(KeyCode::Char(c), mods));
         app.update(key(' ', KeyModifiers::CONTROL));
@@ -180,6 +202,12 @@ mod tests {
                 seq: 1,
                 reply,
             }));
+        }
+        for c in keys.chars() {
+            app.update_settled(AppEvent::Key(KeyEvent::new(
+                KeyCode::Char(c),
+                KeyModifiers::NONE,
+            )));
         }
         let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
         terminal
@@ -273,5 +301,60 @@ mod tests {
         assert_eq!(super::cut("short", room), "short");
         let rows = screen((24, 6), Some(store(&[(title, TaskState::Todo, false)])));
         assert!(rows[0].contains('…'), "{:?}", rows[0]);
+    }
+
+    #[test]
+    fn field_open() {
+        let rows = screen_after((80, 24), Some(sample()), "nFix it");
+        assert_eq!(rows[22].trim_end(), "new task: Fix it");
+        insta::assert_snapshot!(rows.join("\n"));
+    }
+
+    #[test]
+    fn delete_confirm() {
+        let rows = screen_after((80, 24), Some(sample()), "jjd");
+        assert!(rows[22].starts_with("delete #1?"), "{:?}", rows[22]);
+        insta::assert_snapshot!(rows.join("\n"));
+    }
+
+    #[test]
+    fn empty_board_names_the_create_key() {
+        let rows = screen((80, 24), Some(store(&[])));
+        assert!(
+            rows[0].starts_with("no tasks · n creates one"),
+            "{:?}",
+            rows[0]
+        );
+    }
+
+    #[test]
+    fn footer_keys_name_the_edit_keys() {
+        let rows = screen((80, 24), Some(sample()));
+        assert!(
+            rows[22].contains("n new") && rows[22].contains("d delete"),
+            "{:?}",
+            rows[22]
+        );
+        assert!(rows.iter().all(|r| r.chars().count() <= 80));
+    }
+
+    #[test]
+    fn prompts_never_panic_down_to_1x1() {
+        for size in [
+            (1, 1),
+            (2, 1),
+            (1, 2),
+            (10, 2),
+            (30, 3),
+            (47, 5),
+            (60, 1),
+            (80, 24),
+        ] {
+            for keys in ["n", "nabc", "r", "m", "d", "nあいう"] {
+                for tasks in [Some(store(&[])), Some(sample())] {
+                    screen_after(size, tasks, keys);
+                }
+            }
+        }
     }
 }
