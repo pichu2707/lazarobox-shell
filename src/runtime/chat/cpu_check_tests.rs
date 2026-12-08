@@ -12,7 +12,7 @@ use tokio::{
 };
 
 use super::{ollama_tests::finish, tests::request, *};
-use crate::core::ai::{ServerPorts, speed::Machine};
+use crate::core::ai::{ServerPorts, chat::engine::Finish, cpu_run::notice, speed::Machine};
 
 const GB: u64 = 1_000_000_000;
 const PS: &str = include_str!("../../../tests/fixtures/ollama/api-ps.json");
@@ -43,7 +43,16 @@ async fn ollama(ps: (u16, &'static str)) -> (u16, Arc<Mutex<Vec<String>>>) {
                     .unwrap_or_default()
                     .to_owned();
                 seen.lock().unwrap().push(target.clone());
-                let (status, body) = if target == "/api/ps" { ps } else { (200, CHAT) };
+                let (status, body) = if target == "/api/ps" {
+                    if ps.1 == "slow" {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        (200, PS)
+                    } else {
+                        ps
+                    }
+                } else {
+                    (200, CHAT)
+                };
                 let reply = format!(
                     "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
@@ -109,12 +118,7 @@ async fn a_fast_model_loaded_on_the_cpu_gets_one_notice_per_session() {
     while let Ok(tagged) = rx.try_recv() {
         all.push(tagged.2);
     }
-    assert_eq!(
-        notices(&all),
-        [
-            "ollama runs qwen3:14b on CPU (0% GPU) though it fits the GPU; restart Ollama (systemctl restart ollama) if the GPU was not ready"
-        ]
-    );
+    assert_eq!(notices(&all), [notice("qwen3:14b", 0)]);
     chats.send(pane(1), 2, turn("qwen3:14b"));
     finish(&mut rx).await;
     settle().await;
@@ -155,6 +159,54 @@ async fn an_unreadable_ps_leaves_the_turn_and_the_chat_untouched() {
 }
 
 #[tokio::test]
+async fn an_unreadable_ps_is_tried_again_on_the_next_turn() {
+    let (port, paths) = ollama((500, "boom")).await;
+    let (mut chats, mut rx) = chats(port, Some(16));
+    chats.send(pane(1), 1, turn("qwen3:14b"));
+    finish(&mut rx).await;
+    settle().await;
+    chats.send(pane(1), 2, turn("qwen3:14b"));
+    finish(&mut rx).await;
+    settle().await;
+    assert_eq!(gets(&paths), 2, "a failed read does not count as checked");
+}
+
+#[tokio::test]
+async fn a_parsed_ps_that_does_not_list_the_model_is_never_asked_again() {
+    let (port, paths) = ollama((200, "{\"models\":[]}")).await;
+    let (mut chats, mut rx) = chats(port, Some(16));
+    for n in 1..=2 {
+        chats.send(pane(1), n, turn("qwen3:14b"));
+        finish(&mut rx).await;
+        settle().await;
+    }
+    assert_eq!(gets(&paths), 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_never_answered_does_not_use_up_the_check() {
+    let (port, paths) = ollama((200, PS)).await;
+    let live = LiveServers::new(ServerPorts::every(port), None);
+    live.set_machine(Machine {
+        ram: Some(32 * GB),
+        vram: Some(16 * GB),
+        gpu_note: None,
+    });
+    let silent: Runner = Arc::new(|_, tx| {
+        Box::pin(async move {
+            let _ = tx.send(StreamEvent::Done(Finish::Stop)).await;
+        })
+    });
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut chats = Chats::new(silent, tx).with_live(live.clone());
+    chats.send(pane(1), 1, turn("qwen3:14b"));
+    finish(&mut rx).await;
+    settle().await;
+    assert_eq!(gets(&paths), 0, "no reply byte, no check");
+    assert!(live.cpu_check(&turn("qwen3:14b")).is_some());
+}
+
+#[tokio::test]
 async fn a_model_on_the_gpu_gets_no_notice() {
     let (port, _) = ollama((200, PS)).await;
     let (mut chats, mut rx) = chats(port, Some(16));
@@ -163,4 +215,63 @@ async fn a_model_on_the_gpu_gets_no_notice() {
     settle().await;
     assert!(notices(&events).is_empty());
     assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_slow_ps_does_not_hold_the_end_of_the_turn_and_frees_the_check() {
+    let (port, _) = ollama((200, "slow")).await;
+    let (mut chats, mut rx) = chats(port, Some(16));
+    let started = std::time::Instant::now();
+    chats.send(pane(1), 1, turn("qwen3:14b"));
+    let events = finish(&mut rx).await;
+    assert!(started.elapsed() < Duration::from_millis(500));
+    settle().await;
+    assert!(notices(&events).is_empty());
+    assert!(rx.try_recv().is_err(), "a late result is dropped");
+    assert!(chats.live.cpu_check(&turn("qwen3:14b")).is_some());
+}
+
+#[tokio::test]
+async fn the_hint_before_done_keeps_the_answer_and_its_written_call() {
+    let (port, _) = ollama((200, PS)).await;
+    let (chats, mut rx) = chats(port, Some(16));
+    let call = r#"{"name": "spawn_agent", "arguments": {"kind": "code"}}"#;
+    let runner: Runner = Arc::new(move |_, tx| {
+        Box::pin(async move {
+            let _ = tx.send(StreamEvent::Delta("I will ".into())).await;
+            let _ = tx.send(StreamEvent::Delta(call.into())).await;
+            // Let the check answer before the turn ends.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tx.send(StreamEvent::Done(Finish::Stop)).await;
+        })
+    });
+    let request = turn("qwen3:14b");
+    let cpu = chats.live.cpu_check(&request);
+    assert!(cpu.is_some());
+    let end = run_turn(
+        runner,
+        chats.tx.clone(),
+        Turn {
+            pane: pane(1),
+            turn: 1,
+            waits: chats.waits.clone(),
+            external: None,
+            notes: None,
+            guard: SessionGuard::default(),
+            cpu,
+        },
+        request,
+        mpsc::channel(8),
+        None,
+        None,
+    )
+    .await;
+    let mut all = Vec::new();
+    while let Ok(tagged) = rx.try_recv() {
+        all.push(tagged.2);
+    }
+    assert_eq!(notices(&all).len(), 1, "{all:?}");
+    assert!(matches!(all.last(), Some(StreamEvent::Done(_))));
+    assert_eq!(end.written, Some("spawn_agent"));
+    assert!(end.answered);
 }

@@ -69,7 +69,15 @@ fn a_body_that_is_not_ps_is_ignored() {
 #[test]
 fn the_notice_is_fixed_text_with_the_model_and_the_share() {
     assert_eq!(
-        notice("qwen3:14b", 0),
-        "ollama runs qwen3:14b on CPU (0% GPU) though it fits the GPU; restart Ollama (systemctl restart ollama) if the GPU was not ready"
+        notice_for("qwen3:14b", 0, true),
+        "ollama runs qwen3:14b on CPU (0% GPU) though it fits the GPU; if no other program is using the GPU, restart Ollama (systemctl restart ollama)"
+    );
+}
+
+#[test]
+fn off_linux_the_notice_does_not_name_systemctl() {
+    assert_eq!(
+        notice_for("qwen3:14b", 40, false),
+        "ollama runs qwen3:14b on CPU (40% GPU) though it fits the GPU; if no other program is using the GPU, restart Ollama"
     );
 }

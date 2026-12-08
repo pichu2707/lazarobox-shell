@@ -630,6 +630,9 @@ pub(crate) fn in_session(
     }
 }
 
+/// The longest a turn's end waits for the CPU hint; a one-token reply may miss it.
+const CPU_HINT_WAIT: Duration = Duration::from_millis(200);
+
 /// One turn: runs the adapter, filters its events and forwards them tagged.
 /// The adapter future lives in this task, so dropping the task drops it.
 /// `events` is the turn's channel (the sender the adapter gets is a clone, and
@@ -654,7 +657,7 @@ async fn run_turn(
         cpu,
     } = turn;
     let mut cpu = cpu;
-    let mut check: Option<JoinHandle<Option<String>>> = None;
+    let mut check: Option<cpu_check::Running> = None;
     let mut request = request;
     // Stamped by `send` and `send_background`; unstamped is judged cloud.
     let cloud = request.cloud.unwrap_or(true);
@@ -685,7 +688,7 @@ async fn run_turn(
     let mut tail = Tail::default();
     let mut ingress = Ingress::new(cloud);
     loop {
-        let event = tokio::select! {
+        let (event, hint) = tokio::select! {
             _ = &mut run, if running => {
                 running = false;
                 // The adapter is done (or panicked). Closing the receiver
@@ -697,38 +700,51 @@ async fn run_turn(
             }
             line = async {
                 match check.as_mut() {
-                    Some(pending) => pending.await,
+                    Some(pending) => (&mut pending.0).await,
                     None => std::future::pending().await,
                 }
             }, if check.is_some() => {
                 check = None;
                 match line {
-                    Ok(Some(line)) => Some(StreamEvent::Notice(line)),
+                    Ok(Some(line)) => (Some(StreamEvent::Notice(line)), true),
                     _ => continue,
                 }
             }
-            event = rx.recv() => event,
+            event = rx.recv() => (event, false),
         };
-        let mut out = Vec::new();
+        // The bool marks the CPU hint: it is shown but never part of the
+        // answer, so the tail ignores it.
+        let mut out: Vec<(bool, StreamEvent)> = Vec::new();
         match event {
             Some(event) => {
                 // The model is loaded once it answers: ask Ollama then.
                 if matches!(event, StreamEvent::Delta(_) | StreamEvent::ThinkingDelta(_))
                     && let Some(cpu) = cpu.take()
                 {
-                    check = Some(tokio::spawn(cpu.run()));
+                    check = Some(cpu_check::Running::start(cpu));
                 }
-                // A hint still on its way goes before the end: the app drops
-                // what a finished turn says.
+                // A hint still on its way goes before the end, for a moment:
+                // the app drops what a finished turn says. A late one is
+                // dropped with the check, which frees the model's claim.
                 if matches!(event, StreamEvent::Done(_))
-                    && let Some(pending) = check.take()
-                    && let Ok(Some(line)) = pending.await
+                    && let Some(mut pending) = check.take()
+                    && let Ok(Ok(Some(line))) = timeout(CPU_HINT_WAIT, &mut pending.0).await
                 {
-                    out.extend(pipe.event(StreamEvent::Notice(line)));
+                    out.extend(
+                        pipe.event(StreamEvent::Notice(line))
+                            .into_iter()
+                            .map(|e| (true, e)),
+                    );
                 }
-                out.extend(pipe.event(event));
+                out.extend(pipe.event(event).into_iter().map(|e| (hint, e)));
             }
-            None => out = pipe.end_without_final(),
+            None => {
+                out = pipe
+                    .end_without_final()
+                    .into_iter()
+                    .map(|e| (hint, e))
+                    .collect()
+            }
         }
         let ended = pipe.is_over();
         // Once the app stops listening (lazarobox is quitting), the events
@@ -739,11 +755,18 @@ async fn run_turn(
         let out: Vec<_> = {
             let vault = guard::open(&guard);
             out.into_iter()
-                .flat_map(|event| ingress.event(&vault, event))
+                .flat_map(|(hint, event)| {
+                    ingress
+                        .event(&vault, event)
+                        .into_iter()
+                        .map(move |event| (hint, event))
+                })
                 .collect()
         };
-        for event in out {
-            tail.see(&event);
+        for (hint, event) in out {
+            if !hint {
+                tail.see(&event);
+            }
             if listening && app.send((pane, turn, event)).await.is_err() {
                 listening = false;
             }

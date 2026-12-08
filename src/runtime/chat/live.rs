@@ -39,6 +39,8 @@ struct State {
     machine: Machine,
     /// The Ollama models already checked for a CPU run this session.
     checked: HashSet<String>,
+    /// The Ollama models whose check is under way (one pane at a time).
+    claimed: HashSet<String>,
 }
 
 impl LiveServers {
@@ -54,6 +56,7 @@ impl LiveServers {
             local_only: false,
             machine: Machine::default(),
             checked: HashSet::new(),
+            claimed: HashSet::new(),
         })))
     }
 
@@ -220,14 +223,29 @@ impl LiveServers {
         let port = self.ports().port("ollama")?;
         let mut state = self.0.write().unwrap_or_else(PoisonError::into_inner);
         state.machine.vram?;
-        if !state.checked.insert(model.to_lowercase()) {
+        if state.checked.contains(&model) || !state.claimed.insert(model.clone()) {
             return None;
         }
         Some(CpuCheck {
+            live: self.clone(),
             port,
             model,
             machine: state.machine.clone(),
         })
+    }
+
+    /// The check of `model` read and parsed `/api/ps`: never again this session.
+    pub(super) fn mark_checked(&self, model: &str) {
+        let mut state = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        state.claimed.remove(model);
+        state.checked.insert(model.to_owned());
+    }
+
+    /// The check of `model` ended: another turn may check it unless it was
+    /// marked checked.
+    pub(super) fn release_claim(&self, model: &str) {
+        let mut state = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        state.claimed.remove(model);
     }
 
     /// Stops the managed server when it was unused for the idle time up to
@@ -368,5 +386,35 @@ mod tests {
         assert!(live.managed().is_none());
         assert!(live.manage(server("/m/a.gguf", 39281)).is_none());
         assert_eq!(live.ports().port("llamacpp"), Some(39281));
+    }
+
+    fn gpu_live() -> LiveServers {
+        let live = LiveServers::new(ServerPorts::every(11_434), None);
+        live.set_machine(Machine {
+            ram: Some(32_000_000_000),
+            vram: Some(16_000_000_000),
+            gpu_note: None,
+        });
+        live
+    }
+
+    #[test]
+    fn a_check_in_flight_blocks_a_second_one_for_the_model() {
+        let live = gpu_live();
+        let req = request("ollama", "qwen3:14b");
+        let first = live.cpu_check(&req);
+        assert!(first.is_some());
+        assert!(live.cpu_check(&req).is_none(), "one check at a time");
+        assert!(live.cpu_check(&request("ollama", "other:1b")).is_some());
+    }
+
+    #[test]
+    fn a_check_dropped_without_reading_ps_leaves_the_model_unchecked() {
+        let live = gpu_live();
+        let req = request("ollama", "qwen3:14b");
+        // A turn that errored, was cancelled or only called a tool never ran
+        // its check: the next turn may.
+        drop(live.cpu_check(&req));
+        assert!(live.cpu_check(&req).is_some());
     }
 }

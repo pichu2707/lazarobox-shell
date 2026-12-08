@@ -32,10 +32,27 @@ pub fn gpu_share(body: &[u8], model: &str, machine: &Machine) -> Option<u8> {
     Some(u8::try_from(u128::from(vram) * 100 / u128::from(size)).unwrap_or(0))
 }
 
+/// Whether `body` is a `/api/ps` reply (a `models` list), whatever it lists.
+pub fn is_ps(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .is_some_and(|list| list.get("models").is_some_and(Value::is_array))
+}
+
 /// The line shown once per model: fixed text, nothing of the conversation.
 pub fn notice(model: &str, gpu: u8) -> String {
+    notice_for(model, gpu, cfg!(target_os = "linux"))
+}
+
+/// [`notice`] for a given OS: only Linux names the `systemctl` command.
+pub fn notice_for(model: &str, gpu: u8, linux: bool) -> String {
+    let restart = if linux {
+        "restart Ollama (systemctl restart ollama)"
+    } else {
+        "restart Ollama"
+    };
     format!(
-        "ollama runs {model} on CPU ({gpu}% GPU) though it fits the GPU; restart Ollama (systemctl restart ollama) if the GPU was not ready"
+        "ollama runs {model} on CPU ({gpu}% GPU) though it fits the GPU; if no other program is using the GPU, {restart}"
     )
 }
 
