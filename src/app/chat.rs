@@ -450,11 +450,11 @@ impl App {
             return;
         }
         // The list and the cost view take keys only: a paste is not one.
-        if self.list_open(id)
-            || self.cost_open(id)
-            || self.applied_open(id)
-            || self.memory_panel_open(id)
-        {
+        if self.memory_panel_open(id) {
+            self.memory_paste(id, text);
+            return;
+        }
+        if self.list_open(id) || self.cost_open(id) || self.applied_open(id) {
             return;
         }
         if self.note_editor_open(id) {

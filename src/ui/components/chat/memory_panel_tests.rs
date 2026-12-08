@@ -164,7 +164,7 @@ fn last_line(chat: &ChatState, width: u16) -> String {
 fn the_keys_line_shows_pin_and_delete_even_at_40_columns() {
     let chat = chat_with(notes());
     let keys = last_line(&chat, 40);
-    for key in ["p pin", "d delete", "Esc"] {
+    for key in ["p pin", "c new", "d del", "x clean", "Esc"] {
         assert!(keys.contains(key), "{keys}");
     }
 }
@@ -241,4 +241,91 @@ fn a_long_expanded_note_can_be_read_to_its_end_in_a_narrow_pane() {
     }
     let end = text(&draw(&chat, 20, 6));
     assert!(end.contains("decision") && end.contains("word29"), "{end}");
+}
+
+#[test]
+fn the_editor_shows_what_is_typed_on_the_last_row_with_its_own_title() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    for c in "cuse Axum".chars() {
+        view.on_key(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let shown = text(&draw(&chat, 40, 8));
+    let rows: Vec<&str> = shown.lines().collect();
+    assert_eq!(rows[0], "New note · Enter saves · Esc cancels", "{shown}");
+    assert_eq!(rows[7], "> use Axum", "{shown}");
+}
+
+#[test]
+fn a_long_note_scrolls_in_the_editor_and_keeps_the_cursor_in_view() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    for c in format!("c{}END", "a".repeat(60)).chars() {
+        view.on_key(&KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let shown = text(&draw(&chat, 30, 6));
+    let last = shown.lines().last().unwrap();
+    assert!(
+        last.ends_with("END") && last.chars().count() <= 30,
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_keys_line_names_new_note_and_cleanup_at_every_width() {
+    let chat = chat_with(notes());
+    for (width, hint) in [
+        (40, "p pin · c new · d del · x clean · Esc"),
+        (
+            80,
+            "↑↓ · Enter open · p pin · c new · d delete · x clean · Esc",
+        ),
+    ] {
+        let shown = text(&draw(&chat, width, 8));
+        assert_eq!(shown.lines().last().unwrap(), hint, "{shown}");
+    }
+}
+
+#[test]
+fn snapshot_enter_on_an_empty_note_says_so_above_the_editor() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    for code in [KeyCode::Char('c'), KeyCode::Enter] {
+        view.on_key(&KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    let shown = text(&draw(&chat, 40, 6));
+    assert!(shown.contains("write the note first"), "{shown}");
+    insta::assert_snapshot!(shown);
+}
+
+#[test]
+fn the_cleanup_question_replaces_the_keys_line() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    view.on_key(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    let shown = text(&draw(&chat, 80, 6));
+    assert_eq!(
+        shown.lines().last().unwrap(),
+        "clean up duplicates and stale notes? y cleans, any key keeps",
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_empty_note_message_never_covers_a_list_row() {
+    let mut chat = chat_with(notes());
+    let view = chat.memory_panel_mut().expect("open");
+    for code in [KeyCode::Char('c'), KeyCode::Enter] {
+        view.on_key(&KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    // Three rows high: title, one list row, the editor. No free row, no message.
+    let short = text(&draw(&chat, 40, 3));
+    let rows: Vec<&str> = short.lines().collect();
+    assert!(rows[1].contains("Errors are typed"), "{short}");
+    assert!(!short.contains("write the note first"), "{short}");
+    // Four rows high there is one: the message, and the row above it intact.
+    let four = text(&draw(&chat, 40, 4));
+    let rows: Vec<&str> = four.lines().collect();
+    assert!(rows[1].contains("Errors are typed"), "{four}");
+    assert_eq!(rows[2], "write the note first", "{four}");
 }

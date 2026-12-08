@@ -7,8 +7,9 @@ use std::cell::Cell;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{cost_view::CLOSE_FIRST, wrap::wrap_words};
+use super::{composer::Composer, cost_view::CLOSE_FIRST, wrap::wrap_words};
 use crate::core::ai::memory::local::{
+    note::TEXT_CAP,
     screen::{FLAG_INSTRUCTION, Loaded},
     why::age,
 };
@@ -27,6 +28,11 @@ pub const NOTHING_SELECTED: &str = "no note to pin";
 pub const ALREADY_DELETING: &str = "this note is already being deleted";
 /// What `d` says with no note to act on.
 pub const NOTHING_TO_DELETE: &str = "no note to delete";
+/// What Enter says on an empty note.
+pub const EMPTY_NOTE: &str = "write the note first";
+/// The most characters the editor holds: past the note cap, so a long paste is
+/// cut to the cap with its visible line instead of being dropped silently.
+const DRAFT_CAP: usize = 2 * TEXT_CAP;
 /// The least columns of a note's head the delete prompt keeps before it drops
 /// the short id.
 const MIN_HEAD: usize = 8;
@@ -51,6 +57,15 @@ pub struct NoteRow {
     age: String,
 }
 
+/// What a rebuilt panel takes over from the one it replaces: the note being
+/// written and the questions waiting for a key.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Carry {
+    draft: Option<Composer>,
+    confirm: Option<String>,
+    confirm_clean: bool,
+}
+
 /// What a key asks of the app.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MemoryKey {
@@ -65,6 +80,14 @@ pub enum MemoryKey {
     Delete(String),
     /// The user declined to delete: the note stays.
     Kept,
+    /// The user wrote a note and pressed Enter: its text, still to be checked.
+    Create(String),
+    /// The user left the editor without a note.
+    Dropped,
+    /// Remove the duplicate and stale notes: the user confirmed.
+    Cleanup,
+    /// The user declined the cleanup.
+    CleanupDeclined,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -78,10 +101,14 @@ pub struct MemoryView {
     note: Option<&'static str>,
     /// The note a `d` asked about, until the next key answers.
     confirm: Option<String>,
+    /// A cleanup was asked and waits for its `y`.
+    confirm_clean: bool,
     /// Notes whose delete was sent and has not been answered.
     deleting: Vec<String>,
     /// What the list says when it has no row.
     empty: &'static str,
+    /// The note being written, while the editor is open.
+    draft: Option<Composer>,
 }
 
 /// `text` cut to `room` columns of display width, ending in `…` when cut.
@@ -139,12 +166,23 @@ impl MemoryView {
             confirm: None,
             deleting: Vec::new(),
             empty: NO_NOTES,
+            draft: None,
+            confirm_clean: false,
         }
     }
 
     /// The id of the selected note.
     pub fn selected_id(&self) -> Option<&str> {
         self.rows.get(self.selected).map(|r| r.id.as_str())
+    }
+
+    /// What a rebuilt panel keeps of this one.
+    pub fn carry(&self) -> Carry {
+        Carry {
+            draft: self.draft.clone(),
+            confirm: self.confirm.clone(),
+            confirm_clean: self.confirm_clean,
+        }
     }
 
     /// The notes whose delete has not been answered.
@@ -155,11 +193,17 @@ impl MemoryView {
     /// Puts a rebuilt panel back where it was: on the note `id` when it is
     /// still listed, else on the row at `index` (the neighbour of a deleted
     /// note), kept inside the list.
-    pub fn restore(&mut self, id: Option<&str>, index: usize, deleting: Vec<String>) {
+    pub fn restore(&mut self, id: Option<&str>, index: usize, deleting: Vec<String>, carry: Carry) {
         self.selected = id
             .and_then(|id| self.rows.iter().position(|r| r.id == id))
             .unwrap_or_else(|| index.min(self.rows.len().saturating_sub(1)));
         self.deleting = deleting;
+        self.draft = carry.draft;
+        self.confirm_clean = carry.confirm_clean;
+        // A question about a note that is gone has nothing to ask.
+        self.confirm = carry
+            .confirm
+            .filter(|id| self.rows.iter().any(|r| r.id == *id));
     }
 
     /// No delete is on its way any more (the thread failed as a whole).
@@ -175,6 +219,9 @@ impl MemoryView {
     /// The question of a pending delete in at most `width` columns, naming
     /// the note by the head of its text.
     pub fn confirm_prompt(&self, width: usize) -> Option<String> {
+        if self.confirm_clean {
+            return Some("clean up duplicates and stale notes? y cleans, any key keeps".to_owned());
+        }
         let id = self.confirm.as_deref()?;
         let row = self.rows.iter().find(|r| r.id == id)?;
         let (front, tail) = ("delete \"", "\"? y deletes, any key keeps");
@@ -202,6 +249,19 @@ impl MemoryView {
         self.expanded.is_some()
     }
 
+    /// Pasted text goes into the editor, when it is open.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.paste(text);
+            self.note = None;
+        }
+    }
+
+    /// The note being written, while the editor is open.
+    pub fn draft(&self) -> Option<&Composer> {
+        self.draft.as_ref()
+    }
+
     pub fn rows(&self) -> &[NoteRow] {
         &self.rows
     }
@@ -216,6 +276,9 @@ impl MemoryView {
     }
 
     pub fn title(&self) -> String {
+        if self.draft.is_some() {
+            return "New note · Enter saves · Esc cancels".to_owned();
+        }
         match self.rows.len() {
             0 => "Project memory".to_owned(),
             1 => "Project memory · 1 note".to_owned(),
@@ -295,6 +358,19 @@ impl MemoryView {
     /// A key on the panel.
     pub fn on_key(&mut self, key: &KeyEvent) -> MemoryKey {
         self.note = None;
+        if self.draft.is_some() {
+            return self.on_draft_key(key);
+        }
+        if self.confirm_clean {
+            self.confirm_clean = false;
+            let yes =
+                key.code == KeyCode::Char('y') && !key.modifiers.contains(KeyModifiers::CONTROL);
+            return if yes {
+                MemoryKey::Cleanup
+            } else {
+                MemoryKey::CleanupDeclined
+            };
+        }
         if let Some(id) = self.confirm.take() {
             // Only a plain `y` deletes; anything else, even Esc, keeps the
             // note and does nothing more.
@@ -327,6 +403,8 @@ impl MemoryView {
                     None => Some(self.selected),
                 };
             }
+            KeyCode::Char('c') => self.draft = Some(Composer::with_cap(DRAFT_CAP)),
+            KeyCode::Char('x') => self.confirm_clean = true,
             KeyCode::Char('p') => match self.rows.get(self.selected) {
                 Some(row) => {
                     return MemoryKey::Pin {
@@ -343,6 +421,40 @@ impl MemoryView {
                 }
                 None => self.note = Some(NOTHING_TO_DELETE),
             },
+            _ => {}
+        }
+        MemoryKey::Handled
+    }
+
+    /// A key in the editor: letters are text, Enter creates, Esc drops.
+    fn on_draft_key(&mut self, key: &KeyEvent) -> MemoryKey {
+        let Some(draft) = self.draft.as_mut() else {
+            return MemoryKey::Handled;
+        };
+        // AltGr arrives as Ctrl+Alt: that is a typed character, not a chord.
+        let mods = key.modifiers;
+        let plain = mods.contains(KeyModifiers::CONTROL) == mods.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => {
+                self.draft = None;
+                return MemoryKey::Dropped;
+            }
+            KeyCode::Enter if draft.text().trim().is_empty() => self.note = Some(EMPTY_NOTE),
+            KeyCode::Enter => {
+                let text = draft.take();
+                self.draft = None;
+                return MemoryKey::Create(text);
+            }
+            KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) && !plain => {
+                self.note = Some(CLOSE_FIRST);
+            }
+            KeyCode::Char(c) if plain => draft.insert(c),
+            KeyCode::Backspace => draft.backspace(),
+            KeyCode::Delete => draft.delete(),
+            KeyCode::Left => draft.left(),
+            KeyCode::Right => draft.right(),
+            KeyCode::Home => draft.home(),
+            KeyCode::End => draft.end(),
             _ => {}
         }
         MemoryKey::Handled

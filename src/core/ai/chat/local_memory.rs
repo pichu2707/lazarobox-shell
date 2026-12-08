@@ -17,8 +17,10 @@ use super::{
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
+        note::LocalNote,
         port::Change,
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
+        screen::screen_loaded,
         why::{self, Skipped},
     },
 };
@@ -83,6 +85,23 @@ impl ChatState {
         self.refresh_memory_panel(now, Some(id));
     }
 
+    /// A cleanup removed `ids`: this chat forgets them, like a delete.
+    pub fn apply_local_removed(&mut self, ids: &[String], now: i64) {
+        self.memory
+            .local_notes
+            .retain(|l| !ids.contains(&l.note.id));
+        self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, None);
+    }
+
+    /// A note the user wrote was saved: this chat holds it from now on,
+    /// screened like a loaded one.
+    pub fn add_local_note(&mut self, note: LocalNote, now: i64) {
+        self.memory.local_notes.push(screen_loaded(note));
+        self.memory.local.forget_refs();
+        self.refresh_memory_panel(now, None);
+    }
+
     /// Draws an open panel again over the notes the chat holds, on the same
     /// note (or the same row, when it is gone) and with the same deletes on
     /// their way, except `answered`.
@@ -94,12 +113,13 @@ impl ChatState {
                 view.selected_id().map(str::to_owned),
                 view.selected(),
                 deleting,
+                view.carry(),
             )
         });
-        if let Some((selected, index, deleting)) = kept {
+        if let Some((selected, index, deleting, carry)) = kept {
             self.open_memory_panel(now);
             if let Some(view) = self.memory_panel.as_mut() {
-                view.restore(selected.as_deref(), index, deleting);
+                view.restore(selected.as_deref(), index, deleting, carry);
             }
         }
     }

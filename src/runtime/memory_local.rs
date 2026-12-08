@@ -11,7 +11,7 @@ use std::{
         io::AsRawFd,
     },
     panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc,
@@ -27,9 +27,10 @@ use crate::core::{
     ai::memory::local::{
         NOTES_DIR, STORE_DIR,
         area::area_of,
+        cleanup,
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
-        note::{LocalNote, NewNote, Unreadable},
+        note::{LocalNote, NewNote, Origin, Unreadable},
         port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Root},
     },
     layout::PaneId,
@@ -143,12 +144,13 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
     match cmd {
         LocalCmd::Load { pane, epoch, cwd } => load(data, home, pane, epoch, &cwd),
         LocalCmd::Save { pane, root, note } => match save(data, &root, note) {
-            Ok((id, cut, gitignore, notice)) => LocalReply::Saved {
+            Ok((id, cut, gitignore, notice, note)) => LocalReply::Saved {
                 pane,
                 id,
                 cut,
                 gitignore,
                 notice,
+                note,
             },
             Err(failure) => LocalReply::Failed { pane, failure },
         },
@@ -169,6 +171,15 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
         ),
         LocalCmd::Delete { pane, root, id } => act_on(data, pane, &root, id, Change::Deleted),
+        LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
+            Ok((removed, notice)) => LocalReply::Cleaned {
+                pane,
+                store: root.store,
+                removed,
+                notice,
+            },
+            Err(reason) => LocalReply::CleanFailed { pane, reason },
+        },
     }
 }
 
@@ -314,7 +325,13 @@ fn smallest_names(entries: impl Iterator<Item = PathBuf>) -> (Vec<PathBuf>, usiz
 
 /// What a save made: the note id, whether the text was cut, the `.gitignore`
 /// outcome and a notice.
-type Saved = (String, bool, Option<GitignoreOutcome>, Option<String>);
+type Saved = (
+    String,
+    bool,
+    Option<GitignoreOutcome>,
+    Option<String>,
+    Option<LocalNote>,
+);
 
 /// Refuses a store whose `.lzr`, `memory` or `notes` folder is a link: what
 /// is read or written through it would not be in the repository.
@@ -352,7 +369,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let cut = new.cut;
+    let (cut, user) = (new.cut, new.origin == Origin::User);
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let id = ledger::note_id(&machine, nanos, counter, &new.text);
     let old = new
@@ -382,6 +399,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         cut,
         created.then(|| gitignore::ensure(&root.store)),
         notice,
+        user.then_some(note),
     ))
 }
 
@@ -481,6 +499,133 @@ fn change_note(
         );
     }
     Ok(None)
+}
+
+/// Removes the duplicate and stale notes of this machine (D10), under the
+/// same lock, ledger and path rules as a delete: only a note the ledger
+/// vouches for, in a file named by its own id, is touched. Returns the ids
+/// removed and a notice for what could not be finished.
+fn clean_up(
+    data: Option<&Path>,
+    home: Option<&Path>,
+    root: &Root,
+    cwd: &str,
+) -> Result<(Vec<String>, Option<String>), String> {
+    let data = data.ok_or("private data folder unavailable")?;
+    let io = |e: io::Error| e.to_string();
+    private_dir(&data.join("memory")).map_err(io)?;
+    let _lock = lock(&data.join("memory.lock")).map_err(io)?;
+    let ledger_file = ledger_path(data, &root.store);
+    let mut ledger = read_ledger(&ledger_file)
+        .map_err(|_| "the private ledger is damaged or newer; it was left as it is")?;
+    let (files, seen) = note_files(&root.store).map_err(io)?;
+    let checked = files.len();
+    let mine: Vec<(PathBuf, LocalNote)> = files
+        .into_iter()
+        .filter(|file| fs::symlink_metadata(file).is_ok_and(|m| m.is_file()))
+        .filter_map(|file| {
+            let note = LocalNote::parse(&read_regular(&file, NOTE_CAP).ok()?).ok()?;
+            let named = file.file_stem().is_some_and(|s| *s == *note.id);
+            (named && ledger.is_local(&note)).then_some((file, note))
+        })
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let notes: Vec<LocalNote> = mine.iter().map(|(_, note)| note.clone()).collect();
+    // A path is gone only where it is gone under the store and under the work
+    // root of the chat (a linked worktree or a sparse checkout may hold it).
+    let mut roots = vec![root.store.clone()];
+    if let Some((_, work)) = workspace::memory_root(Path::new(cwd), home)
+        && work != root.store
+    {
+        roots.push(work);
+    }
+    let partial = checkout_is_partial(&root.store);
+    let gone = |path: &str| !partial && roots.iter().all(|r| definitely_gone(r, path));
+    let doomed: Vec<String> = cleanup::plan(&notes, now, &gone)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let (mut removed, mut stuck) = (Vec::new(), 0);
+    for (file, note) in mine.iter().filter(|(_, n)| doomed.contains(&n.id)) {
+        match fs::remove_file(file) {
+            Ok(()) => removed.push(note.id.clone()),
+            Err(_) => stuck += 1,
+        }
+    }
+    let mut notice = Vec::new();
+    if seen > checked {
+        notice.push(format!("only the first {checked} notes were checked"));
+    }
+    if partial {
+        notice.push("stale notes kept: sparse checkout or several worktrees".to_owned());
+    }
+    if stuck > 0 {
+        notice.push(format!("{stuck} could not be removed"));
+    }
+    if !removed.is_empty() {
+        removed.iter().for_each(|id| drop(ledger.own.remove(id)));
+        if write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).is_err() {
+            notice.push("their ledger entries could not be removed".to_owned());
+        }
+    }
+    Ok((removed, (!notice.is_empty()).then(|| notice.join("; "))))
+}
+
+/// Whether a folder missing from this checkout may still be there in another:
+/// a sparse checkout leaves folders out, and a note may come from a linked
+/// worktree on another branch. Anything unreadable counts as yes: the stale
+/// rule then stays off.
+fn checkout_is_partial(store: &Path) -> bool {
+    let git = store.join(".git");
+    if !fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
+        return true;
+    }
+    let unsure = |e: &io::Error| e.kind() != ErrorKind::NotFound;
+    let worktrees = match fs::read_dir(git.join("worktrees")) {
+        Ok(mut dir) => dir.next().is_some(),
+        Err(e) => unsure(&e),
+    };
+    let sparse_file = match read_regular(&git.join("info/sparse-checkout"), 1 << 20) {
+        Ok(bytes) => bytes.iter().any(|b| !b.is_ascii_whitespace()),
+        Err(ReadError::Missing) => false,
+        Err(_) => true,
+    };
+    let sparse_config = match read_regular(&git.join("config"), 1 << 20) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).lines().any(|line| {
+            let line: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+            line.eq_ignore_ascii_case("sparsecheckout=true")
+        }),
+        Err(ReadError::Missing) => false,
+        Err(_) => true,
+    };
+    worktrees || sparse_file || sparse_config
+}
+
+/// Whether `path` (relative to `root`) is certainly not there: every step of
+/// the walk from `root` is a real folder until one says `NotFound`. A link, a
+/// permission or IO error, a file where a folder should be, or a path that
+/// does not stay inside `root` is unsure, which counts as not gone. A delete
+/// rests on this, so it never takes "cannot tell" for "gone".
+fn definitely_gone(root: &Path, path: &str) -> bool {
+    let parts: Vec<Component> = Path::new(path)
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    if parts.is_empty() || !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+        return false;
+    }
+    let mut at = root.to_owned();
+    for part in parts {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return true,
+            Ok(meta) if meta.is_dir() => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The note of this machine under `topic`, if one was saved: the upsert key.
@@ -1696,6 +1841,305 @@ mod tests {
             (&before.text, &before.topic, before.created, before.updated)
         );
         assert!(after.pinned);
+    }
+
+    // ---- cleanup (S2b) ------------------------------------------------------
+
+    fn clean(rig: &Rig) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Cleanup {
+                pane: PANE,
+                root: rig.root(),
+                cwd: rig.repo.to_string_lossy().into_owned(),
+            },
+        )
+    }
+
+    fn removed(reply: LocalReply) -> Vec<String> {
+        match reply {
+            LocalReply::Cleaned { mut removed, .. } => {
+                removed.sort();
+                removed
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn old_in(rig: &Rig, id: &str, area: &str) {
+        edit_note(rig, id, true, |n| {
+            (n.updated, n.area, n.origin) = (1, area.to_owned(), Origin::Model)
+        });
+    }
+
+    #[test]
+    fn a_cleanup_removes_duplicates_and_stale_notes_and_nothing_else() {
+        let rig = Rig::new();
+        let (first, newest) = (saved_id(&rig, "use Axum"), saved_id(&rig, "use Axum"));
+        edit_note(&rig, &first, true, |n| n.origin = Origin::Model);
+        edit_note(&rig, &newest, true, |n| n.origin = Origin::Model);
+        edit_note(&rig, &first, true, |n| n.updated = 1);
+        let stale = saved_id(&rig, "old thing");
+        old_in(&rig, &stale, "gone");
+        let pinned = saved_id(&rig, "old pinned");
+        old_in(&rig, &pinned, "gone");
+        edit_note(&rig, &pinned, true, |n| n.pinned = true);
+        let there = saved_id(&rig, "old but area is there");
+        old_in(&rig, &there, "frontend");
+        let fresh = saved_id(&rig, "fresh");
+        let hand = saved_id(&rig, "edited by hand");
+        old_in(&rig, &hand, "gone");
+        edit_note(&rig, &hand, false, |n| n.text = "edited".to_owned());
+        let reply = clean(&rig);
+        let mut want = vec![first.clone(), stale.clone()];
+        want.sort();
+        assert_eq!(removed(reply.clone()), want);
+        assert_eq!(reply.lines(), ["memory cleanup: removed 2 notes"]);
+        for gone in [&first, &stale] {
+            assert!(!rig.notes_dir().join(format!("{gone}.json")).exists());
+        }
+        for kept in [&newest, &pinned, &there, &fresh, &hand] {
+            assert!(rig.notes_dir().join(format!("{kept}.json")).exists());
+        }
+        let ledger = fs::read_to_string(rig.ledger_file()).unwrap();
+        assert!(
+            !ledger.contains(&stale) && ledger.contains(&pinned),
+            "{ledger}"
+        );
+        let (notes, foreign) = loaded_notes(&rig);
+        assert_eq!((notes.len(), foreign), (4, 1));
+    }
+
+    #[test]
+    fn a_cleanup_with_nothing_to_remove_still_answers() {
+        let rig = Rig::new();
+        saved_id(&rig, "fresh");
+        let reply = clean(&rig);
+        assert_eq!(reply.lines(), ["memory cleanup: removed 0 notes"]);
+        assert_eq!(removed(reply), Vec::<String>::new());
+        assert_eq!(rig.counts(), (1, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_cleanup_with_no_store_yet_removes_nothing() {
+        let rig = Rig::new();
+        assert!(removed(clean(&rig)).is_empty());
+        assert!(
+            !rig.repo.join(".lzr").exists(),
+            "a cleanup never makes the store"
+        );
+    }
+
+    #[test]
+    fn a_damaged_ledger_stops_a_cleanup_and_is_left_as_it_is() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "gone");
+        fs::write(rig.ledger_file(), "{ not json").unwrap();
+        let reply = clean(&rig);
+        assert!(
+            matches!(&reply, LocalReply::CleanFailed { reason, .. } if reason.contains("ledger")),
+            "{reply:?}"
+        );
+        assert!(reply.lines()[0].starts_with("memory: cleanup failed ("));
+        assert!(rig.notes_dir().join(format!("{id}.json")).exists());
+        assert_eq!(fs::read_to_string(rig.ledger_file()).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_copy_of_a_note_under_another_file_name_is_not_removed_by_a_cleanup() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "gone");
+        let copy = rig.notes_dir().join("copy.json");
+        fs::copy(rig.notes_dir().join(format!("{id}.json")), &copy).unwrap();
+        assert_eq!(removed(clean(&rig)), [id]);
+        assert!(copy.exists());
+    }
+
+    fn clean_in(rig: &Rig, cwd: &Path) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Cleanup {
+                pane: PANE,
+                root: rig.root(),
+                cwd: cwd.to_string_lossy().into_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_path_is_gone_only_when_every_step_says_not_found() {
+        let rig = Rig::new();
+        let root = &rig.repo;
+        fs::create_dir_all(root.join("real/dir")).unwrap();
+        fs::write(root.join("real/file"), "").unwrap();
+        assert!(definitely_gone(root, "missing/x.rs"));
+        assert!(definitely_gone(root, "real/nope.rs"));
+        assert!(!definitely_gone(root, "real/dir"), "it is there");
+        assert!(
+            !definitely_gone(root, "real/file/below"),
+            "a file is no folder: unsure"
+        );
+        assert!(!definitely_gone(root, ".."), "outside the root: unsure");
+        assert!(!definitely_gone(root, "/etc"), "absolute: unsure");
+        assert!(!definitely_gone(root, ""), "nothing named: unsure");
+    }
+
+    #[test]
+    fn a_link_makes_a_path_unsure() {
+        let rig = Rig::new();
+        let out = rig._tmp.path().join("outside");
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, rig.repo.join("link")).unwrap();
+        assert!(!definitely_gone(&rig.repo, "link"));
+        assert!(
+            !definitely_gone(&rig.repo, "link/missing.rs"),
+            "below a link"
+        );
+        std::os::unix::fs::symlink("nowhere", rig.repo.join("dangling")).unwrap();
+        assert!(!definitely_gone(&rig.repo, "dangling"));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_makes_a_path_unsure() {
+        if is_root() {
+            return;
+        }
+        let rig = Rig::new();
+        let locked = rig.repo.join("locked");
+        fs::create_dir_all(locked.join("in")).unwrap();
+        with_mode(&locked, 0o000, || {
+            assert!(!definitely_gone(&rig.repo, "locked/in/x.rs"));
+        });
+    }
+
+    #[test]
+    fn an_old_note_whose_area_is_a_link_out_of_the_project_is_kept() {
+        let rig = Rig::new();
+        let out = rig._tmp.path().join("outside");
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, rig.repo.join("shared")).unwrap();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "shared");
+        assert!(removed(clean(&rig)).is_empty());
+    }
+
+    #[test]
+    fn a_path_that_exists_only_in_the_work_root_keeps_the_note() {
+        let rig = Rig::new();
+        let wt = rig.linked_worktree();
+        fs::write(wt.join("a/only_here.rs"), "").unwrap();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "a");
+        edit_note(&rig, &id, true, |n| {
+            n.refs = vec!["a/only_here.rs".to_owned()]
+        });
+        assert!(removed(clean_in(&rig, &wt.join("a"))).is_empty());
+        // With a worktree around, the stale rule is off altogether.
+        assert!(removed(clean(&rig)).is_empty());
+    }
+
+    const KEPT: &str =
+        "memory cleanup: removed 1 note (stale notes kept: sparse checkout or several worktrees)";
+
+    /// An old note on a folder that is not there, and a duplicate pair.
+    fn stale_and_duplicates(rig: &Rig) -> String {
+        let id = saved_id(rig, "old");
+        old_in(rig, &id, "gone");
+        for _ in 0..2 {
+            let dup = saved_id(rig, "same");
+            edit_note(rig, &dup, true, |n| n.origin = Origin::Model);
+        }
+        id
+    }
+
+    #[test]
+    fn a_sparse_checkout_turns_the_stale_rule_off_but_not_the_duplicates() {
+        for (file, text) in [
+            ("config", "[core]\n\tsparseCheckout = true\n"),
+            ("info/sparse-checkout", "/src/\n"),
+        ] {
+            let rig = Rig::new();
+            let id = stale_and_duplicates(&rig);
+            let at = rig.repo.join(".git").join(file);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, text).unwrap();
+            let reply = clean(&rig);
+            assert_eq!(reply.lines(), [KEPT], "{file}");
+            assert!(
+                rig.notes_dir().join(format!("{id}.json")).exists(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn linked_worktrees_turn_the_stale_rule_off_but_not_the_duplicates() {
+        let rig = Rig::new();
+        let id = stale_and_duplicates(&rig);
+        rig.linked_worktree();
+        assert_eq!(clean(&rig).lines(), [KEPT]);
+        assert!(rig.notes_dir().join(format!("{id}.json")).exists());
+    }
+
+    #[test]
+    fn an_empty_sparse_file_or_a_false_setting_changes_nothing() {
+        let rig = Rig::new();
+        let id = stale_and_duplicates(&rig);
+        fs::create_dir_all(rig.repo.join(".git/info")).unwrap();
+        fs::write(rig.repo.join(".git/info/sparse-checkout"), "").unwrap();
+        fs::write(
+            rig.repo.join(".git/config"),
+            "[core]\n\tsparseCheckout = false\n",
+        )
+        .unwrap();
+        fs::create_dir_all(rig.repo.join(".git/worktrees")).unwrap();
+        assert_eq!(clean(&rig).lines(), ["memory cleanup: removed 2 notes"]);
+        assert!(!rig.notes_dir().join(format!("{id}.json")).exists());
+    }
+
+    #[test]
+    fn user_notes_are_never_stale_and_win_a_duplicate_group() {
+        let rig = Rig::new();
+        let mine = saved_id(&rig, "mine");
+        old_in(&rig, &mine, "gone");
+        edit_note(&rig, &mine, true, |n| n.origin = Origin::User);
+        let (a, b) = (saved_id(&rig, "same"), saved_id(&rig, "same"));
+        edit_note(&rig, &a, true, |n| n.updated = 1);
+        edit_note(&rig, &b, true, |n| n.origin = Origin::Model);
+        assert_eq!(removed(clean(&rig)), [b]);
+        assert!(rig.notes_dir().join(format!("{mine}.json")).exists());
+        assert!(rig.notes_dir().join(format!("{a}.json")).exists());
+    }
+
+    #[test]
+    fn a_capped_listing_says_how_many_notes_were_checked() {
+        let rig = Rig::new();
+        rig.save("one");
+        let notes = rig.notes_dir();
+        for i in 0..=MAX_NOTES {
+            fs::write(notes.join(format!("z{i:05}.json")), "{").unwrap();
+        }
+        let line = clean(&rig).lines().remove(0);
+        assert_eq!(
+            line,
+            format!(
+                "memory cleanup: removed 0 notes (only the first {MAX_NOTES} notes were checked)"
+            )
+        );
+    }
+
+    #[test]
+    fn a_ref_that_exists_keeps_an_old_note() {
+        let rig = Rig::new();
+        let id = saved_id(&rig, "old");
+        old_in(&rig, &id, "gone");
+        fs::write(rig.repo.join("kept.rs"), "").unwrap();
+        edit_note(&rig, &id, true, |n| n.refs = vec!["kept.rs".to_owned()]);
+        assert!(removed(clean(&rig)).is_empty());
     }
 
     /// Runs `body` with `dir` made read-only (`mode`), then restores it.
