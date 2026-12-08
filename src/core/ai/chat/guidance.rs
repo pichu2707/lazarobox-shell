@@ -1,7 +1,10 @@
 //! The text a chat pane shows when its engine cannot be used yet.
 
 use super::{adapters, engine::Availability, wrap::wrap_words};
-use crate::core::ai::orchestra::steps::{Gate, Step};
+use crate::core::ai::{
+    orchestra::steps::{Gate, Step},
+    picker::MANAGED_MARK,
+};
 
 /// The rows `text` takes above the composer in a transcript area `width`
 /// wide and `height` high: its wrapped lines, never more than the area has.
@@ -122,6 +125,16 @@ pub fn guidance(availability: &Availability) -> Option<String> {
              pick a local engine in the menu (Ctrl+Space m)"
         ),
         Availability::Checking => "checking engines…".to_owned(),
+        // Installed, stopped, and no single local file to start: refreshing
+        // cannot help, picking a model lazarobox starts can.
+        Availability::Undetected { engine, status }
+            if engine == "llamacpp" && status == "not running" =>
+        {
+            format!(
+                "{engine}: llama-server is not running; in Ctrl+Space m, Models, pick a model \
+                 marked \"{MANAGED_MARK}\" and save"
+            )
+        }
         Availability::Undetected { engine, status } => format!(
             "{engine}: {status}; start or install it, then refresh from the menu \
              (Ctrl+Space m, then r)"
@@ -364,6 +377,34 @@ mod tests {
         );
         assert!(text.contains("start or install"), "{text}");
         assert!(text.contains("refresh") && text.contains('r'), "{text}");
+    }
+
+    #[test]
+    fn a_stopped_llama_server_points_to_the_models_pick_not_to_install_or_refresh() {
+        let text = guidance(&Availability::Undetected {
+            engine: s("llamacpp"),
+            status: s("not running"),
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "llamacpp: llama-server is not running; in Ctrl+Space m, Models, pick a model \
+             marked \"lazarobox starts it\" and save"
+        );
+        assert!(
+            !text.contains("install") && !text.contains("refresh"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_missing_llama_server_keeps_the_install_hint() {
+        let text = guidance(&Availability::Undetected {
+            engine: s("llamacpp"),
+            status: s("not installed"),
+        })
+        .unwrap();
+        assert!(text.contains("start or install it"), "{text}");
     }
 
     #[test]
