@@ -3883,9 +3883,13 @@ impl App {
         let Some(&(_, old)) = tiling.panes.iter().find(|(pane, _)| *pane == id) else {
             return Vec::new();
         };
-        self.end_closing(&[id]);
         let number = self.tabs[t].tree.leaves().iter().position(|p| *p == id);
-        let effects = match self.tabs[t].tree.remove(id) {
+        let removal = self.tabs[t].tree.remove(id);
+        // A pane the tree did not hold is not closing: nothing is cancelled.
+        if !matches!(removal, Removal::NotFound) {
+            self.end_closing(&[id]);
+        }
+        let effects = match removal {
             Removal::NotFound => return Vec::new(),
             Removal::WasLast if self.tabs.len() == 1 => return self.quit_effects(),
             Removal::WasLast => self.drop_tab(t),

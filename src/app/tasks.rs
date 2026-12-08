@@ -412,9 +412,6 @@ impl App {
                 (board.focus.take(), board.recording.take())
             })
             .unwrap_or_default();
-        let landed = (!matches!(reply, TasksReply::Loaded(_)))
-            .then(|| self.tasks.as_mut().and_then(Board::land))
-            .flatten();
         let after = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
@@ -438,6 +435,10 @@ impl App {
             ),
             (mark, _) => (mark, None),
         };
+        // The launch waits while its mark is retried; any other end lands it.
+        let mut landed = (!matches!(reply, TasksReply::Loaded(_)) && retry.is_none())
+            .then(|| self.tasks.as_mut().and_then(Board::land))
+            .flatten();
         let line = match reply {
             TasksReply::NoRepo => {
                 if mine {
@@ -485,8 +486,22 @@ impl App {
                 Some(line)
             }
         };
+        let mut line = line;
+        let mut retried_gone = None;
         if let Some((mark, disk)) = retry {
-            effects.extend(self.mark_doing(mark, disk.clone()));
+            let id = mark.id;
+            let sent = self.mark_doing(mark, disk.clone());
+            if sent.is_empty() {
+                // Nothing to wait for: the launch lands now.
+                landed = self.tasks.as_mut().and_then(Board::land);
+                retried_gone = Some(id);
+            } else {
+                line = Some(format!(
+                    "tasks: #{} changed on disk; marking it doing again",
+                    id.0
+                ));
+            }
+            effects.extend(sent);
         }
         // A save that did not happen leaves a worktree nobody recorded.
         let lost = matches!(reply, TasksReply::Conflict(_) | TasksReply::Failed(_));
@@ -500,6 +515,14 @@ impl App {
                 "tasks: the agent opened but #{} was not marked doing{disk}",
                 mark.id.0
             )
+        });
+        let unmarked = unmarked.or_else(|| {
+            retried_gone.map(|id| {
+                format!(
+                    "tasks: the agent opened but #{} was not marked doing (it is gone)",
+                    id.0
+                )
+            })
         });
         let line = if lost {
             unrecorded.or(unmarked).or(line)

@@ -101,8 +101,15 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
             tree.display()
         )
     };
-    if fs::canonicalize(tree).ok().as_ref() != Some(tree) {
-        return Err(gone());
+    match fs::canonicalize(tree) {
+        Ok(real) if real == *tree => {}
+        Ok(_) => {
+            return Err(format!(
+                "the worktree {} is not the recorded folder (paths differ after resolving links)",
+                tree.display()
+            ));
+        }
+        Err(_) => return Err(gone()),
     }
     match folder::probe(env, tree) {
         Ok(p) if p.verdict == Verdict::Concrete && p.path == *tree => {}
@@ -111,7 +118,12 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
     let missing = || format!("{} is not on the PATH", guard.name);
     let bin = find_on_path(guard.name, path).ok_or_else(missing)?;
     let real = fs::canonicalize(&bin).map_err(|_| missing())?;
-    let repo = fs::canonicalize(&guard.repo).unwrap_or_else(|_| guard.repo.clone());
+    // The board may be open on a subfolder or in a linked worktree: the repo
+    // is the main checkout it belongs to.
+    let repo = workspace::memory_root(&guard.repo, None).map(|(store, _)| store);
+    let repo = repo
+        .or_else(|| fs::canonicalize(&guard.repo).ok())
+        .unwrap_or_else(|| guard.repo.clone());
     if !real.is_file() {
         return Err(missing());
     }
@@ -859,5 +871,51 @@ pub(crate) mod tests {
         // A file, not a folder.
         script(&root.join("home/app-task-3-c"));
         assert!(vet(&root.join("home/app-task-3-c")).is_err());
+    }
+
+    // S1 (re-review): the repo the agent must not live in is the repo root
+    // the board's folder belongs to, not the folder the board opened on.
+    #[test]
+    fn an_agent_in_the_repo_is_refused_when_the_board_opened_on_a_subfolder() {
+        let (_dir, env, spec, root) = vet_rig();
+        fs::create_dir_all(root.join("home/app/.git")).unwrap();
+        fs::create_dir_all(root.join("home/app/sub")).unwrap();
+        fs::create_dir_all(root.join("home/app/bin-agent")).unwrap();
+        script(&root.join("home/app/bin-agent/claude"));
+        let spec = SpawnSpec {
+            guard: Some(launch::AgentGuard {
+                name: "claude",
+                repo: root.join("home/app/sub"),
+            }),
+            ..spec
+        };
+        let path = root.join("home/app/bin-agent");
+        let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+        assert!(err.contains("inside"), "{err}");
+    }
+
+    // S2 (re-review): a recorded folder that differs after resolving links
+    // says so, not that it is gone.
+    #[test]
+    fn a_linked_worktree_says_the_paths_differ_after_resolving_links() {
+        let (_dir, env, spec, root) = vet_rig();
+        script(&root.join("bin/claude"));
+        symlink(root.join("home/app"), root.join("home/app-task-2-b")).unwrap();
+        let spec = SpawnSpec {
+            cwd: root.join("home/app-task-2-b"),
+            ..spec
+        };
+        let path = root.join("bin");
+        let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+        assert!(
+            err.contains("not the recorded folder (paths differ after resolving links)"),
+            "{err}"
+        );
+        let gone = SpawnSpec {
+            cwd: root.join("home/app-task-9-gone"),
+            ..spec
+        };
+        let err = vet_agent(&env, path.as_os_str(), &gone).unwrap_err();
+        assert!(err.contains("is gone"), "{err}");
     }
 }

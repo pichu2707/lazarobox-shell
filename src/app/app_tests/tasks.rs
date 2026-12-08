@@ -2572,3 +2572,55 @@ fn ended_links_are_capped_and_a_deleted_tasks_links_go() {
     settle(&mut a, sent);
     assert!(!a.task_links.contains_key(&TaskId(1)));
 }
+
+// ---- S4b: re-review fixes ----
+
+/// The disk after another writer changed it: task #1 is still `todo`.
+fn changed_disk(sent: &Store) -> Store {
+    let mut disk = sent.clone();
+    disk.rev += 3;
+    disk.tasks[0].launches.clear();
+    disk.tasks[0].state = TaskState::Todo;
+    disk
+}
+
+#[test]
+fn a_conflict_while_the_mark_is_retried_says_it_is_marking_again() {
+    let (mut a, pane) = launching_claude();
+    let sent = the_save(&first_output(&mut a, pane));
+    let disk = changed_disk(&sent);
+    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert_eq!(saves(&retry).len(), 1, "{retry:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 changed on disk; marking it doing again")
+    );
+    // The launch still waits for the retry to end.
+    assert!(a.launch_waiting());
+}
+
+#[test]
+fn a_retry_that_cannot_be_built_says_the_task_is_gone_and_ends_the_wait() {
+    let (mut a, pane) = launching_claude();
+    let sent = the_save(&first_output(&mut a, pane));
+    let mut disk = changed_disk(&sent);
+    disk.tasks.clear();
+    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(saves(&retry).is_empty(), "{retry:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: the agent opened but #1 was not marked doing (it is gone)")
+    );
+    assert!(!a.launch_waiting(), "nothing is left to wait for");
+}
+
+#[test]
+fn the_wait_of_a_launch_ends_when_the_retried_mark_ends() {
+    let (mut a, pane) = launching_claude();
+    let sent = the_save(&first_output(&mut a, pane));
+    let disk = changed_disk(&sent);
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    assert!(a.launch_waiting());
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(!a.launch_waiting());
+}
