@@ -50,13 +50,15 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## S1a: Core and store (PR 1)
 
-- [ ] 1.1 Create `src/core/tasks/mod.rs`; check clippy shows no dead_code (as agent-overview 1.1).
-- [ ] 1.2 RED `core/tasks/mod.rs` tests: `slug_lowercases_and_dashes`, `slug_empty_falls_back`, `slug_capped`, `state_order_and_labels`, `task_id_from_next_id_never_reused`, `title_sanitized`.
-- [ ] 1.3 GREEN: `Task`, `TaskId(u32)`, `TaskState`, `slug`.
-- [ ] 1.4 RED `store.rs`: `codec_roundtrip`, `version_newer_is_readonly`, `broken_file_is_readonly_never_written`, `unknown_fields_kept`, `cas_conflict_returns_current`, `text_is_data_not_instructions`.
-- [ ] 1.5 GREEN: codec and CAS verdict.
-- [ ] 1.6 RED `runtime/memory_local.rs` (tempfile): `load_missing_is_empty`, `save_atomic_under_flock`, `stale_rev_conflict`, `gitignore_added_on_create`, `linked_worktree_uses_main_lzr`.
-- [ ] 1.7 GREEN: `LocalCmd::TasksLoad/TasksSave`, `LocalReply::Tasks` in `core/ai/memory/local/port.rs` and `runtime/memory_local.rs`.
+Shipped as two PRs: S1a (core, store) and S1a2 (IO, runtime save path).
+
+- [x] 1.1 Create `src/core/tasks/mod.rs`; check clippy shows no dead_code (as agent-overview 1.1).
+- [x] 1.2 RED `core/tasks/mod.rs` tests: `slug_lowercases_and_dashes`, `slug_empty_falls_back`, `slug_capped`, `state_order_and_labels`, `task_id_from_next_id_never_reused`, `title_sanitized`.
+- [x] 1.3 GREEN: `Task`, `TaskId(u32)`, `TaskState`, `slug`.
+- [x] 1.4 RED `store.rs`: `codec_roundtrip`, `version_newer_is_readonly`, `broken_file_is_readonly_never_written`, `unknown_fields_kept`, `cas_conflict_returns_current`, `text_is_data_not_instructions`.
+- [x] 1.5 GREEN: codec and CAS verdict.
+- [x] 1.6 RED `runtime/memory_local.rs` (tempfile): `load_missing_is_empty`, `save_atomic_under_flock`, `stale_rev_conflict`, `gitignore_added_on_create`, `linked_worktree_uses_main_lzr`.
+- [x] 1.7 GREEN: `LocalCmd::TasksLoad/TasksSave`, `LocalReply::Tasks` in `core/ai/memory/local/port.rs` and `runtime/memory_local.rs`.
 
 ## S1b: Read-only board (PR 2)
 
@@ -67,6 +69,7 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [ ] 2.5 RED `src/app/app_tests/tasks.rs`: `open_from_prefix_no_writepty`, `open_from_composer_no_chatsend`, `load_failure_notice`, `readonly_notice_newer_file`, `empty_board_line`, `unbound_key_notice`, `held_key_once`, `paste_dropped`, `wheel_ignored`, `esc_closes_restores_focus`, `no_config_change`.
 - [ ] 2.6 GREEN: `InputMode::Tasks` ("TASKS") in `src/app.rs`, `src/ui/theme.rs`; `tasks: Option<Board>`; `src/app/tasks.rs`.
 - [ ] 2.7 RED/GREEN render `src/ui/components/task_board.rs`, drawn in `src/ui/mod.rs`: insta `board_80x24`, `board_140x30`, `board_tiny_1x1_no_panic`, `board_empty`, `footer_totals`.
+- [ ] 2.8 Route every `TasksReply` (`Failed`, `Conflict`, `ReadOnly`, gitignore outcome) to a visible notice before the board is reachable.
 - [ ] 2.8 Docs.
 
 ## S1c: Edit tasks (PR 3)
@@ -82,6 +85,7 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [ ] 4.2 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `add_records_start_commit`, `add_refused_existing_dir`, `sizes_no_follow_symlinks`, `sizes_cap_5s_at_least`, `git_missing_notice`.
 - [ ] 4.3 GREEN: `Effect::TaskGit`, `AppEvent::TaskGit`, thread in `src/runtime.rs`.
 - [ ] 4.4 RED app: `confirm_shows_count_and_total`, `declined_creates_nothing`, `size_shown_on_column`, `failure_notice_task_unchanged`. GREEN: confirm sub-mode. Docs.
+- [ ] 4.5 Validate branch, worktree and base at use, before any git call: no leading `-`, no `..`, no absolute worktree outside the repo's parent, and a git refname check.
 
 ## S3a: Launch chat (PR 5, needs layer 1 S1)
 
