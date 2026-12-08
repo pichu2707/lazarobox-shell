@@ -111,9 +111,5 @@ fn a_failed_gpu_read_adds_a_note_to_the_model_level() {
 #[test]
 fn no_note_without_a_failure() {
     let rows = rows_of(&detection(gpu8(), &[("a:8b", 5 * GB)]));
-    assert_eq!(
-        rows.len(),
-        1 + curated("ollama").len().min(0) + rows.len() - 1
-    );
     assert!(rows.iter().all(|r| !r.label.contains("GPU")));
 }
