@@ -96,6 +96,8 @@ mod scroll;
 mod star;
 mod summary;
 mod tags;
+mod tasks;
+pub use tasks::Board;
 mod tool;
 mod typed_run;
 mod write;
@@ -147,6 +149,8 @@ pub enum InputMode {
     Confirm(Confirm),
     /// The list of a pane's links is open; `App.link_list` holds it.
     Links,
+    /// The task board covers the tab; `App.tasks` holds it.
+    Tasks,
     /// The config menu is open; `App.menu` holds its state (invariant:
     /// `menu.is_some() == (input == Menu)`).
     Menu,
@@ -188,6 +192,7 @@ impl InputMode {
             }
             Self::Menu => "MENU",
             Self::Links => "LINKS",
+            Self::Tasks => "TASKS",
         }
     }
 }
@@ -1277,6 +1282,8 @@ pub struct App {
     /// menu footer keeps that context.
     clip_link: bool,
     link_list: Option<LinkList>,
+    /// The open task board; `input` is `Tasks` while it is `Some`.
+    tasks: Option<tasks::Board>,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1428,6 +1435,7 @@ impl App {
             clip_osc52: false,
             clip_link: false,
             link_list: None,
+            tasks: None,
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -2631,7 +2639,11 @@ impl App {
         self.dirty = true;
         let modal = matches!(
             self.input,
-            InputMode::Menu | InputMode::Confirm(_) | InputMode::Resize | InputMode::Links
+            InputMode::Menu
+                | InputMode::Confirm(_)
+                | InputMode::Resize
+                | InputMode::Links
+                | InputMode::Tasks
         );
         effects.extend(match self.input {
             InputMode::Terminal => self.on_terminal_key(key, held),
@@ -2643,6 +2655,7 @@ impl App {
             InputMode::Confirm(confirm) => self.on_confirm_key(confirm, &key),
             InputMode::Menu => self.on_menu_key(&key, held),
             InputMode::Links => self.on_link_list_key(&key, held),
+            InputMode::Tasks => self.on_board_key(&key, held),
         });
         // The rest of the hold of the key that closed a modal view is not
         // typed into the pane under it.
@@ -3212,6 +3225,7 @@ impl App {
             Step::Run(
                 PrefixAction::ShowCommands
                 | PrefixAction::ShowLinks
+                | PrefixAction::OpenTasks
                 | PrefixAction::NewTab
                 | PrefixAction::NextTab
                 | PrefixAction::PrevTab
@@ -3233,6 +3247,7 @@ impl App {
             ) => self.send_prefix_literal(action == PrefixAction::SendAliasLiteral),
             Step::Run(PrefixAction::OpenMenu) => self.open_menu(),
             Step::Run(PrefixAction::ShowLinks) => self.open_link_list(),
+            Step::Run(PrefixAction::OpenTasks) => self.open_board(),
             Step::Run(PrefixAction::OpenChat) => self.open_chat_pane(),
             // They would open a view under the folder picker.
             Step::Run(
@@ -9721,6 +9736,7 @@ mod app_tests {
 
     /// The GitHub star prompt (goal #744).
     mod star;
+    mod tasks;
 
     /// Enter on the Updates row: the install pane and the copy fallback.
     mod update_install;
