@@ -4,7 +4,7 @@
 //! The rows are rebuilt on every read, so a closed pane leaves no stale row.
 
 use super::{run_view::VIEW_OPEN, *};
-use crate::core::ai::agents::{self, AgentRow};
+use crate::core::ai::agents::{self, AgentRow, AgentState};
 
 /// Said by a key of the panel while there is nothing to pick.
 const EMPTY: &str = "No agents to pick. Esc closes the panel";
@@ -32,10 +32,18 @@ impl AgentPanel {
     /// The selected row among `rows`; `None` with no rows.
     fn index(&self, rows: &[AgentRow]) -> Option<usize> {
         let last = rows.len().checked_sub(1)?;
-        let found = self
-            .selected
-            .and_then(|key| rows.iter().position(|row| row.snap.key == key));
-        Some(found.unwrap_or(self.at.min(last)))
+        Some(self.find(rows).unwrap_or(self.at.min(last)))
+    }
+
+    fn find(&self, rows: &[AgentRow]) -> Option<usize> {
+        let key = self.selected?;
+        rows.iter().position(|row| row.snap.key == key)
+    }
+
+    /// Remembers where the selected row is, so that if it leaves, the
+    /// selection falls back to where it was last seen.
+    fn sync(&mut self, rows: &[AgentRow]) {
+        self.at = self.find(rows).unwrap_or(self.at);
     }
 
     fn select(&mut self, rows: &[AgentRow], at: usize) {
@@ -78,13 +86,29 @@ impl App {
         rows
     }
 
-    /// Stamps the state of every agent: called at the end of an update.
+    /// The state of every agent and nothing else: the lean read of the clock.
+    pub(super) fn agent_states(&self) -> Vec<(AgentKey, AgentState)> {
+        let mut states = Vec::new();
+        for (&pane, state) in &self.panes {
+            if let Some(chat) = state.chat_state() {
+                chat.agent_states(pane, &mut states);
+            }
+        }
+        states
+    }
+
+    /// Stamps the state of every agent: called at the end of an update. The
+    /// open panel also notes where its selected row is now.
     pub(super) fn observe_agents(&mut self) {
-        let states: Vec<_> = (self.agent_rows_raw().iter())
-            .map(|row| (row.snap.key, row.snap.state))
-            .collect();
+        let states = self.agent_states();
         let now = self.now();
         self.agent_clock.observe(&states, now);
+        if self.agents.is_some() {
+            let rows = self.agent_rows();
+            if let Some(panel) = self.agents.as_mut() {
+                panel.sync(&rows);
+            }
+        }
     }
 
     /// The rows and the selected one while the panel is open, for the renderer.
@@ -150,6 +174,7 @@ impl App {
         if prefix::is_prefix(key) {
             self.notice = Some(CLOSE_HINT.to_owned());
         } else if ctrl_c || plain && key.code == KeyCode::Esc {
+            // A held Esc or Enter is ignored by design: it never acts twice.
             if !held {
                 self.close_agents();
             }
@@ -211,31 +236,74 @@ impl App {
             self.notice = Some(GONE.to_owned());
             return Vec::new();
         };
+        if let AgentKey::Worker(_, worker) = key
+            && let Some(said) = self.open_worker_transcript(pane, worker.worker)
+        {
+            self.notice = Some(said.to_owned());
+            return Vec::new();
+        }
         self.close_agents();
         self.activate(tab);
         if self.tabs[tab].focus != pane {
             self.tabs[tab].zoom = false;
         }
         self.set_focus_in(tab, pane);
-        if let AgentKey::Worker(_, worker) = key {
-            self.open_worker_transcript(pane, worker.worker);
-        }
         self.relayout()
     }
 
+    /// Opens the transcript of `worker` and selects it; says why when it
+    /// cannot, and then changes nothing.
     fn open_worker_transcript(
         &mut self,
         pane: PaneId,
         worker: crate::core::ai::orchestra::WorkerId,
-    ) {
-        let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
-            return;
-        };
-        chat.select_worker(Some(worker));
+    ) -> Option<&'static str> {
+        let chat = self.panes.get_mut(&pane).and_then(PaneState::chat_mut)?;
         if !chat.conversation_shown() {
-            self.notice = Some(VIEW_OPEN.to_owned());
-        } else if !chat.open_run_view(worker) {
-            self.notice = Some(GONE.to_owned());
+            return Some(VIEW_OPEN);
         }
+        if !chat.open_run_view(worker) {
+            return Some(GONE);
+        }
+        chat.select_worker(Some(worker));
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(pane: u32) -> AgentRow {
+        AgentRow {
+            snap: crate::core::ai::agents::AgentSnap {
+                key: AgentKey::Chat(PaneId::for_test(pane)),
+                state: crate::core::ai::agents::AgentState::Idle,
+                engine: String::new(),
+                model: None,
+                ended_after: None,
+            },
+            tab: 0,
+            folder: None,
+            since: None,
+        }
+    }
+
+    #[test]
+    fn the_fallback_uses_the_last_seen_position() {
+        let rows: Vec<_> = (1..=4).map(row).collect();
+        let mut panel = AgentPanel {
+            selected: Some(rows[3].snap.key),
+            at: 3,
+        };
+        let moved = [
+            rows[3].clone(),
+            rows[0].clone(),
+            rows[1].clone(),
+            rows[2].clone(),
+        ];
+        panel.sync(&moved);
+        let left = &moved[1..];
+        assert_eq!(panel.index(left), Some(0));
     }
 }

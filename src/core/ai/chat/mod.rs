@@ -1115,6 +1115,30 @@ impl ChatState {
     /// state and nothing else; a snapshot holds no message and no text of an
     /// ask, only states and where each agent runs.
     pub fn agent_snapshot(&self, pane: PaneId) -> Vec<AgentSnap> {
+        let mut snaps = Vec::new();
+        self.agent_walk(pane, |key, state, engine, model, ended_after| {
+            snaps.push(AgentSnap {
+                key,
+                state,
+                engine: engine.to_owned(),
+                model: model.map(str::to_owned),
+                ended_after,
+            });
+        });
+        snaps
+    }
+
+    /// The same agents as [`Self::agent_snapshot`], states only: no string
+    /// is copied, for the clock that runs after every update.
+    pub fn agent_states(&self, pane: PaneId, out: &mut Vec<(AgentKey, AgentState)>) {
+        self.agent_walk(pane, |key, state, _, _, _| out.push((key, state)));
+    }
+
+    fn agent_walk(
+        &self,
+        pane: PaneId,
+        mut each: impl FnMut(AgentKey, AgentState, &str, Option<&str>, Option<std::time::Duration>),
+    ) {
         let asks = || {
             let approvals = self.approvals();
             approvals.pending().into_iter().chain(approvals.queued())
@@ -1154,20 +1178,14 @@ impl ChatState {
         // else the engine alone, with no model.
         let (engine, model) = match (self.request_engine.as_str(), &self.fill) {
             (engine, _) if !engine.is_empty() && !self.request_model.is_empty() => {
-                (engine.to_owned(), Some(self.request_model.clone()))
+                (engine, Some(self.request_model.as_str()))
             }
-            (_, Some(fill)) => (fill.engine.clone(), fill.model.clone()),
-            (engine, None) => (engine.to_owned(), None),
+            (_, Some(fill)) => (fill.engine.as_str(), fill.model.as_deref()),
+            (engine, None) => (engine, None),
         };
-        let mut snaps = vec![AgentSnap {
-            key: AgentKey::Chat(pane),
-            state: chat_state,
-            engine,
-            model,
-            ended_after: None,
-        }];
+        each(AgentKey::Chat(pane), chat_state, engine, model, None);
         let Some(run) = self.orch_run else {
-            return snaps;
+            return;
         };
         let rows = self.entries.iter().filter_map(|entry| match entry {
             Entry::Worker(row) if row.run == run => Some(row),
@@ -1190,15 +1208,15 @@ impl ChatState {
                 WorkerStatus::Cancelled => (AgentState::Cancelled, true),
                 WorkerStatus::TimedOut => (AgentState::TimedOut, true),
             };
-            snaps.push(AgentSnap {
-                key: AgentKey::Worker(pane, key),
+            let ended_after = row.elapsed.filter(|_| ended);
+            each(
+                AgentKey::Worker(pane, key),
                 state,
-                engine: row.engine.clone(),
-                model: row.model.clone(),
-                ended_after: row.elapsed.filter(|_| ended),
-            });
+                &row.engine,
+                row.model.as_deref(),
+                ended_after,
+            );
         }
-        snaps
     }
 
     /// The selected worker row.

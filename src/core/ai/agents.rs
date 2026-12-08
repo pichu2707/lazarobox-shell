@@ -5,7 +5,7 @@
 //! message content: only the state, where the agent runs and what it runs on.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -243,8 +243,8 @@ impl AgentClock {
     /// that is no longer listed is forgotten. A changed state is stamped `now`, or keeps
     /// the previous stamp when `now` is earlier than it.
     pub fn observe(&mut self, states: &[(AgentKey, AgentState)], now: Instant) -> Vec<Transition> {
-        self.seen
-            .retain(|key, _| states.iter().any(|(k, _)| k == key));
+        let listed: HashSet<AgentKey> = states.iter().map(|&(key, _)| key).collect();
+        self.seen.retain(|key, _| listed.contains(key));
         let mut changes = Vec::new();
         for &(key, to) in states {
             let from = self.seen.get(&key).copied();
