@@ -21,6 +21,8 @@ pub struct TerminalView<'a> {
     pane: &'a Pane,
     theme: &'a LazaroboxTheme,
     highlight: Option<Highlight>,
+    /// The screen row drawn on the first row of the area.
+    top: u16,
 }
 
 impl<'a> TerminalView<'a> {
@@ -29,7 +31,14 @@ impl<'a> TerminalView<'a> {
             pane,
             theme,
             highlight: None,
+            top: 0,
         }
+    }
+
+    /// Starts at screen row `top` instead of the first one.
+    pub fn from_row(mut self, top: u16) -> Self {
+        self.top = top;
+        self
     }
 
     /// Paints the selected cells in reverse video (XOR with the cell's own).
@@ -80,7 +89,7 @@ impl Widget for TerminalView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         for row in 0..area.height {
             for col in 0..area.width {
-                let Some(cell) = self.pane.cell(row, col) else {
+                let Some(cell) = self.pane.cell(self.top + row, col) else {
                     continue;
                 };
                 // The right half of a wide char is covered by its left half.

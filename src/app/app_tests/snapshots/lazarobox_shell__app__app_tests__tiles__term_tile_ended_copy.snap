@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/tiles.rs
+expression: text
+---
+Supervise · 0 tasks · 1 agents · 0 live
+no tasks · n creates one  ┌ ✓ done  claude ──────────────────── terminal agent ┐
+                          │building                                            │
+                          │all tests passed                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │done · 0s                                           │
+                          └────────────────────────────────────────────────────┘
+0 tasks · 1 agents · 0 live  n new r ren m mv d del s wt Esc close     supervise

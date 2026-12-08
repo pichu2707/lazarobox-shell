@@ -175,3 +175,70 @@ fn the_task_column_lists_its_agents_in_place_of_no_live_agent() {
     );
     assert!(text.contains("no live agent"), "{text}");
 }
+
+// ---- S4: terminal agent tiles ----
+
+use crate::core::{pty::PtyEvent, tasks::launch::Term};
+
+/// A terminal agent of task 900 on the first pane, with `text` on its screen.
+fn term_app(text: &str) -> (App, PaneId) {
+    let mut a = launched(80, 25);
+    let pane = a.focused();
+    let term = Term {
+        pane,
+        program: "claude",
+        since: a.now(),
+        status: None,
+        stopped: false,
+        end: None,
+        tail: Vec::new(),
+    };
+    a.task_links.insert(TaskId(900), vec![Link::Term(term)]);
+    a.update(AppEvent::Pty(
+        pane,
+        PtyEvent::Output(text.as_bytes().to_vec()),
+    ));
+    open(&mut a);
+    (a, pane)
+}
+
+fn screen_text(a: &App) -> String {
+    screen(a, (80, 24)).join("\n")
+}
+
+#[test]
+fn term_tiles_cells_clipped() {
+    let long = format!("{}END\r\n", "w".repeat(70));
+    let (a, _) = term_app(&format!("first\r\n\x1b[31mred line\x1b[0m\r\n{long}$ "));
+    let rows = screen(&a, (80, 24));
+    let text = rows.join("\n");
+    assert!(rows.iter().all(|r| r.chars().count() <= 80), "{text}");
+    assert!(
+        text.contains("red line") && text.contains("terminal agent"),
+        "{text}"
+    );
+    assert!(
+        text.contains("claude") && !text.contains("END"),
+        "clipped\n{text}"
+    );
+    insta::assert_snapshot!(text);
+}
+
+#[test]
+fn term_tile_ended_copy() {
+    let (mut a, pane) = term_app("building\r\nall tests passed\r\n");
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    assert!(a.pane(pane).is_none() || a.tab_count() == 1);
+    let text = screen_text(&a);
+    assert!(text.contains("all tests passed"), "{text}");
+    assert!(text.contains("✓ done") && text.contains("done ·"), "{text}");
+    insta::assert_snapshot!(text);
+}
+
+#[test]
+fn a_terminal_tile_with_no_text_says_its_status() {
+    let (a, _) = term_app("");
+    let text = screen_text(&a);
+    assert!(text.contains("running"), "{text}");
+}

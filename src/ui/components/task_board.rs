@@ -30,7 +30,9 @@ use crate::{
         },
     },
     ui::{
-        components::{chat::line_style, statusline::thinking::spinner},
+        components::{
+            chat::line_style, statusline::thinking::spinner, terminal_view::TerminalView,
+        },
         theme::LazaroboxTheme,
     },
 };
@@ -164,6 +166,19 @@ impl<'a> TaskBoard<'a> {
             let (x, y) = (inner.x + pad, inner.y + body / 2);
             buf.set_stringn(x, y, &text, width, base.fg(self.chip_color(tile.chip)));
             return;
+        }
+        // A live terminal agent shows the cells of its own screen, the rows
+        // that end where its text ends, clipped to the tile.
+        let live = tile.term.is_some() && !ended;
+        if let (true, Some(PaneView::Pty(pane))) = (live, self.app.pane_view(tile.key.pane())) {
+            let rows = usize::from(body);
+            let top = pane
+                .text_end()
+                .map_or(0, |end| (usize::from(end) + 1).saturating_sub(rows));
+            let area = Rect::new(inner.x, inner.y, inner.width, body);
+            TerminalView::new(pane, self.theme)
+                .from_row(u16::try_from(top).unwrap_or(0))
+                .render(area, buf);
         }
         let skip = src.tail.len().saturating_sub(usize::from(body));
         for (y, line) in (inner.y..).zip(src.tail.iter().skip(skip)) {
@@ -424,7 +439,7 @@ fn agents_line(id: TaskId, tiles: &[Tile]) -> String {
     } else {
         String::new()
     };
-    format!("  chat {}{more}", first.status)
+    format!("  {} {}{more}", first.term.unwrap_or("chat"), first.status)
 }
 
 /// The footer: the counts, then the keys, then the screen's name at the right.
@@ -499,6 +514,17 @@ impl Widget for TaskBoard<'_> {
             let AgentKey::Chat(pane) = tile.key else {
                 return Source::default();
             };
+            if tile.term.is_some() {
+                let tail = self.app.term_copy(pane).iter();
+                let tail = tail.map(|text| TailLine {
+                    kind: LineKind::Assistant,
+                    text: text.clone(),
+                });
+                return Source {
+                    title: None,
+                    tail: tail.collect(),
+                };
+            }
             let Some(PaneView::Chat(chat)) = self.app.pane_view(pane) else {
                 return Source::default();
             };
@@ -759,6 +785,7 @@ mod tests {
             meta: "claude · opus".into(),
             status: status.into(),
             task: None,
+            term: None,
         }
     }
 
@@ -1206,5 +1233,22 @@ mod tests {
         assert_eq!(state_cell("doing"), theme.primary_cyan);
         assert_eq!(state_cell("review"), theme.warning_orange);
         assert_eq!(state_cell("done"), theme.success_green);
+    }
+
+    #[test]
+    fn the_column_names_the_kind_of_a_terminal_agent() {
+        let mut term = mk(1, Chip::Running, "running 5s");
+        term.task = Some(TaskId(3));
+        term.term = Some("claude");
+        assert_eq!(
+            agents_line(TaskId(3), &[term.clone()]),
+            "  claude running 5s"
+        );
+        let mut chat = mk(2, Chip::Idle, "idle · 1m ago");
+        chat.task = Some(TaskId(3));
+        assert_eq!(
+            agents_line(TaskId(3), &[chat, term]),
+            "  chat idle · 1m ago +1"
+        );
     }
 }

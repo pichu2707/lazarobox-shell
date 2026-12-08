@@ -310,6 +310,25 @@ impl Pane {
         })
     }
 
+    /// The size of the screen in cells.
+    pub fn screen_size(&self) -> PaneSize {
+        let (rows, cols) = self.parser.screen().size();
+        PaneSize { rows, cols }
+    }
+
+    /// The row the text ends at: the cursor's while the child shows it, else
+    /// the last row with anything on it. `None` for a blank screen.
+    pub fn text_end(&self) -> Option<u16> {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let written =
+            |r: u16| (0..cols).any(|c| screen.cell(r, c).is_some_and(|x| x.has_contents()));
+        match self.live_cursor() {
+            Some((row, _)) if written(row) => Some(row),
+            _ => (0..rows).rev().find(|r| written(*r)),
+        }
+    }
+
     /// Cursor position `(row, col)`, or `None` when the child hid it or the
     /// view is scrolled back into history.
     pub fn cursor(&self) -> Option<(u16, u16)> {

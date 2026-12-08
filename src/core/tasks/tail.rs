@@ -17,7 +17,33 @@ use crate::core::{
         sanitize,
     },
     layout::PaneId,
+    pane::Pane,
 };
+
+/// The last `rows` rows of a terminal screen, up to the row its text ends at,
+/// each cut to `cols` cells and with the control characters dropped. Reads the
+/// emulator's cells only.
+pub fn grid_tail(pane: &Pane, rows: usize, cols: usize) -> Vec<String> {
+    let (Some(end), true) = (pane.text_end(), rows > 0) else {
+        return Vec::new();
+    };
+    let first = (usize::from(end) + 1).saturating_sub(rows);
+    let width = usize::from(pane.screen_size().cols).min(cols);
+    (first..=usize::from(end))
+        .map(|row| {
+            let line: String = (0..width)
+                .filter_map(|c| pane.cell(u16::try_from(row).ok()?, u16::try_from(c).ok()?))
+                .filter(|cell| !cell.wide_cont)
+                .map(|cell| if cell.text.is_empty() { " " } else { cell.text })
+                .collect();
+            line.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
 
 /// The most bytes read of one entry: the end of it, where the news is.
 pub const ENTRY_CAP: usize = 4096;
@@ -364,5 +390,19 @@ mod tests {
             cache.get(key, 4, || tail(&chat, width, 4));
         }
         assert!(Arc::ptr_eq(&before, &chat.lines(40)));
+    }
+
+    #[test]
+    fn grid_tail_reads_the_rows_ending_at_the_last_text_clean_and_bounded() {
+        use crate::core::{pane::Pane, pane::PaneSize};
+        let mut pane = Pane::new(PaneSize { rows: 6, cols: 20 }, 0);
+        pane.feed(b"one\r\ntwo\x07\r\n\x1b[31mthree\x1b[0m\r\n");
+        pane.feed("x".repeat(30).as_bytes());
+        pane.feed(b"\x1b[?25l");
+        let rows = grid_tail(&pane, 4, 8);
+        assert_eq!(rows, ["two", "three", "xxxxxxxx", "xxxxxxxx"], "{rows:?}");
+        assert!(grid_tail(&pane, 0, 8).is_empty());
+        let blank = Pane::new(PaneSize { rows: 3, cols: 5 }, 0);
+        assert_eq!(grid_tail(&blank, 3, 5), [""; 0]);
     }
 }

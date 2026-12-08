@@ -214,7 +214,7 @@ fn empty_board_has_no_selection_and_keys_do_not_panic() {
 #[test]
 fn unbound_key_notice() {
     let mut a = open(&["a"]);
-    let effects = a.update(key('x'));
+    let effects = a.update(key('z'));
     assert!(effects.is_empty(), "{effects:?}");
     assert!(
         a.notice().is_some_and(|n| n.contains("Esc")),
@@ -1328,14 +1328,10 @@ fn picker_lists_chat_and_detected() {
 }
 
 #[test]
-fn a_terminal_choice_says_why_and_keeps_the_picker() {
+fn a_terminal_agent_that_is_not_on_the_path_says_so_and_keeps_the_picker() {
     let mut a = launchable();
     a.update_settled(key('a'));
-    a.update_settled(key('j'));
-    assert!(a.update_settled(enter()).is_empty());
-    assert!(a.notice().is_some_and(|n| n.contains("later release")));
-    assert!(prompt(&a).is_some());
-    for _ in 0..3 {
+    for _ in 0..4 {
         a.update_settled(key('j'));
     }
     assert!(a.update_settled(enter()).is_empty());
@@ -1547,6 +1543,7 @@ fn later_agent_splits_into_task_tab() {
         TasksReply::Loaded(launched_store()),
     ));
     choose_chat_at(&mut a, 9_000);
+    at(&mut a, 12_000, key('y'));
     assert_eq!(a.tab_count(), 2, "no second tab");
     assert_eq!(a.active_tab(), tab);
     assert_eq!(a.tabs[tab].tree.leaves().len(), 2);
@@ -1789,22 +1786,18 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
             && notice.contains("the file changed on disk"),
         "{notice}"
     );
-    // The board shows the file again; another launch is allowed and says the
-    // task already has a live chat.
+    // The board shows the file again; another launch is allowed once the
+    // task's live chat is confirmed shared.
     press(&mut a, "B");
     a.update(answer(
         3,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
-    let effects = choose_chat_at(&mut a, 20_000);
+    let asked = choose_chat_at(&mut a, 20_000);
+    assert!(probe_effects(&asked).is_empty(), "{asked:?}");
+    let effects = at(&mut a, 23_000, key('y'));
     assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
-    assert!(
-        a.notice()
-            .is_some_and(|n| n.contains("#1 already has a live chat; opening another")),
-        "{:?}",
-        a.notice()
-    );
 }
 
 /// A board where `a`, Enter, `y` waits on git for task #2's worktree.
@@ -1970,4 +1963,410 @@ fn opening_the_picker_detects_the_agents_off_the_ui_thread() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     assert!(a.update_settled(key('a')).is_empty());
+}
+
+// ---- S4: terminal agents ----
+
+use crate::core::{
+    pty::{PtyEvent, SpawnSpec},
+    tasks::launch::{EXIT_COLS, EXIT_ROWS, End, Link},
+};
+
+fn spawns(effects: &[Effect]) -> Vec<(PaneId, SpawnSpec)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::SpawnPane(id, spec) => Some((*id, spec.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `a`, Down `row` times, Enter: the choice of the picker row of task #1.
+fn choose_row(a: &mut App, row: usize, ms: u64) -> Vec<Effect> {
+    at(a, ms, key('a'));
+    for n in 0..row {
+        at(a, ms + 50 * (n as u64 + 1), key('j'));
+    }
+    at(a, ms + 500, enter())
+}
+
+/// The first output of the process: what marks the task.
+fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
+    a.update(AppEvent::Pty(pane, PtyEvent::Output(b"hello\r\n".to_vec())))
+}
+
+/// The board opened again after a launch, with `claude` and `codex` found.
+fn reopen(a: &mut App) {
+    press(a, "B");
+    a.update(answer(
+        3,
+        PaneId::FIRST,
+        TasksReply::Loaded(launched_store()),
+    ));
+    let found = vec!["claude".to_owned(), "codex".to_owned()];
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
+}
+
+fn term_of(a: &App, id: u32) -> crate::core::tasks::launch::Term {
+    match a.task_links[&TaskId(id)].last() {
+        Some(Link::Term(term)) => term.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn terminal_agent_spawns_in_the_worktree() {
+    let mut a = launchable();
+    let effects = choose_row(&mut a, 1, 1_000);
+    let [(pane, spec)] = spawns(&effects).try_into().unwrap();
+    assert_eq!(spec.program, PathBuf::from("claude"));
+    assert!(spec.args.is_empty() && spec.report_status);
+    assert_eq!(spec.cwd, PathBuf::from(TREE));
+    assert!(probe_effects(&effects).is_empty(), "no chat folder probe");
+    assert_eq!(a.tab_count(), 2, "a tab of its own for the task");
+    assert_eq!(a.focused(), pane);
+    assert!(saves(&effects).is_empty(), "marked once the process runs");
+    assert_eq!(term_of(&a, 1).program, "claude");
+}
+
+#[test]
+fn the_task_is_marked_when_the_process_first_speaks() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let sent = the_save(&first_output(&mut a, pane));
+    assert_eq!(sent.tasks[0].state, TaskState::Doing);
+    assert_eq!(sent.tasks[0].launches[0].kind, "claude");
+    assert!(sent.tasks[0].launches[0].extra.is_empty());
+    assert!(
+        saves(&first_output(&mut a, pane)).is_empty(),
+        "once per launch"
+    );
+}
+
+#[test]
+fn a_failed_spawn_leaves_the_task() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = a.update(AppEvent::SpawnFailed(pane, "no such file".into()));
+    assert!(saves(&effects).is_empty());
+    assert!(a.pane(pane).is_none() && a.task_links.is_empty());
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("tasks:")),
+        "{:?}",
+        a.notice()
+    );
+    assert_eq!(a.board().unwrap().tasks()[0].state, TaskState::Todo);
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some(), "the board is free again");
+}
+
+#[test]
+fn masking_notice_not_masked() {
+    let mut a = launchable();
+    a.update_settled(key('a'));
+    assert!(!prompt(&a).unwrap().contains("masked"), "not for the chat");
+    a.update_settled(key('j'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("not masked")));
+    a.update_settled(esc());
+    // Every launch says it again, with the program named.
+    let said = |a: &App| {
+        a.notice()
+            .is_some_and(|n| n.contains("cannot mask") && n.contains("claude"))
+    };
+    let pane = spawns(&choose_row(&mut a, 1, 5_000))[0].0;
+    assert!(said(&a), "{:?}", a.notice());
+    let effects = first_output(&mut a, pane);
+    land(&mut a, &effects);
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    reopen(&mut a);
+    let again = choose_row(&mut a, 1, 20_000);
+    assert_eq!(spawns(&again).len(), 1);
+    assert!(said(&a), "{:?}", a.notice());
+}
+
+#[test]
+fn second_agent_needs_confirm() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, pane);
+    land(&mut a, &effects);
+    reopen(&mut a);
+    let second = choose_row(&mut a, 2, 9_000);
+    assert!(spawns(&second).is_empty(), "nothing before the y");
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("share") && line.contains("overwrite"),
+        "{line}"
+    );
+    assert!(line.contains("y "), "{line}");
+    let yes = at(&mut a, 12_000, key('y'));
+    let [(_, spec)] = spawns(&yes).try_into().unwrap();
+    assert_eq!(spec.program, PathBuf::from("codex"));
+    assert_eq!(spec.cwd, PathBuf::from(TREE), "the same worktree");
+    assert!(git_cmds(&yes).is_empty(), "no second worktree");
+    assert_eq!(a.tab_count(), 2, "split into the task tab");
+}
+
+#[test]
+fn second_agent_declined_noop() {
+    for other in [key('n'), esc(), enter()] {
+        let mut a = launchable();
+        let first = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+        let effects = first_output(&mut a, first);
+        land(&mut a, &effects);
+        reopen(&mut a);
+        choose_row(&mut a, 2, 9_000);
+        let effects = at(&mut a, 12_000, other);
+        assert!(spawns(&effects).is_empty() && probe_effects(&effects).is_empty());
+        assert_eq!(prompt(&a), None);
+        assert!(
+            a.notice().is_some_and(|n| n.contains("cancelled")),
+            "{:?}",
+            a.notice()
+        );
+        assert_eq!(a.tabs[a.active_tab()].tree.leaves().len(), 1);
+    }
+}
+
+#[test]
+fn a_held_y_does_not_confirm_the_second_agent() {
+    let mut a = launchable();
+    let first = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, first);
+    land(&mut a, &effects);
+    reopen(&mut a);
+    choose_row(&mut a, 2, 9_000);
+    at(&mut a, 9_600, key('y'));
+    // The y that confirmed was a press; its repeats do nothing more.
+    assert!(at(&mut a, 9_630, repeat('y')).is_empty());
+    assert_eq!(a.tabs[a.active_tab()].tree.leaves().len(), 2, "one launch");
+}
+
+#[test]
+fn a_chat_after_a_chat_also_asks() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let first = a.focused();
+    let effects = probed(&mut a, first, Verdict::Concrete);
+    land(&mut a, &effects);
+    reopen(&mut a);
+    let effects = choose_chat_at(&mut a, 9_000);
+    assert!(probe_effects(&effects).is_empty());
+    assert!(prompt(&a).is_some_and(|p| p.contains("share")));
+}
+
+#[test]
+fn no_confirmation_once_the_earlier_agent_ended() {
+    let mut a = launchable();
+    let first = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, first);
+    land(&mut a, &effects);
+    a.update(AppEvent::Pty(first, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(first, PtyEvent::Exited));
+    reopen(&mut a);
+    let effects = choose_row(&mut a, 2, 9_000);
+    assert_eq!(spawns(&effects).len(), 1, "{effects:?}");
+}
+
+fn ended_with(status: Option<u32>, stopped: bool) -> End {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    if stopped
+        && let Some(Link::Term(t)) = a.task_links.get_mut(&TaskId(1)).and_then(|l| l.last_mut())
+    {
+        t.stopped = true;
+    }
+    if let Some(code) = status {
+        a.update(AppEvent::Pty(pane, PtyEvent::Status(code)));
+    }
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    term_of(&a, 1).end.expect("ended").0
+}
+
+#[test]
+fn exit0_done() {
+    assert_eq!(ended_with(Some(0), false), End::Done);
+}
+
+#[test]
+fn exit_nonzero_failed() {
+    assert_eq!(ended_with(Some(2), false), End::Failed);
+    assert_eq!(
+        ended_with(None, false),
+        End::Failed,
+        "gone without a status"
+    );
+}
+
+#[test]
+fn stopped_is_cancelled() {
+    assert_eq!(ended_with(Some(130), true), End::Cancelled);
+}
+
+#[test]
+fn status_hook_before_remove_pane() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(3)));
+    assert!(a.pane(pane).is_some(), "still there until it exits");
+    assert_eq!(term_of(&a, 1).status, Some(3));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    assert!(a.pane(pane).is_none(), "the pane closes");
+    assert_eq!(
+        term_of(&a, 1).end.map(|e| e.0),
+        Some(End::Failed),
+        "the link stays"
+    );
+}
+
+#[test]
+fn a_closed_terminal_pane_drops_its_link() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    a.remove_pane(pane);
+    assert!(a.task_links.is_empty());
+}
+
+#[test]
+fn terminal_tiles_say_what_they_are() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    let tiles = a.board_tiles();
+    let [tile] = tiles.as_slice() else {
+        panic!("{tiles:?}")
+    };
+    assert_eq!(tile.chip.label(), "running");
+    assert_eq!(tile.term, Some("claude"));
+    assert!(tile.meta.contains("terminal agent"), "{}", tile.meta);
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    let tiles = a.board_tiles();
+    assert_eq!(tiles.len(), 1, "an ended agent keeps its tile");
+    assert_eq!(tiles[0].chip.label(), "done");
+}
+
+#[test]
+fn pty_size_unchanged_by_board() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    let effects = press(&mut a, "B");
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::ResizePty(..))),
+        "{effects:?}"
+    );
+}
+
+/// A task #1 with a live `claude`, the board open on it again.
+fn running_claude() -> (App, PaneId) {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, pane);
+    land(&mut a, &effects);
+    reopen(&mut a);
+    (a, pane)
+}
+
+#[test]
+fn exit_copies_tail_once_bounded() {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    first_output(&mut a, pane);
+    for n in 0..60 {
+        let line = format!("line {n} {}\x07\r\n", "y".repeat(300));
+        a.update(AppEvent::Pty(pane, PtyEvent::Output(line.into_bytes())));
+    }
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    let tail = term_of(&a, 1).tail;
+    assert!(
+        !tail.is_empty() && tail.len() <= EXIT_ROWS,
+        "{}",
+        tail.len()
+    );
+    assert!(tail.iter().all(|l| l.chars().count() <= EXIT_COLS));
+    assert!(tail.iter().all(|l| !l.contains('\u{7}')));
+    // Once: a second exit event copies nothing again.
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    assert_eq!(term_of(&a, 1).tail, tail);
+}
+
+#[test]
+fn stop_asks_then_ends_the_agent_as_cancelled() {
+    let (mut a, pane) = running_claude();
+    a.update_settled(key('x'));
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("stop") && line.contains("claude"), "{line}");
+    assert!(a.pane(pane).is_some(), "nothing before the y");
+    let effects = at(&mut a, 30_000, key('y'));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ClosePane(p) if *p == pane))
+    );
+    assert!(a.pane(pane).is_none());
+    assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Cancelled));
+    // The process still reports its exit: it changes nothing.
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(137)));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Cancelled));
+    assert_eq!(a.board_tiles()[0].chip.label(), "cancelled");
+    // An ended agent cannot be stopped again.
+    a.update_settled(key('x'));
+    assert_eq!(prompt(&a), None);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("no live agent")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn stop_declined_noop() {
+    for other in [key('n'), esc(), enter()] {
+        let (mut a, pane) = running_claude();
+        a.update_settled(key('x'));
+        let effects = at(&mut a, 30_000, other);
+        assert!(effects.is_empty());
+        assert!(a.pane(pane).is_some());
+        assert!(term_of(&a, 1).end.is_none());
+        assert!(
+            a.notice().is_some_and(|n| n.contains("not stopped")),
+            "{:?}",
+            a.notice()
+        );
+    }
+    // A held y confirms nothing.
+    let (mut a, pane) = running_claude();
+    a.update_settled(key('x'));
+    assert!(at(&mut a, 30_000, repeat('y')).is_empty());
+    assert!(a.pane(pane).is_some());
+}
+
+#[test]
+fn stop_says_why_when_there_is_nothing_to_stop() {
+    let mut a = launchable();
+    a.update_settled(key('x'));
+    assert_eq!(prompt(&a), None);
+    assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
+    // A chat is stopped from its own pane: the board says where.
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let chat = a.focused();
+    let effects = probed(&mut a, chat, Verdict::Concrete);
+    land(&mut a, &effects);
+    reopen(&mut a);
+    a.update_settled(key('x'));
+    assert_eq!(prompt(&a), None);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("Enter jumps")),
+        "{:?}",
+        a.notice()
+    );
 }
