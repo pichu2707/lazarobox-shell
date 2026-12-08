@@ -67,7 +67,7 @@ use std::{
 
 use crate::core::{
     ai::{
-        agents::{AgentKey, AgentSnap, AgentState},
+        agents::{AgentKey, AgentSnap, AgentState, AskRef},
         config::{ApprovalMode, Assignment, Profile, Task},
         orchestra::{
             RunId, WorkerId, WorkerKey,
@@ -1116,13 +1116,14 @@ impl ChatState {
     /// ask, only states and where each agent runs.
     pub fn agent_snapshot(&self, pane: PaneId) -> Vec<AgentSnap> {
         let mut snaps = Vec::new();
-        self.agent_walk(pane, |key, state, engine, model, ended_after| {
+        self.agent_walk(pane, |key, state, engine, model, ended_after, ask| {
             snaps.push(AgentSnap {
                 key,
                 state,
                 engine: engine.to_owned(),
                 model: model.map(str::to_owned),
                 ended_after,
+                ask,
             });
         });
         snaps
@@ -1131,13 +1132,20 @@ impl ChatState {
     /// The same agents as [`Self::agent_snapshot`], states only: no string
     /// is copied, for the clock that runs after every update.
     pub fn agent_states(&self, pane: PaneId, out: &mut Vec<(AgentKey, AgentState)>) {
-        self.agent_walk(pane, |key, state, _, _, _| out.push((key, state)));
+        self.agent_walk(pane, |key, state, _, _, _, _| out.push((key, state)));
     }
 
     fn agent_walk(
         &self,
         pane: PaneId,
-        mut each: impl FnMut(AgentKey, AgentState, &str, Option<&str>, Option<std::time::Duration>),
+        mut each: impl FnMut(
+            AgentKey,
+            AgentState,
+            &str,
+            Option<&str>,
+            Option<std::time::Duration>,
+            Option<AskRef>,
+        ),
     ) {
         let asks = || {
             let approvals = self.approvals();
@@ -1183,7 +1191,22 @@ impl ChatState {
             (_, Some(fill)) => (fill.engine.as_str(), fill.model.as_deref()),
             (engine, None) => (engine, None),
         };
-        each(AgentKey::Chat(pane), chat_state, engine, model, None);
+        let ask_ref = |a: &approval::Approval| AskRef {
+            id: a.id(),
+            full_view: a.full_view(),
+        };
+        let own = self
+            .approvals()
+            .pending()
+            .filter(|a| a.ask().worker().is_none());
+        each(
+            AgentKey::Chat(pane),
+            chat_state,
+            engine,
+            model,
+            None,
+            own.map(ask_ref),
+        );
         let Some(run) = self.orch_run else {
             return;
         };
@@ -1215,6 +1238,7 @@ impl ChatState {
                 &row.engine,
                 row.model.as_deref(),
                 ended_after,
+                asks().find(|a| a.ask().worker() == Some(key)).map(ask_ref),
             );
         }
     }

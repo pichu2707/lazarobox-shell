@@ -116,6 +116,7 @@ mod tests {
             engine: "ollama".to_owned(),
             model: Some("llama3.1:70b-instruct-q4_K_M".to_owned()),
             ended_after: None,
+            ask: None,
         }
     }
 
@@ -141,6 +142,7 @@ mod tests {
                 tab,
                 folder: Some(FOLDER.to_owned()),
                 since: Some(since),
+                summary: None,
             })
             .collect()
     }
@@ -212,6 +214,7 @@ mod tests {
                 tab: usize::try_from(n).unwrap(),
                 folder: None,
                 since: None,
+                summary: None,
             })
             .collect();
         let shown = drawn(&many, Some(19), (80, 6));
