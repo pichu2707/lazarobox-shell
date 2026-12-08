@@ -91,6 +91,36 @@ impl Restorer {
     }
 }
 
+/// `text` with every placeholder the vault knows replaced by its value; the
+/// placeholders replaced are added to `names`, once each. For a text that is
+/// whole, such as the argument of a tool call.
+pub fn restore_text(vault: &Vault, text: &str, names: &mut Vec<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(off) = text[at..].find('[') {
+        out.push_str(&text[at..at + off]);
+        at += off;
+        let Scan::Whole(len, kind, n) = scan(&text[at..]) else {
+            out.push('[');
+            at += 1;
+            continue;
+        };
+        let literal = &text[at..at + len];
+        match vault.value(kind, n) {
+            Some(value) => {
+                out.push_str(value);
+                if !names.iter().any(|name| name == literal) {
+                    names.push(literal.to_owned());
+                }
+            }
+            None => out.push_str(literal),
+        }
+        at += len;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// Restores the events of one turn on their way to the app (and to the
 /// ledger of a worker): the answer and the reasoning are two streams.
 #[derive(Default)]

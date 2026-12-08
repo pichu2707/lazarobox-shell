@@ -2,6 +2,7 @@
 //! core, no IO: the runtime calls [`egress`] where a request is built.
 //! Secrets become `[REDACTED]` for good; nothing is restored.
 
+mod calls;
 mod egress;
 mod restore;
 mod vault;
@@ -13,8 +14,9 @@ use crate::core::ai::chat::engine::{ChatRequest, locality};
 use crate::core::ai::cloud::is_ollama_cloud_model;
 use crate::core::ai::tools::Locality;
 
+pub use calls::{reaches_network, restore};
 pub use egress::{Report, egress, mask_text};
-pub use restore::{Ingress, Restorer};
+pub use restore::{Ingress, Restorer, restore_text};
 pub use vault::{SessionGuard, Vault, open};
 
 /// A request that went through [`egress`]. `Adapter::build` takes only this
