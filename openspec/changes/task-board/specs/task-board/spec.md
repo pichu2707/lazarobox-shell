@@ -229,6 +229,24 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 - WHEN delete is confirmed
 - THEN the confirmation said an agent is live, the task is gone and the chat pane is still open
 
+### Requirement: Supervise screen look (S3c)
+
+The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live` and, with more than one page of tiles, list the pages (`1–6 · 7–12`) with the current one highlighted and a `●` in the warning colour on each page that holds a waiting tile. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running), the chat title (the first line of its first user message, else where it is) and `engine · model` on the right; its border SHALL follow the state (waiting heavy and in the warning colour, failed in the error colour, idle and ended dim). The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile, `waiting · y/n in chat` in the warning colour, never more of the ask than the agents panel shows. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
+
+#### Scenario: Header and page dot [auto]
+
+- GIVEN four tiles at 80x24 (three a page) and the waiting one on page 2
+- THEN the header lists `1–3 · 4●`, the first tab bold in the accent and the dot in the warning colour
+
+#### Scenario: Ended tile [auto, TestBackend + insta]
+
+- GIVEN a failed tile with no tail
+- THEN `failed · 23m` is centred in its body, in the error colour
+
+#### Scenario: Narrow footer [auto]
+
+- THEN `supervise` goes first, then the keys, then `waiting`, `live`, `agents`
+
 ### Requirement: Managing agents from tiles and the column (S3)
 On a selected agent (tile or column row) the board MUST offer: jump to its pane, answer its pending approval, stop it, mark its task done and launch a new agent for its task. `Enter` in navigation mode on an agent MUST jump (activate the tab, focus the pane, close the board, as in agent-overview); on a task row it MUST do nothing destructive and show a notice naming the keys; on a `new agent` row it MUST open the launch picker (see agent-launch). A held `Enter` MUST act once. Stop MUST ask for a confirmation, MUST cancel a running chat stream or end a terminal agent's process as a user closing its pane would, and MUST be refused with a notice on an agent already ended. Mark done MUST move the task to `done` (a manual move) and, if it has a worktree, offer the cleanup (see task-worktrees). A jump to a target that no longer exists MUST NOT panic: it shows a notice and leaves the board open.
 
