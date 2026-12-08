@@ -9,7 +9,7 @@ Sources: proposal.md, design.md (engram #4103), specs/{project-memory-store,memo
 | Estimated production lines (total) | ~4,700 (non-test .rs, no blanks/comments, as rustfmt lays them out) |
 | 400-line budget risk | High overall; every slice below is planned under 400 |
 | Chained PRs recommended | Yes |
-| Suggested split | S1a > S1a2 > S1a3 > S1a4 > S1b > S1b' > S1b2 > S1b2' > S1c > S1c' > S1c'' > S2a > S2a' > S2b > S3 > S4a > S4a' > S4b > S5 > S5' |
+| Suggested split | S1a > S1a2 > S1a3 > S1a4 > S1b > S1b' > S1b2 > S1b2' > S1c > S1c' > S1c'' > S2a > S2a' > S2b > S3 > S4a > S4a' (S4b moved to #926; S5 and S5' to #927) |
 | Delivery strategy | auto-chain |
 | Chain strategy | stacked-to-main |
 
@@ -195,11 +195,15 @@ Owner decisions (2026-12-08): S4a is split. S4a declares, parses, limits and gat
 
 ## S4b: Conflicts (base: main after S4a)
 
+> Deferred out of this change (owner decision, 2026-12-08): chat-memory-local closes after S4a'. Moved to GitHub issue #926.
+
 - [ ] 4b.1 RED D9 heuristic: same kind family, area contains, Jaccard 0.35..0.9, polarity/value signal; >=0.9 duplicate skipped with a line.
 - [ ] 4b.2 RED flow: OK sets `supersedes{id,head,at}`/`replaced_by{id,at}` and shows `replaced <old> with <new>`; no keeps old and drops new with a line; unanswered at close changes nothing; pinned needs explicit confirmation naming it.
 - [ ] 4b.3 GREEN `local/conflict.rs`, prompt wiring. CHANGELOG; README pair. Run exit gate.
 
 ## S5: Engram mirror (base: main after S4b)
+
+> Deferred out of this change (owner decision, 2026-12-08): chat-memory-local closes after S4a'. S5 and S5' move to GitHub issue #927.
 
 - [ ] 5.1 RED gate tests: mirror only when `enabled` and `acknowledged` and engram readiness `Ready(project)` (owner decision 1, no new toggle); engram missing, off, unacknowledged or no project sends nothing, starts no worker, shows nothing.
 - [ ] 5.2 RED mirror tests: local write first, then `MemCmd::Save` topic `lzr/<id>`, redacted; only own, trusted, non-superseded, changed notes (hash in ledger `mirrored`); foreign and untrusted never sent; failures queued in ledger, retried on next save or memory action at least 10 s apart, no duplicate, no new line (C12); delete only through `MemCmd::Delete` after explicit user confirmation, never from cleanup.
