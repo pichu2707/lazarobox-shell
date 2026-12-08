@@ -61,7 +61,10 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
         let body = within(frame, screen.body);
         frame.render_widget(TaskBoard::new(board, theme), body);
     }
-    let shown: &[_] = if board.is_some() { &[] } else { &tiling.panes };
+    let (shown, separators): (&[_], &[_]) = match board {
+        Some(_) => (&[], &[]),
+        None => (&tiling.panes, &tiling.separators),
+    };
     for &(id, rect) in shown {
         let area = within(frame, rect);
         // The separators accent the focused pane, whatever its kind.
@@ -139,18 +142,16 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
             }
         }
     }
-    if board.is_none() {
-        frame.render_widget(
-            SeparatorView::new(
-                &tiling.separators,
-                focused_rect,
-                theme.input_accent(app.input()),
-                theme.text_muted,
-                theme.bg_base,
-            ),
-            within(frame, screen.body),
-        );
-    }
+    frame.render_widget(
+        SeparatorView::new(
+            separators,
+            focused_rect,
+            theme.input_accent(app.input()),
+            theme.text_muted,
+            theme.bg_base,
+        ),
+        within(frame, screen.body),
+    );
 
     let streams = app.streams();
     let thinking = pick_stream(&streams, focused)

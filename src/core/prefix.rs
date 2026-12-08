@@ -823,8 +823,8 @@ mod tests {
                 chord.label()
             );
         }
-        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
-        assert_eq!(once.len(), 41);
+        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + board + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
+        assert_eq!(once.len(), 42);
     }
 
     #[test]

@@ -11,10 +11,7 @@ use ratatui::{
 
 use crate::{
     app::Board,
-    core::tasks::{
-        TaskState,
-        tiles::{self, Pager},
-    },
+    core::tasks::{TaskState, tiles},
     ui::theme::LazaroboxTheme,
 };
 
@@ -82,7 +79,7 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, pages: usize) {
+    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style) {
         let count = self.board.tasks().len();
         let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         let mut text = format!(
@@ -90,9 +87,6 @@ impl<'a> TaskBoard<'a> {
             plural(count, "task"),
             plural(0, "agent")
         );
-        if pages > 1 {
-            text += &format!(" · page {}/{pages}", self.board.page(pages) + 1);
-        }
         // The keys come last: a narrow footer cuts them before the totals.
         text += &format!("   {KEYS}");
         buf.set_stringn(
@@ -138,7 +132,7 @@ impl Widget for TaskBoard<'_> {
                 base.fg(self.theme.text_muted),
             );
         }
-        self.footer(footer, buf, base, Pager::pages(0, parts.per_page()));
+        self.footer(footer, buf, base);
     }
 }
 
