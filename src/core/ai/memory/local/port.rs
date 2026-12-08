@@ -9,7 +9,11 @@ use super::{
     ledger::LedgerError,
     note::{CUT_LINE, LocalNote, NewNote},
 };
-use crate::core::{ai::chat::engine::CallId, layout::PaneId};
+use crate::core::{
+    ai::chat::engine::CallId,
+    layout::PaneId,
+    tasks::store::{ReadOnly, Store},
+};
 
 /// The most note files read in one load; the rest are counted and left out.
 pub const MAX_NOTES: usize = 5000;
@@ -104,6 +108,16 @@ pub enum LocalCmd {
         root: Root,
         answer: bool,
         notes: Vec<LocalNote>,
+    },
+    /// Read the task board of the repo of `cwd`.
+    TasksLoad { pane: PaneId, cwd: String },
+    /// Write the task board of the repo of `cwd`. `.lzr/` is created here, on
+    /// the first save, never at load. The store carries the `rev` it was read
+    /// at: a file written since is a conflict, not overwritten.
+    TasksSave {
+        pane: PaneId,
+        cwd: String,
+        store: Store,
     },
 }
 
@@ -243,10 +257,36 @@ pub enum LocalReply {
         store: PathBuf,
         reason: String,
     },
+    /// The answer to a tasks load or save.
+    Tasks {
+        pane: PaneId,
+        reply: TasksReply,
+    },
     Failed {
         pane: PaneId,
         failure: Failure,
     },
+}
+
+/// What the tasks file gave or took.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TasksReply {
+    /// Outside a git repository: there is no board.
+    NoRepo,
+    /// The file as read; an empty store when there is none yet.
+    Loaded(Store),
+    /// The file cannot be used: read-only, and it was not written.
+    ReadOnly(ReadOnly),
+    /// Written: the store with its new `rev`. `gitignore` is set only when
+    /// this save created `.lzr/`.
+    Saved {
+        store: Store,
+        gitignore: Option<GitignoreOutcome>,
+    },
+    /// Another process wrote first: this is the file now, and nothing was
+    /// written.
+    Conflict(Store),
+    Failed(Failure),
 }
 
 impl LocalCmd {
@@ -258,7 +298,9 @@ impl LocalCmd {
             | Self::Pin { pane, .. }
             | Self::Delete { pane, .. }
             | Self::Cleanup { pane, .. }
-            | Self::Trust { pane, .. } => *pane,
+            | Self::Trust { pane, .. }
+            | Self::TasksLoad { pane, .. }
+            | Self::TasksSave { pane, .. } => *pane,
         }
     }
 }
@@ -309,6 +351,7 @@ impl LocalReply {
             | Self::Trusted { pane, .. }
             | Self::TrustFailed { pane, .. }
             | Self::NoteFailed { pane, .. }
+            | Self::Tasks { pane, .. }
             | Self::Failed { pane, .. } => *pane,
         }
     }
@@ -437,6 +480,8 @@ impl LocalReply {
                     change.verb()
                 )]
             }
+            // The board says what it has to; the chats have nothing to add.
+            Self::Tasks { .. } => Vec::new(),
             Self::Failed {
                 failure: Failure::ReadOnly(path),
                 ..
