@@ -259,7 +259,13 @@ pub(super) async fn run_within(
         let approved = allowed_overwrite(host, scope, &call);
         let cloud = scope.cloud();
         let done = tokio::task::spawn_blocking(move || {
-            stage(&stages, key, &env, &call, (worker.as_ref(), approved, cloud))
+            stage(
+                &stages,
+                key,
+                &env,
+                &call,
+                (worker.as_ref(), approved, cloud),
+            )
         })
         .await;
         return match done {

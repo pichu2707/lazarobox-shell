@@ -180,7 +180,11 @@ async fn a_cloud_write_that_adds_the_redacted_marker_is_refused_with_a_notice() 
         edit("plain.txt", "key = 1", "key = [REDACTED]"),
         // The file holds the marker elsewhere: one more is still one more.
         write("marked.txt", "key = [REDACTED]\nmore = [REDACTED]\n"),
-        edit("marked.txt", "key = [REDACTED]", "key = [REDACTED] [REDACTED]"),
+        edit(
+            "marked.txt",
+            "key = [REDACTED]",
+            "key = [REDACTED] [REDACTED]",
+        ),
     ] {
         let out = dispatch.call(refused.clone()).await;
         assert!(out.is_error, "{refused:?}: {out:?}");
