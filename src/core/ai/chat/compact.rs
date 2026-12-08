@@ -332,6 +332,7 @@ impl ChatState {
             | StreamEvent::ToolCall { .. }
             | StreamEvent::ToolResult { .. }
             | StreamEvent::ExternalTools(_)
+            | StreamEvent::Masked { .. }
             | StreamEvent::GithubStarted
             | StreamEvent::NoteTaken(_) => {}
         }

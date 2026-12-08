@@ -771,3 +771,106 @@ async fn a_turn_sends_the_cache_options_of_the_live_servers() {
     assert_eq!(json["keep_alive"], "30m");
     assert!(json.get("cache_prompt").is_none(), "{json}");
 }
+
+// Chat guardrails (#911, S1): E1 covers every adapter. ----------------------
+
+const KEY: &str = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+
+/// A turn whose system prompt, memory block, history and last message all
+/// carry a secret.
+fn leaky(engine: &str, model: &str) -> ChatRequest {
+    let mut req = request(model);
+    req.engine = engine.into();
+    req.system = format!("be brief, key {KEY}");
+    req.memory = Some("notes from engram: password=hunter2".into());
+    req.messages[0].content = format!("earlier {KEY}");
+    req.messages[2].content = format!("my key is {KEY}");
+    req
+}
+
+fn masked_of(events: &[StreamEvent]) -> Vec<(usize, usize)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Masked { secrets, personal } => Some((*secrets, *personal)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sent_text(server: &Recorder) -> String {
+    String::from_utf8_lossy(&server.requests.lock().unwrap()[0]).into_owned()
+}
+
+#[tokio::test]
+async fn a_cloud_turn_sends_no_secret_and_says_so_once() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let events = run(server.port, leaky("ollama", "gpt-oss:120b-cloud")).await;
+    let sent = sent_text(&server);
+    assert!(!sent.contains("AAAAAAAA"), "{sent}");
+    assert!(!sent.contains("hunter2"), "{sent}");
+    assert!(sent.contains("[REDACTED]"), "{sent}");
+    assert_eq!(masked_of(&events), [(1, 0)]);
+}
+
+#[tokio::test]
+async fn a_local_turn_is_byte_identical_and_says_nothing() {
+    for engine in ["ollama", "llamacpp", "lmstudio", "vllm"] {
+        let server = Recorder::start(reply("{\"done\":true}\n")).await;
+        let events = run(server.port, leaky(engine, "llama3:8b")).await;
+        let sent = sent_text(&server);
+        assert!(sent.contains(KEY), "{engine}: {sent}");
+        assert!(sent.contains("hunter2"), "{engine}: {sent}");
+        assert!(masked_of(&events).is_empty(), "{engine}");
+    }
+}
+
+#[tokio::test]
+async fn no_cloud_notice_when_the_secret_is_only_in_the_history() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let mut req = leaky("ollama", "gpt-oss:120b-cloud");
+    req.messages[2].content = "and now?".into();
+    let events = run(server.port, req).await;
+    assert!(!sent_text(&server).contains("AAAAAAAA"));
+    assert!(masked_of(&events).is_empty());
+}
+
+// S1.5: the compaction run (`send_background`) and the summary side run
+// (`ChatSend`) are turns of `run_turn`: E1 masks them like any other.
+#[tokio::test]
+async fn a_compaction_run_on_a_cloud_engine_carries_no_secret() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let (tx, mut rx) = mpsc::channel(APP_CHANNEL);
+    let mut chats = Chats::new(adapter_runner_at(Some(server.port)), tx);
+    chats.send_background(pane(1), 1, leaky("ollama", "gpt-oss:120b-cloud"));
+    loop {
+        let (_, _, event) = timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("an event within 10 s")
+            .expect("the channel is open");
+        if matches!(event, StreamEvent::Done(_) | StreamEvent::Error(_)) {
+            break;
+        }
+    }
+    assert!(!sent_text(&server).contains("AAAAAAAA"));
+}
+
+#[tokio::test]
+async fn a_summary_run_on_a_cloud_engine_carries_no_secret() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let mut state = ChatState::new(None);
+    let cloud = Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("gpt-oss:120b-cloud".into()),
+    };
+    let SendOutcome::Sent { turn, .. } = state.send(&format!("my key is {KEY}"), &cloud, "sys")
+    else {
+        panic!("refused");
+    };
+    state.apply(turn, StreamEvent::Delta("ok".into()));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+    let (_, request) = state.begin_summary(&cloud).expect("a summary request");
+    assert!(request.messages[0].content.contains(KEY));
+    run(server.port, request).await;
+    assert!(!sent_text(&server).contains("AAAAAAAA"));
+}

@@ -588,3 +588,18 @@ mod cancelled_runs {
         assert_eq!(rows, vec![("compaction".to_owned(), true)]);
     }
 }
+
+#[test]
+fn a_masked_event_of_the_compaction_run_shows_no_line() {
+    let mut state = overflowing(10);
+    let (turn, _) = begun(&mut state);
+    let before = state.entries().len();
+    state.apply_compaction_event(
+        turn,
+        StreamEvent::Masked {
+            secrets: 2,
+            personal: 0,
+        },
+    );
+    assert_eq!(state.entries().len(), before);
+}

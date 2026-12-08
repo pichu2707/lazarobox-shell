@@ -594,3 +594,17 @@ fn a_resume_during_a_run_records_the_reported_usage_as_partial() {
         .collect();
     assert_eq!(partial, vec![true]);
 }
+
+#[test]
+fn a_masked_event_of_the_summary_run_shows_no_line() {
+    let mut state = talked();
+    let turn = started(&mut state);
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 1,
+            personal: 0,
+        },
+    );
+    assert!(super::state_tests::systems(&state).is_empty());
+}

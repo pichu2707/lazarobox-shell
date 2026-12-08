@@ -15,6 +15,7 @@ use tempfile::TempDir;
 use tokio::{sync::mpsc, time::timeout};
 
 use super::*;
+use crate::core::ai::guard::Guarded;
 use crate::runtime::proc::{stopped, wait_gone};
 use crate::{
     core::{
@@ -312,6 +313,41 @@ async fn stdin_gets_the_transcript_then_eof_and_argv_never_holds_it() {
     assert!(args.contains(&"--model=sonnet".to_owned()));
     assert!(args.contains(&"be brief".to_owned()));
     assert!(args.iter().all(|a| !a.contains("secret question")));
+}
+
+// Chat guardrails (#911, S1): through the real runner a claude gets the secret
+// neither in its argv nor on its stdin, and the app is told once. Codex and
+// gemini are covered with the other adapters in `chat/tests.rs`: they do not
+// start without a jail.
+#[tokio::test]
+async fn a_cli_engine_gets_a_secret_neither_in_its_argv_nor_on_its_stdin() {
+    const KEY: &str = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+    for engine in ["claude"] {
+        let lab = lab();
+        lab.claude(GOOD);
+        let mut req = request();
+        req.engine = engine.into();
+        req.system = format!("be brief, key {KEY}");
+        req.memory = Some("notes: password=hunter2".into());
+        req.messages[0].content = format!("my key is {KEY}");
+        let events = run_all(lab.env(), req).await;
+        let seen = format!("{:?}{}", lab.args(), lab.recorded("stdin"));
+        assert!(!seen.contains("AAAAAAAA"), "{engine}: {seen}");
+        assert!(!seen.contains("hunter2"), "{engine}: {seen}");
+        assert!(seen.contains("[REDACTED]"), "{engine}: {seen}");
+        let masked: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, StreamEvent::Masked { .. }))
+            .collect();
+        assert_eq!(
+            masked,
+            [&StreamEvent::Masked {
+                secrets: 1,
+                personal: 0
+            }],
+            "{engine}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2805,9 +2841,10 @@ fn while_dormant_no_engine_starts_a_different_process_with_tools_on() {
                 mcp: Some(wire.clone()),
             };
             let adapter = adapter_for(engine).unwrap();
-            let (Invocation::Process(off), Invocation::Process(on)) =
-                (adapter.build_with(&off, &[]), adapter.build_with(&on, &[]))
-            else {
+            let (Invocation::Process(off), Invocation::Process(on)) = (
+                adapter.build_with(&Guarded::raw(&off), &[]),
+                adapter.build_with(&Guarded::raw(&on), &[]),
+            ) else {
                 panic!("{engine} is a CLI engine");
             };
             assert_eq!(on.mcp, None, "{engine}");
@@ -3420,8 +3457,9 @@ async fn real_turn(engine: &str, setup: Setup) -> (Vec<String>, String) {
         external: Default::default(),
         mcp: claude_job(&lab, true).mcp.map(Box::new),
     };
-    let crate::core::ai::chat::adapters::Invocation::Process(mut job) =
-        adapter_for(engine).unwrap().build_with(&request, &[engine])
+    let crate::core::ai::chat::adapters::Invocation::Process(mut job) = adapter_for(engine)
+        .unwrap()
+        .build_with(&Guarded::raw(&request), &[engine])
     else {
         panic!("a process expected");
     };

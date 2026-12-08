@@ -419,6 +419,7 @@ fn flags_of<'a>(args: impl IntoIterator<Item = &'a String>) -> std::collections:
 fn the_known_flags_are_exactly_what_the_argv_builders_pass() {
     use crate::core::ai::chat::adapters::{Invocation, adapter_for};
     use crate::core::ai::chat::engine::{ChatMessage, ChatRequest, Role, Tools};
+    use crate::core::ai::guard::Guarded;
     use crate::core::ai::tools::wiring::{McpWire, Secret, Unwire, claude, gemini};
     use std::path::Path;
 
@@ -446,7 +447,8 @@ fn the_known_flags_are_exactly_what_the_argv_builders_pass() {
             ollama: Default::default(),
             github_read: false,
         };
-        let Invocation::Process(job) = adapter_for(engine).unwrap().build(&request) else {
+        let Invocation::Process(job) = adapter_for(engine).unwrap().build(&Guarded::raw(&request))
+        else {
             panic!("{engine}: a process was expected");
         };
         let mut emitted = flags_of(&job.args);

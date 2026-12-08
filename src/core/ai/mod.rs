@@ -11,6 +11,7 @@ pub mod codex_install;
 pub mod config;
 pub mod eval;
 pub mod gguf;
+pub mod guard;
 pub mod hf;
 pub mod http;
 pub mod install;

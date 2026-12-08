@@ -11,6 +11,7 @@ use super::{
     model_profiles::{ModelProfile, profile_for},
     prompts,
 };
+use crate::core::ai::guard::Guarded;
 use crate::core::ai::{
     CATALOG, DEFAULT_KEEP_ALIVE, Kind,
     jail::{Cli, JailPolicy, Os, jail_policy},
@@ -180,14 +181,15 @@ impl Adapter {
     /// prompt, the history and the stream flag, and nothing else: no `think`
     /// option (a reasoning model streams its `thinking` without it, see the
     /// recorded fixtures) and no earlier reasoning.
-    pub fn build(self, request: &ChatRequest) -> Invocation {
+    pub fn build(self, request: &Guarded) -> Invocation {
         self.build_with(request, MCP_VERIFIED)
     }
 
     /// [`build`](Self::build) with the engines whose tool wiring passed its
     /// manual check given (D12). An engine outside `verified` gets exactly the
-    /// invocation of a request without tools.
-    pub fn build_with(self, request: &ChatRequest, verified: &[&str]) -> Invocation {
+    /// invocation of a request without tools. The request is [`Guarded`]: the
+    /// only way to get one is `guard::egress`, so no adapter sees raw text.
+    pub fn build_with(self, request: &Guarded, verified: &[&str]) -> Invocation {
         let built = self.build_text(request, verified);
         let Invocation::Process(mut job) = built else {
             return built;
@@ -195,7 +197,7 @@ impl Adapter {
         if job.mcp.is_some() {
             // The same job once more with the tools prompt, to keep what
             // each engine does with its system prompt in one place.
-            let mut with_tools = request.clone();
+            let mut with_tools = (**request).clone();
             with_tools.system = prompts::with_tools(&request.system, request.families);
             if let Invocation::Process(other) = self.build_text(&with_tools, verified) {
                 let notes = self == Adapter::Claude;
