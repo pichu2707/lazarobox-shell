@@ -273,7 +273,7 @@ impl Picker {
             return None;
         };
         if engine == "ollama" {
-            return (row.mark == Mark::Downloaded).then(|| DeleteTarget::Ollama {
+            return row.mark.is_installed().then(|| DeleteTarget::Ollama {
                 name: name.clone(),
                 size: detection.and_then(|d| d.ollama_size(name)),
             });
