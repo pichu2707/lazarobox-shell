@@ -5,6 +5,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::{TaskId, slug};
+use crate::core::layout::PaneId;
 
 /// Why a worktree cannot be created.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -195,6 +196,42 @@ pub fn validate(repo: &Path, branch: &str, path: &Path, base: &str) -> Result<()
     } else {
         Err(Refusal::BadPath)
     }
+}
+
+/// The programs the picker lists after the lazarobox chat.
+pub const TERMINAL_AGENTS: [&str; 4] = ["claude", "codex", "gemini", "opencode"];
+
+/// An agent of a task, in memory only: a pane id never reaches the disk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Link {
+    Chat(PaneId),
+}
+
+impl Link {
+    pub fn pane(self) -> PaneId {
+        match self {
+            Self::Chat(pane) => pane,
+        }
+    }
+}
+
+/// The picker line of task `id`: the chat, then each terminal agent, the
+/// highlighted one in brackets, the ones not on the PATH marked.
+pub fn pick_line(id: TaskId, at: usize, found: &[String]) -> String {
+    let names = ["chat"].into_iter().chain(TERMINAL_AGENTS);
+    let items: Vec<String> = names
+        .enumerate()
+        .map(|(n, name)| {
+            let missing = n > 0 && !found.iter().any(|f| f == name);
+            let name = if missing {
+                format!("{name} (n/a)")
+            } else {
+                name.to_owned()
+            };
+            if n == at { format!("[{name}]") } else { name }
+        })
+        .collect();
+    format!("agent for #{}: {}", id.0, items.join(" \u{b7} "))
 }
 
 #[cfg(test)]

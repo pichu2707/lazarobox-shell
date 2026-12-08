@@ -128,9 +128,18 @@ impl App {
     /// opened chat asks for one engine detection (single flight).
     pub(super) fn open_chat_pane(&mut self) -> Vec<Effect> {
         let origin = self.focused_state().effective_cwd().map(Path::to_path_buf);
+        self.open_chat_in(origin, false)
+    }
+
+    /// A chat whose folder is `origin`, as a right split or, with `new_tab`,
+    /// as a tab of its own. The folder is probed before anything else starts.
+    pub(super) fn open_chat_in(&mut self, origin: Option<PathBuf>, new_tab: bool) -> Vec<Effect> {
         let before = self.panes.len();
-        let chat = self.new_chat_state(origin.clone());
-        let mut effects = self.split_with(Axis::X, NewPane::Chat(Box::new(chat)));
+        let chat = Box::new(self.new_chat_state(origin.clone()));
+        let mut effects = match new_tab {
+            true => self.new_tab_with(NewPane::Chat(chat)),
+            false => self.split_with(Axis::X, NewPane::Chat(chat)),
+        };
         if self.panes.len() > before {
             effects.extend(self.request_detection());
             // Detection needs no folder. The rest waits until the folder is

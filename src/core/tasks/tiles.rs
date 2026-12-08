@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Task, TaskState};
+use super::{Task, TaskId, TaskState};
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text},
@@ -165,6 +165,8 @@ pub struct Tile {
     pub meta: String,
     /// The state and its time: `running 1m12s`, `idle · 3m ago`, `failed · 2m`.
     pub status: String,
+    /// The task the agent was launched for.
+    pub task: Option<TaskId>,
 }
 
 /// The tile of a row of the agents panel.
@@ -188,6 +190,7 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         title: place,
         meta: meta.replace(|c: char| c.is_control(), " "),
         status: status_text(chip, row.elapsed(now)),
+        task: row.task,
     }
 }
 
@@ -317,7 +320,7 @@ pub fn ordered(tasks: &[Task]) -> Vec<&Task> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::tasks::{Task, TaskId, TaskState};
+    use crate::core::tasks::{Task, TaskState};
 
     fn body(width: u16, height: u16) -> Rect {
         Rect {
@@ -370,6 +373,7 @@ mod tests {
             folder: None,
             since: None,
             summary: None,
+            task: None,
         }
     }
 

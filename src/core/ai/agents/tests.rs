@@ -39,6 +39,7 @@ fn row(tab: usize, key: AgentKey, state: AgentState) -> AgentRow {
         folder: Some("/home/me/project".into()),
         since: None,
         summary: None,
+        task: None,
     }
 }
 

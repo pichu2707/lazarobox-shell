@@ -1238,3 +1238,405 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
         assert_eq!(a.notice(), Some(UNRECORDED));
     }
 }
+
+// ---- S3a: launch a chat for a task ----
+
+use crate::core::ai::chat::folder::{Probed, Purpose, Refusal, Verdict};
+
+const TREE: &str = "/srv/app-task-1";
+
+/// A board of two tasks: #1 has a worktree, #2 none; `claude` and `codex` are
+/// on the PATH.
+fn launchable() -> App {
+    let mut store = store(&["a", "b"]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = launched(80, 25).with_terminal_agents(&["claude", "codex"]);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    a.take_dirty();
+    a
+}
+
+fn probe_effects(effects: &[Effect]) -> Vec<(PathBuf, Purpose)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::ProbeFolder { path, purpose, .. } => Some((path.clone(), *purpose)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose: Purpose::Open,
+        result: Ok(Probed {
+            path: TREE.into(),
+            verdict,
+            drive: false,
+        }),
+    })
+}
+
+/// `a` then Enter on the chat of the selected task, never as part of a hold.
+fn choose_chat(a: &mut App) -> Vec<Effect> {
+    choose_chat_at(a, 1_000)
+}
+
+fn choose_chat_at(a: &mut App, ms: u64) -> Vec<Effect> {
+    at(a, ms, key('a'));
+    at(a, ms + 400, enter())
+}
+
+/// The save of a launch, answered as the disk would.
+fn land(a: &mut App, effects: &[Effect]) {
+    settle(a, the_save(effects));
+}
+
+#[test]
+fn picker_every_launch() {
+    let mut a = launchable();
+    a.update_settled(key('a'));
+    a.update_settled(key('j'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[claude]")));
+    a.update_settled(esc());
+    a.update_settled(key('a'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[chat]")),
+        "no earlier choice is kept: {:?}",
+        prompt(&a)
+    );
+}
+
+#[test]
+fn picker_lists_chat_and_detected() {
+    let mut a = launchable();
+    a.update_settled(key('a'));
+    let line = prompt(&a).unwrap();
+    assert!(line.starts_with("agent for #1: [chat]"), "{line}");
+    assert!(line.contains("claude · codex"), "{line}");
+    assert!(line.contains("gemini (n/a)") && line.contains("opencode (n/a)"));
+    // Down stops at the last row.
+    for _ in 0..9 {
+        a.update_settled(key('j'));
+    }
+    assert!(prompt(&a).is_some_and(|p| p.contains("[opencode (n/a)]")));
+}
+
+#[test]
+fn a_terminal_choice_says_why_and_keeps_the_picker() {
+    let mut a = launchable();
+    a.update_settled(key('a'));
+    a.update_settled(key('j'));
+    assert!(a.update_settled(enter()).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("later release")));
+    assert!(prompt(&a).is_some());
+    for _ in 0..3 {
+        a.update_settled(key('j'));
+    }
+    assert!(a.update_settled(enter()).is_empty());
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("opencode is not on PATH"))
+    );
+    assert!(prompt(&a).is_some());
+}
+
+#[test]
+fn picker_cancel_launches_nothing() {
+    for cancel in [
+        esc(),
+        AppEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+    ] {
+        let mut a = launchable();
+        a.update_settled(key('a'));
+        assert!(a.update_settled(cancel).is_empty());
+        assert_eq!(prompt(&a), None);
+        assert_eq!(a.tab_count(), 1);
+        assert_eq!(a.board().unwrap().tasks()[0].state, TaskState::Todo);
+    }
+}
+
+#[test]
+fn picker_held_enter_once() {
+    let mut a = launchable();
+    at(&mut a, 1_000, key('a'));
+    let first = at(&mut a, 1_400, enter());
+    assert_eq!(probe_effects(&first).len(), 1, "{first:?}");
+    assert!(at(&mut a, 1_430, enter()).is_empty(), "part of the hold");
+    assert!(at(&mut a, 1_460, repeat('\n')).is_empty());
+    assert_eq!(a.tab_count(), 2, "one launch");
+}
+
+#[test]
+fn picker_unbound_key_notice() {
+    let mut a = launchable();
+    a.update_settled(key('a'));
+    a.update_settled(key('x'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("Enter")),
+        "{:?}",
+        a.notice()
+    );
+    assert!(prompt(&a).is_some(), "the picker stays");
+}
+
+#[test]
+fn the_picker_does_not_open_on_an_empty_board() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&[]))));
+    a.update_settled(key('a'));
+    assert_eq!(prompt(&a), None);
+    assert!(a.notice().is_some_and(|n| n.contains("no task selected")));
+}
+
+#[test]
+fn first_launch_creates_worktree_and_tab() {
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    a.update_settled(key('a'));
+    assert!(
+        a.update_settled(enter()).is_empty(),
+        "the disk warning first"
+    );
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+    let effects = a.update_settled(key('y'));
+    assert!(matches!(
+        git_cmds(&effects).as_slice(),
+        [TaskGitCmd::Add { .. }]
+    ));
+    let made = TaskGitReply::Added {
+        seq: 1,
+        id: TaskId(2),
+        branch: "task/2-b".to_owned(),
+        path: "/srv/app-task-2-b".to_owned(),
+        base: "origin/main".to_owned(),
+        start: "abc".to_owned(),
+    };
+    let recorded = the_save(&a.update(AppEvent::TaskGit(made)));
+    let mut disk = recorded;
+    disk.rev += 1;
+    let effects = a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: disk,
+            gitignore: None,
+        },
+    ));
+    assert_eq!(a.tab_count(), 2, "a tab for the task");
+    assert_eq!(
+        probe_effects(&effects).first().map(|p| p.0.clone()),
+        Some(PathBuf::from("/srv/app-task-2-b"))
+    );
+}
+
+#[test]
+fn declined_creation_launches_nothing() {
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    a.update_settled(key('a'));
+    a.update_settled(enter());
+    assert!(a.update_settled(key('n')).is_empty());
+    assert_eq!(a.tab_count(), 1);
+    assert!(a.board().is_some_and(|b| b.tasks()[1].worktree.is_none()));
+}
+
+#[test]
+fn chat_root_is_worktree_jail() {
+    let mut a = launchable();
+    let effects = choose_chat(&mut a);
+    assert_eq!(
+        probe_effects(&effects),
+        vec![(PathBuf::from(TREE), Purpose::Open)]
+    );
+    let pane = a.focused();
+    assert_eq!(
+        a.chat_folder_label(pane).as_deref(),
+        Some(TREE),
+        "the chat starts in the worktree"
+    );
+}
+
+#[test]
+fn a_refused_folder_opens_nothing_and_falls_back_nowhere() {
+    for verdict in [Verdict::Outside, Verdict::Home] {
+        let mut a = launchable();
+        choose_chat(&mut a);
+        let pane = a.focused();
+        let effects = probed(&mut a, pane, verdict);
+        assert!(saves(&effects).is_empty(), "the task is left as it was");
+        assert!(a.pane(pane).is_none());
+        assert_eq!(a.tab_count(), 1);
+        assert!(a.notice().is_some_and(|n| n.contains("refused")));
+        assert_eq!(a.board().unwrap().tasks()[0].state, TaskState::Todo);
+    }
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let gone = Err(Refusal::NotFound);
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose: Purpose::Open,
+        result: gone,
+    });
+    assert!(a.pane(pane).is_none());
+    assert!(a.notice().is_some_and(|n| n.contains("refused")));
+}
+
+#[test]
+fn doing_set_on_launch_and_review_kept() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let task = &sent.tasks[0];
+    assert_eq!(task.state, TaskState::Doing);
+    assert_eq!(task.launches.len(), 1);
+    assert_eq!(task.launches[0].kind, "chat");
+    // A task in review keeps its state.
+    let mut store = store(&["a"]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store.tasks[0].state = TaskState::Review;
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(sent.tasks[0].state, TaskState::Review);
+    assert_eq!(sent.tasks[0].launches.len(), 1);
+}
+
+#[test]
+fn link_holds_no_paneid_on_disk() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let task = &sent.tasks[0];
+    assert!(task.extra.is_empty(), "{:?}", task.extra);
+    assert!(task.launches[0].extra.is_empty());
+    let text = crate::core::tasks::store::encode(&sent);
+    assert!(!text.to_lowercase().contains("pane"), "{text}");
+}
+
+#[test]
+fn later_agent_splits_into_task_tab() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let first = a.focused();
+    let effects = probed(&mut a, first, Verdict::Concrete);
+    land(&mut a, &effects);
+    assert_eq!(
+        a.input(),
+        InputMode::Terminal,
+        "the board closed on the tab"
+    );
+    let tab = a.active_tab();
+    press(&mut a, "B");
+    // The first board took seq 1 and its sizes 2.
+    a.update(answer(
+        3,
+        PaneId::FIRST,
+        TasksReply::Loaded(launched_store()),
+    ));
+    choose_chat_at(&mut a, 9_000);
+    assert_eq!(a.tab_count(), 2, "no second tab");
+    assert_eq!(a.active_tab(), tab);
+    assert_eq!(a.tabs[tab].tree.leaves().len(), 2);
+    assert_ne!(a.focused(), first);
+}
+
+/// The store a restarted board would read after one launch of #1.
+fn launched_store() -> Store {
+    let mut store = store(&["a", "b"]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store.tasks[0].state = TaskState::Doing;
+    store
+}
+
+#[test]
+fn jump_activates_task_tab() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let effects = probed(&mut a, pane, Verdict::Concrete);
+    land(&mut a, &effects);
+    a.activate(0);
+    assert_eq!(a.active_tab(), 0);
+    press(&mut a, "B");
+    // The first board took seq 1 and its sizes 2.
+    a.update(answer(
+        3,
+        PaneId::FIRST,
+        TasksReply::Loaded(launched_store()),
+    ));
+    at(&mut a, 9_000, enter());
+    assert_eq!(
+        (a.active_tab(), a.focused(), a.input()),
+        (1, pane, InputMode::Terminal)
+    );
+    assert!(a.board().is_none());
+}
+
+#[test]
+fn jump_no_live_agent_notice() {
+    let mut a = launchable();
+    a.update_settled(enter());
+    assert!(
+        a.notice().is_some_and(|n| n.contains("no live agent")),
+        "{:?}",
+        a.notice()
+    );
+    assert_eq!(a.input(), InputMode::Tasks);
+    // After a restart no agent is linked either.
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    a.update_settled(enter());
+    assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
+}
+
+#[test]
+fn agent_row_carries_task() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let rows = a.agent_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].snap.key.pane(), rows[0].task),
+        (pane, Some(TaskId(1)))
+    );
+    assert_eq!(a.board_tiles().len(), 1);
+    // A chat nobody launched for a task has no tile.
+    a.open_chat(None);
+    assert_eq!(a.agent_rows().len(), 2);
+    assert_eq!(a.board_tiles().len(), 1);
+}
+
+#[test]
+fn a_closed_pane_drops_its_link() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    a.remove_pane(pane);
+    assert!(a.agent_rows().is_empty());
+    at(&mut a, 9_000, enter());
+    assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
+}
+
+#[test]
+fn edits_wait_while_a_launch_lands() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    a.update_settled(key('n'));
+    assert_eq!(prompt(&a), None);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("launch")),
+        "{:?}",
+        a.notice()
+    );
+}

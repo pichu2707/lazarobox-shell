@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     core::{
         ai::memory::local::port::{LocalReply, TasksReply},
-        tasks::store::Store,
+        tasks::{Task, TaskId, launch::Link, store::Store},
     },
     ui::theme::LazaroboxTheme,
 };
@@ -27,6 +27,9 @@ fn chats(chats: usize) -> App {
         .filter(|(_, p)| p.chat_state().is_some())
         .map(|(id, _)| *id)
         .collect();
+    // The grid shows the agents that belong to a task.
+    let links = ids.iter().map(|id| Link::Chat(*id)).collect();
+    a.task_links.insert(TaskId(900), links);
     for id in ids {
         let chat = a.panes.get_mut(&id).and_then(PaneState::chat_mut).unwrap();
         chat.push_system_line(format!("working on pane {}", id.number()));
@@ -147,4 +150,28 @@ fn tiles_never_panic_down_to_1x1() {
     ] {
         screen(&a, size);
     }
+}
+
+#[test]
+fn the_task_column_lists_its_agents_in_place_of_no_live_agent() {
+    let mut a = chats(2);
+    press(&mut a, "B");
+    let mut store = Store::empty();
+    for (id, title) in [(900, "linked"), (901, "alone")] {
+        store.tasks.push(Task::new(TaskId(id), title, 1).unwrap());
+    }
+    let pane = PaneId::FIRST;
+    let reply = TasksReply::Loaded(store);
+    a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        pane,
+        seq: 1,
+        reply,
+    }));
+    let text = screen(&a, (80, 24)).join("\n");
+    assert!(text.contains("chat idle"), "{text}");
+    assert!(
+        text.contains("+1"),
+        "two agents: the first and one more\n{text}"
+    );
+    assert!(text.contains("no live agent"), "{text}");
 }

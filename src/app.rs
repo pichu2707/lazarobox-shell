@@ -58,7 +58,10 @@ use crate::core::{
     prefix::{self, Binding, Group, PREFIX_TREE, PrefixAction, Step},
     probe::Probe,
     pty::{PtyEvent, SpawnSpec},
-    tasks::launch::{TaskGitCmd, TaskGitReply},
+    tasks::{
+        TaskId,
+        launch::{Link, TaskGitCmd, TaskGitReply},
+    },
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
@@ -1319,6 +1322,12 @@ pub struct App {
     tasks: Option<tasks::Board>,
     /// Boards opened so far: tells an answer of the open board from a late one.
     board_seq: u64,
+    /// The agents of each task, in memory only.
+    task_links: HashMap<TaskId, Vec<Link>>,
+    /// Task chats whose folder probe has not answered yet.
+    task_opening: HashMap<PaneId, TaskId>,
+    /// The terminal agents found on the PATH when lazarobox started.
+    terminal_agents: Vec<String>,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1421,6 +1430,9 @@ impl App {
             update: None,
             install_env: None,
             cargo_check: |_| false,
+            task_links: HashMap::new(),
+            task_opening: HashMap::new(),
+            terminal_agents: Vec::new(),
             installed: None,
             dirty: true,
             screen,
@@ -1574,6 +1586,12 @@ impl App {
     /// the cwd it starts in.
     pub fn with_dir_check(mut self, dir_exists: fn(&Path) -> bool) -> Self {
         self.dir_exists = dir_exists;
+        self
+    }
+
+    /// The terminal agents the task picker lists as found on the PATH.
+    pub fn with_terminal_agents(mut self, found: &[&str]) -> Self {
+        self.terminal_agents = found.iter().map(|f| (*f).to_owned()).collect();
         self
     }
 

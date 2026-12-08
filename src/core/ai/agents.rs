@@ -14,7 +14,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{chat::wrap::text_width, orchestra::WorkerKey, sanitize};
-use crate::core::layout::PaneId;
+use crate::core::{layout::PaneId, tasks::TaskId};
 
 /// Who an agent is: a chat pane, or one worker of a run that a chat pane
 /// started.
@@ -160,6 +160,8 @@ pub struct AgentRow {
     pub since: Option<Instant>,
     /// What the pending ask would do, as the chat shows it: one sanitized line.
     pub summary: Option<String>,
+    /// The task the agent was launched for, if any.
+    pub task: Option<TaskId>,
 }
 
 impl AgentRow {
