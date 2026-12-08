@@ -421,3 +421,39 @@ fn the_announced_row_and_debug_mask_the_area() {
     assert!(!debug.contains("sk-live-1234567890abcdef"), "{debug}");
     assert!(row.starts_with("bugfix \u{b7} src/"), "{row}");
 }
+
+// The whole path: the app masks the note the model wrote, the real save
+// writes it, and the file on disk never holds the token.
+#[test]
+fn a_token_in_a_model_note_is_masked_on_disk() {
+    let token = format!("ghp_{}", "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cD1fG3hJ5");
+    assert_eq!(token.len(), 40);
+    let (mut a, turn) = ready();
+    let effects = ask(&mut a, turn, 1, note(&format!("fixed it with {token} set")));
+    let (new, mut root, call) = saved_cmd(&effects).expect("a save");
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    root.store = repo.clone();
+    let reply = crate::runtime::memory_local::handle(
+        Some(&data),
+        None,
+        LocalCmd::Remember {
+            pane: id2(),
+            root,
+            note: new,
+            call,
+        },
+    );
+    let LocalReply::Remembered { note, .. } = reply else {
+        panic!("not remembered: {reply:?}");
+    };
+    let path = repo
+        .join(".lzr/memory/notes")
+        .join(format!("{}.json", note.id));
+    let on_disk = std::fs::read_to_string(path).unwrap();
+    assert!(on_disk.contains("[REDACTED]"), "{on_disk}");
+    assert!(!on_disk.contains(&token), "{on_disk}");
+}
