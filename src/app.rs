@@ -9,6 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, M
 use crate::core::{
     ai::{
         Detection,
+        agents::{AgentClock, AgentKey},
         chat::{
             ChatState, Follow, Phase,
             copy::ChatCopy,
@@ -60,6 +61,7 @@ use crate::core::{
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
+mod agents;
 mod applied;
 mod auto_apply;
 mod auto_run;
@@ -147,6 +149,8 @@ pub enum InputMode {
     Confirm(Confirm),
     /// The list of a pane's links is open; `App.link_list` holds it.
     Links,
+    /// The agent overview is open; `App.agents` holds its selection.
+    Agents,
     /// The config menu is open; `App.menu` holds its state (invariant:
     /// `menu.is_some() == (input == Menu)`).
     Menu,
@@ -188,6 +192,7 @@ impl InputMode {
             }
             Self::Menu => "MENU",
             Self::Links => "LINKS",
+            Self::Agents => "AGENTS",
         }
     }
 }
@@ -1287,6 +1292,9 @@ pub struct App {
     /// menu footer keeps that context.
     clip_link: bool,
     link_list: Option<LinkList>,
+    /// The open agent overview; the clock says since when each agent is in its state.
+    agents: Option<agents::AgentPanel>,
+    agent_clock: AgentClock,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1439,6 +1447,8 @@ impl App {
             clip_osc52: false,
             clip_link: false,
             link_list: None,
+            agents: None,
+            agent_clock: AgentClock::default(),
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -2333,6 +2343,11 @@ impl App {
     }
 
     pub fn update(&mut self, event: AppEvent) -> Vec<Effect> {
+        // Output, the mouse and the animation move no agent between states.
+        let observes = !matches!(
+            event,
+            AppEvent::Pty(..) | AppEvent::Mouse(_) | AppEvent::AnimTick
+        );
         let mut effects = match event {
             AppEvent::Key(key) => {
                 // Only a click right after the one that showed a URL opens it.
@@ -2555,6 +2570,9 @@ impl App {
         self.debug_assert_copy_on_shell();
         effects.extend(self.usage_read_effects());
         effects.extend(self.release_held());
+        if observes {
+            self.observe_agents();
+        }
         effects
     }
 
@@ -2620,7 +2638,11 @@ impl App {
         self.dirty = true;
         let modal = matches!(
             self.input,
-            InputMode::Menu | InputMode::Confirm(_) | InputMode::Resize | InputMode::Links
+            InputMode::Menu
+                | InputMode::Confirm(_)
+                | InputMode::Resize
+                | InputMode::Links
+                | InputMode::Agents
         );
         effects.extend(match self.input {
             InputMode::Terminal => self.on_terminal_key(key, held),
@@ -2632,6 +2654,7 @@ impl App {
             InputMode::Confirm(confirm) => self.on_confirm_key(confirm, &key),
             InputMode::Menu => self.on_menu_key(&key, held),
             InputMode::Links => self.on_link_list_key(&key, held),
+            InputMode::Agents => self.on_agents_key(&key, held),
         });
         // The rest of the hold of the key that closed a modal view is not
         // typed into the pane under it.
@@ -3240,6 +3263,7 @@ impl App {
             Step::Run(
                 PrefixAction::ShowCommands
                 | PrefixAction::ShowLinks
+                | PrefixAction::ShowAgents
                 | PrefixAction::NewTab
                 | PrefixAction::NextTab
                 | PrefixAction::PrevTab
@@ -3261,6 +3285,7 @@ impl App {
             ) => self.send_prefix_literal(action == PrefixAction::SendAliasLiteral),
             Step::Run(PrefixAction::OpenMenu) => self.open_menu(),
             Step::Run(PrefixAction::ShowLinks) => self.open_link_list(),
+            Step::Run(PrefixAction::ShowAgents) => self.open_agents(),
             Step::Run(PrefixAction::OpenChat) => self.open_chat_pane(),
             // They would open a view under the folder picker.
             Step::Run(
@@ -9716,6 +9741,7 @@ mod app_tests {
     mod chat_usage;
 
     /// The `/cost` command and its overlay (ai-cost 1c).
+    mod agents;
     mod chat_cost;
     mod chat_feedback;
 

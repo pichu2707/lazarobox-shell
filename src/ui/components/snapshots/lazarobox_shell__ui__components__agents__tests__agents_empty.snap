@@ -1,0 +1,18 @@
+---
+source: src/ui/components/agents.rs
+expression: shown
+---
+
+
+
+
+
+
+
+
+
+
+┌ Agents ──────────────────────────────────────────────────────────────────────┐
+│No agents yet. Esc closes this panel                                          │
+│Up/Down or j/k select · Enter go there · Esc close                            │
+└──────────────────────────────────────────────────────────────────────────────┘

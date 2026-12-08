@@ -63,6 +63,10 @@ pub enum Command {
     Cost,
     /// `/cost` followed by text: refused with a notice, nothing is sent.
     CostArgs,
+    /// The user-only `/agents` command: opens the agent overview.
+    Agents,
+    /// `/agents` followed by text: refused with a system line, nothing is sent.
+    AgentsArgs,
     /// The user-only `/memory` command (chat-memory-local).
     Memory(MemoryArg),
     /// The user-only `/github` command: asks to let this chat read the
@@ -100,9 +104,9 @@ pub enum MemoryArg {
     Other,
 }
 
-/// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/applied`, `/memory`, `/github`,
+/// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/agents`, `/applied`, `/memory`, `/github`,
 /// `/write`, `/exec` and `/feedback` are commands (the text is the token, or
-/// the token followed by whitespace); `//cd`, `//cost`, `//github`,
+/// the token followed by whitespace); `//cd`, `//cost`, `//agents`, `//github`,
 /// `//write`, `//exec` and `//feedback` escape them.
 pub fn parse_command(text: &str) -> Command {
     let text = text.trim();
@@ -117,6 +121,8 @@ pub fn parse_command(text: &str) -> Command {
         )),
         "/cost" if rest.is_empty() => Command::Cost,
         "/cost" => Command::CostArgs,
+        "/agents" if rest.is_empty() => Command::Agents,
+        "/agents" => Command::AgentsArgs,
         "/memory" if rest == "why" => Command::Memory(MemoryArg::Why),
         "/memory" if rest.is_empty() => Command::Memory(MemoryArg::Panel),
         "/memory" => Command::Memory(MemoryArg::Other),
@@ -129,8 +135,8 @@ pub fn parse_command(text: &str) -> Command {
         "/exec" if rest.is_empty() => Command::Exec,
         "/exec" => Command::ExecArgs,
         "/feedback" => Command::Feedback(rest.to_owned()),
-        "//cd" | "//cost" | "//applied" | "//memory" | "//github" | "//write" | "//exec"
-        | "//feedback" => Command::Escaped(text[1..].to_owned()),
+        "//cd" | "//cost" | "//agents" | "//applied" | "//memory" | "//github" | "//write"
+        | "//exec" | "//feedback" => Command::Escaped(text[1..].to_owned()),
         _ => Command::Plain,
     }
 }
