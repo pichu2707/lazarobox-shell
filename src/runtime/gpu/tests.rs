@@ -33,7 +33,7 @@ async fn the_largest_gpu_is_the_vram() {
 async fn no_nvidia_smi_is_no_gpu_and_not_a_failure() {
     let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     assert_eq!(
-        read_in(dir.path(), Duration::from_secs(1)).await,
+        read_with(dir.path().as_os_str(), dir.path(), Duration::from_secs(1)).await,
         Reading::default()
     );
 }
@@ -86,4 +86,48 @@ fn apple_silicon_gives_the_gpu_a_share_of_the_unified_memory() {
 fn no_gpu_leaves_the_ram_alone() {
     let m = machine_of(Some(100), false, Reading::default());
     assert_eq!((m.ram, m.vram, m.gpu_note), (Some(100), None, None));
+}
+
+#[tokio::test]
+async fn a_hung_nvidia_smi_never_holds_the_detection_past_two_seconds() {
+    let dir = smi("sleep 30");
+    let start = std::time::Instant::now();
+    let got = read_in(dir.path(), SMI_TIMEOUT).await;
+    assert!(got.note.is_some());
+    assert!(
+        start.elapsed() < Duration::from_millis(2600),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_read_is_tried_again_and_a_good_one_is_kept() {
+    let cache = std::sync::Mutex::new(None);
+    let hung = smi("sleep 30");
+    let first = cached(&cache, hung.path().as_os_str(), Duration::from_millis(200)).await;
+    assert!(first.note.is_some());
+    assert!(cache.lock().unwrap().is_none());
+    let good = smi("echo 8192");
+    let second = cached(&cache, good.path().as_os_str(), Duration::from_secs(5)).await;
+    assert_eq!(second.vram, Some(8192 * MIB));
+    // Kept: the hung script is not even run now.
+    let third = cached(&cache, hung.path().as_os_str(), Duration::from_millis(200)).await;
+    assert_eq!(third, second);
+}
+
+#[tokio::test]
+async fn not_installed_is_kept_as_an_answer() {
+    let cache = std::sync::Mutex::new(None);
+    let empty = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    cached(&cache, empty.path().as_os_str(), Duration::from_secs(1)).await;
+    assert!(cache.lock().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn nvidia_smi_off_the_path_is_found_in_the_wsl_folder() {
+    let empty = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let wsl = smi("echo 4096");
+    let got = read_with(empty.path().as_os_str(), wsl.path(), Duration::from_secs(5)).await;
+    assert_eq!(got.vram, Some(4096 * MIB));
 }

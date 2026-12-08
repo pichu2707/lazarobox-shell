@@ -8,16 +8,19 @@
 //! can say why every model reads `slow`. On Apple Silicon the memory is
 //! unified: no `nvidia-smi` runs and the GPU gets its share of the RAM.
 
-use std::{ffi::OsStr, process::Stdio, time::Duration};
+use std::{ffi::OsStr, path::Path, process::Stdio, sync::Mutex, time::Duration};
 
-use tokio::{process::Command, sync::OnceCell};
+use tokio::process::Command;
 
 use super::ai_detect::{RunFailure, find_on_path, run_capped_why};
 use crate::core::ai::speed::{self, Machine};
 
-/// Longest `nvidia-smi` may run: it is a single query, but a driver that
-/// hangs must not hold the detection.
-const SMI_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest `nvidia-smi` may run: it is a single query, and it rides on the
+/// first detection, so a driver that hangs holds it this long at most.
+const SMI_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Where WSL puts `nvidia-smi`, often off the `PATH`.
+const WSL_DIR: &str = "/usr/lib/wsl/lib";
 
 /// Most `nvidia-smi` output kept: one line per GPU.
 const SMI_CAP: usize = 4096;
@@ -29,18 +32,33 @@ pub struct Reading {
     pub note: Option<String>,
 }
 
-static SMI: OnceCell<Reading> = OnceCell::const_new();
+static SMI: Mutex<Option<Reading>> = Mutex::new(None);
 
-/// The machine the marks judge by. `nvidia-smi` is read the first time only.
+/// The machine the marks judge by. `nvidia-smi` is read until it answers (a
+/// figure, or not installed); a failure is tried again on the next detection.
 pub async fn machine(path: &OsStr) -> Machine {
     let ram = super::hf::total_ram();
     let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let reading = if apple {
         Reading::default()
     } else {
-        SMI.get_or_init(|| read(path, SMI_TIMEOUT)).await.clone()
+        cached(&SMI, path, SMI_TIMEOUT).await
     };
     machine_of(ram, apple, reading)
+}
+
+/// The reading kept in `cache`, else a new one, kept only when it is an
+/// answer: a failure (a note) is not.
+async fn cached(cache: &Mutex<Option<Reading>>, path: &OsStr, limit: Duration) -> Reading {
+    let kept = cache.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(reading) = kept {
+        return reading;
+    }
+    let reading = read(path, limit).await;
+    if reading.note.is_none() {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(reading.clone());
+    }
+    reading
 }
 
 /// The machine from its parts.
@@ -59,7 +77,14 @@ fn machine_of(ram: Option<u64>, apple_silicon: bool, reading: Reading) -> Machin
 
 /// Runs `nvidia-smi` found on `path` and reads the GPU memory off its output.
 async fn read(path: &OsStr, limit: Duration) -> Reading {
-    let Some(program) = find_on_path("nvidia-smi", path) else {
+    read_with(path, Path::new(WSL_DIR), limit).await
+}
+
+/// [`read`], with `wsl` as the folder tried when `path` has no `nvidia-smi`.
+async fn read_with(path: &OsStr, wsl: &Path, limit: Duration) -> Reading {
+    let Some(program) =
+        find_on_path("nvidia-smi", path).or_else(|| find_on_path("nvidia-smi", wsl.as_os_str()))
+    else {
         return Reading::default();
     };
     let done = run_capped_why(
