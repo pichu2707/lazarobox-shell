@@ -54,6 +54,8 @@ pub enum TaskGitCmd {
         id: TaskId,
         title: String,
     },
+    /// Which of the terminal agents are on the PATH.
+    Agents,
 }
 
 /// What the git thread answers.
@@ -70,6 +72,9 @@ pub enum TaskGitReply {
         path: String,
         base: String,
         start: String,
+    },
+    Agents {
+        found: Vec<String>,
     },
     Failed {
         seq: u64,
@@ -215,23 +220,72 @@ impl Link {
     }
 }
 
-/// The picker line of task `id`: the chat, then each terminal agent, the
-/// highlighted one in brackets, the ones not on the PATH marked.
-pub fn pick_line(id: TaskId, at: usize, found: &[String]) -> String {
+/// The picker line of task `id` in `width` columns: the chat, then each
+/// terminal agent, the highlighted one in brackets, the ones not on the PATH
+/// marked. The options shown are a window around the highlighted one, with
+/// `…` on each side that is cut.
+pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> String {
     let names = ["chat"].into_iter().chain(TERMINAL_AGENTS);
     let items: Vec<String> = names
         .enumerate()
         .map(|(n, name)| {
             let missing = n > 0 && !found.iter().any(|f| f == name);
             let name = if missing {
-                format!("{name} (n/a)")
+                format!("{name} \u{2717}")
             } else {
                 name.to_owned()
             };
             if n == at { format!("[{name}]") } else { name }
         })
         .collect();
-    format!("agent for #{}: {}", id.0, items.join(" \u{b7} "))
+    let head = format!("agent for #{}: ", id.0);
+    let room = width.saturating_sub(head.chars().count());
+    let text = |lo: usize, hi: usize| {
+        let left = if lo > 0 { "\u{2026} " } else { "" };
+        let right = if hi + 1 < items.len() {
+            " \u{2026}"
+        } else {
+            ""
+        };
+        format!("{left}{}{right}", items[lo..=hi].join(" \u{b7} "))
+    };
+    let fits = |lo, hi| text(lo, hi).chars().count() <= room;
+    let at = at.min(items.len() - 1);
+    let (mut lo, mut hi) = (at, at);
+    loop {
+        if hi + 1 < items.len() && fits(lo, hi + 1) {
+            hi += 1;
+        } else if lo > 0 && fits(lo - 1, hi) {
+            lo -= 1;
+        } else {
+            break;
+        }
+    }
+    head + &text(lo, hi)
+}
+
+/// Whether the worktree `path` recorded for task `id` is still where this
+/// program puts one: beside the checkout that holds `cwd` (the folder the
+/// board opened on), named for it and the task, with no `..`.
+pub fn beside(cwd: &Path, id: TaskId, path: &Path) -> Result<(), Refusal> {
+    let parent = path.parent().ok_or(Refusal::BadPath)?;
+    let rel = cwd.strip_prefix(parent).ok();
+    let dir = rel
+        .and_then(|r| r.components().next())
+        .ok_or(Refusal::BadPath)?;
+    let dir = dir.as_os_str().to_string_lossy();
+    let file = path.file_name().ok_or(Refusal::BadPath)?.to_string_lossy();
+    // The board may be open in a worktree of the repo, not in the repo itself.
+    let main = dir.rsplit_once("-task-").map_or(&*dir, |(repo, _)| repo);
+    let named = |repo: &str| {
+        let own = format!("{repo}-task-{}", id.0);
+        file == own || file.starts_with(&format!("{own}-"))
+    };
+    let repo = [&*dir, main]
+        .into_iter()
+        .find(|r| named(r))
+        .ok_or(Refusal::BadPath)?;
+    validate(&parent.join(repo), "task/x", path, "main")
 }
 
 #[cfg(test)]
@@ -320,5 +374,32 @@ mod tests {
         assert_eq!(total_label(&[]), "0 B");
         assert_eq!(Size::Unknown.label(), "unknown");
         assert_eq!(total_label(&[Size::AtLeast(2048)]), "at least 2 KB");
+    }
+
+    #[test]
+    fn a_worktree_is_beside_the_repo_the_board_opened_in_or_one_of_its_worktrees() {
+        let own = |cwd, id, path| beside(Path::new(cwd), TaskId(id), Path::new(path)).is_ok();
+        assert!(own("/w/app", 1, "/w/app-task-1-a"));
+        assert!(own("/w/app/src", 1, "/w/app-task-1-a"));
+        assert!(own("/w/app-task-2-b/src", 1, "/w/app-task-1-a"));
+        assert!(!own("/w/app", 2, "/w/app-task-1-a"));
+        assert!(!own("/w/app", 1, "/w/other"));
+        assert!(!own("/w/app", 1, "/w/app-task-1-a/../x"));
+        assert!(!own("/w/app", 1, "/w/app"));
+        assert!(!own("/w/app", 1, "app-task-1-a"));
+    }
+
+    #[test]
+    fn the_picker_line_is_a_window_that_keeps_the_choice_in_view() {
+        let found = ["claude".to_owned()];
+        for width in [24, 40, 80] {
+            for at in 0..5 {
+                let line = pick_line(TaskId(123), at, &found, width);
+                let name = ["chat", "claude", "codex", "gemini", "opencode"][at];
+                assert!(line.contains(&format!("[{name}")), "{line}");
+                assert!(line.chars().count() <= width.max(30), "{width}: {line}");
+            }
+        }
+        assert!(pick_line(TaskId(1), 2, &found, 80).contains("codex \u{2717}]"));
     }
 }

@@ -1325,9 +1325,11 @@ pub struct App {
     /// The agents of each task, in memory only.
     task_links: HashMap<TaskId, Vec<Link>>,
     /// Task chats whose folder probe has not answered yet.
-    task_opening: HashMap<PaneId, TaskId>,
-    /// The terminal agents found on the PATH when lazarobox started.
-    terminal_agents: Vec<String>,
+    task_opening: HashMap<PaneId, tasks::Opening>,
+    /// The task whose launch is being marked `doing` by a save in flight.
+    marking: Option<TaskId>,
+    /// Worktree folders a launch found missing, until they are used again.
+    gone_trees: HashSet<String>,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1432,7 +1434,8 @@ impl App {
             cargo_check: |_| false,
             task_links: HashMap::new(),
             task_opening: HashMap::new(),
-            terminal_agents: Vec::new(),
+            marking: None,
+            gone_trees: HashSet::new(),
             installed: None,
             dirty: true,
             screen,
@@ -1586,12 +1589,6 @@ impl App {
     /// the cwd it starts in.
     pub fn with_dir_check(mut self, dir_exists: fn(&Path) -> bool) -> Self {
         self.dir_exists = dir_exists;
-        self
-    }
-
-    /// The terminal agents the task picker lists as found on the PATH.
-    pub fn with_terminal_agents(mut self, found: &[&str]) -> Self {
-        self.terminal_agents = found.iter().map(|f| (*f).to_owned()).collect();
         self
     }
 

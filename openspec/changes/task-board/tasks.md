@@ -98,6 +98,8 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 - [x] 5.2 RED: `first_launch_creates_worktree_and_tab`, `later_agent_splits_into_task_tab`, `chat_root_is_worktree_jail`, `link_holds_no_paneid_on_disk`, `doing_set_on_launch`, `jump_activates_task_tab`, `jump_no_live_agent_notice`, `agent_row_carries_task`.
 - [x] 5.3 GREEN: `open_chat_in(folder)` (`src/app/chat.rs`), `src/app/tasks/launch.rs`, `Link`, `AgentRow.task` (`core/ai/agents.rs`). Docs.
 
+- [x] 5.4 Review fixes: the recorded worktree is re-validated (beside the repo, resolves to itself) before a chat opens; the picker line is windowed to the width; the launch is marked even if the board closes (CAS save kept on the pending launch); a conflict says the task was not marked; `after` cleared on every Added exit; a gone worktree can be forgotten with `s` (and its task deleted); agent detection runs on the git thread each time the picker opens; links and pending launches are pruned when a pane closes.
+
 ## S3b: Chat tiles (PR 6, needs layer 1 S1)
 
 - [x] 6.1 RED `core/tasks/tail.rs`: `tail_only_last_entries`, `tail_4kib_per_entry`, `tail_stops_at_rows`, `cache_keyed_pane_generation_width`, `no_chat_linecache_eviction`.

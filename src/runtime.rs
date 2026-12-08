@@ -438,10 +438,6 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         .with_update(announced)
         .with_install_env(Some(update::install_env(&cli_env.path)))
         .with_cargo_check(|cargo| chat::trusted_cargo_path(cargo).is_some());
-    let found: Vec<&str> = (crate::core::tasks::launch::TERMINAL_AGENTS.into_iter())
-        .filter(|name| ai_detect::find_on_path(name, &cli_env.path).is_some())
-        .collect();
-    app = app.with_terminal_agents(&found);
     let (run_tx, run_rx) = mpsc::channel(RUN_CHANNEL);
     let (folder_tx, folder_rx) = mpsc::channel(FOLDER_CHANNEL);
     let (store_tx, store_rx) = mpsc::channel(STORE_CHANNEL);
@@ -776,7 +772,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
             local_tx,
         ))
         // The git work of the task board: worktrees and their sizes.
-        .with_task_git(task_git::spawn(git_tx))
+        .with_task_git(task_git::spawn(git_tx, cli_env.path.clone()))
         // The Connectors probe: the chat start path with the same values, on
         // the Hub's channel; one `y` per probe.
         .with_prober(mcp::probe::Prober::new(

@@ -312,10 +312,10 @@ impl App {
         }
         let task = self.task_opening.remove(&id);
         // A task's chat never falls back to a folder the user picks.
-        if let Some(task) = task
-            && !matches!(&result, Ok(p) if p.verdict == Verdict::Concrete)
+        if let Some(open) = &task
+            && let Some(effects) = self.refuse_task_chat(id, open, &result)
         {
-            return self.task_chat_refused(id, task);
+            return effects;
         }
         match result {
             Ok(probed) if probed.verdict == Verdict::Concrete => {

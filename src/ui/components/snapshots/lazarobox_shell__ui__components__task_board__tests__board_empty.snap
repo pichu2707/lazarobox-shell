@@ -3,7 +3,7 @@ source: src/ui/components/task_board.rs
 expression: "screen((80, 24), Some(store(&[]))).join(\"\\n\")"
 ---
 Supervise · 0 tasks · 0 agents · 0 live
-no tasks · n creates one   no agents
+no tasks · n creates one   no agent launched for a task · a launches one
 
 
 
