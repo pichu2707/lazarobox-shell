@@ -32,6 +32,9 @@ pub enum Family {
     /// `needs_specification`: a `simple` worker says its brief is not enough
     /// (W8c). No toggle and not in any menu set: only that toolset has it.
     Clarify,
+    /// `memory_note`: the model saves a note of the project memory. Chat
+    /// only, like `Pane`: never a worker, never the coordinator.
+    Memory,
 }
 
 /// Which families are on: a bitset, one bit per [`Family`]. The single gate
@@ -446,7 +449,7 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 12] = [
+    const EVERY_FAMILY: [Family; 13] = [
         Family::Read,
         Family::Search,
         Family::Write,
@@ -459,6 +462,7 @@ mod tests {
         Family::Github,
         Family::IssueDraft,
         Family::Clarify,
+        Family::Memory,
     ];
 
     // Spec (agent-tools, tool families): one bit per family, so the two git

@@ -502,6 +502,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         | Call::GitCommit { .. }
         | Call::GitCommitReauthor
         | Call::Github(_)
+        // The app saves it on its own: no prompt, only the screening.
+        | Call::MemoryNote(_)
         // It records the worker's question on the run: nothing to approve.
         | Call::NeedsSpecification { .. }
         | Call::Orchestra(_) => None,
