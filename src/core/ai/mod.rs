@@ -26,6 +26,7 @@ pub mod orchestra;
 pub mod parse;
 pub mod picker;
 pub mod sanitize;
+pub mod speed;
 pub mod toolchain;
 pub mod tools;
 pub mod window;
