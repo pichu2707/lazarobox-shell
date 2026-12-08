@@ -18,7 +18,10 @@ use crate::{
     core::{
         ai::{
             agents::AgentKey,
-            chat::{transcript::TOOL_PREFIX, wrap::text_width},
+            chat::{
+                transcript::{LineKind, TOOL_PREFIX},
+                wrap::text_width,
+            },
         },
         tasks::{
             TaskState,
@@ -69,7 +72,7 @@ fn glyph(chip: Chip, frame: usize) -> char {
         Chip::Idle => '·',
         Chip::Failed => '✗',
         Chip::Done => '✓',
-        Chip::Cancelled => '–',
+        Chip::Cancelled => '-',
     }
 }
 
@@ -170,7 +173,7 @@ impl<'a> TaskBoard<'a> {
                 Some(rest) => format!("{TOOL_MARK}{rest}"),
                 None => line.text.clone(),
             };
-            if line.kind == crate::core::ai::chat::transcript::LineKind::User {
+            if line.kind == LineKind::User {
                 style = style.fg(self.theme.text_muted);
             }
             buf.set_stringn(inner.x, y, &text, width, style);
@@ -1015,6 +1018,11 @@ mod tests {
             "{:?}",
             rows_of(&buf)
         );
+    }
+
+    #[test]
+    fn cancelled_glyph_is_one_column_of_ascii() {
+        assert_eq!(glyph(Chip::Cancelled, 0), '-');
     }
 
     #[test]
