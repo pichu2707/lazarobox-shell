@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/tiles.rs
+expression: "screen(&sized(3, (80, 24)), (80, 24)).join(\"\\n\")"
+---
+ 1 launch  2  3
+no tasks · n creates one  ┌ idle · t1 p2 ──────────────────────────────────────┐
+                          │• working on pane 2                                 │
+                          │• tests are green                                   │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          └────────────────────────────────────────────────────┘
+                          ┌ idle · t2 p4 ──────────────────────────────────────┐
+                          │• memory: no git repository here; nothing is        │
+                          │  remembered for this folder                        │
+                          │• working on pane 4                                 │
+                          │• tests are green                                   │
+                          │                                                    │
+                          └────────────────────────────────────────────────────┘
+                          ┌ idle · t3 p6 ──────────────────────────────────────┐
+                          │• memory: no git repository here; nothing is        │
+                          │  remembered for this folder                        │
+                          │• working on pane 6                                 │
+                          │• tests are green                                   │
+                          │                                                    │
+                          └────────────────────────────────────────────────────┘
+0 tasks · 3 agents · 3 live   n new · r rename · m move · d delete · Esc close
+ ◐ TASKS                                                  ollama › llama3:8b

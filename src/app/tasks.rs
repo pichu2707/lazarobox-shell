@@ -12,8 +12,10 @@ use crate::core::tasks::{
     field::{Field, Outcome},
     launch::{Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
-    tiles::{self, Pager},
+    tail::{self, TailCache},
+    tiles::{self, Pager, Tile},
 };
+use std::cell::RefCell;
 
 /// What a refused or unbound key says.
 const KEYS_LINE: &str =
@@ -95,6 +97,8 @@ pub struct Board {
     measured: u64,
     /// What to say if the save that records a new worktree does not happen.
     recording: Option<String>,
+    /// The tails of the chat tiles, apart from every chat's own line cache.
+    tails: RefCell<TailCache>,
 }
 
 impl Board {
@@ -112,7 +116,26 @@ impl Board {
             creating: None,
             measured: 0,
             recording: None,
+            tails: RefCell::default(),
         }
+    }
+
+    /// The page of the grid shown out of `pages`.
+    pub fn page(&self, pages: usize) -> usize {
+        self.pager.page(pages)
+    }
+
+    /// The last `rows` rows of the chat of `pane` at `width`, from the board's
+    /// own cache: drawing a tile never rebuilds the chat's lines.
+    pub fn tail(&self, pane: PaneId, chat: &ChatState, width: usize, rows: usize) -> Vec<String> {
+        let key = (pane, chat.generation(), width);
+        let mut cache = self.tails.borrow_mut();
+        cache.get(key, rows, || tail::tail(chat, width, rows))
+    }
+
+    /// Forgets the tails of the panes that have no tile.
+    pub fn keep_tails(&self, panes: &[PaneId]) {
+        self.tails.borrow_mut().keep(panes);
     }
 
     fn store(&self) -> Option<&Store> {
@@ -254,6 +277,15 @@ impl App {
     /// The open board, for the renderer.
     pub fn board(&self) -> Option<&Board> {
         self.tasks.as_ref()
+    }
+
+    /// The tiles of the grid: one per agent the overview lists, waiting first.
+    /// Seam for S3a: once agents are linked to tasks, the rows are filtered
+    /// here to the linked ones.
+    pub fn board_tiles(&self) -> Vec<Tile> {
+        let mut tiles: Vec<Tile> = self.agent_rows().iter().map(tiles::tile_of).collect();
+        tiles::order(&mut tiles);
+        tiles
     }
 
     /// Opens the board over the tab and asks the `.lzr` thread for the tasks.
@@ -766,11 +798,11 @@ impl App {
 
     fn turn_page(&mut self, forward: bool) {
         let per_page = tiles::areas(self.screen().body).per_page();
+        let tiles = self.board_tiles().len();
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
-        // No agent tiles yet: one page, so a page key only says where it is.
-        if !board.pager.step(forward, Pager::pages(0, per_page)) {
+        if !board.pager.step(forward, Pager::pages(tiles, per_page)) {
             let end = ["first", "last"][usize::from(forward)];
             self.notice = Some(format!("tasks: this is the {end} page"));
         }
