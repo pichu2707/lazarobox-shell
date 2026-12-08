@@ -988,3 +988,33 @@ fn a_multi_line_summary_is_full_view() {
     a.open_agents();
     assert!(a.agent_rows()[0].snap.ask.unwrap().full_view);
 }
+
+#[test]
+fn a_tab_in_the_summary_is_full_view() {
+    let (mut a, _) = live();
+    let ask = ApprovalAsk::Run {
+        command: "a\tb".into(),
+    };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Block)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    assert!(a.agent_rows()[0].snap.ask.unwrap().full_view);
+    assert_eq!(tap_char(&mut a, 'y'), vec![]);
+    assert_eq!(notice(&a), IN_CHAT);
+    assert!(pending(&a).is_some());
+}
+
+#[test]
+fn a_resize_after_the_draw_refuses_y_until_the_next_draw() {
+    let (mut a, _) = waiting(read("note.txt"));
+    a.update(AppEvent::Resize {
+        cols: 100,
+        rows: 30,
+    });
+    assert_eq!(tap_char(&mut a, 'y'), vec![]);
+    assert_eq!(notice(&a), "That ask changed: check it and answer again");
+    assert!(pending(&a).is_some());
+}

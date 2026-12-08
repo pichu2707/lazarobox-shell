@@ -49,6 +49,8 @@ struct Drawn {
     summary: String,
     /// Whether the whole line was on screen.
     whole: bool,
+    /// The terminal it was drawn for: a resize since makes it stale.
+    term: (u16, u16),
 }
 
 impl AgentPanel {
@@ -99,11 +101,10 @@ impl App {
                         && Some(ask.id) == pending
                     {
                         let raw = format!("{} \u{b7} {}", prompt.target, prompt.command);
-                        let line = raw.replace(['\n', '\r', '\t'], " ");
+                        let (line, same) = agents::summary_line(&raw);
                         ask.full_view |= prompt.notice.is_some()
                             || prompt.why.is_some()
-                            || raw.contains(['\n', '\r'])
-                            || line.chars().any(char::is_control)
+                            || !same
                             || self.run_leaves_the_tab(pane, chat);
                         summary = Some(line);
                     }
@@ -187,6 +188,7 @@ impl App {
                 id: ask.id,
                 summary,
                 whole,
+                term: self.term,
             })
         });
         *panel.drawn.borrow_mut() = drawn;
@@ -312,10 +314,9 @@ impl App {
         };
         let panel = self.agents.as_ref()?;
         let drawn = panel.drawn.borrow();
-        let Some(drawn) = drawn
-            .as_ref()
-            .filter(|d| d.pane == pane && d.id == ask.id && d.summary == summary)
-        else {
+        let Some(drawn) = drawn.as_ref().filter(|d| {
+            d.pane == pane && d.id == ask.id && d.summary == summary && d.term == self.term
+        }) else {
             return Some(CHANGED);
         };
         if !drawn.whole {
