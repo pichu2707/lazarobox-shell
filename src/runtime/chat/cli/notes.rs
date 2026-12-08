@@ -20,7 +20,7 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::ChildStdin};
 
 use super::super::ollama::{NOTES, Notes, unsent_part};
-use crate::core::ai::chat::claude::user_line;
+use crate::core::ai::{chat::claude::user_line, guard::mask_text};
 
 /// How often a turn looks for a new queued note.
 const POLL: Duration = Duration::from_millis(100);
@@ -45,6 +45,8 @@ struct State {
     taken: usize,
     /// Notes taken that the model has not answered yet.
     unsaid: Vec<String>,
+    /// Secrets masked in notes written since the turn last asked.
+    masked: usize,
 }
 
 impl Live {
@@ -81,6 +83,11 @@ impl Live {
         self.state().pausing = pausing;
     }
 
+    /// The secrets masked in the notes written since the last call.
+    pub(super) fn masked(&self) -> usize {
+        std::mem::take(&mut self.state().masked)
+    }
+
     /// At a pause, the queued text claude has not had: the app's queue still
     /// starts with the notes written whose `NoteTaken` it has not seen.
     /// Between pauses the slot is left alone.
@@ -92,7 +99,10 @@ impl Live {
         let mut state = self.state();
         let note = unsent_part(&queued, state.written.get(seen..).unwrap_or_default())?;
         state.written.push(note.clone());
-        Some(note)
+        // E3: a CLI engine is a cloud one, so claude gets the masked text.
+        let (sendable, secrets) = mask_text(&note, true);
+        state.masked += secrets;
+        Some(sendable)
     }
 
     /// claude echoed a user message: the conversation once, first; then the
@@ -102,13 +112,12 @@ impl Live {
         if !std::mem::replace(&mut state.echoed, true) && user_line(text) == self.prompt {
             return;
         }
-        if state
-            .written
-            .get(state.taken)
-            .is_some_and(|note| note == text)
+        // claude echoes the masked text; the app is told the user's own.
+        if let Some(note) = state.written.get(state.taken).cloned()
+            && mask_text(&note, true).0 == text
         {
             state.taken += 1;
-            state.unsaid.push(text.to_owned());
+            state.unsaid.push(note);
         }
     }
 
