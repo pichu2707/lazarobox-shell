@@ -982,7 +982,7 @@ impl Picker {
                 rows
             }
             Level::Hub(hub) => hub.rows(),
-            Level::Ollama(ollama) => ollama.rows(),
+            Level::Ollama(ollama) => ollama.rows_with(detection.map(|d| &d.machine)),
             Level::Install(wizard) => wizard.rows(),
             Level::Delete(delete) => delete.rows(),
         }

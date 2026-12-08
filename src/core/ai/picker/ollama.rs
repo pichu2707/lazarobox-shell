@@ -11,6 +11,7 @@ use super::super::marks::{Tools, tool_mark};
 use super::super::ollama_lib::{
     self, Answer, Ask, Card, Licenses, Manifest, Pick, Pull, size_params,
 };
+use super::super::speed::{Machine, Speed};
 use super::hub::{HINT_CONFIRM, HINT_LIST, Source, TOO_BIG, info, item, shown};
 use super::{Level, Outcome, PickKey, PickRow, Picker, ToolMark, wrap_note};
 
@@ -104,8 +105,14 @@ impl Ollama {
         }
     }
 
-    /// The rows of the current screen.
+    /// The rows of the current screen, without speed marks.
     pub fn rows(&self) -> Vec<PickRow> {
+        self.rows_with(None)
+    }
+
+    /// The rows of the current screen; with the `machine`, the Sizes rows
+    /// say how fast each tag runs on its GPU.
+    pub fn rows_with(&self, machine: Option<&Machine>) -> Vec<PickRow> {
         match self.screen() {
             None => Vec::new(),
             Some(Screen::Popular { picks, fallback }) => {
@@ -132,7 +139,7 @@ impl Ollama {
                 .enumerate()
                 .map(|(index, (tag, manifest))| PickRow {
                     tools: tag_mark(*tools, tag),
-                    ..item(index, size_label(model, tag, manifest, *ram))
+                    ..item(index, size_label(model, tag, manifest, *ram, machine))
                 })
                 .collect(),
             Some(Screen::Confirm(confirm)) => confirm_lines(confirm)
@@ -179,18 +186,34 @@ fn pick_label(pick: &Pick) -> String {
     }
 }
 
-/// A Sizes row: `llama3.2:3b  2.0 GB`, marked when it does not fit `ram`.
-fn size_label(model: &str, tag: &str, manifest: &Option<Manifest>, ram: Option<u64>) -> String {
-    match manifest {
-        Some(manifest) => {
-            let label = format!("{model}:{tag}  {}", hf::size_label(manifest.size));
-            if ram.is_some_and(|ram| !hf::fits(manifest.size, ram)) {
-                format!("{label} · {TOO_BIG}")
-            } else {
-                label
-            }
+/// A Sizes row: `llama3.2:3b  2.0 GB · fast`. With the `machine`, the speed
+/// of the GPU (the RAM is this screen's own reading); without it, only
+/// `too big` when the size does not fit `ram`.
+fn size_label(
+    model: &str,
+    tag: &str,
+    manifest: &Option<Manifest>,
+    ram: Option<u64>,
+    machine: Option<&Machine>,
+) -> String {
+    let Some(manifest) = manifest else {
+        return format!("{model}:{tag}  size unknown");
+    };
+    let label = format!("{model}:{tag}  {}", hf::size_label(manifest.size));
+    let speed = match machine {
+        Some(machine) => Machine {
+            ram,
+            ..machine.clone()
         }
-        None => format!("{model}:{tag}  size unknown"),
+        .speed(manifest.size),
+        None => ram
+            .filter(|ram| !hf::fits(manifest.size, *ram))
+            .map(|_| Speed::TooBig),
+    };
+    match speed {
+        Some(Speed::TooBig) => format!("{label} · {TOO_BIG}"),
+        Some(speed) => format!("{label} · {}", speed.text()),
+        None => label,
     }
 }
 

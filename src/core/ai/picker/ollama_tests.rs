@@ -666,3 +666,69 @@ fn the_confirm_screen_carries_no_mark() {
     let p = at_confirm(vec![LLAMA.to_owned()], &d);
     assert!(p.ollama().unwrap().rows().iter().all(|r| r.tools.is_none()));
 }
+
+#[test]
+fn sizes_rows_say_how_fast_each_tag_runs_on_this_gpu() {
+    use crate::core::ai::speed::Machine;
+    let d = ollama(Status::Available);
+    let draft = AiConfig::default();
+    let mut p = at_popular(vec![card("llama3.2", &["1b", "3b", "70b"], "")], false, &d);
+    let sizes = Ask::Sizes {
+        model: "llama3.2".to_owned(),
+        tags: vec!["1b".to_owned(), "3b".to_owned(), "70b".to_owned()],
+    };
+    p.enter(&draft, Some(&d));
+    let mut manifests = llama_manifests();
+    manifests[2].1 = Some(Manifest {
+        size: 42 * GB,
+        licenses: Vec::new(),
+    });
+    p.ollama_reply(
+        &sizes,
+        Ok(Answer::Sizes {
+            manifests,
+            ram: RAM,
+        }),
+    );
+    let o = p.ollama().unwrap();
+    let gpu = Machine {
+        vram: Some(2 * GB),
+        ..Machine::default()
+    };
+    let rows = o.rows_with(Some(&gpu));
+    assert!(rows[0].label.ends_with("· fast"), "{}", rows[0].label);
+    assert!(rows[1].label.ends_with("· slow"), "{}", rows[1].label);
+    assert!(rows[2].label.ends_with("· too big for this PC"));
+    // Without a GPU everything that fits the RAM is slow.
+    let cpu = o.rows_with(Some(&Machine::default()));
+    assert!(cpu[0].label.ends_with("· slow"), "{}", cpu[0].label);
+    assert!(cpu[2].label.ends_with("· too big for this PC"));
+    // Without a machine the rows are the ones before the speed marks.
+    assert!(!o.rows()[0].label.contains('·'));
+}
+
+#[test]
+fn the_picker_gives_its_download_screens_the_detected_machine() {
+    use crate::core::ai::speed::Machine;
+    let mut d = ollama(Status::Available);
+    d.machine = Machine {
+        vram: Some(2 * GB),
+        ..Machine::default()
+    };
+    let draft = AiConfig::default();
+    let mut p = at_popular(vec![card("llama3.2", &["1b", "3b"], "")], false, &d);
+    p.enter(&draft, Some(&d));
+    let sizes = Ask::Sizes {
+        model: "llama3.2".to_owned(),
+        tags: vec!["1b".to_owned(), "3b".to_owned()],
+    };
+    p.ollama_reply(
+        &sizes,
+        Ok(Answer::Sizes {
+            manifests: llama_manifests()[..2].to_vec(),
+            ram: RAM,
+        }),
+    );
+    let rows = p.rows(&draft, Some(&d));
+    assert!(rows[0].label.ends_with("· fast"), "{}", rows[0].label);
+}
