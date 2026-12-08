@@ -24,6 +24,8 @@ const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
 const NONE_SELECTED: &str = "tasks: no task selected; n creates one";
 const HAS_WORKTREE: &str = "tasks: this task still has a worktree; clean it up first";
 const CREATING: &str = "tasks: a worktree is being created; wait for it";
+const KEEPS_CREATING: &str =
+    "tasks: git keeps creating the worktree; it is recorded if the board is open when it ends";
 const HAS_ONE: &str = "tasks: this task already has a worktree";
 const NOT_CREATED: &str = "tasks: worktree not created";
 const GONE: &str = "tasks: that task is gone";
@@ -89,6 +91,10 @@ pub struct Board {
     /// The task whose worktree git is creating: nothing else is edited and the
     /// board stays open until it is recorded.
     creating: Option<TaskId>,
+    /// The request of the sizes that count: older answers are dropped.
+    measured: u64,
+    /// What to say if the save that records a new worktree does not happen.
+    recording: Option<String>,
 }
 
 impl Board {
@@ -104,6 +110,8 @@ impl Board {
             focus: None,
             sizes: None,
             creating: None,
+            measured: 0,
+            recording: None,
         }
     }
 
@@ -285,8 +293,7 @@ impl App {
 
     fn close_board(&mut self) {
         if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
-            self.notice = Some(CREATING.to_owned());
-            return;
+            self.notice = Some(KEEPS_CREATING.to_owned());
         }
         self.tasks = None;
         self.input = InputMode::Terminal;
@@ -297,13 +304,14 @@ impl App {
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
         // Any answer but a load ends the save that waited for it.
-        let focus = (!matches!(reply, TasksReply::Loaded(_)))
+        let (focus, unrecorded) = (!matches!(reply, TasksReply::Loaded(_)))
             .then_some(self.tasks.as_mut())
             .flatten()
-            .and_then(|board| {
+            .map(|board| {
                 board.saving = false;
-                board.focus.take()
-            });
+                (board.focus.take(), board.recording.take())
+            })
+            .unwrap_or_default();
         // A load answers the board that asked; a late one changes nothing.
         let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
@@ -349,6 +357,9 @@ impl App {
                 Some(line)
             }
         };
+        // A save that did not happen leaves a worktree nobody recorded.
+        let lost = matches!(reply, TasksReply::Conflict(_) | TasksReply::Failed(_));
+        let line = if lost { unrecorded.or(line) } else { line };
         if line.is_some() {
             self.notice = line;
         }
@@ -369,16 +380,13 @@ impl App {
         });
         let paths: Vec<String> = trees.into_iter().chain(extra).collect();
         board.sizes = paths.is_empty().then(Vec::new);
-        let cmd = TaskGitCmd::Sizes {
-            seq: board.seq,
-            paths,
-        };
-        board
-            .sizes
-            .is_none()
-            .then_some(Effect::TaskGit(cmd))
-            .into_iter()
-            .collect()
+        if board.sizes.is_some() {
+            return Vec::new();
+        }
+        self.board_seq += 1;
+        board.measured = self.board_seq;
+        let seq = self.board_seq;
+        vec![Effect::TaskGit(TaskGitCmd::Sizes { seq, paths })]
     }
 
     /// An answer of the git thread: sizes for the board, a worktree to record,
@@ -387,43 +395,61 @@ impl App {
         self.dirty = true;
         match reply {
             TaskGitReply::Sizes { seq, sizes } => {
-                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.measured == *seq) {
                     board.sizes = Some(sizes.clone());
                 }
                 Vec::new()
             }
-            TaskGitReply::Failed { reason, .. } => {
-                if let Some(board) = self.tasks.as_mut() {
+            TaskGitReply::Failed { seq, reason } => {
+                // Only the failure of the creation this board waits for ends it.
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
                     board.creating = None;
                 }
                 self.notice = Some(reason.clone());
                 Vec::new()
             }
             TaskGitReply::Added {
+                seq,
                 id,
                 branch,
                 path,
                 base,
                 start,
-                ..
             } => {
-                if let Some(board) = self.tasks.as_mut() {
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
                     board.creating = None;
                 }
-                let (branch, path, base, start) =
-                    (branch.clone(), path.clone(), base.clone(), start.clone());
                 let (b, p) = (branch.clone(), path.clone());
+                let (base, start) = (base.clone(), start.clone());
+                let has = self.tasks.as_ref().is_some_and(|board| {
+                    board
+                        .tasks()
+                        .iter()
+                        .any(|t| t.id == *id && t.worktree.is_some())
+                });
+                if has {
+                    self.notice = Some(format!(
+                        "tasks: #{} already has a worktree; {path} was not recorded",
+                        id.0
+                    ));
+                    return Vec::new();
+                }
                 let mut effects = self.change(*id, move |task| {
-                    if task.worktree.is_some() {
-                        return Err(HAS_ONE);
-                    }
                     (task.branch, task.worktree, task.base) = (Some(b), Some(p), Some(base));
                     task.extra.insert("start".to_owned(), Value::String(start));
                     Ok(())
                 });
-                if !effects.is_empty() {
+                let lost = format!(
+                    "tasks: worktree {path} (branch {branch}) was created but not recorded; press s on the task to record it"
+                );
+                if effects.is_empty() {
+                    self.notice = Some(lost);
+                } else {
                     self.notice = Some(format!("tasks: created {branch}"));
-                    effects.extend(self.measure(Some(path)));
+                    if let Some(board) = self.tasks.as_mut() {
+                        board.recording = Some(lost);
+                    }
+                    effects.extend(self.measure(Some(path.clone())));
                 }
                 effects
             }
