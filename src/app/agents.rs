@@ -5,8 +5,12 @@
 
 use super::{run_view::VIEW_OPEN, *};
 use crate::core::ai::{
-    agents::{self, AgentRow, AgentState},
-    chat::approval::Approval,
+    agents::{self, AgentRow, AgentState, Transition},
+    chat::{
+        approval::Approval,
+        notify::{AlertKind, alert_body, alert_for, plays_sound},
+    },
+    config::NotifyMode,
 };
 
 /// Said by a key of the panel while there is nothing to pick.
@@ -151,13 +155,54 @@ impl App {
 
     /// Stamps the state of every agent: called at the end of an update. The
     /// open panel also notes where its selected row is now.
-    pub(super) fn observe_agents(&mut self) {
+    pub(super) fn observe_agents(&mut self) -> Vec<Effect> {
         let states = self.agent_states();
         let now = self.now();
-        self.agent_clock.observe(&states, now);
+        let changes = self.agent_clock.observe(&states, now);
         if let Some(mut panel) = self.agents.take() {
             panel.sync(&self.agent_rows());
             self.agents = Some(panel);
+        }
+        self.agent_alerts(&changes, now)
+    }
+
+    /// The alerts of the changes just seen (agent-overview S3): a wait or a
+    /// failure at once, a worker finish into the open window, and the notice
+    /// of a window that has closed. Under `[ai] notify = "bell"` they ring.
+    fn agent_alerts(&mut self, changes: &[Transition], now: Instant) -> Vec<Effect> {
+        let mode = self.ai.notify();
+        let mut effects: Vec<Effect> = self
+            .alerts
+            .due(now)
+            .filter(|_| mode != NotifyMode::Off)
+            .map(|body| self.alert_effect(mode, body))
+            .into_iter()
+            .collect();
+        let focus = self.tab().focus;
+        for change in changes {
+            let Some(alert) = alert_for(change, focus, self.window_focused, mode) else {
+                continue;
+            };
+            if alert.kind == AlertKind::Finished {
+                self.alerts.add(alert.pane, now);
+            } else {
+                effects.push(self.alert_effect(mode, alert_body(alert)));
+            }
+        }
+        effects
+    }
+
+    /// One alert as an effect: a bell in `bell` mode, otherwise a desktop
+    /// notice that never rings the terminal bell.
+    fn alert_effect(&self, mode: NotifyMode, body: String) -> Effect {
+        match mode {
+            NotifyMode::Bell => Effect::Bell,
+            _ => Effect::Notify {
+                mode,
+                body,
+                sound: plays_sound(mode, self.ai.notify_sound()),
+                bell: false,
+            },
         }
     }
 
