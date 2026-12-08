@@ -72,7 +72,7 @@ It always starts from the originals. The output depends only on (history, vault)
 
 - An unknown engine is cloud (fail closed).
 - `Kind::Cli` is cloud.
-- For `ollama`: `is_ollama_cloud_model(detection, model)` when the runtime has a detection, otherwise `forwards_off_machine(engine, model)` (a missing model counts as cloud).
+- For `ollama`: `is_ollama_cloud_model(detection, model)` when the runtime has a detection, otherwise `forwards_off_machine(engine, model)` (a missing model counts as cloud). The answer is computed once per turn with `LiveServers::is_cloud` and carried to the request, the `TurnScope` (chat and orchestra worker sessions) and the queued notes; nothing recomputes it from the name.
 - Every other server engine is local.
 - In the tool host, `TurnScope.locality`/`ollama_cloud` already hold this answer.
 
