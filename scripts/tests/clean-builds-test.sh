@@ -334,6 +334,90 @@ if [ -r /proc/self/exe ]; then
   check "a rustc in another folder does not block pruning" "$([ ! -e "$t/debug/incremental/old_a-1" ]; echo $?)"
 fi
 
+# Symlinks: pruning never follows one out of the build folder.
+out_incr() { # out_incr <dir> <name>: an aged incremental entry outside the build folder
+  rm -rf "$1"
+  mk_incr "$1" . "$2" 10
+}
+incr_fixture
+out_incr "$scratch/outside" out_old-9
+rm -rf "$t/release"
+ln -s "$scratch/outside" "$t/release"
+run --apply --cap 100G
+check "a symlinked profile dir is not pruned through" \
+  "$([ -d "$scratch/outside/incremental/out_old-9" ]; echo $?)"
+check "a symlinked profile dir is reported" "$(grep -q 'skipped .*release: symlink' <<< "$out"; echo $?)"
+check "real profiles are still pruned next to a symlinked one" "$([ ! -e "$t/debug/incremental/old_a-1" ]; echo $?)"
+
+incr_fixture
+out_incr "$scratch/outside" out_old-9
+rm -rf "$t/fast/incremental"
+ln -s "$scratch/outside/incremental" "$t/fast/incremental"
+run --apply --cap 100G
+check "a symlinked incremental dir is not pruned through" \
+  "$([ -d "$scratch/outside/incremental/out_old-9" ]; echo $?)"
+check "a symlinked incremental dir is reported" "$(grep -q 'skipped .*incremental: symlink' <<< "$out"; echo $?)"
+
+incr_fixture
+rm -rf "$scratch/outside"
+mkdir -p "$scratch/outside"
+mk_incr "$scratch/outside" debug out_old-9 10
+rm -rf "$scratch/wt/dirty/target"
+ln -s "$scratch/outside" "$scratch/wt/dirty/target"
+run --apply --cap 100G
+check "a symlinked build folder is not pruned through" \
+  "$([ -d "$scratch/outside/debug/incremental/out_old-9" ]; echo $?)"
+check "a symlinked build folder is reported" "$(grep -q 'skipped .*dirty/target: symlink' <<< "$out"; echo $?)"
+
+# A symlinked triple dir in a cross-target layout is skipped too.
+incr_fixture
+out_incr "$scratch/outside" out_old-9
+mkdir -p "$scratch/outside/debug"
+mv "$scratch/outside/incremental" "$scratch/outside/debug/incremental"
+ln -s "$scratch/outside" "$t/x86_64-unknown-linux-gnu"
+run --apply --cap 100G
+check "a symlinked target-triple dir is not pruned through" \
+  "$([ -d "$scratch/outside/debug/incremental/out_old-9" ]; echo $?)"
+check "a symlinked target-triple dir is reported" "$(grep -q 'skipped .*x86_64-unknown-linux-gnu: symlink' <<< "$out"; echo $?)"
+rm -rf "$scratch/outside"
+
+# Cross-target and flycheck layouts: any incremental dir 2 or 3 levels down.
+incr_fixture
+mk_incr "$t/aarch64-apple-darwin" debug cross_old-8 9
+mk_incr "$t/aarch64-apple-darwin" debug cross_fresh-8 0
+mk_incr "$t/flycheck0" debug fly_old-9 9
+mk_incr "$t/a/b" c deep_old-1 9
+run --cap 100G
+check "the listing finds incremental dirs under a target triple and flycheck" \
+  "$(grep -q 'aarch64-apple-darwin/debug/incremental/cross_old-8' <<< "$out" \
+    && grep -q 'flycheck0/debug/incremental/fly_old-9' <<< "$out" && grep -q 'stale incremental cache: 6 dir(s)' <<< "$out"; echo $?)"
+run --apply --cap 100G
+check "--apply prunes a cross-target and a flycheck incremental dir" \
+  "$([ ! -e "$t/aarch64-apple-darwin/debug/incremental/cross_old-8" ] && [ ! -e "$t/flycheck0/debug/incremental/fly_old-9" ]; echo $?)"
+check "--apply keeps a fresh cross-target dir" "$([ -d "$t/aarch64-apple-darwin/debug/incremental/cross_fresh-8" ]; echo $?)"
+check "an incremental dir deeper than 3 levels is not scanned" "$([ -d "$t/a/b/c/incremental/deep_old-1" ]; echo $?)"
+
+# Names with a newline are one dir, not two.
+incr_fixture
+nl="nl"$'\n'"x-1"
+if mk_incr "$t" debug "$nl" 10 2> /dev/null; then
+  run --apply --cap 100G
+  check "a stale dir with a newline in its name is pruned" "$([ ! -e "$t/debug/incremental/$nl" ]; echo $?)"
+  check "the other stale dirs are pruned too" "$([ ! -e "$t/debug/incremental/old_a-1" ]; echo $?)"
+fi
+
+# The cap decision uses the total after pruning.
+incr_fixture
+cap=$(($(total_kib) - 100))
+run --apply --cap "${cap}K"
+check "pruning that brings the total under the cap keeps every worktree" \
+  "$([ -d "$scratch/wt/old" ] && [ -d "$scratch/wt/new" ] && grep -q 'under the cap: nothing to remove' <<< "$out"; echo $?)"
+check "the stale dirs were pruned in that run" "$([ ! -e "$t/debug/incremental/old_a-1" ]; echo $?)"
+incr_fixture
+run --cap "${cap}K"
+check "a dry run does not count pruning it did not do" \
+  "$(grep -q 'would remove .*/wt/old' <<< "$out"; echo $?)"
+
 # Bad arguments stop before anything is listed.
 fixture
 run --cap lots
@@ -342,6 +426,8 @@ run --base no-such-ref
 check "a missing base ref exits 2" "$([ "$code" = 2 ] && grep -q 'base ref not found' <<< "$out"; echo $?)"
 run --incremental-age soon
 check "a bad incremental age exits 2" "$([ "$code" = 2 ] && grep -q 'bad age' <<< "$out"; echo $?)"
+run --incremental-age 0
+check "an incremental age of 0 exits 2" "$([ "$code" = 2 ] && grep -q 'bad age' <<< "$out"; echo $?)"
 run --nope
 check "an unknown argument exits 2" "$([ "$code" = 2 ]; echo $?)"
 
