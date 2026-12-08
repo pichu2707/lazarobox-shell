@@ -6,7 +6,7 @@ use super::{
     ToolError,
     registry::{ArgDef, ArgKind, ArgValue, Parsed},
 };
-use crate::core::ai::memory::kind::MemKind;
+use crate::core::ai::memory::{kind::MemKind, local::screen::masked};
 
 pub const DESCRIPTION: &str = "Save one small note of this project's memory after a decision, a fix or a discovery worth keeping for later chats. kind is required: decision, architecture, bugfix, discovery, pattern, config or preference. area is a short folder of the repository such as src/app, at most 80 characters (optional). text is at most 600 characters and 6 lines, written from your answer, never from your reasoning. refs are at most 5 paths relative to the repository (optional). Never put secrets or personal data in a note.";
 
@@ -68,7 +68,7 @@ impl std::fmt::Debug for MemoryNote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoryNote")
             .field("kind", &self.kind)
-            .field("area", &self.area)
+            .field("area", &masked(&self.area))
             .field("text_len", &self.text.len())
             .field("refs", &self.refs.len())
             .finish()
@@ -76,10 +76,10 @@ impl std::fmt::Debug for MemoryNote {
 }
 
 impl MemoryNote {
-    /// The line of the call in the transcript: the kind and the area only,
-    /// never the text, which is not screened yet.
+    /// The line of the call in the transcript: the kind and the area (masked)
+    /// only, never the text, which is not screened yet.
     pub fn argument(&self) -> String {
-        match self.area.as_str() {
+        match masked(&self.area).as_str() {
             "" => self.kind.as_str().to_owned(),
             area => format!("{} · {area}", self.kind.as_str()),
         }

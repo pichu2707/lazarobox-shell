@@ -962,9 +962,7 @@ fn families_of_a_turn_on(ai: AiConfig, engines: &'static [&'static str]) -> Fami
 
 #[test]
 fn a_turn_offers_the_families_of_the_toggles() {
-    let default = FamilySet::LEGACY
-        .with(Family::IssueDraft)
-        .with(Family::Memory);
+    let default = FamilySet::LEGACY.with(Family::IssueDraft);
     assert_eq!(families_of_a_turn(ollama()), default);
     let mut ai = ollama();
     ai.set_toggle(ToolToggle::Search, true);
@@ -986,16 +984,13 @@ fn the_github_toggle_adds_its_family_and_turning_it_off_removes_it() {
         FamilySet::LEGACY
             .with(Family::Github)
             .with(Family::IssueDraft)
-            .with(Family::Memory)
     );
     let mut ai = ollama();
     ai.set_toggle(ToolToggle::Github, true);
     ai.set_toggle(ToolToggle::Github, false);
     assert_eq!(
         families_of_a_turn(ai),
-        FamilySet::LEGACY
-            .with(Family::IssueDraft)
-            .with(Family::Memory)
+        FamilySet::LEGACY.with(Family::IssueDraft)
     );
     // The master switch wins: no tools, no GitHub family.
     let mut ai = ollama();

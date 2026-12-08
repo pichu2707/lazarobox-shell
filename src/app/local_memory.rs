@@ -102,7 +102,7 @@ fn write_failure(failure: &Failure) -> &'static str {
 
 impl App {
     /// The model asks to save a note (`memory_note`). No prompt: the note is
-    /// counted, screened and masked here, sent to the memory thread, and the
+    /// screened, masked and counted here, sent to the memory thread, and the
     /// model is answered only when the thread replies. Anything that stops
     /// it is a fixed refusal to the model and a visible line, and writes
     /// nothing.
@@ -134,9 +134,6 @@ impl App {
         let Some(root) = chat.local_root().cloned() else {
             return refused(chat, NOTE_NO_PROJECT);
         };
-        if let Err(why) = chat.take_model_note_slot(turn) {
-            return refused(chat, why);
-        }
         let area = masked(if asked.area.is_empty() {
             &root.area
         } else {
@@ -149,6 +146,11 @@ impl App {
         match screen(&note.text, Origin::Model.cap()) {
             Err(refusal) => return refused(chat, refusal.line()),
             Ok(screened) => {
+                // Only a note that passed the screen takes a slot; a failed
+                // write gives it back.
+                if let Err(why) = chat.take_model_note_slot(turn) {
+                    return refused(chat, why);
+                }
                 if let Some(line) = screened.line() {
                     chat.push_system(line);
                 }
@@ -477,12 +479,12 @@ impl App {
                     self.dirty = true;
                 }
             }
-            // The chats followed above; this one says it below.
             // The chats followed above; the model hears it now.
             LocalReply::Remembered { call, note, .. } => {
                 noted = Some((*call, NoteAnswer::Saved(note.id.clone())));
             }
             LocalReply::RememberFailed { call, failure, .. } => {
+                chat.release_model_note_slot(call.turn);
                 noted = Some((*call, NoteAnswer::Failed(write_failure(failure))));
             }
             LocalReply::Changed { .. }

@@ -202,10 +202,7 @@ fn a_plain_chat_next_turn_is_widened_by_the_grant() {
     hold(&mut a);
     finish(&mut a, turn);
     let (turn, next) = send(&mut a);
-    assert_eq!(
-        next.families,
-        a.ai.families().with(Family::Memory).with(Family::Write)
-    );
+    assert_eq!(next.families, a.ai.families().with(Family::Write));
     assert_eq!(next.families, a.offered_families(id2()));
     assert!(!a.ai.toggle(ToolToggle::Write), "the saved toggle is off");
     finish(&mut a, turn);

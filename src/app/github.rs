@@ -52,7 +52,11 @@ impl App {
     /// source of the offered tools and of the context budget.
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
         let saved = self.orch_ceiling(id);
-        let saved = if self.ai.memory_note_on() {
+        // A chat with no project root (no git, or its load not finished) is
+        // refused every call, so it is not offered the tool.
+        let rooted = (self.panes.get(&id).and_then(PaneState::chat_state))
+            .is_some_and(|chat| chat.local_root().is_some());
+        let saved = if self.ai.memory_note_on() && rooted {
             saved.with(Family::Memory)
         } else {
             saved

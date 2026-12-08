@@ -428,6 +428,25 @@ fn the_coordinator_is_offered_the_draft_by_the_switch_alone() {
 fn the_coordinator_turn_is_never_offered_the_memory_note() {
     let mut a = orch_app();
     assert!(a.ai.memory_note_on(), "the switches allow it");
+    a.update(AppEvent::LocalMemory(
+        crate::core::ai::memory::local::port::LocalReply::Loaded {
+            pane: chat_id(),
+            epoch: 0,
+            root: Some(crate::core::ai::memory::local::port::Root {
+                store: "/srv/app".into(),
+                area: "src".into(),
+            }),
+            notes: Vec::new(),
+            foreign: 0,
+            unreadable: 0,
+            newer: 0,
+            capped: 0,
+            ledger: None,
+            nonce: "abc123".into(),
+            weak_nonce: false,
+            others: Default::default(),
+        },
+    ));
     toggle(&mut a);
     let effects = ask(&mut a, "plan it");
     let (id, _, request, orch) = orchestrated(&effects).expect("a turn");

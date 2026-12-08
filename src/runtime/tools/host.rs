@@ -1181,7 +1181,6 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     owed.answer(status, &summary);
                     return outcome;
                 }
-                // The frozen text the user read: it answers `read_pane` only.
                 // Fixed texts and the id: the note itself is never echoed.
                 Answer::Noted(noted) => {
                     let (outcome, status, summary) = match (&call, noted) {
@@ -1203,6 +1202,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     owed.answer(status, &summary);
                     return outcome;
                 }
+                // The frozen text the user read: it answers `read_pane` only.
                 Answer::Screen(text) => {
                     record_denied(denied_command.take());
                     let (outcome, status, summary) = match &call {

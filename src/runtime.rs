@@ -5868,6 +5868,41 @@ mod tests {
             .ask(CallId(call), &ask)
     }
 
+    // The app's answer to a waiting `memory_note` reaches the call.
+    #[tokio::test]
+    async fn a_tool_note_answers_the_waiting_call_with_the_saved_id() {
+        use crate::core::ai::chat::engine::{Answer, CallId, NoteAnswer};
+        let (mut panes, _rx) = panes_with_chats(Arc::new(|_, _| Box::pin(std::future::pending())));
+        let wait = waiting_answer(&panes, 1);
+        panes.apply(vec![Effect::ToolNote {
+            pane: id(9),
+            turn: 1,
+            call: CallId(1),
+            answer: NoteAnswer::Saved("n-ab12".into()),
+        }]);
+        assert_eq!(
+            wait.await,
+            Answer::Noted(NoteAnswer::Saved("n-ab12".into()))
+        );
+    }
+
+    // A reply that comes after the turn was cancelled is owed to nobody.
+    #[tokio::test]
+    async fn a_late_tool_note_after_a_cancelled_turn_is_dropped() {
+        use crate::core::ai::chat::engine::{CallId, Decision, NoteAnswer};
+        let (mut panes, _rx) = panes_with_chats(Arc::new(|_, _| Box::pin(std::future::pending())));
+        let wait = waiting(&panes, 1);
+        panes.chats.as_ref().unwrap().waits().end_turn(id(9), 1);
+        let (_, feedback) = panes.apply(vec![Effect::ToolNote {
+            pane: id(9),
+            turn: 1,
+            call: CallId(1),
+            answer: NoteAnswer::Saved("n-ab12".into()),
+        }]);
+        assert!(feedback.is_empty(), "{feedback:?}");
+        assert!(!matches!(wait.await, Decision::Sent));
+    }
+
     // No silent no-op: an answer to a failure with no run manager attached
     // is told to the pane, never dropped without a word.
     #[tokio::test]

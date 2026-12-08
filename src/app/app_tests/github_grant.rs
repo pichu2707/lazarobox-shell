@@ -71,11 +71,10 @@ fn count(a: &App, id: PaneId, line: &str) -> usize {
 #[test]
 fn a_grant_adds_the_github_family_only_with_tools_on() {
     let mut a = tools_app();
-    let plain = a.ai.families().with(Family::Memory);
-    assert_eq!(a.offered_families(id2()), plain);
+    assert_eq!(a.offered_families(id2()), a.ai.families());
     assert!(!a.offered_families(id2()).contains(Family::Github));
     grant(&mut a, id2());
-    let saved = a.ai.families().with(Family::Memory);
+    let saved = a.ai.families();
     assert_eq!(a.offered_families(id2()), saved.with(Family::Github));
     // The other families of the saved toggles are kept (triangulation).
     a.ai.set_toggle(ToolToggle::Search, true);
@@ -83,11 +82,10 @@ fn a_grant_adds_the_github_family_only_with_tools_on() {
     assert!(both.contains(Family::Github) && both.contains(Family::Search));
     // The master switch beats the grant.
     a.ai.set_tools_enabled(false);
-    let plain = a.ai.families();
-    assert_eq!(a.offered_families(id2()), plain);
+    assert_eq!(a.offered_families(id2()), a.ai.families());
     assert!(!a.offered_families(id2()).contains(Family::Github));
     // A pane that is gone offers the saved set.
-    assert_eq!(a.offered_families(PaneId::FIRST), plain);
+    assert_eq!(a.offered_families(PaneId::FIRST), a.ai.families());
 }
 
 // Spec (Grant counts in the budget): the tool list and the context budget read
@@ -282,8 +280,5 @@ fn a_resume_into_a_pane_with_a_grant_leaves_no_grant() {
     assert!(granted(&a, chat_id()));
     a.update_settled(resumed(chat_id(), 30, "programmer"));
     assert!(!granted(&a, chat_id()));
-    assert_eq!(
-        a.offered_families(chat_id()),
-        a.ai.families().with(Family::Memory)
-    );
+    assert_eq!(a.offered_families(chat_id()), a.ai.families());
 }
