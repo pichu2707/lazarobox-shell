@@ -266,3 +266,17 @@ Environment values for a user server MUST come only from the variables its entry
 - GIVEN a `secrets.toml` value `sk-123` passed to a server
 - WHEN the server is started, fails, and the transcript, the notices and the logs are inspected
 - THEN `sk-123` appears in none of them, and not in `config.toml`
+
+### Requirement: MCP results pass the guard [S3]
+
+MCP tool results MUST be masked by the egress guard (secrets and personal data) before reaching a cloud engine, in addition to the exact-env-value redaction. Local engines MUST receive them unchanged.
+
+#### Scenario: Cloud
+- GIVEN an MCP result containing `ana@example.com`
+- WHEN the next cloud turn is built
+- THEN it contains `[EMAIL_1]`
+
+#### Scenario: Local
+- GIVEN the same result on a local engine
+- WHEN the turn is built
+- THEN it is unchanged
