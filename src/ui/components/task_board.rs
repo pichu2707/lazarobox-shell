@@ -169,6 +169,9 @@ impl<'a> TaskBoard<'a> {
         let skip = src.tail.len().saturating_sub(usize::from(body));
         for (y, line) in (inner.y..).zip(src.tail.iter().skip(skip)) {
             let mut style = line_style(self.theme, line.kind);
+            if line.kind == LineKind::Code {
+                buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
+            }
             let text = match line.text.strip_prefix(TOOL_PREFIX) {
                 Some(rest) => format!("{TOOL_MARK}{rest}"),
                 None => line.text.clone(),
@@ -1018,6 +1021,23 @@ mod tests {
             "{:?}",
             rows_of(&buf)
         );
+    }
+
+    #[test]
+    fn code_rows_paint_their_background_across_the_tile() {
+        let tile = mk(2, Chip::Running, "running 1m15s");
+        let area = Rect::new(0, 0, 30, 6);
+        let mut buf = Buffer::empty(area);
+        let app = App::new(80, 24);
+        let board = Board::loading(1, "/srv/app".into());
+        let theme = LazaroboxTheme::default();
+        let src = Source {
+            title: None,
+            tail: lines(&[(LineKind::Code, "let x = 1;")]),
+        };
+        TaskBoard::new(&app, &board, &theme).tile(area, &tile, &src, &mut buf, Style::default());
+        assert_eq!(buf[(28, 1)].bg, theme.bg_panel);
+        assert_eq!(buf[(1, 1)].bg, theme.bg_panel);
     }
 
     #[test]
