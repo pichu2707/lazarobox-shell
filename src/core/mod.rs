@@ -26,4 +26,5 @@ pub mod probe;
 pub mod pty;
 pub mod star;
 pub mod start;
+pub mod tasks;
 pub mod update;
