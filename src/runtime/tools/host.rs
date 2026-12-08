@@ -795,8 +795,14 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     };
     // I3: the model wrote placeholders where the user's values are; the tool
     // gets the real ones. What is restored is told only when the call can reach
-    // the network: that one asks every time (see below).
-    let (call, restored) = guard::restore(call, &guard::open(&scope.guard));
+    // the network: that one asks every time (see below). Only a cloud turn was
+    // masked: a local one (a pane that switched engine keeps its vault) gets
+    // its call byte-identical.
+    let (call, restored) = if scope.cloud() {
+        guard::restore(call, &guard::open(&scope.guard))
+    } else {
+        (call, Vec::new())
+    };
     let id = CallId(host.next.fetch_add(1, Ordering::Relaxed));
     // The command is the sanitizer's, so the ask shows what would be typed.
     // `if let` guards need a newer Rust than the MSRV, so the closing is a

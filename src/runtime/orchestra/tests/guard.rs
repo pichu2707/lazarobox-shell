@@ -25,7 +25,7 @@ async fn a_worker_turn_is_restored_before_the_transcript_and_the_report() {
             let _ = tx.send(event).await;
         }
     });
-    let reported = drive(adapter, rx, ("claude", None), (&trace, &route, &guard)).await;
+    let reported = drive(adapter, rx, ("claude", None), (&trace, &route, &guard), true).await;
     let [WorkerEvent::Done { text }] = reported.as_slice() else {
         panic!("one Done, got {reported:?}");
     };
@@ -43,6 +43,35 @@ async fn a_worker_turn_is_restored_before_the_transcript_and_the_report() {
         shown.push_str(&t);
     }
     assert_eq!(shown, "sent to ana@example.com, not [EMAIL_9]");
+}
+
+// W2: a worker on a local engine was never masked: its text stays as it is
+// although the pane's vault holds entries.
+#[tokio::test]
+async fn a_local_worker_turn_is_not_restored() {
+    let guard = SessionGuard::default();
+    guard
+        .lock()
+        .unwrap()
+        .placeholder(PiiKind::Email, "ana@example.com");
+    let (events, _seen) = mpsc::unbounded_channel();
+    let key = WorkerKey::for_test(1, 1);
+    let trace = Tracer::new(events, pane(), key);
+    let (tx, rx) = mpsc::channel(TURN_CHANNEL);
+    let route = Route::new(key, trace.clone(), tx.clone(), Arc::new(Unwired));
+    let adapter: BoxFuture<'static, ()> = Box::pin(async move {
+        for event in [
+            StreamEvent::Delta("sent to [EMAIL_1]".into()),
+            StreamEvent::Done(Finish::Stop),
+        ] {
+            let _ = tx.send(event).await;
+        }
+    });
+    let reported = drive(adapter, rx, ("ollama", None), (&trace, &route, &guard), false).await;
+    let [WorkerEvent::Done { text }] = reported.as_slice() else {
+        panic!("one Done, got {reported:?}");
+    };
+    assert_eq!(text, "sent to [EMAIL_1]");
 }
 
 // Chat guardrails (#911, S4): the goal of a run is masked at E1 with the

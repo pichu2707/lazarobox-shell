@@ -36,6 +36,15 @@ async fn turn(rx: &mut mpsc::Receiver<Tagged>) -> Vec<StreamEvent> {
     }
 }
 
+/// A turn on a cloud engine: the only kind whose requests were masked.
+fn cloud_request() -> ChatRequest {
+    ChatRequest {
+        engine: "claude".into(),
+        model: None,
+        ..request("")
+    }
+}
+
 fn fill(chats: &mut Chats, pane: PaneId) {
     let guard = chats.guard_of(pane);
     let mut vault = guard.lock().unwrap();
@@ -72,7 +81,7 @@ fn restored() -> Vec<StreamEvent> {
 async fn a_turn_reaches_the_app_with_the_placeholders_restored() {
     let (mut chats, mut rx) = chats(scripted(events()));
     fill(&mut chats, pane(1));
-    chats.send(pane(1), 1, request(""));
+    chats.send(pane(1), 1, cloud_request());
     assert_eq!(turn(&mut rx).await, restored());
 }
 
@@ -82,15 +91,27 @@ async fn a_turn_reaches_the_app_with_the_placeholders_restored() {
 async fn a_background_run_is_restored_too() {
     let (mut chats, mut rx) = chats(scripted(events()));
     fill(&mut chats, pane(1));
-    chats.send_background(pane(1), 1, request(""));
+    chats.send_background(pane(1), 1, cloud_request());
     assert_eq!(turn(&mut rx).await, restored());
+}
+
+// W2: the pane switched from a cloud engine to a local one; its vault still
+// holds entries, but this turn was never masked, so its text is untouched.
+#[tokio::test(start_paused = true)]
+async fn a_local_turn_in_a_pane_with_a_full_vault_is_not_restored() {
+    let (mut chats, mut rx) = chats(scripted(events()));
+    fill(&mut chats, pane(1));
+    chats.send(pane(1), 1, request(""));
+    assert_eq!(turn(&mut rx).await, events());
+    chats.send_background(pane(1), 2, request(""));
+    assert_eq!(turn(&mut rx).await, events());
 }
 
 #[tokio::test(start_paused = true)]
 async fn another_pane_never_sees_the_values_of_this_one() {
     let (mut chats, mut rx) = chats(scripted(events()));
     fill(&mut chats, pane(1));
-    chats.send(pane(2), 1, request(""));
+    chats.send(pane(2), 1, cloud_request());
     let text: String = turn(&mut rx)
         .await
         .iter()

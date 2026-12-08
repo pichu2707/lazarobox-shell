@@ -640,6 +640,8 @@ async fn run_turn(
         guard,
     } = turn;
     let mut request = request;
+    // Stamped by `send` and `send_background`; unstamped is judged cloud.
+    let cloud = request.cloud.unwrap_or(true);
     let _end = EndTurn { waits, pane, turn };
     let (tx, mut rx) = channel;
     // A panicking adapter must still end the turn: its sender is dropped and
@@ -665,7 +667,7 @@ async fn run_turn(
     let mut listening = true;
     let mut pipe = Pipe::new();
     let mut tail = Tail::default();
-    let mut ingress = Ingress::default();
+    let mut ingress = Ingress::new(cloud);
     loop {
         let event = tokio::select! {
             _ = &mut run, if running => {
@@ -874,7 +876,8 @@ impl Chats {
     /// [`Chats::send`] it is not a turn of the chat: it ends no wait, stops no
     /// server and replaces no tool session, so a user's tool call or MCP
     /// server of the pane survives it. A later `send` aborts it.
-    pub fn send_background(&mut self, pane: PaneId, turn: u64, request: ChatRequest) {
+    pub fn send_background(&mut self, pane: PaneId, turn: u64, mut request: ChatRequest) {
+        self.live.cloud_of(&mut request);
         self.turns.retain(|_, task| !task.is_finished());
         if let Some(old) = self.turns.remove(&pane) {
             old.abort();

@@ -347,7 +347,13 @@ async fn level_world_with(
         crate::runtime::mcp::external::fake::declared_with(&mut set, name, command);
     }
     let (tx, rx) = mpsc::channel(32);
-    let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
+    // Only a cloud turn is restored: a vault with entries stands for one.
+    let locality = if crate::core::ai::guard::open(&guard).is_empty() {
+        Locality::Local
+    } else {
+        Locality::Cloud
+    };
+    let mut scope = TurnScope::new(tx, locality, lab.home.clone());
     scope.approver = approver;
     scope.guard = guard;
     assert!(scope.external.set(Arc::new(set)).is_ok());
