@@ -1,20 +1,36 @@
-//! The task board in the app (task-board S1b): the screen over the tab, read
-//! from the `.lzr` thread when it opens. Read-only: it never writes a task and
-//! no key reaches a pane while it is open.
+//! The task board in the app (task-board S1b, S1c): the screen over the tab,
+//! read from the `.lzr` thread when it opens. Tasks are created, renamed,
+//! moved and deleted here, each as one save of the whole store at the `rev` it
+//! was read at. No key reaches a pane while the board is open.
 
 use super::*;
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::tasks::{
-    Task,
+    Task, TaskId, TaskState, TitleError, clean_title,
+    field::{Field, Outcome},
     store::Store,
     tiles::{self, Pager},
 };
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: Up/Down select, [ ] page, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, Up/Down select, Esc closes";
+const SAVING: &str = "tasks: saving; try again in a moment";
+const READING: &str = "tasks: still reading the tasks";
+const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
+const NONE_SELECTED: &str = "tasks: no task selected; n creates one";
+const HAS_WORKTREE: &str = "tasks: this task still has a worktree; clean it up first";
+const GONE: &str = "tasks: that task is gone";
+const NO_IDS: &str = "tasks: no task ids are left in this repo";
+const KEPT: &str = "tasks: not deleted";
+const SAME_STATE: &str = "tasks: the task is already in that state";
+const MOVE_KEYS: &str = "tasks: 1-4 choose a state, Esc cancels";
 const NO_REPO: &str = "tasks need a git repo";
 const NO_ARGUMENTS: &str = "/tasks takes no arguments";
 const CONFLICT: &str = "tasks: the file changed on disk; showing it again";
+const CONFLICT_CLOSED: &str = "tasks: the file changed on disk; open /tasks to see it";
+const UNCHANGED: &str = "tasks: title unchanged";
+const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
+const PASTE_DROPPED: &str = "tasks: paste does nothing on the board";
 
 /// What the board has to show.
 enum View {
@@ -24,31 +40,107 @@ enum View {
     Blocked(String),
 }
 
+/// What the keys do now.
+enum Mode {
+    Nav,
+    /// A title being typed for a new task or a rename. `fresh` until a key
+    /// that is not the hold of the one that opened it arrives.
+    Field(Edit, Field, bool),
+    /// The chooser of a state for this task.
+    Move(TaskId),
+    /// The confirmation of the delete of this task.
+    Delete(TaskId),
+}
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Create,
+    Rename(TaskId),
+}
+
 /// The open board: the tasks as read, the selection and the page.
 pub struct Board {
+    /// The folder the board was opened on: every save goes to its repo, wherever
+    /// the focused pane is by then.
+    cwd: String,
     /// Which load this board waits for.
     seq: u64,
     view: View,
     selected: usize,
     pager: Pager,
+    mode: Mode,
+    /// A save is out: another edit would carry a `rev` that is about to pass.
+    saving: bool,
+    /// The task to select when the save comes back.
+    focus: Option<TaskId>,
 }
 
 impl Board {
-    fn loading(seq: u64) -> Board {
+    fn loading(seq: u64, cwd: String) -> Board {
         Board {
+            cwd,
             seq,
             view: View::Loading,
             selected: 0,
             pager: Pager::default(),
+            mode: Mode::Nav,
+            saving: false,
+            focus: None,
+        }
+    }
+
+    fn store(&self) -> Option<&Store> {
+        match &self.view {
+            View::Ready(store) => Some(store),
+            _ => None,
+        }
+    }
+
+    /// The line that replaces the footer while a key waits for more, and the
+    /// column of the cursor in it when there is one. Never holds a title but
+    /// the one being typed.
+    pub fn prompt(&self, width: usize) -> Option<(String, Option<usize>)> {
+        let (label, field) = match &self.mode {
+            Mode::Nav => return None,
+            Mode::Field(edit, field, _) => match edit {
+                Edit::Create => ("new task: ".to_owned(), field),
+                Edit::Rename(id) => (format!("rename #{}: ", id.0), field),
+            },
+            Mode::Move(id) => {
+                let states = TaskState::ALL.iter().enumerate();
+                let list: Vec<_> = states
+                    .map(|(n, s)| format!("{} {}", n + 1, s.label()))
+                    .collect();
+                return Some((
+                    format!("move #{} to: {} · Esc cancels", id.0, list.join(" · ")),
+                    None,
+                ));
+            }
+            Mode::Delete(id) => {
+                let line = format!("delete #{}? y deletes, any other key cancels", id.0);
+                return Some((line, None));
+            }
+        };
+        let room = width.saturating_sub(label.chars().count());
+        let (text, cursor) = field.window(room);
+        let at = label.chars().count() + cursor;
+        Some((label + &text, Some(at)))
+    }
+
+    fn selected_id(&self) -> Option<TaskId> {
+        Some(self.tasks()[self.selected()?].id)
+    }
+
+    fn select(&mut self, id: TaskId) {
+        if let Some(at) = self.tasks().iter().position(|t| t.id == id) {
+            self.selected = at;
         }
     }
 
     /// The tasks in column order; none until they are read.
     pub fn tasks(&self) -> Vec<&Task> {
-        match &self.view {
-            View::Ready(store) => tiles::ordered(&store.tasks),
-            _ => Vec::new(),
-        }
+        self.store()
+            .map_or_else(Vec::new, |store| tiles::ordered(&store.tasks))
     }
 
     pub fn loading_now(&self) -> bool {
@@ -67,6 +159,14 @@ impl Board {
     pub fn selected(&self) -> Option<usize> {
         let last = self.tasks().len().checked_sub(1)?;
         Some(self.selected.min(last))
+    }
+}
+
+/// Why a title was refused.
+fn title_line(why: TitleError) -> &'static str {
+    match why {
+        TitleError::Empty => "tasks: a title cannot be empty",
+        TitleError::TooLong => "tasks: a title is at most 80 characters",
     }
 }
 
@@ -92,12 +192,13 @@ impl App {
             return Vec::new();
         };
         self.board_seq += 1;
-        self.tasks = Some(Board::loading(self.board_seq));
+        let cwd = cwd.to_string_lossy().into_owned();
+        self.tasks = Some(Board::loading(self.board_seq, cwd.clone()));
         self.input = InputMode::Tasks;
         self.dirty = true;
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane: self.tab().focus,
-            cwd: cwd.to_string_lossy().into_owned(),
+            cwd,
             seq: self.board_seq,
         })]
     }
@@ -127,6 +228,14 @@ impl App {
     /// needs a word is a notice; none is dropped.
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
+        // Any answer but a load ends the save that waited for it.
+        let focus = (!matches!(reply, TasksReply::Loaded(_)))
+            .then_some(self.tasks.as_mut())
+            .flatten()
+            .and_then(|board| {
+                board.saving = false;
+                board.focus.take()
+            });
         // A load answers the board that asked; a late one changes nothing.
         let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let line = match reply {
@@ -151,8 +260,17 @@ impl App {
                 }
                 Some(why.line().to_owned())
             }
-            TasksReply::Conflict(_) => Some(CONFLICT.to_owned()),
-            TasksReply::Saved { gitignore, .. } => gitignore.as_ref().and_then(|g| g.line()),
+            TasksReply::Conflict(disk) => {
+                let keep = self.tasks.as_ref().and_then(Board::selected_id);
+                self.reload(disk, keep);
+                // With the board closed, there is no "again" to show.
+                let open = self.tasks.is_some();
+                Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
+            }
+            TasksReply::Saved { store, gitignore } => {
+                self.reload(store, focus);
+                gitignore.as_ref().and_then(|g| g.line())
+            }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
                 if let Some(board) = self.tasks.as_mut().filter(|b| mine && b.loading_now()) {
@@ -167,9 +285,31 @@ impl App {
         Vec::new()
     }
 
+    /// Shows `store` on the open board, with `focus` selected when it is there.
+    fn reload(&mut self, store: &Store, focus: Option<TaskId>) {
+        if let Some(board) = self.tasks.as_mut().filter(|b| !b.loading_now()) {
+            board.view = View::Ready(store.clone());
+            if let Some(id) = focus {
+                board.select(id);
+            }
+        }
+    }
+
     /// A key on the board. Nothing here reaches a pane; a key that does
     /// nothing says so, once for a held one.
     pub(super) fn on_board_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        match std::mem::replace(&mut board.mode, Mode::Nav) {
+            Mode::Nav => self.on_nav_key(key, held),
+            Mode::Field(edit, field, fresh) => self.on_field_key((edit, field, fresh), key, held),
+            Mode::Move(id) => self.on_move_key(id, key, held),
+            Mode::Delete(id) => self.on_delete_key(id, key, held),
+        }
+    }
+
+    fn on_nav_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
         let plain = matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
         let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
         match key.code {
@@ -179,9 +319,190 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
+            // A held key opens nothing: its repeats would be typed into it.
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd')) if plain && !held => self.begin(c),
             _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
             _ => {}
         }
+        Vec::new()
+    }
+    /// `n`, `r`, `m` or `d`: opens the field, chooser or confirmation, or says
+    /// why it cannot.
+    fn begin(&mut self, key: char) {
+        let Some(board) = self.tasks.as_ref() else {
+            return;
+        };
+        let task = board.selected().map(|n| board.tasks()[n]);
+        let refusal = match (board.store(), task) {
+            _ if board.saving => Some(SAVING),
+            (None, _) if board.blocked().is_some() => Some(READ_ONLY),
+            (None, _) => Some(READING),
+            (_, None) if key != 'n' => Some(NONE_SELECTED),
+            (_, Some(t)) if key == 'd' && t.worktree.is_some() => Some(HAS_WORKTREE),
+            _ => None,
+        };
+        let mode = match (key, task) {
+            ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
+            ('m', Some(t)) => Mode::Move(t.id),
+            ('d', Some(t)) => Mode::Delete(t.id),
+            _ => Mode::Field(Edit::Create, Field::new(""), true),
+        };
+        match (refusal, self.tasks.as_mut()) {
+            (Some(line), _) => self.notice = Some(line.to_owned()),
+            (None, Some(board)) => board.mode = mode,
+            _ => {}
+        }
+    }
+
+    /// Puts `mode` back after a key that left it open.
+    fn keep(&mut self, mode: Mode) -> Vec<Effect> {
+        if let Some(board) = self.tasks.as_mut() {
+            board.mode = mode;
+        }
+        Vec::new()
+    }
+
+    fn on_field_key(
+        &mut self,
+        (edit, mut field, fresh): (Edit, Field, bool),
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        // The repeats of the key that opened the field are not typed into it.
+        if held && fresh {
+            return self.keep(Mode::Field(edit, field, true));
+        }
+        let text = match field.on_key(key, held) {
+            Outcome::Cancel => return Vec::new(),
+            Outcome::Typing => return self.keep(Mode::Field(edit, field, false)),
+            Outcome::Ignored => {
+                self.notice = (!held).then(|| FIELD_KEYS.to_owned());
+                return self.keep(Mode::Field(edit, field, fresh));
+            }
+            Outcome::Submit(text) => text,
+        };
+        let title = match clean_title(&text) {
+            Ok(title) => title,
+            Err(why) => {
+                self.notice = Some(title_line(why).to_owned());
+                return self.keep(Mode::Field(edit, field, false));
+            }
+        };
+        match edit {
+            Edit::Create => self.save_with(|store, now| {
+                let id = TaskId::take(&mut store.next_id).map_err(|_| NO_IDS)?;
+                store
+                    .tasks
+                    .push(Task::new(id, &title, now).map_err(title_line)?);
+                Ok(Some(id))
+            }),
+            Edit::Rename(id) => self.change(id, |task| {
+                if task.title == title {
+                    return Err(UNCHANGED);
+                }
+                task.title = title;
+                Ok(())
+            }),
+        }
+    }
+
+    fn on_move_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        let plain = key.modifiers == KeyModifiers::NONE;
+        let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
+        let state = match key.code {
+            KeyCode::Char(c) if plain => c
+                .to_digit(10)
+                .and_then(|n| TaskState::ALL.get(usize::try_from(n).ok()?.checked_sub(1)?)),
+            _ => None,
+        };
+        match (state, key.code) {
+            (Some(&state), _) if !held => self.change(id, move |task| {
+                if task.state == state {
+                    return Err(SAME_STATE);
+                }
+                task.state = state;
+                Ok(())
+            }),
+            (None, KeyCode::Esc) if plain => Vec::new(),
+            _ if ctrl_c => Vec::new(),
+            _ => {
+                self.notice = (!held).then(|| MOVE_KEYS.to_owned());
+                self.keep(Mode::Move(id))
+            }
+        }
+    }
+
+    /// Only `y` deletes; any other key keeps the task.
+    fn on_delete_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Delete(id));
+        }
+        if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
+            self.notice = Some(KEPT.to_owned());
+            return Vec::new();
+        }
+        self.save_with(|store, _| {
+            let at = store.tasks.iter().position(|t| t.id == id).ok_or(GONE)?;
+            if store.tasks[at].worktree.is_some() {
+                return Err(HAS_WORKTREE);
+            }
+            store.tasks.remove(at);
+            Ok(None)
+        })
+    }
+
+    /// Edits the task `id` and saves.
+    fn change(
+        &mut self,
+        id: TaskId,
+        edit: impl FnOnce(&mut Task) -> Result<(), &'static str>,
+    ) -> Vec<Effect> {
+        self.save_with(move |store, now| {
+            let task = store.tasks.iter_mut().find(|t| t.id == id).ok_or(GONE)?;
+            edit(task)?;
+            task.updated = now;
+            Ok(Some(id))
+        })
+    }
+
+    /// Applies `edit` to a copy of the store and sends it to be saved at the
+    /// `rev` it was read at. The board changes when the save comes back, so a
+    /// conflict or a failure leaves it as the disk is. `edit` returns the task
+    /// to select afterwards, or the line that says why it cannot.
+    fn save_with(
+        &mut self,
+        edit: impl FnOnce(&mut Store, i64) -> Result<Option<TaskId>, &'static str>,
+    ) -> Vec<Effect> {
+        let (now, pane) = ((self.wall)(), self.tab().focus);
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        let cwd = board.cwd.clone();
+        let Some(mut store) = board.store().cloned() else {
+            self.notice = Some(READING.to_owned());
+            return Vec::new();
+        };
+        match edit(&mut store, now) {
+            Ok(focus) => {
+                board.saving = true;
+                board.focus = focus;
+                vec![Effect::LocalMemory(LocalCmd::TasksSave {
+                    pane,
+                    cwd,
+                    store,
+                })]
+            }
+            Err(line) => {
+                self.notice = Some(line.to_owned());
+                Vec::new()
+            }
+        }
+    }
+
+    /// A paste: dropped, and said so.
+    pub(super) fn on_board_paste(&mut self, _text: &str) -> Vec<Effect> {
+        self.dirty = true;
+        self.notice = Some(PASTE_DROPPED.to_owned());
         Vec::new()
     }
 

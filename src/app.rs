@@ -4090,6 +4090,7 @@ impl App {
                 }
                 Vec::new()
             }
+            InputMode::Tasks => self.on_board_paste(text),
             _ => Vec::new(),
         }
     }

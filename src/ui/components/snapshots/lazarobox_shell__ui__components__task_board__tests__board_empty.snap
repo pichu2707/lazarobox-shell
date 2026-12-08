@@ -1,8 +1,9 @@
 ---
 source: src/ui/components/task_board.rs
+assertion_line: 255
 expression: "screen((80, 24), Some(store(&[]))).join(\"\\n\")"
 ---
-no tasks yet               no agents
+no tasks · n creates one   no agents
 
 
 
@@ -24,5 +25,5 @@ no tasks yet               no agents
 
 
 
-0 tasks · 0 agents · 0 live   Up/Down select · [ ] page · Esc close
+0 tasks · 0 agents · 0 live   n new · r rename · m move · d delete · Esc close
  ◐ TASKS  /srv/app                                                       zsh
