@@ -212,14 +212,9 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             seq,
             reply: tasks_load(home, &cwd),
         },
-        LocalCmd::TasksSave {
+        LocalCmd::TasksSave { pane, cwd, store } => LocalReply::Tasks {
             pane,
-            cwd,
-            store,
-            seq,
-        } => LocalReply::Tasks {
-            pane,
-            seq,
+            seq: 0,
             reply: tasks_save(home, &cwd, store),
         },
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
@@ -2685,7 +2680,6 @@ mod tests {
                 pane: PANE,
                 cwd: cwd.to_string_lossy().into_owned(),
                 store,
-                seq: 1,
             };
             reply(handle(Some(&rig.data), None, cmd))
         }

@@ -52,7 +52,8 @@ fn open(titles: &[&str]) -> App {
 }
 
 fn selected(a: &App) -> Option<TaskId> {
-    a.board().and_then(|b| b.selected_id())
+    let board = a.board()?;
+    Some(board.tasks()[board.selected()?].id)
 }
 
 #[test]
