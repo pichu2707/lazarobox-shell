@@ -80,9 +80,9 @@ use crate::{
 pub const NOT_APPROVED: &str = "the user did not approve it";
 /// What the model is told on the user's `y`: the form is theirs (D2).
 pub(super) const READY: &str = "The user accepted: the Feedback form will open with this draft at the end of this turn for the user to review and send. You do not send it.";
-/// What a later `gh_issue_draft` of the turn answers after a denial.
 /// What a parsed `memory_note` gets until the app can save one (S4a').
 pub(super) const NOTE_UNAVAILABLE: &str = "note not saved: saving notes is not available yet";
+/// What a later `gh_issue_draft` of the turn answers after a denial.
 pub(super) const DRAFT_DECLINED: &str = "a draft issue was already denied in this turn";
 /// The key of a denied draft in the turn's `allowed` set.
 const DRAFT_DENIED_KEY: &str = "issue-draft-denied";
