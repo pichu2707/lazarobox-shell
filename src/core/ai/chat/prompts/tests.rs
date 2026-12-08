@@ -772,6 +772,37 @@ fn the_draft_sentence_comes_only_with_the_draft_family() {
     }
 }
 
+// Spec (project-memory-store, model saves): only a turn that offers
+// `memory_note` is told when to save, once, after the draft sentence, and the
+// note is to come from the answer, never from the reasoning.
+#[test]
+fn the_memory_sentence_comes_only_with_the_memory_family() {
+    let chat = builtin(Profile::Programmer, Task::Chat);
+    let with = FamilySet::LEGACY.with(Family::Memory);
+    for families in [
+        with,
+        with.with(Family::IssueDraft),
+        with.with(Family::Write),
+    ] {
+        let got = with_tools(chat, families);
+        assert_eq!(got.matches(MEMORY_OFFER).count(), 1, "{families:?}");
+        assert!(with_tools("Own.\n", families).ends_with(MEMORY_OFFER));
+    }
+    let both = with_tools(chat, with.with(Family::IssueDraft));
+    assert!(both.find(DRAFT_OFFER) < both.find(MEMORY_OFFER));
+    for families in [FamilySet::LEGACY, FamilySet::ALL] {
+        assert!(!with_tools(chat, families).contains(MEMORY_OFFER));
+    }
+    for needle in [
+        "after a decision",
+        "never from your reasoning",
+        "kind and area",
+    ] {
+        assert!(MEMORY_OFFER.contains(needle), "{needle}");
+    }
+    assert!(MEMORY_OFFER.chars().all(|c| (' '..='~').contains(&c)));
+}
+
 // D5: the three cases, the permission, and what is not a reason.
 #[test]
 fn the_draft_sentence_names_the_three_cases_and_the_permission() {

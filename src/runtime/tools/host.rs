@@ -80,6 +80,8 @@ use crate::{
 pub const NOT_APPROVED: &str = "the user did not approve it";
 /// What the model is told on the user's `y`: the form is theirs (D2).
 pub(super) const READY: &str = "The user accepted: the Feedback form will open with this draft at the end of this turn for the user to review and send. You do not send it.";
+/// What a parsed `memory_note` gets until the app can save one (S4a').
+pub(super) const NOTE_UNAVAILABLE: &str = "note not saved: saving notes is not available yet";
 /// What a later `gh_issue_draft` of the turn answers after a denial.
 pub(super) const DRAFT_DECLINED: &str = "a draft issue was already denied in this turn";
 /// The key of a denied draft in the turn's `allowed` set.
@@ -1016,6 +1018,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     ask = ask_for(valid, locality);
                 }
             }
+            // The app saves notes on its own, without a prompt; until it
+            // can (S4a'), the model is told so and nothing is written.
+            (Call::MemoryNote(_), _, _) => checked = Err(NOTE_UNAVAILABLE.into()),
             // A user tool of a chat or coordinator turn: the ask carries its
             // server's level when that level lets the call run unasked (D30).
             // A worker (`Some` scope) never gets one: its set is empty (D31).
@@ -1430,6 +1435,8 @@ mod github_run_tests;
 mod github_tests;
 #[cfg(test)]
 mod issue_draft_tests;
+#[cfg(test)]
+mod memory_note_tests;
 #[cfg(test)]
 mod orchestra_tests;
 #[cfg(test)]

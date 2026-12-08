@@ -264,6 +264,13 @@ pub fn refusal_text(error: ToolError) -> &'static str {
         ToolError::DraftTitleLong => "title must be at most 120 characters",
         ToolError::DraftTitleLines => "title must be one line",
         ToolError::DraftBodyLong => "description must be at most 2000 characters",
+        ToolError::NoteKindMissing => "note not saved: missing kind",
+        ToolError::NoteKind => "note not saved: unknown kind",
+        ToolError::NoteEmpty => "note not saved: text is empty",
+        ToolError::NoteTooLong => "note not saved: text must be at most 600 characters",
+        ToolError::NoteLines => "note not saved: text must be at most 6 lines",
+        ToolError::NoteRefs => "note not saved: refs must be at most 5 repo-relative paths",
+        ToolError::NoteArea => "note not saved: area must be one short line",
     }
 }
 

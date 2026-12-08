@@ -334,6 +334,7 @@ pub fn execute_within(
         | Call::ProposeBatch
         | Call::Github(_)
         | Call::IssueDraft(_)
+        | Call::MemoryNote(_)
         | Call::NeedsSpecification { .. }
         | Call::Orchestra(_) => Err(Failure::NotReadTool),
     }

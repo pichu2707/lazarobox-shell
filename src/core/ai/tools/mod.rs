@@ -16,6 +16,7 @@ mod golden;
 pub mod issue_draft;
 pub mod label;
 pub mod mcp;
+pub mod memory_note;
 pub mod panes;
 pub mod paths;
 pub mod registry;
@@ -205,6 +206,8 @@ pub enum Call {
     /// A draft for the Feedback form; the user reviews it and only their
     /// Ctrl+S sends it. Runs nothing on GitHub.
     IssueDraft(issue_draft::IssueDraft),
+    /// A note the model asks to save in the project memory. Chat only.
+    MemoryNote(memory_note::MemoryNote),
 }
 
 impl std::fmt::Debug for Call {
@@ -255,6 +258,11 @@ impl std::fmt::Debug for Call {
                 .field("kind", &draft.kind)
                 .field("title_len", &draft.title.len())
                 .field("description_len", &draft.description.len())
+                .finish(),
+            Call::MemoryNote(note) => f
+                .debug_struct("MemoryNote")
+                .field("kind", &note.kind)
+                .field("text_len", &note.text.len())
                 .finish(),
             Call::RunCommand { args } => f.debug_struct("RunCommand").field("args", args).finish(),
             Call::ListPanes => f.write_str("ListPanes"),
@@ -340,6 +348,7 @@ impl Call {
             Call::Orchestra(call) => call.name(),
             Call::Github(call) => call.name(),
             Call::IssueDraft(_) => "gh_issue_draft",
+            Call::MemoryNote(_) => "memory_note",
             Call::FindDir { .. } => "find_dir",
             Call::ListDir { .. } => "list_dir",
             Call::ReadFile { .. } => "read_file",
@@ -464,6 +473,7 @@ impl Call {
             Call::Orchestra(call) => call.argument(),
             Call::Github(call) => Cow::Owned(call.argument()),
             Call::IssueDraft(draft) => Cow::Owned(draft.argument()),
+            Call::MemoryNote(note) => Cow::Owned(note.argument()),
         }
     }
 
@@ -504,6 +514,20 @@ pub enum ToolError {
     DraftTitleLines,
     /// `gh_issue_draft`: a description over the form's cap.
     DraftBodyLong,
+    /// `memory_note`: no `kind`.
+    NoteKindMissing,
+    /// `memory_note`: `kind` is not one of the closed list.
+    NoteKind,
+    /// `memory_note`: an empty text.
+    NoteEmpty,
+    /// `memory_note`: a text over 600 characters.
+    NoteTooLong,
+    /// `memory_note`: a text over 6 lines.
+    NoteLines,
+    /// `memory_note`: more than 5 refs, or one that is not repo-relative.
+    NoteRefs,
+    /// `memory_note`: an area that is not one short repo-relative line.
+    NoteArea,
 }
 
 /// The one required string argument of the 0.18.0 tools.
@@ -576,7 +600,7 @@ const fn id(name: &'static str, required: bool) -> ArgDef {
 
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 32] = [
+const BUILT_INS: [ToolDef; 33] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -877,6 +901,13 @@ const BUILT_INS: [ToolDef; 32] = [
         family: Family::IssueDraft,
         args: issue_draft::ARGS,
     },
+    ToolDef {
+        name: "memory_note",
+        description: memory_note::DESCRIPTION,
+        access: Access::Read,
+        family: Family::Memory,
+        args: memory_note::ARGS,
+    },
     // The orchestration tools. `Access::Read` is only a classification: they
     // touch no file, the host routes them to the run manager.
     ToolDef {
@@ -1153,6 +1184,9 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
     }
     if def.family == Family::IssueDraft {
         return Ok(Call::IssueDraft(issue_draft::parse(&parsed)?));
+    }
+    if def.family == Family::Memory {
+        return Ok(Call::MemoryNote(memory_note::parse(&parsed)?));
     }
     if def.family == Family::Orchestra {
         // The table checked the shape and the limits; the orchestra parse

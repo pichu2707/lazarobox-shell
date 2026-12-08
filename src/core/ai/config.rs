@@ -802,6 +802,13 @@ impl AiConfig {
             .fold(FamilySet::LEGACY, |set, t| set.with(t.family()))
     }
 
+    /// Whether a chat may be offered `memory_note`: tools on and the local
+    /// project memory on (`[ai.memory] local`). Never a worker or the
+    /// coordinator: those toolsets have no memory family.
+    pub fn memory_note_on(&self) -> bool {
+        self.tools && self.memory.local
+    }
+
     /// The user MCP servers as declared, global and per-project, in file
     /// order. Read once at startup; the menu never writes them.
     pub fn mcp_servers(&self) -> &[McpServer] {
@@ -3528,6 +3535,19 @@ mod tests {
             config.families(),
             FamilySet::LEGACY.with(Family::IssueDraft)
         );
+    }
+
+    // Spec (project-memory-store, model saves): `memory_note` is offered only
+    // with tools on and `[ai.memory] local` on, and it is no menu family.
+    #[test]
+    fn the_memory_note_needs_tools_and_local_memory_on() {
+        let on = |text| read_text(text).0.memory_note_on();
+        assert!(on(""), "both are on by default");
+        assert!(!on("[ai.tools]\nenabled = false\n"));
+        assert!(!on("[ai.memory]\nlocal = false\n"));
+        let (config, _) = read_text("");
+        assert!(!config.families().contains(Family::Memory));
+        assert!(!FamilySet::ALL.contains(Family::Memory));
     }
 
     #[test]

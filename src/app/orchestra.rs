@@ -1401,6 +1401,8 @@ impl App {
         // The orchestrator session: the read tools, the pane reads and the
         // orchestration tools, never `run_in_pane`; the issue draft follows
         // the user's switch as in a plain chat, a worker never gets it (#769).
+        // `memory_note` is not re-added here on purpose: the coordinator reads
+        // tool and worker output, so a forged output could plant a note.
         request.families = Toolset::Orchestrator.families();
         if self.offered_families(id).contains(Family::IssueDraft) {
             request.families = request.families.with(Family::IssueDraft);

@@ -103,7 +103,7 @@ pub(super) struct Done {
 
 /// The parse errors: their texts are answered by the loop, so the call never
 /// reached the dispatch and has no record.
-const PARSE_ERRORS: [ToolError; 13] = [
+const PARSE_ERRORS: [ToolError; 20] = [
     ToolError::UnknownTool,
     ToolError::NotAnObject,
     ToolError::MissingArgument,
@@ -117,6 +117,13 @@ const PARSE_ERRORS: [ToolError; 13] = [
     ToolError::DraftTitleLong,
     ToolError::DraftTitleLines,
     ToolError::DraftBodyLong,
+    ToolError::NoteKindMissing,
+    ToolError::NoteKind,
+    ToolError::NoteEmpty,
+    ToolError::NoteTooLong,
+    ToolError::NoteLines,
+    ToolError::NoteRefs,
+    ToolError::NoteArea,
 ];
 
 fn never_ran(result: &str) -> bool {
@@ -1202,7 +1209,7 @@ fn a_dump_never_overwrites_another_run() {
 /// slot here, and the test then fails until `PARSE_ERRORS` holds it there.
 #[test]
 fn parse_errors_list_every_tool_error_variant() {
-    const SLOTS: usize = 13;
+    const SLOTS: usize = 20;
     let slot = |e: ToolError| match e {
         ToolError::UnknownTool => 0,
         ToolError::NotAnObject => 1,
@@ -1217,6 +1224,13 @@ fn parse_errors_list_every_tool_error_variant() {
         ToolError::DraftTitleLong => 10,
         ToolError::DraftTitleLines => 11,
         ToolError::DraftBodyLong => 12,
+        ToolError::NoteKindMissing => 13,
+        ToolError::NoteKind => 14,
+        ToolError::NoteEmpty => 15,
+        ToolError::NoteTooLong => 16,
+        ToolError::NoteLines => 17,
+        ToolError::NoteRefs => 18,
+        ToolError::NoteArea => 19,
     };
     assert_eq!(PARSE_ERRORS.len(), SLOTS, "PARSE_ERRORS misses a variant");
     for (at, error) in PARSE_ERRORS.into_iter().enumerate() {
