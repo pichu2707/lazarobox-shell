@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.52.0] - 2026-12-08
+
 ### Added
 
 - **Secrets are masked before a cloud engine sees them.** With a cloud engine (claude, codex, gemini, or an Ollama `*-cloud` model) the system prompt, the project memory and the whole conversation go out with every secret replaced by `[REDACTED]`, with no confirmation; local engines get exactly what you wrote. When a turn masks something the chat says `1 secret masked before sending` (`N secrets masked before sending`), counting only what is new in that turn. The masking is one-way and the saved history keeps what you typed. New keys: `credential` names, `rk_test_` and `whsec_` tokens, and `pass`, `pwd`, `clave` and `contraseña` as a whole word of a name written as `name = value` or `name: value` (`bypass=1`, `PWD=/a` and the word in a sentence stay as they are). The new keys also apply wherever lazarobox already redacted: memory notes, summaries, drafts and tool outputs. Limits for now: queued notes, and tool results (built-in and MCP, including those added in later rounds of the Ollama and llama.cpp tool loop), are not masked by this guard yet.
@@ -3392,7 +3394,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.51.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.52.0...HEAD
+[1.52.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.49.0...v1.50.0
 [1.49.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.48.0...v1.49.0
