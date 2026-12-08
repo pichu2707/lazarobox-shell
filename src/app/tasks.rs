@@ -6,7 +6,7 @@
 use super::*;
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::tasks::{
-    Task, TaskId, TaskState, TitleError, clean_title,
+    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
     field::{Field, Outcome},
     store::Store,
     tiles::{self, Pager},
@@ -30,7 +30,9 @@ const CONFLICT: &str = "tasks: the file changed on disk; showing it again";
 const CONFLICT_CLOSED: &str = "tasks: the file changed on disk; open /tasks to see it";
 const UNCHANGED: &str = "tasks: title unchanged";
 const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
-const PASTE_DROPPED: &str = "tasks: paste does nothing on the board";
+const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
+const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
+const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with n or r";
 
 /// What the board has to show.
 enum View {
@@ -372,12 +374,22 @@ impl App {
         if held && fresh {
             return self.keep(Mode::Field(edit, field, true));
         }
+        let before = field.char_count();
         let text = match field.on_key(key, held) {
             Outcome::Cancel => return Vec::new(),
-            Outcome::Typing => return self.keep(Mode::Field(edit, field, false)),
-            Outcome::Ignored => {
+            Outcome::Typing => {
+                // Said once, on the character that crosses the limit.
+                let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+                self.notice = crossed.then(|| title_line(TitleError::TooLong).to_owned());
+                return self.keep(Mode::Field(edit, field, false));
+            }
+            Outcome::Unbound => {
                 self.notice = (!held).then(|| FIELD_KEYS.to_owned());
                 return self.keep(Mode::Field(edit, field, fresh));
+            }
+            Outcome::Full => {
+                self.notice = Some(FIELD_FULL.to_owned());
+                return self.keep(Mode::Field(edit, field, false));
             }
             Outcome::Submit(text) => text,
         };
@@ -499,10 +511,25 @@ impl App {
         }
     }
 
-    /// A paste: dropped, and said so.
-    pub(super) fn on_board_paste(&mut self, _text: &str) -> Vec<Effect> {
+    /// A paste: text in the title field, a notice anywhere else.
+    pub(super) fn on_board_paste(&mut self, text: &str) -> Vec<Effect> {
         self.dirty = true;
-        self.notice = Some(PASTE_DROPPED.to_owned());
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        let Mode::Field(_, field, fresh) = &mut board.mode else {
+            self.notice = Some(PASTE_DROPPED.to_owned());
+            return Vec::new();
+        };
+        let before = field.char_count();
+        let cut = field.paste(text);
+        *fresh = false;
+        let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+        self.notice = if cut {
+            Some(PASTE_CUT.to_owned())
+        } else {
+            crossed.then(|| title_line(TitleError::TooLong).to_owned())
+        };
         Vec::new()
     }
 

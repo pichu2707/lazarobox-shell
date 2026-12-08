@@ -279,6 +279,37 @@ fn paste_dropped_with_a_notice_outside_the_field() {
 }
 
 #[test]
+fn paste_in_the_field_is_text_sanitized() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    let effects = a.update(AppEvent::Paste(
+        "one\r\ntwo\n\u{1b}[31mthree\u{202e}\tx".into(),
+    ));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with("one two [31mthree x")),
+        "{:?}",
+        prompt(&a)
+    );
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn paste_in_the_field_is_cut_at_the_cap_with_a_notice() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    a.update(AppEvent::Paste("x".repeat(600)));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("512")),
+        "{:?}",
+        a.notice()
+    );
+    let board = a.board().unwrap();
+    let (text, _) = board.prompt(2_000).unwrap();
+    assert_eq!(text.chars().filter(|&c| c == 'x').count(), 512);
+}
+
+#[test]
 fn field_keys_that_do_nothing_name_the_field_keys() {
     let mods = |c, m| AppEvent::Key(KeyEvent::new(c, m));
     let events = [
@@ -303,6 +334,81 @@ fn field_keys_that_do_nothing_name_the_field_keys() {
         );
         assert!(prompt(&a).is_some(), "{event:?}: the field stays");
     }
+}
+
+#[test]
+fn typing_past_the_cap_says_so() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    a.update(AppEvent::Paste("x".repeat(512)));
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("512")),
+        "exactly the cap is no cut"
+    );
+    let_go();
+    a.update(key('y'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("512")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn crossing_80_characters_says_so_once() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, &"x".repeat(80));
+    assert_eq!(a.notice(), None, "80 is allowed");
+    a.update(key('y'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("80")),
+        "{:?}",
+        a.notice()
+    );
+    a.update(key('z'));
+    assert_eq!(a.notice(), None, "said once, on the crossing");
+}
+
+#[test]
+fn a_deliberate_second_press_types_and_a_held_stream_does_not() {
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('n'));
+    at(&mut a, 1_150, key('n'));
+    assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: n")));
+    // A held `r` opens the rename and types nothing.
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('r'));
+    for ms in [1_030, 1_060, 1_090] {
+        at(&mut a, ms, key('r'));
+    }
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("rename #1: a")));
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with(": a")),
+        "{:?}",
+        prompt(&a)
+    );
+    // Auto-repeat reported as such is never typed either.
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('n'));
+    for ms in [1_600, 1_630] {
+        at(&mut a, ms, repeat('n'));
+    }
+    assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: ")));
+}
+
+#[test]
+fn a_deliberate_y_after_a_pause_deletes_and_a_held_y_never_does() {
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('d'));
+    assert!(at(&mut a, 1_100, repeat('y')).is_empty());
+    assert!(at(&mut a, 1_130, key('y')).is_empty(), "part of the hold");
+    assert!(prompt(&a).is_some(), "the confirmation waits");
+    let sent = the_save(&at(&mut a, 1_400, key('y')));
+    assert!(sent.tasks.is_empty());
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('d'));
+    the_save(&at(&mut a, 1_150, key('y')));
 }
 
 #[test]
