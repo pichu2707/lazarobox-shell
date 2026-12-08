@@ -2325,3 +2325,125 @@ async fn a_turn_with_no_further_round_never_takes_the_note() {
     assert!(notes_taken(&events).is_empty(), "{events:?}");
     assert_eq!(notes.take().as_deref(), Some("later"));
 }
+
+// Chat guardrails (#911, S1b) -------------------------------------------------
+
+/// Answers every ask with `y`.
+struct Yes;
+
+impl crate::runtime::tools::Approver for Yes {
+    fn ask(
+        &self,
+        _: crate::core::ai::chat::engine::CallId,
+        _: &ApprovalAsk,
+    ) -> futures::future::BoxFuture<'static, crate::core::ai::chat::engine::Answer> {
+        use futures::FutureExt;
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+fn masked_counts(events: &[StreamEvent]) -> Vec<(usize, usize)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Masked { secrets, personal } => Some((*secrets, *personal)),
+            _ => None,
+        })
+        .collect()
+}
+
+// E2: a tool result with a secret never reaches the next request of a cloud
+// model, whatever tool produced it (here a user MCP server).
+#[tokio::test]
+async fn a_cloud_models_tool_result_with_a_secret_is_masked_in_the_next_request() {
+    use crate::runtime::mcp::external::{
+        ExternalSet,
+        fake::{host_env, lab as mcp_lab, timeouts},
+    };
+    let token = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+    let mcp = mcp_lab();
+    let server = mcp.server("fake", "echo", &format!("clave: hunter2 and {token}"));
+    let set = Arc::new(
+        ExternalSet::start(
+            &[&server],
+            &mcp.home,
+            host_env,
+            timeouts(Duration::from_secs(10)),
+        )
+        .await,
+    );
+    let fake = fake(vec![calls("fake__echo", json!({"q": "hi"})), text("done")]).await;
+    let lab = lab(fake.port);
+    let (tx, mut rx) = mpsc::channel(TURN_CHANNEL);
+    let mut scope = TurnScope::new(tx.clone(), Locality::Local, lab.home.clone());
+    scope.ollama_cloud = true;
+    scope.approver = Arc::new(Yes);
+    assert!(scope.external.set(set.clone()).is_ok());
+    let dispatch = lab.host.dispatch(scope);
+    let mut request = ask(&lab, true);
+    request.model = Some("gpt-oss:120b-cloud".into());
+    if let Tools::On { external, .. } = &mut request.tools {
+        **external = set.qualified().clone();
+    }
+    ollama::tool_turn(&request, fake.port, dispatch, &Timeouts::SERVER, &tx).await;
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    let bodies = fake.bodies();
+    assert_eq!(bodies.len(), 2, "{events:?}");
+    let second = bodies[1].to_string();
+    assert!(second.contains("[REDACTED]"), "{second}");
+    assert!(!second.contains("hunter2"), "{second}");
+    assert!(!second.contains("AAAAAAAA"), "{second}");
+    assert_eq!(masked_counts(&events), [(2, 0)], "{events:?}");
+}
+
+/// The tool loop for one round of `find_dir` with the user's note queued, on
+/// a turn whose host scope says cloud or not.
+async fn round_with_a_secret_note(cloud: bool) -> (Value, Vec<StreamEvent>) {
+    let fake = fake(vec![
+        calls("find_dir", json!({"query": "curso"})),
+        text("done"),
+    ])
+    .await;
+    let lab = lab(fake.port);
+    let (tx, mut rx) = mpsc::channel(TURN_CHANNEL);
+    let mut scope = TurnScope::new(tx.clone(), Locality::Local, lab.home.clone());
+    scope.ollama_cloud = cloud;
+    let dispatch = lab.host.dispatch(scope);
+    let notes = ollama::Notes::default();
+    notes.set(Some("use clave: hunter2 here".into()));
+    let request = ask(&lab, true);
+    let turn = ollama::tool_turn(&request, fake.port, dispatch, &Timeouts::SERVER, &tx);
+    ollama::NOTES.scope(notes, turn).await;
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    (fake.bodies()[1].clone(), events)
+}
+
+// E3: a note queued during a cloud turn is masked in the request, but the app
+// still hears the note as the user wrote it, so it matches its queue.
+#[tokio::test]
+async fn a_note_queued_during_a_cloud_turn_is_masked_and_counted() {
+    let (body, events) = round_with_a_secret_note(true).await;
+    let body = body.to_string();
+    assert!(body.contains("use clave: [REDACTED] here"), "{body}");
+    assert!(!body.contains("hunter2"), "{body}");
+    assert_eq!(notes_taken(&events), ["use clave: hunter2 here"]);
+    assert_eq!(masked_counts(&events), [(1, 0)]);
+}
+
+#[tokio::test]
+async fn a_note_queued_during_a_local_turn_goes_as_written() {
+    let (body, events) = round_with_a_secret_note(false).await;
+    assert!(
+        body.to_string().contains("use clave: hunter2 here"),
+        "{body}"
+    );
+    assert!(masked_counts(&events).is_empty());
+}

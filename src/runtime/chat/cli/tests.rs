@@ -4893,6 +4893,42 @@ cat > "$REC/after"; echo eof > "$REC/eof""#
     assert_eq!(lab.recorded("after"), "");
 }
 
+// Chat guardrails (#911, S1b, E3): a CLI engine is a cloud one, so the note
+// written to claude is masked, claude's echo of it still matches the note,
+// and the app hears the note as the user wrote it plus the count.
+#[tokio::test]
+async fn a_note_with_a_secret_is_written_masked_and_still_said_taken_as_written() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+{TOOL_START}
+IFS= read -r note; printf '%s\n' "$note" > "$REC/note"
+{TOOL_RESULT}
+echo_user "$note"
+{ANSWER_OK}
+{RESULT_OK}
+cat > "$REC/after""#
+    ));
+    let secret = "use clave: hunter2";
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(secret)).await;
+    assert_eq!(
+        lab.recorded("note"),
+        line_of(&user_line("use clave: [REDACTED]"))
+    );
+    assert!(
+        events.contains(&StreamEvent::NoteTaken(secret.into())),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&StreamEvent::Masked {
+            secrets: 1,
+            personal: 0
+        }),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_note_taken_back_before_claudes_pause_is_never_written() {
     let lab = lab();

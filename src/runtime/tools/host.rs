@@ -51,6 +51,7 @@ use crate::{
             engine::{Answer, CallId, Decision, NoteAnswer, ScreenText, StreamEvent, ToolStatus},
         },
         config::McpApproval,
+        guard,
         orchestra::{
             WorkerKey,
             commands::{Ran, RanEnd},
@@ -198,6 +199,12 @@ impl TurnScope {
             ollama_cloud: false,
             github_read: AtomicBool::new(false),
         }
+    }
+
+    /// Whether what a tool returns leaves the machine: a cloud engine, or an
+    /// Ollama `*-cloud` model behind a local adapter.
+    fn cloud(&self) -> bool {
+        self.locality == Locality::Cloud || self.ollama_cloud
     }
 
     /// Whether a read of the user's files asks as on a cloud engine: it does
@@ -406,7 +413,31 @@ struct TurnDispatch {
 
 impl Dispatch for TurnDispatch {
     fn call(&self, call: Call) -> BoxFuture<'static, Outcome> {
-        execute(self.host.clone(), self.scope.clone(), call).boxed()
+        let (host, scope) = (self.host.clone(), self.scope.clone());
+        async move {
+            let mut out = execute(host, scope.clone(), call).await;
+            // E2: the row the user sees keeps the original; the model gets
+            // the masked text, and the turn's notice counts what changed.
+            if scope.cloud() {
+                let (text, secrets) = guard::mask_text(&out.text, true);
+                out.text = text;
+                if secrets > 0 {
+                    let _ = scope
+                        .events
+                        .send(StreamEvent::Masked {
+                            secrets,
+                            personal: 0,
+                        })
+                        .await;
+                }
+            }
+            out
+        }
+        .boxed()
+    }
+
+    fn cloud(&self) -> bool {
+        self.scope.cloud()
     }
 }
 

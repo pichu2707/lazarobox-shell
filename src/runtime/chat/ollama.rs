@@ -35,6 +35,7 @@ use crate::{
             text_call,
             usage::{TurnUsage, UsageFold},
         },
+        guard,
         tools::{
             mcp::refusal_text,
             registry::{Family, FamilySet},
@@ -456,9 +457,17 @@ async fn rounds(
         });
         // What the user queued meanwhile goes after this round's results,
         // in the next request (chat-turn-input).
-        if let Some(note) = take_note(&mut history, &sent_notes) {
+        if let Some((note, secrets)) = take_note(&mut history, &sent_notes, dispatch.cloud()) {
             sent_notes.push(note.clone());
             unsaid = Some(note);
+            if secrets > 0 {
+                let _ = tx
+                    .send(StreamEvent::Masked {
+                        secrets,
+                        personal: 0,
+                    })
+                    .await;
+            }
         }
     }
     if !tx.is_closed() {
@@ -472,16 +481,19 @@ async fn rounds(
 /// nudge of the last round: a user message after its tool results, after
 /// any nudge it already had. The text taken, for the app. A snapshot that
 /// still starts with notes already `sent` this turn (the app had not seen
-/// them taken yet) gives only what follows them.
-fn take_note(history: &mut [ToolRound], sent: &[String]) -> Option<String> {
+/// them taken yet) gives only what follows them. On a cloud turn (E3) the
+/// nudge carries the note masked; the text returned is the user's own, and how
+/// many secrets the mask took out of it.
+fn take_note(history: &mut [ToolRound], sent: &[String], cloud: bool) -> Option<(String, usize)> {
     let round = history.last_mut()?;
     let (note, seen) = NOTES.try_with(Notes::take_seen).ok().flatten()?;
     let note = unsent_part(&note, sent.get(seen..).unwrap_or_default())?;
+    let (sendable, secrets) = guard::mask_text(&note, cloud);
     round.nudge = Some(match round.nudge.take() {
-        Some(nudge) => format!("{nudge}\n\n{note}"),
-        None => note.clone(),
+        Some(nudge) => format!("{nudge}\n\n{sendable}"),
+        None => sendable,
     });
-    Some(note)
+    Some((note, secrets))
 }
 
 /// Sends the turn's usage, if any request reported some. It goes before the

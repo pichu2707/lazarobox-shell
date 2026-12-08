@@ -1145,6 +1145,47 @@ fn a_masked_turn_says_so_with_one_system_line_singular_or_plural() {
     );
 }
 
+// S1b: what the tool results and notes add during the turn joins the one line.
+#[test]
+fn masks_during_the_turn_update_its_one_line_and_the_next_turn_starts_again() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "one");
+    for secrets in [1, 2] {
+        state.apply(
+            turn,
+            StreamEvent::Masked {
+                secrets,
+                personal: 0,
+            },
+        );
+    }
+    state.apply(turn, StreamEvent::Delta("a".into()));
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 1,
+            personal: 0,
+        },
+    );
+    assert_eq!(systems(&state), ["4 secrets masked before sending"]);
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+    let (turn, _) = sent(&mut state, "two");
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 1,
+            personal: 0,
+        },
+    );
+    assert_eq!(
+        systems(&state),
+        [
+            "4 secrets masked before sending",
+            "1 secret masked before sending"
+        ]
+    );
+}
+
 #[test]
 fn a_masked_event_with_nothing_masked_shows_nothing_and_personal_data_has_its_own_line() {
     let mut state = chat();

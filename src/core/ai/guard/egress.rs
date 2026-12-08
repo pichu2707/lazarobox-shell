@@ -13,6 +13,16 @@ pub struct Report {
     pub personal: usize,
 }
 
+/// `text` as it may leave for a cloud engine, and how many secrets it held.
+/// A local turn gets it back as it is.
+pub fn mask_text(text: &str, cloud: bool) -> (String, usize) {
+    if !cloud {
+        return (text.to_owned(), 0);
+    }
+    let out = redact(text);
+    (out.text, out.hits)
+}
+
 /// `request` as it may leave for an engine. A local turn comes back as it is.
 pub fn egress(mut request: ChatRequest, cloud: bool) -> (Guarded, Report) {
     let mut report = Report::default();
@@ -95,6 +105,16 @@ mod tests {
         );
         assert_eq!(guarded.messages[0].content, "first [REDACTED]");
         assert_eq!(guarded.messages[2].content, "clave: [REDACTED]");
+    }
+
+    #[test]
+    fn a_text_is_masked_on_a_cloud_turn_and_counted_and_left_alone_on_a_local_one() {
+        let text = format!("clave: hunter2 and {KEY}");
+        assert_eq!(
+            mask_text(&text, true),
+            ("clave: [REDACTED] and [REDACTED]".to_owned(), 2)
+        );
+        assert_eq!(mask_text(&text, false), (text, 0));
     }
 
     #[test]
