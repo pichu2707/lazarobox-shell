@@ -35,16 +35,16 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 
 ## S1a: Core (PR 1)
 
-- [ ] 1.1 Verify: add `pub mod agents;` in `src/core/ai/mod.rs` with a stub pub item; run `cargo clippy --all-targets -- -D warnings`; no dead_code. If it fails, mark items `pub` or use them in tests only.
-- [ ] 1.2 RED `src/core/ai/agents.rs` tests: `state_labels_cover_seven_states`, `only_waiting_has_mark`, `order_waiting_working_rest`, `order_stable_across_clocks`, `order_ties_by_tab_pane_worker`.
-- [ ] 1.3 GREEN: `AgentKey`, `AgentState` (+label), `AgentSnap`, `AgentRow`, `order`.
-- [ ] 1.4 RED: `clock_elapsed_75s_reads_1m15s`, `clock_never_goes_backwards`, `clock_resets_on_state_change`, `clock_emits_transition_once`, `clock_drops_vanished_keys`.
-- [ ] 1.5 GREEN: `AgentClock::observe(&[(AgentKey, AgentState)], now) -> Vec<Transition>` and `since`.
-- [ ] 1.6 RED `fit_line` tests: `fit_80_cuts_folder_then_model_then_engine`, `fit_keeps_state_mark_tabpane_elapsed`, `fit_140_cuts_nothing`, `fit_ends_with_ellipsis`, `fit_width_1_no_panic`, `fit_sanitizes_text`.
-- [ ] 1.7 GREEN: `fit_line(row, now, width)`.
-- [ ] 1.8 RED `src/core/ai/chat/state_tests.rs`: `snapshot_streaming_working_no_content` (`secret-token`, `draft`), `snapshot_pending_approval_waiting`, `snapshot_idle_failed_from_turn_failure`, `snapshot_is_pure_and_equal_twice`, `snapshot_worker_end_states`, `snapshot_only_orch_run_workers`, `snapshot_refused_is_failed`, `snapshot_orch_alert_waiting`.
-- [ ] 1.9 GREEN: `ChatState::agent_snapshot(&self) -> Vec<AgentSnap>` in `src/core/ai/chat/mod.rs` (state mapping per design).
-- [ ] 1.10 Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. No docs (not user-visible).
+- [x] 1.1 Verify: add `pub mod agents;` in `src/core/ai/mod.rs` with a stub pub item; run `cargo clippy --all-targets -- -D warnings`; no dead_code. If it fails, mark items `pub` or use them in tests only.
+- [x] 1.2 RED `src/core/ai/agents.rs` tests: `state_labels_cover_seven_states`, `only_waiting_has_mark`, `order_waiting_working_rest`, `order_stable_across_clocks`, `order_ties_by_tab_pane_worker`.
+- [x] 1.3 GREEN: `AgentKey`, `AgentState` (+label), `AgentSnap`, `AgentRow`, `order`.
+- [x] 1.4 RED: `clock_elapsed_75s_reads_1m15s`, `clock_never_goes_backwards`, `clock_resets_on_state_change`, `clock_emits_transition_once`, `clock_drops_vanished_keys`.
+- [x] 1.5 GREEN: `AgentClock::observe(&[(AgentKey, AgentState)], now) -> Vec<Transition>` and `since`.
+- [x] 1.6 RED `fit_line` tests: `fit_80_cuts_folder_then_model_then_engine`, `fit_keeps_state_mark_tabpane_elapsed`, `fit_140_cuts_nothing`, `fit_ends_with_ellipsis`, `fit_width_1_no_panic`, `fit_sanitizes_text`.
+- [x] 1.7 GREEN: `fit_line(row, now, width)`.
+- [x] 1.8 RED `src/core/ai/chat/state_tests.rs`: `snapshot_streaming_working_no_content` (`secret-token`, `draft`), `snapshot_pending_approval_waiting`, `snapshot_idle_failed_from_turn_failure`, `snapshot_is_pure_and_equal_twice`, `snapshot_worker_end_states`, `snapshot_only_orch_run_workers`, `snapshot_refused_is_failed`, `snapshot_orch_alert_waiting`.
+- [x] 1.9 GREEN: `ChatState::agent_snapshot(&self) -> Vec<AgentSnap>` in `src/core/ai/chat/mod.rs` (state mapping per design).
+- [x] 1.10 Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. No docs (not user-visible).
 
 ## S1b: Wiring, app, popup (PR 2)
 

@@ -67,6 +67,7 @@ use std::{
 
 use crate::core::{
     ai::{
+        agents::{AgentKey, AgentSnap, AgentState},
         config::{ApprovalMode, Assignment, Profile, Task},
         orchestra::{
             RunId, WorkerId, WorkerKey,
@@ -1109,6 +1110,97 @@ impl ChatState {
         self.drop_orch_alert();
     }
 
+    /// The agents of this pane for the overview: the chat itself, then the
+    /// workers of the pane's live run, in the order of the transcript. Reads
+    /// state and nothing else; a snapshot holds no message and no text of an
+    /// ask, only states and where each agent runs.
+    pub fn agent_snapshot(&self, pane: PaneId) -> Vec<AgentSnap> {
+        let asks = || {
+            let approvals = self.approvals();
+            approvals.pending().into_iter().chain(approvals.queued())
+        };
+        let alert = self.orch_alert.as_ref();
+        let own_ask = self
+            .approvals()
+            .pending()
+            .is_some_and(|a| a.ask().worker().is_none());
+        // An alert waits the chat only while its worker, of the pane's run,
+        // is still queued or running: as its worker row does.
+        let alert_waits = || {
+            alert.is_some_and(|a| {
+                self.orch_run == Some(a.run)
+                    && self.entries.iter().any(|entry| {
+                        matches!(entry, Entry::Worker(row)
+                        if (row.run, row.id) == (a.run, a.worker)
+                            && matches!(
+                                row.status,
+                                WorkerStatus::Queued | WorkerStatus::Running
+                            ))
+                    })
+            })
+        };
+        let chat_state = if own_ask || alert_waits() {
+            AgentState::Waiting
+        } else if self.phase != Phase::Idle {
+            AgentState::Working
+        } else if self.turn_failure.is_some() {
+            AgentState::Failed
+        } else {
+            AgentState::Idle
+        };
+        // One source for the pair, never a mix: the request in flight when it
+        // names engine and model; else the last request's fill (it can be one
+        // turn stale once idle, the request is cleared when a turn ends);
+        // else the engine alone, with no model.
+        let (engine, model) = match (self.request_engine.as_str(), &self.fill) {
+            (engine, _) if !engine.is_empty() && !self.request_model.is_empty() => {
+                (engine.to_owned(), Some(self.request_model.clone()))
+            }
+            (_, Some(fill)) => (fill.engine.clone(), fill.model.clone()),
+            (engine, None) => (engine.to_owned(), None),
+        };
+        let mut snaps = vec![AgentSnap {
+            key: AgentKey::Chat(pane),
+            state: chat_state,
+            engine,
+            model,
+            ended_after: None,
+        }];
+        let Some(run) = self.orch_run else {
+            return snaps;
+        };
+        let rows = self.entries.iter().filter_map(|entry| match entry {
+            Entry::Worker(row) if row.run == run => Some(row),
+            _ => None,
+        });
+        for row in rows {
+            let key = WorkerKey {
+                run,
+                worker: row.id,
+            };
+            let asking = asks().any(|a| a.ask().worker() == Some(key))
+                || alert.is_some_and(|a| (a.run, a.worker) == (run, row.id));
+            let (state, ended) = match row.status {
+                WorkerStatus::Queued | WorkerStatus::Running if asking => {
+                    (AgentState::Waiting, false)
+                }
+                WorkerStatus::Queued | WorkerStatus::Running => (AgentState::Working, false),
+                WorkerStatus::Done => (AgentState::Done, true),
+                WorkerStatus::Failed | WorkerStatus::Refused => (AgentState::Failed, true),
+                WorkerStatus::Cancelled => (AgentState::Cancelled, true),
+                WorkerStatus::TimedOut => (AgentState::TimedOut, true),
+            };
+            snaps.push(AgentSnap {
+                key: AgentKey::Worker(pane, key),
+                state,
+                engine: row.engine.clone(),
+                model: row.model.clone(),
+                ended_after: row.elapsed.filter(|_| ended),
+            });
+        }
+        snaps
+    }
+
     /// The selected worker row.
     pub fn selected_worker(&self) -> Option<WorkerId> {
         self.selected
@@ -2122,6 +2214,7 @@ impl ChatState {
         self.clock_reset();
         self.request_model = model.clone().unwrap_or_default();
         self.request_engine = engine.clone();
+        self.turn_failure = None;
         self.generation += 1;
         self.scroll = Scroll::Follow;
         self.told_sent.clone_from(&told);
