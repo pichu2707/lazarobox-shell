@@ -756,6 +756,9 @@ pub enum Effect {
         body: String,
         /// Play lazarobox's own sound too.
         sound: bool,
+        /// The turn-end notice rings the terminal bell as the mode says;
+        /// an agent alert (agent-overview) never does.
+        bell: bool,
     },
     /// The test action of the Notify row: notify now with `mode`, ignoring
     /// the focus rule. The runtime answers with `AppEvent::NotifyTested`.
@@ -3758,6 +3761,7 @@ impl App {
                     mode,
                     body: body(id, how),
                     sound: plays_sound(mode, self.ai.notify_sound()),
+                    bell: true,
                 },
             });
         }
