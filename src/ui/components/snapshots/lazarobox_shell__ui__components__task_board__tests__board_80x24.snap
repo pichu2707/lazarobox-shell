@@ -1,6 +1,5 @@
 ---
 source: src/ui/components/task_board.rs
-assertion_line: 245
 expression: "rows.join(\"\\n\")"
 ---
 #2 doing ⎇ Move the cache… no agents
@@ -25,5 +24,5 @@ expression: "rows.join(\"\\n\")"
 
 
 
-4 tasks · 0 agents · 0 live   n new · r rename · m move · d delete · Esc close
+4 tasks · 0 agents · 0 live   n new · r rename · m move · d del · s tree · Esc
  ◐ TASKS  /srv/app                                                       zsh
