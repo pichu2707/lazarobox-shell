@@ -69,11 +69,11 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 
 ## S3: Alerts (PR 4)
 
-- [ ] 4.1 RED `chat/notify.rs` tests: `alert_for_wait_fail_done`, `no_alert_cancel_timeout_cancelled`, `watched_pane_no_alert`, `window_blurred_alerts`, `notify_off_no_alert`, `alert_body_fixed_no_content`, `failure_not_doubled_with_turn_end`.
-- [ ] 4.2 GREEN: `Alert`, `alert_for(Transition)`, `alert_body`.
-- [ ] 4.3 RED `AlertGroup` (injected clock): `three_finishes_one_notice_count_3`, `one_finish_single_text`, `windows_10s_apart_two_notices`, `watched_finish_not_counted`, `wait_alert_not_delayed`.
-- [ ] 4.4 GREEN: `AlertGroup` (5 s); emit after observe in `src/app.rs`; flush on `MemoryTick`; `memory_waiting` counts open group (`src/app/context.rs`).
-- [ ] 4.5 RED app tests: `several_alerts_one_tick_none_lost`, `redraw_open_overview_no_realert`, `alert_then_overview_agrees`.
-- [ ] 4.6 RED/GREEN `Effect::Notify.bell: bool` (`src/app.rs`, `src/runtime.rs`): `turn_end_notify_bell_true`, `alert_notify_bell_false`, `runtime_rings_only_when_bell`, `auto_desktop_alert_no_bel`.
-- [ ] 4.7 (Deferrable, last) bell-mode alerts per owner decision: RED `bell_mode_agent_alert_rings`, `bell_mode_grouped_one_bell`, `off_mode_silent`; GREEN in `src/app.rs`/`runtime.rs`. If it complicates S3, defer as a follow-up change.
-- [ ] 4.8 Docs: README x2 + CHANGELOG. Run fmt, clippy, test. Manual live check (`run-lazarobox` skill, stub engine).
+- [x] 4.1 RED `chat/notify.rs` tests: `alert_for_wait_fail_done`, `no_alert_cancel_timeout_cancelled`, `watched_pane_no_alert`, `window_blurred_alerts`, `notify_off_no_alert`, `alert_body_fixed_no_content`, `failure_not_doubled_with_turn_end`.
+- [x] 4.2 GREEN: `Alert`, `alert_for(Transition)`, `alert_body`.
+- [x] 4.3 RED `AlertGroup` (injected clock): `three_finishes_one_notice_count_3`, `one_finish_single_text`, `windows_10s_apart_two_notices`, `watched_finish_not_counted`, `wait_alert_not_delayed`.
+- [x] 4.4 GREEN: `AlertGroup` (5 s); emit after observe in `src/app.rs`; flush on `MemoryTick`; `memory_waiting` counts open group (`src/app/context.rs`).
+- [x] 4.5 RED app tests: `several_alerts_one_tick_none_lost`, `redraw_open_overview_no_realert`, `alert_then_overview_agrees`.
+- [x] 4.6 RED/GREEN `Effect::Notify.bell: bool` (`src/app.rs`, `src/runtime.rs`): `turn_end_notify_bell_true`, `alert_notify_bell_false`, `runtime_rings_only_when_bell`, `auto_desktop_alert_no_bel`.
+- [x] 4.7 (Deferrable, last) bell-mode alerts per owner decision: RED `bell_mode_agent_alert_rings`, `bell_mode_grouped_one_bell`, `off_mode_silent`; GREEN in `src/app.rs`/`runtime.rs`. If it complicates S3, defer as a follow-up change.
+- [x] 4.8 Docs: README x2 + CHANGELOG. Run fmt, clippy, test. Manual live check (`run-lazarobox` skill, stub engine). Live check partial: no scripted engine can reach an approval or a worker on this machine (ollama and llama.cpp ports 11434/8080 are taken by the owner's own servers); only the panel open path was driven. The alerts are covered by app tests.
