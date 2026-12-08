@@ -127,10 +127,15 @@ Each slice is one revertible PR. Reverting S1 restores today's raw sends. S2-S4 
 
 ## Proposal question round (owner review)
 
-Assumptions: the DB keeps originals; secrets are one-way; tool arguments are restored with forced approval on network reach; workers share the chat's vault. Open questions:
+Assumptions: the DB keeps originals; secrets are one-way; tool arguments are restored with forced approval on network reach; workers share the chat's vault. Questions and owner answers (2026-12-08, binding):
 
 - **Q1** History backfill: leave old rows as they are (recommended), or scan and report them?
+  **Answer (a, 2026-12-08):** leave old rows as they are. The rules apply from now on. No scan.
 - **Q2** False-positive tolerance for short Spanish keys (`pass`, `clave`, `contraseña`): add them all, or only `contraseña`?
+  **Answer (a, 2026-12-08):** add all of them. To limit false positives they match only in a key-value assignment form (key followed by `=` or `:` and a value), never as a bare word in a sentence.
 - **Q3** Orchestra goal: mask it (the worker sees placeholders, and tool arguments are restored), or send it raw because the user wrote it on purpose?
+  **Answer (a, 2026-12-08):** mask it. Workers see placeholders and tool arguments are restored.
 - **Q4** Is forced approval for restored arguments acceptable friction, or should restored PII simply never reach network-reach tools?
+  **Answer (a, 2026-12-08):** acceptable. Restored personal data may reach network-reach tools only with forced approval every time.
 - **Q5** Notice wording for PII (`N personal data items replaced before sending`)?
+  **Answer (2026-12-08):** accepted, with singular and plural: `1 personal data item replaced before sending`, `N personal data items replaced before sending`; the same for secrets (`1 secret masked before sending`).
