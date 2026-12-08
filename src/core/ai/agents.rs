@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{orchestra::WorkerKey, sanitize};
 use crate::core::layout::PaneId;
@@ -102,6 +102,35 @@ pub struct AgentSnap {
 pub struct AskRef {
     pub id: u64,
     pub full_view: bool,
+}
+
+/// The widest the panel is drawn.
+pub const POPUP_MAX_WIDTH: u16 = 160;
+/// The columns the ask line is indented by.
+pub const ASK_INDENT: usize = 2;
+
+/// The columns of the ask line under the selected row, when the panel over an
+/// area of `width` by `height` with `rows` rows draws it at all: not in a
+/// panel too small, nor with a single body line. One place, for the renderer
+/// and for the key.
+pub fn ask_room(width: u16, height: u16, rows: usize) -> Option<usize> {
+    let lines = u16::try_from(rows.max(1) + 1).unwrap_or(u16::MAX);
+    let (width, height) = (
+        width.min(POPUP_MAX_WIDTH),
+        height.min(lines.saturating_add(3)),
+    );
+    if width < 3 || height < 3 {
+        return None;
+    }
+    let inner = height - 2;
+    let body = inner - u16::from(inner > 1);
+    (body > 1).then(|| usize::from(width - 2))
+}
+
+/// Whether the ask line shows all of `summary` in that panel.
+pub fn ask_fits(width: u16, height: u16, rows: usize, summary: &str) -> bool {
+    ask_room(width, height, rows)
+        .is_some_and(|room| ASK_INDENT + UnicodeWidthStr::width(summary) <= room)
 }
 
 /// One line of the overview.

@@ -370,6 +370,7 @@ impl ApprovalAsk {
                 | Self::GithubGrant { .. }
                 | Self::ToolGrant { .. }
                 | Self::DriveGrant { .. }
+                | Self::Panes { .. }
         )
     }
 
@@ -1122,9 +1123,6 @@ pub struct Approval {
     call: Option<(u64, CallId)>,
     /// Why a command was not run directly, as the prompt will say it.
     why: Option<String>,
-    /// Set by the host when the user must read this ask in the chat itself,
-    /// so the agent overview does not answer it.
-    full_view: bool,
 }
 
 impl Approval {
@@ -1152,10 +1150,10 @@ impl Approval {
         self.why.as_deref()
     }
 
-    /// Whether the ask must be read in the chat: flagged by the host, or of a
-    /// kind that [`ApprovalAsk::needs_full_view`].
+    /// Whether the ask must be read in the chat: of a kind that
+    /// [`ApprovalAsk::needs_full_view`].
     pub fn full_view(&self) -> bool {
-        self.full_view || self.ask.needs_full_view()
+        self.ask.needs_full_view()
     }
 }
 
@@ -1350,13 +1348,6 @@ impl Approvals {
         self.queue.iter()
     }
 
-    /// Marks approval `id`, pending or queued, as one to read in the chat.
-    /// `false` when no such approval is there.
-    pub fn flag_full_view(&mut self, id: u64) -> bool {
-        let found = (self.pending.iter_mut().chain(self.queue.iter_mut())).find(|a| a.id == id);
-        found.map(|approval| approval.full_view = true).is_some()
-    }
-
     /// How many worker asks wait behind the pending one.
     pub fn waiting(&self) -> usize {
         self.queue.len()
@@ -1415,7 +1406,6 @@ impl Approvals {
             origin,
             call,
             why,
-            full_view: false,
         };
         if self.pending.is_some() {
             self.queue.push_back(approval);
@@ -1501,21 +1491,6 @@ mod tests {
     }
 
     #[test]
-    fn flag_full_view_sets() {
-        let mut approvals = Approvals::default();
-        let id = approvals
-            .request(ApprovalAsk::read("a.txt"), Origin::Tool)
-            .unwrap();
-        assert!(
-            !approvals.flag_full_view(id + 1),
-            "another id is not flagged"
-        );
-        assert!(!approvals.pending().unwrap().full_view());
-        assert!(approvals.flag_full_view(id));
-        assert!(approvals.pending().unwrap().full_view());
-    }
-
-    #[test]
     fn needs_full_view_kinds() {
         use crate::core::ai::chat::review::CommitReview;
         let dir = PathBuf::from("/x");
@@ -1542,6 +1517,7 @@ mod tests {
                 folder: dir.clone(),
             },
             ApprovalAsk::DriveGrant { folder: dir },
+            ApprovalAsk::Panes { text: "x".into() },
         ];
         for ask in &needs {
             assert!(ask.needs_full_view(), "{ask:?}");

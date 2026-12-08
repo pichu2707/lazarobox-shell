@@ -1474,8 +1474,6 @@ mod agent_snapshot {
                 full_view: false
             })
         );
-        assert!(c.approvals_mut().flag_full_view(own));
-        assert!(ask_of(&c, AgentKey::Chat(PANE)).unwrap().full_view);
         // A worker's ask queued behind it belongs to the worker.
         let queued = c
             .approvals_mut()
