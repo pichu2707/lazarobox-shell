@@ -53,8 +53,16 @@ impl World {
         &self,
         approver: Arc<dyn Approver>,
     ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
+        self.turn_on(Locality::Local, approver)
+    }
+
+    fn turn_on(
+        &self,
+        locality: Locality,
+        approver: Arc<dyn Approver>,
+    ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
         let (tx, rx) = mpsc::channel(32);
-        let mut scope = TurnScope::new(tx, Locality::Local, self.proj.clone());
+        let mut scope = TurnScope::new(tx, locality, self.proj.clone());
         scope.approver = approver;
         scope.families = FamilySet::LEGACY.with(Family::Write);
         scope.stage_key = Some(StageKey::Pane(PaneId::for_test(1)));
@@ -152,15 +160,16 @@ async fn an_empty_vault_changes_nothing() {
     assert_eq!(restored_of(&events(&mut rx)), [Vec::<String>::new()]);
 }
 
-// Spec (chat-guardrails, `[REDACTED]` write guard): the model learned the
-// marker from masked input; writing it would destroy the real value.
+// Spec (chat-guardrails, `[REDACTED]` write guard): on a cloud turn the model
+// learned the marker from masked input; writing it would destroy the real
+// value. The count of the marker may not grow, in a new or an existing file.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn a_write_that_would_add_the_redacted_marker_is_refused_with_a_notice() {
+async fn a_cloud_write_that_adds_the_redacted_marker_is_refused_with_a_notice() {
     let w = world();
     std::fs::write(w.proj.join("plain.txt"), "key = 1\n").unwrap();
     std::fs::write(w.proj.join("marked.txt"), "key = [REDACTED]\n").unwrap();
-    let (dispatch, mut rx) = w.turn(Scripted::new(Decision::Denied("no")));
+    let (dispatch, mut rx) = w.turn_on(Locality::Cloud, Scripted::new(Decision::Sent));
     let write = |path: &str, content: &str| Call::WriteFile {
         path: path.into(),
         content: content.into(),
@@ -169,13 +178,16 @@ async fn a_write_that_would_add_the_redacted_marker_is_refused_with_a_notice() {
         write("new.txt", "key = [REDACTED]\n"),
         write("plain.txt", "key = [REDACTED]\n"),
         edit("plain.txt", "key = 1", "key = [REDACTED]"),
+        // The file holds the marker elsewhere: one more is still one more.
+        write("marked.txt", "key = [REDACTED]\nmore = [REDACTED]\n"),
+        edit("marked.txt", "key = [REDACTED]", "key = [REDACTED] [REDACTED]"),
     ] {
-        let out = dispatch.call(refused).await;
-        assert!(out.is_error, "{out:?}");
+        let out = dispatch.call(refused.clone()).await;
+        assert!(out.is_error, "{refused:?}: {out:?}");
         let seen = events(&mut rx);
         assert!(
-            seen.iter()
-                .any(|e| matches!(e, StreamEvent::Notice(n) if n.contains("[REDACTED]"))),
+            seen.iter().any(|e| matches!(e, StreamEvent::Notice(n)
+                if n.contains("[REDACTED]") && n.contains("write refused"))),
             "{seen:?}"
         );
     }
@@ -184,7 +196,27 @@ async fn a_write_that_would_add_the_redacted_marker_is_refused_with_a_notice() {
         edit("marked.txt", "key = [REDACTED]", "key = [REDACTED] # kept"),
         write("other.txt", "no marker\n"),
     ] {
-        let out = dispatch.call(allowed).await;
-        assert!(!out.is_error, "{out:?}");
+        let out = dispatch.call(allowed.clone()).await;
+        assert!(!out.is_error, "{allowed:?}: {out:?}");
     }
+}
+
+// A local engine is never masked: the literal is the user's own text.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_local_write_of_the_redacted_literal_is_allowed() {
+    let w = world();
+    let (dispatch, mut rx) = w.turn(Scripted::new(Decision::Denied("no")));
+    let out = dispatch
+        .call(Call::WriteFile {
+            path: "doc.md".into(),
+            content: "masks as [REDACTED]\n".into(),
+        })
+        .await;
+    assert!(!out.is_error, "{out:?}");
+    let seen = events(&mut rx);
+    assert!(
+        !seen.iter().any(|e| matches!(e, StreamEvent::Notice(_))),
+        "{seen:?}"
+    );
 }

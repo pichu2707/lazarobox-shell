@@ -1089,6 +1089,8 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
         unprompted = Unprompted::Never;
         if ask.is_none() && declined.is_none() {
             checked = Err(NO_ASK.into());
+            // Never silent: the pane says it too, not only the model's result.
+            let _ = scope.events.send(StreamEvent::Notice(NO_ASK.into())).await;
         }
     }
     // Asked before the announcement: `Approver::ask` registers the wait at
