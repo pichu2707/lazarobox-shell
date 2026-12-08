@@ -14,16 +14,29 @@ pub fn nonce_from(bytes: [u8; 8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Cuts `text` at [`OUTPUT_CAP`] on a char boundary, and before a secret the
+/// cap would split (its part left is too short for the mask to find). `true`
+/// when it cut.
+pub fn cut_at_cap(text: &mut String) -> bool {
+    if text.len() <= OUTPUT_CAP {
+        return false;
+    }
+    let mut end = OUTPUT_CAP;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(start) = crate::core::ai::memory::redact::secret_across(text, end) {
+        end = start;
+    }
+    text.truncate(end);
+    true
+}
+
 /// Cleans `text`, caps it and wraps it as untrusted data. The `nonce` must be
 /// random per call, so the content cannot forge the closing tag.
 pub fn wrap(nonce: &str, text: &str) -> String {
     let mut body = crate::core::ai::sanitize::clean(text);
-    if body.len() > OUTPUT_CAP {
-        let mut end = OUTPUT_CAP;
-        while !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        body.truncate(end);
+    if cut_at_cap(&mut body) {
         body.push('\n');
         body.push_str(CAP_MARKER);
     }
@@ -97,5 +110,17 @@ mod tests {
     fn text_exactly_at_the_cap_has_no_marker() {
         let out = wrap(NONCE, &"a".repeat(OUTPUT_CAP));
         assert!(!out.contains(CAP_MARKER));
+    }
+
+    // Chat guardrails S1b: a cut inside a secret leaves a part the mask no
+    // longer finds, so the cut goes before the secret.
+    #[test]
+    fn the_cap_never_cuts_inside_a_secret() {
+        let key = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+        let text = format!("{} {key} tail", "x".repeat(OUTPUT_CAP - 10));
+        let out = wrap(NONCE, &text);
+        assert!(out.contains(CAP_MARKER), "{out:?}");
+        assert!(!out.contains("sk-"), "{out:?}");
+        assert!(!out.contains("api03"), "{out:?}");
     }
 }

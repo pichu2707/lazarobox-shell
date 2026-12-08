@@ -43,7 +43,7 @@ use crate::core::ai::{
     sanitize::clean,
     tools::{
         ExternalTool,
-        label::OUTPUT_CAP,
+        label::cut_at_cap,
         mcp::{Frame, MAX_LINE_BYTES, OLDER_VERSIONS, PROTOCOL_VERSION},
         servers::MAX_TOOLS,
     },
@@ -446,7 +446,7 @@ fn clean_value(value: &Value, depth: usize) -> Option<Value> {
 }
 
 /// The text of a call result: its text blocks, one per line, and a marker for
-/// any other kind. Cleaned and capped at [`OUTPUT_CAP`] here as well; the untrusted
+/// any other kind. Cleaned and capped at `OUTPUT_CAP` here as well; the untrusted
 /// wrapper is the host's.
 fn content_text(result: &Value, redact: &[String]) -> String {
     let blocks = result.get("content").and_then(Value::as_array);
@@ -473,11 +473,7 @@ fn content_text(result: &Value, redact: &[String]) -> String {
     // `clean`, which can join the pieces of one.
     let text = redact_values(&text, redact);
     let mut text = redact_values(&clean(&text), redact);
-    let mut end = text.len().min(OUTPUT_CAP);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    cut_at_cap(&mut text);
     text
 }
 

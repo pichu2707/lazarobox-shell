@@ -118,6 +118,28 @@ pub fn redact(text: &str) -> Redacted {
     Redacted { text: out, hits }
 }
 
+/// Where the secret that a cut of `text` at byte `cut` would split starts, if
+/// any. A cut inside a secret leaves a part shorter than the shortest pattern,
+/// which `redact` no longer finds: the caller cuts before the secret instead.
+pub fn secret_across(text: &str, cut: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut scan = Scan {
+        text,
+        bytes,
+        jwt_dead_until: 0,
+        assign_dead_until: 0,
+    };
+    let mut i = 0;
+    while i < cut.min(bytes.len()) {
+        match scan.hit_at(i) {
+            Some((start, end)) if end > cut => return Some(start),
+            Some((_, end)) => i = end,
+            None => i += 1,
+        }
+    }
+    None
+}
+
 struct Scan<'a> {
     text: &'a str,
     bytes: &'a [u8],

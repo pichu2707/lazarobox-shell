@@ -138,6 +138,20 @@ async fn a_cloud_turn_masks_a_secret_in_a_server_result_and_a_local_turn_does_no
     );
 }
 
+// Chat guardrails (#911, S1b): a token the output cap would cut in half does
+// not leave its first part, which the mask no longer recognizes.
+#[tokio::test]
+async fn a_secret_across_the_output_cap_is_not_left_half_unmasked() {
+    let key = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+    let text = format!("{} {key} tail", "x".repeat(label::OUTPUT_CAP - 10));
+    let lab = lab();
+    let approver = Scripted::new(Decision::Sent);
+    let (dispatch, _rx, _set) = world_in(Locality::Cloud, &lab, "0", &text, WAIT, approver).await;
+    let out = dispatch.call(call()).await;
+    assert!(!out.text.contains("sk-"), "{}", out.text);
+    assert!(!out.text.contains("api03"), "{}", out.text);
+}
+
 // Spec: a result over the cap is cut.
 #[tokio::test]
 async fn a_result_over_the_cap_is_cut() {
