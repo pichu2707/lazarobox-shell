@@ -48,15 +48,15 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 
 ## S1b: Wiring, app, popup (PR 2)
 
-- [ ] 2.1 RED `src/core/ai/chat/folder_tests.rs`: `parse_agents_exact`, `parse_agents_args_refused`, `parse_double_slash_escapes`, `parse_agents_case_sensitive`.
-- [ ] 2.2 GREEN: `Command::Agents`/`AgentsArgs` in `chat/folder.rs`; dispatch in `src/app/chat.rs`.
-- [ ] 2.3 RED `src/core/prefix.rs` tests: `prefix_a_upper_leaf_valid`, `prefix_a_lower_still_approval`, `root_hint_unchanged_80_cols`.
-- [ ] 2.4 GREEN: `unhinted(act('A', "agents", ShowAgents))`.
-- [ ] 2.5 RED `src/app/app_tests/agents.rs`: `open_from_composer_no_message_no_chatsend`, `open_during_stream_and_pending_approval`, `open_from_prefix_no_writepty`, `a_in_group_copy_resize_does_nothing`, `close_restores_focus`, `rows_across_tabs_and_workers`, `only_lazarobox_agents`, `rows_hold_no_content`, `empty_panel_line`, `row_disappears_on_pane_close`.
-- [ ] 2.6 RED keys: `up_down_clamp_no_wrap`, `jk_act_like_arrows`, `enter_jumps_chat_other_tab`, `enter_jumps_worker_opens_transcript`, `enter_vanished_target_notice`, `held_enter_jumps_once`, `unbound_key_notice_lists_keys`, `empty_panel_keys_notice`, `ctrl_space_notice_no_prefix`, `paste_dropped`, `wheel_ignored`, `repeat_rules`, `esc_no_leak_to_terminal`, `no_config_or_store_change`.
-- [ ] 2.7 GREEN: `InputMode::Agents` ("AGENTS") in `src/app.rs`, `src/ui/theme.rs`; field `agents: Option<AgentPanel>`; `ShowAgents`; clock observe at end of `App::update` (not Pty/Mouse/AnimTick); `src/app/agents.rs` (open, rows, keys, jump, notices).
-- [ ] 2.8 RED/GREEN render `src/ui/components/agents.rs` (model on `link_list.rs`), draw in `src/ui/mod.rs`: insta `agents_80x24`, `agents_140x30`, `agents_tiny_1x1_to_10x2_no_panic`, `agents_empty`.
-- [ ] 2.9 Docs: `README.md` + `README.es.md` (same sections) and CHANGELOG `[Unreleased]`. Run fmt, clippy, test.
+- [x] 2.1 RED `src/core/ai/chat/folder_tests.rs`: `parse_agents_exact`, `parse_agents_args_refused`, `parse_double_slash_escapes`, `parse_agents_case_sensitive`.
+- [x] 2.2 GREEN: `Command::Agents`/`AgentsArgs` in `chat/folder.rs`; dispatch in `src/app/chat.rs`.
+- [x] 2.3 RED `src/core/prefix.rs` tests: `prefix_a_upper_leaf_valid`, `prefix_a_lower_still_approval`, `root_hint_unchanged_80_cols`.
+- [x] 2.4 GREEN: `unhinted(act('A', "agents", ShowAgents))`.
+- [x] 2.5 RED `src/app/app_tests/agents.rs`: `open_from_composer_no_message_no_chatsend`, `open_during_stream_and_pending_approval`, `open_from_prefix_no_writepty`, `a_in_group_copy_resize_does_nothing`, `close_restores_focus`, `rows_across_tabs_and_workers`, `only_lazarobox_agents`, `rows_hold_no_content`, `empty_panel_line`, `row_disappears_on_pane_close`.
+- [x] 2.6 RED keys: `up_down_clamp_no_wrap`, `jk_act_like_arrows`, `enter_jumps_chat_other_tab`, `enter_jumps_worker_opens_transcript`, `enter_vanished_target_notice`, `held_enter_jumps_once`, `unbound_key_notice_lists_keys`, `empty_panel_keys_notice`, `ctrl_space_notice_no_prefix`, `paste_dropped`, `wheel_ignored`, `repeat_rules`, `esc_no_leak_to_terminal`, `no_config_or_store_change`.
+- [x] 2.7 GREEN: `InputMode::Agents` ("AGENTS") in `src/app.rs`, `src/ui/theme.rs`; field `agents: Option<AgentPanel>`; `ShowAgents`; clock observe at end of `App::update` (not Pty/Mouse/AnimTick); `src/app/agents.rs` (open, rows, keys, jump, notices).
+- [x] 2.8 RED/GREEN render `src/ui/components/agents.rs` (model on `link_list.rs`), draw in `src/ui/mod.rs`: insta `agents_80x24`, `agents_140x30`, `agents_tiny_1x1_to_10x2_no_panic`, `agents_empty`.
+- [x] 2.9 Docs: `README.md` + `README.es.md` (same sections) and CHANGELOG `[Unreleased]`. Run fmt, clippy, test.
 
 ## S2: Answer from panel (PR 3)
 
