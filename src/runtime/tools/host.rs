@@ -452,6 +452,10 @@ const NOT_COMMAND: &str = "that call is not a command";
 const NO_PANES: &str = "the panes cannot be listed now";
 const NO_SCREEN: &str = "the screen cannot be sent now";
 /// A call with restored personal data had no ask to show: nothing runs.
+const NOTE_REFUSED_HEAD: &str =
+    "memory note refused: it holds a personal data placeholder";
+const NOTE_REFUSED_TAIL: &str =
+    "that means nothing in another conversation; write the note without personal data";
 const NO_ASK: &str = "personal data cannot be sent without your approval";
 /// A server tool was approved but the turn has no running server for it.
 const NO_SERVER: &str = "that tool is not available";
@@ -798,6 +802,13 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     // the network: that one asks every time (see below). Only a cloud turn was
     // masked: a local one (a pane that switched engine keeps its vault) gets
     // its call byte-identical.
+    // A note outlives the conversation: a placeholder of this vault in it
+    // would mean nothing later, so a cloud turn's note is refused (W1).
+    let note_refusal = scope
+        .cloud()
+        .then(|| guard::note_placeholder(&call, &guard::open(&scope.guard)))
+        .flatten()
+        .map(|name| format!("{NOTE_REFUSED_HEAD} ({name}) {NOTE_REFUSED_TAIL}"));
     let (call, restored) = if scope.cloud() {
         guard::restore(call, &guard::open(&scope.guard))
     } else {
@@ -823,6 +834,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
         (call, _) if !scope.offers(call) => Err(refusal_text(ToolError::UnknownTool).into()),
         // A worker that asked for a clearer brief writes and runs nothing.
         (_, Some(text)) => Err(text.into()),
+        (Call::MemoryNote(_), None) if note_refusal.is_some() => {
+            Err(note_refusal.clone().unwrap_or_default().into())
+        }
         (Call::RunInPane { command }, None) => command::validate(command)
             .map(|valid| Call::RunInPane {
                 command: valid.as_str().to_owned(),
@@ -1085,6 +1099,12 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             }
             (valid, locality, _) => ask = ask_for(valid, locality),
         }
+    }
+    if let (Some(why), Err(told)) = (&note_refusal, &checked)
+        && told == why.as_str()
+    {
+        // Never silent: the pane says it too, not only the model's result.
+        let _ = scope.events.send(StreamEvent::Notice(why.clone())).await;
     }
     // Restored personal data on its way to a network tool: the user decides
     // every time, in every approval mode and at every server level.

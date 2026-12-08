@@ -14,7 +14,7 @@ use crate::core::ai::chat::engine::{ChatRequest, locality};
 use crate::core::ai::cloud::is_ollama_cloud_model;
 use crate::core::ai::tools::Locality;
 
-pub use calls::{reaches_network, restore};
+pub use calls::{note_placeholder, reaches_network, restore};
 pub use egress::{Report, egress, mask_text};
 pub use restore::{Ingress, Restorer, restore_text};
 pub use vault::{SessionGuard, Vault, open};

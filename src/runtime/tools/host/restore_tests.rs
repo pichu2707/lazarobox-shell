@@ -213,6 +213,70 @@ async fn a_local_command_keeps_the_literal_placeholder_and_restores_nothing() {
     assert_eq!(restored_of(&events(&mut rx)), [Vec::<String>::new()]);
 }
 
+fn note(text: &str) -> Call {
+    use crate::core::ai::{memory::kind::MemKind, tools::memory_note::MemoryNote};
+    Call::MemoryNote(MemoryNote {
+        kind: MemKind::Bugfix,
+        area: "backend".into(),
+        text: text.into(),
+        refs: Vec::new(),
+    })
+}
+
+fn noting(w: &World, locality: Locality, approver: Arc<Scripted>) -> Arc<dyn Dispatch> {
+    let (tx, rx) = mpsc::channel(32);
+    // Nobody reads the events here: keep the receiver open and ignore them.
+    std::mem::forget(rx);
+    let mut scope = TurnScope::new(tx, locality, w.proj.clone());
+    scope.approver = approver;
+    scope.families = FamilySet::LEGACY.with(Family::Memory);
+    scope.guard = filled();
+    w.host.dispatch(scope)
+}
+
+// W1: a note outlives the conversation, so a placeholder in it means nothing
+// later: refused with a tool error and a notice, never asked, never saved.
+#[tokio::test]
+async fn a_note_with_a_known_placeholder_is_refused_with_an_error_and_a_notice() {
+    let w = world();
+    let approver = Scripted::new(Decision::Sent);
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Cloud, w.proj.clone());
+    scope.approver = approver.clone();
+    scope.families = FamilySet::LEGACY.with(Family::Memory);
+    scope.guard = filled();
+    let out = w.host.dispatch(scope).call(note("mail [EMAIL_1] about it")).await;
+    let why = "memory note refused: it holds a personal data placeholder ([EMAIL_1]) that \
+               means nothing in another conversation; write the note without personal data";
+    assert!(out.is_error, "{out:?}");
+    assert_eq!(out.text, why);
+    assert!(approver.asked.lock().unwrap().is_empty());
+    let seen = events(&mut rx);
+    assert!(
+        seen.iter().any(|e| matches!(e, StreamEvent::Notice(n) if n == why)),
+        "{seen:?}"
+    );
+}
+
+// An unknown placeholder or none at all is the model's own text: the note
+// goes to the app as ever. A local turn was never masked: same.
+#[tokio::test]
+async fn a_note_without_a_known_placeholder_or_on_a_local_turn_goes_to_the_app() {
+    let w = world();
+    for (locality, text) in [
+        (Locality::Cloud, "plain fix"),
+        (Locality::Cloud, "mail [EMAIL_9]"),
+        (Locality::Local, "mail [EMAIL_1]"),
+    ] {
+        let approver = Scripted::new(Decision::Sent);
+        noting(&w, locality, approver.clone()).call(note(text)).await;
+        assert!(
+            matches!(approver.asked.lock().unwrap().as_slice(), [ApprovalAsk::MemoryNote(n)] if n.text == text),
+            "{text}"
+        );
+    }
+}
+
 // A call without a placeholder is untouched: no restored names.
 #[tokio::test]
 async fn a_call_without_a_placeholder_reports_nothing_restored() {
