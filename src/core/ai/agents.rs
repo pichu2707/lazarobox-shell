@@ -11,7 +11,9 @@ use std::{
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{orchestra::WorkerKey, sanitize};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::{chat::wrap::text_width, orchestra::WorkerKey, sanitize};
 use crate::core::layout::PaneId;
 
 /// Who an agent is: a chat pane, or one worker of a run that a chat pane
@@ -127,10 +129,25 @@ pub fn ask_room(width: u16, height: u16, rows: usize) -> Option<usize> {
     (body > 1).then(|| usize::from(width - 2))
 }
 
-/// Whether the ask line shows all of `summary` in that panel.
+/// `raw` on one line, and whether that line stands for what the chat shows:
+/// false when a line break or a tab was turned into a space, or a control
+/// character is left (the chat draws those differently).
+pub fn summary_line(raw: &str) -> (String, bool) {
+    let line = raw.replace(['\n', '\r', '\t'], " ");
+    let same = !raw.contains(['\n', '\r', '\t']) && !line.chars().any(char::is_control);
+    (line, same)
+}
+
+/// Whether the ask line shows all of `summary` in that panel. Measured per
+/// grapheme cluster as ratatui draws it, which also drops a cluster of no
+/// width: a summary with one is never whole.
 pub fn ask_fits(width: u16, height: u16, rows: usize, summary: &str) -> bool {
-    ask_room(width, height, rows)
-        .is_some_and(|room| ASK_INDENT + UnicodeWidthStr::width(summary) <= room)
+    let drops = summary
+        .graphemes(true)
+        .any(|g| UnicodeWidthStr::width(g) == 0);
+    !drops
+        && ask_room(width, height, rows)
+            .is_some_and(|room| ASK_INDENT + text_width(summary) <= room)
 }
 
 /// One line of the overview.
