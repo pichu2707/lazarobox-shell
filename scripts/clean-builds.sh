@@ -135,26 +135,29 @@ case "$age" in '' | *[!0-9]*) echo "clean-builds: bad age: $age (days)" >&2; exi
 build_check=1
 building=""
 building_in() {
-  local given="${1%/}" canon root pid link t comm cwd args
+  local given="${1%/}" canon root pid t comm cwd args
   canon="$(cd "$1" 2> /dev/null && pwd -P)" || canon="$given"
   root="$(dirname "$canon")"
   building=""
   if [ -r /proc/self/exe ]; then
+    # One readlink for every open file of every process (a call per file
+    # would fork thousands of times).
+    t="$(readlink /proc/[0-9]*/fd/* 2> /dev/null \
+      | awk -v a="$canon/" -v b="$given/" \
+        '!f && (index($0, a) == 1 || index($0, b) == 1) && $0 ~ /\/\.cargo-lock$/ { print; f = 1 }' || true)"
+    if [ -n "$t" ]; then
+      building="$t held open"
+      return 0
+    fi
     for pid in /proc/[0-9]*; do
-      for link in "$pid"/fd/*; do
-        t="$(readlink "$link" 2> /dev/null)" || continue
-        case "$t" in
-          "$canon"/*/.cargo-lock | "$given"/*/.cargo-lock) building="$t"; return 0 ;;
-        esac
-      done
       comm=""
-      read -r comm < "$pid/comm" 2> /dev/null || continue
+      { read -r comm < "$pid/comm"; } 2> /dev/null || continue
       case "$comm" in cargo* | rustc*) ;; *) continue ;; esac
       cwd="$(readlink "$pid/cwd" 2> /dev/null)" || cwd=""
       case "$cwd" in
         "$root" | "$root"/*) building="$comm (cwd $cwd)"; return 0 ;;
       esac
-      args="$(tr '\0' ' ' < "$pid/cmdline" 2> /dev/null)" || args=""
+      args="$(tr '\0' ' ' 2> /dev/null < "$pid/cmdline")" || args=""
       case "$args" in
         *"$root"/* | *"$root "*) building="$comm"; return 0 ;;
       esac
