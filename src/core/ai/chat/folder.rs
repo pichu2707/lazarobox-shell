@@ -106,7 +106,7 @@ pub enum MemoryArg {
 
 /// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/agents`, `/applied`, `/memory`, `/github`,
 /// `/write`, `/exec` and `/feedback` are commands (the text is the token, or
-/// the token followed by whitespace); `//cd`, `//cost`, `//github`,
+/// the token followed by whitespace); `//cd`, `//cost`, `//agents`, `//github`,
 /// `//write`, `//exec` and `//feedback` escape them.
 pub fn parse_command(text: &str) -> Command {
     let text = text.trim();

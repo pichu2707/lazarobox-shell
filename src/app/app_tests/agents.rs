@@ -495,3 +495,36 @@ fn the_clock_counts_from_the_update_that_saw_the_state() {
         "1m15s"
     );
 }
+
+#[test]
+fn the_lean_states_are_those_of_the_rows() {
+    let mut a = two_tabs();
+    a.update(event(row(RUN, 1, WorkerStatus::Done)));
+    let mut lean = a.agent_states();
+    let mut full: Vec<_> = (a.agent_rows().iter())
+        .map(|r| (r.snap.key, r.snap.state))
+        .collect();
+    lean.sort_by_key(|(key, _)| format!("{key:?}"));
+    full.sort_by_key(|(key, _)| format!("{key:?}"));
+    assert_eq!(lean, full);
+    assert_eq!(lean.len(), 4);
+}
+
+#[test]
+fn a_refused_open_keeps_the_panel_and_the_selection() {
+    let mut a = two_tabs();
+    open(&mut a);
+    tap_char(&mut a, 'j');
+    tap_char(&mut a, 'j');
+    let pane = chat_id();
+    a.panes
+        .get_mut(&pane)
+        .and_then(PaneState::chat_mut)
+        .unwrap()
+        .open_list();
+    tap(&mut a, KeyCode::Enter);
+    assert_eq!(a.input(), InputMode::Agents, "the panel stays open");
+    assert_eq!(a.active, 1, "no tab switch");
+    assert_eq!(chat_of(&a).selected_worker(), None);
+    assert!(notice(&a).contains("Close this view"), "{}", notice(&a));
+}
