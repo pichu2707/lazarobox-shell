@@ -59,7 +59,7 @@ pub(super) const FEEDBACK_HINT: &str =
     "If this looks like a lazarobox problem, type /feedback to report it";
 
 /// The prompt line of a call that carries restored personal data.
-const RESTORED_LINE: &str = "contains restored personal data";
+pub(super) const RESTORED_LINE: &str = "contains restored personal data";
 
 /// What a tool event says about a call that may wait for the user.
 pub(super) enum ToolEvent {

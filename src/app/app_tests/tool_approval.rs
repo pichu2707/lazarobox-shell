@@ -773,6 +773,51 @@ fn restored_data_keeps_a_command_in_a_pane_from_running_by_itself() {
     );
 }
 
+// Every network ask kind shows the restored names in its prompt (W1).
+#[test]
+fn every_network_ask_kind_shows_the_restored_line() {
+    use crate::core::ai::tools::issue_draft::IssueDraft;
+    use crate::core::menu::feedback::Kind;
+    let exec = ApprovalAsk::Exec {
+        program: "curl".into(),
+        args: vec!["example.invalid".into()],
+        cwd: ".".into(),
+        script: None,
+        timeout_secs: 60,
+        cloud: false,
+        earlier: None,
+        worker: None,
+    };
+    let draft = ApprovalAsk::IssueDraft(IssueDraft {
+        kind: Kind::Idea,
+        title: "a title".into(),
+        description: "a body".into(),
+    });
+    for ask in [run("ls"), exec, unasked_external(), draft] {
+        let (mut a, turn) = live();
+        let restored = vec!["[EMAIL_1]".to_owned()];
+        announce_restored(&mut a, (turn, 1), ask.clone(), restored);
+        let why = a.approval_prompt(id2()).unwrap().why.unwrap_or_default();
+        assert!(
+            why.contains("contains restored personal data: [EMAIL_1]"),
+            "{ask:?}: {why}"
+        );
+    }
+}
+
+// A GitHub block reason does not drop the restored line (W2).
+#[test]
+fn a_github_block_reason_keeps_the_restored_line() {
+    let (mut a, turn) = live();
+    super::tool_run::chat_mut(&mut a).adopt_github_read(BlockWhy::Marker);
+    announce_restored(&mut a, (turn, 1), run("ls"), vec!["[EMAIL_1]".to_owned()]);
+    let why = a.approval_prompt(id2()).unwrap().why.unwrap();
+    assert!(
+        why.contains("contains restored personal data: [EMAIL_1]"),
+        "{why}"
+    );
+}
+
 // Spec (mcp-servers): tools turned off mid-turn deny before the level is
 // read, and the call is still recorded.
 #[test]

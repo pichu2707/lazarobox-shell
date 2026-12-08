@@ -3,7 +3,7 @@
 //! starts for a model's command in `run` mode.
 
 use super::{
-    tool::{CANCELLED, DECLINED},
+    tool::{CANCELLED, DECLINED, RESTORED_LINE},
     *,
 };
 use crate::core::ai::{
@@ -615,7 +615,14 @@ impl App {
                 // `y` only shows TARGET_GONE when the target is gone: no run.
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
                 if let Some(block) = chat.block_why().filter(|_| approval.call().is_some()) {
-                    why = Some(block.reason().to_owned());
+                    // The restored-data line is last in `why`: it stays.
+                    let restored = why
+                        .as_deref()
+                        .and_then(|text| text.find(RESTORED_LINE).map(|at| &text[at..]));
+                    why = Some(match restored {
+                        Some(line) => format!("{}; {line}", block.reason()),
+                        None => block.reason().to_owned(),
+                    });
                 } else if let Some(blocker) = blocker {
                     // The risk reason stays; the blocker says why `y` types.
                     why = Some(match why {
@@ -711,7 +718,7 @@ impl App {
                 command: draft.title.clone(),
                 keys: ISSUE_DRAFT_KEYS,
                 armed,
-                why: None,
+                why,
                 notice: None,
             }),
             ApprovalAsk::GithubGrant { repo, .. } => Some(grant_prompt(repo, armed)),
@@ -798,7 +805,7 @@ impl App {
                     command,
                     keys: EXTERNAL_KEYS,
                     armed,
-                    why: None,
+                    why,
                     notice: Some(exec_notice(
                         program,
                         args,
