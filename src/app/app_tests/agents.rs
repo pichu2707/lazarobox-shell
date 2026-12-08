@@ -1398,3 +1398,23 @@ fn a_lost_alert_says_so_once_then_shows_the_alert() {
     a.update(AppEvent::AlertUnshown("Agent failed in pane 3".to_owned()));
     assert_eq!(notice(&a), "Agent failed in pane 3");
 }
+
+// ---- the board's spinner ---------------------------------------------------
+
+#[test]
+fn board_animates_while_a_worker_runs_and_no_chat_streams() {
+    let (mut a, turn) = running();
+    for id in [1, 2] {
+        a.update(event(row(RUN, id, WorkerStatus::Running)));
+    }
+    a.update(super::chat_live::finish(turn));
+    assert!(!a.animating(), "no chat streams: {:?}", a.streams());
+    press(&mut a, "B");
+    assert!(a.board().is_some());
+    assert!(a.animating(), "a running tile needs the tick");
+    let frame = a.anim_frame();
+    a.update(AppEvent::AnimTick);
+    assert_ne!(a.anim_frame(), frame, "the spinner advances");
+    tap(&mut a, KeyCode::Esc);
+    assert!(!a.animating(), "closed board, nothing animates");
+}

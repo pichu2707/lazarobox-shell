@@ -16,7 +16,9 @@ use crate::core::ai::chat::{
     usage_view::{Billing, today_segment},
     yank,
 };
-use crate::core::ai::{config::ToolToggle, orchestra::event::Continuation, window::ollama_num_ctx};
+use crate::core::ai::{
+    agents::AgentState, config::ToolToggle, orchestra::event::Continuation, window::ollama_num_ctx,
+};
 use crate::core::menu::managed_edits;
 
 /// What the last store answer said about the local day: the status segment's
@@ -153,12 +155,20 @@ impl App {
     }
 
     /// Whether any chat pane, in any tab, has a stream running. The runtime
-    /// keeps the animation tick armed exactly while this holds.
+    /// keeps the animation tick armed exactly while this holds. An open task
+    /// board also animates while any agent works: its spinner is a tile's.
     pub fn animating(&self) -> bool {
-        self.panes
+        let streams = self
+            .panes
             .values()
             .filter_map(PaneState::chat_state)
-            .any(|chat| chat.stream_phase().is_some())
+            .any(|chat| chat.stream_phase().is_some());
+        streams
+            || (self.tasks.is_some()
+                && self
+                    .agent_states()
+                    .iter()
+                    .any(|(_, state)| *state == AgentState::Working))
     }
 
     /// The running streams of every chat pane in every tab.
