@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod chat;
 pub mod link_list;
 pub mod menu;

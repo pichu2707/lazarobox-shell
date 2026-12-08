@@ -551,6 +551,11 @@ impl App {
         // works whatever the engine state.
         match parse_command(&text) {
             Command::Cd(arg) => return self.cd_submit(id, &arg),
+            Command::Agents => return self.agents_submit(id),
+            Command::AgentsArgs => {
+                self.agents_refused(id);
+                return Vec::new();
+            }
             Command::Cost => return self.cost_submit(id),
             Command::CostArgs => {
                 self.cost_refused(id);
