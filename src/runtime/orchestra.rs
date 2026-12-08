@@ -1954,25 +1954,26 @@ impl RunManager {
         let proposer = live.review.proposer(id);
         trace.send(TraceItem::Begin);
         // A turn without tools still runs, as text, and the pane is told why.
-        let session = match self.open_session(pane, key, &spec, proposer, &mut request, route) {
-            Ok(dispatch) => Some((own.clone(), dispatch)),
-            Err(why) => {
-                live.run.ran_without_tools(id);
-                self.send(
-                    pane,
-                    OrchestraEvent::Degraded {
-                        run: key.run,
-                        worker: id,
-                        workers: live.run.worker_count(),
-                        kind: spec.task,
-                        engine: spec.engine.clone(),
-                        model: spec.model.clone(),
-                        why,
-                    },
-                );
-                None
-            }
-        };
+        let session =
+            match self.open_session(pane, key, &spec, proposer, &mut request, route.clone()) {
+                Ok(dispatch) => Some((own.clone(), dispatch)),
+                Err(why) => {
+                    live.run.ran_without_tools(id);
+                    self.send(
+                        pane,
+                        OrchestraEvent::Degraded {
+                            run: key.run,
+                            worker: id,
+                            workers: live.run.worker_count(),
+                            kind: spec.task,
+                            engine: spec.engine.clone(),
+                            model: spec.model.clone(),
+                            why,
+                        },
+                    );
+                    None
+                }
+            };
         // Only a writer whose session opened with tools is told to use them.
         // Not a review worker (its lens prompt), not the correction (it may
         // not propose the batch) and not a degraded turn (it has no tools).
@@ -2012,6 +2013,7 @@ impl RunManager {
             own,
             deadline: spec.deadline,
             trace,
+            route,
         };
         let manager = Arc::downgrade(self);
         let task = tokio::spawn(async move {
@@ -2050,6 +2052,13 @@ impl RunManager {
         debug_assert!(!families.contains(Family::Pane));
         debug_assert!(!families.contains(Family::PaneRead));
         let model = spec.model.as_deref().unwrap_or("default");
+        // The same answer the runner gives the request of this turn.
+        let cloud = match &self.live {
+            Some(live) => live.is_cloud(&request.engine, request.model.as_deref()),
+            None => {
+                crate::core::ai::guard::is_cloud(&request.engine, request.model.as_deref(), None)
+            }
+        };
         let scope = TurnScope {
             events: Route::forward(&route),
             locality,
@@ -2076,7 +2085,7 @@ impl RunManager {
                 label: worker_label(spec.task, &spec.engine, model),
             }),
             cli: is_cli_engine(&request.engine),
-            ollama_cloud: false,
+            ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: Default::default(),
         };
         let dispatch = tooling.host.dispatch(scope);
@@ -2431,6 +2440,9 @@ struct Turn {
     own: Pending,
     deadline: Duration,
     trace: Tracer,
+    /// Where the worker's events reach the chat: the request's mask count
+    /// goes there like its tool results' (S1b).
+    route: Arc<Route>,
 }
 
 impl Turn {
@@ -2445,6 +2457,7 @@ impl Turn {
             own,
             deadline,
             trace,
+            route,
         } = self;
         let engine = request.engine.clone();
         let model = request.model.clone();
@@ -2463,7 +2476,7 @@ impl Turn {
         let ended = pending::pausing_timeout(
             deadline,
             &own,
-            drive(adapter, rx, (&engine, model.as_deref()), &trace),
+            drive(adapter, rx, (&engine, model.as_deref()), (&trace, &route)),
         )
         .await
         .ok();
@@ -2479,7 +2492,7 @@ async fn drive(
     adapter: BoxFuture<'static, ()>,
     mut rx: mpsc::Receiver<StreamEvent>,
     (engine, model): (&str, Option<&str>),
-    trace: &Tracer,
+    (trace, route): (&Tracer, &Route),
 ) -> Vec<WorkerEvent> {
     let mut held = Held::new(trace, engine, model);
     let run = AssertUnwindSafe(chat::scoped(adapter))
@@ -2522,6 +2535,9 @@ async fn drive(
                         }
                     }
                 }
+                // What the guard masked in the request reaches the chat's
+                // notice, as what it masked in a tool result does.
+                masked @ StreamEvent::Masked { .. } => route.deliver(masked).await,
                 // A capped answer still ends the worker: `collect` caps it
                 // again.
                 StreamEvent::Done(_) => {

@@ -65,6 +65,10 @@ impl Drop for SeesFlagOnDrop {
 struct Probe(std::sync::Mutex<Vec<bool>>);
 
 impl Dispatch for Probe {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, _: Call) -> BoxFuture<'static, Outcome> {
         self.0.lock().unwrap().push(in_dispatch());
         Box::pin(async {

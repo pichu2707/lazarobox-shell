@@ -243,6 +243,10 @@ pub(super) struct Canned {
 }
 
 impl Dispatch for Canned {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, call: Call) -> BoxFuture<'static, Outcome> {
         let judge = self.judge.clone();
         let slot = judge.began(call.name());
