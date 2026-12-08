@@ -28,6 +28,7 @@ fn snap(key: AgentKey, state: AgentState) -> AgentSnap {
         engine: "ollama".into(),
         model: Some("llama3:8b".into()),
         ended_after: None,
+        ask: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn row(tab: usize, key: AgentKey, state: AgentState) -> AgentRow {
         tab,
         folder: Some("/home/me/project".into()),
         since: None,
+        summary: None,
     }
 }
 

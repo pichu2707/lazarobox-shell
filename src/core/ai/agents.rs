@@ -92,6 +92,16 @@ pub struct AgentSnap {
     pub model: Option<String>,
     /// How long a worker ran, once it ended; the clock stops there.
     pub ended_after: Option<Duration>,
+    /// The approval the agent waits on, if it has one.
+    pub ask: Option<AskRef>,
+}
+
+/// Which approval an agent waits on, and whether it must be read in full in
+/// the chat: never its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AskRef {
+    pub id: u64,
+    pub full_view: bool,
 }
 
 /// One line of the overview.
@@ -102,6 +112,8 @@ pub struct AgentRow {
     pub folder: Option<String>,
     /// When the agent entered its state, from [`AgentClock`].
     pub since: Option<Instant>,
+    /// What the pending ask would do, as the chat shows it: one sanitized line.
+    pub summary: Option<String>,
 }
 
 impl AgentRow {

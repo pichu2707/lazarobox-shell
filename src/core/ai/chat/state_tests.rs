@@ -1448,6 +1448,49 @@ mod agent_snapshot {
         assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Waiting));
     }
 
+    fn ask_of(c: &ChatState, key: AgentKey) -> Option<crate::core::ai::agents::AskRef> {
+        c.agent_snapshot(PANE)
+            .iter()
+            .find(|s| s.key == key)
+            .and_then(|s| s.ask)
+    }
+
+    #[test]
+    fn snapshot_ask_flag_reaches() {
+        use crate::core::ai::agents::AskRef;
+        let mut c = with_run(&[
+            worker_row(1, 1, WorkerStatus::Running),
+            worker_row(1, 2, WorkerStatus::Running),
+        ]);
+        assert_eq!(ask_of(&c, AgentKey::Chat(PANE)), None);
+        let own = c
+            .approvals_mut()
+            .request(ApprovalAsk::read("a.txt"), Origin::Tool)
+            .unwrap();
+        assert_eq!(
+            ask_of(&c, AgentKey::Chat(PANE)),
+            Some(AskRef {
+                id: own,
+                full_view: false
+            })
+        );
+        assert!(c.approvals_mut().flag_full_view(own));
+        assert!(ask_of(&c, AgentKey::Chat(PANE)).unwrap().full_view);
+        // A worker's ask queued behind it belongs to the worker.
+        let queued = c
+            .approvals_mut()
+            .request_call(judge(2), 1, CallId(2), None)
+            .unwrap();
+        assert_eq!(
+            ask_of(&c, worker_key(1, 2)),
+            Some(AskRef {
+                id: queued,
+                full_view: false
+            })
+        );
+        assert_eq!(ask_of(&c, worker_key(1, 1)), None);
+    }
+
     #[test]
     fn snapshot_orch_alert_waiting() {
         let mut c = with_run(&[
