@@ -32,20 +32,9 @@ impl Refusal {
     }
 }
 
-/// How big a worktree is on disk.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Size {
-    Bytes(u64),
-    /// The count was cut by its time cap.
-    AtLeast(u64),
-    Unknown,
-}
-
 /// What the app asks of the git thread.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TaskGitCmd {
-    /// The sizes of these worktree folders.
-    Sizes { seq: u64, paths: Vec<String> },
     /// A worktree and branch for task `id`, from the repo of `cwd`.
     Add {
         seq: u64,
@@ -58,10 +47,6 @@ pub enum TaskGitCmd {
 /// What the git thread answers.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TaskGitReply {
-    Sizes {
-        seq: u64,
-        sizes: Vec<(String, Size)>,
-    },
     Added {
         seq: u64,
         id: TaskId,
@@ -74,53 +59,6 @@ pub enum TaskGitReply {
         seq: u64,
         reason: String,
     },
-}
-
-impl Size {
-    /// `12 GB`, `340 MB`; `unknown` when it could not be read.
-    pub fn label(self) -> String {
-        match self {
-            Self::Unknown => "unknown".to_owned(),
-            Self::Bytes(b) => human(b),
-            Self::AtLeast(b) => format!("at least {}", human(b)),
-        }
-    }
-}
-
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let (mut value, mut unit) = (bytes as f64, 0);
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    match unit {
-        0 => format!("{bytes} B"),
-        _ => format!("{value:.1} {}", UNITS[unit]).replace(".0 ", " "),
-    }
-}
-
-/// The total of the sizes that could be read, `at least` when one was cut.
-pub fn total_label(sizes: &[Size]) -> String {
-    let (mut total, mut cut) = (0u64, false);
-    for size in sizes {
-        match *size {
-            Size::Bytes(b) => total = total.saturating_add(b),
-            Size::AtLeast(b) => (total, cut) = (total.saturating_add(b), true),
-            Size::Unknown => {}
-        }
-    }
-    Size::if_cut(total, cut).label()
-}
-
-impl Size {
-    fn if_cut(bytes: u64, cut: bool) -> Size {
-        if cut {
-            Size::AtLeast(bytes)
-        } else {
-            Size::Bytes(bytes)
-        }
-    }
 }
 
 /// `task/<id>-<slug>`.
@@ -263,19 +201,5 @@ mod tests {
             let got = validate(repo, "ok", Path::new(path), "main");
             assert_eq!(got, Err(Refusal::BadPath), "{path}");
         }
-    }
-
-    #[test]
-    fn sizes_read_as_text() {
-        let gb = 1024u64.pow(3);
-        let sizes = [
-            Size::Bytes(10 * gb),
-            Size::Unknown,
-            Size::Bytes(gb + gb / 5 * 2),
-        ];
-        assert_eq!(total_label(&sizes), "11.4 GB");
-        assert_eq!(total_label(&[]), "0 B");
-        assert_eq!(Size::Unknown.label(), "unknown");
-        assert_eq!(total_label(&[Size::AtLeast(2048)]), "at least 2 KB");
     }
 }
