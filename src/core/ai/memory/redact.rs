@@ -66,13 +66,17 @@ const KEYS: [&[u8]; 9] = [
 
 /// Short names that mark a secret only as a whole segment of the key name
 /// (split on `_` and `-`), so `DB_PASS` counts and `bypass` does not. The
-/// accented one is spelled with both cases of `ñ` as UTF-8 bytes.
-const SEGMENT_KEYS: [&[u8]; 5] = [
+/// accented one is spelled with both cases of `ñ` as UTF-8 bytes, and with
+/// `n` and a combining tilde (U+0303), as macOS pastes it (`name_run` lets
+/// both cases of that pair into a name, and the name is compared in lower
+/// case).
+const SEGMENT_KEYS: [&[u8]; 6] = [
     b"pass",
     b"pwd",
     b"clave",
     b"contrase\xC3\xB1a",
     b"contrase\xC3\x91a",
+    b"contrasen\xCC\x83a",
 ];
 
 /// Authorization schemes whose value is a credential.
@@ -317,13 +321,21 @@ impl Scan<'_> {
     }
 
     /// End of the name that starts at `from`: token characters and the
-    /// UTF-8 `ñ`/`Ñ` of `contraseña`. `is_token` stays ASCII.
+    /// UTF-8 `ñ`/`Ñ` of `contraseña`, also as `n`/`N` and U+0303. `is_token`
+    /// stays ASCII.
     fn name_run(&self, from: usize) -> usize {
         let mut at = from;
         loop {
             match self.bytes.get(at) {
                 Some(&c) if is_token(c) => at += 1,
                 Some(0xC3) if matches!(self.bytes.get(at + 1), Some(0xB1 | 0x91)) => at += 2,
+                Some(0xCC) if at > from && self.bytes.get(at + 1) == Some(&0x83) => {
+                    // Only after an `n`/`N`, the one letter that takes the tilde.
+                    if !matches!(self.bytes[at - 1], b'n' | b'N') {
+                        return at;
+                    }
+                    at += 2;
+                }
                 _ => return at,
             }
         }
@@ -649,6 +661,9 @@ mod tests {
             ("clave: hunter2", "clave: [REDACTED]"),
             ("contraseña=\"x y\"", "contraseña=\"[REDACTED]\""),
             ("CONTRASEÑA: abc", "CONTRASEÑA: [REDACTED]"),
+            // As macOS pastes it: `n` and a combining tilde.
+            ("contrasen\u{303}a: x", "contrasen\u{303}a: [REDACTED]"),
+            ("CONTRASEN\u{303}A=x", "CONTRASEN\u{303}A=[REDACTED]"),
             ("pass = x", "pass = [REDACTED]"),
             ("DB_PASS=x", "DB_PASS=[REDACTED]"),
             ("db-pwd=x", "db-pwd=[REDACTED]"),
@@ -673,6 +688,7 @@ mod tests {
             "pwd: /a",
             "OLDPWD=/a",
             "contraseñas=",
+            "contrasen\u{303}as=",
             "clave:",
         ] {
             assert_eq!(redact(input).hits, 0, "{input:?}");
@@ -925,6 +941,8 @@ mod tests {
             "password=\"",
             "SECRET_KEY",
             "contraseña=",
+            "contrasen\u{303}a=",
+            "n\u{303}",
             "pass-pass: ",
             "x-api-key ",
             "a",
