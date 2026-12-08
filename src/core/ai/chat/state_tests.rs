@@ -1257,3 +1257,215 @@ fn a_masked_event_does_not_count_as_the_engine_answering() {
     );
     assert_eq!(state.generation, before);
 }
+
+mod agent_snapshot {
+    use super::*;
+    use crate::core::ai::{
+        agents::{AgentKey, AgentState},
+        chat::approval::{ApprovalAsk, Origin},
+        config::Task,
+    };
+
+    const PANE: PaneId = PaneId::for_test(7);
+
+    fn worker_row(run: u64, id: u32, status: WorkerStatus) -> WorkerRow {
+        WorkerRow {
+            run: RunId(run),
+            id: WorkerId(id),
+            kind: Task::Code,
+            engine: "ollama".into(),
+            model: Some("qwen3:8b".into()),
+            status,
+            elapsed: matches!(
+                status,
+                WorkerStatus::Done
+                    | WorkerStatus::Failed
+                    | WorkerStatus::Cancelled
+                    | WorkerStatus::TimedOut
+                    | WorkerStatus::Refused
+            )
+            .then(|| std::time::Duration::from_secs(9)),
+            usage: None,
+            partial: false,
+            overridden: false,
+            inherited: false,
+            clarifying: None,
+            split: false,
+        }
+    }
+
+    fn with_run(rows: &[WorkerRow]) -> ChatState {
+        let mut c = chat();
+        c.set_orch_run(Some(RunId(1)));
+        for row in rows {
+            c.worker_row(row.clone());
+        }
+        c
+    }
+
+    fn state_of(c: &ChatState, key: AgentKey) -> Option<AgentState> {
+        c.agent_snapshot(PANE)
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| s.state)
+    }
+
+    fn worker_key(run: u64, id: u32) -> AgentKey {
+        AgentKey::Worker(PANE, WorkerKey::for_test(run, id))
+    }
+
+    fn judge(worker: u32) -> ApprovalAsk {
+        ApprovalAsk::JudgeConsent {
+            run: RunId(1),
+            worker: WorkerKey::for_test(1, worker),
+            text: "ok?".into(),
+        }
+    }
+
+    #[test]
+    fn snapshot_streaming_working_no_content() {
+        let mut c = chat();
+        let (turn, _) = sent(&mut c, "secret-token");
+        let snap = c.agent_snapshot(PANE);
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].key, AgentKey::Chat(PANE));
+        assert_eq!(snap[0].state, AgentState::Working);
+        assert_eq!(snap[0].engine, "ollama");
+        assert_eq!(snap[0].model.as_deref(), Some("llama3:8b"));
+        c.apply(turn, StreamEvent::Delta("draft".into()));
+        let snap = c.agent_snapshot(PANE);
+        assert_eq!(snap[0].state, AgentState::Working);
+        let shown = format!("{snap:?}");
+        assert!(!shown.contains("secret-token") && !shown.contains("draft"));
+        // And with nothing in flight the same chat is idle.
+        assert_eq!(chat().agent_snapshot(PANE)[0].state, AgentState::Idle);
+    }
+
+    #[test]
+    fn snapshot_pending_approval_waiting() {
+        let mut c = chat();
+        assert_eq!(state_of(&c, AgentKey::Chat(PANE)), Some(AgentState::Idle));
+        c.approvals_mut()
+            .request(ApprovalAsk::read("a.txt"), Origin::Tool)
+            .unwrap();
+        assert_eq!(
+            state_of(&c, AgentKey::Chat(PANE)),
+            Some(AgentState::Waiting)
+        );
+    }
+
+    #[test]
+    fn snapshot_idle_failed_from_turn_failure() {
+        let mut c = chat();
+        c.set_turn_failure(Some("boom".into()));
+        assert_eq!(state_of(&c, AgentKey::Chat(PANE)), Some(AgentState::Failed));
+        assert!(!format!("{:?}", c.agent_snapshot(PANE)).contains("boom"));
+        c.set_turn_failure(None);
+        assert_eq!(state_of(&c, AgentKey::Chat(PANE)), Some(AgentState::Idle));
+    }
+
+    #[test]
+    fn snapshot_is_pure_and_equal_twice() {
+        let mut c = with_run(&[worker_row(1, 1, WorkerStatus::Running)]);
+        let (_, _) = sent(&mut c, "hi");
+        let before = c.clone();
+        let first = c.agent_snapshot(PANE);
+        let second = c.agent_snapshot(PANE);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, second);
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn snapshot_worker_end_states() {
+        let cases = [
+            (WorkerStatus::Queued, AgentState::Working),
+            (WorkerStatus::Running, AgentState::Working),
+            (WorkerStatus::Done, AgentState::Done),
+            (WorkerStatus::Failed, AgentState::Failed),
+            (WorkerStatus::Cancelled, AgentState::Cancelled),
+            (WorkerStatus::TimedOut, AgentState::TimedOut),
+        ];
+        for (status, want) in cases {
+            let c = with_run(&[worker_row(1, 1, status)]);
+            assert_eq!(state_of(&c, worker_key(1, 1)), Some(want), "{status:?}");
+        }
+        // An ended worker carries how long it ran; a running one does not.
+        let c = with_run(&[
+            worker_row(1, 1, WorkerStatus::Done),
+            worker_row(1, 2, WorkerStatus::Running),
+        ]);
+        let snap = c.agent_snapshot(PANE);
+        assert_eq!(snap[1].ended_after, Some(std::time::Duration::from_secs(9)));
+        assert_eq!(snap[2].ended_after, None);
+        assert_eq!(snap[1].engine, "ollama");
+        assert_eq!(snap[1].model.as_deref(), Some("qwen3:8b"));
+    }
+
+    #[test]
+    fn snapshot_only_orch_run_workers() {
+        let rows = [
+            worker_row(1, 1, WorkerStatus::Running),
+            worker_row(2, 1, WorkerStatus::Running),
+            worker_row(1, 2, WorkerStatus::Done),
+        ];
+        let c = with_run(&rows);
+        let keys: Vec<_> = c.agent_snapshot(PANE).iter().map(|s| s.key).collect();
+        assert_eq!(
+            keys,
+            [AgentKey::Chat(PANE), worker_key(1, 1), worker_key(1, 2)]
+        );
+        // No run in the pane: no worker rows, whatever the transcript holds.
+        let mut c = with_run(&rows);
+        c.set_orch_run(None);
+        let keys: Vec<_> = c.agent_snapshot(PANE).iter().map(|s| s.key).collect();
+        assert_eq!(keys, [AgentKey::Chat(PANE)]);
+    }
+
+    #[test]
+    fn snapshot_refused_is_failed() {
+        let c = with_run(&[worker_row(1, 1, WorkerStatus::Refused)]);
+        assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Failed));
+    }
+
+    #[test]
+    fn snapshot_worker_ask_waits_that_worker_only() {
+        let mut c = with_run(&[
+            worker_row(1, 1, WorkerStatus::Running),
+            worker_row(1, 2, WorkerStatus::Running),
+        ]);
+        c.approvals_mut()
+            .request_call(judge(2), 1, CallId(1), None)
+            .unwrap();
+        assert_eq!(state_of(&c, worker_key(1, 2)), Some(AgentState::Waiting));
+        assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Working));
+        // The ask is the worker's, not the chat's.
+        assert_eq!(state_of(&c, AgentKey::Chat(PANE)), Some(AgentState::Idle));
+        // A queued ask waits its worker too.
+        c.approvals_mut()
+            .request_call(judge(1), 1, CallId(2), None)
+            .unwrap();
+        assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Waiting));
+    }
+
+    #[test]
+    fn snapshot_orch_alert_waiting() {
+        let mut c = with_run(&[
+            worker_row(1, 1, WorkerStatus::Running),
+            worker_row(1, 2, WorkerStatus::Running),
+        ]);
+        c.set_orch_alert(Some(OrchAlert {
+            run: RunId(1),
+            worker: WorkerId(2),
+            class: ErrorClass::RateLimit,
+            text: "secret-token".into(),
+        }));
+        assert_eq!(
+            state_of(&c, AgentKey::Chat(PANE)),
+            Some(AgentState::Waiting)
+        );
+        assert_eq!(state_of(&c, worker_key(1, 2)), Some(AgentState::Waiting));
+        assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Working));
+        assert!(!format!("{:?}", c.agent_snapshot(PANE)).contains("secret-token"));
+    }
+}
