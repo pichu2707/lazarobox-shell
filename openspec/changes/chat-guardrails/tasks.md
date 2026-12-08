@@ -1,0 +1,137 @@
+# Tasks: Chat guardrails (chat-guardrails, #911)
+
+Sources: proposal.md, design.md, specs/{chat-guardrails,chat-engines,chat-history,agent-tools,mcp-servers,agent-orchestrator}, engram `sdd/chat-guardrails/{decisions,decisions-proposal}`. Strict TDD: every slice starts with RED tests. Production lines only count toward the budget.
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated production lines (total) | 1,060-1,540 (design estimate 910-1,250, scaled up: rustfmt lays code out about 1.9x longer than compact estimates, see chat-memory-local) |
+| 400-line budget risk | High overall; S1 and S2 are tight and have a planned cut |
+| Chained PRs recommended | Yes |
+| Suggested split | S1 > S1b > S2 > S3 > S4 |
+| Delivery strategy | auto-chain |
+| Chain strategy | stacked-to-main |
+
+Decision needed before apply: No
+Chained PRs recommended: Yes
+Chain strategy: stacked-to-main
+400-line budget risk: High
+
+| Slice | Goal | Est. prod lines | Risk | Cut if over 400 |
+|-------|------|-----------------|------|-----------------|
+| S1 | `guard` core (secrets), `is_cloud`, `Guarded` on `build`, E1, redact keys, `Masked` notice, README pair, CHANGELOG | 300-380 | Medium | E2/E3 are already in S1b |
+| S1b | E2 (built-in and MCP results), E3 (queued notes), notice counts for them | 150-230 | Medium | none needed |
+| S2 | `pii::spans`, `Vault`, session guard lifecycle and `Effect::ResetGuard`, `Restorer`, I1, I2; egress still emits no placeholders | 330-420 | High | move the `ResetGuard` effect, its line and the close/quit drop to S2b |
+| S3 | `map_text`, `reaches_network`, I3, `restored` flag and forced ask, `[REDACTED]` write guard | 250-340 | Medium | move the write guard to S3b |
+| S4 | PII on in E1/E2/E3, personal count, workers share the vault, end-to-end tests, README pair, CHANGELOG | 150-230 | Medium | none needed |
+
+Slices S1 to S3 ship no placeholder, so restore never changes anything before S4 turns PII on. S3 (the approval gate) ships before S4.
+
+## Resolved open questions (design.md "Open questions")
+
+- Q-reset: the app does NOT tell the runtime about a new conversation. New chat `src/app/history.rs:155-165` (no effect), resume `src/app/history.rs:548-615` (no runtime effect), no clear command, pane close `src/app.rs:3851-3864` (chat gets no `ClosePane`). Tasks S2.8-S2.10 (RED) and S2.13-S2.14 add `Effect::ResetGuard(pane)`. Owner: show `personal data placeholders cleared for this conversation` only when the vault held at least one entry.
+- Q-net: the sandbox is not network-off (`src/runtime/jail.rs:257-263` handles only `BindTcp`; `runner.rs:217-223` forces `NetBind::Open`; `jail/sbpl.rs:74` allows outbound). Information only. Owner: `RunCommand` stays in the forced-approval set (S3.3).
+
+## Slice S1: guard core, E1, redact keys, notice (PR 1, base main)
+
+RED
+- [ ] S1.1 Tests in `src/core/ai/memory/redact.rs` tests: `credential` key; `rk_test_` and `whsec_` prefixes; `clave: x`, `contraseña="x"`, `pass = x`, `DB_PASS=x` masked; `bypass=1`, `compass: n`, `la clave es`, `PWD=/a`, `OLDPWD=/a` untouched; linearity budget still passes.
+- [ ] S1.2 Tests in `src/core/ai/guard/mod.rs`: `is_cloud` table (unknown engine cloud, `Kind::Cli` cloud, ollama `*-cloud` cloud via detection and via `forwards_off_machine`, missing model cloud, llamacpp/vLLM/LM Studio local).
+- [ ] S1.3 Tests in `guard/egress.rs`: local turn returns request byte-identical; cloud turn masks `system`, `memory` and each message; `guard(guard(x)) == guard(x)`; secrets are `[REDACTED]`, never in any map; secret count counts only the last user message (new content).
+- [ ] S1.4 Test in `src/runtime/chat.rs` tests: enumerate every `Adapter` variant through `runner_live` with fakes; secret absent from `Invocation` bytes on cloud turns, local turns byte-identical to today (Spec: Every adapter is covered, Local engine is exempt).
+- [ ] S1.5 Test: summary side run (`src/app/summary.rs:98` `ChatSend`) and compaction (`send_background`, `runtime/chat.rs:786`) on a cloud engine carry no secret in the `Invocation`. Records that both go through `run_turn`, so E1 covers them.
+- [ ] S1.6 Test: a `memory` block built from an engram reply (`runtime/engram/worker.rs:88-105` is a loopback `Transport::call`, not a tool dispatch) with a secret is masked at E1.
+- [ ] S1.7 Tests for `StreamEvent::Masked { secrets, personal }`: renders `Entry::System` `1 secret masked before sending` / `N secrets masked before sending`; not deduplicated like `Notice`; none when 0; none for background runs; not re-reported when the key is only in history.
+
+GREEN
+- [ ] S1.8 `redact.rs`: `credential` in `KEYS`; `rk_test_`, `whsec_` in `PREFIXES`; whole-segment `pass`/`pwd`/`clave`/`contraseña` in assignment form only; `PWD`/`OLDPWD` excluded; dedicated `name_run` for `ñ`/`Ñ`.
+- [ ] S1.9 Create `src/core/ai/guard/{mod,egress}.rs`: `Guarded` (private constructor, `#[cfg(test)] Guarded::raw`), `is_cloud`, `egress(req, cloud) -> (Guarded, Report)` for secrets; `Report` carries counts.
+- [ ] S1.10 `src/core/ai/chat/adapters.rs`: `build`/`build_with` take `&Guarded`; fix callers; `wires_tools` (`chat.rs:685`) uses a scratch guard and drops it.
+- [ ] S1.11 `src/runtime/chat.rs:428-434`: call `guard::egress` at E1 in `runner_live` and emit `StreamEvent::Masked`; `src/core/ai/chat/engine.rs` adds the variant with singular/plural text; the app chat handler renders it as `Entry::System`.
+- [ ] S1.12 `README.md` and `README.es.md` together, same sections and order: what is masked, local engines exempt, the limits (names, addresses and free-text personal data are not caught; CLI engines' own tools are out of reach; secrets are one-way, keep them in env or files tools read locally). `CHANGELOG.md` [Unreleased].
+
+REFACTOR / gate
+- [ ] S1.13 Tidy; measure production lines. If over 400, move S1.10 to the end and cut the README pair into S1b.
+- [ ] S1.14 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target` in the worktree.
+
+## Slice S1b: tool results and queued notes (PR 2, base main after PR 1)
+
+RED
+- [ ] S1b.1 Test in `src/runtime/tools/host` tests: `ToolHost::dispatch` (`host.rs:391`) masks a built-in tool `Outcome.text` and an MCP result containing a secret on a cloud turn; local turn unchanged (Spec: MCP result masked, secrets part).
+- [ ] S1b.2 Tests for E3: a note queued during a turn is masked at `src/runtime/chat/ollama.rs:478` and `src/runtime/chat/cli/notes.rs:91` on cloud turns, untouched on local.
+- [ ] S1b.3 Test: secrets masked in tool results and notes add to the `Masked` count of the turn; one notice line per turn.
+
+GREEN
+- [ ] S1b.4 E2 wrapper inside `ToolHost::dispatch` (`host.rs:391`, the only constructor of `TurnDispatch`) using `TurnScope.locality`/`ollama_cloud` as the cloud answer.
+- [ ] S1b.5 E3 at the two `NOTES` take sites.
+- [ ] S1b.6 Carry the masked counts to the turn's notice. `CHANGELOG.md` [Unreleased] line.
+
+REFACTOR / gate
+- [ ] S1b.7 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+
+## Slice S2: PII spans, vault, lifecycle, restore (PR 3, base main after PR 2)
+
+RED
+- [ ] S2.1 `src/core/ai/memory/local/pii.rs` tests: `spans` returns kind and range for email, phone, IBAN, card, ID; `mask` output is byte-identical to today on the existing corpus (characterisation).
+- [ ] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; normalisation (email lower-case, phone and card digits, IBAN upper-case no spaces, ID upper-case no `-`); same value same placeholder; first-seen spelling restored; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
+- [ ] S2.3 `guard/restore.rs` tests: `Restorer` split at every byte offset restores `[EMAIL_1]`; holds back at most 14 bytes; flushes before `ToolCall`/`Usage`/`Done`/`Error` and at end of stream; `[EMAIL_` at end stays literal; unknown `[EMAIL_9]` literal; `[REDACTED]` untouched; answer and reasoning are separate streams.
+- [ ] S2.4 Runtime tests with a pre-filled vault: I1 in `run_turn` restores `Delta`, `ThinkingDelta`, `NoteTaken`, `Notice` before `app.send`; I2 in `drive` (`orchestra.rs:2478`) restores before `Held` and the ledger; the DB rows hold originals.
+- [ ] S2.5 Test: a cloud turn with no `GUARD` task-local uses a throwaway vault, leaks nothing raw, and trips the `debug_assert!`.
+- [ ] S2.6 Test: the summary side run result (collected in `apply_summary`, `core/ai/chat/summary.rs:322`) and the compaction result are restored because I1 runs first; stored text has the real value.
+- [ ] S2.7 Test: no vault map reaches disk, DB, engram, notes or logs (grep-style test over serialised outputs of a session with placeholders).
+- [ ] S2.8 App tests: `Effect::ResetGuard(pane)` is emitted on new chat (`ListOutcome::New`, `app/history.rs:155`), in `on_resumed` (`app/history.rs:548`) and in `stop_effect` (`app.rs:3854`); not emitted when the resume is refused (`open_elsewhere`).
+- [ ] S2.9 Runtime test: `Chats::reset_guard(pane)` returns `Some(n)` for a vault with entries and `None` for an empty or absent one; a later cloud turn starts numbering at 1.
+- [ ] S2.10 App test: when the vault held at least one entry, the pane shows `Entry::System` `personal data placeholders cleared for this conversation` (after new chat and after resume); no line when the vault was empty; no line on pane close or quit.
+
+GREEN
+- [ ] S2.11 `pii.rs`: `pub enum PiiKind`, `pub fn spans`; rebuild `mask` on `spans`.
+- [ ] S2.12 `guard/vault.rs` (`Vault`, `SessionGuard = Arc<Mutex<Vault>>`, never held across `.await`) and `guard/restore.rs` (`Restorer`).
+- [ ] S2.13 `Chats` guard map per pane (lazy on first cloud turn); `GUARD` task-local in `in_session` (`chat.rs:553`) and a `TurnScope` field; `Chats::reset_guard`; drop on pane close and quit.
+- [ ] S2.14 New `Effect::ResetGuard(pane)` in `src/app.rs`; emit at the three points of S2.8; handle in `runtime.rs` next to `EndToolSession` (`runtime.rs:2340`), answering the app with one event when `reset_guard` returned `Some`; the app pushes the System line.
+- [ ] S2.15 I1 in `run_turn` (before `app.send`), I2 in `orchestra.rs` `drive`; egress still produces no placeholders (vault stays empty).
+- [ ] S2.16 `CHANGELOG.md` [Unreleased] only if user-visible; no README change yet (S4 carries the PII wording).
+
+REFACTOR / gate
+- [ ] S2.17 Measure; if over 400 move S2.8-S2.10, S2.14 and the drop on close to S2b.
+- [ ] S2.18 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+
+## Slice S3: tool arguments, forced approval (PR 4, base main after PR 3)
+
+RED
+- [ ] S3.1 `guard/calls.rs` tests: `Call::map_text` visits every model-written string of every variant (paths, `content`, `old`/`new`, `command`, `RunCommand`/`External` JSON strings, commit messages, `Orchestra` briefs, `IssueDraft` fields) and returns the placeholder names replaced; unknown placeholder untouched.
+- [ ] S3.2 Table test for `reaches_network`: `true` for `RunInPane`, `RunCommand`, `External`, `IssueDraft`; `false` for file tools, `Git*`, `ListPanes`/`ReadPane`, `ProposeBatch`, `Github` reads, `Orchestra`. Exhaustive `match`, no `_` arm.
+- [ ] S3.3 Host tests: `edit_file` with `[EMAIL_1]` writes the real value with no forced approval; `run_command` with `[EMAIL_1]` under `run` mode and under an MCP `unasked` level still asks; `RunCommand` is forced regardless of the sandbox (owner decision); unchanged network-reach call follows the normal rule.
+- [ ] S3.4 `approval.rs` tests: `answers_itself(ask, mode, blocked, restored)` returns `None` when `restored` is not empty; the prompt shows the restored values and `contains restored personal data: [EMAIL_1]`.
+- [ ] S3.5 Test: a `write_file`/`edit_file` that would add `[REDACTED]` to a file that does not contain it is refused with a notice; a file that already has it is allowed.
+- [ ] S3.6 Test: the vault is shared by the E2 wrapper (restore of `Call`) so a result goes back masked with the same numbers.
+
+GREEN
+- [ ] S3.7 `guard/calls.rs`: `Call::map_text`, `reaches_network`.
+- [ ] S3.8 `engine.rs`: `StreamEvent::ToolCall.restored: Vec<String>`; `approval.rs`: `restored` parameter and prompt line; fix every `answers_itself` caller.
+- [ ] S3.9 `host.rs`: I3 in the E2 wrapper restores before `execute`; forced ask via `Unprompted::Never` when names are not empty and `reaches_network`.
+- [ ] S3.10 `[REDACTED]` write guard in the write path (`runtime/tools/write.rs`) with a notice.
+- [ ] S3.11 `CHANGELOG.md` [Unreleased]; README pair only if the approval behaviour needs wording (keep both files equal).
+
+REFACTOR / gate
+- [ ] S3.12 Measure; if over 400 move S3.5 and S3.10 to S3b.
+- [ ] S3.13 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+
+## Slice S4: turn PII on, workers, end to end (PR 5, base main after PR 4)
+
+RED
+- [ ] S4.1 Egress tests: `write to ana@example.com` becomes `write to [EMAIL_1]`; two emails numbered `_1`/`_2`; `Ana@Example.com` and `ana@example.com` share `[EMAIL_1]`; shared history prefix byte-identical across two turns; idempotent.
+- [ ] S4.2 Notice tests: `1 personal data item replaced before sending` / `N personal data items replaced before sending`, counting only vault entries created by this egress; none on the next turn.
+- [ ] S4.3 E2/E3 tests with PII: MCP result with an email and a secret goes back as `[EMAIL_n]` and `[REDACTED]`; queued note masked.
+- [ ] S4.4 Orchestra tests: goal `email ana@example.com the report` reaches the worker prompt as `[EMAIL_1]` (`orchestra.rs:2454`); a worker edit with `[EMAIL_1]` writes the real value; the chat and the worker share numbering; local worker gets the real value; ledger stores originals.
+- [ ] S4.5 Resume test: a stored session with two emails resumed and sent to a cloud engine yields `[EMAIL_1]`, `[EMAIL_2]` in first-appearance order; old rows untouched, nothing reported.
+- [ ] S4.6 End-to-end test: `[EMAIL_1]` split across deltas shows the real email on screen and in the DB; summary and compaction results are stored restored.
+
+GREEN
+- [ ] S4.7 Enable `pii::spans` in `guard::egress` (after `redact()`); fill the personal count of `Masked`; render the PII line.
+- [ ] S4.8 Orchestra: pass the coordinator pane's `SessionGuard` to workers; mask the goal and briefs through E1; restore `Orchestra` arguments.
+- [ ] S4.9 `README.md` and `README.es.md` together, same sections and order: PII placeholders, restored for display, the vault lives in RAM only and clears on a new conversation, the System line, forced approval for restored data in network tools. `CHANGELOG.md` [Unreleased].
+
+REFACTOR / gate
+- [ ] S4.10 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+- [ ] S4.11 Live smoke per engine (stub, ollama local, a `*-cloud` model) with an isolated home, per `skills/run-lazarobox/SKILL.md`: notice lines, restore on screen, reset line on a new conversation.
