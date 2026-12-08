@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.51.0] - 2026-12-08
+
 ### Added
 
 - **The `/memory` panel can add a note and clean up.** `c` opens a one-line editor (every key is text, a paste goes in, up to 2000 characters); `Enter` saves a `decision` of the user in the area of the chat folder with the same rules as any note (cut to 1000 characters, secrets and personal data masked, refused with a line when it looks like command output or an instruction to the model), and says `memory: note added`; an empty note says `write the note first`, `Esc` says `memory: note not added`. The new note shows in the panel and in every open chat of the project, and never reaches engram. `x` asks `clean up duplicates and stale notes? y cleans, any key keeps` and only a plain `y` runs a cleanup of this machine's notes (any other key says `memory: cleanup cancelled`; never when a chat opens): duplicates (same text ignoring spacing, same kind and area; the newest stays, and a note you wrote with `c` wins) and notes not updated for more than 30 days whose area folder and refs are certainly gone are removed. A path counts as gone only when it is missing under the project and under the folder the chat was opened from; a link or an unreadable folder keeps the note. With a sparse checkout or linked worktrees the stale rule is off (only duplicates go) and the line ends with `(stale notes kept: sparse checkout or several worktrees)`; otherwise a note about a folder missing only from the current branch can still be removed after 30 days, which is why `x` always asks first. Notes you wrote, pinned notes, notes from others and notes edited by hand are never removed as stale, with the same ledger and path rules as a delete. It always says `memory cleanup: removed N notes` (also with 0, plus a note in parentheses if something could not be removed or the listing was capped) or `memory: cleanup failed (…)`. Notes replaced by a newer one are not cleaned yet. The keys line shows `c` and `x` (a shorter line at 40 columns).
@@ -3384,7 +3386,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.50.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.51.0...HEAD
+[1.51.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.49.0...v1.50.0
 [1.49.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.48.0...v1.49.0
 [1.48.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.47.0...v1.48.0
