@@ -17,6 +17,7 @@ use super::config::{AiConfig, Assignment, Task};
 use super::marks::{ToolMark, tool_mark};
 use super::parse::sanitize;
 use super::sanitize::is_format;
+use super::speed::Speed;
 use super::{
     CATALOG, Detection, Engine, Kind, Status, gguf, hf, is_refused, ollama_lib, start_command,
     status_text,
@@ -119,6 +120,15 @@ pub enum Mark {
     NotInList,
     /// An engine status text, such as `available · 2 models`.
     Status(String),
+    /// Installed, with how fast it runs on this machine (`✓ fast`).
+    Fit(Speed),
+}
+
+impl Mark {
+    /// Whether the model is installed: `✓`, with or without a speed.
+    pub fn is_installed(&self) -> bool {
+        matches!(self, Self::Downloaded | Self::Fit(_))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -579,7 +589,8 @@ fn listed_models(
         }
         if !listed.iter().any(|l| same_model(engine, l, m)) {
             listed.push(m);
-            let mut installed = row(m, Mark::Downloaded, true);
+            let mark = speed_mark(engine, detection, m);
+            let mut installed = row(m, mark, true);
             installed.tools = detection
                 .facts(engine, m)
                 .and_then(|f| tool_mark(f.tools, f.params));
@@ -607,7 +618,36 @@ fn listed_models(
     if hidden {
         rows.push(info(OLLAMA_CLOUD_HIDDEN, Mark::Plain));
     }
+    // The GPU note and the speed marks are for Ollama's list alone.
+    if let Some(note) = detection
+        .machine
+        .gpu_note
+        .as_ref()
+        .filter(|_| engine == "ollama")
+    {
+        rows.extend(note_rows(note));
+    }
     rows
+}
+
+/// The mark of an installed model: `✓` with its speed when the size is known
+/// (the size Ollama lists, else the parameters), plain `✓` otherwise. Only
+/// Ollama's local models are judged: other engines and cloud models run
+/// elsewhere than on this GPU.
+fn speed_mark(engine: &str, detection: &Detection, name: &str) -> Mark {
+    if engine != "ollama" || is_ollama_cloud_model(Some(detection), name) {
+        return Mark::Downloaded;
+    }
+    let machine = &detection.machine;
+    let speed = detection
+        .ollama_size(name)
+        .filter(|_| engine == "ollama")
+        .and_then(|bytes| machine.speed(bytes))
+        .or_else(|| {
+            let params = detection.facts(engine, name)?.params?;
+            machine.speed_of_params(params)
+        });
+    speed.map_or(Mark::Downloaded, Mark::Fit)
 }
 
 /// The note row that ends the Ollama model level while local-only mode hides
@@ -953,7 +993,7 @@ impl Picker {
                 rows
             }
             Level::Hub(hub) => hub.rows(),
-            Level::Ollama(ollama) => ollama.rows(),
+            Level::Ollama(ollama) => ollama.rows_with(detection.map(|d| &d.machine)),
             Level::Install(wizard) => wizard.rows(),
             Level::Delete(delete) => delete.rows(),
         }
@@ -1248,6 +1288,8 @@ mod note_tests;
 mod ollama_tests;
 #[cfg(test)]
 mod rekey_tests;
+#[cfg(test)]
+mod speed_tests;
 #[cfg(test)]
 mod viewport_tests;
 

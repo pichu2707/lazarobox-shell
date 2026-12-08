@@ -182,3 +182,32 @@ fn no_width_panics() {
         }
     }
 }
+
+#[test]
+fn the_speed_follows_the_check_and_stays_narrow() {
+    use crate::core::ai::speed::Speed;
+    let row = |speed| pick("llama3:8b", Mark::Fit(speed), true, Some(ToolMark::Capable));
+    assert_eq!(
+        line(&row(Speed::Fast), ToolGlyph::Emoji, 60),
+        " llama3:8b ✓ fast 🔧 ●"
+    );
+    assert_eq!(
+        line(&row(Speed::TooBig), ToolGlyph::Emoji, 60),
+        " llama3:8b ✓ too big 🔧 ●"
+    );
+    // The widest mark and badge still fit an 80-cell row, mark and all.
+    for speed in [Speed::Fast, Speed::Slow, Speed::TooBig] {
+        let drawn = line(&row(speed), ToolGlyph::Text, 80);
+        assert!(cells(&drawn) <= 80, "{drawn:?}");
+    }
+}
+
+#[test]
+fn a_long_label_gives_way_to_the_speed_mark() {
+    use crate::core::ai::speed::Speed;
+    let label = "hf.co/some-org/a-very-long-model-name-Q4_K_M-GGUF:latest";
+    let row = pick(label, Mark::Fit(Speed::Slow), false, None);
+    let drawn = line(&row, ToolGlyph::Emoji, 40);
+    assert!(drawn.ends_with("✓ slow"), "{drawn:?}");
+    assert!(cells(&drawn) <= 40, "{drawn:?}");
+}

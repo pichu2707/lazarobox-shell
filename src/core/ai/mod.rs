@@ -26,6 +26,7 @@ pub mod orchestra;
 pub mod parse;
 pub mod picker;
 pub mod sanitize;
+pub mod speed;
 pub mod toolchain;
 pub mod tools;
 pub mod window;
@@ -320,6 +321,8 @@ pub struct Detection {
     /// The size in bytes Ollama lists for each model, by listed name. Models
     /// share layers, so it is only an upper bound of what a delete frees.
     pub ollama_sizes: Vec<(String, u64)>,
+    /// The memory the speed marks judge by.
+    pub machine: speed::Machine,
 }
 
 /// What detection knows about one listed model.

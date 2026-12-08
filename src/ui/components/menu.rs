@@ -13,6 +13,7 @@ use crate::{
         ai::{
             marks::{ToolGlyph, badge_text},
             picker::{Mark, NOT_IN_LIST},
+            speed::Speed,
         },
         config::Config,
         menu::{CAUTION_ROWS, Footer, MenuState, NOTE_ROWS, Row, popup_layout},
@@ -204,6 +205,9 @@ fn mark_text(mark: &Mark) -> &str {
         Mark::Checking => "checking…",
         Mark::NotInList => NOT_IN_LIST,
         Mark::Status(text) => text,
+        Mark::Fit(Speed::Fast) => "✓ fast",
+        Mark::Fit(Speed::Slow) => "✓ slow",
+        Mark::Fit(Speed::TooBig) => "✓ too big",
     }
 }
 
