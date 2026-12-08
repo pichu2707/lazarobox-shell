@@ -420,6 +420,28 @@ fn the_coordinator_is_offered_the_draft_by_the_switch_alone() {
     assert_eq!(request.families, Toolset::Orchestrator.families());
 }
 
+// Owner decision (S4a): the coordinator reads tool and worker output, so a
+// forged output could plant a note every chat of the project reads. It is
+// never offered `memory_note`, with memory and tools on, while a plain chat
+// of the same app is.
+#[test]
+fn the_coordinator_turn_is_never_offered_the_memory_note() {
+    let mut a = orch_app();
+    assert!(a.ai.memory_note_on(), "the switches allow it");
+    toggle(&mut a);
+    let effects = ask(&mut a, "plan it");
+    let (id, _, request, orch) = orchestrated(&effects).expect("a turn");
+    assert!(!request.families.contains(Family::Memory));
+    assert!(
+        !orch.ceiling.contains(Family::Memory),
+        "no worker is offered it"
+    );
+    assert!(
+        a.offered_families(id).contains(Family::Memory),
+        "a plain chat is"
+    );
+}
+
 // The y/n of a draft in an orchestrator turn is the plain chat's: the form
 // opens, filled, when the turn ends.
 #[test]

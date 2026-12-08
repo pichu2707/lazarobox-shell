@@ -188,10 +188,10 @@ Owner decisions (2026-12-08): S4a is split. S4a declares, parses, limits and gat
 
 ## S4a': Model saves, app side (base: main after S4a)
 
-- [ ] 4a'.1 RED app save pipeline: `NewNote` with refs and origin `model`, `screen()`, `LocalCmd::Save`; 5 saves per turn and 20 per chat (new `ChatState` counters), over the limit refused with a fixed line; token redacted on disk; `local = false` or no root saves nothing.
-- [ ] 4a'.2 RED visible line `memory: model saved [kind · area] <first 80 chars of masked text> (n-xxxx)` through `push_system` (the notice dedupe would swallow identical lines); other chats on the store follow the note (the saved note comes back for origin `model` too).
-- [ ] 4a'.3 RED the model is answered `saved n-xxxx` only after `LocalReply::Saved`; on failure `note not saved: <reason>`; a pending-call map; refusals are fixed text and never echo note text.
-- [ ] 4a'.4 GREEN wiring: flip `MEMORY_NOTE_LIVE` (and offer the family from `offered_families`), replace the interim `NOTE_UNAVAILABLE` answer, remove the `Call::MemoryNote` host arm that refuses. CHANGELOG; README pair. Run exit gate.
+- [x] 4a'.1 RED app save pipeline: `NewNote` with refs and origin `model`, `screen()`, `LocalCmd::Save`; 5 saves per turn and 20 per chat (new `ChatState` counters), over the limit refused with a fixed line; token redacted on disk; `local = false` or no root saves nothing.
+- [x] 4a'.2 RED visible line `memory: model saved [kind · area] <first 80 chars of masked text> (n-xxxx)` through `push_system` (the notice dedupe would swallow identical lines); other chats on the store follow the note (the saved note comes back for origin `model` too).
+- [x] 4a'.3 RED the model is answered `saved n-xxxx` only after the memory thread confirms; on failure `note not saved: <reason>`; refusals are fixed text and never echo note text. Deviation: instead of a pending-call map in the app, the call (`ModelCall{turn, call}`) travels with the command and comes back in the reply (`LocalCmd::Remember` -> `LocalReply::Remembered` / `RememberFailed`, `LocalCmd::failed` builds the failure of an unavailable thread), so no state can go stale and the plain `Saved` stays as it was. The answer reaches the host as `Answer::Noted(NoteAnswer)` through `Effect::ToolNote`.
+- [x] 4a'.4 GREEN wiring: `MEMORY_NOTE_LIVE` is gone (the family is offered from `offered_families` when `memory_note_on`), the interim `NOTE_UNAVAILABLE` answer and its host arm are replaced by an `ApprovalAsk::MemoryNote` the app answers itself (no overlay). CHANGELOG; README pair. Known: the extra tool raises the context fill of a default chat a little (status snapshot 12% -> 14%); a note the screen refuses still counts toward the 5 per turn and 20 per chat. Run exit gate.
 
 ## S4b: Conflicts (base: main after S4a)
 

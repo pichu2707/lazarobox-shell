@@ -29,6 +29,7 @@ use crate::core::ai::{
         command::Refusal,
         exec::{self, Fallback, SafeCommand},
         issue_draft::IssueDraft,
+        memory_note::MemoryNote,
     },
 };
 
@@ -213,6 +214,10 @@ pub enum ApprovalAsk {
     /// the end of the turn, and only the form's Ctrl+S sends it. Asked on every
     /// call, and no mode answers it. Only the user's unmodified `y` accepts.
     IssueDraft(IssueDraft),
+    /// The model asks to save a note of the project memory. It is no prompt:
+    /// the app answers it on its own, after screening the note and once the
+    /// memory thread wrote it (`Answer::Noted`). Only the app reads it.
+    MemoryNote(MemoryNote),
     /// Stage `paths` in the index (one clean line, as the user will read it).
     /// `files` is how many files a dry run says would be staged; the host
     /// fills it in, [`ask_for`] leaves it `None`. Never routed by the

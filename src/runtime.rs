@@ -2194,6 +2194,22 @@ impl Panes {
                         let _ = wait.send(crate::core::ai::chat::engine::Answer::Screen(text));
                     }
                 }
+                // The model's note was written or refused: the wait is
+                // claimed, and a call that is over is owed nothing.
+                Effect::ToolNote {
+                    pane,
+                    turn,
+                    call,
+                    answer,
+                } => {
+                    let wait = self
+                        .chats
+                        .as_ref()
+                        .and_then(|chats| chats.take(pane, turn, call));
+                    if let Some(wait) = wait {
+                        let _ = wait.send(crate::core::ai::chat::engine::Answer::Noted(answer));
+                    }
+                }
                 // The claim and the write are one step: the pane must still
                 // be in the directory that was checked. The answer is not
                 // sent: the claimed wait is parked after the write, so a cancel or a closed chat also ends the
@@ -2394,10 +2410,9 @@ impl Panes {
                     if let Some(memory) = self.local_memory.as_ref() {
                         memory.send(cmd);
                     } else {
-                        feedback.push(AppEvent::LocalMemory(LocalReply::Failed {
-                            pane: cmd.pane(),
-                            failure: Failure::Unavailable("no memory thread".to_owned()),
-                        }));
+                        feedback.push(AppEvent::LocalMemory(
+                            cmd.failed(Failure::Unavailable("no memory thread".to_owned())),
+                        ));
                     }
                 }
                 // Returns at once: the thread owns the database, and a slow
@@ -5830,7 +5845,9 @@ mod tests {
         waiting_answer(panes, call)
             .map(|answer| match answer {
                 Answer::Decided(decision) => decision,
-                Answer::Ran(_) | Answer::Screen(_) => unreachable!("nothing is parked here"),
+                Answer::Ran(_) | Answer::Screen(_) | Answer::Noted(_) => {
+                    unreachable!("nothing is parked here")
+                }
             })
             .boxed()
     }

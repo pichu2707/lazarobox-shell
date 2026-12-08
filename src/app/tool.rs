@@ -209,6 +209,13 @@ impl App {
         ask: ApprovalAsk,
     ) -> Vec<Effect> {
         let worker = ask.worker();
+        // The app answers a model's note on its own: no prompt, no overlay.
+        let ask = match ask {
+            ApprovalAsk::MemoryNote(note) => {
+                return self.on_note_ask(id, (turn, call), note);
+            }
+            other => other,
+        };
         // Only the user's `/github` opens the grant dialog, never a tool call.
         if matches!(ask, ApprovalAsk::GithubGrant { .. }) {
             return Self::deny_for(id, worker, turn, call, GITHUB_GRANT_DENIED);
@@ -318,6 +325,7 @@ impl App {
             | ApprovalAsk::JudgeConsent { .. }
             | ApprovalAsk::Limit { .. }
             | ApprovalAsk::IssueDraft(_)
+            | ApprovalAsk::MemoryNote(_)
             | ApprovalAsk::Folder { .. } => None,
         };
         let mut why = blocked_read_reason(&ask, blocked).map(str::to_owned);

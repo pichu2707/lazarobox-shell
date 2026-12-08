@@ -330,9 +330,14 @@ fn memory_off_and_a_shell_pane_show_no_memory_text() {
 
 // chat-memory S1 / S2: the context fill ----------------------------------------
 
-/// What the default tool families weigh in the budget of a turn.
+/// What the default tool families (and the memory note) weigh in the budget
+/// of a turn.
 fn tools_reserve() -> usize {
-    crate::core::ai::chat::adapters::tools_reserve_tokens(ollama().families())
+    crate::core::ai::chat::adapters::tools_reserve_tokens(
+        ollama()
+            .families()
+            .with(crate::core::ai::tools::registry::Family::Memory),
+    )
 }
 
 /// A chat whose engine reports a context window of `window` tokens.

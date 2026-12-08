@@ -245,6 +245,20 @@ pub enum Answer {
     /// The user approved the frozen text of a pane's screen (`read_pane`):
     /// the only answer that releases it.
     Screen(ScreenText),
+    /// The app's answer to `memory_note`, once the note was written or
+    /// refused. Fixed text only: no answer carries the note.
+    Noted(NoteAnswer),
+}
+
+/// What `memory_note` is told. The texts are the app's own, never the note's.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum NoteAnswer {
+    /// The note was written, under this id.
+    Saved(String),
+    /// A rule refused it (memory off, no project, a limit, the screen).
+    Refused(&'static str),
+    /// The write failed.
+    Failed(&'static str),
 }
 
 /// The text of a screen the user approved. Its `Debug` shows the size only:

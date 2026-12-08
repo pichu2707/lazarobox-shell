@@ -24,6 +24,7 @@ use crate::core::ai::memory::{
         why::{self, Skipped},
     },
 };
+use crate::core::ai::tools::memory_note::{CHAT_LIMIT, TURN_LIMIT};
 
 /// The line after a reload changed the notes a trust question was about.
 const TRUST_CHANGED_LINE: &str = "memory: the notes from others changed; press t again";
@@ -46,6 +47,18 @@ impl LocalMemory {
         self.refs.clear();
         self.last = None;
     }
+}
+
+/// The most notes the model may save in one turn, and in one chat.
+const NOTES_PER_TURN: u32 = 5;
+const NOTES_PER_CHAT: u32 = 20;
+
+/// How many notes the model asked to save (see `take_model_note_slot`).
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub(super) struct ModelNotes {
+    turn: u64,
+    in_turn: u32,
+    in_chat: u32,
 }
 
 impl ChatState {
@@ -103,6 +116,25 @@ impl ChatState {
 
     /// A note the user wrote was saved: this chat holds it from now on,
     /// screened like a loaded one.
+    /// Counts one note the model asked to save in `turn`: `Ok` while the turn
+    /// and the chat are under their limits, else the fixed refusal. A refused
+    /// note is not counted.
+    pub fn take_model_note_slot(&mut self, turn: u64) -> Result<(), &'static str> {
+        let counts = &mut self.memory.model_notes;
+        if counts.turn != turn {
+            (counts.turn, counts.in_turn) = (turn, 0);
+        }
+        if counts.in_turn >= NOTES_PER_TURN {
+            return Err(TURN_LIMIT);
+        }
+        if counts.in_chat >= NOTES_PER_CHAT {
+            return Err(CHAT_LIMIT);
+        }
+        counts.in_turn += 1;
+        counts.in_chat += 1;
+        Ok(())
+    }
+
     pub fn add_local_note(&mut self, note: LocalNote, now: i64) {
         self.memory.local_notes.push(screen_loaded(note));
         self.memory.local.forget_refs();

@@ -608,6 +608,15 @@ pub enum Effect {
         call: CallId,
         text: ScreenText,
     },
+    /// The answer to the `memory_note` call `call` of turn `turn` of chat
+    /// `pane`, once its note was written or refused: the runtime claims the
+    /// wait and sends it. A call that ended meanwhile is owed nothing.
+    ToolNote {
+        pane: PaneId,
+        turn: u64,
+        call: CallId,
+        answer: crate::core::ai::chat::engine::NoteAnswer,
+    },
     /// A run that passed its check (design D21): the runtime writes `bytes`,
     /// which end in the one `\r`, in ONE write, only if the pane's real
     /// directory still is `cwd` and the shell owns the terminal. It claims the
@@ -9585,6 +9594,8 @@ mod app_tests {
     /// The keys that open the `/exec` and `/write` dialogs.
     mod grant_keys;
     mod issue_draft;
+    /// The notes the model saves with `memory_note`.
+    mod model_note;
     /// The `run` mode: routing, the check round trip and its cleanup.
     mod tool_run;
     mod tool_run_settle;

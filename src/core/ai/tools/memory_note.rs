@@ -10,6 +10,16 @@ use crate::core::ai::memory::kind::MemKind;
 
 pub const DESCRIPTION: &str = "Save one small note of this project's memory after a decision, a fix or a discovery worth keeping for later chats. kind is required: decision, architecture, bugfix, discovery, pattern, config or preference. area is a short folder of the repository such as src/app, at most 80 characters (optional). text is at most 600 characters and 6 lines, written from your answer, never from your reasoning. refs are at most 5 paths relative to the repository (optional). Never put secrets or personal data in a note.";
 
+/// What the model is told when its note was not saved. Fixed texts: none
+/// echoes the note, and none carries a path of the machine.
+pub const OFF: &str = "note not saved: project memory is off";
+pub const NO_PROJECT: &str = "note not saved: this chat has no project folder";
+pub const TURN_LIMIT: &str = "note not saved: 5 notes were already saved in this turn";
+pub const CHAT_LIMIT: &str = "note not saved: 20 notes were already saved in this chat";
+pub const READ_ONLY: &str = "note not saved: the memory folder is read-only";
+pub const WRITE_FAILED: &str = "note not saved: the memory could not be written";
+pub const UNAVAILABLE: &str = "note not saved: the memory is not available";
+
 const TEXT_CAP: usize = 600;
 const MAX_LINES: usize = 6;
 const MAX_REFS: usize = 5;

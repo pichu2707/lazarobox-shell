@@ -66,10 +66,7 @@ impl LocalMemory {
             .as_ref()
             .err()
             .map_or("the memory thread stopped", String::as_str);
-        let reply = LocalReply::Failed {
-            pane: cmd.pane(),
-            failure: Failure::Unavailable(reason.to_owned()),
-        };
+        let reply = cmd.failed(Failure::Unavailable(reason.to_owned()));
         // A full queue must not swallow the failure: wait for room off the
         // caller's thread. A closed queue means the app is gone.
         if let Err(tokio::sync::mpsc::error::TrySendError::Full(reply)) =
@@ -128,11 +125,10 @@ fn serve(
     mut run: impl FnMut(LocalCmd) -> LocalReply,
 ) {
     for cmd in rx {
-        let pane = cmd.pane();
-        let reply = catch_unwind(AssertUnwindSafe(|| run(cmd))).unwrap_or(LocalReply::Failed {
-            pane,
-            failure: Failure::Unavailable("an internal error stopped this command".to_owned()),
-        });
+        let failed = cmd.failed(Failure::Unavailable(
+            "an internal error stopped this command".to_owned(),
+        ));
+        let reply = catch_unwind(AssertUnwindSafe(|| run(cmd))).unwrap_or(failed);
         if replies.blocking_send(reply).is_err() {
             break;
         }
@@ -153,6 +149,31 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
                 note,
             },
             Err(failure) => LocalReply::Failed { pane, failure },
+        },
+        LocalCmd::Remember {
+            pane,
+            root,
+            note,
+            call,
+        } => match save(data, &root, note) {
+            Ok((_, _, gitignore, notice, Some(note))) => LocalReply::Remembered {
+                pane,
+                call,
+                store: root.store,
+                note,
+                gitignore,
+                notice,
+            },
+            Ok((_, _, _, _, None)) => LocalReply::RememberFailed {
+                pane,
+                call,
+                failure: Failure::Io("the note was not returned".to_owned()),
+            },
+            Err(failure) => LocalReply::RememberFailed {
+                pane,
+                call,
+                failure,
+            },
         },
         LocalCmd::Pin {
             pane,
@@ -403,7 +424,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let (cut, user) = (new.cut, new.origin == Origin::User);
+    let (cut, shown) = (new.cut, new.origin != Origin::Summary);
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let id = ledger::note_id(&machine, nanos, counter, &new.text);
     let old = new
@@ -433,7 +454,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         cut,
         created.then(|| gitignore::ensure(&root.store)),
         notice,
-        user.then_some(note),
+        shown.then_some(note),
     ))
 }
 
@@ -833,11 +854,12 @@ mod tests {
 
     use super::*;
     use crate::core::{
+        ai::chat::engine::CallId,
         ai::memory::local::{
             gitignore::GitignoreOutcome,
             ledger::LedgerError,
             note::{NewNote, Origin},
-            port::{Failure, Root},
+            port::{Failure, ModelCall, Root},
         },
         layout::PaneId,
     };
@@ -933,6 +955,22 @@ mod tests {
             )
         }
 
+        fn remember(&self, note: NewNote, root: Root) -> LocalReply {
+            handle(
+                Some(&self.data),
+                None,
+                LocalCmd::Remember {
+                    pane: PANE,
+                    root,
+                    note,
+                    call: ModelCall {
+                        turn: 4,
+                        call: CallId(9),
+                    },
+                },
+            )
+        }
+
         fn save_topic(&self, text: &str, topic: &str) -> LocalReply {
             let mut note = NewNote::new("discovery", ".", text, Origin::Summary).unwrap();
             note.topic = Some(topic.to_owned());
@@ -959,6 +997,57 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    // Model saves (S4a'): the reply names the call and carries the note as
+    // written, refs included, so the chats on the store can show it.
+    #[test]
+    fn a_model_save_answers_with_its_call_and_the_note_as_written() {
+        let rig = Rig::new();
+        let mut note = NewNote::new("bugfix", "src", "fixed the race", Origin::Model).unwrap();
+        note.refs = vec!["src/a.rs".into()];
+        let LocalReply::Remembered {
+            pane,
+            call,
+            store,
+            note,
+            ..
+        } = rig.remember(note, rig.root())
+        else {
+            panic!("not remembered");
+        };
+        assert_eq!(pane, PANE);
+        assert_eq!((call.turn, call.call), (4, CallId(9)));
+        assert_eq!(store, rig.repo);
+        assert_eq!(
+            (note.origin, note.refs.clone()),
+            (Origin::Model, vec!["src/a.rs".to_owned()])
+        );
+        let on_disk =
+            fs::read_to_string(rig.notes_dir().join(format!("{}.json", note.id))).unwrap();
+        assert!(
+            on_disk.contains("\"origin\":\"model\"") || on_disk.contains("\"origin\": \"model\""),
+            "{on_disk}"
+        );
+        assert!(on_disk.contains("src/a.rs"));
+        assert_eq!(
+            rig.counts().0,
+            1,
+            "this machine made it: the next load trusts it"
+        );
+    }
+
+    #[test]
+    fn a_model_save_that_fails_answers_with_its_call() {
+        let rig = Rig::new();
+        let blocked = rig.repo.join(".lzr");
+        fs::write(&blocked, "not a folder").unwrap();
+        let note = NewNote::new("bugfix", ".", "x", Origin::Model).unwrap();
+        let reply = rig.remember(note, rig.root());
+        assert!(
+            matches!(&reply, LocalReply::RememberFailed { call, .. } if call.call == CallId(9)),
+            "{reply:?}"
+        );
     }
 
     #[test]
