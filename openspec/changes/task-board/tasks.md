@@ -74,10 +74,12 @@ Shipped as two PRs: S1a (core, store) and S1a2 (IO, runtime save path).
 
 ## S1c: Edit tasks (PR 3)
 
-- [ ] 3.1 RED `core/tasks/field.rs`: `cap_512`, `no_control_chars`, `cursor_moves`.
-- [ ] 3.2 RED app tests: `create_saves_with_rev`, `rename_saves`, `move_state_saves`, `delete_confirm_then_saves`, `delete_declined_noop`, `save_conflict_notice_reloads`, `readonly_refuses_with_notice`, `empty_title_notice`.
-- [ ] 3.3 GREEN: field, create/rename/move/delete in `src/app/tasks.rs`.
-- [ ] 3.4 Render insta: `field_open`, `delete_confirm`. Docs.
+- [x] 3.1 RED `core/tasks/field.rs`: `cap_512`, `no_control_chars`, `cursor_moves`.
+- [x] 3.2 RED app tests: `create_saves_with_rev`, `rename_saves`, `move_state_saves`, `delete_confirm_then_saves`, `delete_declined_noop`, `save_conflict_notice_reloads`, `readonly_refuses_with_notice`, `empty_title_notice`.
+- [x] 3.3 GREEN: field, create/rename/move/delete in `src/app/tasks.rs`.
+- [x] 3.4 Render insta: `field_open`, `delete_confirm`. Docs.
+
+Shipped as two PRs: S1c (editing) and S1c2 (paste, field notices, hold window).
 
 ## S2: Worktrees (PR 4)
 
