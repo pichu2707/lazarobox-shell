@@ -67,6 +67,7 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [ ] 2.5 RED `src/app/app_tests/tasks.rs`: `open_from_prefix_no_writepty`, `open_from_composer_no_chatsend`, `load_failure_notice`, `readonly_notice_newer_file`, `empty_board_line`, `unbound_key_notice`, `held_key_once`, `paste_dropped`, `wheel_ignored`, `esc_closes_restores_focus`, `no_config_change`.
 - [ ] 2.6 GREEN: `InputMode::Tasks` ("TASKS") in `src/app.rs`, `src/ui/theme.rs`; `tasks: Option<Board>`; `src/app/tasks.rs`.
 - [ ] 2.7 RED/GREEN render `src/ui/components/task_board.rs`, drawn in `src/ui/mod.rs`: insta `board_80x24`, `board_140x30`, `board_tiny_1x1_no_panic`, `board_empty`, `footer_totals`.
+- [ ] 2.8 Route every `TasksReply` (`Failed`, `Conflict`, `ReadOnly`, gitignore outcome) to a visible notice before the board is reachable.
 - [ ] 2.8 Docs.
 
 ## S1c: Edit tasks (PR 3)
@@ -82,6 +83,7 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [ ] 4.2 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `add_records_start_commit`, `add_refused_existing_dir`, `sizes_no_follow_symlinks`, `sizes_cap_5s_at_least`, `git_missing_notice`.
 - [ ] 4.3 GREEN: `Effect::TaskGit`, `AppEvent::TaskGit`, thread in `src/runtime.rs`.
 - [ ] 4.4 RED app: `confirm_shows_count_and_total`, `declined_creates_nothing`, `size_shown_on_column`, `failure_notice_task_unchanged`. GREEN: confirm sub-mode. Docs.
+- [ ] 4.5 Validate branch, worktree and base at use, before any git call: no leading `-`, no `..`, no absolute worktree outside the repo's parent, and a git refname check.
 
 ## S3a: Launch chat (PR 5, needs layer 1 S1)
 
