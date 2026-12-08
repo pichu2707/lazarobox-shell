@@ -56,20 +56,46 @@ impl Areas {
 }
 
 impl Areas {
-    /// The rectangle of each tile of a page, row by row: the grid cut into as
-    /// many equal cells as fit. None when not even one tile fits.
-    pub fn cells(&self) -> Vec<Rect> {
-        let (cols, rows) = (self.grid.width / TILE_W, self.grid.height / TILE_H);
-        if cols == 0 || rows == 0 {
+    /// The rectangle of each of the `count` tiles of a page, row by row. The
+    /// columns and rows are chosen for `count` (never more than fit at the
+    /// minimum tile size) and the tiles share the whole grid, the last row
+    /// stretched over its own tiles. Empty when not even one tile fits.
+    pub fn cells(&self, count: usize) -> Vec<Rect> {
+        let (max_cols, max_rows) = (self.grid.width / TILE_W, self.grid.height / TILE_H);
+        let count = count.min(usize::from(max_cols) * usize::from(max_rows));
+        if count == 0 {
             return Vec::new();
         }
-        let (width, height) = (self.grid.width / cols, self.grid.height / rows);
-        (0..rows * cols)
-            .map(|n| Rect {
-                x: self.grid.x + n % cols * width,
-                y: self.grid.y + n / cols * height,
-                width,
-                height,
+        let (max_cols, max_rows) = (usize::from(max_cols), usize::from(max_rows));
+        let side = (1..=count).find(|n| n * n >= count).unwrap_or(1);
+        let cols = side.max(count.div_ceil(max_rows)).min(max_cols);
+        let rows = count.div_ceil(cols);
+        // `n` of `parts` equal slices of `total`: where slice `i` starts.
+        let at = |total: u16, parts: usize, i: usize| {
+            u16::try_from(usize::from(total) * i / parts).unwrap_or(total)
+        };
+        (0..count)
+            .map(|n| {
+                let (row, col) = (n / cols, n % cols);
+                let in_row = if row + 1 == rows {
+                    count - row * cols
+                } else {
+                    cols
+                };
+                let (x0, x1) = (
+                    at(self.grid.width, in_row, col),
+                    at(self.grid.width, in_row, col + 1),
+                );
+                let (y0, y1) = (
+                    at(self.grid.height, rows, row),
+                    at(self.grid.height, rows, row + 1),
+                );
+                Rect {
+                    x: self.grid.x + x0,
+                    y: self.grid.y + y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                }
             })
             .collect()
     }
@@ -381,17 +407,16 @@ mod tests {
 
     #[test]
     fn cells_fill_the_grid_without_overlap() {
-        for (w, h, count) in [
-            (80, 24, 3),
-            (140, 30, 12),
-            (80, 7, 1),
-            (27, 24, 0),
-            (10, 2, 0),
+        for (w, h, shown, count) in [
+            (80, 24, 9, 3),
+            (140, 30, 99, 12),
+            (80, 7, 5, 1),
+            (27, 24, 4, 0),
+            (10, 2, 4, 0),
         ] {
             let a = areas(body(w, h));
-            let cells = a.cells();
+            let cells = a.cells(shown.min(a.per_page()));
             assert_eq!(cells.len(), count, "{w}x{h}");
-            assert_eq!(cells.len(), a.per_page());
             for (n, c) in cells.iter().enumerate() {
                 assert!(c.x + c.width <= a.grid.x + a.grid.width, "{w}x{h}");
                 assert!(c.y + c.height <= a.grid.y + a.grid.height, "{w}x{h}");
@@ -399,6 +424,33 @@ mod tests {
                 assert!(cells[..n].iter().all(|o| o.x != c.x || o.y != c.y));
             }
         }
+    }
+
+    /// The area covered by `cells`, as (width of the first row, height of the
+    /// first column).
+    fn span(cells: &[Rect]) -> (u16, u16) {
+        let right = cells.iter().map(|c| c.x + c.width).max().unwrap_or(0);
+        let low = cells.iter().map(|c| c.y + c.height).max().unwrap_or(0);
+        let (x, y) = (cells[0].x, cells[0].y);
+        (right - x, low - y)
+    }
+
+    #[test]
+    fn cells_stretch_to_the_whole_area() {
+        let a = areas(body(165, 24));
+        for (count, shape) in [(1, (1, 1)), (2, (2, 1)), (3, (2, 2)), (4, (2, 2))] {
+            let cells = a.cells(count);
+            assert_eq!(cells.len(), count);
+            assert_eq!(span(&cells).0, a.grid.width, "{count} tiles: width");
+            let cols = cells.iter().filter(|c| c.y == cells[0].y).count();
+            assert_eq!(cols, shape.0, "{count} tiles: columns");
+            assert_eq!(span(&cells).1, a.grid.height, "{count} tiles: height");
+        }
+        let two = a.cells(2);
+        assert_eq!(
+            (two[0].height, two[1].height),
+            (a.grid.height, a.grid.height)
+        );
     }
 
     #[test]
