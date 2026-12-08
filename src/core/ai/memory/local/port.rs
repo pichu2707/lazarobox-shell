@@ -322,6 +322,18 @@ impl LocalCmd {
                 call: *call,
                 failure,
             },
+            // The board waits for these: a save for its answer, a load for its
+            // own `seq`.
+            Self::TasksLoad { pane, seq, .. } => LocalReply::Tasks {
+                pane: *pane,
+                seq: *seq,
+                reply: TasksReply::Failed(failure),
+            },
+            Self::TasksSave { pane, .. } => LocalReply::Tasks {
+                pane: *pane,
+                seq: 0,
+                reply: TasksReply::Failed(failure),
+            },
             _ => LocalReply::Failed {
                 pane: self.pane(),
                 failure,
@@ -982,6 +994,37 @@ mod tests {
             }
         );
         assert_eq!(remember.pane(), PaneId::FIRST);
+    }
+
+    #[test]
+    fn a_tasks_command_that_cannot_run_answers_the_board() {
+        let failure = Failure::Unavailable("gone".into());
+        let load = LocalCmd::TasksLoad {
+            pane: PaneId::FIRST,
+            cwd: "/r".into(),
+            seq: 4,
+        };
+        assert_eq!(
+            load.failed(failure.clone()),
+            LocalReply::Tasks {
+                pane: PaneId::FIRST,
+                seq: 4,
+                reply: TasksReply::Failed(failure.clone()),
+            }
+        );
+        let save = LocalCmd::TasksSave {
+            pane: PaneId::FIRST,
+            cwd: "/r".into(),
+            store: Store::empty(),
+        };
+        assert_eq!(
+            save.failed(failure.clone()),
+            LocalReply::Tasks {
+                pane: PaneId::FIRST,
+                seq: 0,
+                reply: TasksReply::Failed(failure),
+            }
+        );
     }
 
     #[test]
