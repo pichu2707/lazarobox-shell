@@ -20,6 +20,7 @@ use futures::{
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 
 mod cli;
+mod cpu_check;
 mod external;
 pub mod live;
 pub mod managed;
@@ -78,6 +79,7 @@ use crate::core::{
     layout::PaneId,
 };
 pub use cli::CliEnv;
+use cpu_check::CpuCheck;
 
 /// Capacity of the channel between an adapter and its turn task. A full
 /// channel only slows the adapter down (and, through the socket, the engine),
@@ -649,7 +651,10 @@ async fn run_turn(
         external,
         notes,
         guard,
+        cpu,
     } = turn;
+    let mut cpu = cpu;
+    let mut check: Option<JoinHandle<Option<String>>> = None;
     let mut request = request;
     // Stamped by `send` and `send_background`; unstamped is judged cloud.
     let cloud = request.cloud.unwrap_or(true);
@@ -690,12 +695,41 @@ async fn run_turn(
                 rx.close();
                 continue;
             }
+            line = async {
+                match check.as_mut() {
+                    Some(pending) => pending.await,
+                    None => std::future::pending().await,
+                }
+            }, if check.is_some() => {
+                check = None;
+                match line {
+                    Ok(Some(line)) => Some(StreamEvent::Notice(line)),
+                    _ => continue,
+                }
+            }
             event = rx.recv() => event,
         };
-        let out = match event {
-            Some(event) => pipe.event(event),
-            None => pipe.end_without_final(),
-        };
+        let mut out = Vec::new();
+        match event {
+            Some(event) => {
+                // The model is loaded once it answers: ask Ollama then.
+                if matches!(event, StreamEvent::Delta(_) | StreamEvent::ThinkingDelta(_))
+                    && let Some(cpu) = cpu.take()
+                {
+                    check = Some(tokio::spawn(cpu.run()));
+                }
+                // A hint still on its way goes before the end: the app drops
+                // what a finished turn says.
+                if matches!(event, StreamEvent::Done(_))
+                    && let Some(pending) = check.take()
+                    && let Ok(Some(line)) = pending.await
+                {
+                    out.extend(pipe.event(StreamEvent::Notice(line)));
+                }
+                out.extend(pipe.event(event));
+            }
+            None => out = pipe.end_without_final(),
+        }
         let ended = pipe.is_over();
         // Once the app stops listening (lazarobox is quitting), the events
         // are dropped but the turn keeps running: returning would drop the
@@ -732,6 +766,8 @@ struct Turn {
     notes: Option<ollama::Notes>,
     /// The vault of the pane: restored into every event on its way to the app.
     guard: SessionGuard,
+    /// The CPU-run hint of an Ollama turn, once per model per session.
+    cpu: Option<CpuCheck>,
 }
 
 /// What a chat needs to offer tools: the host that runs the calls and the hub
@@ -905,6 +941,7 @@ impl Chats {
                 external: None,
                 notes: None,
                 guard: self.guard_of(pane),
+                cpu: None,
             },
             request,
             channel,
@@ -1020,6 +1057,7 @@ impl Chats {
                 external,
                 notes: Some(notes.clone()),
                 guard: self.guard_of(pane),
+                cpu: self.live.cpu_check(&request),
             },
             request,
             channel,
@@ -1462,6 +1500,8 @@ impl Chats {
 
 #[cfg(test)]
 mod adapter_tests;
+#[cfg(test)]
+mod cpu_check_tests;
 #[cfg(test)]
 mod eval_harness;
 #[cfg(test)]

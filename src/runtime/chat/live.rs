@@ -4,14 +4,15 @@
 //! one that changes the idle time sets it, with no restart.
 
 use std::{
+    collections::HashSet,
     sync::{Arc, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 
-use super::Managed;
+use super::{Managed, cpu_check::CpuCheck};
 use crate::core::ai::{
     CacheOptions, Detection, ServerPorts, catalog::same_model, chat::engine::ChatRequest,
-    config::OllamaOptions, window::ollama_num_ctx,
+    config::OllamaOptions, speed::Machine, window::ollama_num_ctx,
 };
 
 #[derive(Clone, Default)]
@@ -34,6 +35,10 @@ struct State {
     remote: Option<Detection>,
     /// Local-only mode, as last saved: detection skips the model listings.
     local_only: bool,
+    /// The machine the speed marks judge by, as the last detection read it.
+    machine: Machine,
+    /// The Ollama models already checked for a CPU run this session.
+    checked: HashSet<String>,
 }
 
 impl LiveServers {
@@ -47,6 +52,8 @@ impl LiveServers {
             cache: CacheOptions::default(),
             remote: None,
             local_only: false,
+            machine: Machine::default(),
+            checked: HashSet::new(),
         })))
     }
 
@@ -189,6 +196,38 @@ impl LiveServers {
                 .map(|(_, window)| *window)
         });
         request.ollama.num_ctx = ollama_num_ctx(max, state.ollama.num_ctx_cap);
+    }
+
+    /// The machine the last detection read.
+    pub fn set_machine(&self, machine: Machine) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .machine = machine;
+    }
+
+    /// The CPU-run check of an Ollama turn of `request`, once per model per
+    /// session: none for another engine, a cloud model or a machine without
+    /// a GPU, where nothing could be said.
+    pub fn cpu_check(&self, request: &ChatRequest) -> Option<CpuCheck> {
+        let model = request
+            .model
+            .clone()
+            .filter(|_| request.engine == "ollama")?;
+        if self.is_cloud("ollama", Some(&model)) {
+            return None;
+        }
+        let port = self.ports().port("ollama")?;
+        let mut state = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        state.machine.vram?;
+        if !state.checked.insert(model.to_lowercase()) {
+            return None;
+        }
+        Some(CpuCheck {
+            port,
+            model,
+            machine: state.machine.clone(),
+        })
     }
 
     /// Stops the managed server when it was unused for the idle time up to
