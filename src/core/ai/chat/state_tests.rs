@@ -1111,3 +1111,76 @@ fn the_summary_history_joins_a_note_to_its_question() {
         [(Role::User, "q\n\nx"), (Role::Assistant, "a")]
     );
 }
+
+// Chat guardrails (#911, S1): the one-way mask is told, once per turn.
+#[test]
+fn a_masked_turn_says_so_with_one_system_line_singular_or_plural() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "one");
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 1,
+            personal: 0,
+        },
+    );
+    state.apply(turn, StreamEvent::Delta("a".into()));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+    assert_eq!(systems(&state), ["1 secret masked before sending"]);
+    let (turn, _) = sent(&mut state, "two");
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 3,
+            personal: 0,
+        },
+    );
+    assert_eq!(
+        systems(&state),
+        [
+            "1 secret masked before sending",
+            "3 secrets masked before sending"
+        ],
+        "never deduplicated like a notice"
+    );
+}
+
+#[test]
+fn a_masked_event_with_nothing_masked_shows_nothing_and_personal_data_has_its_own_line() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "one");
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 0,
+            personal: 0,
+        },
+    );
+    assert!(systems(&state).is_empty());
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 0,
+            personal: 2,
+        },
+    );
+    assert_eq!(
+        systems(&state),
+        ["2 personal data items replaced before sending"]
+    );
+}
+
+#[test]
+fn a_masked_event_does_not_count_as_the_engine_answering() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "one");
+    let before = state.generation;
+    state.apply(
+        turn,
+        StreamEvent::Masked {
+            secrets: 1,
+            personal: 0,
+        },
+    );
+    assert_eq!(state.generation, before);
+}

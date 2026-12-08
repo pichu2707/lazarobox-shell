@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use super::{ollama::OLLAMA_NO_TOOLS_NOTICE, tests::done, *};
+use crate::core::ai::guard::Guarded;
 use crate::{
     core::ai::{
         chat::{
@@ -355,7 +356,7 @@ async fn a_turn_without_tools_is_one_plain_request() {
     // The adapter adds the default keep-alive; no window is known to this
     // lab, so no `num_ctx`.
     let sent = ask(&lab, false);
-    let Invocation::Http { body, .. } = Adapter::Ollama.build(&sent) else {
+    let Invocation::Http { body, .. } = Adapter::Ollama.build(&Guarded::raw(&sent)) else {
         panic!("ollama is an http engine");
     };
     assert_eq!(bodies[0], serde_json::from_slice::<Value>(&body).unwrap());

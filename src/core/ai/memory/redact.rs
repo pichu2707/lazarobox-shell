@@ -27,11 +27,13 @@ const SCHEME_MIN: usize = 8;
 /// Prefixes of API keys and tokens with the fewest token characters that
 /// must follow each. `sk-` also covers `sk-ant-`. The long minimums are for
 /// prefixes that also start ordinary names (`npm_config_registry`).
-const PREFIXES: [(&[u8], usize); 19] = [
+const PREFIXES: [(&[u8], usize); 21] = [
     (b"sk-", MIN_TOKEN),
     (b"sk_live_", MIN_TOKEN),
     (b"sk_test_", MIN_TOKEN),
     (b"rk_live_", MIN_TOKEN),
+    (b"rk_test_", MIN_TOKEN),
+    (b"whsec_", MIN_TOKEN),
     (b"ghp_", MIN_TOKEN),
     (b"gho_", MIN_TOKEN),
     (b"ghs_", MIN_TOKEN),
@@ -50,7 +52,7 @@ const PREFIXES: [(&[u8], usize); 19] = [
 ];
 
 /// Words that, anywhere in a key name, mark `name = value` as a secret.
-const KEYS: [&[u8]; 8] = [
+const KEYS: [&[u8]; 9] = [
     b"password",
     b"passwd",
     b"secret",
@@ -59,6 +61,22 @@ const KEYS: [&[u8]; 8] = [
     b"api-key",
     b"apikey",
     b"access_key",
+    b"credential",
+];
+
+/// Short names that mark a secret only as a whole segment of the key name
+/// (split on `_` and `-`), so `DB_PASS` counts and `bypass` does not. The
+/// accented one is spelled with both cases of `ñ` as UTF-8 bytes, and with
+/// `n` and a combining tilde (U+0303), as macOS pastes it (`name_run` lets
+/// both cases of that pair into a name, and the name is compared in lower
+/// case).
+const SEGMENT_KEYS: [&[u8]; 6] = [
+    b"pass",
+    b"pwd",
+    b"clave",
+    b"contrase\xC3\xB1a",
+    b"contrase\xC3\x91a",
+    b"contrasen\xCC\x83a",
 ];
 
 /// Authorization schemes whose value is a credential.
@@ -302,13 +320,40 @@ impl Scan<'_> {
         (end > payload_end + 1).then_some(end)
     }
 
+    /// End of the name that starts at `from`: token characters and the
+    /// UTF-8 `ñ`/`Ñ` of `contraseña`, also as `n`/`N` and U+0303. `is_token`
+    /// stays ASCII.
+    fn name_run(&self, from: usize) -> usize {
+        let mut at = from;
+        loop {
+            match self.bytes.get(at) {
+                Some(&c) if is_token(c) => at += 1,
+                Some(0xC3) if matches!(self.bytes.get(at + 1), Some(0xB1 | 0x91)) => at += 2,
+                Some(0xCC) if at > from && self.bytes.get(at + 1) == Some(&0x83) => {
+                    // Only after an `n`/`N`, the one letter that takes the tilde.
+                    if !matches!(self.bytes[at - 1], b'n' | b'N') {
+                        return at;
+                    }
+                    at += 2;
+                }
+                _ => return at,
+            }
+        }
+    }
+
     /// Whether `name` (an identifier of token characters) names a secret: it
-    /// holds one of `KEYS`, or ends in a `key` segment after another one
+    /// holds one of `KEYS`, has one of `SEGMENT_KEYS` as a segment, or ends in a `key` segment after another one
     /// (`private_key`, `x-api-key`).
     fn secret_name(name: &[u8]) -> bool {
         let lower = name.to_ascii_lowercase();
         let holds = |word: &[u8]| lower.windows(word.len()).any(|w| w == word);
-        KEYS.iter().any(|k| holds(k))
+        // `PWD` alone is the shell's working directory, not a password.
+        let segment = !name.eq_ignore_ascii_case(b"pwd")
+            && name
+                .split(|c| matches!(c, b'_' | b'-'))
+                .any(|part| SEGMENT_KEYS.iter().any(|k| part.eq_ignore_ascii_case(k)));
+        segment
+            || KEYS.iter().any(|k| holds(k))
             || lower.len() > 4
                 && lower.ends_with(b"key")
                 && matches!(lower[lower.len() - 4], b'_' | b'-')
@@ -320,7 +365,7 @@ impl Scan<'_> {
         if i < self.assign_dead_until {
             return None;
         }
-        let name_end = self.run(i, is_token);
+        let name_end = self.name_run(i);
         // A failure rules out every start inside the same identifier: they
         // share the end and name less. It keeps `a-a-a-a-...` linear.
         let value = Self::secret_name(&self.bytes[i..name_end])
@@ -597,6 +642,61 @@ mod tests {
     }
 
     #[test]
+    fn the_credential_key_and_the_stripe_and_webhook_prefixes_are_masked() {
+        let tail = "0123456789abcdefghijABCDEFGHIJ012345";
+        for prefix in ["rk_test_", "whsec_"] {
+            assert_eq!(
+                text(&format!("k {prefix}{tail}.")),
+                "k [REDACTED].",
+                "{prefix}"
+            );
+        }
+        assert_eq!(text("credential=abc"), "credential=[REDACTED]");
+        assert_eq!(text("DB_CREDENTIALS: abc"), "DB_CREDENTIALS: [REDACTED]");
+    }
+
+    #[test]
+    fn spanish_keys_are_masked_as_a_whole_segment_in_assignment_form() {
+        let table = [
+            ("clave: hunter2", "clave: [REDACTED]"),
+            ("contraseña=\"x y\"", "contraseña=\"[REDACTED]\""),
+            ("CONTRASEÑA: abc", "CONTRASEÑA: [REDACTED]"),
+            // As macOS pastes it: `n` and a combining tilde.
+            ("contrasen\u{303}a: x", "contrasen\u{303}a: [REDACTED]"),
+            ("CONTRASEN\u{303}A=x", "CONTRASEN\u{303}A=[REDACTED]"),
+            ("pass = x", "pass = [REDACTED]"),
+            ("DB_PASS=x", "DB_PASS=[REDACTED]"),
+            ("db-pwd=x", "db-pwd=[REDACTED]"),
+            ("mi_clave=x", "mi_clave=[REDACTED]"),
+        ];
+        for (input, want) in table {
+            let out = redact(input);
+            assert_eq!(out.text, want, "{input:?}");
+            assert_eq!(redact(&out.text).text, want, "idempotent {input:?}");
+        }
+    }
+
+    #[test]
+    fn spanish_words_in_prose_and_shell_cwd_names_are_left_alone() {
+        for input in [
+            "bypass=1",
+            "compass: n",
+            "la clave es",
+            "la clave del problema es el orden",
+            "pasa la contraseña olvidada",
+            "PWD=/a",
+            "pwd: /a",
+            "OLDPWD=/a",
+            "contraseñas=",
+            "contrasen\u{303}as=",
+            "clave:",
+        ] {
+            assert_eq!(redact(input).hits, 0, "{input:?}");
+            assert_eq!(text(input), input, "{input:?}");
+        }
+    }
+
+    #[test]
     fn authorization_schemes_are_case_insensitive_and_include_basic_and_token() {
         let table = [
             (
@@ -840,6 +940,10 @@ mod tests {
             "://u:",
             "password=\"",
             "SECRET_KEY",
+            "contraseña=",
+            "contrasen\u{303}a=",
+            "n\u{303}",
+            "pass-pass: ",
             "x-api-key ",
             "a",
         ];

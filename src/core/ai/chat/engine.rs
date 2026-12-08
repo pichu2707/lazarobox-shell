@@ -368,6 +368,14 @@ pub enum StreamEvent {
     /// runtime resolved them, before the engine runs, so the app can count
     /// them in the fill and reserve them for the next turn.
     ExternalTools(usize),
+    /// What the guard masked in what this turn sends to a cloud engine: new
+    /// secrets (one-way `[REDACTED]`) and new personal data items. Sent once,
+    /// before the engine runs, only when a count is not zero. Unlike `Notice`
+    /// it is never deduplicated: each turn that masks something says so.
+    Masked {
+        secrets: usize,
+        personal: usize,
+    },
     /// A tool call the host is about to run. Produced by the host that
     /// executes it, never decoded from answer text. `approval` is set when the
     /// call waits for the user. It is boxed so the event stays small: every
@@ -397,6 +405,23 @@ pub enum StreamEvent {
     Usage(Box<TurnUsage>),
     Done(Finish),
     Error(ChatError),
+}
+
+/// The System lines that tell what the guard masked this turn: one per kind
+/// with a count above zero, singular for one.
+pub fn masked_lines(secrets: usize, personal: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    match secrets {
+        0 => {}
+        1 => lines.push("1 secret masked before sending".to_owned()),
+        n => lines.push(format!("{n} secrets masked before sending")),
+    }
+    match personal {
+        0 => {}
+        1 => lines.push("1 personal data item replaced before sending".to_owned()),
+        n => lines.push(format!("{n} personal data items replaced before sending")),
+    }
+    lines
 }
 
 impl StreamEvent {

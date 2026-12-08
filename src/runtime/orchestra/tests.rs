@@ -14,6 +14,7 @@ use tokio::{
 };
 
 use super::*;
+use crate::core::ai::guard::Guarded;
 use crate::core::ai::orchestra::steps::WRITE_OFF;
 // The disclosure tests drive the writing lab, which runs on Linux only.
 #[cfg(target_os = "linux")]
@@ -1317,7 +1318,7 @@ async fn a_codex_worker_command_equals_the_chat_command_apart_from_the_prompt() 
         github_read: false,
     };
     let job = |request: &ChatRequest| -> Job {
-        match adapter_for("codex").unwrap().build(request) {
+        match adapter_for("codex").unwrap().build(&Guarded::raw(request)) {
             Invocation::Process(job) => job,
             other => panic!("{other:?}"),
         }

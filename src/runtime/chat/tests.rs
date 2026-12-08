@@ -1233,3 +1233,55 @@ async fn cancel_and_a_background_run_drop_the_slot_with_the_turn() {
         "a background run replaces the turn"
     );
 }
+
+// Chat guardrails (#911, S1): every adapter, one guard. -------------------------
+
+/// Every byte an invocation hands the engine: body, argv and stdin, the
+/// tools variant too.
+fn invocation_bytes(invocation: &crate::core::ai::chat::adapters::Invocation) -> String {
+    use crate::core::ai::chat::adapters::Invocation;
+    match invocation {
+        Invocation::Http { body, .. } => String::from_utf8_lossy(body).into_owned(),
+        Invocation::Process(job) => {
+            let tools = job
+                .tools
+                .as_ref()
+                .map(|t| format!("{:?}{}", t.args, String::from_utf8_lossy(&t.stdin)))
+                .unwrap_or_default();
+            format!(
+                "{:?}{}{tools}",
+                job.args,
+                String::from_utf8_lossy(&job.stdin)
+            )
+        }
+        Invocation::Refused(reason) => format!("{reason:?}"),
+    }
+}
+
+#[test]
+fn every_adapter_builds_a_cloud_request_without_the_secret_and_a_local_one_untouched() {
+    use crate::core::ai::chat::adapters::adapter_for;
+    use crate::core::ai::chat::engine::{ChatMessage, Role};
+    const KEY: &str = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+    let mut seen = 0;
+    for engine in [
+        "ollama", "lmstudio", "llamacpp", "vllm", "claude", "codex", "gemini",
+    ] {
+        let mut req = request(&format!("be brief, key {KEY}"));
+        req.engine = engine.into();
+        req.memory = Some("notes: password=hunter2".into());
+        req.messages = vec![ChatMessage {
+            role: Role::User,
+            content: format!("my key is {KEY}"),
+        }];
+        let adapter = adapter_for(engine).expect("an adapter");
+        let local = invocation_bytes(&adapter.build(&guard::egress(req.clone(), false).0));
+        assert!(local.contains(KEY), "{engine} local: {local}");
+        let cloud = invocation_bytes(&adapter.build(&guard::egress(req, true).0));
+        assert!(!cloud.contains("AAAAAAAA"), "{engine}: {cloud}");
+        assert!(!cloud.contains("hunter2"), "{engine}: {cloud}");
+        assert!(cloud.contains("[REDACTED]"), "{engine}: {cloud}");
+        seen += 1;
+    }
+    assert_eq!(seen, 7, "one per Adapter variant");
+}

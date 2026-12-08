@@ -2184,6 +2184,7 @@ impl ChatState {
                 | StreamEvent::Usage(_)
                 | StreamEvent::Reading
                 | StreamEvent::ExternalTools(_)
+                | StreamEvent::Masked { .. }
         ) {
             self.generation += 1;
         }
@@ -2196,6 +2197,7 @@ impl ChatState {
                 | StreamEvent::Error(_)
                 | StreamEvent::Usage(_)
                 | StreamEvent::ExternalTools(_)
+                | StreamEvent::Masked { .. }
         ) {
             self.told_sent.clear();
         }
@@ -2245,6 +2247,15 @@ impl ChatState {
                 }
                 self.fill_external = tokens;
                 self.external_tools = tokens;
+                Follow::Nothing
+            }
+            // Told every turn that masks something, so not deduplicated.
+            StreamEvent::Masked { secrets, personal } => {
+                self.entries.extend(
+                    engine::masked_lines(secrets, personal)
+                        .into_iter()
+                        .map(Entry::System),
+                );
                 Follow::Nothing
             }
             StreamEvent::Delta(text) => self.push_delta(&text, now),

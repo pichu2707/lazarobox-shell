@@ -45,6 +45,7 @@ use super::{
     orchestra::{OrchScope, RunManager},
     tools::{Pending, ToolHost, TurnScope, Waits, pending::TURN},
 };
+use crate::core::ai::guard;
 use crate::core::ai::tools::github::forwards_off_machine;
 use crate::core::{
     ai::{
@@ -243,6 +244,10 @@ impl Pipe {
             StreamEvent::Usage(usage) => vec![StreamEvent::Usage(usage)],
             // A count the runtime made, no text to filter.
             StreamEvent::ExternalTools(tokens) => vec![StreamEvent::ExternalTools(tokens)],
+            // Counts of the guard, no text to filter.
+            StreamEvent::Masked { secrets, personal } => {
+                vec![StreamEvent::Masked { secrets, personal }]
+            }
             StreamEvent::Done(finish) => self.end(StreamEvent::Done(finish)),
             StreamEvent::Error(ChatError::Failed(text)) => {
                 self.end(StreamEvent::Error(ChatError::Failed(error_text(&text))))
@@ -411,6 +416,7 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
         live.stamp(&mut request);
         request.cache = live.cache();
         let port = live.ports().port(&request.engine);
+        let cloud = live.is_cloud(&request.engine, request.model.as_deref());
         let managed = live.managed().filter(|_| request.engine == "llamacpp");
         Box::pin(async move {
             let _tools = tools;
@@ -431,6 +437,17 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
                     .await;
                 return;
             };
+            // E1: the one place a request is built for an engine. A cloud
+            // turn is masked first; the app hears how many secrets were new.
+            let (request, report) = guard::egress(request, cloud);
+            if report.secrets + report.personal > 0 {
+                let _ = tx
+                    .send(StreamEvent::Masked {
+                        secrets: report.secrets,
+                        personal: report.personal,
+                    })
+                    .await;
+            }
             match adapter.build(&request) {
                 Invocation::Http {
                     wire,
@@ -682,7 +699,8 @@ pub type Wires = Arc<dyn Fn(&ChatRequest) -> bool + Send + Sync>;
 pub fn wires_tools(cli: &CliEnv, request: &ChatRequest) -> bool {
     match adapter_for(&request.engine) {
         Some(Adapter::Ollama | Adapter::Llamacpp) => true,
-        Some(adapter) => match adapter.build(request) {
+        // Only inspects the wiring: the scratch guard is dropped, nothing is sent.
+        Some(adapter) => match adapter.build(&guard::egress(request.clone(), true).0) {
             Invocation::Process(job) => cli::runs_jailed(cli, &job),
             Invocation::Http { .. } | Invocation::Refused(_) => false,
         },

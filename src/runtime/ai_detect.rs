@@ -847,6 +847,7 @@ pub fn spawn_detection(
         // The runtime learns the windows before the app does, so a request
         // never carries less than the budget assumed.
         live.set_ollama_windows(detection.ollama_windows());
+        live.set_ollama_remote(&detection);
         detection
     });
 }

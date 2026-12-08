@@ -36,24 +36,24 @@ Slices S1 to S3 ship no placeholder, so restore never changes anything before S4
 ## Slice S1: guard core, E1, redact keys, notice (PR 1, base main)
 
 RED
-- [ ] S1.1 Tests in `src/core/ai/memory/redact.rs` tests: `credential` key; `rk_test_` and `whsec_` prefixes; `clave: x`, `contraseña="x"`, `pass = x`, `DB_PASS=x` masked; `bypass=1`, `compass: n`, `la clave es`, `PWD=/a`, `OLDPWD=/a` untouched; linearity budget still passes.
-- [ ] S1.2 Tests in `src/core/ai/guard/mod.rs`: `is_cloud` table (unknown engine cloud, `Kind::Cli` cloud, ollama `*-cloud` cloud via detection and via `forwards_off_machine`, missing model cloud, llamacpp/vLLM/LM Studio local).
-- [ ] S1.3 Tests in `guard/egress.rs`: local turn returns request byte-identical; cloud turn masks `system`, `memory` and each message; `guard(guard(x)) == guard(x)`; secrets are `[REDACTED]`, never in any map; secret count counts only the last user message (new content).
-- [ ] S1.4 Test in `src/runtime/chat.rs` tests: enumerate every `Adapter` variant through `runner_live` with fakes; secret absent from `Invocation` bytes on cloud turns, local turns byte-identical to today (Spec: Every adapter is covered, Local engine is exempt).
-- [ ] S1.5 Test: summary side run (`src/app/summary.rs:98` `ChatSend`) and compaction (`send_background`, `runtime/chat.rs:786`) on a cloud engine carry no secret in the `Invocation`. Records that both go through `run_turn`, so E1 covers them.
-- [ ] S1.6 Test: a `memory` block built from an engram reply (`runtime/engram/worker.rs:88-105` is a loopback `Transport::call`, not a tool dispatch) with a secret is masked at E1.
-- [ ] S1.7 Tests for `StreamEvent::Masked { secrets, personal }`: renders `Entry::System` `1 secret masked before sending` / `N secrets masked before sending`; not deduplicated like `Notice`; none when 0; none for background runs; not re-reported when the key is only in history.
+- [x] S1.1 Tests in `src/core/ai/memory/redact.rs` tests: `credential` key; `rk_test_` and `whsec_` prefixes; `clave: x`, `contraseña="x"`, `pass = x`, `DB_PASS=x` masked; `bypass=1`, `compass: n`, `la clave es`, `PWD=/a`, `OLDPWD=/a` untouched; linearity budget still passes.
+- [x] S1.2 Tests in `src/core/ai/guard/mod.rs`: `is_cloud` table (unknown engine cloud, `Kind::Cli` cloud, ollama `*-cloud` cloud via detection and via `forwards_off_machine`, missing model cloud, llamacpp/vLLM/LM Studio local).
+- [x] S1.3 Tests in `guard/egress.rs`: local turn returns request byte-identical; cloud turn masks `system`, `memory` and each message; `guard(guard(x)) == guard(x)`; secrets are `[REDACTED]`, never in any map; secret count counts only the last user message (new content).
+- [x] S1.4 Test in `src/runtime/chat.rs` tests: enumerate every `Adapter` variant through `runner_live` with fakes; secret absent from `Invocation` bytes on cloud turns, local turns byte-identical to today (Spec: Every adapter is covered, Local engine is exempt).
+- [x] S1.5 Test: summary side run (`src/app/summary.rs:98` `ChatSend`) and compaction (`send_background`, `runtime/chat.rs:786`) on a cloud engine carry no secret in the `Invocation`. Records that both go through `run_turn`, so E1 covers them.
+- [x] S1.6 Test: a `memory` block built from an engram reply (`runtime/engram/worker.rs:88-105` is a loopback `Transport::call`, not a tool dispatch) with a secret is masked at E1.
+- [x] S1.7 Tests for `StreamEvent::Masked { secrets, personal }`: renders `Entry::System` `1 secret masked before sending` / `N secrets masked before sending`; not deduplicated like `Notice`; none when 0; none for background runs; not re-reported when the key is only in history.
 
 GREEN
-- [ ] S1.8 `redact.rs`: `credential` in `KEYS`; `rk_test_`, `whsec_` in `PREFIXES`; whole-segment `pass`/`pwd`/`clave`/`contraseña` in assignment form only; `PWD`/`OLDPWD` excluded; dedicated `name_run` for `ñ`/`Ñ`.
-- [ ] S1.9 Create `src/core/ai/guard/{mod,egress}.rs`: `Guarded` (private constructor, `#[cfg(test)] Guarded::raw`), `is_cloud`, `egress(req, cloud) -> (Guarded, Report)` for secrets; `Report` carries counts.
-- [ ] S1.10 `src/core/ai/chat/adapters.rs`: `build`/`build_with` take `&Guarded`; fix callers; `wires_tools` (`chat.rs:685`) uses a scratch guard and drops it.
-- [ ] S1.11 `src/runtime/chat.rs:428-434`: call `guard::egress` at E1 in `runner_live` and emit `StreamEvent::Masked`; `src/core/ai/chat/engine.rs` adds the variant with singular/plural text; the app chat handler renders it as `Entry::System`.
-- [ ] S1.12 `README.md` and `README.es.md` together, same sections and order: what is masked, local engines exempt, the limits (names, addresses and free-text personal data are not caught; CLI engines' own tools are out of reach; secrets are one-way, keep them in env or files tools read locally). `CHANGELOG.md` [Unreleased].
+- [x] S1.8 `redact.rs`: `credential` in `KEYS`; `rk_test_`, `whsec_` in `PREFIXES`; whole-segment `pass`/`pwd`/`clave`/`contraseña` in assignment form only; `PWD`/`OLDPWD` excluded; dedicated `name_run` for `ñ`/`Ñ`.
+- [x] S1.9 Create `src/core/ai/guard/{mod,egress}.rs`: `Guarded` (private constructor, `#[cfg(test)] Guarded::raw`), `is_cloud`, `egress(req, cloud) -> (Guarded, Report)` for secrets; `Report` carries counts.
+- [x] S1.10 `src/core/ai/chat/adapters.rs`: `build`/`build_with` take `&Guarded`; fix callers; `wires_tools` (`chat.rs:685`) uses a scratch guard and drops it.
+- [x] S1.11 `src/runtime/chat.rs:428-434`: call `guard::egress` at E1 in `runner_live` (the cloud answer comes from `LiveServers::is_cloud`, which adds the daemon's remote listing to the name rule) and emit `StreamEvent::Masked`; `src/core/ai/chat/engine.rs` adds the variant with singular/plural text; the app chat handler renders it as `Entry::System`.
+- [x] S1.12 `README.md` and `README.es.md` together, same sections and order: what is masked, local engines exempt, the limits (names, addresses and free-text personal data are not caught; tool results and queued notes are not masked until S1b; CLI engines' own tools are out of reach; secrets are one-way, keep them in env or files tools read locally). `CHANGELOG.md` [Unreleased].
 
 REFACTOR / gate
-- [ ] S1.13 Tidy; measure production lines. If over 400, move S1.10 to the end and cut the README pair into S1b.
-- [ ] S1.14 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target` in the worktree.
+- [x] S1.13 Tidy; measure production lines. If over 400, move S1.10 to the end and cut the README pair into S1b.
+- [x] S1.14 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target` in the worktree.
 
 ## Slice S1b: tool results and queued notes (PR 2, base main after PR 1)
 

@@ -282,9 +282,10 @@ fn both_blocks_come_off_the_one_history_cap() {
 #[test]
 fn a_cli_gets_the_block_first_on_stdin_and_never_in_its_arguments() {
     use crate::core::ai::chat::adapters::{Adapter, Invocation};
+    use crate::core::ai::guard::Guarded;
     let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "We chose Axum.")]);
     let request = request_on(&mut state, "claude", "hello there");
-    let Invocation::Process(job) = Adapter::Claude.build(&request) else {
+    let Invocation::Process(job) = Adapter::Claude.build(&Guarded::raw(&request)) else {
         panic!("not a process");
     };
     let stdin = String::from_utf8_lossy(&job.stdin).into_owned();
