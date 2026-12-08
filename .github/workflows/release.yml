@@ -65,15 +65,34 @@ jobs:
           fi
 
       # Releasing is not allowed to skip CI: the macOS matrix only runs there,
-      # and the gate below repeats just the Linux half.
+      # and the gate below repeats just the Linux half. A completed ci.yml run
+      # for this commit passes when every job succeeded, except the
+      # "Real codex" jobs: they are continue-on-error and never block a merge,
+      # and a macOS runner shortage cancels them often, which marks the whole
+      # run failed. Any other job that failed, was cancelled or skipped fails
+      # the gate.
       - name: Main must have passed CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
-            --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
-          if [ "$runs" -eq 0 ]; then
-            echo "::error::ci.yml has no successful run for $GITHUB_SHA. Wait for CI on main to finish (or fix it), then run this again."
+          # Push runs only: they are the runs of main itself. A run passes when
+          # it has at least the 5 required jobs (two Linux, two macOS, MSRV)
+          # and all of them succeeded; the optional "Real codex (macOS ...)"
+          # jobs may still be queued, cancelled or failed.
+          ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push \
+            --commit "$GITHUB_SHA" --json databaseId --jq '.[].databaseId')"
+          ok=0
+          for id in $ids; do
+            pass="$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json jobs --jq \
+              '[.jobs[] | select(.name | test("^Real codex \\(macOS") | not)]
+               | (length >= 5 and all(.conclusion == "success"))')" || {
+              echo "::warning::Could not read the jobs of ci.yml run $id; trying the next run."
+              continue
+            }
+            if [ "$pass" = true ]; then ok=1; echo "ci.yml run $id passed the required jobs."; break; fi
+          done
+          if [ "$ok" -eq 0 ]; then
+            echo "::error::ci.yml has no push run for $GITHUB_SHA whose required jobs all succeeded (Real codex jobs are optional). Wait for CI on main to finish (or fix it), then run this again."
             exit 1
           fi
 
