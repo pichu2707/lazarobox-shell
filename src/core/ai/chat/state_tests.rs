@@ -1186,6 +1186,38 @@ fn masks_during_the_turn_update_its_one_line_and_the_next_turn_starts_again() {
     );
 }
 
+// S1b (W1): the transcript can change under the notice mid-turn (a memory
+// line goes in first); the update finds its own line, never another row.
+#[test]
+fn a_row_inserted_before_the_notice_does_not_move_its_update_onto_another_row() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "one");
+    let masked = |secrets| StreamEvent::Masked {
+        secrets,
+        personal: 0,
+    };
+    state.apply(turn, masked(1));
+    state.entries.insert(
+        0,
+        Entry::Memory(memory::MemoryLine {
+            text: "2 notes".into(),
+            notes: 2,
+            expanded: false,
+        }),
+    );
+    let before = state.entries.clone();
+    state.apply(turn, masked(2));
+    assert_eq!(systems(&state), ["3 secrets masked before sending"]);
+    let changed: Vec<_> = state
+        .entries
+        .iter()
+        .zip(&before)
+        .filter(|(now, was)| now != was)
+        .collect();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!(state.entries.len(), before.len());
+}
+
 #[test]
 fn a_masked_event_with_nothing_masked_shows_nothing_and_personal_data_has_its_own_line() {
     let mut state = chat();

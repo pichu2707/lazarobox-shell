@@ -522,9 +522,10 @@ pub struct ChatState {
     /// The part of `external_tools` the fill of the turn in flight counted,
     /// replaced when the runtime reports this turn's.
     fill_external: usize,
-    /// Secrets the guard masked in this turn so far, and the row that says so:
-    /// what the tool results and notes add updates that one line.
-    masked: (usize, Option<usize>),
+    /// Secrets the guard masked in this turn so far, and the text of the row
+    /// that says so: what the tool results and notes add updates that one
+    /// line, found by its text because rows can come in before it.
+    masked: (usize, Option<String>),
     /// The engine of the request in flight, as sent.
     request_engine: String,
     /// What the last turn used, summed over its `Usage` events. Cleared by
@@ -2258,13 +2259,16 @@ impl ChatState {
             StreamEvent::Masked { secrets, personal } => {
                 self.masked.0 += secrets;
                 if secrets > 0 {
-                    let line = Entry::System(engine::masked_lines(self.masked.0, 0).remove(0));
-                    match self.masked.1.and_then(|at| self.entries.get_mut(at)) {
-                        Some(row @ Entry::System(_)) => *row = line,
-                        _ => {
-                            self.masked.1 = Some(self.entries.len());
-                            self.entries.push(line);
-                        }
+                    let text = engine::masked_lines(self.masked.0, 0).remove(0);
+                    let told = self.masked.1.replace(text.clone());
+                    let row = told.and_then(|told| {
+                        self.entries
+                            .iter_mut()
+                            .rfind(|e| matches!(e, Entry::System(t) if *t == told))
+                    });
+                    match row {
+                        Some(row) => *row = Entry::System(text),
+                        None => self.entries.push(Entry::System(text)),
                     }
                 }
                 self.entries.extend(
