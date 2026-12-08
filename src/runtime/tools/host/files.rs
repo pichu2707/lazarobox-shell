@@ -263,7 +263,15 @@ pub(super) async fn run_within(
         .await;
         return match done {
             Ok(Ok(text)) => ended(ToolStatus::Ok, text.clone(), &text),
-            Ok(Err(why)) => ended(ToolStatus::Error, why.clone(), &why),
+            Ok(Err(why)) => {
+                if why == REDACTED_WRITE {
+                    let _ = scope
+                        .events
+                        .send(StreamEvent::Notice(REDACTED_NOTICE.into()))
+                        .await;
+                }
+                ended(ToolStatus::Error, why.clone(), &why)
+            }
             Err(_) => ended(ToolStatus::Error, COULD_NOT.to_owned(), COULD_NOT),
         };
     }
@@ -287,6 +295,28 @@ pub(super) async fn run_within(
 }
 
 const COULD_NOT: &str = "could not run";
+
+/// What a masked secret looks like in the conversation.
+const MARKER: &str = "[REDACTED]";
+/// The model's answer to a write that would put [`MARKER`] in a file.
+const REDACTED_WRITE: &str = "not written: [REDACTED] stands for a secret you were never shown, \
+     so it would replace the real value; leave that text out and ask the user to write it";
+/// The pane's line for the same refusal.
+const REDACTED_NOTICE: &str =
+    "write refused: it would put [REDACTED] in a file that does not have it";
+
+/// Whether a write adds [`MARKER`] to a file that does not hold it already.
+fn adds_redacted(call: &Call, disk: Option<&[u8]>) -> bool {
+    let (Call::WriteFile { content: added, .. } | Call::EditFile { new: added, .. }) = call else {
+        return false;
+    };
+    let held = |bytes: &[u8]| {
+        bytes
+            .windows(MARKER.len())
+            .any(|at| at == MARKER.as_bytes())
+    };
+    added.contains(MARKER) && !disk.is_some_and(held)
+}
 
 /// The last line of an applied batch's result: a small model tends to stop
 /// after the review, with the user's other steps undone (#439).
@@ -804,6 +834,9 @@ fn stage_as(
         && (worker.is_some() || !approved)
     {
         return Err(refused());
+    }
+    if adds_redacted(call, disk.as_deref()) {
+        return Err(REDACTED_WRITE.to_owned());
     }
     let existing = match &disk {
         None => Existing::Absent,
