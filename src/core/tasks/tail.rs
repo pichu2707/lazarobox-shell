@@ -5,9 +5,14 @@
 
 use std::{borrow::Cow, collections::HashMap};
 
+use unicode_segmentation::GraphemeCursor;
+
 use crate::core::{
     ai::{
-        chat::{ChatState, Entry, Msg, transcript::entry_lines},
+        chat::{
+            ChatState, Entry, Msg,
+            transcript::{entry_lines, is_fence},
+        },
         sanitize,
     },
     layout::PaneId,
@@ -15,27 +20,56 @@ use crate::core::{
 
 /// The most bytes read of one entry: the end of it, where the news is.
 pub const ENTRY_CAP: usize = 4096;
+/// Entries visited per row asked for, skipped kinds included.
+const VISIT_FACTOR: usize = 8;
 
-/// `text`, or its last [`ENTRY_CAP`] bytes behind a `…`.
+/// `text`, or its last [`ENTRY_CAP`] bytes behind a `…`. The cut falls on a
+/// grapheme boundary; one inside a fenced block gets the fence back.
 fn clip(text: &str) -> Cow<'_, str> {
     if text.len() <= ENTRY_CAP {
         return Cow::Borrowed(text);
     }
     let mut at = text.len() - ENTRY_CAP;
-    while !text.is_char_boundary(at) {
+    let mut cursor = GraphemeCursor::new(0, text.len(), true);
+    loop {
+        cursor.set_cursor(at);
+        if text.is_char_boundary(at) && cursor.is_boundary(text, 0).unwrap_or(true) {
+            break;
+        }
         at += 1;
     }
-    Cow::Owned(format!("…{}", &text[at..]))
+    let mut in_code = false;
+    let mut lines = text[..at].split('\n');
+    lines.next_back();
+    for line in lines {
+        in_code ^= is_fence(line, in_code);
+    }
+    let fence = if in_code { "```\n" } else { "" };
+    Cow::Owned(format!("{fence}…{}", &text[at..]))
 }
 
 /// The last `rows` rows of the chat at `width` columns, oldest first. Only
 /// messages, system lines and tool calls count; no control character stays.
 pub fn tail(chat: &ChatState, width: usize, rows: usize) -> Vec<String> {
+    walk(chat.entries().iter().rev(), width, rows).0
+}
+
+/// The tail of `entries` (newest first) and how many entries were visited.
+fn walk<'a>(
+    entries: impl Iterator<Item = &'a Entry>,
+    width: usize,
+    rows: usize,
+) -> (Vec<String>, usize) {
     let mut out: Vec<String> = Vec::new();
-    for entry in chat.entries().iter().rev() {
+    let mut visited = 0;
+    for entry in entries {
         if out.len() >= rows {
             break;
         }
+        if visited >= rows * VISIT_FACTOR {
+            break;
+        }
+        visited += 1;
         let lines = match entry {
             Entry::Message(msg) => entry_lines(
                 &Entry::Message(Msg {
@@ -53,7 +87,7 @@ pub fn tail(chat: &ChatState, width: usize, rows: usize) -> Vec<String> {
     }
     out.truncate(rows);
     out.reverse();
-    out
+    (out, visited)
 }
 
 /// One row with its escape sequences gone and its controls turned to spaces.
@@ -152,6 +186,38 @@ mod tests {
             "{bytes}"
         );
         assert!(rows[0].contains('…'), "{:?}", rows[0]);
+    }
+
+    #[test]
+    fn walk_visits_at_most_the_cap() {
+        let mut entries: Vec<Entry> = (0..5000).map(|_| Entry::Usage("u".into())).collect();
+        entries.push(Entry::System("last".into()));
+        let (rows, visited) = walk(entries.iter().rev(), 40, 4);
+        assert_eq!(rows, ["• last"]);
+        assert!(visited <= 4 * VISIT_FACTOR, "{visited}");
+    }
+
+    #[test]
+    fn walk_normal_chat_shows_last_rows() {
+        let entries: Vec<Entry> = (0..50).map(|i| Entry::System(format!("n{i}"))).collect();
+        let (rows, _) = walk(entries.iter().rev(), 40, 3);
+        assert_eq!(rows, ["• n47", "• n48", "• n49"]);
+    }
+
+    #[test]
+    fn clip_cuts_on_a_grapheme_boundary() {
+        let text = format!("{}{}", "e\u{301}".repeat(2000), "z".repeat(1001));
+        let kept = clip(&text);
+        let rest = kept.strip_prefix('…').unwrap();
+        assert!(!rest.starts_with('\u{301}'), "{:?}", rest.chars().next());
+    }
+
+    #[test]
+    fn clip_reopens_a_fence_it_cut_inside() {
+        let inside = format!("```\n{}```\nafter", "code line\n".repeat(1000));
+        assert!(clip(&inside).starts_with("```\n…"));
+        let outside = format!("```\ncode\n```\n{}", "prose line\n".repeat(1000));
+        assert!(clip(&outside).starts_with('…'));
     }
 
     #[test]
