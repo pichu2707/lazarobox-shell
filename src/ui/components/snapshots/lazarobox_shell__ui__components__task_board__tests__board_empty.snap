@@ -1,0 +1,28 @@
+---
+source: src/ui/components/task_board.rs
+expression: "screen((80, 24), Some(store(&[]))).join(\"\\n\")"
+---
+no tasks yet               no agents
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+0 tasks · 0 agents · 0 live   Up/Down select · [ ] page · Esc close
+ ◐ TASKS  /srv/app                                                       zsh

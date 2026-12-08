@@ -54,6 +54,8 @@ pub enum PrefixAction {
     ShowCommands,
     /// Opens the list of the links the focused pane shows.
     ShowLinks,
+    /// Opens the task board.
+    OpenTasks,
     Focus(Direction),
     SplitRight,
     SplitBelow,
@@ -268,6 +270,8 @@ pub const PREFIX_TREE: &[Binding] = &[
     // Left out of the hint for the same reason: the root hint is full.
     unhinted(group('r', "run", &RUN)),
     unhinted(act('u', "links", PrefixAction::ShowLinks)),
+    // `b` is the buffer group, so the board takes the capital.
+    unhinted(act('B', "task board", PrefixAction::OpenTasks)),
     unhinted(act('?', "commands (reserved)", PrefixAction::ShowCommands)),
     Binding {
         chord: PREFIX_KEY,
@@ -585,6 +589,37 @@ mod tests {
             );
         }
         assert!(hint(PREFIX_TREE, 80).ends_with("q quit"));
+    }
+
+    // Spec: modal-input "Task board key" (S1b). `B` (capital: `b` is the
+    // buffer group) is an unhinted root leaf, bound nowhere else.
+    #[test]
+    fn prefix_b_upper_opens_board() {
+        let binding = PREFIX_TREE
+            .iter()
+            .find(|b| b.chord.matches(&plain('B')))
+            .expect("B is bound at the root");
+        assert_eq!(binding.target, Target::Action(PrefixAction::OpenTasks));
+        assert_eq!(binding.description, "task board");
+        assert!(!binding.hinted);
+        for table in &tables()[1..] {
+            assert_ne!(
+                lookup(table, &plain('B')),
+                Step::Run(PrefixAction::OpenTasks)
+            );
+        }
+    }
+
+    #[test]
+    fn prefix_b_lower_unchanged() {
+        assert!(matches!(lookup(PREFIX_TREE, &plain('b')), Step::Enter(_)));
+    }
+
+    #[test]
+    fn root_hint_unchanged_80_cols() {
+        assert_eq!(width(&hint(PREFIX_TREE, 200)), 79);
+        assert!(hint(PREFIX_TREE, 80).ends_with("q quit"));
+        assert!(!hint(PREFIX_TREE, 200).contains("task board"));
     }
 
     // Spec: Restart shows an interrupted run (S9 9.1c). `r` is an unhinted
