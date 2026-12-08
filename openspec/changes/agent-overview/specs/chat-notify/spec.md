@@ -2,12 +2,12 @@
 
 Delta for `openspec/specs/chat-notify/spec.md`. Slice S3.
 
-Note: the base spec still describes the BEL bell (`should_bell`, `Effect::Bell`). The app already sends a desktop notice plus sound through `Effect::Notify` under `should_notify` (`core/ai/chat/notify.rs`) and never a terminal BEL, because the BEL does not reach the user inside lazarobox. This delta is written against that current behavior; reconciling the base text is left to archive.
+Note: the base spec still describes the BEL bell (`should_bell`, `Effect::Bell`). The app already sends a desktop notice plus sound through `Effect::Notify` under `should_notify` (`core/ai/chat/notify.rs`) and writes a terminal BEL only in the owner's `bell` mode, because the BEL does not reach the user inside lazarobox otherwise. This delta is written against that current behavior; reconciling the base text is left to archive.
 
 ## ADDED Requirements
 
 ### Requirement: Agent alerts reuse the notify decision (S3)
-Agent alerts MUST be a desktop notice plus sound through `Effect::Notify`, under the same enable switch (`[ai] notify`, off by default) and the same "not watched" rule as the end-of-turn notice: an alert fires only when the agent's pane is not the focused pane of the active tab, or the window is not focused. An alert about an agent the user is looking at MUST NOT fire. With notify off, no alert fires. No terminal BEL is ever written for an alert. Alerts need no new config key.
+Agent alerts MUST be a desktop notice plus sound through `Effect::Notify`, under the same enable switch (`[ai] notify`, off by default) and the same "not watched" rule as the end-of-turn notice: an alert fires only when the agent's pane is not the focused pane of the active tab, or the window is not focused. An alert about an agent the user is looking at MUST NOT fire. With notify off, no alert fires. No terminal BEL is written for an alert, except in `[ai] notify = "bell"` mode (owner decision), where an alert rings the bell and a grouped alert rings once. Alerts need no new config key.
 
 Alerts fire on these transitions, detected in the app when an agent changes state:
 - an agent starts waiting for an approval;
@@ -84,10 +84,11 @@ Alerts for workers that finish within a short window (about 5 seconds) MUST be g
 - WHEN the approval is detected
 - THEN its alert is emitted at once and the window is unaffected
 
-#### Scenario: Several alerts in one tick [auto]
+#### Scenario: Several alerts in one update [auto]
 - GIVEN an approval wait, a failure and a grouped worker notice due in the same tick
 - WHEN the effects are applied
-- THEN each is delivered as its own notice with fixed text, and none is lost
+- THEN urgent alerts (a wait, a failure) of one update are folded into one notice, deduplicated per pane and kind: one alert reads with its fixed text and several read `N agents need you`, where `N` counts every distinct alert, so none is lost
+- AND a grouped worker notice that is due stays its own notice
 
 ### Requirement: Alerts and the agent overview agree (S3)
 When an alert fires for an agent, the overview opened afterwards MUST show that agent in the state the alert named (`waiting`, `failed` or `done`) and, for a waiting agent, with the mark. Opening the overview MUST NOT clear or re-fire an alert.
@@ -100,4 +101,4 @@ When an alert fires for an agent, the overview opened afterwards MUST show that 
 #### Scenario: Notice on a real desktop [manual]
 - GIVEN a desktop with notifications, notify on, an orchestra run of three workers started in tab 1 and the user in tab 2
 - WHEN the workers finish within the window and, in another run, a worker asks for an approval
-- THEN one desktop notice with sound shows for the three finishes, one for the approval, and no terminal BEL is heard
+- THEN one desktop notice with sound shows for the three finishes, one for the approval, and no terminal BEL is heard (outside `bell` mode)

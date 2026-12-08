@@ -109,7 +109,7 @@ use crate::{
             Detection,
             chat::{
                 approval,
-                notify::{bell_after_failed_desktop, rings_at_once},
+                notify::{bell_after_failed_desktop, rings_at_once, wants_desktop},
                 prompts::Resolved,
                 store::{StoreCmd, StoreReply},
             },
@@ -1439,6 +1439,12 @@ async fn run_loop(
                 {
                     return Ok(());
                 }
+                // A desktop that did not show an alert: the status line does.
+                if let Some(body) = panes.take_lost_alert()
+                    && step(&mut app, AppEvent::AlertUnshown(body), panes)
+                {
+                    return Ok(());
+                }
                 if app.take_dirty() {
                     terminal.draw(|frame| ui::render(frame, &app, &theme))?;
                     app.frame_drawn();
@@ -1553,6 +1559,10 @@ struct Panes {
     /// Raised by a desktop send that failed in `desktop` mode: the next
     /// flush rings the bell for that event.
     late_bell: Arc<AtomicBool>,
+    /// Raised when the desktop did not show an agent alert (no bell for
+    /// those), with the alert's text: the app shows it in the status line.
+    alert_lost: Arc<AtomicBool>,
+    last_alert: String,
     /// Staged entries the quit discarded, to tell the user once the terminal
     /// is back (the pane that would show a notice is gone by then).
     quit_lost: usize,
@@ -1662,6 +1672,8 @@ impl Panes {
             host_out: Vec::new(),
             bell: false,
             late_bell: Arc::new(AtomicBool::new(false)),
+            alert_lost: Arc::new(AtomicBool::new(false)),
+            last_alert: String::new(),
             quit_lost: 0,
             desktop_send: Box::new(|_, _| {}),
             sound_send: Box::new(|| {}),
@@ -1762,6 +1774,12 @@ impl Panes {
         if std::mem::take(&mut self.bell) || late {
             self.host_out.push(BEL);
         }
+    }
+
+    /// The alert whose desktop notice did not go out, once.
+    fn take_lost_alert(&mut self) -> Option<String> {
+        let lost = self.alert_lost.swap(false, Ordering::AcqRel);
+        lost.then(|| std::mem::take(&mut self.last_alert))
     }
 
     /// Sets the memory the `Memory` effects go to.
@@ -2459,10 +2477,22 @@ impl Panes {
                 Effect::Bell => self.bell = true,
                 // The core table decides; the send returns at once (its own
                 // task owns the timeout and the reaping).
-                Effect::Notify { mode, body, sound } => {
-                    self.bell |= rings_at_once(mode);
-                    let fallback =
-                        bell_after_failed_desktop(mode).then(|| Arc::clone(&self.late_bell));
+                Effect::Notify {
+                    mode,
+                    body,
+                    sound,
+                    bell,
+                } => {
+                    self.bell |= bell && rings_at_once(mode);
+                    let fallback = if bell {
+                        bell_after_failed_desktop(mode).then(|| Arc::clone(&self.late_bell))
+                    } else {
+                        // An alert never rings: a failed send shows in the app.
+                        wants_desktop(mode).then(|| {
+                            self.last_alert.clone_from(&body);
+                            Arc::clone(&self.alert_lost)
+                        })
+                    };
                     (self.desktop_send)(body, fallback);
                     if sound {
                         (self.sound_send)();
@@ -3788,6 +3818,7 @@ mod tests {
             mode,
             body: "Answer ready in pane 2".to_owned(),
             sound: false,
+            bell: true,
         }
     }
 
@@ -3803,6 +3834,7 @@ mod tests {
             mode: NotifyMode::Auto,
             body: "x".to_owned(),
             sound: true,
+            bell: true,
         }]);
         assert_eq!(*plays.borrow(), 1);
     }
@@ -3893,6 +3925,42 @@ mod tests {
         }
     }
 
+    // An agent alert (agent-overview S3) never rings: not at once in `auto`,
+    // not later when `desktop` finds no desktop.
+    #[test]
+    fn runtime_rings_only_when_bell() {
+        for mode in [NotifyMode::Auto, NotifyMode::Desktop] {
+            let (mut panes, sent) = desktop_panes();
+            panes.apply(vec![Effect::Notify {
+                mode,
+                body: "Agent failed in pane 2".to_owned(),
+                sound: false,
+                bell: false,
+            }]);
+            panes.alert_lost.store(true, Ordering::Release);
+            panes.stage_bell();
+            assert!(panes.host_out.is_empty(), "{mode:?}");
+            assert_eq!(
+                *sent.borrow(),
+                vec![("Agent failed in pane 2".to_owned(), true)],
+                "the flag is the app notice, never the bell: {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_desktop_alert_no_bel() {
+        let (mut panes, _sent) = desktop_panes();
+        panes.apply(vec![Effect::Notify {
+            mode: NotifyMode::Auto,
+            body: "x".to_owned(),
+            sound: true,
+            bell: false,
+        }]);
+        panes.stage_bell();
+        assert!(!panes.host_out.contains(&0x07));
+    }
+
     #[test]
     fn a_failed_desktop_send_rings_on_the_next_flush_only_once() {
         let (mut panes, _sent) = desktop_panes();
@@ -3916,6 +3984,33 @@ mod tests {
             .store(true, Ordering::Release);
         panes.stage_bell();
         assert_eq!(panes.host_out, vec![0x07]);
+    }
+
+    #[test]
+    fn an_alert_send_hands_off_a_flag_and_a_failed_one_is_taken_once() {
+        let (mut panes, _rx, _rec) = fake_panes(None);
+        let seen: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::default();
+        let slot = Rc::clone(&seen);
+        panes = panes.with_desktop(Box::new(move |_, fallback| *slot.borrow_mut() = fallback));
+        let alert = |mode| Effect::Notify {
+            mode,
+            body: "Agent failed in pane 2".to_owned(),
+            sound: false,
+            bell: false,
+        };
+        panes.apply(vec![alert(NotifyMode::Auto)]);
+        assert_eq!(panes.take_lost_alert(), None, "nothing failed yet");
+        seen.borrow()
+            .as_ref()
+            .expect("a flag for the alert")
+            .store(true, Ordering::Release);
+        assert_eq!(
+            panes.take_lost_alert().as_deref(),
+            Some("Agent failed in pane 2")
+        );
+        assert_eq!(panes.take_lost_alert(), None, "taken once");
+        panes.stage_bell();
+        assert!(panes.host_out.is_empty(), "an alert never rings the bell");
     }
 
     #[test]

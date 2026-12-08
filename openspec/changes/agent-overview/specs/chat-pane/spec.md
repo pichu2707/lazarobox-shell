@@ -1,6 +1,6 @@
 # Chat Pane Delta: agent overview
 
-Delta for `openspec/specs/chat-pane/spec.md`. Slices S1 (`/agents`) and S2 (full-view flag on approvals).
+Delta for `openspec/specs/chat-pane/spec.md`. Slices S1 (`/agents`) and S2 (full-view kinds of approvals).
 
 ## ADDED Requirements
 
@@ -60,20 +60,25 @@ A chat pane MUST expose one read-only snapshot of its agent rows: its own row (s
 - WHEN the snapshot is taken
 - THEN the rows read `done`, `failed`, `cancelled` and `timed out`
 
-### Requirement: Approvals can be flagged as needing the full view (S2)
-A pending approval MUST carry a generic flag `needs full view`. An approval whose command, path or batch cannot be shown in full by the panel (for example the chat-guardrails forced approval) sets it; any approval kind MAY set it, and the default is unset. The flag MUST be part of the snapshot ask. It MUST NOT change how the chat itself shows or answers the approval (see Approval prompt): the chat prompt and its keys are unchanged. Only the agent overview reads the flag, to refuse `y`/`n` from the panel.
+### Requirement: Approvals need the full view by their kind (S2)
+Whether a pending approval needs the full view MUST be derived from its ask kind (`ApprovalAsk::needs_full_view`), not from a settable flag. The kinds that need it are those whose command, path or batch the panel cannot show in full or that have their own view or facts: batch review, commit, screen, folder, GitHub grant, tool grant, drive grant and panes. Every other kind (for example `read` and `run`) does not. The result MUST be part of the snapshot ask. It MUST NOT change how the chat itself shows or answers the approval (see Approval prompt): the chat prompt and its keys are unchanged. Only the agent overview reads it, to refuse `y`/`n` from the panel.
 
 #### Scenario: Default unset [auto]
 - GIVEN an ordinary `run_in_pane` approval
 - WHEN the snapshot is taken
-- THEN the ask is not flagged
+- THEN the ask does not need the full view
 
-#### Scenario: Flag does not change the chat prompt [auto, TestBackend + insta]
-- GIVEN a flagged approval and an unflagged one with the same text
-- WHEN each is rendered in the chat pane and answered with `y` in the chat once armed
-- THEN the prompts are identical and both approve
+#### Scenario: Full-view kinds are fixed [auto]
+- GIVEN one ask of each kind in the list above and an ordinary `read` and `run`
+- WHEN `needs_full_view` is asked
+- THEN the listed kinds say yes and the ordinary ones say no
 
-#### Scenario: Flag reaches the snapshot [auto]
-- GIVEN a flagged approval
+#### Scenario: A full-view kind does not change the chat prompt [auto]
+- GIVEN a pending approval of a full-view kind
+- WHEN the agent overview is opened, drawn and closed
+- THEN the chat prompt (target, command, keys) is the same before, during and after, and the ask is still pending
+
+#### Scenario: Full-view kind reaches the snapshot [auto]
+- GIVEN an approval of a full-view kind
 - WHEN the snapshot is taken
-- THEN the ask is flagged
+- THEN the ask is marked as needing the full view

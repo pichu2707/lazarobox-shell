@@ -237,6 +237,7 @@ fn notice(mode: NotifyMode) -> Effect {
         mode,
         body: "Answer ready in pane 2".to_owned(),
         sound: true,
+        bell: true,
     }
 }
 
@@ -258,7 +259,8 @@ fn a_failed_turn_says_so_and_a_watched_or_cancelled_one_is_silent() {
         vec![Effect::Notify {
             mode: NotifyMode::Auto,
             body: "Turn failed in pane 2".to_owned(),
-            sound: true
+            sound: true,
+            bell: true
         }]
     );
     let mut a = streaming(NotifyMode::Desktop);
@@ -298,7 +300,8 @@ fn the_sound_flag_rides_the_effect_only_in_auto_and_desktop() {
         vec![Effect::Notify {
             mode: NotifyMode::Auto,
             body: "Answer ready in pane 2".to_owned(),
-            sound: false
+            sound: false,
+            bell: true
         }]
     );
 }

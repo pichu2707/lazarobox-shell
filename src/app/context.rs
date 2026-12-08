@@ -161,9 +161,11 @@ impl App {
     }
 
     /// Whether any chat awaits a memory reply. The runtime keeps the timer of
-    /// `MemoryTick` armed exactly while this holds.
+    /// `MemoryTick` armed exactly while this holds (a grouped worker
+    /// notice that is still due also holds it).
     pub fn memory_waiting(&self) -> bool {
-        self.run_store_waiting()
+        self.alerts.open()
+            || self.run_store_waiting()
             || self
                 .panes
                 .values()
