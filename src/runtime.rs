@@ -2366,6 +2366,11 @@ impl Panes {
                         .and_then(|chats| chats.reset_guard(pane));
                     feedback.extend(held.map(|_| AppEvent::GuardReset(pane)));
                 }
+                Effect::DropGuard(pane) => {
+                    if let Some(chats) = self.chats.as_mut() {
+                        chats.drop_guard(pane);
+                    }
+                }
                 // One short hold of the store: the chat closed, so its batch
                 // goes, and the app hears how many entries were lost.
                 Effect::BatchClose(pane) => {

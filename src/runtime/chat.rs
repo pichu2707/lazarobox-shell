@@ -569,6 +569,12 @@ tokio::task_local! {
     pub(crate) static GUARD: SessionGuard;
 }
 
+/// Runs `turn` the way `Chats` does, with a fresh guard: for a caller that
+/// drives a runner directly (the integration tests).
+pub async fn with_fresh_guard<F: Future>(turn: F) -> F::Output {
+    GUARD.scope(SessionGuard::default(), turn).await
+}
+
 /// The guard of the running turn. A cloud turn without one still gets a
 /// throwaway vault, so nothing raw leaves, but its placeholders could never be
 /// restored: debug builds say so.
@@ -769,7 +775,7 @@ pub struct Chats {
     notes: HashMap<PaneId, (u64, ollama::Notes)>,
     waits: Arc<Waits>,
     /// The vault of each pane's conversation, made on its first turn. RAM
-    /// only: it goes with `reset_guard` and on quit.
+    /// only: it goes with `reset_guard`, `drop_guard` and on quit.
     guards: HashMap<PaneId, SessionGuard>,
     tooling: Option<Tooling>,
     /// The user's MCP servers, started per chat for a turn with tools on.
@@ -806,12 +812,19 @@ impl Chats {
         self.guards.entry(pane).or_default().clone()
     }
 
-    /// Starts `pane`'s conversation over: forgets every value of its vault,
-    /// in place so a run's workers forget them too, and says how many there
-    /// were. `None` when there were none, so the app has nothing to tell.
+    /// Starts `pane`'s conversation over with a new vault: a worker still
+    /// running keeps the old one, which goes with it, so it never writes
+    /// against the new numbering. Says how many values the old one held;
+    /// `None` when there were none, so the app has nothing to tell.
     pub fn reset_guard(&mut self, pane: PaneId) -> Option<usize> {
-        let held = guard::open(self.guards.get(&pane)?).take();
+        let held = guard::open(self.guards.get(&pane)?).len();
+        self.guards.insert(pane, SessionGuard::default());
         (held > 0).then_some(held)
+    }
+
+    /// The pane closed: its vault goes (a running worker keeps its own).
+    pub fn drop_guard(&mut self, pane: PaneId) {
+        self.guards.remove(&pane);
     }
 
     /// The live server state the runner's turns read: quitting stops the

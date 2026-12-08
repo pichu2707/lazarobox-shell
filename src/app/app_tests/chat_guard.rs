@@ -37,9 +37,14 @@ fn a_resume_that_is_refused_resets_nothing() {
 }
 
 #[test]
-fn closing_a_chat_pane_resets_its_guard() {
+fn closing_a_chat_pane_drops_its_guard() {
     let a = conversation();
-    assert_eq!(resets(&a.stop_effect(chat_id())), 1);
+    let effects = a.stop_effect(chat_id());
+    assert!(
+        effects.contains(&Effect::DropGuard(chat_id())),
+        "{effects:?}"
+    );
+    assert_eq!(resets(&effects), 0);
 }
 
 #[test]

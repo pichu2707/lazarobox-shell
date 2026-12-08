@@ -106,7 +106,10 @@ impl Ingress {
         if vault.is_empty() && self.answer.held.is_empty() && self.thinking.held.is_empty() {
             return vec![event];
         }
-        let whole = |text: &str| Restorer::default().push(vault, text);
+        let whole = |text: &str| {
+            let mut one = Restorer::default();
+            one.push(vault, text) + &one.flush()
+        };
         let mut out = Vec::new();
         let event = match event {
             StreamEvent::Delta(text) => match self.answer.push(vault, &text) {
@@ -241,6 +244,20 @@ mod tests {
             "D(hi )ReadingD(ana@example.com ok )T(think +34 600 123 456)D([PH)\
              N(note ana@example.com)I(notice ana@example.com)Done"
         );
+    }
+
+    #[test]
+    fn a_whole_text_event_never_loses_a_possible_placeholder_prefix() {
+        let v = vault();
+        let mut i = Ingress::default();
+        for text in ["see arr[", "check [ID", "[PHONE_1"] {
+            let out = deltas(i.event(&v, StreamEvent::NoteTaken(text.into())));
+            assert_eq!(out, format!("N({text})"));
+            let out = deltas(i.event(&v, StreamEvent::Notice(text.into())));
+            assert_eq!(out, format!("I({text})"));
+        }
+        let out = deltas(i.event(&v, StreamEvent::NoteTaken("a [EMAIL_1]".into())));
+        assert_eq!(out, "N(a ana@example.com)");
     }
 
     #[test]

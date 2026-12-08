@@ -668,6 +668,8 @@ pub enum Effect {
     /// personal data placeholders is cleared. The runtime answers with one
     /// `AppEvent::GuardReset` when the vault held values, none otherwise.
     ResetGuard(PaneId),
+    /// Chat `pane` closed: its vault is dropped, with no word to the app.
+    DropGuard(PaneId),
     /// Resolve and judge a folder of chat `pane` (chat-folder): the runtime
     /// answers with one `AppEvent::FolderProbed`.
     ProbeFolder {
@@ -3878,7 +3880,7 @@ impl App {
         // A cancel keeps a batch as an orphan; a close discards it.
         let mut effects = Self::stop_chat(id, session);
         effects.push(Effect::BatchClose(id));
-        effects.push(Effect::ResetGuard(id));
+        effects.push(Effect::DropGuard(id));
         effects
     }
 
@@ -9843,7 +9845,7 @@ mod app_tests {
                     Effect::ResizePty(PaneId::FIRST, sized(24, 80)),
                     Effect::ChatCancel(chat_id()),
                     Effect::BatchClose(chat_id()),
-                    Effect::ResetGuard(chat_id()),
+                    Effect::DropGuard(chat_id()),
                 ]
             );
             assert_eq!(a.focused(), PaneId::FIRST);

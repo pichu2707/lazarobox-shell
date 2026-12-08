@@ -168,6 +168,44 @@ async fn the_reset_of_a_guard_says_how_many_values_it_held_and_numbering_restart
     );
 }
 
+// A worker that holds the old guard keeps the old numbering: the reset gives
+// the pane a new vault instead of emptying the shared one.
+#[test]
+fn a_reset_gives_the_pane_a_new_vault_and_old_holders_keep_theirs() {
+    let (tx, _rx) = mpsc::channel(APP_CHANNEL);
+    let mut chats = Chats::new(scripted(vec![]), tx);
+    let old = chats.guard_of(pane(1));
+    let first = old.lock().unwrap().placeholder(PiiKind::Email, "a@x.com");
+    assert_eq!(first, "[EMAIL_1]");
+    assert_eq!(chats.reset_guard(pane(1)), Some(1));
+    let new = chats.guard_of(pane(1));
+    assert!(!Arc::ptr_eq(&old, &new));
+    assert_eq!(new.lock().unwrap().len(), 0);
+    assert_eq!(
+        old.lock().unwrap().value(PiiKind::Email, 1),
+        Some("a@x.com")
+    );
+    assert_eq!(
+        new.lock().unwrap().placeholder(PiiKind::Email, "b@x.com"),
+        "[EMAIL_1]"
+    );
+    assert_eq!(old.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn closing_a_pane_drops_its_guard() {
+    let (tx, _rx) = mpsc::channel(APP_CHANNEL);
+    let mut chats = Chats::new(scripted(vec![]), tx);
+    let held = chats.guard_of(pane(1));
+    chats.guard_of(pane(2));
+    chats.drop_guard(pane(1));
+    assert!(!Arc::ptr_eq(&held, &chats.guard_of(pane(1))));
+    assert_eq!(chats.guards.len(), 2);
+    chats.drop_guard(pane(1));
+    chats.drop_guard(pane(2));
+    assert!(chats.guards.is_empty());
+}
+
 // The map of values lives in RAM only: nothing printed, logged or sent holds it.
 #[test]
 fn nothing_a_guard_prints_or_sends_holds_a_value() {

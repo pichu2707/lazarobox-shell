@@ -87,7 +87,7 @@ RED
 GREEN
 - [x] S2.11 `pii.rs`: `pub enum PiiKind`, `pub fn spans`; rebuild `mask` on `spans`.
 - [x] S2.12 `guard/vault.rs` (`Vault`, `SessionGuard = Arc<Mutex<Vault>>`, never held across `.await`) and `guard/restore.rs` (`Restorer`).
-- [x] S2.13 `Chats` guard map per pane (made on the first turn, empty until S4; a local turn never writes to it); `GUARD` task-local in `in_session` (`chat.rs:553`); `Chats::reset_guard` clears in place so a run's workers forget too; cleared on pane close (`ResetGuard` in `stop_effect`) and dropped on quit (`shutdown`). The `TurnScope` field moves to S3 (I3 is its only reader; an unread field fails clippy).
+- [x] S2.13 `Chats` guard map per pane (made on the first turn, empty until S4; a local turn never writes to it); `GUARD` task-local in `in_session` (`chat.rs:553`); `Chats::reset_guard` swaps in a new vault (a running worker keeps the old one, so it never writes against the new numbering); dropped on pane close (`DropGuard` in `stop_effect`) and dropped on quit (`shutdown`). The `TurnScope` field moves to S3 (I3 is its only reader; an unread field fails clippy).
 - [x] S2.14 New `Effect::ResetGuard(pane)` in `src/app.rs`; emit at the three points of S2.8; handle in `runtime.rs` next to `EndToolSession` (`runtime.rs:2340`), answering the app with one event when `reset_guard` returned `Some`; the app pushes the System line.
 - [x] S2.15 I1 in `run_turn` (before `app.send`), I2 in `orchestra.rs` `drive` (`OrchScope.guard` carries the coordinator pane's vault to the workers); `egress` takes `&mut Vault` but writes nothing yet (vault stays empty).
 - [x] S2.16 Not user-visible (the vault is empty in production, so no line, no restore): no CHANGELOG entry and no README change; S4 carries both.
@@ -97,6 +97,7 @@ REFACTOR / gate
 - [x] S2.18 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
 
 ## Slice S3: tool arguments, forced approval (PR 4, base main after PR 3)
+Tool events (`ToolCall`/`ToolResult` summaries and the restore of tool arguments) are restored in S3, not S2: `Ingress` leaves them untouched until then.
 
 RED
 - [ ] S3.1 `guard/calls.rs` tests: `Call::map_text` visits every model-written string of every variant (paths, `content`, `old`/`new`, `command`, `RunCommand`/`External` JSON strings, commit messages, `Orchestra` briefs, `IssueDraft` fields) and returns the placeholder names replaced; unknown placeholder untouched.
