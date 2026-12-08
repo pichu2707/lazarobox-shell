@@ -452,7 +452,9 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
                     .await;
             }
             if report.full {
-                let _ = tx.send(StreamEvent::Notice(guard::FULL_NOTICE.into())).await;
+                let _ = tx
+                    .send(StreamEvent::Notice(guard::FULL_NOTICE.into()))
+                    .await;
             }
             match adapter.build(&request) {
                 Invocation::Http {

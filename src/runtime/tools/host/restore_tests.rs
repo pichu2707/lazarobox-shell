@@ -245,7 +245,11 @@ async fn a_note_with_a_known_placeholder_is_refused_with_an_error_and_a_notice()
     scope.approver = approver.clone();
     scope.families = FamilySet::LEGACY.with(Family::Memory);
     scope.guard = filled();
-    let out = w.host.dispatch(scope).call(note("mail [EMAIL_1] about it")).await;
+    let out = w
+        .host
+        .dispatch(scope)
+        .call(note("mail [EMAIL_1] about it"))
+        .await;
     let why = "memory note refused: it holds a personal data placeholder ([EMAIL_1]) that \
                means nothing in another conversation; write the note without personal data";
     assert!(out.is_error, "{out:?}");
@@ -253,7 +257,8 @@ async fn a_note_with_a_known_placeholder_is_refused_with_an_error_and_a_notice()
     assert!(approver.asked.lock().unwrap().is_empty());
     let seen = events(&mut rx);
     assert!(
-        seen.iter().any(|e| matches!(e, StreamEvent::Notice(n) if n == why)),
+        seen.iter()
+            .any(|e| matches!(e, StreamEvent::Notice(n) if n == why)),
         "{seen:?}"
     );
 }
@@ -269,7 +274,9 @@ async fn a_note_without_a_known_placeholder_or_on_a_local_turn_goes_to_the_app()
         (Locality::Local, "mail [EMAIL_1]"),
     ] {
         let approver = Scripted::new(Decision::Sent);
-        noting(&w, locality, approver.clone()).call(note(text)).await;
+        noting(&w, locality, approver.clone())
+            .call(note(text))
+            .await;
         assert!(
             matches!(approver.asked.lock().unwrap().as_slice(), [ApprovalAsk::MemoryNote(n)] if n.text == text),
             "{text}"

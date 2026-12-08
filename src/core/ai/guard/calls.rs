@@ -219,8 +219,14 @@ mod tests {
         assert!(named(note("a", "write to [EMAIL_1]", &[])));
         assert!(named(note("[EMAIL_1]", "plain", &[])));
         assert!(named(note("a", "plain", &["x", "[EMAIL_1]"])));
-        assert_eq!(note_placeholder(&note("a", "[EMAIL_9] [REDACTED]", &[]), &v), None);
-        assert_eq!(note_placeholder(&note("a", "[EMAIL_1]", &[]), &Vault::default()), None);
+        assert_eq!(
+            note_placeholder(&note("a", "[EMAIL_9] [REDACTED]", &[]), &v),
+            None
+        );
+        assert_eq!(
+            note_placeholder(&note("a", "[EMAIL_1]", &[]), &Vault::default()),
+            None
+        );
         let write = Call::WriteFile {
             path: "p".into(),
             content: "[EMAIL_1]".into(),

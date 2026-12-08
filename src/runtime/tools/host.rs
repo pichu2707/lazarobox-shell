@@ -452,8 +452,7 @@ const NOT_COMMAND: &str = "that call is not a command";
 const NO_PANES: &str = "the panes cannot be listed now";
 const NO_SCREEN: &str = "the screen cannot be sent now";
 /// A call with restored personal data had no ask to show: nothing runs.
-const NOTE_REFUSED_HEAD: &str =
-    "memory note refused: it holds a personal data placeholder";
+const NOTE_REFUSED_HEAD: &str = "memory note refused: it holds a personal data placeholder";
 const NOTE_REFUSED_TAIL: &str =
     "that means nothing in another conversation; write the note without personal data";
 const NO_ASK: &str = "personal data cannot be sent without your approval";

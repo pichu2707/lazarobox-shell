@@ -25,7 +25,14 @@ async fn a_worker_turn_is_restored_before_the_transcript_and_the_report() {
             let _ = tx.send(event).await;
         }
     });
-    let reported = drive(adapter, rx, ("claude", None), (&trace, &route, &guard), true).await;
+    let reported = drive(
+        adapter,
+        rx,
+        ("claude", None),
+        (&trace, &route, &guard),
+        true,
+    )
+    .await;
     let [WorkerEvent::Done { text }] = reported.as_slice() else {
         panic!("one Done, got {reported:?}");
     };
@@ -67,7 +74,14 @@ async fn a_local_worker_turn_is_not_restored() {
             let _ = tx.send(event).await;
         }
     });
-    let reported = drive(adapter, rx, ("ollama", None), (&trace, &route, &guard), false).await;
+    let reported = drive(
+        adapter,
+        rx,
+        ("ollama", None),
+        (&trace, &route, &guard),
+        false,
+    )
+    .await;
     let [WorkerEvent::Done { text }] = reported.as_slice() else {
         panic!("one Done, got {reported:?}");
     };
