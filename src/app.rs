@@ -1324,6 +1324,9 @@ pub struct App {
     /// Config writes of an accepted notice still unanswered: their results
     /// are the notice's, never the menu's (they come back in order).
     orch_saves: usize,
+    /// A turn adopted a local model and its config write is in flight: a
+    /// failure is shown even with no menu open.
+    adopt_save: bool,
     /// Why no server can be offered (no usable `engram` on the PATH), as the
     /// worker said once: it names the cause of every `engram is not running`.
     no_server: Option<Reason>,
@@ -1447,6 +1450,7 @@ impl App {
             star: star::StarPrompt::default(),
             orch_notice: None,
             orch_saves: 0,
+            adopt_save: false,
             no_server: None,
             history: false,
             download: None,
@@ -2386,6 +2390,7 @@ impl App {
             }
             // Results of a save are stale when the menu is gone.
             AppEvent::ConfigSaved if self.menu.is_some() => {
+                self.adopt_save = false;
                 self.dirty = true;
                 // Where the file is, so the user can find it; a notice from
                 // the save itself (the managed start) replaces it.
@@ -2396,13 +2401,21 @@ impl App {
                 self.close_menu(Outcome::Saved)
             }
             AppEvent::ConfigSaveFailed(message) => {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.set_error(message);
-                    self.dirty = true;
+                let adopted = std::mem::take(&mut self.adopt_save);
+                match self.menu.as_mut() {
+                    Some(menu) => menu.set_error(message),
+                    // A turn that adopted a local model saved with no menu
+                    // open: the failure is never silent.
+                    None if adopted => self.notice = Some(message),
+                    None => return Vec::new(),
                 }
+                self.dirty = true;
                 Vec::new()
             }
-            AppEvent::ConfigSaved => Vec::new(),
+            AppEvent::ConfigSaved => {
+                self.adopt_save = false;
+                Vec::new()
+            }
             // Even an empty (failed) result ends the run, so the triggers re-arm.
             AppEvent::EnginesDetected(detection) => {
                 if let Some(menu) = self.menu.as_mut() {

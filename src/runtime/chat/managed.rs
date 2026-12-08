@@ -5,7 +5,13 @@
 //!
 //! - Nothing starts on config load or on detection. Only a chat turn whose
 //!   engine is llamacpp, or a menu save that turns it on, starts it, at most
-//!   one at a time.
+//!   one at a time. A turn on an unmanaged llamacpp (installed, stopped) whose
+//!   selected model names exactly one local GGUF (its full path, or its file
+//!   stem; a split model by its first part) turns it on as a menu pick would:
+//!   `managed = true` and the model path are saved, the status line says
+//!   `starting llama-server with <file>…`, and the message goes once it is
+//!   ready. Several matches, or none, start nothing: the chat says to pick a
+//!   model in the menu.
 //! - The program is `llama-server`, looked up in the login `PATH` lazarobox
 //!   gives its tools (absolute entries only, never the current folder) and run
 //!   by that absolute path with that `PATH`, one argv element per argument:

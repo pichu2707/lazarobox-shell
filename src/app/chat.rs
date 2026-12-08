@@ -7,7 +7,7 @@ use crate::core::ai::chat::{
     SendOutcome,
     adapters::tools_reserve_tokens,
     composer::COMPOSER_CAP,
-    engine::{Availability, Tools, availability, tools_for},
+    engine::{Availability, Tools, adoptable_gguf, availability, tools_for},
     folder::{Command, Purpose, parse_command},
     guidance::guidance,
     memory::MemBadge,
@@ -17,6 +17,7 @@ use crate::core::ai::chat::{
     yank,
 };
 use crate::core::ai::{config::ToolToggle, orchestra::event::Continuation, window::ollama_num_ctx};
+use crate::core::menu::managed_edits;
 
 /// What the last store answer said about the local day: the status segment's
 /// figures. They come from the store thread, so drawing never reads SQLite.
@@ -728,8 +729,11 @@ impl App {
                 }
                 self.offer_tools(id, &mut request);
                 self.hide_server_offer(id);
+                // A selected model that names one local GGUF: the config
+                // keeps it and the server starts, before the engine is asked.
+                let mut effects = self.adopt_local_gguf(availability);
                 // The conversation is saved before the engine starts.
-                let mut effects = self.store_effects(id);
+                effects.extend(self.store_effects(id));
                 effects.extend(self.stop_digests_on(id, &request.engine));
                 let effect = self.turn_effect(id, turn, *request, attach);
                 self.arm_feedback_hint(id, turn, &effect);
@@ -738,6 +742,32 @@ impl App {
             }
             SendOutcome::Refused => Vec::new(),
         }
+    }
+
+    /// A turn on an unmanaged llamacpp whose selected model names exactly one
+    /// local GGUF adopts it as a menu pick would: the config keeps
+    /// `managed = true` and the model, the server starts, and the notice says
+    /// so. Nothing otherwise.
+    fn adopt_local_gguf(&mut self, availability: &Availability) -> Vec<Effect> {
+        let Availability::Ready {
+            engine,
+            model: Some(model),
+        } = availability
+        else {
+            return Vec::new();
+        };
+        let adoptable = self.engines.as_ref().filter(|_| engine == "llamacpp");
+        let Some(file) = adoptable.and_then(|d| adoptable_gguf(&self.ai, d, model)) else {
+            return Vec::new();
+        };
+        self.ai.manage(file);
+        self.adopt_save = true;
+        let Some(server) = self.ai.managed().cloned() else {
+            return Vec::new();
+        };
+        let mut effects = vec![Effect::SaveConfig(managed_edits(&server).into())];
+        effects.extend(self.start_managed(None));
+        effects
     }
 
     /// The first detection or a conversation's prompt arrived: the sends that

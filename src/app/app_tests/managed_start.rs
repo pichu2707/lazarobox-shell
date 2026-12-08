@@ -158,3 +158,120 @@ fn a_save_that_changes_the_idle_time_hands_it_to_the_runtime() {
     let same = a.ai.clone();
     assert_eq!(idles(&save(&mut a, same)), Vec::<&Effect>::new());
 }
+
+// Owner decision 2026-12-08: a turn whose selected llamacpp model names one
+// local GGUF adopts it as the managed server, as a menu pick would.
+mod adopt {
+    use super::*;
+    use crate::core::ai::{
+        EngineState, Status,
+        config::{Assignment, Task},
+    };
+
+    fn llamacpp(model: &str) -> AiConfig {
+        let mut ai = AiConfig::default();
+        ai.set(
+            Task::Chat,
+            Assignment {
+                engine: Some("llamacpp".into()),
+                model: Some(model.into()),
+            },
+        );
+        ai.set_usage(crate::core::ai::config::UsageConfig::without_line());
+        ai
+    }
+
+    fn stopped(local: &[&str]) -> Detection {
+        Detection {
+            engines: vec![EngineState {
+                binary: None,
+                id: "llamacpp",
+                status: Status::NotRunning,
+                models: Vec::new(),
+                version: None,
+                model_labels: Vec::new(),
+                diagnostics: Default::default(),
+            }],
+            local_models: local.iter().map(PathBuf::from).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn chat_on(model: &str, local: &[&str]) -> App {
+        let mut a = launched(80, 25).with_ai(llamacpp(model));
+        a.update(AppEvent::EnginesDetected(stopped(local)));
+        press(&mut a, "c");
+        a.update(super::super::orchestra_send::prompt_ready(
+            super::super::chat_live::chat_id(),
+        ));
+        a
+    }
+
+    #[test]
+    fn one_matching_gguf_is_adopted_saved_started_and_the_message_goes() {
+        let mut a = chat_on("q", &["/m/q.gguf", "/m/other.gguf"]);
+        let effects = super::super::chat_live::ask(&mut a, "hi");
+        let [Effect::SaveConfig(edits), start, Effect::ChatSend { .. }] = effects.as_slice() else {
+            panic!("expected save, start, send: {effects:?}");
+        };
+        let saved: Vec<_> = edits
+            .iter()
+            .map(|e| (e.table, e.key, e.value.as_ref()))
+            .collect();
+        assert_eq!(
+            saved,
+            [
+                ("ai.servers.llamacpp", "managed", "true"),
+                ("ai.servers.llamacpp", "model", "/m/q.gguf"),
+            ]
+        );
+        assert_eq!(
+            start,
+            &Effect::StartManaged {
+                model: PathBuf::from("/m/q.gguf"),
+                port: MANAGED_PORT,
+            }
+        );
+        assert_eq!(a.notice(), Some("starting llama-server with q.gguf…"));
+        assert_eq!(
+            a.ai.managed(),
+            Some(&ManagedServer {
+                model: PathBuf::from("/m/q.gguf")
+            })
+        );
+        let ready = a.update(AppEvent::ManagedStarted(Ok(())));
+        assert_eq!(ready, vec![Effect::RedetectEngines]);
+        assert_eq!(a.notice(), Some("llama-server is ready"));
+    }
+
+    #[test]
+    fn a_second_turn_starts_nothing_again() {
+        let mut a = chat_on("q", &["/m/q.gguf"]);
+        let first = super::super::chat_live::ask(&mut a, "hi");
+        let Some(Effect::ChatSend { turn, .. }) = first.last() else {
+            panic!("{first:?}");
+        };
+        a.update(super::super::chat_live::finish(*turn));
+        let second = super::super::chat_live::ask(&mut a, "again");
+        assert_eq!(starts(&second), Vec::<&Effect>::new());
+        assert!(matches!(second.as_slice(), [Effect::ChatSend { .. }]));
+    }
+
+    #[test]
+    fn several_matches_start_nothing_and_say_what_to_do() {
+        let mut a = chat_on("q", &["/a/q.gguf", "/b/q.gguf"]);
+        let effects = super::super::chat_live::ask(&mut a, "hi");
+        assert_eq!(effects, vec![]);
+        assert_eq!(a.ai.managed(), None);
+        let text = a.chat_guidance(super::super::chat_live::chat_id()).unwrap();
+        assert!(text.contains("llama-server is not running"), "{text}");
+    }
+
+    #[test]
+    fn a_failed_config_write_is_shown_not_swallowed() {
+        let mut a = chat_on("q", &["/m/q.gguf"]);
+        super::super::chat_live::ask(&mut a, "hi");
+        a.update(AppEvent::ConfigSaveFailed("save failed: disk full".into()));
+        assert_eq!(a.notice(), Some("save failed: disk full"));
+    }
+}
