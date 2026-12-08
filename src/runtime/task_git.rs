@@ -1,11 +1,12 @@
-//! The git work of the task board (task-board S2): a task's worktree. Each
-//! command runs on its own thread and answers once; the UI thread never waits
-//! for git, and a git that does not finish is killed.
+//! The git work of the task board (task-board S2): a task's worktree and the
+//! sizes of the worktrees. Each command runs on its own thread and answers
+//! once; the UI thread never waits for git or the disk.
 
 use std::{
     ffi::OsString,
     fs,
     io::Read,
+    os::unix::fs::MetadataExt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -16,8 +17,14 @@ use std::{
 use super::workspace;
 use crate::core::tasks::{
     TaskId,
-    launch::{self, TaskGitCmd, TaskGitReply, base_ref, branch_name, validate, worktree_path},
+    launch::{
+        self, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, validate, worktree_path,
+    },
 };
+
+/// The longest a `Sizes` command counts, all its folders together; a bigger
+/// tree answers `at least`.
+const SIZE_CAP: Duration = Duration::from_secs(5);
 
 /// The git variables that would send git to another repo than `-C` names.
 const GIT_ENV: [&str; 10] = [
@@ -69,7 +76,7 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
 
 fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
-        TaskGitCmd::Add { seq, .. } => *seq,
+        TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
     }
 }
 
@@ -107,6 +114,10 @@ enum Fail {
 
 fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
     match cmd {
+        TaskGitCmd::Sizes { seq, paths } => TaskGitReply::Sizes {
+            seq,
+            sizes: sizes_of(&paths, Instant::now() + SIZE_CAP),
+        },
         TaskGitCmd::Add {
             seq,
             cwd,
@@ -124,6 +135,54 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             Err(reason) => failed(seq, &reason),
         },
     }
+}
+
+/// The size of each folder, all counted before `end`; a path that is not
+/// absolute or has `..` is never read.
+fn sizes_of(paths: &[String], end: Instant) -> Vec<(String, Size)> {
+    let size = |p: &str| {
+        let path = Path::new(p);
+        let plain = path.is_absolute() && !path.components().any(|c| c.as_os_str() == "..");
+        if plain {
+            dir_size(path, end)
+        } else {
+            Size::Unknown
+        }
+    };
+    paths.iter().map(|p| (p.clone(), size(p))).collect()
+}
+
+/// The disk the tree under `path` takes (blocks, not lengths), symlinks
+/// counted as themselves and never followed, other filesystems left out.
+/// `at least` past `end`, which is read every 256 entries.
+fn dir_size(path: &Path, end: Instant) -> Size {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Size::Unknown;
+    };
+    let (root, mut seen) = (meta.dev(), 0u32);
+    let (mut total, mut todo) = (meta.blocks() * 512, vec![path.to_owned()]);
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if seen % 256 == 0 && Instant::now() >= end {
+                return Size::AtLeast(total);
+            }
+            seen += 1;
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.dev() != root {
+                continue;
+            }
+            total += meta.blocks() * 512;
+            if meta.is_dir() {
+                todo.push(entry.path());
+            }
+        }
+    }
+    Size::Bytes(total)
 }
 
 /// The text of `pipe`, read on its own thread so a full pipe never stops git.
@@ -303,7 +362,7 @@ fn add(
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
+    use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
 
@@ -498,6 +557,33 @@ mod tests {
         assert!(!repo.parent().unwrap().join("app-task-7-a").exists());
     }
 
+    #[test]
+    fn sizes_no_follow_symlinks() {
+        let (_dir, repo) = rig();
+        let big = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        fs::write(big.path().join("big"), vec![1u8; 1 << 20]).unwrap();
+        let tree = repo.parent().unwrap().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("small"), vec![1u8; 4096]).unwrap();
+        symlink(big.path(), tree.join("out")).unwrap();
+        let Size::Bytes(n) = dir_size(&tree, soon()) else {
+            panic!("not counted");
+        };
+        assert!((4096..(1 << 19)).contains(&n), "{n}");
+        assert_eq!(dir_size(&tree.join("missing"), soon()), Size::Unknown);
+    }
+
+    #[test]
+    fn sizes_cap_5s_at_least() {
+        let (_dir, repo) = rig();
+        assert!(matches!(dir_size(&repo, Instant::now()), Size::AtLeast(_)));
+        assert_eq!(SIZE_CAP, Duration::from_secs(5));
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
     /// A `git` that sleeps for `worktree` (or for everything) and is the real
     /// one otherwise.
     fn slow_git(dir: &Path, all: bool, query: u64, add: u64) -> Git {
@@ -541,5 +627,63 @@ mod tests {
         }
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-C", "/srv/app", "status"]);
+    }
+
+    #[test]
+    fn sizes_share_one_deadline_across_paths() {
+        let (_dir, repo) = rig();
+        let path = repo.to_string_lossy().into_owned();
+        let sizes = sizes_of(&[path.clone(), path], Instant::now());
+        assert!(sizes.iter().all(|(_, s)| matches!(s, Size::AtLeast(_))));
+    }
+
+    #[test]
+    fn sizes_check_the_clock_inside_a_big_folder() {
+        let (_dir, repo) = rig();
+        let tree = repo.parent().unwrap().join("wide");
+        fs::create_dir(&tree).unwrap();
+        for n in 0..600 {
+            fs::write(tree.join(n.to_string()), "x").unwrap();
+        }
+        let Size::AtLeast(n) = dir_size(&tree, Instant::now()) else {
+            panic!("not cut");
+        };
+        assert!(n < 600 * 4096, "{n}");
+    }
+
+    #[test]
+    fn sizes_stay_on_the_filesystem_of_the_worktree() {
+        // `/dev/shm` is a mount inside `/dev`: its bytes are not the tree's.
+        let shm = Path::new("/dev/shm");
+        let (Ok(dev), Ok(inner)) = (fs::metadata("/dev"), fs::metadata(shm)) else {
+            return;
+        };
+        if dev.dev() == inner.dev() {
+            return;
+        }
+        let Ok(big) = tempfile::tempdir_in(shm) else {
+            return;
+        };
+        fs::write(big.path().join("big"), vec![1u8; 8 << 20]).unwrap();
+        let Size::Bytes(n) = dir_size(Path::new("/dev"), soon()) else {
+            panic!("not counted");
+        };
+        assert!(n < (4 << 20), "{n}");
+    }
+
+    #[test]
+    fn sizes_answer_with_the_paths_asked() {
+        let (_dir, repo) = rig();
+        let path = repo.to_string_lossy().into_owned();
+        let cmd = TaskGitCmd::Sizes {
+            seq: 9,
+            paths: vec![path.clone(), "rel/../x".to_owned()],
+        };
+        let TaskGitReply::Sizes { seq, sizes } = handle(&Git::default(), cmd) else {
+            panic!("no sizes");
+        };
+        assert_eq!(seq, 9);
+        assert!(matches!(sizes[0], (ref p, Size::Bytes(_)) if *p == path));
+        assert_eq!(sizes[1], ("rel/../x".to_owned(), Size::Unknown));
     }
 }
