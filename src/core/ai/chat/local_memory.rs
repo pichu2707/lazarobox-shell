@@ -25,6 +25,9 @@ use crate::core::ai::memory::{
     },
 };
 
+/// The line after a reload changed the notes a trust question was about.
+const TRUST_CHANGED_LINE: &str = "memory: the notes from others changed; press t again";
+
 /// The nonce of the load and what the last turn injected.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct LocalMemory {
@@ -122,8 +125,10 @@ impl ChatState {
         });
         if let Some((selected, index, deleting, carry)) = kept {
             self.open_memory_panel(now);
-            if let Some(view) = self.memory_panel.as_mut() {
-                view.restore(selected.as_deref(), index, deleting, carry);
+            let dropped = (self.memory_panel.as_mut())
+                .is_some_and(|view| view.restore(selected.as_deref(), index, deleting, carry));
+            if dropped {
+                self.push_system(TRUST_CHANGED_LINE);
             }
         }
     }

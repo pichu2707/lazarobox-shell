@@ -1633,17 +1633,34 @@ fn trusted_rows_read_other_and_a_stop_returns_them_to_the_unused_list() {
 }
 
 #[test]
-fn a_yes_with_no_notes_left_to_trust_does_nothing_and_says_so() {
+fn a_reload_with_other_notes_drops_the_question_says_so_and_y_trusts_nothing() {
     let mut a = asked();
     ask_why(&mut a, "/memory");
     key_of(&mut a, KeyCode::Char('t'));
-    // Another chat's answer trusted them all while the question was open.
-    a.update(trusted_reply(true, two_strangers()));
-    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
-    assert_eq!(
-        systems(&a).last().map(String::as_str),
-        Some("memory: no notes from others to trust")
+    let mut three = two_strangers();
+    three.push(teammate("n-t3", "a note that came with the pull"));
+    a.update(load_asking(chat_id(), three, None));
+    assert_eq!(panel(&a).and_then(|v| v.confirm_prompt(120)), None);
+    assert!(
+        systems(&a).contains(&"memory: the notes from others changed; press t again".to_owned())
     );
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
+    // Asked again, the question is about the three now.
+    key_of(&mut a, KeyCode::Char('t'));
+    let LocalCmd::Trust { notes, .. } = &local_cmds(&key_of(&mut a, KeyCode::Char('y')))[0] else {
+        panic!("not a trust command");
+    };
+    assert_eq!(notes.len(), 3);
+}
+
+#[test]
+fn a_question_is_dropped_when_another_pane_answered_and_nothing_is_left_to_trust() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    key_of(&mut a, KeyCode::Char('t'));
+    a.update(trusted_reply(true, two_strangers()));
+    assert_eq!(panel(&a).and_then(|v| v.confirm_prompt(120)), None);
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
 }
 
 #[test]

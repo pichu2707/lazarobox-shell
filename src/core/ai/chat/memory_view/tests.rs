@@ -737,12 +737,18 @@ fn t_asks_about_the_notes_not_used_and_y_trusts_n_declines_and_anything_else_kee
         view.confirm_prompt(120).as_deref(),
         Some("trust these 2 notes from others? y trusts, n declines, any other key leaves it")
     );
-    assert_eq!(view.on_key(&char_key('y')), MemoryKey::Trust(true));
+    assert_eq!(
+        view.on_key(&char_key('y')),
+        MemoryKey::Trust {
+            answer: true,
+            ids: vec!["n-u0".into(), "n-u1".into()]
+        }
+    );
     assert_eq!(
         ask(1).confirm_prompt(120).unwrap().split('?').next(),
         Some("trust this note from others")
     );
-    assert_eq!(ask(2).on_key(&char_key('n')), MemoryKey::Trust(false));
+    assert_eq!(ask(2).on_key(&char_key('n')), declined());
     let mut view = ask(2);
     assert_eq!(view.on_key(&key(KeyCode::Esc)), MemoryKey::TrustKept);
     assert_eq!(view.confirm_prompt(120), None, "the question is over");
@@ -760,7 +766,7 @@ fn t_with_trusted_notes_and_none_waiting_asks_to_stop_using_them() {
         ask().confirm_prompt(120).as_deref(),
         Some("stop using notes from others? y stops, any other key keeps")
     );
-    assert_eq!(ask().on_key(&char_key('y')), MemoryKey::Trust(false));
+    assert_eq!(ask().on_key(&char_key('y')), declined());
     // `n` keeps them: nothing is declined by a question that only offers to stop.
     assert_eq!(ask().on_key(&char_key('n')), MemoryKey::TrustKept);
 }
@@ -781,4 +787,63 @@ fn the_question_survives_a_rebuilt_panel() {
     let mut rebuilt = MemoryView::new(&three(), None, NOW).with_unused(&unused(2), NOW);
     rebuilt.restore(None, 0, Vec::new(), carry);
     assert!(rebuilt.confirm_prompt(120).is_some());
+}
+
+fn declined() -> MemoryKey {
+    MemoryKey::Trust {
+        answer: false,
+        ids: Vec::new(),
+    }
+}
+
+fn asked_about(n: usize) -> MemoryView {
+    let mut view = MemoryView::new(&three(), None, NOW).with_unused(&unused(n), NOW);
+    view.on_key(&char_key('t'));
+    view
+}
+
+#[test]
+fn a_reload_that_changes_the_notes_listed_drops_the_question_and_y_trusts_nothing() {
+    let old = asked_about(2);
+    let mut rebuilt = MemoryView::new(&three(), None, NOW).with_unused(&unused(3), NOW);
+    assert!(rebuilt.restore(None, 0, Vec::new(), old.carry()), "dropped");
+    assert_eq!(rebuilt.confirm_prompt(120), None);
+    assert_eq!(rebuilt.on_key(&char_key('y')), MemoryKey::Handled);
+}
+
+#[test]
+fn a_reload_with_the_same_notes_keeps_the_question_and_y_trusts_the_recorded_set() {
+    let old = asked_about(2);
+    let mut rebuilt = MemoryView::new(&three(), None, NOW).with_unused(&unused(2), NOW);
+    assert!(!rebuilt.restore(None, 0, Vec::new(), old.carry()));
+    assert!(rebuilt.confirm_prompt(120).is_some());
+    let MemoryKey::Trust { ids, .. } = rebuilt.on_key(&char_key('y')) else {
+        panic!("not an answer");
+    };
+    assert_eq!(ids, ["n-u0", "n-u1"]);
+}
+
+#[test]
+fn a_note_that_changed_its_text_or_a_list_that_became_empty_drops_the_question() {
+    let mut changed = unused(2);
+    changed[1] = note("n-u1", ".", "decision", "their note, edited", 2);
+    let mut rebuilt = MemoryView::new(&three(), None, NOW).with_unused(&changed, NOW);
+    assert!(rebuilt.restore(None, 0, Vec::new(), asked_about(2).carry()));
+    let mut emptied = MemoryView::new(&three(), None, NOW);
+    assert!(emptied.restore(None, 0, Vec::new(), asked_about(2).carry()));
+    assert_eq!(emptied.confirm_prompt(120), None);
+}
+
+#[test]
+fn a_question_about_stopping_is_not_tied_to_the_unused_set() {
+    let notes = vec![trusted(note("n-b", ".", "decision", "theirs", 1))];
+    let mut ask = MemoryView::new(&notes, None, NOW);
+    ask.on_key(&char_key('t'));
+    let mut rebuilt = MemoryView::new(&notes, None, NOW).with_unused(&unused(1), NOW);
+    assert!(!rebuilt.restore(None, 0, Vec::new(), ask.carry()));
+    assert!(
+        rebuilt
+            .confirm_prompt(120)
+            .is_some_and(|p| p.starts_with("stop using"))
+    );
 }

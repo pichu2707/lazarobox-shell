@@ -67,14 +67,17 @@ fn user_note(chat: &mut ChatState, pane: PaneId, root: Root, text: &str) -> Opti
 }
 
 /// The command that remembers an answer about notes from others: a yes names
-/// the notes the chat holds back, as they were read.
-fn trust_cmd(chat: &ChatState, pane: PaneId, root: Root, answer: bool) -> LocalCmd {
+/// the notes that were shown (`ids`), as they were read.
+fn trust_cmd(chat: &ChatState, pane: PaneId, root: Root, answer: bool, ids: &[String]) -> LocalCmd {
     LocalCmd::Trust {
         pane,
         root,
         answer,
         notes: if answer {
-            chat.local_others().strangers.clone()
+            (chat.local_others().strangers.iter())
+                .filter(|n| ids.contains(&n.id))
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         },
@@ -208,12 +211,16 @@ impl App {
                 chat.push_system(TRUST_KEPT_LINE);
                 None
             }
-            (Some(MemoryKey::Trust(true)), Some(_)) if chat.local_others().strangers.is_empty() => {
-                chat.push_system(NO_STRANGERS_LINE);
-                None
+            (Some(MemoryKey::Trust { answer, ids }), Some(root)) => {
+                let cmd = trust_cmd(chat, id, root, answer, &ids);
+                if answer && matches!(&cmd, LocalCmd::Trust { notes, .. } if notes.is_empty()) {
+                    chat.push_system(NO_STRANGERS_LINE);
+                    None
+                } else {
+                    Some(cmd)
+                }
             }
-            (Some(MemoryKey::Trust(answer)), Some(root)) => Some(trust_cmd(chat, id, root, answer)),
-            (Some(MemoryKey::Trust(_)), None) => {
+            (Some(MemoryKey::Trust { .. }), None) => {
                 chat.push_system(NO_PROJECT_LINE);
                 None
             }

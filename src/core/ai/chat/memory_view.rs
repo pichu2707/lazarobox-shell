@@ -76,7 +76,16 @@ pub struct Carry {
     draft: Option<Composer>,
     confirm: Option<String>,
     confirm_clean: bool,
-    confirm_trust: Option<bool>,
+    confirm_trust: Option<TrustAsk>,
+}
+
+/// The question `t` asked: whether it offers to trust (and which notes, as
+/// shown) or to stop using the trusted ones.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TrustAsk {
+    trusting: bool,
+    /// `(id, text)` of the notes listed when `t` was pressed.
+    shown: Vec<(String, String)>,
 }
 
 /// What a key asks of the app.
@@ -102,7 +111,11 @@ pub enum MemoryKey {
     /// The user declined the cleanup.
     CleanupDeclined,
     /// The user answered the question about notes from others.
-    Trust(bool),
+    /// `ids` are the notes shown when the question was asked (none for a no).
+    Trust {
+        answer: bool,
+        ids: Vec<String>,
+    },
     /// The user left the question about notes from others unanswered.
     TrustKept,
 }
@@ -124,7 +137,7 @@ pub struct MemoryView {
     strangers: usize,
     /// `t` asked: `true` to trust the notes not used, `false` to stop using
     /// the trusted ones.
-    confirm_trust: Option<bool>,
+    confirm_trust: Option<TrustAsk>,
     /// Notes whose delete was sent and has not been answered.
     deleting: Vec<String>,
     /// What the list says when it has no row.
@@ -208,7 +221,7 @@ impl MemoryView {
             draft: self.draft.clone(),
             confirm: self.confirm.clone(),
             confirm_clean: self.confirm_clean,
-            confirm_trust: self.confirm_trust,
+            confirm_trust: self.confirm_trust.clone(),
         }
     }
 
@@ -220,18 +233,38 @@ impl MemoryView {
     /// Puts a rebuilt panel back where it was: on the note `id` when it is
     /// still listed, else on the row at `index` (the neighbour of a deleted
     /// note), kept inside the list.
-    pub fn restore(&mut self, id: Option<&str>, index: usize, deleting: Vec<String>, carry: Carry) {
+    /// Returns whether an open question about trusting was dropped because
+    /// the notes it was asked about are no longer the ones listed.
+    pub fn restore(
+        &mut self,
+        id: Option<&str>,
+        index: usize,
+        deleting: Vec<String>,
+        carry: Carry,
+    ) -> bool {
         self.selected = id
             .and_then(|id| self.rows.iter().position(|r| r.id == id))
             .unwrap_or_else(|| index.min(self.rows.len().saturating_sub(1)));
         self.deleting = deleting;
         self.draft = carry.draft;
         self.confirm_clean = carry.confirm_clean;
-        self.confirm_trust = carry.confirm_trust;
+        // A question to trust is about the notes that were listed when it was
+        // asked: if they are not the ones listed now, it is dropped.
+        let stale = (carry.confirm_trust.as_ref())
+            .is_some_and(|ask| ask.trusting && ask.shown != self.unused_set());
+        self.confirm_trust = carry.confirm_trust.filter(|_| !stale);
         // A question about a note that is gone has nothing to ask.
         self.confirm = carry
             .confirm
             .filter(|id| self.rows.iter().any(|r| r.id == *id));
+        stale
+    }
+
+    /// `(id, text)` of the notes listed as not used.
+    fn unused_set(&self) -> Vec<(String, String)> {
+        (self.rows.iter().filter(|r| r.unused))
+            .map(|r| (r.id.clone(), r.text.clone()))
+            .collect()
     }
 
     /// No delete is on its way any more (the thread failed as a whole).
@@ -247,18 +280,21 @@ impl MemoryView {
     /// The question of a pending delete in at most `width` columns, naming
     /// the note by the head of its text.
     pub fn confirm_prompt(&self, width: usize) -> Option<String> {
-        match self.confirm_trust {
-            Some(true) => {
+        match &self.confirm_trust {
+            Some(TrustAsk {
+                trusting: true,
+                shown,
+            }) => {
                 return Some(format!(
                     "trust {} from others? y trusts, n declines, any other key leaves it",
-                    if self.strangers == 1 {
+                    if shown.len() == 1 {
                         "this note".to_owned()
                     } else {
-                        format!("these {} notes", self.strangers)
+                        format!("these {} notes", shown.len())
                     }
                 ));
             }
-            Some(false) => {
+            Some(_) => {
                 return Some(
                     "stop using notes from others? y stops, any other key keeps".to_owned(),
                 );
@@ -437,11 +473,17 @@ impl MemoryView {
                 MemoryKey::CleanupDeclined
             };
         }
-        if let Some(trusting) = self.confirm_trust.take() {
+        if let Some(TrustAsk { trusting, shown }) = self.confirm_trust.take() {
             let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
             return match key.code {
-                KeyCode::Char('y') if plain => MemoryKey::Trust(trusting),
-                KeyCode::Char('n') if plain && trusting => MemoryKey::Trust(false),
+                KeyCode::Char('y') if plain => MemoryKey::Trust {
+                    answer: trusting,
+                    ids: shown.into_iter().map(|(id, _)| id).collect(),
+                },
+                KeyCode::Char('n') if plain && trusting => MemoryKey::Trust {
+                    answer: false,
+                    ids: Vec::new(),
+                },
                 _ => MemoryKey::TrustKept,
             };
         }
@@ -479,9 +521,17 @@ impl MemoryView {
             }
             KeyCode::Char('c') => self.draft = Some(Composer::with_cap(DRAFT_CAP)),
             KeyCode::Char('x') => self.confirm_clean = true,
-            KeyCode::Char('t') if self.strangers > 0 => self.confirm_trust = Some(true),
+            KeyCode::Char('t') if self.strangers > 0 => {
+                self.confirm_trust = Some(TrustAsk {
+                    trusting: true,
+                    shown: self.unused_set(),
+                });
+            }
             KeyCode::Char('t') if self.rows.iter().any(|r| r.other) => {
-                self.confirm_trust = Some(false);
+                self.confirm_trust = Some(TrustAsk {
+                    trusting: false,
+                    shown: Vec::new(),
+                });
             }
             KeyCode::Char('t') => self.note = Some(NO_OTHERS),
             KeyCode::Char('p' | 'd')
