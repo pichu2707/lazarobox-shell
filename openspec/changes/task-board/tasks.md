@@ -62,15 +62,15 @@ Shipped as two PRs: S1a (core, store) and S1a2 (IO, runtime save path).
 
 ## S1b: Read-only board (PR 2)
 
-- [ ] 2.1 RED `chat/folder_tests.rs`: `parse_tasks_exact`, `parse_tasks_args_refused`, `parse_tasks_case_sensitive`. GREEN: `Command::Tasks/TasksArgs`, dispatch in `src/app/chat.rs`.
-- [ ] 2.2 RED `core/prefix.rs`: `prefix_b_upper_opens_board`, `prefix_b_lower_unchanged`, `root_hint_unchanged_80_cols`. GREEN: `unhinted(act('B', ...))`.
-- [ ] 2.3 RED `core/tasks/tiles.rs`: `grid_80x24`, `grid_140x30`, `grid_1x1_no_panic`, `paging_clamps`, `column_order_by_state`.
-- [ ] 2.4 GREEN: geometry, paging, column rows.
-- [ ] 2.5 RED `src/app/app_tests/tasks.rs`: `open_from_prefix_no_writepty`, `open_from_composer_no_chatsend`, `load_failure_notice`, `readonly_notice_newer_file`, `empty_board_line`, `unbound_key_notice`, `held_key_once`, `paste_dropped`, `wheel_ignored`, `esc_closes_restores_focus`, `no_config_change`.
-- [ ] 2.6 GREEN: `InputMode::Tasks` ("TASKS") in `src/app.rs`, `src/ui/theme.rs`; `tasks: Option<Board>`; `src/app/tasks.rs`.
-- [ ] 2.7 RED/GREEN render `src/ui/components/task_board.rs`, drawn in `src/ui/mod.rs`: insta `board_80x24`, `board_140x30`, `board_tiny_1x1_no_panic`, `board_empty`, `footer_totals`.
-- [ ] 2.8 Route every `TasksReply` (`Failed`, `Conflict`, `ReadOnly`, gitignore outcome) to a visible notice before the board is reachable.
-- [ ] 2.8 Docs.
+- [x] 2.1 RED `chat/folder_tests.rs`: `parse_tasks_exact`, `parse_tasks_args_refused`, `parse_tasks_case_sensitive`. GREEN: `Command::Tasks/TasksArgs`, dispatch in `src/app/chat.rs`.
+- [x] 2.2 RED `core/prefix.rs`: `prefix_b_upper_opens_board`, `prefix_b_lower_unchanged`, `root_hint_unchanged_80_cols`. GREEN: `unhinted(act('B', ...))`.
+- [x] 2.3 RED `core/tasks/tiles.rs`: `grid_80x24`, `grid_140x30`, `grid_1x1_no_panic`, `paging_clamps`, `column_order_by_state`.
+- [x] 2.4 GREEN: geometry, paging, column rows.
+- [x] 2.5 RED `src/app/app_tests/tasks.rs`: `open_from_prefix_no_writepty`, `open_from_composer_no_chatsend`, `load_failure_notice`, `readonly_notice_newer_file`, `empty_board_line`, `unbound_key_notice`, `held_key_once`, `paste_dropped`, `wheel_ignored`, `esc_closes_restores_focus`, `no_config_change`.
+- [x] 2.6 GREEN: `InputMode::Tasks` ("TASKS") in `src/app.rs`, `src/ui/theme.rs`; `tasks: Option<Board>`; `src/app/tasks.rs`.
+- [x] 2.7 RED/GREEN render `src/ui/components/task_board.rs`, drawn in `src/ui/mod.rs`: insta `board_80x24`, `board_140x30`, `board_tiny_1x1_no_panic`, `board_empty`, `footer_totals`.
+- [x] 2.8 Route every `TasksReply` (`Failed`, `Conflict`, `ReadOnly`, gitignore outcome) to a visible notice before the board is reachable.
+- [x] 2.9 Docs.
 
 ## S1c: Edit tasks (PR 3)
 

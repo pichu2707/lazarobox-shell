@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **A read-only task board.** `/tasks` in the chat composer, or `Ctrl+Space` then `B`, opens a screen over the tab with the tasks of the repository (id, state, title), a footer with the totals and the keys, and `Esc` to close it. The tasks are read from `.lzr/tasks.json`; a missing repository, an unreadable file or one from a newer lazarobox is said in a notice and nothing is written. Creating and moving tasks, worktrees and agents come in later releases.
+
 ### Fixed
 
 - **`Ctrl+Space` `c` in a very narrow pane no longer does nothing in silence.** A chat (and a split) needs a pane of at least 21 columns (a split below needs 5 rows); in a smaller one the key opened nothing and showed nothing. It now shows a short notice with the size of the pane and what it needs: `chat: pane too narrow (20 cols, needs 21)`. Splits right and below say the same for their own minimum: `split: pane too narrow (… cols, needs 21)` and `split: pane too short (4 rows, needs 5)`.
