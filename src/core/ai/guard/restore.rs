@@ -3,6 +3,7 @@
 //! that may still become one.
 
 use super::Vault;
+use crate::core::ai::chat::engine::StreamEvent;
 use crate::core::ai::memory::local::pii::PiiKind;
 
 /// The most digits a placeholder number has.
@@ -90,9 +91,54 @@ impl Restorer {
     }
 }
 
+/// Restores the events of one turn on their way to the app (and to the
+/// ledger of a worker): the answer and the reasoning are two streams.
+#[derive(Default)]
+pub struct Ingress {
+    answer: Restorer,
+    thinking: Restorer,
+}
+
+impl Ingress {
+    /// `event` as it should reach the app, with the text a held tail
+    /// released before it. An empty vault changes nothing.
+    pub fn event(&mut self, vault: &Vault, event: StreamEvent) -> Vec<StreamEvent> {
+        if vault.is_empty() && self.answer.held.is_empty() && self.thinking.held.is_empty() {
+            return vec![event];
+        }
+        let whole = |text: &str| Restorer::default().push(vault, text);
+        let mut out = Vec::new();
+        let event = match event {
+            StreamEvent::Delta(text) => match self.answer.push(vault, &text) {
+                text if text.is_empty() => return out,
+                text => StreamEvent::Delta(text),
+            },
+            StreamEvent::ThinkingDelta(text) => match self.thinking.push(vault, &text) {
+                text if text.is_empty() => return out,
+                text => StreamEvent::ThinkingDelta(text),
+            },
+            // Not text of the turn: its idle clock and its slow warning.
+            StreamEvent::Slow | StreamEvent::Reading => event,
+            other => {
+                let (answer, thinking) = (self.answer.flush(), self.thinking.flush());
+                out.extend((!answer.is_empty()).then_some(StreamEvent::Delta(answer)));
+                out.extend((!thinking.is_empty()).then_some(StreamEvent::ThinkingDelta(thinking)));
+                match other {
+                    StreamEvent::NoteTaken(text) => StreamEvent::NoteTaken(whole(&text)),
+                    StreamEvent::Notice(text) => StreamEvent::Notice(whole(&text)),
+                    other => other,
+                }
+            }
+        };
+        out.push(event);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ai::chat::engine::Finish;
 
     fn vault() -> Vault {
         let mut v = Vault::default();
@@ -157,5 +203,53 @@ mod tests {
         assert_eq!(answer.push(&v, "a [EMAIL_"), "a ");
         assert_eq!(thinking.push(&v, "b [EMAIL_1]"), "b ana@example.com");
         assert_eq!(answer.push(&v, "1]"), "ana@example.com");
+    }
+
+    fn deltas(events: Vec<StreamEvent>) -> String {
+        events
+            .into_iter()
+            .map(|e| match e {
+                StreamEvent::Delta(t) => format!("D({t})"),
+                StreamEvent::ThinkingDelta(t) => format!("T({t})"),
+                StreamEvent::NoteTaken(t) => format!("N({t})"),
+                StreamEvent::Notice(t) => format!("I({t})"),
+                StreamEvent::Done(_) => "Done".into(),
+                StreamEvent::Reading => "Reading".into(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn events_are_restored_and_the_held_tail_goes_out_before_a_non_text_event() {
+        let v = vault();
+        let mut i = Ingress::default();
+        let mut out = String::new();
+        for e in [
+            StreamEvent::Delta("hi [EMAIL_".into()),
+            StreamEvent::Reading,
+            StreamEvent::Delta("1] ok [PH".into()),
+            StreamEvent::ThinkingDelta("think [PHONE_1]".into()),
+            StreamEvent::NoteTaken("note [EMAIL_1]".into()),
+            StreamEvent::Notice("notice [EMAIL_1]".into()),
+            StreamEvent::Done(Finish::Stop),
+        ] {
+            out += &deltas(i.event(&v, e));
+        }
+        assert_eq!(
+            out,
+            "D(hi )ReadingD(ana@example.com ok )T(think +34 600 123 456)D([PH)\
+             N(note ana@example.com)I(notice ana@example.com)Done"
+        );
+    }
+
+    #[test]
+    fn an_empty_vault_passes_every_event_through_untouched() {
+        let empty = Vault::default();
+        let mut i = Ingress::default();
+        let e = StreamEvent::Delta("see [EMAIL_".into());
+        assert_eq!(i.event(&empty, e.clone()), vec![e]);
+        let done = StreamEvent::Done(Finish::Stop);
+        assert_eq!(i.event(&empty, done.clone()), vec![done]);
     }
 }

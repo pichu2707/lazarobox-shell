@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::core::ai::memory::local::pii::PiiKind;
 
@@ -20,6 +20,12 @@ pub type SessionGuard = Arc<Mutex<Vault>>;
 pub struct Vault {
     by_key: HashMap<(PiiKind, String), usize>,
     values: [Vec<String>; 5],
+}
+
+/// The vault of `guard`. A poisoned lock still opens: the vault holds no
+/// invariant a panic could break.
+pub fn open(guard: &SessionGuard) -> MutexGuard<'_, Vault> {
+    guard.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl fmt::Debug for Vault {
@@ -53,6 +59,13 @@ impl Vault {
             }
         };
         format!("[{}_{n}]", kind.tag())
+    }
+
+    /// Forgets every value and says how many there were.
+    pub fn take(&mut self) -> usize {
+        let held = self.len();
+        *self = Self::default();
+        held
     }
 
     /// The value behind `[KIND_n]`, as first seen.

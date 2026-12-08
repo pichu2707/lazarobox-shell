@@ -1276,9 +1276,12 @@ fn every_adapter_builds_a_cloud_request_without_the_secret_and_a_local_one_untou
             content: format!("my key is {KEY}"),
         }];
         let adapter = adapter_for(engine).expect("an adapter");
-        let local = invocation_bytes(&adapter.build(&guard::egress(req.clone(), false).0));
+        let local = invocation_bytes(
+            &adapter.build(&guard::egress(req.clone(), &mut Default::default(), false).0),
+        );
         assert!(local.contains(KEY), "{engine} local: {local}");
-        let cloud = invocation_bytes(&adapter.build(&guard::egress(req, true).0));
+        let cloud =
+            invocation_bytes(&adapter.build(&guard::egress(req, &mut Default::default(), true).0));
         assert!(!cloud.contains("AAAAAAAA"), "{engine}: {cloud}");
         assert!(!cloud.contains("hunter2"), "{engine}: {cloud}");
         assert!(cloud.contains("[REDACTED]"), "{engine}: {cloud}");
