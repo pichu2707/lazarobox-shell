@@ -50,13 +50,13 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## S1a: Core and store (PR 1)
 
-- [ ] 1.1 Create `src/core/tasks/mod.rs`; check clippy shows no dead_code (as agent-overview 1.1).
-- [ ] 1.2 RED `core/tasks/mod.rs` tests: `slug_lowercases_and_dashes`, `slug_empty_falls_back`, `slug_capped`, `state_order_and_labels`, `task_id_from_next_id_never_reused`, `title_sanitized`.
-- [ ] 1.3 GREEN: `Task`, `TaskId(u32)`, `TaskState`, `slug`.
-- [ ] 1.4 RED `store.rs`: `codec_roundtrip`, `version_newer_is_readonly`, `broken_file_is_readonly_never_written`, `unknown_fields_kept`, `cas_conflict_returns_current`, `text_is_data_not_instructions`.
-- [ ] 1.5 GREEN: codec and CAS verdict.
-- [ ] 1.6 RED `runtime/memory_local.rs` (tempfile): `load_missing_is_empty`, `save_atomic_under_flock`, `stale_rev_conflict`, `gitignore_added_on_create`, `linked_worktree_uses_main_lzr`.
-- [ ] 1.7 GREEN: `LocalCmd::TasksLoad/TasksSave`, `LocalReply::Tasks` in `core/ai/memory/local/port.rs` and `runtime/memory_local.rs`.
+- [x] 1.1 Create `src/core/tasks/mod.rs`; check clippy shows no dead_code (as agent-overview 1.1).
+- [x] 1.2 RED `core/tasks/mod.rs` tests: `slug_lowercases_and_dashes`, `slug_empty_falls_back`, `slug_capped`, `state_order_and_labels`, `task_id_from_next_id_never_reused`, `title_sanitized`.
+- [x] 1.3 GREEN: `Task`, `TaskId(u32)`, `TaskState`, `slug`.
+- [x] 1.4 RED `store.rs`: `codec_roundtrip`, `version_newer_is_readonly`, `broken_file_is_readonly_never_written`, `unknown_fields_kept`, `cas_conflict_returns_current`, `text_is_data_not_instructions`.
+- [x] 1.5 GREEN: codec and CAS verdict.
+- [x] 1.6 RED `runtime/memory_local.rs` (tempfile): `load_missing_is_empty`, `save_atomic_under_flock`, `stale_rev_conflict`, `gitignore_added_on_create`, `linked_worktree_uses_main_lzr`.
+- [x] 1.7 GREEN: `LocalCmd::TasksLoad/TasksSave`, `LocalReply::Tasks` in `core/ai/memory/local/port.rs` and `runtime/memory_local.rs`.
 
 ## S1b: Read-only board (PR 2)
 
