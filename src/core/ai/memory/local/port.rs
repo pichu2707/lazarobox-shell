@@ -189,7 +189,7 @@ pub enum LocalReply {
         pane: PaneId,
         id: String,
         cut: bool,
-        /// Set only when this save created `.lzr/`.
+        /// Set only when this save wrote the file for the first time.
         gitignore: Option<GitignoreOutcome>,
         /// Something the save did on its own that the user should know.
         notice: Option<String>,
@@ -202,7 +202,7 @@ pub enum LocalReply {
         call: ModelCall,
         store: PathBuf,
         note: LocalNote,
-        /// Set only when this save created `.lzr/`.
+        /// Set only when this save wrote the file for the first time.
         gitignore: Option<GitignoreOutcome>,
         /// Something the save did on its own that the user should know.
         notice: Option<String>,
@@ -278,7 +278,7 @@ pub enum TasksReply {
     /// The file cannot be used: read-only, and it was not written.
     ReadOnly(ReadOnly),
     /// Written: the store with its new `rev`. `gitignore` is set only when
-    /// this save created `.lzr/`.
+    /// this save wrote the file for the first time.
     Saved {
         store: Store,
         gitignore: Option<GitignoreOutcome>,

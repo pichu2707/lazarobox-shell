@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use super::{
@@ -245,7 +245,7 @@ fn tasks_load(home: Option<&Path>, cwd: &str) -> TasksReply {
 /// read whole, or that is not a valid tasks file, is `ReadOnly`.
 fn read_tasks(path: &Path) -> Result<Store, ReadOnly> {
     match read_regular(path, store::FILE_CAP) {
-        Err(ReadError::Missing) => Ok(Store::empty()),
+        Err(ReadError::Missing) => Ok(Store::absent()),
         Err(_) => Err(ReadOnly::Unreadable),
         Ok(bytes) => store::decode(&bytes),
     }
@@ -265,27 +265,46 @@ fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
         if fs::symlink_metadata(&lzr).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(Failure::Io(".lzr is a link; refused".to_owned()));
         }
-        let created = !lzr.exists();
+        // With no `.lzr/` there is no file: a save that cannot write leaves
+        // nothing behind, not even the folder.
+        if !lzr.exists()
+            && let Err(reply) = verdict(store::commit(Store::absent(), mine.clone()))
+        {
+            return Ok(*reply);
+        }
         fs::create_dir_all(&lzr).map_err(|e| failure(&e, &root))?;
-        let _lock = lock(&lzr.join("tasks.lock")).map_err(|e| failure(&e, &lzr))?;
+        let _lock = lock(&lzr.join("tasks.lock")).map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => Failure::Io("tasks are locked by another process".to_owned()),
+            _ => failure(&e, &lzr),
+        })?;
+        let first = fs::symlink_metadata(&file).is_err();
         let disk = match read_tasks(&file) {
             Ok(disk) => disk,
             Err(why) => return Ok(TasksReply::ReadOnly(why)),
         };
-        match store::commit(disk, mine) {
-            Commit::Conflict(disk) => Ok(TasksReply::Conflict(disk)),
-            Commit::Refused(why) => Ok(TasksReply::Failed(Failure::Io(why))),
-            Commit::Saved(store) => {
-                write_atomic(&file, store::encode(&store).as_bytes(), 0o644)
-                    .map_err(|e| failure(&e, &lzr))?;
-                Ok(TasksReply::Saved {
-                    store,
-                    gitignore: created.then(|| gitignore::ensure(&root)),
-                })
-            }
-        }
+        let store = match verdict(store::commit(disk, mine)) {
+            Ok(store) => store,
+            Err(reply) => return Ok(*reply),
+        };
+        write_atomic(&file, store::encode(&store).as_bytes(), 0o644)
+            .map_err(|e| failure(&e, &lzr))?;
+        // Idempotent: asked on every first write, so an earlier attempt that
+        // left `.lzr/` behind never costs the entry.
+        Ok(TasksReply::Saved {
+            store,
+            gitignore: first.then(|| gitignore::ensure(&root)),
+        })
     };
     run().unwrap_or_else(TasksReply::Failed)
+}
+
+/// The store to write, or the reply for a verdict that writes nothing.
+fn verdict(commit: Commit) -> Result<Store, Box<TasksReply>> {
+    match commit {
+        Commit::Saved(store) => Ok(store),
+        Commit::Conflict(disk) => Err(Box::new(TasksReply::Conflict(disk))),
+        Commit::Refused(why) => Err(Box::new(TasksReply::Failed(Failure::Io(why)))),
+    }
 }
 
 /// The nonce of one load and whether it is weak: 16 bytes of `/dev/urandom`,
@@ -878,19 +897,40 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// How long a lock is waited for.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
 /// An exclusive lock on `path`, held until the returned file is dropped, so
-/// two lazarobox instances never interleave a ledger read-merge-write.
+/// two lazarobox instances never interleave a read-merge-write. The open
+/// never follows a link and refuses anything but a regular file; the wait is
+/// bounded: past [`LOCK_WAIT`] it is a `TimedOut` error.
 fn lock(path: &Path) -> io::Result<fs::File> {
     let file = OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    // SAFETY: the descriptor is open for as long as `file` lives. An
-    // interrupted wait is an error, shown like any other failed save.
-    match unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } {
-        0 => Ok(file),
-        _ => Err(io::Error::last_os_error()),
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the lock is not a regular file"));
+    }
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` lives.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) {
+            return Err(error);
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "locked by another process",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -2769,6 +2809,106 @@ mod tests {
                 TasksReply::ReadOnly(ReadOnly::Newer)
             );
             assert_eq!(fs::read(tasks_file(&rig)).unwrap(), newer);
+        }
+
+        #[test]
+        fn a_save_that_cannot_write_leaves_no_trace() {
+            let rig = Rig::new();
+            assert!(matches!(
+                save(&rig, &rig.repo, store(5, "a")),
+                TasksReply::Conflict(_)
+            ));
+            let long = "x".repeat(81);
+            let mut bad = store(0, "a");
+            bad.tasks[0].title = long;
+            assert!(matches!(save(&rig, &rig.repo, bad), TasksReply::Failed(_)));
+            assert!(!rig.repo.join(".lzr").exists());
+            assert!(!rig.repo.join(".gitignore").exists());
+        }
+
+        #[test]
+        fn gitignore_added_when_lzr_was_left_by_an_earlier_attempt() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.repo.join(".lzr")).unwrap();
+            let TasksReply::Saved { gitignore, .. } = save(&rig, &rig.repo, store(0, "a")) else {
+                panic!("must save");
+            };
+            assert_eq!(gitignore, Some(GitignoreOutcome::Created));
+            assert_eq!(
+                fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
+                ".lzr/\n"
+            );
+        }
+
+        #[test]
+        fn a_store_the_loader_would_refuse_is_failed_and_not_written() {
+            let rig = Rig::new();
+            assert!(matches!(
+                save(&rig, &rig.repo, store(0, "a")),
+                TasksReply::Saved { .. }
+            ));
+            let before = fs::read(tasks_file(&rig)).unwrap();
+            let TasksReply::Loaded(mut mine) = load(&rig, &rig.repo) else {
+                panic!("must load");
+            };
+            mine.tasks[0].note = "n".repeat(1001);
+            let TasksReply::Failed(Failure::Io(why)) = save(&rig, &rig.repo, mine) else {
+                panic!("must be refused");
+            };
+            assert!(why.contains("note"), "{why}");
+            assert_eq!(fs::read(tasks_file(&rig)).unwrap(), before);
+        }
+
+        #[test]
+        fn a_hand_edit_that_keeps_rev_is_a_conflict() {
+            let rig = Rig::new();
+            assert!(matches!(
+                save(&rig, &rig.repo, store(0, "a")),
+                TasksReply::Saved { .. }
+            ));
+            let TasksReply::Loaded(mine) = load(&rig, &rig.repo) else {
+                panic!("must load");
+            };
+            let text = fs::read_to_string(tasks_file(&rig)).unwrap();
+            fs::write(tasks_file(&rig), text.replace("\"a\"", "\"edited\"")).unwrap();
+            let edited = fs::read(tasks_file(&rig)).unwrap();
+            assert!(matches!(
+                save(&rig, &rig.repo, mine),
+                TasksReply::Conflict(_)
+            ));
+            assert_eq!(fs::read(tasks_file(&rig)).unwrap(), edited);
+        }
+
+        #[test]
+        fn a_symlinked_lock_is_refused() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.repo.join(".lzr")).unwrap();
+            let target = rig.data.join("elsewhere.lock");
+            std::os::unix::fs::symlink(&target, rig.repo.join(".lzr/tasks.lock")).unwrap();
+            assert!(matches!(
+                save(&rig, &rig.repo, store(0, "a")),
+                TasksReply::Failed(_)
+            ));
+            assert!(!target.exists(), "the link must not be followed");
+            assert!(!tasks_file(&rig).exists());
+        }
+
+        #[test]
+        fn a_lock_held_by_another_process_fails_instead_of_blocking() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.repo.join(".lzr")).unwrap();
+            let held = fs::File::create(rig.repo.join(".lzr/tasks.lock")).unwrap();
+            // SAFETY: the descriptor lives as long as `held`.
+            assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+            let started = std::time::Instant::now();
+            assert_eq!(
+                save(&rig, &rig.repo, store(0, "a")),
+                TasksReply::Failed(Failure::Io(
+                    "tasks are locked by another process".to_owned()
+                ))
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            assert!(!tasks_file(&rig).exists());
         }
     }
 }
