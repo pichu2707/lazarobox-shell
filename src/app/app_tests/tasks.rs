@@ -1779,6 +1779,9 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     disk.rev += 3;
     disk.tasks[0].launches.clear();
     disk.tasks[0].state = TaskState::Todo;
+    // The mark is retried once on what the disk has, then given up.
+    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    assert_eq!(saves(&retry).len(), 1, "{retry:?}");
     a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
@@ -2224,10 +2227,17 @@ fn status_hook_before_remove_pane() {
 }
 
 #[test]
-fn a_closed_terminal_pane_drops_its_link() {
+fn a_closed_running_agent_is_recorded_as_cancelled_with_its_tail() {
     let mut a = launchable();
     let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
     first_output(&mut a, pane);
+    a.remove_pane(pane);
+    let term = term_of(&a, 1);
+    assert_eq!(term.end.map(|e| e.0), Some(End::Cancelled));
+    assert_eq!(term.tail, ["hello"]);
+    // One that never spoke leaves nothing behind.
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
     a.remove_pane(pane);
     assert!(a.task_links.is_empty());
 }
@@ -2369,4 +2379,196 @@ fn stop_says_why_when_there_is_nothing_to_stop() {
         "{:?}",
         a.notice()
     );
+}
+
+// ---- S4b: review fixes ----
+
+/// Task #1 launched with `claude`, whose process has not spoken yet.
+fn launching_claude() -> (App, PaneId) {
+    let mut a = launchable();
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    (a, pane)
+}
+
+fn ended_link(a: &App) -> Link {
+    Link::Term(crate::core::tasks::launch::Term {
+        pane: PaneId::FIRST,
+        program: "claude",
+        since: a.now(),
+        status: Some(0),
+        stopped: false,
+        end: Some((End::Done, a.now())),
+        tail: Vec::new(),
+    })
+}
+
+#[test]
+fn a_refused_spawn_names_why_and_a_gone_worktree_can_be_forgotten() {
+    let (mut a, pane) = launching_claude();
+    a.dir_exists = |_| false;
+    let why = "the worktree /launch-task-1-a is gone\u{202e}\x1b[31m";
+    a.update(AppEvent::SpawnFailed(pane, why.into()));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("is gone"), "{notice}");
+    assert!(
+        !notice.contains('\u{202e}') && !notice.contains('\x1b'),
+        "{notice}"
+    );
+    a.update_settled(key('s'));
+    let line = prompt(&a).unwrap_or_default();
+    assert!(line.contains("is gone; y forgets it"), "{line}");
+}
+
+#[test]
+fn x_stops_an_agent_that_has_not_spoken_yet() {
+    let (mut a, pane) = launching_claude();
+    at(&mut a, 2_500, key('x'));
+    let line = prompt(&a).unwrap_or_default();
+    assert!(line.contains("stop #1's claude"), "{line} {:?}", a.notice());
+    at(&mut a, 5_000, key('y'));
+    assert!(a.pane(pane).is_none());
+    assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Cancelled));
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some(), "the board is free again");
+}
+
+#[test]
+fn a_launch_that_prints_nothing_stops_waiting_after_a_while() {
+    let (mut a, _) = launching_claude();
+    assert!(a.memory_waiting(), "the timer must run while it waits");
+    at(&mut a, 5_000, AppEvent::MemoryTick);
+    at(&mut a, 5_500, key('n'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("launching")),
+        "not yet"
+    );
+    at(&mut a, 40_000, AppEvent::MemoryTick);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        notice.contains("#1's agent has not printed anything yet"),
+        "{notice}"
+    );
+    at(&mut a, 41_000, key('n'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+    assert!(!a.memory_waiting());
+}
+
+#[test]
+fn the_mark_is_saved_at_the_rev_the_board_has_now_and_retried_once() {
+    let (mut a, pane) = launching_claude();
+    let mut newer = store(&["a", "b"]);
+    newer.tasks[0].worktree = Some(TREE.to_owned());
+    newer.rev = 9;
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: newer,
+            gitignore: None,
+        },
+    ));
+    let sent = the_save(&first_output(&mut a, pane));
+    assert_eq!(sent.rev, 9, "not the rev the launch started from");
+    let mut disk = sent.clone();
+    disk.rev += 3;
+    disk.tasks[0].launches.clear();
+    disk.tasks[0].state = TaskState::Todo;
+    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    let again = the_save(&retry);
+    assert_eq!(again.rev, disk.rev);
+    assert_eq!(again.tasks[0].state, TaskState::Doing);
+    assert_eq!(again.tasks[0].launches.len(), 1);
+    assert!(!a.notice().unwrap_or_default().contains("not marked"));
+    let last = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(saves(&last).is_empty(), "once");
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("#1 was not marked doing"))
+    );
+}
+
+#[test]
+fn a_late_mark_never_pulls_the_user_out_of_an_edit() {
+    let (mut a, pane) = launching_claude();
+    at(&mut a, 40_000, AppEvent::MemoryTick);
+    at(&mut a, 40_500, key('n'));
+    let effects = first_output(&mut a, pane);
+    land(&mut a, &effects);
+    assert_eq!(a.input(), InputMode::Tasks);
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+}
+
+#[test]
+fn an_agent_that_exits_as_the_last_pane_keeps_its_pane() {
+    let (mut a, pane) = launching_claude();
+    first_output(&mut a, pane);
+    a.remove_pane(PaneId::FIRST);
+    assert_eq!(a.tab_count(), 1);
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
+    let effects = a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Quit)),
+        "{effects:?}"
+    );
+    assert!(a.pane(pane).is_some(), "its ended state stays on screen");
+    assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Done));
+}
+
+#[test]
+fn the_stop_confirmation_never_stops_another_agent() {
+    let mut a = launchable();
+    let first = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, first);
+    land(&mut a, &effects);
+    reopen(&mut a);
+    choose_row(&mut a, 2, 9_000);
+    let second = spawns(&at(&mut a, 12_000, key('y')))[0].0;
+    at(&mut a, 13_000, key('x'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("codex")),
+        "{:?}",
+        prompt(&a)
+    );
+    // It ends while the question is open.
+    a.update(AppEvent::Pty(second, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(second, PtyEvent::Exited));
+    let effects = at(&mut a, 30_000, key('y'));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(a.pane(first).is_some(), "the claude is not the codex");
+    assert!(term_of_pane(&a, first).end.is_none());
+    assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
+}
+
+fn term_of_pane(a: &App, pane: PaneId) -> crate::core::tasks::launch::Term {
+    a.task_links
+        .values()
+        .flatten()
+        .find_map(|l| match l {
+            Link::Term(t) if t.pane == pane => Some(t.clone()),
+            _ => None,
+        })
+        .expect("a link")
+}
+
+#[test]
+fn ended_links_are_capped_and_a_deleted_tasks_links_go() {
+    let (mut a, pane) = launching_claude();
+    first_output(&mut a, pane);
+    let old: Vec<Link> = (0..10).map(|_| ended_link(&a)).collect();
+    a.task_links.get_mut(&TaskId(1)).unwrap().splice(0..0, old);
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    let links = &a.task_links[&TaskId(1)];
+    let ended = links
+        .iter()
+        .filter(|l| matches!(l, Link::Term(t) if t.end.is_some()));
+    assert_eq!(ended.count(), 8, "{}", links.len());
+    assert_eq!(links.last().map(Link::pane), Some(pane), "the newest stays");
+    let mut a = open(&["a", "b"]);
+    let link = ended_link(&a);
+    a.task_links.insert(TaskId(1), vec![link]);
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    settle(&mut a, sent);
+    assert!(!a.task_links.contains_key(&TaskId(1)));
 }

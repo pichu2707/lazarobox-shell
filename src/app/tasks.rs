@@ -18,7 +18,7 @@ use crate::core::tasks::{
 use std::cell::RefCell;
 
 mod launch;
-pub(crate) use launch::Opening;
+pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
 const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, Enter jumps, Up/Down select, Esc closes";
@@ -75,7 +75,8 @@ enum Mode {
     /// The confirmation of a second agent on this task, for picker row `usize`.
     Shared(TaskId, usize),
     /// The confirmation of stopping the live terminal agent of this task.
-    Stop(TaskId, &'static str),
+    /// It names the pane it asked about: only that one is stopped.
+    Stop(TaskId, &'static str, PaneId),
 }
 
 #[derive(Clone, Copy)]
@@ -115,7 +116,7 @@ pub struct Board {
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, usize)>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
-    launching: Option<TaskId>,
+    launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
     landing: Option<PaneId>,
 }
@@ -218,7 +219,7 @@ impl Board {
                 );
                 return Some((line, None));
             }
-            Mode::Stop(id, program) => {
+            Mode::Stop(id, program, _) => {
                 let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));
             }
@@ -423,6 +424,20 @@ impl App {
         // A load answers the board that asked; a late one changes nothing.
         let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
+        // A mark that met a changed file is tried once more on what is there.
+        let (unmarked, retry) = match (unmarked, reply) {
+            (Some(mark), TasksReply::Conflict(disk)) if !mark.retried => (
+                None,
+                Some((
+                    Mark {
+                        retried: true,
+                        ..mark
+                    },
+                    disk,
+                )),
+            ),
+            (mark, _) => (mark, None),
+        };
         let line = match reply {
             TasksReply::NoRepo => {
                 if mine {
@@ -455,6 +470,10 @@ impl App {
             }
             TasksReply::Saved { store, gitignore } => {
                 self.reload(store, focus);
+                // A deleted task keeps no agent link.
+                if self.tasks.is_some() {
+                    (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
+                }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
                 gitignore.as_ref().and_then(|g| g.line())
             }
@@ -466,6 +485,9 @@ impl App {
                 Some(line)
             }
         };
+        if let Some((mark, disk)) = retry {
+            effects.extend(self.mark_doing(mark, disk.clone()));
+        }
         // A save that did not happen leaves a worktree nobody recorded.
         let lost = matches!(reply, TasksReply::Conflict(_) | TasksReply::Failed(_));
         let disk = if matches!(reply, TasksReply::Conflict(_)) {
@@ -473,10 +495,10 @@ impl App {
         } else {
             ""
         };
-        let unmarked = unmarked.map(|id| {
+        let unmarked = unmarked.map(|mark| {
             format!(
                 "tasks: the agent opened but #{} was not marked doing{disk}",
-                id.0
+                mark.id.0
             )
         });
         let line = if lost {
@@ -619,7 +641,7 @@ impl App {
             Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
             Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
-            Mode::Stop(id, program) => self.on_stop_key((id, program), key, held),
+            Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
         }
     }
 
@@ -658,7 +680,7 @@ impl App {
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
             _ if board.creating.is_some() => Some(CREATING),
-            _ if board.launching.is_some() => Some(launch::LAUNCHING),
+            _ if board.launching.is_some() && key != 'x' => Some(launch::LAUNCHING),
             _ if board.saving => Some(SAVING),
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
@@ -681,7 +703,10 @@ impl App {
             ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
             ('a', Some(t)) => Mode::Pick(t.id, 0),
-            ('x', Some(t)) => Mode::Stop(t.id, self.live_term(t.id).map_or("agent", |l| l.1)),
+            ('x', Some(t)) => {
+                let (pane, program) = self.live_term(t.id).unwrap_or((PaneId::FIRST, "agent"));
+                Mode::Stop(t.id, program, pane)
+            }
             _ => Mode::Field(Edit::Create, Field::new(""), true),
         };
         let mut effects = Vec::new();

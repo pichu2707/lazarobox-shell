@@ -21,9 +21,18 @@ use crate::core::{
 };
 
 /// The last `rows` rows of a terminal screen, up to the row its text ends at,
-/// each cut to `cols` cells and with the control characters dropped. Reads the
-/// emulator's cells only.
-pub fn grid_tail(pane: &Pane, rows: usize, cols: usize) -> Vec<String> {
+/// each cut to `cols` cells and sanitized (controls and bidi or format
+/// characters dropped). Reads the live screen, whatever the scrolled view of
+/// the user: the view is put back.
+pub fn grid_tail(pane: &mut Pane, rows: usize, cols: usize) -> Vec<String> {
+    let view = pane.scrollback_offset();
+    pane.set_scrollback(0);
+    let out = live_tail(pane, rows, cols);
+    pane.set_scrollback(view);
+    out
+}
+
+fn live_tail(pane: &Pane, rows: usize, cols: usize) -> Vec<String> {
     let (Some(end), true) = (pane.text_end(), rows > 0) else {
         return Vec::new();
     };
@@ -36,11 +45,7 @@ pub fn grid_tail(pane: &Pane, rows: usize, cols: usize) -> Vec<String> {
                 .filter(|cell| !cell.wide_cont)
                 .map(|cell| if cell.text.is_empty() { " " } else { cell.text })
                 .collect();
-            line.chars()
-                .filter(|c| !c.is_control())
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
+            sanitize::clean(&line).trim_end().to_owned()
         })
         .collect()
 }
@@ -399,10 +404,28 @@ mod tests {
         pane.feed(b"one\r\ntwo\x07\r\n\x1b[31mthree\x1b[0m\r\n");
         pane.feed("x".repeat(30).as_bytes());
         pane.feed(b"\x1b[?25l");
-        let rows = grid_tail(&pane, 4, 8);
+        let rows = grid_tail(&mut pane, 4, 8);
         assert_eq!(rows, ["two", "three", "xxxxxxxx", "xxxxxxxx"], "{rows:?}");
-        assert!(grid_tail(&pane, 0, 8).is_empty());
-        let blank = Pane::new(PaneSize { rows: 3, cols: 5 }, 0);
-        assert_eq!(grid_tail(&blank, 3, 5), [""; 0]);
+        assert!(grid_tail(&mut pane, 0, 8).is_empty());
+        let mut blank = Pane::new(PaneSize { rows: 3, cols: 5 }, 0);
+        assert_eq!(grid_tail(&mut blank, 3, 5), [""; 0]);
+    }
+
+    #[test]
+    fn grid_tail_drops_bidi_and_format_characters() {
+        use crate::core::{pane::Pane, pane::PaneSize};
+        let mut pane = Pane::new(PaneSize { rows: 3, cols: 20 }, 0);
+        pane.feed("ab\u{202e}cd \u{200b}e\u{feff}".as_bytes());
+        assert_eq!(grid_tail(&mut pane, 3, 20), ["abcd e"]);
+    }
+
+    #[test]
+    fn grid_tail_reads_the_live_screen_not_the_scrolled_view() {
+        use crate::core::{pane::Pane, pane::PaneSize};
+        let mut pane = Pane::new(PaneSize { rows: 3, cols: 10 }, 50);
+        pane.feed(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6");
+        pane.set_scrollback(2);
+        assert_eq!(grid_tail(&mut pane, 3, 10), ["l4", "l5", "l6"]);
+        assert_eq!(pane.scrollback_offset(), 2, "the view is put back");
     }
 }

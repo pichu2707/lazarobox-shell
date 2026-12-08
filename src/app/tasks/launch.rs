@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
+use crate::core::ai::sanitize;
 use crate::core::{
     pty::PtyEvent,
     tasks::{
@@ -22,6 +23,10 @@ pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
 const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc closes";
+/// How long a launch waits for the first sign of life of its process.
+const LAUNCH_WAIT: Duration = Duration::from_secs(30);
+/// The ended terminal agents of a task whose links are kept.
+const KEEP_ENDED: usize = 8;
 const NO_ROOM: &str = "tasks: no room to open the agent here";
 
 /// A chat opening for a task, with what marking the task needs once its
@@ -33,6 +38,17 @@ pub(crate) struct Opening {
     store: Store,
     /// What the task records: `chat` or the program.
     kind: &'static str,
+}
+
+/// The task a launch marks `doing`, and what it needs to try again: the mark
+/// is made on the board as it is when the process speaks, not as it was when
+/// the launch began.
+pub(crate) struct Mark {
+    pub(super) id: TaskId,
+    pub(super) kind: &'static str,
+    pub(super) at: i64,
+    pub(super) cwd: String,
+    pub(super) retried: bool,
 }
 
 fn not_beside(id: TaskId, path: &str) -> String {
@@ -72,6 +88,31 @@ impl Board {
     pub(super) fn land(&mut self) -> Option<PaneId> {
         self.launching = None;
         self.landing.take()
+    }
+}
+
+impl App {
+    /// Whether a launch waits for its process to speak.
+    pub(crate) fn launch_waiting(&self) -> bool {
+        self.tasks.as_ref().is_some_and(|b| b.launching.is_some())
+    }
+
+    /// A launch that printed nothing for [`LAUNCH_WAIT`] stops blocking the
+    /// board; the agent keeps running and marks its task when it speaks.
+    pub(crate) fn expire_launch(&mut self, now: Instant) {
+        let late = (self.tasks.as_mut())
+            .filter(|b| {
+                b.launching
+                    .is_some_and(|(_, at)| now.duration_since(at) >= LAUNCH_WAIT)
+            })
+            .and_then(|b| b.launching.take());
+        if let Some((id, _)) = late {
+            self.notice = Some(format!(
+                "tasks: #{}'s agent has not printed anything yet",
+                id.0
+            ));
+            self.dirty = true;
+        }
     }
 }
 
@@ -208,6 +249,7 @@ impl App {
             Some(program) => {
                 let kind = NewPane::Agent {
                     program,
+                    repo: PathBuf::from(&cwd),
                     cwd: path.clone(),
                 };
                 match live {
@@ -246,8 +288,9 @@ impl App {
             kind,
         };
         self.task_opening.insert(pane, open);
+        let now = self.now();
         if let Some(board) = self.tasks.as_mut() {
-            board.launching = Some(id);
+            board.launching = Some((id, now));
         }
         effects
     }
@@ -255,29 +298,47 @@ impl App {
     /// The folder was accepted: the task goes to `doing` (a `review` or
     /// `done` task keeps its state) and records the launch.
     pub(crate) fn task_launched(&mut self, open: Opening, pane: PaneId) -> Vec<Effect> {
-        let now = (self.wall)();
         self.gone_trees.remove(&*open.path.to_string_lossy());
-        let id = open.task;
+        let mark = Mark {
+            id: open.task,
+            kind: open.kind,
+            at: (self.wall)(),
+            cwd: open.cwd,
+            retried: false,
+        };
+        // The board as it is now, when it is the one that launched.
+        let board = self.tasks.as_ref().filter(|b| b.cwd == mark.cwd);
+        let store = board.and_then(|b| b.store().cloned()).unwrap_or(open.store);
+        let same_board = board.is_some_and(|b| matches!(b.mode, Mode::Nav));
+        let effects = self.mark_doing(mark, store);
+        match self.tasks.as_mut() {
+            // Never pulls the user out of what they are doing on the board.
+            Some(board) if !effects.is_empty() => {
+                board.landing = same_board.then_some(pane);
+            }
+            Some(board) => board.launching = None,
+            None => {}
+        }
+        effects
+    }
+
+    /// Saves `mark` on `store`: the task goes to `doing`, and the launch is
+    /// recorded.
+    pub(super) fn mark_doing(&mut self, mark: Mark, store: Store) -> Vec<Effect> {
+        let (id, kind, at) = (mark.id, mark.kind, mark.at);
         let edit = Self::task_edit(id, move |task| {
             if task.state == TaskState::Todo {
                 task.state = TaskState::Doing;
             }
-            let extra = serde_json::Map::new();
-            let kind = open.kind.to_owned();
             task.launches.push(Launch {
-                kind,
-                launched: now,
-                extra,
+                kind: kind.to_owned(),
+                launched: at,
+                extra: serde_json::Map::new(),
             });
             Ok(())
         });
-        let effects = self.save_in(open.cwd, open.store, edit);
-        self.marking = (!effects.is_empty()).then_some(id);
-        match self.tasks.as_mut() {
-            Some(board) if !effects.is_empty() => board.landing = Some(pane),
-            Some(board) => board.launching = None,
-            None => {}
-        }
+        let effects = self.save_in(mark.cwd.clone(), store, edit);
+        self.marking = (!effects.is_empty()).then_some(mark);
         effects
     }
 
@@ -312,7 +373,7 @@ impl App {
         if let Some(board) = self
             .tasks
             .as_mut()
-            .filter(|b| task.is_some() && b.launching == task)
+            .filter(|b| task.is_some() && b.launching.map(|l| l.0) == task)
         {
             board.launching = None;
         }
@@ -352,14 +413,43 @@ impl App {
     /// of its screen, copied before the pane goes.
     fn end_term(&mut self, pane: PaneId, stopped: bool) {
         let now = self.now();
-        let tail = match self.pane_view(pane) {
-            Some(PaneView::Pty(p)) => tail::grid_tail(p, EXIT_ROWS, EXIT_COLS),
-            _ => Vec::new(),
+        let tail = match self.panes.get_mut(&pane).and_then(PaneState::pty_mut) {
+            Some(pty) => tail::grid_tail(&mut pty.emu, EXIT_ROWS, EXIT_COLS),
+            None => Vec::new(),
         };
         if let Some(term) = self.term_mut(pane).filter(|t| t.end.is_none()) {
             term.stopped |= stopped;
             term.end = Some((end_of(term.status, term.stopped), now));
             term.tail = tail;
+        }
+        // Only the last ended agents of a task keep their link.
+        if let Some(links) = self
+            .task_of(pane)
+            .and_then(|id| self.task_links.get_mut(&id))
+        {
+            let ended = |l: &Link| matches!(l, Link::Term(t) if t.end.is_some());
+            let mut extra = links
+                .iter()
+                .filter(|l| ended(l))
+                .count()
+                .saturating_sub(KEEP_ENDED);
+            links.retain(|l| {
+                let old = extra > 0 && ended(l);
+                extra -= usize::from(old);
+                !old
+            });
+        }
+    }
+
+    /// Panes about to close: a terminal agent still running is recorded as
+    /// cancelled, with its tail, before its screen goes. One that never spoke
+    /// is not: its task was never marked.
+    pub(crate) fn end_closing(&mut self, panes: &[PaneId]) {
+        for &pane in panes {
+            let running = self.term_mut(pane).is_some_and(|t| t.end.is_none());
+            if running && !self.task_opening.contains_key(&pane) {
+                self.end_term(pane, true);
+            }
         }
     }
 
@@ -389,18 +479,19 @@ impl App {
     /// closes as a user closing it would close it.
     pub(super) fn on_stop_key(
         &mut self,
-        (id, program): (TaskId, &'static str),
+        (id, program, asked): (TaskId, &'static str, PaneId),
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Stop(id, program));
+            return self.keep(Mode::Stop(id, program, asked));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some("tasks: not stopped".to_owned());
             return Vec::new();
         }
-        let Some((pane, _)) = self.live_term(id) else {
+        // The agent the question named, and no other one.
+        let Some((pane, _)) = self.live_term(id).filter(|(pane, _)| *pane == asked) else {
             self.notice = Some(NO_LIVE.to_owned());
             return Vec::new();
         };
@@ -416,9 +507,24 @@ impl App {
 
     /// The process of a task's terminal agent did not start: the pane closes
     /// and the task is left as it was.
-    pub(crate) fn task_spawn_failed(&mut self, pane: PaneId) -> Vec<Effect> {
+    pub(crate) fn task_spawn_failed(&mut self, pane: PaneId, error: &str) -> Vec<Effect> {
+        // A worktree that is not there is offered to be forgotten (`s`).
+        if let Some(open) = self.task_opening.get(&pane)
+            && !(self.dir_exists)(&open.path)
+        {
+            let path = open.path.to_string_lossy().into_owned();
+            self.gone_trees.insert(path);
+        }
         let effects = self.remove_pane(pane);
-        self.notice = Some(COULD_NOT_START.to_owned());
+        let why = sanitize::clean(error);
+        let why: String = why
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        self.notice = Some(format!("{COULD_NOT_START} ({why})"));
         effects
     }
 

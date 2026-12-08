@@ -30,6 +30,9 @@ pub struct SpawnSpec {
     /// A umask for this child only (the app's own is untouched). `None` keeps
     /// the inherited one. Needs a Unix `/bin/sh` (see [`SpawnSpec::launch`]).
     pub umask: Option<u32>,
+    /// A task's terminal agent: what the runtime checks before it starts, and
+    /// the program it resolves to an absolute path. `None` for anything else.
+    pub guard: Option<crate::core::tasks::launch::AgentGuard>,
 }
 
 impl SpawnSpec {
@@ -55,6 +58,7 @@ impl SpawnSpec {
             size,
             report_status: false,
             umask: None,
+            guard: None,
         }
     }
 
