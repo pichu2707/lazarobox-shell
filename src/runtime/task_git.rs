@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Read,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -222,6 +222,20 @@ fn registered(git: &Git, repo: &Path, path: &Path, branch: &str) -> bool {
     })
 }
 
+/// The repository `cwd` belongs to: the one git runs in.
+fn repo_of(cwd: &Path) -> Result<PathBuf, String> {
+    let (repo, _) = workspace::memory_root(cwd, None).ok_or("tasks need a git repo")?;
+    // A test build never runs git in the checkout it was built from (or its
+    // main one): a temp folder that is not a repo would walk up to it.
+    #[cfg(test)]
+    if let Some((own, _)) = workspace::memory_root(Path::new(env!("CARGO_MANIFEST_DIR")), None)
+        && own == repo
+    {
+        return Err("tests never use the project's own repo".to_owned());
+    }
+    Ok(repo)
+}
+
 /// Creates the worktree and branch of task `id`: `(branch, path, base,
 /// start)`. Every value is checked before the first git call that changes
 /// anything; a failure leaves nothing behind.
@@ -231,8 +245,7 @@ fn add(
     id: TaskId,
     title: &str,
 ) -> Result<(String, String, String, String), String> {
-    let (repo, _) =
-        workspace::memory_root(Path::new(cwd), None).ok_or("tasks need a git repo".to_owned())?;
+    let repo = repo_of(Path::new(cwd))?;
     let branch = branch_name(id, title);
     let path = worktree_path(&repo, id, title).map_err(|r| r.line().to_owned())?;
     git.ask(
@@ -290,7 +303,7 @@ fn add(
 
 #[cfg(test)]
 mod tests {
-    use std::{ffi::OsStr, path::PathBuf};
+    use std::ffi::OsStr;
 
     use super::*;
 
@@ -401,6 +414,20 @@ mod tests {
         let plain = tempfile::tempdir_in("/tmp").unwrap();
         let plain = plain.path();
         assert!(reason(add(&Git::default(), plain, "a")).contains("git repo"));
+    }
+
+    #[test]
+    fn a_folder_inside_a_real_repo_never_resolves_to_it() {
+        // The folder is inside this checkout but is not a repo itself: the walk
+        // up would reach the checkout (or its main one) and plan beside it.
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let loose = dir.path().canonicalize().unwrap().join("app");
+        fs::create_dir(&loose).unwrap();
+        let got = repo_of(&loose);
+        assert!(got.is_err(), "resolved to {got:?}");
+        assert!(reason(add(&Git::default(), &loose, "a")).contains("own repo"));
+        let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(repo_of(own).is_err(), "the project's own checkout");
     }
 
     #[test]
