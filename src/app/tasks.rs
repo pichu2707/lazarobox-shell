@@ -6,7 +6,7 @@
 use super::*;
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::tasks::{
-    Task, TaskId, TaskState, TitleError, clean_title,
+    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
     field::{Field, Outcome},
     store::Store,
     tiles::{self, Pager},
@@ -27,6 +27,12 @@ const MOVE_KEYS: &str = "tasks: 1-4 choose a state, Esc cancels";
 const NO_REPO: &str = "tasks need a git repo";
 const NO_ARGUMENTS: &str = "/tasks takes no arguments";
 const CONFLICT: &str = "tasks: the file changed on disk; showing it again";
+const CONFLICT_CLOSED: &str = "tasks: the file changed on disk; open /tasks to see it";
+const UNCHANGED: &str = "tasks: title unchanged";
+const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
+const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
+const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
+const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with n or r";
 
 /// What the board has to show.
 enum View {
@@ -56,6 +62,9 @@ enum Edit {
 
 /// The open board: the tasks as read, the selection and the page.
 pub struct Board {
+    /// The folder the board was opened on: every save goes to its repo, wherever
+    /// the focused pane is by then.
+    cwd: String,
     /// Which load this board waits for.
     seq: u64,
     view: View,
@@ -69,8 +78,9 @@ pub struct Board {
 }
 
 impl Board {
-    fn loading(seq: u64) -> Board {
+    fn loading(seq: u64, cwd: String) -> Board {
         Board {
+            cwd,
             seq,
             view: View::Loading,
             selected: 0,
@@ -117,6 +127,10 @@ impl Board {
         let (text, cursor) = field.window(room);
         let at = label.chars().count() + cursor;
         Some((label + &text, Some(at)))
+    }
+
+    fn selected_id(&self) -> Option<TaskId> {
+        Some(self.tasks()[self.selected()?].id)
     }
 
     fn select(&mut self, id: TaskId) {
@@ -180,12 +194,13 @@ impl App {
             return Vec::new();
         };
         self.board_seq += 1;
-        self.tasks = Some(Board::loading(self.board_seq));
+        let cwd = cwd.to_string_lossy().into_owned();
+        self.tasks = Some(Board::loading(self.board_seq, cwd.clone()));
         self.input = InputMode::Tasks;
         self.dirty = true;
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane: self.tab().focus,
-            cwd: cwd.to_string_lossy().into_owned(),
+            cwd,
             seq: self.board_seq,
         })]
     }
@@ -248,8 +263,11 @@ impl App {
                 Some(why.line().to_owned())
             }
             TasksReply::Conflict(disk) => {
-                self.reload(disk, None);
-                Some(CONFLICT.to_owned())
+                let keep = self.tasks.as_ref().and_then(Board::selected_id);
+                self.reload(disk, keep);
+                // With the board closed, there is no "again" to show.
+                let open = self.tasks.is_some();
+                Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
             }
             TasksReply::Saved { store, gitignore } => {
                 self.reload(store, focus);
@@ -356,9 +374,23 @@ impl App {
         if held && fresh {
             return self.keep(Mode::Field(edit, field, true));
         }
+        let before = field.char_count();
         let text = match field.on_key(key, held) {
             Outcome::Cancel => return Vec::new(),
-            Outcome::Typing => return self.keep(Mode::Field(edit, field, false)),
+            Outcome::Typing => {
+                // Said once, on the character that crosses the limit.
+                let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+                self.notice = crossed.then(|| title_line(TitleError::TooLong).to_owned());
+                return self.keep(Mode::Field(edit, field, false));
+            }
+            Outcome::Unbound => {
+                self.notice = (!held).then(|| FIELD_KEYS.to_owned());
+                return self.keep(Mode::Field(edit, field, fresh));
+            }
+            Outcome::Full => {
+                self.notice = Some(FIELD_FULL.to_owned());
+                return self.keep(Mode::Field(edit, field, false));
+            }
             Outcome::Submit(text) => text,
         };
         let title = match clean_title(&text) {
@@ -377,6 +409,9 @@ impl App {
                 Ok(Some(id))
             }),
             Edit::Rename(id) => self.change(id, |task| {
+                if task.title == title {
+                    return Err(UNCHANGED);
+                }
                 task.title = title;
                 Ok(())
             }),
@@ -451,13 +486,10 @@ impl App {
         edit: impl FnOnce(&mut Store, i64) -> Result<Option<TaskId>, &'static str>,
     ) -> Vec<Effect> {
         let (now, pane) = ((self.wall)(), self.tab().focus);
-        let cwd = self
-            .inherited_cwd()
-            .map(|p| p.to_string_lossy().into_owned());
-        let (Some(board), Some(cwd)) = (self.tasks.as_mut(), cwd) else {
-            self.notice = Some(NO_REPO.to_owned());
+        let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
+        let cwd = board.cwd.clone();
         let Some(mut store) = board.store().cloned() else {
             self.notice = Some(READING.to_owned());
             return Vec::new();
@@ -477,6 +509,28 @@ impl App {
                 Vec::new()
             }
         }
+    }
+
+    /// A paste: text in the title field, a notice anywhere else.
+    pub(super) fn on_board_paste(&mut self, text: &str) -> Vec<Effect> {
+        self.dirty = true;
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        let Mode::Field(_, field, fresh) = &mut board.mode else {
+            self.notice = Some(PASTE_DROPPED.to_owned());
+            return Vec::new();
+        };
+        let before = field.char_count();
+        let cut = field.paste(text);
+        *fresh = false;
+        let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+        self.notice = if cut {
+            Some(PASTE_CUT.to_owned())
+        } else {
+            crossed.then(|| title_line(TitleError::TooLong).to_owned())
+        };
+        Vec::new()
     }
 
     fn move_selection(&mut self, down: bool) {

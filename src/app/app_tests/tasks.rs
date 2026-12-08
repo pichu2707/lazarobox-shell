@@ -258,10 +258,157 @@ fn held_key_once() {
 }
 
 #[test]
-fn paste_dropped() {
+fn paste_dropped_with_a_notice_outside_the_field() {
     let mut a = open(&["a"]);
     assert_eq!(a.update(AppEvent::Paste("rm -rf /\n".into())), vec![]);
     assert_eq!(a.input(), InputMode::Tasks);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("paste")),
+        "{:?}",
+        a.notice()
+    );
+    for c in ['m', 'd'] {
+        let_go();
+        a.update(key(c));
+        a.update(AppEvent::Paste("x".into()));
+        assert!(a.notice().is_some_and(|n| n.contains("paste")), "{c}");
+        assert!(prompt(&a).is_some(), "the {c} prompt stays");
+        let_go();
+        a.update(esc());
+    }
+}
+
+#[test]
+fn paste_in_the_field_is_text_sanitized() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    let effects = a.update(AppEvent::Paste(
+        "one\r\ntwo\n\u{1b}[31mthree\u{202e}\tx".into(),
+    ));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with("one two [31mthree x")),
+        "{:?}",
+        prompt(&a)
+    );
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn paste_in_the_field_is_cut_at_the_cap_with_a_notice() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    a.update(AppEvent::Paste("x".repeat(600)));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("512")),
+        "{:?}",
+        a.notice()
+    );
+    let board = a.board().unwrap();
+    let (text, _) = board.prompt(2_000).unwrap();
+    assert_eq!(text.chars().filter(|&c| c == 'x').count(), 512);
+}
+
+#[test]
+fn field_keys_that_do_nothing_name_the_field_keys() {
+    let mods = |c, m| AppEvent::Key(KeyEvent::new(c, m));
+    let events = [
+        mods(KeyCode::Up, KeyModifiers::NONE),
+        mods(KeyCode::Down, KeyModifiers::NONE),
+        mods(KeyCode::Tab, KeyModifiers::NONE),
+        mods(KeyCode::PageUp, KeyModifiers::NONE),
+        mods(KeyCode::F(5), KeyModifiers::NONE),
+        mods(KeyCode::Char('x'), KeyModifiers::ALT),
+        mods(KeyCode::Char('x'), KeyModifiers::CONTROL),
+    ];
+    for event in events {
+        let mut a = open(&["a"]);
+        a.update_settled(key('n'));
+        let_go();
+        a.update(event.clone());
+        assert!(
+            a.notice()
+                .is_some_and(|n| n.contains("Enter saves") && n.contains("Esc cancels")),
+            "{event:?}: {:?}",
+            a.notice()
+        );
+        assert!(prompt(&a).is_some(), "{event:?}: the field stays");
+    }
+}
+
+#[test]
+fn typing_past_the_cap_says_so() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    a.update(AppEvent::Paste("x".repeat(512)));
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("512")),
+        "exactly the cap is no cut"
+    );
+    let_go();
+    a.update(key('y'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("512")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn crossing_80_characters_says_so_once() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, &"x".repeat(80));
+    assert_eq!(a.notice(), None, "80 is allowed");
+    a.update(key('y'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("80")),
+        "{:?}",
+        a.notice()
+    );
+    a.update(key('z'));
+    assert_eq!(a.notice(), None, "said once, on the crossing");
+}
+
+#[test]
+fn a_deliberate_second_press_types_and_a_held_stream_does_not() {
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('n'));
+    at(&mut a, 1_150, key('n'));
+    assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: n")));
+    // A held `r` opens the rename and types nothing.
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('r'));
+    for ms in [1_030, 1_060, 1_090] {
+        at(&mut a, ms, key('r'));
+    }
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("rename #1: a")));
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with(": a")),
+        "{:?}",
+        prompt(&a)
+    );
+    // Auto-repeat reported as such is never typed either.
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('n'));
+    for ms in [1_600, 1_630] {
+        at(&mut a, ms, repeat('n'));
+    }
+    assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: ")));
+}
+
+#[test]
+fn a_deliberate_y_after_a_pause_deletes_and_a_held_y_never_does() {
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('d'));
+    assert!(at(&mut a, 1_100, repeat('y')).is_empty());
+    assert!(at(&mut a, 1_130, key('y')).is_empty(), "part of the hold");
+    assert!(prompt(&a).is_some(), "the confirmation waits");
+    let sent = the_save(&at(&mut a, 1_400, key('y')));
+    assert!(sent.tasks.is_empty());
+    let mut a = open(&["a"]);
+    at(&mut a, 1_000, key('d'));
+    the_save(&at(&mut a, 1_150, key('y')));
 }
 
 #[test]
@@ -643,4 +790,69 @@ fn held_create_key_opens_the_field_once_and_types_nothing() {
         a.board().and_then(|b| b.prompt(80)).map(|p| p.1),
         Some(Some(10))
     );
+}
+
+fn save_cwd(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::LocalMemory(LocalCmd::TasksSave { cwd, .. }) => Some(cwd.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_save_goes_to_the_repo_the_board_was_opened_on() {
+    let mut a = open(&["a"]);
+    a.update(AppEvent::Cwd(PaneId::FIRST, "/elsewhere".into()));
+    a.update_settled(key('n'));
+    typed(&mut a, "b");
+    let effects = a.update_settled(enter());
+    assert_eq!(save_cwd(&effects), ["/launch"]);
+}
+
+#[test]
+fn a_conflict_after_the_board_closed_still_makes_sense() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('n'));
+    typed(&mut a, "b");
+    a.update_settled(enter());
+    a.update(esc());
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Conflict(store(&["z"])),
+    ));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("open /tasks")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_conflict_keeps_the_selected_task_by_id() {
+    let mut a = open(&["a", "b", "c"]);
+    a.update_settled(key('j'));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    a.update_settled(key('n'));
+    typed(&mut a, "d");
+    a.update_settled(enter());
+    let mut disk = store(&["a", "b", "c"]);
+    disk.tasks.remove(0);
+    disk.rev = 9;
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+}
+
+#[test]
+fn renaming_to_the_same_title_saves_nothing() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('r'));
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty());
+    assert_eq!(a.notice(), Some("tasks: title unchanged"));
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some(), "not stuck waiting for a save");
 }
