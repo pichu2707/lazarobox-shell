@@ -295,6 +295,8 @@ pub enum AppEvent {
     WindowFocus(bool),
     /// What the notification test did (a footer line), from the runtime.
     NotifyTested(String),
+    /// A desktop notice of an agent alert did not go out: the alert text.
+    AlertUnshown(String),
     /// How the start of the llama-server a menu save turned on went: the
     /// error is the one reason, already safe to show.
     ManagedStarted(Result<(), String>),
@@ -1300,6 +1302,8 @@ pub struct App {
     agent_clock: AgentClock,
     /// Worker finishes waiting for their one notice (agent-overview S3).
     alerts: AlertGroup,
+    /// Whether the status line already said that desktop notices fail.
+    desktop_lost_said: bool,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1455,6 +1459,7 @@ impl App {
             agents: None,
             agent_clock: AgentClock::default(),
             alerts: AlertGroup::default(),
+            desktop_lost_said: false,
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -2554,6 +2559,10 @@ impl App {
                 }
                 None => Vec::new(),
             },
+            AppEvent::AlertUnshown(body) => {
+                self.alert_unshown(body);
+                Vec::new()
+            }
             AppEvent::NotifyTested(report) => {
                 if let Some(menu) = self.menu.as_mut() {
                     menu.set_test_report(report);

@@ -8,7 +8,7 @@ use crate::core::ai::{
     agents::{self, AgentRow, AgentState, Transition},
     chat::{
         approval::Approval,
-        notify::{AlertKind, alert_body, alert_for, plays_sound},
+        notify::{Alert, AlertKind, alert_body, alert_for, plays_sound},
     },
     config::NotifyMode,
 };
@@ -32,6 +32,8 @@ const NOT_WAITING: &str = "That agent is not waiting for you";
 const QUEUED: &str = "That ask waits behind another one: answer it in its chat";
 /// Said by `y` and `n` when the ask is not the one that was on screen.
 const CHANGED: &str = "That ask changed: check it and answer again";
+/// Said once, when the desktop did not show an agent alert.
+const DESKTOP_LOST: &str = "Desktop notices unavailable: agent alerts show here only";
 /// The system line of `/agents` followed by text.
 const NO_ARGUMENTS: &str = "/agents takes no arguments";
 
@@ -169,7 +171,7 @@ impl App {
     /// The alerts of the changes just seen (agent-overview S3): a wait or a
     /// failure at once, a worker finish into the open window, and the notice
     /// of a window that has closed. Under `[ai] notify = "bell"` they ring.
-    fn agent_alerts(&mut self, changes: &[Transition], now: Instant) -> Vec<Effect> {
+    pub(super) fn agent_alerts(&mut self, changes: &[Transition], now: Instant) -> Vec<Effect> {
         let mode = self.ai.notify();
         let mut effects: Vec<Effect> = self
             .alerts
@@ -179,17 +181,37 @@ impl App {
             .into_iter()
             .collect();
         let focus = self.tab().focus;
+        // One notice per update at most: an agent and its pane raise one
+        // alert, and a storm is folded into a count.
+        let mut urgent: Vec<Alert> = Vec::new();
         for change in changes {
             let Some(alert) = alert_for(change, focus, self.window_focused, mode) else {
                 continue;
             };
             if alert.kind == AlertKind::Finished {
                 self.alerts.add(alert.pane, now);
-            } else {
-                effects.push(self.alert_effect(mode, alert_body(alert)));
+            } else if !urgent.contains(&alert) {
+                urgent.push(alert);
             }
         }
+        let body = match urgent.as_slice() {
+            [] => None,
+            [one] => Some(alert_body(*one)),
+            many => Some(format!("{} agents need you", many.len())),
+        };
+        effects.extend(body.map(|body| self.alert_effect(mode, body)));
         effects
+    }
+
+    /// An alert the desktop did not show: it goes to the status line, with
+    /// the reason the first time.
+    pub(super) fn alert_unshown(&mut self, body: String) {
+        self.notice = Some(if std::mem::replace(&mut self.desktop_lost_said, true) {
+            body
+        } else {
+            format!("{DESKTOP_LOST}. {body}")
+        });
+        self.dirty = true;
     }
 
     /// One alert as an effect: a bell in `bell` mode, otherwise a desktop

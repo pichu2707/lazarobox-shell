@@ -3,11 +3,11 @@
 //! jump, and no key does nothing without saying so.
 
 use super::chat_live::{chat_id, chat_of, composer, ready_app, repeat, type_text};
-use super::orchestra_run::{RUN, event, row, running};
+use super::orchestra_run::{RUN, event, halted, row, running};
 use super::tool_approval::{announce, announce_now, decision, live, pending, read};
 use super::*;
 use crate::core::ai::{
-    agents::{AgentKey, AgentState},
+    agents::{AgentKey, AgentState, Transition},
     chat::{
         approval::{ApprovalAsk, Origin, Reply},
         engine::{CallId, Decision},
@@ -1223,4 +1223,65 @@ fn off_mode_silent() {
         only_alerts(announce_now(&mut a, turn, 1, read("note.txt"))),
         vec![]
     );
+}
+
+// ---- S3: review fixes ---------------------------------------------------------
+
+#[test]
+fn one_halt_in_an_unwatched_pane_alerts_once() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    let effects = a.update(event(halted(RUN, "boom")));
+    assert_eq!(
+        notices(&effects),
+        vec![("Agent waiting for you in pane 2".to_owned(), false)]
+    );
+}
+
+#[test]
+fn many_failures_of_one_pane_in_one_update_are_one_plain_notice() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    let changes: Vec<_> = (1..=8).map(|n| failed(worker(n))).collect();
+    let now = a.now();
+    assert_eq!(
+        notices(&a.agent_alerts(&changes, now)),
+        vec![("Agent failed in pane 2".to_owned(), false)]
+    );
+}
+
+#[test]
+fn a_storm_across_panes_in_one_update_is_one_notice_with_a_count() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    let changes: Vec<_> = (10..18)
+        .map(|n| {
+            let key = WorkerKey {
+                run: RUN,
+                worker: WorkerId(1),
+            };
+            failed(AgentKey::Worker(PaneId::for_test(n), key))
+        })
+        .collect();
+    let now = a.now();
+    assert_eq!(
+        notices(&a.agent_alerts(&changes, now)),
+        vec![("8 agents need you".to_owned(), false)]
+    );
+}
+
+fn failed(key: AgentKey) -> Transition {
+    Transition {
+        key,
+        from: Some(AgentState::Working),
+        to: AgentState::Failed,
+    }
+}
+
+#[test]
+fn a_lost_alert_says_so_once_then_shows_the_alert() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    a.update(AppEvent::AlertUnshown("Agent failed in pane 2".to_owned()));
+    let first = notice(&a);
+    assert!(first.contains("Desktop notices unavailable"), "{first}");
+    assert!(first.contains("Agent failed in pane 2"), "{first}");
+    a.update(AppEvent::AlertUnshown("Agent failed in pane 3".to_owned()));
+    assert_eq!(notice(&a), "Agent failed in pane 3");
 }
