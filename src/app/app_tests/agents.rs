@@ -2,6 +2,7 @@
 //! `Ctrl+Space A` open it, rows come from every tab, the keys select and
 //! jump, and no key does nothing without saying so.
 
+use super::chat_history::{conversation, listing, stores};
 use super::chat_live::{chat_id, chat_of, composer, ready_app, repeat, type_text};
 use super::orchestra_run::{RUN, event, halted, row, running};
 use super::tool_approval::{announce, announce_now, decision, live, pending, read};
@@ -92,6 +93,61 @@ fn open_from_composer_no_message_no_chatsend() {
     assert_eq!(a.input(), InputMode::Agents);
     assert_eq!(composer(&a), "");
     assert_eq!(chat_of(&a).entries().len(), before);
+}
+
+#[test]
+fn a_double_slash_agents_sends_the_message_not_the_panel() {
+    let mut a = ready_app();
+    type_text(&mut a, "//agents");
+    let effects = tap(&mut a, KeyCode::Enter);
+    assert_eq!(a.input(), InputMode::Terminal);
+    let [Effect::ChatSend { request, .. }] = effects.as_slice() else {
+        panic!("one ChatSend: {effects:?}");
+    };
+    let last = request.messages.last().expect("the message");
+    assert_eq!(last.content, "/agents");
+}
+
+#[test]
+fn the_opening_is_not_stored_and_not_in_later_request_history() {
+    let mut a = conversation();
+    type_text(&mut a, "/agents");
+    let opened = tap(&mut a, KeyCode::Enter);
+    assert_eq!(a.input(), InputMode::Agents);
+    assert_eq!(sends(&opened), 0);
+    assert!(stores(&opened).is_empty(), "{opened:?}");
+    tap(&mut a, KeyCode::Esc);
+    type_text(&mut a, "hello");
+    let effects = tap(&mut a, KeyCode::Enter);
+    let [Effect::ChatSend { request, .. }] = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::ChatSend { .. }))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one ChatSend: {effects:?}");
+    };
+    let contents: Vec<&str> = request
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(contents, ["hello"], "no trace of the panel in the history");
+    for cmd in stores(&effects) {
+        assert!(!format!("{cmd:?}").contains("/agents"), "{cmd:?}");
+    }
+    assert_eq!(chat_of(&a).messages().count(), 1);
+}
+
+#[test]
+fn ctrl_space_a_opens_the_overview_from_a_chat_showing_the_conversation_list() {
+    let mut a = listing();
+    assert!(chat_of(&a).list().is_some(), "the list is shown");
+    let effects = open(&mut a);
+    assert_eq!(a.input(), InputMode::Agents);
+    assert_eq!(sends(&effects) + writes(&effects), 0, "{effects:?}");
+    assert_eq!(a.agent_rows().len(), 1, "the chat itself is a row");
+    tap(&mut a, KeyCode::Esc);
+    assert!(chat_of(&a).list().is_some(), "closing leaves the list");
 }
 
 #[test]
@@ -651,6 +707,28 @@ fn full_view_refuses_y_and_n() {
     }
 }
 
+// Spec (Full-view asks): the kind decides, and the chat prompt is the same
+// with the panel closed, open and drawn, and closed again.
+#[test]
+fn a_full_view_kind_keeps_its_chat_prompt_unchanged() {
+    let (mut a, _) = live();
+    let ask = ApprovalAsk::Panes {
+        text: "pane 1: sh".into(),
+    };
+    assert!(ask.needs_full_view());
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Tool)
+        .unwrap();
+    let before = a.approval_prompt(chat_id()).expect("a prompt");
+    a.open_agents();
+    draw(&a);
+    assert_eq!(a.approval_prompt(chat_id()), Some(before.clone()));
+    tap(&mut a, KeyCode::Esc);
+    assert_eq!(a.approval_prompt(chat_id()), Some(before));
+    assert!(pending(&a).is_some());
+}
+
 #[test]
 fn prompt_notice_refuses() {
     let (mut a, _) = live();
@@ -1154,6 +1232,41 @@ fn several_alerts_one_tick_none_lost() {
     assert_eq!(got.len(), 2, "{effects:?}");
     assert!(got.contains(&("Worker finished in pane 2".to_owned(), false)));
     assert!(got.contains(&("Agent waiting for you in pane 2".to_owned(), false)));
+}
+
+// One update raising several urgent alerts folds them into one notice that
+// counts each distinct (pane, kind): none is lost inside the count.
+#[test]
+fn urgent_alerts_of_one_update_fold_with_none_lost() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    let waiting = Transition {
+        key: AgentKey::Chat(chat_id()),
+        from: Some(AgentState::Working),
+        to: AgentState::Waiting,
+    };
+    let now = a.now();
+    // A wait and a failure of the same pane are two alerts; a repeat of the
+    // failure is not a third.
+    let changes = [waiting, failed(worker(1)), failed(worker(2))];
+    assert_eq!(
+        notices(&a.agent_alerts(&changes, now)),
+        vec![("2 agents need you".to_owned(), false)]
+    );
+    let more = [
+        waiting,
+        failed(worker(1)),
+        failed(AgentKey::Worker(
+            PaneId::for_test(10),
+            WorkerKey {
+                run: RUN,
+                worker: WorkerId(1),
+            },
+        )),
+    ];
+    assert_eq!(
+        notices(&a.agent_alerts(&more, now)),
+        vec![("3 agents need you".to_owned(), false)]
+    );
 }
 
 #[test]
