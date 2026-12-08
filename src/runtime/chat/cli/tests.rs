@@ -194,7 +194,8 @@ fn job(policy: JailPolicy) -> Job {
 async fn run_job(env: &CliEnv, job: Job) -> Vec<StreamEvent> {
     let (tx, mut rx) = mpsc::channel(64);
     let turn = async {
-        process_turn(env, job, &tx).await;
+        // As in `run_turn`: the turn runs inside the guard of its pane.
+        crate::runtime::chat::with_fresh_guard(process_turn(env, job, &tx)).await;
         drop(tx);
     };
     let collect = async {
@@ -4925,6 +4926,36 @@ cat > "$REC/after""#
         events.contains(&StreamEvent::Masked {
             secrets: 1,
             personal: 0
+        }),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_email_in_a_note_is_written_as_a_placeholder_and_said_taken_as_written() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+{TOOL_START}
+IFS= read -r note; printf '%s\n' "$note" > "$REC/note"
+{TOOL_RESULT}
+echo_user "$note"
+{ANSWER_OK}
+{RESULT_OK}
+cat > "$REC/after""#
+    ));
+    let mail = "mail ana@example.com";
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(mail)).await;
+    assert_eq!(lab.recorded("note"), line_of(&user_line("mail [EMAIL_1]")));
+    assert!(
+        events.contains(&StreamEvent::NoteTaken(mail.into())),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&StreamEvent::Masked {
+            secrets: 0,
+            personal: 1
         }),
         "{events:?}"
     );

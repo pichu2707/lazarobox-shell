@@ -814,6 +814,44 @@ async fn a_cloud_turn_sends_no_secret_and_says_so_once() {
     assert_eq!(masked_of(&events), [(1, 0)]);
 }
 
+// S-cap: when the vault is full and a value is masked one way, the pane says
+// so once per conversation, not on every turn.
+#[tokio::test]
+async fn a_full_vault_says_so_once_per_pane() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let (tx, mut rx) = mpsc::channel(APP_CHANNEL);
+    let mut chats = Chats::new(adapter_runner_at(Some(server.port)), tx);
+    {
+        let guard = chats.guard_of(pane(1));
+        let mut vault = crate::core::ai::guard::open(&guard);
+        for n in 0..4096 {
+            vault.placeholder(
+                crate::core::ai::memory::local::pii::PiiKind::Email,
+                &format!("u{n}@example.com"),
+            );
+        }
+    }
+    let mut said = 0;
+    for turn in 1..=2 {
+        let mut req = request("gpt-oss:120b-cloud");
+        req.messages[2].content = "mail late@example.com".into();
+        chats.send(pane(1), turn, req);
+        loop {
+            let (_, _, event) = timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("an event within 10 s")
+                .expect("the channel is open");
+            said += usize::from(
+                matches!(&event, StreamEvent::Notice(n) if n == crate::core::ai::guard::FULL_NOTICE),
+            );
+            if matches!(event, StreamEvent::Done(_) | StreamEvent::Error(_)) {
+                break;
+            }
+        }
+    }
+    assert_eq!(said, 1);
+}
+
 // A cloud model copied under a local-looking name is remote for the daemon:
 // the live detection makes its turn a cloud turn.
 #[tokio::test]
@@ -913,4 +951,108 @@ async fn a_summary_run_on_a_cloud_engine_carries_no_secret() {
     assert!(request.messages[0].content.contains(KEY));
     run(server.port, request).await;
     assert!(!sent_text(&server).contains("AAAAAAAA"));
+}
+
+// Chat guardrails (#911, S4): personal data on a cloud turn, end to end. -----
+
+fn personal_of(events: &[StreamEvent]) -> usize {
+    masked_of(events).iter().map(|(_, personal)| personal).sum()
+}
+
+// A resumed session holds the originals: the new vault numbers them again in
+// the order they first appear, and a local turn would send them untouched.
+#[tokio::test]
+async fn a_resumed_session_is_numbered_again_by_first_appearance_on_a_cloud_turn() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let mut req = request("gpt-oss:120b-cloud");
+    req.messages[0].content = "write to bob@example.com".into();
+    req.messages[1].content = "sent to bob@example.com".into();
+    req.messages[2].content = "and ana@example.com, then bob@example.com".into();
+    let events = run(server.port, req).await;
+    let (_, json) = server.request(0);
+    let sent: Vec<&str> = json["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(
+        sent[1..],
+        [
+            "write to [EMAIL_1]",
+            "sent to [EMAIL_1]",
+            "and [EMAIL_2], then [EMAIL_1]"
+        ]
+    );
+    assert_eq!(personal_of(&events), 2);
+}
+
+// The answer names `[EMAIL_1]` split across deltas: the app gets the real
+// address, once, and the notice says one item was replaced.
+#[tokio::test]
+async fn a_placeholder_split_across_deltas_shows_the_real_email_on_a_cloud_turn() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"write to [EMA\"},\"done\":false}\n",
+        "{\"message\":{\"content\":\"IL_1] now\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+    );
+    let server = Recorder::start(reply(body)).await;
+    let mut req = request("gpt-oss:120b-cloud");
+    req.messages[2].content = "mail ana@example.com".into();
+    let events = run(server.port, req).await;
+    assert!(!sent_text(&server).contains("example.com"));
+    assert_eq!(text(&events, answer), "write to ana@example.com now");
+    assert_eq!(masked_of(&events), [(0, 1)]);
+}
+
+// W6: an ID (DNI here, the documented test value) goes out as `[ID_1]` on a
+// cloud turn, and the answer naming `[ID_1]` comes back with the real one.
+#[tokio::test]
+async fn an_id_is_masked_on_egress_and_restored_on_ingress_on_a_cloud_turn() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"your id [ID\"},\"done\":false}\n",
+        "{\"message\":{\"content\":\"_1] is on file\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+    );
+    let server = Recorder::start(reply(body)).await;
+    let mut req = request("gpt-oss:120b-cloud");
+    req.messages[2].content = "my dni is 12345678Z".into();
+    let events = run(server.port, req).await;
+    let sent = sent_text(&server);
+    assert!(!sent.contains("12345678Z"), "{sent}");
+    assert!(sent.contains("my dni is [ID_1]"), "{sent}");
+    assert_eq!(text(&events, answer), "your id 12345678Z is on file");
+    assert_eq!(masked_of(&events), [(0, 1)]);
+}
+
+// S3: the summary run on a cloud engine is masked on the way out and restored
+// on the way in, so the draft the user reviews (and the stored summary after
+// approval) holds the real address, never `[EMAIL_1]`.
+#[tokio::test]
+async fn a_summary_run_on_a_cloud_engine_is_stored_restored() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"Mail [EMA\"},\"done\":false}\n",
+        "{\"message\":{\"content\":\"IL_1] about the offer\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+    );
+    let server = Recorder::start(reply(body)).await;
+    let mut state = ChatState::new(None);
+    let cloud = Availability::Ready {
+        engine: "ollama".into(),
+        model: Some("gpt-oss:120b-cloud".into()),
+    };
+    let SendOutcome::Sent { turn, .. } = state.send("mail ana@example.com", &cloud, "sys") else {
+        panic!("refused");
+    };
+    state.apply(turn, StreamEvent::Delta("ok".into()));
+    state.apply(turn, StreamEvent::Done(Finish::Stop));
+    let (turn, request) = state.begin_summary(&cloud).expect("a summary request");
+    assert!(request.messages[0].content.contains("ana@example.com"));
+    for event in run(server.port, request).await {
+        state.apply(turn, event);
+    }
+    assert!(!sent_text(&server).contains("example.com"));
+    let draft = state.summary_draft().expect("the draft is open").content();
+    assert!(
+        draft.contains("Mail ana@example.com about the offer"),
+        "{draft}"
+    );
+    assert!(!draft.contains("[EMAIL_1]"), "{draft}");
 }

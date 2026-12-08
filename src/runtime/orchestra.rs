@@ -2480,6 +2480,10 @@ impl Turn {
         } = self;
         let engine = request.engine.clone();
         let model = request.model.clone();
+        // The answer the worker's tools were given (see `TurnScope` above).
+        let cloud = request.cloud.unwrap_or_else(|| {
+            crate::core::ai::guard::is_cloud(&request.engine, request.model.as_deref(), None)
+        });
         let (tx, rx) = mpsc::channel(TURN_CHANNEL);
         let (pending, dispatch) = session.map_or((None, None), |(p, d)| (Some(p), d));
         // The call sits inside the guarded future, as in a chat turn.
@@ -2500,6 +2504,7 @@ impl Turn {
                 rx,
                 (&engine, model.as_deref()),
                 (&trace, &route, &guard),
+                cloud,
             ),
         )
         .await
@@ -2517,6 +2522,7 @@ async fn drive(
     mut rx: mpsc::Receiver<StreamEvent>,
     (engine, model): (&str, Option<&str>),
     (trace, route, guard): (&Tracer, &Route, &SessionGuard),
+    cloud: bool,
 ) -> Vec<WorkerEvent> {
     let mut held = Held::new(trace, engine, model);
     let run = AssertUnwindSafe(chat::scoped(adapter))
@@ -2524,7 +2530,7 @@ async fn drive(
         .fuse();
     tokio::pin!(run);
     let (mut pipe, mut text, mut running) = (Pipe::new(), String::new(), true);
-    let mut ingress = Ingress::default();
+    let mut ingress = Ingress::new(cloud);
     // The usage of every round the engine reported, then the end.
     let mut events = Vec::new();
     loop {

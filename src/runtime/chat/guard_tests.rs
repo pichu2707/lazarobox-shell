@@ -3,7 +3,7 @@
 
 use super::tests::{done, request, scripted};
 use super::*;
-use crate::core::ai::guard::Vault;
+use crate::core::ai::guard::{Vault, open};
 use crate::core::ai::memory::local::pii::PiiKind;
 use std::sync::Mutex;
 use tokio::time::timeout;
@@ -33,6 +33,15 @@ async fn turn(rx: &mut mpsc::Receiver<Tagged>) -> Vec<StreamEvent> {
         if last {
             return out;
         }
+    }
+}
+
+/// A turn on a cloud engine: the only kind whose requests were masked.
+fn cloud_request() -> ChatRequest {
+    ChatRequest {
+        engine: "claude".into(),
+        model: None,
+        ..request("")
     }
 }
 
@@ -72,7 +81,7 @@ fn restored() -> Vec<StreamEvent> {
 async fn a_turn_reaches_the_app_with_the_placeholders_restored() {
     let (mut chats, mut rx) = chats(scripted(events()));
     fill(&mut chats, pane(1));
-    chats.send(pane(1), 1, request(""));
+    chats.send(pane(1), 1, cloud_request());
     assert_eq!(turn(&mut rx).await, restored());
 }
 
@@ -82,15 +91,27 @@ async fn a_turn_reaches_the_app_with_the_placeholders_restored() {
 async fn a_background_run_is_restored_too() {
     let (mut chats, mut rx) = chats(scripted(events()));
     fill(&mut chats, pane(1));
-    chats.send_background(pane(1), 1, request(""));
+    chats.send_background(pane(1), 1, cloud_request());
     assert_eq!(turn(&mut rx).await, restored());
+}
+
+// W2: the pane switched from a cloud engine to a local one; its vault still
+// holds entries, but this turn was never masked, so its text is untouched.
+#[tokio::test(start_paused = true)]
+async fn a_local_turn_in_a_pane_with_a_full_vault_is_not_restored() {
+    let (mut chats, mut rx) = chats(scripted(events()));
+    fill(&mut chats, pane(1));
+    chats.send(pane(1), 1, request(""));
+    assert_eq!(turn(&mut rx).await, events());
+    chats.send_background(pane(1), 2, request(""));
+    assert_eq!(turn(&mut rx).await, events());
 }
 
 #[tokio::test(start_paused = true)]
 async fn another_pane_never_sees_the_values_of_this_one() {
     let (mut chats, mut rx) = chats(scripted(events()));
     fill(&mut chats, pane(1));
-    chats.send(pane(2), 1, request(""));
+    chats.send(pane(2), 1, cloud_request());
     let text: String = turn(&mut rx)
         .await
         .iter()
@@ -146,6 +167,26 @@ async fn a_turn_without_a_guard_gets_a_throwaway_vault_and_a_local_one_is_silent
 #[should_panic(expected = "without a session guard")]
 fn a_cloud_turn_without_a_guard_trips_the_debug_assert() {
     turn_guard(true);
+}
+
+// A queued note is masked with the guard of the running turn: one outside any
+// turn would get a vault nobody can restore from, so debug builds say so.
+#[test]
+#[should_panic(expected = "without a session guard")]
+fn a_cloud_note_outside_a_turn_trips_the_debug_assert() {
+    note_guard(true);
+}
+
+#[test]
+fn a_local_note_outside_a_turn_gets_a_throwaway_vault() {
+    assert!(open(&note_guard(false)).is_empty());
+}
+
+#[tokio::test]
+async fn a_note_inside_a_turn_gets_the_guard_of_the_turn() {
+    let guard = SessionGuard::default();
+    let found = GUARD.scope(guard.clone(), async { note_guard(true) }).await;
+    assert!(Arc::ptr_eq(&found, &guard));
 }
 
 #[tokio::test]

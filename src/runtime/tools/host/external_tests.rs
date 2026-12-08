@@ -138,6 +138,45 @@ async fn a_cloud_turn_masks_a_secret_in_a_server_result_and_a_local_turn_does_no
     );
 }
 
+// Chat guardrails (#911, S4, E2): personal data in a server result becomes a
+// placeholder on a cloud turn and stays as the server wrote it on a local one.
+#[tokio::test]
+async fn a_cloud_turn_masks_an_email_in_a_server_result_and_a_local_turn_does_not() {
+    let reply = "write to ana@example.com today";
+    let lab = lab();
+    let approver = Scripted::new(Decision::Sent);
+    let (dispatch, mut rx, _set) =
+        world_in(Locality::Cloud, &lab, "0", reply, WAIT, approver.clone()).await;
+    let out = dispatch.call(call()).await;
+    assert!(!out.text.contains("ana@example.com"), "{}", out.text);
+    assert!(
+        out.text.contains("write to [EMAIL_1] today"),
+        "{}",
+        out.text
+    );
+    let masked = events(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            StreamEvent::Masked { secrets, personal } => Some((secrets, personal)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(masked, [(0, 1)]);
+    let (dispatch, mut rx, _set) =
+        world_in(Locality::Local, &lab, "0", reply, WAIT, approver).await;
+    let out = dispatch.call(call()).await;
+    assert!(
+        out.text.contains("write to ana@example.com today"),
+        "{}",
+        out.text
+    );
+    assert!(
+        !events(&mut rx)
+            .iter()
+            .any(|e| matches!(e, StreamEvent::Masked { .. }))
+    );
+}
+
 // Chat guardrails (#911, S1b): a token the output cap would cut in half does
 // not leave its first part, which the mask no longer recognizes.
 #[tokio::test]
@@ -347,7 +386,13 @@ async fn level_world_with(
         crate::runtime::mcp::external::fake::declared_with(&mut set, name, command);
     }
     let (tx, rx) = mpsc::channel(32);
-    let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
+    // Only a cloud turn is restored: a vault with entries stands for one.
+    let locality = if crate::core::ai::guard::open(&guard).is_empty() {
+        Locality::Local
+    } else {
+        Locality::Cloud
+    };
+    let mut scope = TurnScope::new(tx, locality, lab.home.clone());
     scope.approver = approver;
     scope.guard = guard;
     assert!(scope.external.set(Arc::new(set)).is_ok());

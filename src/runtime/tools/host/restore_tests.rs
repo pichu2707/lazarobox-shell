@@ -53,6 +53,13 @@ impl World {
         &self,
         approver: Arc<dyn Approver>,
     ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
+        self.turn_on(Locality::Cloud, approver)
+    }
+
+    fn local_turn(
+        &self,
+        approver: Arc<dyn Approver>,
+    ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
         self.turn_on(Locality::Local, approver)
     }
 
@@ -61,12 +68,21 @@ impl World {
         locality: Locality,
         approver: Arc<dyn Approver>,
     ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
+        self.turn_with(locality, approver, filled())
+    }
+
+    fn turn_with(
+        &self,
+        locality: Locality,
+        approver: Arc<dyn Approver>,
+        guard: SessionGuard,
+    ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
         let (tx, rx) = mpsc::channel(32);
         let mut scope = TurnScope::new(tx, locality, self.proj.clone());
         scope.approver = approver;
         scope.families = FamilySet::LEGACY.with(Family::Write);
         scope.stage_key = Some(StageKey::Pane(PaneId::for_test(1)));
-        scope.guard = filled();
+        scope.guard = guard;
         (self.host.dispatch(scope), rx)
     }
 }
@@ -95,13 +111,14 @@ fn edit(path: &str, old: &str, new: &str) -> Call {
 async fn an_edit_with_a_placeholder_matches_the_real_value_and_asks_nothing_more() {
     let w = world();
     std::fs::write(w.proj.join("mail.txt"), format!("to: {MAIL}\n")).unwrap();
-    let approver = Scripted::new(Decision::Denied("no"));
+    let approver = Scripted::new(Decision::Sent);
     let (dispatch, mut rx) = w.turn(approver.clone());
     let out = dispatch
         .call(edit("mail.txt", "to: [EMAIL_1]", "cc: [EMAIL_1]"))
         .await;
     assert!(!out.is_error, "{out:?}");
-    assert!(approver.asked.lock().unwrap().is_empty());
+    // A cloud edit asks as ever; the placeholder adds no second ask.
+    assert_eq!(approver.asked.lock().unwrap().len(), 1);
     let seen = events(&mut rx);
     // Told only for a call that can reach the network.
     assert_eq!(restored_of(&seen), [Vec::<String>::new()]);
@@ -128,6 +145,143 @@ async fn a_command_in_a_pane_with_restored_data_asks_and_shows_the_real_value() 
         }]
     );
     assert_eq!(restored_of(&events(&mut rx)), [["[EMAIL_1]"]]);
+}
+
+fn write(path: &str, content: &str) -> Call {
+    Call::WriteFile {
+        path: path.into(),
+        content: content.into(),
+    }
+}
+
+// W3: two spellings of one address are two placeholders, so a file that holds
+// both keeps both when the model rewrites it with placeholders.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_rewrite_of_a_file_with_two_spellings_keeps_both() {
+    let w = world();
+    let guard = SessionGuard::default();
+    open(&guard).placeholder(PiiKind::Email, MAIL);
+    open(&guard).placeholder(PiiKind::Email, "Ana@Example.com");
+    let (dispatch, mut rx) = w.turn_with(Locality::Cloud, Scripted::new(Decision::Sent), guard);
+    dispatch
+        .call(write("mail.txt", "[EMAIL_1] and [EMAIL_2]\n"))
+        .await;
+    events(&mut rx);
+    let out = dispatch.call(Call::ProposeBatch).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(w.proj.join("mail.txt")).unwrap(),
+        format!("{MAIL} and Ana@Example.com\n")
+    );
+}
+
+// W2: a local turn in a pane whose vault holds entries (an engine switch) is
+// byte-identical: the model's literal `[EMAIL_1]` stays in the file.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_local_turn_writes_the_literal_placeholder_even_with_a_full_vault() {
+    let w = world();
+    let (dispatch, mut rx) = w.local_turn(Scripted::new(Decision::Sent));
+    dispatch.call(write("doc.md", "mail [EMAIL_1]\n")).await;
+    events(&mut rx);
+    let out = dispatch.call(Call::ProposeBatch).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(w.proj.join("doc.md")).unwrap(),
+        "mail [EMAIL_1]\n"
+    );
+}
+
+// A local network call is not restored either: nothing to tell or to ask.
+#[tokio::test]
+async fn a_local_command_keeps_the_literal_placeholder_and_restores_nothing() {
+    let w = world();
+    let approver = Scripted::new(Decision::Denied("no"));
+    let (dispatch, mut rx) = w.local_turn(approver.clone());
+    dispatch
+        .call(Call::RunInPane {
+            command: "mail [EMAIL_1]".into(),
+        })
+        .await;
+    assert_eq!(
+        *approver.asked.lock().unwrap(),
+        [ApprovalAsk::Run {
+            command: "mail [EMAIL_1]".into()
+        }]
+    );
+    assert_eq!(restored_of(&events(&mut rx)), [Vec::<String>::new()]);
+}
+
+fn note(text: &str) -> Call {
+    use crate::core::ai::{memory::kind::MemKind, tools::memory_note::MemoryNote};
+    Call::MemoryNote(MemoryNote {
+        kind: MemKind::Bugfix,
+        area: "backend".into(),
+        text: text.into(),
+        refs: Vec::new(),
+    })
+}
+
+fn noting(w: &World, locality: Locality, approver: Arc<Scripted>) -> Arc<dyn Dispatch> {
+    let (tx, rx) = mpsc::channel(32);
+    // Nobody reads the events here: keep the receiver open and ignore them.
+    std::mem::forget(rx);
+    let mut scope = TurnScope::new(tx, locality, w.proj.clone());
+    scope.approver = approver;
+    scope.families = FamilySet::LEGACY.with(Family::Memory);
+    scope.guard = filled();
+    w.host.dispatch(scope)
+}
+
+// W1: a note outlives the conversation, so a placeholder in it means nothing
+// later: refused with a tool error and a notice, never asked, never saved.
+#[tokio::test]
+async fn a_note_with_a_known_placeholder_is_refused_with_an_error_and_a_notice() {
+    let w = world();
+    let approver = Scripted::new(Decision::Sent);
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Cloud, w.proj.clone());
+    scope.approver = approver.clone();
+    scope.families = FamilySet::LEGACY.with(Family::Memory);
+    scope.guard = filled();
+    let out = w
+        .host
+        .dispatch(scope)
+        .call(note("mail [EMAIL_1] about it"))
+        .await;
+    let why = "memory note refused: it holds a personal data placeholder ([EMAIL_1]) that \
+               means nothing in another conversation; write the note without personal data";
+    assert!(out.is_error, "{out:?}");
+    assert_eq!(out.text, why);
+    assert!(approver.asked.lock().unwrap().is_empty());
+    let seen = events(&mut rx);
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, StreamEvent::Notice(n) if n == why)),
+        "{seen:?}"
+    );
+}
+
+// An unknown placeholder or none at all is the model's own text: the note
+// goes to the app as ever. A local turn was never masked: same.
+#[tokio::test]
+async fn a_note_without_a_known_placeholder_or_on_a_local_turn_goes_to_the_app() {
+    let w = world();
+    for (locality, text) in [
+        (Locality::Cloud, "plain fix"),
+        (Locality::Cloud, "mail [EMAIL_9]"),
+        (Locality::Local, "mail [EMAIL_1]"),
+    ] {
+        let approver = Scripted::new(Decision::Sent);
+        noting(&w, locality, approver.clone())
+            .call(note(text))
+            .await;
+        assert!(
+            matches!(approver.asked.lock().unwrap().as_slice(), [ApprovalAsk::MemoryNote(n)] if n.text == text),
+            "{text}"
+        );
+    }
 }
 
 // A call without a placeholder is untouched: no restored names.
@@ -210,7 +364,7 @@ async fn a_cloud_write_that_adds_the_redacted_marker_is_refused_with_a_notice() 
 #[tokio::test]
 async fn a_local_write_of_the_redacted_literal_is_allowed() {
     let w = world();
-    let (dispatch, mut rx) = w.turn(Scripted::new(Decision::Denied("no")));
+    let (dispatch, mut rx) = w.local_turn(Scripted::new(Decision::Denied("no")));
     let out = dispatch
         .call(Call::WriteFile {
             path: "doc.md".into(),

@@ -158,7 +158,7 @@ async fn a_command_with_restored_data_asks_with_the_real_value() {
     let w = world();
     let asks = Asks::new(Decision::Denied("the user declined"));
     let (tx, mut rx) = mpsc::channel(32);
-    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    let mut scope = TurnScope::new(tx, Locality::Cloud, w.proj.clone());
     scope.approver = asks.clone();
     scope.families = exec_set();
     scope.stage_key = Some(key());

@@ -451,6 +451,11 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
                     })
                     .await;
             }
+            if report.full {
+                let _ = tx
+                    .send(StreamEvent::Notice(guard::FULL_NOTICE.into()))
+                    .await;
+            }
             match adapter.build(&request) {
                 Invocation::Http {
                     wire,
@@ -589,6 +594,19 @@ fn turn_guard(cloud: bool) -> SessionGuard {
     found.unwrap_or_default()
 }
 
+/// The guard of the running turn for a queued note (E3), which a CLI engine's
+/// stdin writer may run outside it: without one, a throwaway vault, so the
+/// note still leaves masked, but its placeholders could never be restored:
+/// debug builds say so, as for [`turn_guard`]. A local turn masks nothing.
+pub(crate) fn note_guard(cloud: bool) -> SessionGuard {
+    let found = GUARD.try_with(Arc::clone).ok();
+    debug_assert!(
+        found.is_some() || !cloud,
+        "a note is masked without a session guard"
+    );
+    found.unwrap_or_default()
+}
+
 /// The adapter future of a turn inside the task-locals of its tool session:
 /// the dispatch a server engine runs its tool loop on, and the count of calls
 /// waiting for the user that the adapter's timers read, and the guard of the
@@ -633,6 +651,8 @@ async fn run_turn(
         guard,
     } = turn;
     let mut request = request;
+    // Stamped by `send` and `send_background`; unstamped is judged cloud.
+    let cloud = request.cloud.unwrap_or(true);
     let _end = EndTurn { waits, pane, turn };
     let (tx, mut rx) = channel;
     // A panicking adapter must still end the turn: its sender is dropped and
@@ -658,7 +678,7 @@ async fn run_turn(
     let mut listening = true;
     let mut pipe = Pipe::new();
     let mut tail = Tail::default();
-    let mut ingress = Ingress::default();
+    let mut ingress = Ingress::new(cloud);
     loop {
         let event = tokio::select! {
             _ = &mut run, if running => {
@@ -867,7 +887,8 @@ impl Chats {
     /// [`Chats::send`] it is not a turn of the chat: it ends no wait, stops no
     /// server and replaces no tool session, so a user's tool call or MCP
     /// server of the pane survives it. A later `send` aborts it.
-    pub fn send_background(&mut self, pane: PaneId, turn: u64, request: ChatRequest) {
+    pub fn send_background(&mut self, pane: PaneId, turn: u64, mut request: ChatRequest) {
+        self.live.cloud_of(&mut request);
         self.turns.retain(|_, task| !task.is_finished());
         if let Some(old) = self.turns.remove(&pane) {
             old.abort();

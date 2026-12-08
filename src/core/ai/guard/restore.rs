@@ -123,17 +123,28 @@ pub fn restore_text(vault: &Vault, text: &str, names: &mut Vec<String>) -> Strin
 
 /// Restores the events of one turn on their way to the app (and to the
 /// ledger of a worker): the answer and the reasoning are two streams.
-#[derive(Default)]
 pub struct Ingress {
+    /// Only a cloud turn was masked, so only its text has anything to restore.
+    cloud: bool,
     answer: Restorer,
     thinking: Restorer,
 }
 
 impl Ingress {
+    pub fn new(cloud: bool) -> Self {
+        Self {
+            cloud,
+            answer: Restorer::default(),
+            thinking: Restorer::default(),
+        }
+    }
+
     /// `event` as it should reach the app, with the text a held tail
-    /// released before it. An empty vault changes nothing.
+    /// released before it. An empty vault and a local turn change nothing.
     pub fn event(&mut self, vault: &Vault, event: StreamEvent) -> Vec<StreamEvent> {
-        if vault.is_empty() && self.answer.held.is_empty() && self.thinking.held.is_empty() {
+        if !self.cloud
+            || (vault.is_empty() && self.answer.held.is_empty() && self.thinking.held.is_empty())
+        {
             return vec![event];
         }
         let whole = |text: &str| {
@@ -278,7 +289,7 @@ mod tests {
     #[test]
     fn events_are_restored_and_the_held_tail_goes_out_before_a_non_text_event() {
         let v = vault();
-        let mut i = Ingress::default();
+        let mut i = Ingress::new(true);
         let mut out = String::new();
         for e in [
             StreamEvent::Delta("hi [EMAIL_".into()),
@@ -301,7 +312,7 @@ mod tests {
     #[test]
     fn a_whole_text_event_never_loses_a_possible_placeholder_prefix() {
         let v = vault();
-        let mut i = Ingress::default();
+        let mut i = Ingress::new(true);
         for text in ["see arr[", "check [ID", "[PHONE_1"] {
             let out = deltas(i.event(&v, StreamEvent::NoteTaken(text.into())));
             assert_eq!(out, format!("N({text})"));
@@ -318,7 +329,7 @@ mod tests {
     fn tool_event_summaries_are_restored_and_the_rest_is_untouched() {
         use crate::core::ai::chat::engine::{CallId, ToolStatus};
         let v = vault();
-        let mut i = Ingress::default();
+        let mut i = Ingress::new(true);
         let call = StreamEvent::ToolCall {
             id: CallId(1),
             name: "tool [EMAIL_1]".into(),
@@ -347,10 +358,28 @@ mod tests {
         assert_eq!(i.event(&v, result), vec![want]);
     }
 
+    // W2: only a cloud turn was masked; a local turn in a pane whose vault
+    // holds entries (an engine switch) reaches the app byte-identical.
+    #[test]
+    fn a_local_turn_passes_every_event_through_even_with_a_full_vault() {
+        let v = vault();
+        let mut i = Ingress::new(false);
+        for e in [
+            StreamEvent::Delta("see [EMAIL_".into()),
+            StreamEvent::Delta("1]".into()),
+            StreamEvent::ThinkingDelta("[PHONE_1]".into()),
+            StreamEvent::NoteTaken("note [EMAIL_1]".into()),
+            StreamEvent::Notice("notice [EMAIL_1]".into()),
+            StreamEvent::Done(Finish::Stop),
+        ] {
+            assert_eq!(i.event(&v, e.clone()), vec![e]);
+        }
+    }
+
     #[test]
     fn an_empty_vault_passes_every_event_through_untouched() {
         let empty = Vault::default();
-        let mut i = Ingress::default();
+        let mut i = Ingress::new(true);
         let e = StreamEvent::Delta("see [EMAIL_".into());
         assert_eq!(i.event(&empty, e.clone()), vec![e]);
         let done = StreamEvent::Done(Finish::Stop);

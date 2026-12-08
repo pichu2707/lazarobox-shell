@@ -2360,13 +2360,38 @@ fn masked_counts(events: &[StreamEvent]) -> Vec<(usize, usize)> {
 // model, whatever tool produced it (here a user MCP server).
 #[tokio::test]
 async fn a_cloud_models_tool_result_with_a_secret_is_masked_in_the_next_request() {
+    let (second, events) = mcp_round(&format!(
+        "clave: hunter2 and {}",
+        "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA"
+    ))
+    .await;
+    assert!(second.contains("[REDACTED]"), "{second}");
+    assert!(!second.contains("hunter2"), "{second}");
+    assert!(!second.contains("AAAAAAAA"), "{second}");
+    assert_eq!(masked_counts(&events), [(2, 0)], "{events:?}");
+}
+
+// E2 with personal data: the email goes back as a numbered placeholder.
+#[tokio::test]
+async fn a_cloud_models_tool_result_with_an_email_comes_back_as_a_placeholder() {
+    let (second, events) = mcp_round("mail ana@example.com, clave: hunter2").await;
+    assert!(
+        second.contains("mail [EMAIL_1], clave: [REDACTED]"),
+        "{second}"
+    );
+    assert!(!second.contains("example.com"), "{second}");
+    assert_eq!(masked_counts(&events), [(1, 1)], "{events:?}");
+}
+
+/// A cloud model's one round with a user MCP server that answers `result`:
+/// the next request's body and the app's events.
+async fn mcp_round(result: &str) -> (String, Vec<StreamEvent>) {
     use crate::runtime::mcp::external::{
         ExternalSet,
         fake::{host_env, lab as mcp_lab, timeouts},
     };
-    let token = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
     let mcp = mcp_lab();
-    let server = mcp.server("fake", "echo", &format!("clave: hunter2 and {token}"));
+    let server = mcp.server("fake", "echo", result);
     let set = Arc::new(
         ExternalSet::start(
             &[&server],
@@ -2397,16 +2422,16 @@ async fn a_cloud_models_tool_result_with_a_secret_is_masked_in_the_next_request(
     }
     let bodies = fake.bodies();
     assert_eq!(bodies.len(), 2, "{events:?}");
-    let second = bodies[1].to_string();
-    assert!(second.contains("[REDACTED]"), "{second}");
-    assert!(!second.contains("hunter2"), "{second}");
-    assert!(!second.contains("AAAAAAAA"), "{second}");
-    assert_eq!(masked_counts(&events), [(2, 0)], "{events:?}");
+    (bodies[1].to_string(), events)
 }
 
 /// The tool loop for one round of `find_dir` with the user's note queued, on
 /// a turn whose host scope says cloud or not.
 async fn round_with_a_secret_note(cloud: bool) -> (Value, Vec<StreamEvent>) {
+    round_with_a_note(cloud, "use clave: hunter2 here").await
+}
+
+async fn round_with_a_note(cloud: bool, note: &str) -> (Value, Vec<StreamEvent>) {
     let fake = fake(vec![
         calls("find_dir", json!({"query": "curso"})),
         text("done"),
@@ -2418,10 +2443,10 @@ async fn round_with_a_secret_note(cloud: bool) -> (Value, Vec<StreamEvent>) {
     scope.ollama_cloud = cloud;
     let dispatch = lab.host.dispatch(scope);
     let notes = ollama::Notes::default();
-    notes.set(Some("use clave: hunter2 here".into()));
+    notes.set(Some(note.into()));
     let request = ask(&lab, true);
     let turn = ollama::tool_turn(&request, fake.port, dispatch, &Timeouts::SERVER, &tx);
-    ollama::NOTES.scope(notes, turn).await;
+    super::with_fresh_guard(ollama::NOTES.scope(notes, turn)).await;
     drop(tx);
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
@@ -2440,6 +2465,17 @@ async fn a_note_queued_during_a_cloud_turn_is_masked_and_counted() {
     assert!(!body.contains("hunter2"), "{body}");
     assert_eq!(notes_taken(&events), ["use clave: hunter2 here"]);
     assert_eq!(masked_counts(&events), [(1, 0)]);
+}
+
+// E3 with personal data: the note goes as a placeholder, counted once.
+#[tokio::test]
+async fn an_email_in_a_note_queued_during_a_cloud_turn_goes_as_a_placeholder() {
+    let (body, events) = round_with_a_note(true, "mail ana@example.com").await;
+    let body = body.to_string();
+    assert!(body.contains("mail [EMAIL_1]"), "{body}");
+    assert!(!body.contains("example.com"), "{body}");
+    assert_eq!(notes_taken(&events), ["mail ana@example.com"]);
+    assert_eq!(masked_counts(&events), [(0, 1)]);
 }
 
 #[tokio::test]

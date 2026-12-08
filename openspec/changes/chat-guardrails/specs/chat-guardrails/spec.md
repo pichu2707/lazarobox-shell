@@ -91,12 +91,17 @@ For cloud turns, email, phone, IBAN, card and ID values MUST be replaced by numb
 
 ### Requirement: Vault is deterministic, idempotent and RAM-only [S2]
 
-The vault key MUST be the normalised value: lower-case email, phone and card digits only, IBAN upper-case without spaces. The same value MUST always get the same placeholder in the session. Egress MUST re-mask from the originals on every turn, so the output depends only on (history, vault) and is byte-stable across turns. `guard(guard(x)) == guard(x)`. The vault MUST live only in RAM and MUST NOT be written to disk, the history DB, engram, notes or logs. It MUST be dropped when the session ends.
+The vault key MUST be the exact spelling of the value as written. The same spelling MUST always get the same placeholder in the session; another spelling of the same value (`Ana@Example.com` vs `ana@example.com`, a phone with and without spaces) MUST get its own placeholder, so a restore gives back exactly what was written. The vault MUST hold at most 4096 values; later items MUST be masked one way (`[EMAIL]`, no number) and the chat MUST say once per pane `personal data placeholders are full for this conversation: further items are masked one way and cannot be restored`. Egress MUST re-mask from the originals on every turn, so the output depends only on (history, vault) and is byte-stable across turns. `guard(guard(x)) == guard(x)`. The vault MUST live only in RAM and MUST NOT be written to disk, the history DB, engram, notes or logs. It MUST be dropped when the session ends.
 
 #### Scenario: Same value, same placeholder
-- GIVEN `Ana@Example.com` in turn 1 and `ana@example.com` in turn 3
+- GIVEN `ana@example.com` in turn 1 and turn 3
 - WHEN both turns are sent
 - THEN both use `[EMAIL_1]`
+
+#### Scenario: Another spelling
+- GIVEN `ana@example.com` and then `Ana@Example.com`
+- WHEN the turn is sent
+- THEN the first is `[EMAIL_1]` and the second `[EMAIL_2]`, and each restores to exactly what was written
 
 #### Scenario: Byte-stable history
 - GIVEN a history with personal data
@@ -115,7 +120,7 @@ The vault key MUST be the normalised value: lower-case email, phone and card dig
 
 ### Requirement: Ingress restore [S2]
 
-Model output MUST be restored through the vault before it reaches `ChatState`: streamed text, reasoning, tool-call arguments, and compaction and summary results. Restoring MUST happen at ingress, so the renderer, transcript, copy and DB see plain text. A trailing partial placeholder (such as `[EMAIL_`) MUST be held back until it closes or the stream ends; if the stream ends unclosed it MUST be flushed as literal text. Unknown placeholders (`[EMAIL_9]`) MUST stay literal.
+Model output MUST be restored through the vault before it reaches `ChatState`: streamed text, reasoning, tool-call arguments, and compaction and summary results. Restoring MUST happen at ingress, so the renderer, transcript, copy and DB see plain text. A trailing partial placeholder (such as `[EMAIL_`) MUST be held back until it closes or the stream ends; if the stream ends unclosed it MUST be flushed as literal text. Unknown placeholders (`[EMAIL_9]`) MUST stay literal. Restoring MUST happen on cloud turns only; a turn on a local engine, even in a pane whose vault holds entries, MUST pass through unrestored.
 
 #### Scenario: Placeholder split across deltas
 - GIVEN deltas `Write to [EMA` and `IL_1] now`
@@ -139,7 +144,7 @@ Model output MUST be restored through the vault before it reaches `ChatState`: s
 
 ### Requirement: History keeps originals; no backfill; resume re-masks [S2]
 
-The history DB MUST store the user's original text and the restored answers. Old rows MUST NOT be scanned, rewritten or reported: the rules apply from now on. A resumed session MUST start with a new empty vault and re-mask the history from the originals, so numbering by first appearance rebuilds the same placeholders.
+The history DB MUST store the user's original text and the restored answers. Old rows MUST NOT be scanned, rewritten or reported at app start: the rules apply from now on. A resumed session MUST start with a new empty vault and re-mask the history from the originals, so numbering by first appearance rebuilds the same placeholders.
 
 #### Scenario: DB holds the original
 - GIVEN the user sends `ana@example.com`
@@ -149,16 +154,17 @@ The history DB MUST store the user's original text and the restored answers. Old
 #### Scenario: Old rows untouched
 - GIVEN rows stored before this change containing an email
 - WHEN the upgraded app starts
-- THEN those rows are unchanged and nothing is reported
+- THEN those rows are unchanged and nothing is reported at app start
 
 #### Scenario: Resume
 - GIVEN a stored session with two emails
 - WHEN it is resumed and a cloud turn is sent
 - THEN the first appearing email is `[EMAIL_1]` and the second `[EMAIL_2]`
+- AND the items replaced are reported on that first cloud turn after the resume, because they are new in the new vault
 
 ### Requirement: Tool arguments are restored for local execution [S3]
 
-Placeholders in a tool call's arguments MUST be restored from the vault before local execution. Results returned to the model (built-in and MCP) MUST be masked again with the same vault. A call whose restored arguments differ from the received ones AND whose tool can reach the network (run command, MCP tool, GitHub write) MUST ask for approval every time, even under auto-approve; the approval MUST show the restored values and name the placeholders. Restored personal data MUST NOT reach such tools without this approval.
+Placeholders in a tool call's arguments MUST be restored from the vault before local execution, on cloud turns only. Results returned to the model (built-in and MCP) MUST be masked again with the same vault. A call whose restored arguments differ from the received ones AND whose tool can reach the network (run command, MCP tool, GitHub write) MUST ask for approval every time, even under auto-approve; the approval MUST show the restored values and name the placeholders. Restored personal data MUST NOT reach such tools without this approval.
 
 #### Scenario: Edit writes the real value
 - GIVEN a call `edit_file` with `new_string` `contact [EMAIL_1]`
@@ -205,7 +211,7 @@ Compaction and summary side runs on a cloud engine MUST use the vault, and their
 
 ### Requirement: Stated limits [S1]
 
-README.md and README.es.md MUST state, with the same sections: names, addresses and free-text personal data are not caught; CLI engines' own built-in tools are out of reach; secrets are one-way, so keep them in env or files that tools read locally. Memory notes and digest keep their one-way masks; the vault is never written there.
+README.md and README.es.md MUST state, with the same sections: names, addresses and free-text personal data are not caught; CLI engines' own built-in tools are out of reach; secrets are one-way, so keep them in env or files that tools read locally. Memory notes and digest keep their one-way masks; the vault is never written there. A `memory_note` saved on a cloud turn that holds a placeholder of the pane's vault MUST be refused with a tool error and a System line (`memory note refused: it holds a personal data placeholder ([EMAIL_1]) that means nothing in another conversation; write the note without personal data`).
 
 #### Scenario: README pair
 - GIVEN the change ships

@@ -15,11 +15,16 @@ const CAP: usize = 4096;
 pub type SessionGuard = Arc<Mutex<Vault>>;
 
 /// Placeholders for personal values: each kind is numbered from 1 in order of
-/// first appearance, and a value restores to the spelling seen first.
+/// first appearance, and a placeholder restores to the exact spelling it
+/// stands for.
 #[derive(Default)]
 pub struct Vault {
     by_key: HashMap<(PiiKind, String), usize>,
     values: [Vec<String>; 5],
+    /// A value was masked one way because the vault was full.
+    overflowed: bool,
+    /// The user was told about it.
+    told: bool,
 }
 
 /// The vault of `guard`. A poisoned lock still opens: the vault holds no
@@ -45,12 +50,17 @@ impl Vault {
     }
 
     /// The placeholder of `value`, `[EMAIL_1]`: the same one for the same
-    /// value in any spelling. The one-way label when the vault is full.
+    /// spelling, another for each other spelling, so a restore always gives
+    /// back the exact text the user wrote. The one-way label when the vault is
+    /// full.
     pub fn placeholder(&mut self, kind: PiiKind, value: &str) -> String {
-        let key = (kind, normal(kind, value));
+        let key = (kind, value.to_owned());
         let n = match self.by_key.get(&key) {
             Some(&n) => n,
-            None if self.len() >= CAP => return kind.label().to_owned(),
+            None if self.len() >= CAP => {
+                self.overflowed = true;
+                return kind.label().to_owned();
+            }
             None => {
                 let list = &mut self.values[kind as usize];
                 list.push(value.to_owned());
@@ -61,6 +71,14 @@ impl Vault {
         format!("[{}_{n}]", kind.tag())
     }
 
+    /// Whether the one-way labels have started and nobody was told yet: true
+    /// once per vault, so the pane says it once per conversation.
+    pub fn take_full_notice(&mut self) -> bool {
+        let first = self.overflowed && !self.told;
+        self.told |= first;
+        first
+    }
+
     /// Forgets every value and says how many there were.
     pub fn take(&mut self) -> usize {
         let held = self.len();
@@ -68,28 +86,10 @@ impl Vault {
         held
     }
 
-    /// The value behind `[KIND_n]`, as first seen.
+    /// The value behind `[KIND_n]`, in the spelling it was seen.
     pub fn value(&self, kind: PiiKind, n: usize) -> Option<&str> {
         let at = n.checked_sub(1)?;
         self.values[kind as usize].get(at).map(String::as_str)
-    }
-}
-
-/// The key two spellings of one value share.
-fn normal(kind: PiiKind, value: &str) -> String {
-    match kind {
-        PiiKind::Email => value.to_lowercase(),
-        PiiKind::Phone | PiiKind::Card => value.chars().filter(char::is_ascii_digit).collect(),
-        PiiKind::Iban => value
-            .chars()
-            .filter(|c| *c != ' ')
-            .collect::<String>()
-            .to_uppercase(),
-        PiiKind::Id => value
-            .chars()
-            .filter(|c| *c != '-')
-            .collect::<String>()
-            .to_uppercase(),
     }
 }
 
@@ -111,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_value_in_any_spelling_gets_the_same_placeholder() {
+    fn the_same_spelling_gets_the_same_placeholder_and_another_spelling_its_own() {
         let mut v = Vault::default();
         let cases = [
             (PiiKind::Email, "Ana@Example.com", "ana@example.COM"),
@@ -125,22 +125,21 @@ mod tests {
             (PiiKind::Id, "12345678-z", "12345678Z"),
         ];
         for (kind, first, second) in cases {
-            assert_eq!(
-                v.placeholder(kind, first),
-                v.placeholder(kind, second),
-                "{kind:?}"
-            );
+            let one = v.placeholder(kind, first);
+            assert_eq!(v.placeholder(kind, first), one, "{kind:?} idempotent");
+            assert_ne!(v.placeholder(kind, second), one, "{kind:?} {second}");
         }
-        assert_eq!(v.len(), 5);
+        assert_eq!(v.len(), 10);
     }
 
     #[test]
-    fn a_placeholder_restores_to_the_first_seen_spelling() {
+    fn every_spelling_restores_to_exactly_itself() {
         let mut v = Vault::default();
         v.placeholder(PiiKind::Email, "Ana@Example.com");
         v.placeholder(PiiKind::Email, "ana@example.com");
         assert_eq!(v.value(PiiKind::Email, 1), Some("Ana@Example.com"));
-        assert_eq!(v.value(PiiKind::Email, 2), None);
+        assert_eq!(v.value(PiiKind::Email, 2), Some("ana@example.com"));
+        assert_eq!(v.value(PiiKind::Email, 3), None);
         assert_eq!(v.value(PiiKind::Phone, 1), None);
         assert_eq!(v.value(PiiKind::Email, 0), None);
     }
@@ -155,6 +154,22 @@ mod tests {
         assert_eq!(v.placeholder(PiiKind::Email, "late@x.com"), "[EMAIL]");
         assert_eq!(v.placeholder(PiiKind::Email, "u0@x.com"), "[EMAIL_1]");
         assert_eq!(v.len(), CAP);
+    }
+
+    // S-cap: the one-way labels are said once, after the first one is used.
+    #[test]
+    fn the_first_one_way_label_is_reported_once() {
+        let mut v = Vault::default();
+        for n in 0..CAP {
+            v.placeholder(PiiKind::Email, &format!("u{n}@x.com"));
+        }
+        assert!(!v.take_full_notice(), "full but nothing masked one way yet");
+        v.placeholder(PiiKind::Email, "late@x.com");
+        assert!(v.take_full_notice());
+        v.placeholder(PiiKind::Phone, "+34 600 123 456");
+        assert!(!v.take_full_notice(), "told once");
+        v.take();
+        assert!(!v.take_full_notice(), "a cleared vault starts over");
     }
 
     #[test]

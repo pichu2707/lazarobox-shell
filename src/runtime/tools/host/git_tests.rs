@@ -1288,9 +1288,10 @@ async fn an_identity_write_asks_and_sets_the_repo_config_only_after_y() {
         .await;
     assert!(!out.is_error, "{out:?}");
     assert_eq!(yes.asked(), vec![ask]);
+    // A cloud turn gets the email back as a placeholder (E2).
     assert!(
         out.text
-            .contains("commit author set to Ana Pérez <ana@example.com>"),
+            .contains("commit author set to Ana Pérez <[EMAIL_1]>"),
         "{out:?}"
     );
     assert!(!out.text.contains("config changed"), "{out:?}");
@@ -1426,7 +1427,7 @@ async fn a_reauthor_asks_and_rewrites_head_only_after_y() {
     assert!(!out.is_error, "{out:?}");
     assert!(
         out.text
-            .contains("HEAD re-authored as Ana Pérez <ana@example.com>"),
+            .contains("HEAD re-authored as Ana Pérez <[EMAIL_1]>"),
         "{out:?}"
     );
     let (author, after_tree, after_message) = head_facts(&w.proj);

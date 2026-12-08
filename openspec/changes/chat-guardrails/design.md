@@ -43,18 +43,13 @@ Secrets are always one-way (`redact()`, `[REDACTED]`). Personal data is masked w
 
 ## Vault
 
-- Type: `Vault { by_key: HashMap<(PiiKind, String), u32>, values: [Vec<String>; 5] }`. Each kind is numbered from 1 in order of first appearance. A restore uses the first-seen spelling.
-- Normalised key:
-  - email: lower-case.
-  - phone and card: digits only.
-  - IBAN: upper-case, without spaces.
-  - ID: upper-case, without `-`.
+- Type: `Vault { by_key: HashMap<(PiiKind, String), u32>, values: [Vec<String>; 5] }`. Each kind is numbered from 1 in order of first appearance. The key is the exact spelling as written, so another spelling of the same value gets its own placeholder and a restore returns exactly what was written. Restore runs on cloud turns only; a local turn passes through unrestored. A cloud `memory_note` holding a known placeholder is refused (tool error plus `memory note refused: …` System line).
 - Handle: `SessionGuard = Arc<Mutex<Vault>>` (std mutex, never held across `.await`).
   - `Chats` keeps one per pane. It is created lazily on the first cloud turn.
   - It is dropped when the pane closes, on quit, and when the pane starts a new conversation (new, clear or resume).
   - A run's workers get the coordinator pane's handle.
 - RAM only. It is never serialised, logged or put in `Debug` (`Vault` prints `Vault(n entries)`).
-- Cap: 4096 entries. Past the cap, new values get the one-way label (`[EMAIL]`), which fails closed.
+- Cap: 4096 entries. Past the cap, new values get the one-way label (`[EMAIL]`), which fails closed. Once per pane the chat says `personal data placeholders are full for this conversation: further items are masked one way and cannot be restored`.
 
 ## Egress algorithm
 
@@ -160,7 +155,7 @@ It always starts from the originals. The output depends only on (history, vault)
 
 | Layer | What |
 |---|---|
-| Unit (core) | Vault numbering and normalisation; idempotence on the seeded corpus; restorer splits at every byte; `map_text` covers every variant; `reaches_network` table; Spanish keys, true and false cases |
+| Unit (core) | Vault numbering and exact-spelling keys; idempotence on the seeded corpus; restorer splits at every byte; `map_text` covers every variant; `reaches_network` table; Spanish keys, true and false cases |
 | Runtime | Adapter enumeration through `runner_live`; E2 with MCP; E3; I1/I2 with split placeholders; forced ask under `run` mode and `unasked` |
 | App | Pluralised `Masked` render; DB rows hold originals |
 
@@ -179,7 +174,7 @@ If S1 goes over 400 lines, split E2 and E3 into S1b. Restored data can never rea
 
 - PII false positives in code (phone-like ids). Placeholders are deterministic, so the meaning holds.
 - A user who types a literal `[EMAIL_1]` gets it rewritten to the vault value when the model echoes it back.
-- Restoring with the first-seen spelling can change how a later spelling of the same value is shown.
+- Another spelling of the same value gets its own placeholder, so the model may not see they are the same person; accepted to keep restores exact.
 - A side run that bypasses `run_turn`/`drive` would show placeholders. Checked: the summary run is a plain `Effect::ChatSend` (`src/app/summary.rs:98`) through `Chats::send` and `run_turn`, with `Tools::Off`, so E1 and I1 cover it; compaction goes through `send_background` (`runtime/chat.rs:786`) into the same `run_turn`. Tasks add tests that prove both.
 - The engram worker (`runtime/engram/worker.rs:88-105`) is a `Transport::call` to the local engram HTTP server, not a tool dispatch. Its replies reach a model only inside `ChatRequest.memory`, which E1 masks. Tasks add a test for that.
 - CLI engines' own built-in tools read files directly, which is a stated limit. The `clave:` prose false positive was accepted by the owner.

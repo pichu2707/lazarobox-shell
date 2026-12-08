@@ -74,7 +74,7 @@ REFACTOR / gate
 
 RED
 - [x] S2.1 `src/core/ai/memory/local/pii.rs` tests: `spans` returns kind and range for email, phone, IBAN, card, ID; `mask` output is byte-identical to today on the existing corpus (characterisation).
-- [x] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; normalisation (email lower-case, phone and card digits, IBAN upper-case no spaces, ID upper-case no `-`); same value same placeholder; first-seen spelling restored; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
+- [x] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; exact-spelling keys (no normalisation); same spelling same placeholder; another spelling gets its own placeholder and restores to itself; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
 - [x] S2.3 `guard/restore.rs` tests: `Restorer` split at every byte offset restores `[EMAIL_1]`; holds back at most 14 bytes; flushes before `ToolCall`/`Usage`/`Done`/`Error` and at end of stream; `[EMAIL_` at end stays literal; unknown `[EMAIL_9]` literal; `[REDACTED]` untouched; answer and reasoning are separate streams.
 - [x] S2.4 Runtime tests with a pre-filled vault: I1 in `run_turn` restores `Delta`, `ThinkingDelta`, `NoteTaken`, `Notice` before `app.send`; I2 in `drive` (`orchestra.rs:2478`) restores before `Held` and the ledger; the DB rows hold originals.
 - [x] S2.5 Test: a cloud turn with no `GUARD` task-local uses a throwaway vault, leaks nothing raw, and trips the `debug_assert!`.
@@ -121,18 +121,20 @@ REFACTOR / gate
 ## Slice S4: turn PII on, workers, end to end (PR 5, base main after PR 4)
 
 RED
-- [ ] S4.1 Egress tests: `write to ana@example.com` becomes `write to [EMAIL_1]`; two emails numbered `_1`/`_2`; `Ana@Example.com` and `ana@example.com` share `[EMAIL_1]`; shared history prefix byte-identical across two turns; idempotent.
-- [ ] S4.2 Notice tests: `1 personal data item replaced before sending` / `N personal data items replaced before sending`, counting only vault entries created by this egress; none on the next turn.
-- [ ] S4.3 E2/E3 tests with PII: MCP result with an email and a secret goes back as `[EMAIL_n]` and `[REDACTED]`; queued note masked.
-- [ ] S4.4 Orchestra tests: goal `email ana@example.com the report` reaches the worker prompt as `[EMAIL_1]` (`orchestra.rs:2454`); a worker edit with `[EMAIL_1]` writes the real value; the chat and the worker share numbering; local worker gets the real value; ledger stores originals.
-- [ ] S4.5 Resume test: a stored session with two emails resumed and sent to a cloud engine yields `[EMAIL_1]`, `[EMAIL_2]` in first-appearance order; old rows untouched, nothing reported.
-- [ ] S4.6 End-to-end test: `[EMAIL_1]` split across deltas shows the real email on screen and in the DB; summary and compaction results are stored restored.
+- [x] S4.1 Egress tests: `write to ana@example.com` becomes `write to [EMAIL_1]`; two emails numbered `_1`/`_2`; `Ana@Example.com` after `ana@example.com` gets `[EMAIL_2]` (exact-spelling keys); shared history prefix byte-identical across two turns; idempotent.
+- [x] S4.2 Notice tests: `1 personal data item replaced before sending` / `N personal data items replaced before sending`, counting only vault entries created by this egress; none on the next turn.
+- [x] S4.3 E2/E3 tests with PII: MCP result with an email and a secret goes back as `[EMAIL_n]` and `[REDACTED]`; queued note masked.
+- [x] S4.4 Orchestra tests: goal `email ana@example.com the report` reaches the worker prompt as `[EMAIL_1]` (`orchestra.rs:2454`); a worker edit with `[EMAIL_1]` writes the real value; the chat and the worker share numbering; local worker gets the real value; ledger stores originals.
+- [x] S4.5 Resume test: a stored session with two emails resumed and sent to a cloud engine yields `[EMAIL_1]`, `[EMAIL_2]` in first-appearance order; old rows untouched, nothing reported at app start (the replaced items are reported on the first cloud turn).
+- [x] S4.6 End-to-end test: `[EMAIL_1]` split across deltas shows the real email on screen and in the DB; summary and compaction results are stored restored.
 
 GREEN
-- [ ] S4.7 Enable `pii::spans` in `guard::egress` (after `redact()`); fill the personal count of `Masked`; render the PII line.
-- [ ] S4.8 Orchestra: pass the coordinator pane's `SessionGuard` to workers; mask the goal and briefs through E1; restore `Orchestra` arguments.
-- [ ] S4.9 `README.md` and `README.es.md` together, same sections and order: PII placeholders, restored for display, the vault lives in RAM only and clears on a new conversation, the System line, forced approval for restored data in network tools. `CHANGELOG.md` [Unreleased].
+- [x] S4.7 Enable `pii::spans` in `guard::egress` (after `redact()`); fill the personal count of `Masked`; render the PII line.
+- [x] S4.8 Orchestra: pass the coordinator pane's `SessionGuard` to workers; mask the goal and briefs through E1; restore `Orchestra` arguments.
+- [x] S4.9 `README.md` and `README.es.md` together, same sections and order: PII placeholders, restored for display, the vault lives in RAM only and clears on a new conversation, the System line, forced approval for restored data in network tools. `CHANGELOG.md` [Unreleased].
 
 REFACTOR / gate
-- [ ] S4.10 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
-- [ ] S4.11 Live smoke per engine (stub, ollama local, a `*-cloud` model) with an isolated home, per `skills/run-lazarobox/SKILL.md`: notice lines, restore on screen, reset line on a new conversation.
+- [x] S4.10 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+- [x] S4.11 Live smoke per engine (stub, ollama local, a `*-cloud` model) with an isolated home, per `skills/run-lazarobox/SKILL.md`: notice lines, restore on screen, reset line on a new conversation. Done 2026-12-08 with an Ollama-compatible scripted stub on 127.0.0.1:11555 (isolated HOME, no owner servers, no real account): model `demo:7b-cloud` (cloud by name) sent `write to [EMAIL_1] and call [PHONE_1], key [REDACTED]`; the chat showed `1 secret masked before sending`, `2 personal data items replaced before sending`, and the stub's echo (split `[EMA`+`IL_1]`) came back as `ana@example.com`; a second turn with the same email showed no notice and sent `again [EMAIL_1]`. Model `demo:7b` (local) received the text byte-identical with no notice. A real `*-cloud` run was SKIPPED: it needs a real cloud account. The reset line is not reachable live: the conversation list is only the first view of a pane (`open_list` is called at pane creation only), when the vault is still empty, so a new conversation there shows no line (checked); the line with a filled vault is covered by the S2.10 app tests.
+
+S4 apply note (2026-12-08, branch `feat/chat-guardrails-s4`): about 100 production lines (egress.rs mask/mask_text/egress with spans+vault, `mask_text(text, cloud, &mut Vault) -> (String, Report)`, E2 in host.rs, E3 in ollama.rs and cli/notes.rs through `chat::note_guard()`, the CLI `Live::masked` returns `(secrets, personal)`). The worker side (S4.8) needed no new code: workers already run in the coordinator pane's `GUARD` (S2) so E1 masks the goal and briefs with the shared vault; `Orchestra` arguments are restored by S3's `Call::map_text`. Deviations: (1) the resume scenario reports the replaced items on the first cloud turn after a resume (they are new in that vault); "nothing reported" is read as nothing at app start. (2) Two git tests (`an_identity_write...`, `a_reauthor...`) expected the real email in a cloud result; E2 now returns `<[EMAIL_1]>`, so they were updated. (3) Live reset line unreachable (see S4.11).

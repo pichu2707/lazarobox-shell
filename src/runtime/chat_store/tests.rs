@@ -406,6 +406,45 @@ fn reopening_keeps_the_data_and_the_version() {
     assert_eq!(n, 1);
 }
 
+// Chat guardrails (#911, S1): rows written before the guard, holding personal
+// data, are not scanned, masked or rewritten when the store opens again.
+// (Passes at once: a regression guard, the open path never touches rows.)
+#[test]
+fn reopening_leaves_rows_with_personal_data_byte_for_byte() {
+    let dir = TempDir::new().unwrap();
+    let db = store_path(&dir);
+    let conn = open_as(&db, me()).unwrap();
+    conversation(&conn, 1);
+    conn.execute(
+        "UPDATE conversations SET title = 'mail ana@example.com' WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO messages(conversation_id, seq, role, content, engine, model, status, created_at)
+         VALUES (1, 1, 'user', 'call 600000000 or write ana@example.com', 'e', NULL, 'complete', 1)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let conn = open_as(&db, me()).unwrap();
+    let title: String = conn
+        .query_row("SELECT title FROM conversations WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let content: String = conn
+        .query_row(
+            "SELECT content FROM messages WHERE conversation_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "mail ana@example.com");
+    assert_eq!(content, "call 600000000 or write ana@example.com");
+}
+
 #[test]
 fn an_empty_database_at_version_zero_is_migrated() {
     let dir = TempDir::new().unwrap();

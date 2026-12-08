@@ -15,7 +15,7 @@ use std::{
 use futures::FutureExt;
 use tokio::sync::mpsc;
 
-use super::TURN_CHANNEL;
+use super::{TURN_CHANNEL, note_guard};
 
 use crate::{
     core::ai::{
@@ -457,14 +457,14 @@ async fn rounds(
         });
         // What the user queued meanwhile goes after this round's results,
         // in the next request (chat-turn-input).
-        if let Some((note, secrets)) = take_note(&mut history, &sent_notes, dispatch.cloud()) {
+        if let Some((note, report)) = take_note(&mut history, &sent_notes, dispatch.cloud()) {
             sent_notes.push(note.clone());
             unsaid = Some(note);
-            if secrets > 0 {
+            if report.secrets + report.personal > 0 {
                 let _ = tx
                     .send(StreamEvent::Masked {
-                        secrets,
-                        personal: 0,
+                        secrets: report.secrets,
+                        personal: report.personal,
                     })
                     .await;
             }
@@ -483,17 +483,21 @@ async fn rounds(
 /// still starts with notes already `sent` this turn (the app had not seen
 /// them taken yet) gives only what follows them. On a cloud turn (E3) the
 /// nudge carries the note masked; the text returned is the user's own, and how
-/// many secrets the mask took out of it.
-fn take_note(history: &mut [ToolRound], sent: &[String], cloud: bool) -> Option<(String, usize)> {
+/// what the mask took out of it.
+fn take_note(
+    history: &mut [ToolRound],
+    sent: &[String],
+    cloud: bool,
+) -> Option<(String, guard::Report)> {
     let round = history.last_mut()?;
     let (note, seen) = NOTES.try_with(Notes::take_seen).ok().flatten()?;
     let note = unsent_part(&note, sent.get(seen..).unwrap_or_default())?;
-    let (sendable, secrets) = guard::mask_text(&note, cloud);
+    let (sendable, report) = guard::mask_text(&note, cloud, &mut guard::open(&note_guard(cloud)));
     round.nudge = Some(match round.nudge.take() {
         Some(nudge) => format!("{nudge}\n\n{sendable}"),
         None => sendable,
     });
-    Some((note, secrets))
+    Some((note, report))
 }
 
 /// Sends the turn's usage, if any request reported some. It goes before the

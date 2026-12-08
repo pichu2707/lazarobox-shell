@@ -16,6 +16,19 @@ pub fn restore(call: Call, vault: &Vault) -> (Call, Vec<String>) {
     (call, names)
 }
 
+/// The first placeholder the vault knows that a `memory_note` holds. A note
+/// outlives the conversation, so a placeholder in it would mean nothing later.
+pub fn note_placeholder(call: &Call, vault: &Vault) -> Option<String> {
+    let Call::MemoryNote(note) = call else {
+        return None;
+    };
+    let mut names = Vec::new();
+    for text in [&note.text, &note.area].into_iter().chain(&note.refs) {
+        restore_text(vault, text, &mut names);
+    }
+    names.into_iter().next()
+}
+
 /// Whether the call can send what it carries off this machine. Every call is
 /// named, with no catch-all arm, so a new tool forces a decision here.
 pub fn reaches_network(call: &Call) -> bool {
@@ -187,6 +200,38 @@ mod tests {
         for call in [Call::ProposeBatch, Call::ListPanes, Call::GitStatus] {
             assert_eq!(restore(call.clone(), &vault()), (call, Vec::new()));
         }
+    }
+
+    #[test]
+    fn a_note_with_a_known_placeholder_is_named_and_any_other_call_or_note_is_not() {
+        use crate::core::ai::memory::kind::MemKind;
+        use crate::core::ai::tools::memory_note::MemoryNote;
+        let note = |area: &str, text: &str, refs: &[&str]| {
+            Call::MemoryNote(MemoryNote {
+                kind: MemKind::Bugfix,
+                area: area.into(),
+                text: text.into(),
+                refs: refs.iter().map(|r| (*r).into()).collect(),
+            })
+        };
+        let v = vault();
+        let named = |call: Call| note_placeholder(&call, &v).as_deref() == Some("[EMAIL_1]");
+        assert!(named(note("a", "write to [EMAIL_1]", &[])));
+        assert!(named(note("[EMAIL_1]", "plain", &[])));
+        assert!(named(note("a", "plain", &["x", "[EMAIL_1]"])));
+        assert_eq!(
+            note_placeholder(&note("a", "[EMAIL_9] [REDACTED]", &[]), &v),
+            None
+        );
+        assert_eq!(
+            note_placeholder(&note("a", "[EMAIL_1]", &[]), &Vault::default()),
+            None
+        );
+        let write = Call::WriteFile {
+            path: "p".into(),
+            content: "[EMAIL_1]".into(),
+        };
+        assert_eq!(note_placeholder(&write, &v), None);
     }
 
     #[test]
