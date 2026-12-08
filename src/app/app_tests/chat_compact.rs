@@ -860,3 +860,21 @@ fn turning_local_only_on_leaves_a_local_compaction_run_going() {
         "{effects:?}"
     );
 }
+
+// Owner rule: llama-server starts only on a user action. A compaction runs by
+// itself after a turn, so an adoptable model is not ready for it.
+#[test]
+fn a_compaction_on_an_adoptable_llamacpp_never_adopts_nor_runs() {
+    let mut a = app(true, Some("tiny"));
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Summarize, "q", &["/m/q.gguf"]);
+    for _ in 0..14 {
+        let (end, _) = exchange(&mut a, 1_000);
+        assert!(compaction_of(&end).is_none(), "{end:?}");
+        assert!(
+            !end.iter()
+                .any(|e| matches!(e, Effect::SaveConfig(_) | Effect::StartManaged { .. })),
+            "{end:?}"
+        );
+    }
+    assert!(a.ai.managed().is_none());
+}

@@ -1109,6 +1109,16 @@ fn system_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Who asked for a config write whose answer is still to come.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaveFor {
+    Menu,
+    /// The accepted provider notice of the orchestrator.
+    Notice,
+    /// A send that adopted a local llama.cpp model.
+    Adopt,
+}
+
 pub struct App {
     /// Every pane of every tab; ids are global and never reused.
     panes: HashMap<PaneId, PaneState>,
@@ -1321,9 +1331,10 @@ pub struct App {
     /// The chat showing the provider notice of the orchestrator, until it is
     /// accepted or dismissed (agent-orchestrator D12).
     orch_notice: Option<PaneId>,
-    /// Config writes of an accepted notice still unanswered: their results
-    /// are the notice's, never the menu's (they come back in order).
-    orch_saves: usize,
+    /// Config writes still unanswered, oldest first, and whose each is: the
+    /// runtime answers them in the order they were asked, so each result
+    /// goes to the front owner. A result with none waiting is the menu's.
+    saves: std::collections::VecDeque<SaveFor>,
     /// Why no server can be offered (no usable `engram` on the PATH), as the
     /// worker said once: it names the cause of every `engram is not running`.
     no_server: Option<Reason>,
@@ -1446,7 +1457,7 @@ impl App {
             offer_pane: None,
             star: star::StarPrompt::default(),
             orch_notice: None,
-            orch_saves: 0,
+            saves: std::collections::VecDeque::new(),
             no_server: None,
             history: false,
             download: None,
@@ -2379,30 +2390,8 @@ impl App {
                 effects
             }
             AppEvent::SpawnFailed(..) => Vec::new(),
-            // The write of an accepted notice is answered to the notice.
-            AppEvent::ConfigSaved if self.orch_saves > 0 => self.on_notice_saved(None),
-            AppEvent::ConfigSaveFailed(message) if self.orch_saves > 0 => {
-                self.on_notice_saved(Some(message))
-            }
-            // Results of a save are stale when the menu is gone.
-            AppEvent::ConfigSaved if self.menu.is_some() => {
-                self.dirty = true;
-                // Where the file is, so the user can find it; a notice from
-                // the save itself (the managed start) replaces it.
-                self.notice = self
-                    .config_path
-                    .as_deref()
-                    .map(|path| format!("saved to {}", self.home_label(path)));
-                self.close_menu(Outcome::Saved)
-            }
-            AppEvent::ConfigSaveFailed(message) => {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.set_error(message);
-                    self.dirty = true;
-                }
-                Vec::new()
-            }
-            AppEvent::ConfigSaved => Vec::new(),
+            AppEvent::ConfigSaved => self.on_config_saved(None),
+            AppEvent::ConfigSaveFailed(message) => self.on_config_saved(Some(message)),
             // Even an empty (failed) result ends the run, so the triggers re-arm.
             AppEvent::EnginesDetected(detection) => {
                 if let Some(menu) = self.menu.as_mut() {
@@ -3120,7 +3109,46 @@ impl App {
         if edits.is_empty() {
             self.close_menu(Outcome::Saved)
         } else {
+            self.saves.push_back(SaveFor::Menu);
             vec![Effect::SaveConfig(edits)]
+        }
+    }
+
+    /// The answer to the oldest config write still unanswered goes to the one
+    /// that asked for it: an accepted notice, a turn that adopted a local
+    /// model, or the menu (also any answer nobody waits for).
+    fn on_config_saved(&mut self, failed: Option<String>) -> Vec<Effect> {
+        match (self.saves.pop_front(), failed) {
+            (Some(SaveFor::Notice), failed) => self.on_notice_saved(failed),
+            (Some(SaveFor::Adopt), None) => Vec::new(),
+            (Some(SaveFor::Adopt), Some(message)) => {
+                // The server starts all the same; only the choice is lost.
+                self.notice = Some(format!(
+                    "could not save the llama.cpp model: {message}; \
+                     llama-server starts for this session only"
+                ));
+                self.dirty = true;
+                Vec::new()
+            }
+            // Results of a save are stale when the menu is gone.
+            (_, None) if self.menu.is_some() => {
+                self.dirty = true;
+                // Where the file is, so the user can find it; a notice from
+                // the save itself (the managed start) replaces it.
+                self.notice = self
+                    .config_path
+                    .as_deref()
+                    .map(|path| format!("saved to {}", self.home_label(path)));
+                self.close_menu(Outcome::Saved)
+            }
+            (_, None) => Vec::new(),
+            (_, Some(message)) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.set_error(message);
+                    self.dirty = true;
+                }
+                Vec::new()
+            }
         }
     }
 

@@ -95,6 +95,51 @@ pub fn order(mut found: Vec<PathBuf>) -> Vec<PathBuf> {
     found
 }
 
+/// The local model files `model` names: the full path of one, or the stem of
+/// its file with or without `.gguf` and without letter case (for a split
+/// model, with or without `-00001-of-0000N`). One file reached through two
+/// folders (a link, a cache) counts once, judged on `real`: the canonical
+/// paths of `local`, read at detection ([`canonical`]) so this does no disk
+/// access. Without one for a file, the file stands for itself.
+pub fn matching<'a>(local: &'a [PathBuf], real: &[PathBuf], model: &str) -> Vec<&'a Path> {
+    let wanted = model.to_ascii_lowercase();
+    let wanted = wanted.strip_suffix(".gguf").unwrap_or(&wanted);
+    let named = |file: &Path| {
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        let stem = stem.to_ascii_lowercase();
+        let name = split_part(&stem)
+            .and_then(|_| stem.rsplit_once("-of-"))
+            .and_then(|(rest, _)| rest.rsplit_once('-'))
+            .map(|(name, _)| name);
+        file == Path::new(model) || stem == wanted || name == Some(wanted)
+    };
+    let mut seen = Vec::new();
+    let mut found = Vec::new();
+    for (i, file) in local.iter().enumerate() {
+        let file = file.as_path();
+        if !named(file) {
+            continue;
+        }
+        let real = real.get(i).map_or(file, PathBuf::as_path);
+        if !seen.contains(&real) {
+            seen.push(real);
+            found.push(file);
+        }
+    }
+    found
+}
+
+/// The canonical path of each of `local`, in order (the file itself when it
+/// cannot be resolved). Reads the disk: call it at detection, never per frame.
+pub fn canonical(local: &[PathBuf]) -> Vec<PathBuf> {
+    local
+        .iter()
+        .map(|f| f.canonicalize().unwrap_or_else(|_| f.clone()))
+        .collect()
+}
+
 /// What the picker shows for a model: its file name.
 pub fn label(model: &Path) -> String {
     model.file_name().map_or_else(

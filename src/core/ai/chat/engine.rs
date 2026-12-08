@@ -14,6 +14,7 @@ use crate::core::ai::{
     CATALOG, Detection, Kind, Status,
     cloud::is_ollama_cloud_model,
     config::{AiConfig, Profile, Task},
+    gguf,
     jail::JailSupport,
     orchestra::{
         RunId,
@@ -516,6 +517,48 @@ pub enum Availability {
         served: Vec<String>,
         port: u16,
     },
+    /// An unmanaged llamacpp whose selected model names exactly one local
+    /// GGUF, with the server stopped: not ready until a user action adopts
+    /// `file` as the managed server (`App::adopt_for`), which makes it
+    /// `Ready`. Only a send, a summary the user asks for or a model picked
+    /// for a failed worker adopts; background work (compaction, digest) and a
+    /// worker task never do, and treat it as not ready.
+    Adoptable {
+        engine: String,
+        model: String,
+        file: PathBuf,
+    },
+    /// A managed llama-server serves one model, and this task's model names
+    /// another local GGUF: it would silently run on `serving` (its file
+    /// name), so it is not ready.
+    OtherModel {
+        engine: String,
+        model: String,
+        serving: String,
+    },
+    /// llama-server is installed but not running, and no single local GGUF
+    /// can be started for the selected model. `local_models`: whether the
+    /// machine has any GGUF file at all; `port` is where it is looked for.
+    Stopped {
+        engine: String,
+        port: u16,
+        local_models: bool,
+    },
+}
+
+impl Availability {
+    /// What the availability is once an adoptable model is adopted: `Ready`.
+    /// Read-only gates ask this ("can a turn go?"); only a path that also
+    /// adopts (`App::adopt_for`) may then run on it.
+    pub fn adopted(&self) -> Self {
+        match self {
+            Self::Adoptable { engine, model, .. } => Self::Ready {
+                engine: engine.clone(),
+                model: Some(model.clone()),
+            },
+            other => other.clone(),
+        }
+    }
 }
 
 /// Resolves the engine of the `chat` task. Pure, never changes the
@@ -578,6 +621,24 @@ pub fn refused_by_local_only(
                     .is_some_and(|m| is_ollama_cloud_model(detection, m)))
 }
 
+/// The one local GGUF a turn on an unmanaged, installed but stopped
+/// llama-server adopts as the managed model: the file `model` names (full
+/// path, or file stem) when exactly one local file matches. `None` when
+/// managed already, not installed or running, or none or several match.
+pub fn adoptable_gguf(cfg: &AiConfig, detection: &Detection, model: &str) -> Option<PathBuf> {
+    let stopped = detection
+        .engines
+        .iter()
+        .any(|s| s.id == "llamacpp" && s.status == Status::NotRunning);
+    if cfg.managed().is_some() || !stopped || model.is_empty() {
+        return None;
+    }
+    match gguf::matching(&detection.local_models, &detection.local_real, model).as_slice() {
+        [one] => Some(one.to_path_buf()),
+        _ => None,
+    }
+}
+
 /// `availability_for` with the explicit gate list and adapter test.
 pub fn availability_for_with(
     task: Task,
@@ -618,9 +679,44 @@ pub fn availability_for_with(
             .model
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| server.model.display().to_string());
+        let named = gguf::matching(&detection.local_models, &detection.local_real, &model);
+        if let [one] = named.as_slice()
+            && *one != server.model
+        {
+            return Availability::OtherModel {
+                engine,
+                model,
+                serving: gguf::label(&server.model),
+            };
+        }
         return Availability::Ready {
             engine,
             model: Some(model),
+        };
+    }
+    // A selected model that names exactly one local GGUF: not ready until a
+    // user action adopts it as the managed server (see `adoptable_gguf`).
+    if engine == "llamacpp"
+        && let Some(model) = assignment.model.as_deref()
+        && let Some(file) = adoptable_gguf(cfg, detection, model)
+    {
+        return Availability::Adoptable {
+            engine,
+            model: model.to_owned(),
+            file,
+        };
+    }
+    // Installed but stopped, and nothing to start by itself.
+    if engine == "llamacpp"
+        && detection
+            .engines
+            .iter()
+            .any(|s| s.id == engine && s.status == Status::NotRunning)
+    {
+        return Availability::Stopped {
+            engine,
+            port: cfg.servers().port("llamacpp").unwrap_or_default(),
+            local_models: !detection.local_models.is_empty(),
         };
     }
     let available = detection

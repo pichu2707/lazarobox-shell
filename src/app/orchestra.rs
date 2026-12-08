@@ -690,7 +690,10 @@ impl App {
             && self.server_offer_prompt(id).is_none()
             && self.orch_guidance(id).is_none()
             && self.orch_refusal(id).is_none()
-            && matches!(self.turn_availability(id), Availability::Ready { .. })
+            && matches!(
+                self.turn_availability(id).adopted(),
+                Availability::Ready { .. }
+            )
     }
 
     /// The line that names the delegate key, only while it can act.
@@ -735,7 +738,10 @@ impl App {
                 && self.server_offer_prompt(id).is_none()
                 && self.orch_guidance(id).is_none()
                 && self.orch_refusal(id).is_none()
-                && matches!(self.turn_availability(id), Availability::Ready { .. })
+                && matches!(
+                    self.turn_availability(id).adopted(),
+                    Availability::Ready { .. }
+                )
             {
                 self.notice = Some(NOTHING_TO_DELEGATE.to_owned());
                 self.dirty = true;
@@ -972,7 +978,12 @@ impl App {
 
     /// The user confirmed `assignment` for `task`: it becomes the run's
     /// override and the failed worker is relaunched with the new roster.
-    fn choose_override(&mut self, id: PaneId, task: Task, assignment: Assignment) -> Vec<Effect> {
+    pub(super) fn choose_override(
+        &mut self,
+        id: PaneId,
+        task: Task,
+        assignment: Assignment,
+    ) -> Vec<Effect> {
         let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
             return Vec::new();
         };
@@ -988,20 +999,34 @@ impl App {
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
-        if !matches!(ready, Availability::Ready { .. }) {
+        if !matches!(
+            ready,
+            Availability::Ready { .. } | Availability::Adoptable { .. }
+        ) {
             chat.set_orch_picker(None);
             chat.push_system_line("engine not available".into());
             return Vec::new();
         }
         chat.override_task(run, task, assignment);
         chat.drop_orch_alert();
+        // A choice that names one local GGUF starts its server before the
+        // worker is relaunched on it.
+        let mut effects = self.adopt_for(&ready);
+        if !effects.is_empty() {
+            config.keep_servers_of(&self.ai);
+            // The pick is kept in the config, not only for this worker.
+            if let Some(note) = self.notice.as_mut() {
+                note.push_str("; saved as the llama.cpp model");
+            }
+        }
         let choice = UserChoice::Relaunch(self.roster(&config));
-        vec![Effect::OrchDecide {
+        effects.push(Effect::OrchDecide {
             pane: id,
             run,
             choice,
             ceiling: self.orch_ceiling(id),
-        }]
+        });
+        effects
     }
 
     /// What pane `id` shows above its composer about its run, in the order
@@ -1230,7 +1255,7 @@ impl App {
             return Some(Vec::new());
         }
         self.ai.orchestrator.acknowledged = true;
-        self.orch_saves += 1;
+        self.saves.push_back(SaveFor::Notice);
         let edit = ConfigEdit::orchestrator_flag("acknowledged", true);
         Some(vec![Effect::SaveConfig(vec![edit])])
     }
@@ -1239,7 +1264,6 @@ impl App {
     /// nothing: the notice is not accepted, so the next run shows it again,
     /// and the error is told.
     pub(super) fn on_notice_saved(&mut self, failed: Option<String>) -> Vec<Effect> {
-        self.orch_saves = self.orch_saves.saturating_sub(1);
         if let Some(message) = failed {
             self.ai.orchestrator.acknowledged = false;
             self.notice = Some(message);
@@ -1365,7 +1389,7 @@ impl App {
         if !self.orchestrating(id) {
             return None;
         }
-        let Availability::Ready { engine, .. } = self.turn_availability(id) else {
+        let Availability::Ready { engine, .. } = self.turn_availability(id).adopted() else {
             return None;
         };
         if !self.ai.tools_enabled() {

@@ -300,6 +300,23 @@ const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 const RUNNING_VERSION: &str = "0.15.3";
 
+/// The two keys a managed llama-server is saved as (`managed` and `model`),
+/// for a menu save and for a turn that adopts a local model.
+pub fn managed_edits(server: &crate::core::ai::config::ManagedServer) -> [ConfigEdit; 2] {
+    [
+        ConfigEdit {
+            table: LLAMACPP_TABLE,
+            key: "managed",
+            value: Cow::Borrowed("true"),
+        },
+        ConfigEdit {
+            table: LLAMACPP_TABLE,
+            key: "model",
+            value: Cow::Owned(server.model.to_string_lossy().into_owned()),
+        },
+    ]
+}
+
 impl ItemKind {
     /// Whether the row edits the AI draft, so it needs the AI section.
     const fn needs_ai(&self) -> bool {
@@ -3189,20 +3206,7 @@ impl MenuState {
             .as_ref()
             .and_then(AiMenu::changed_managed)
             .into_iter()
-            .flat_map(|server| {
-                [
-                    ConfigEdit {
-                        table: LLAMACPP_TABLE,
-                        key: "managed",
-                        value: Cow::Borrowed("true"),
-                    },
-                    ConfigEdit {
-                        table: LLAMACPP_TABLE,
-                        key: "model",
-                        value: Cow::Owned(server.model.to_string_lossy().into_owned()),
-                    },
-                ]
-            });
+            .flat_map(managed_edits);
         // The save order is the rank.
         let mut ranked: Vec<(u8, ConfigEdit)> = drafts.collect();
         ranked.sort_by_key(|(rank, _)| *rank);

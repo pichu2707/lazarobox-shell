@@ -1,7 +1,10 @@
 //! The text a chat pane shows when its engine cannot be used yet.
 
 use super::{adapters, engine::Availability, wrap::wrap_words};
-use crate::core::ai::orchestra::steps::{Gate, Step};
+use crate::core::ai::{
+    orchestra::steps::{Gate, Step},
+    picker::MANAGED_MARK,
+};
 
 /// The rows `text` takes above the composer in a transcript area `width`
 /// wide and `height` high: its wrapped lines, never more than the area has.
@@ -141,6 +144,39 @@ pub fn guidance(availability: &Availability) -> Option<String> {
              (Ctrl+Space m, then r)",
             adapters::claude_min_version_text()
         ),
+        // Installed, stopped. With local files, picking a model lazarobox
+        // starts can help; without any, only starting it by hand can.
+        Availability::Stopped {
+            engine,
+            local_models: true,
+            ..
+        } => format!(
+            "{engine}: llama-server is not running; in Ctrl+Space m, Models, pick a model \
+             marked \"{MANAGED_MARK}\" and save"
+        ),
+        Availability::Stopped { engine, port, .. } => format!(
+            "{engine}: llama-server is not running on 127.0.0.1:{port}; start it: \
+             llama-server --port {port} -m <model.gguf>"
+        ),
+        Availability::OtherModel {
+            engine,
+            model,
+            serving,
+        } => format!(
+            "{engine} serves {serving}; this task names {model}: pick {serving} for it, \
+             or change the llama.cpp model in the menu (Ctrl+Space m)"
+        ),
+        // Only a path that did not adopt shows this: a user action adopts it.
+        Availability::Adoptable { engine, file, .. } => {
+            let name = file.file_name().map_or_else(
+                || file.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            format!(
+                "{engine}: llama-server not started yet for {name}; a chat message or \
+                 the summary key (Prefix s) on a llamacpp task starts it"
+            )
+        }
         Availability::NoModel { engine } => {
             format!("{engine}: no model chosen: pick one in the menu (Ctrl+Space m)")
         }
@@ -364,6 +400,89 @@ mod tests {
         );
         assert!(text.contains("start or install"), "{text}");
         assert!(text.contains("refresh") && text.contains('r'), "{text}");
+    }
+
+    // Local files exist but none is the one to start (several match, or none
+    // does): picking a model lazarobox starts can help.
+    #[test]
+    fn a_model_other_than_the_served_one_names_both() {
+        let text = guidance(&Availability::OtherModel {
+            engine: "llamacpp".into(),
+            model: "b".into(),
+            serving: "a.gguf".into(),
+        })
+        .unwrap();
+        assert!(
+            text.contains("llamacpp serves a.gguf; this task names b"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_stopped_llama_server_with_local_models_points_to_the_models_pick() {
+        let text = guidance(&Availability::Stopped {
+            engine: s("llamacpp"),
+            port: 8080,
+            local_models: true,
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "llamacpp: llama-server is not running; in Ctrl+Space m, Models, pick a model \
+             marked \"lazarobox starts it\" and save"
+        );
+        assert!(
+            !text.contains("install") && !text.contains("refresh"),
+            "{text}"
+        );
+    }
+
+    // No local file: the menu has nothing to pick, so the line says how to
+    // start the server by hand, on the port lazarobox looks at.
+    #[test]
+    fn a_stopped_llama_server_without_local_models_says_how_to_start_it_by_hand() {
+        let text = guidance(&Availability::Stopped {
+            engine: s("llamacpp"),
+            port: 9090,
+            local_models: false,
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "llamacpp: llama-server is not running on 127.0.0.1:9090; start it: \
+             llama-server --port 9090 -m <model.gguf>"
+        );
+        assert!(
+            !text.contains("install")
+                && !text.contains("refresh")
+                && !text.contains("lazarobox starts it"),
+            "{text}"
+        );
+    }
+
+    // A path that does not adopt must not pass for ready: it says why.
+    #[test]
+    fn an_adoptable_model_that_was_not_adopted_is_never_ready() {
+        let text = guidance(&Availability::Adoptable {
+            engine: s("llamacpp"),
+            model: s("q"),
+            file: "/m/q.gguf".into(),
+        })
+        .unwrap();
+        assert!(
+            text.contains("q.gguf") && text.contains("not started"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_missing_llama_server_keeps_the_install_hint() {
+        let text = guidance(&Availability::Undetected {
+            engine: s("llamacpp"),
+            status: s("not installed"),
+        })
+        .unwrap();
+        assert!(text.contains("start or install it"), "{text}");
     }
 
     #[test]

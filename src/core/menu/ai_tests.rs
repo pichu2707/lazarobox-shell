@@ -433,7 +433,7 @@ fn rows_carry_download_and_not_detected_marks() {
     assert_eq!(value_of(&m, "code"), "ollama › gone:7b · download required");
     assert_eq!(value_of(&m, "chat"), "claude › opus", "CLI: no model mark");
     assert_eq!(value_of(&m, "review"), "codex (not detected) › default");
-    assert_eq!(value_of(&m, "summarize"), "lmstudio (not detected) › m");
+    assert_eq!(value_of(&m, "summarize"), "lmstudio (not running) › m");
 }
 
 // Spec: Before first detection.
@@ -483,6 +483,6 @@ fn a_vanished_engine_stays_assigned_and_reads_not_detected() {
         &[],
         None,
     )])));
-    assert_eq!(value_of(&m, "code"), "ollama (not detected) › llama3:8b");
+    assert_eq!(value_of(&m, "code"), "ollama (not running) › llama3:8b");
     assert_eq!(m.ai_draft(), draft);
 }

@@ -446,3 +446,25 @@ fn the_window_of_an_ollama_model_is_its_own_held_to_the_cap() {
     assert!(cap < 1_000_000);
     assert_eq!(a.side_window(&ready), Some(cap));
 }
+
+// Owner rule: llama-server starts only on a user action; a digest runs by
+// itself after a turn.
+#[test]
+fn a_digest_on_an_adoptable_llamacpp_never_adopts_nor_runs() {
+    let mut a = with_root(app("claude", true));
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Summarize, "q", &["/m/q.gguf"]);
+    // A local engine needs a known window for a digest to go out.
+    let mut found = a.engines.clone().unwrap();
+    found.windows.push(("llamacpp", 32_768));
+    a.update(AppEvent::EnginesDetected(found));
+    exchange(&mut a, 600);
+    let (second, _) = exchange(&mut a, 600);
+    assert!(
+        !second.iter().any(|e| matches!(
+            e,
+            Effect::ChatCompact { .. } | Effect::SaveConfig(_) | Effect::StartManaged { .. }
+        )),
+        "{second:?}"
+    );
+    assert!(a.ai.managed().is_none());
+}

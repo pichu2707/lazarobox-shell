@@ -17,6 +17,7 @@ use crate::core::ai::chat::{
     yank,
 };
 use crate::core::ai::{config::ToolToggle, orchestra::event::Continuation, window::ollama_num_ctx};
+use crate::core::menu::managed_edits;
 
 /// What the last store answer said about the local day: the status segment's
 /// figures. They come from the store thread, so drawing never reads SQLite.
@@ -231,7 +232,7 @@ impl App {
 
     /// How full the focused chat's context was at its last send, in percent.
     pub fn status_context(&self) -> Option<u8> {
-        let Availability::Ready { engine, model } = self.chat_availability() else {
+        let Availability::Ready { engine, model } = self.chat_availability().adopted() else {
             return None;
         };
         self.focused_state()
@@ -517,7 +518,7 @@ impl App {
             return Some(star.to_owned());
         }
         self.orch_refusal(id)
-            .or_else(|| guidance(&self.turn_availability(id)))
+            .or_else(|| guidance(&self.turn_availability(id).adopted()))
             .or_else(|| self.trust_prompt(id))
             .or_else(|| self.delegate_line(id))
             .or_else(|| self.github_hint(id))
@@ -652,6 +653,11 @@ impl App {
         availability: &Availability,
         attach: Option<RunId>,
     ) -> Vec<Effect> {
+        // An adoptable model counts as ready for the turn; it is adopted below,
+        // once the turn is accepted.
+        let asked = availability;
+        let adopted_view = asked.adopted();
+        let availability = &adopted_view;
         // An orchestrator turn that could not offer its tools does not go;
         // the pane shows why.
         if self.orch_refusal(id).is_some() {
@@ -728,8 +734,13 @@ impl App {
                 }
                 self.offer_tools(id, &mut request);
                 self.hide_server_offer(id);
+                // A selected model that names one local GGUF: the config
+                // keeps it and the server starts, before the engine is asked.
+                // Only the engine that answers this send: the orchestrator
+                // starts it for a llamacpp coordinator, never for a worker.
+                let mut effects = self.adopt_for(asked);
                 // The conversation is saved before the engine starts.
-                let mut effects = self.store_effects(id);
+                effects.extend(self.store_effects(id));
                 effects.extend(self.stop_digests_on(id, &request.engine));
                 let effect = self.turn_effect(id, turn, *request, attach);
                 self.arm_feedback_hint(id, turn, &effect);
@@ -738,6 +749,30 @@ impl App {
             }
             SendOutcome::Refused => Vec::new(),
         }
+    }
+
+    /// The shared adoption step. A run a user starts on an unmanaged llamacpp
+    /// whose selected model names exactly one local GGUF
+    /// ([`Availability::Adoptable`]) adopts it as a menu pick would: the
+    /// config keeps `managed = true` and the model, the server starts and the
+    /// notice says so. The effects go before the run's own. Nothing for any
+    /// other availability, nor when a server is already managed (it serves
+    /// one model).
+    pub(super) fn adopt_for(&mut self, availability: &Availability) -> Vec<Effect> {
+        let Availability::Adoptable { file, .. } = availability else {
+            return Vec::new();
+        };
+        if self.ai.managed().is_some() {
+            return Vec::new();
+        }
+        self.ai.manage(file.clone());
+        let Some(server) = self.ai.managed().cloned() else {
+            return Vec::new();
+        };
+        self.saves.push_back(SaveFor::Adopt);
+        let mut effects = vec![Effect::SaveConfig(managed_edits(&server).into())];
+        effects.extend(self.start_managed(None));
+        effects
     }
 
     /// The first detection or a conversation's prompt arrived: the sends that
