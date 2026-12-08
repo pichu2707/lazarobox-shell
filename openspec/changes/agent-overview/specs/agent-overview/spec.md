@@ -4,7 +4,7 @@
 
 One read-only overlay that gathers lazarobox's own agents (built-in chat panes and orchestra workers) across every tab, so the user sees which one works, which one waits for them and where it is. Slices: S1 rows, overlay, selection and jump; S2 approve and deny from the panel; S3 alerts (the alert triggers live in chat-notify). Tags: [auto] = `cargo test` (pure model, `TestBackend`); [manual] = real machine.
 
-Terms: "agent" = a built-in chat pane or an orchestra worker of lazarobox. "Row" = one agent in the overlay. "Waiting" = the agent has a pending approval and cannot go on without the user. "Full-view ask" = an approval the chat must show in full (flagged as needing full view, for example the chat-guardrails forced approval).
+Terms: "agent" = a built-in chat pane or an orchestra worker of lazarobox. "Row" = one agent in the overlay. "Waiting" = the agent has a pending approval and cannot go on without the user. "Full-view ask" = an approval the chat must show in full (an ask whose kind needs the full view, for example a folder, batch or panes ask).
 
 ## ADDED Requirements
 
@@ -157,10 +157,10 @@ On a selected row that is `waiting`, the row MUST show the pending ask first: th
 - THEN a notice says that agent is not waiting for you and no approval changes
 
 ### Requirement: Full-view asks are answered in the chat only (S2)
-An approval flagged as needing full view MUST NOT be answerable from the panel. `y` or `n` on its row MUST leave the ask pending, MUST NOT write anything, and MUST show a notice saying it needs the full view and naming how to get there (`Enter` jumps to the chat). The row MUST show the waiting mark and MAY show the ask summary, but the panel MUST NOT offer `y`/`n` for it. The flag is generic: any approval kind may set it.
+An approval whose kind needs the full view MUST NOT be answerable from the panel. `y` or `n` on its row MUST leave the ask pending, MUST NOT write anything, and MUST show a notice saying it needs the full view and naming how to get there (`Enter` jumps to the chat). The row MUST show the waiting mark and MAY show the ask summary, but the panel MUST NOT offer `y`/`n` for it. The rule is derived from the ask kind, not from a settable flag.
 
 #### Scenario: Full-view ask refuses y [auto]
-- GIVEN a selected waiting row whose ask is flagged as needing full view
+- GIVEN a selected waiting row whose ask kind needs the full view
 - WHEN `y` is pressed
 - THEN the ask is still pending, nothing is written and the notice says it needs the full view in the chat
 
