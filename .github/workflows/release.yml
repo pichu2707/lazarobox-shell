@@ -75,16 +75,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Push runs only: they are the runs of main itself. A run passes when
+          # it has at least the 5 required jobs (two Linux, two macOS, MSRV)
+          # and all of them succeeded; the optional "Real codex (macOS ...)"
+          # jobs may still be queued, cancelled or failed.
+          ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --event push \
+            --commit "$GITHUB_SHA" --json databaseId --jq '.[].databaseId')"
           ok=0
-          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
-            --commit "$GITHUB_SHA" --json databaseId --jq '.[].databaseId'); do
+          for id in $ids; do
             pass="$(gh run view "$id" --repo "$GITHUB_REPOSITORY" --json jobs --jq \
-              '[.jobs[] | select(.name | startswith("Real codex") | not)]
-               | (length > 0 and all(.conclusion == "success"))')"
+              '[.jobs[] | select(.name | test("^Real codex \\(macOS") | not)]
+               | (length >= 5 and all(.conclusion == "success"))')" || {
+              echo "::warning::Could not read the jobs of ci.yml run $id; trying the next run."
+              continue
+            }
             if [ "$pass" = true ]; then ok=1; echo "ci.yml run $id passed the required jobs."; break; fi
           done
           if [ "$ok" -eq 0 ]; then
-            echo "::error::ci.yml has no run for $GITHUB_SHA whose required jobs all succeeded (Real codex jobs are optional). Wait for CI on main to finish (or fix it), then run this again."
+            echo "::error::ci.yml has no push run for $GITHUB_SHA whose required jobs all succeeded (Real codex jobs are optional). Wait for CI on main to finish (or fix it), then run this again."
             exit 1
           fi
 
