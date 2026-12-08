@@ -830,7 +830,11 @@ fn a_message_after_a_resume_appends_and_uses_the_current_engine() {
 fn a_stored_profile_other_than_the_current_prepares_the_prompt_again() {
     let mut a = listing();
     let effects = a.update_settled(resumed(chat_id(), 10, "analyst"));
-    let [Effect::PreparePrompt { pane, profile, .. }] = effects.as_slice() else {
+    let [
+        Effect::PreparePrompt { pane, profile, .. },
+        Effect::ResetGuard(_),
+    ] = effects.as_slice()
+    else {
         panic!("expected one PreparePrompt, got {effects:?}");
     };
     assert_eq!((*pane, *profile), (chat_id(), Profile::Analyst));
@@ -847,7 +851,7 @@ fn a_stored_profile_other_than_the_current_prepares_the_prompt_again() {
 fn the_same_profile_keeps_the_prompt() {
     let mut a = listing();
     let effects = a.update_settled(resumed(chat_id(), 30, "programmer"));
-    assert_eq!(effects, Vec::new());
+    assert_eq!(effects, vec![Effect::ResetGuard(chat_id())]);
     assert_eq!(chat_of(&a).prompt(), Some("system prompt"));
 }
 
@@ -857,7 +861,7 @@ fn a_profile_change_while_the_first_prompt_is_in_flight_drops_that_answer() {
     listed(&mut a, chat_id(), rows());
     // The resume arrives before the prompt prepared at open.
     let none = a.update_settled(resumed(chat_id(), 10, "analyst"));
-    assert_eq!(none, Vec::new());
+    assert_eq!(none, vec![Effect::ResetGuard(chat_id())]);
     let again = a.update(prompt_for(chat_id()));
     let [Effect::PreparePrompt { profile, .. }] = again.as_slice() else {
         panic!("expected a second PreparePrompt, got {again:?}");

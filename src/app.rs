@@ -224,6 +224,9 @@ pub enum AppEvent {
         purpose: FolderPurpose,
         result: Result<Probed, Refusal>,
     },
+    /// The answer to `Effect::ResetGuard` for a vault that held values: the
+    /// pane tells its conversation the placeholders are gone.
+    GuardReset(PaneId),
     /// The answer to `Effect::ProbeOrigin`: what the `origin` of `folder`
     /// says about GitHub. `dialog` is whether `/github` asked.
     OriginProbed {
@@ -661,6 +664,12 @@ pub enum Effect {
     /// Close the tool session of chat `pane`: its socket goes and every call
     /// it holds is denied. Emitted with `ChatCancel` for a chat that had one.
     EndToolSession(PaneId),
+    /// Chat `pane` starts a conversation over, or closes: its vault of
+    /// personal data placeholders is cleared. The runtime answers with one
+    /// `AppEvent::GuardReset` when the vault held values, none otherwise.
+    ResetGuard(PaneId),
+    /// Chat `pane` closed: its vault is dropped, with no word to the app.
+    DropGuard(PaneId),
     /// Resolve and judge a folder of chat `pane` (chat-folder): the runtime
     /// answers with one `AppEvent::FolderProbed`.
     ProbeFolder {
@@ -2346,6 +2355,7 @@ impl App {
                 dialog,
                 repo,
             } => self.on_origin_probed(pane, &folder, dialog, repo),
+            AppEvent::GuardReset(id) => self.on_guard_reset(id),
             AppEvent::Orchestra(id, event) => self.on_orchestra(id, event),
             AppEvent::FoldersProbed {
                 pane,
@@ -3870,6 +3880,7 @@ impl App {
         // A cancel keeps a batch as an orphan; a close discards it.
         let mut effects = Self::stop_chat(id, session);
         effects.push(Effect::BatchClose(id));
+        effects.push(Effect::DropGuard(id));
         effects
     }
 
@@ -9632,6 +9643,7 @@ mod app_tests {
     mod links;
 
     /// History in the chat pane: list, saving, resume, delete (ai-chat C9).
+    mod chat_guard;
     mod chat_history;
 
     /// The tag editor of a chat (ai-chat C9).
@@ -9833,6 +9845,7 @@ mod app_tests {
                     Effect::ResizePty(PaneId::FIRST, sized(24, 80)),
                     Effect::ChatCancel(chat_id()),
                     Effect::BatchClose(chat_id()),
+                    Effect::DropGuard(chat_id()),
                 ]
             );
             assert_eq!(a.focused(), PaneId::FIRST);

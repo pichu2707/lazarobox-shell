@@ -1,6 +1,6 @@
 //! The one place a request is masked before it is built for an engine.
 
-use super::Guarded;
+use super::{Guarded, Vault};
 use crate::core::ai::chat::engine::{ChatRequest, Role};
 use crate::core::ai::memory::redact::redact;
 
@@ -24,7 +24,9 @@ pub fn mask_text(text: &str, cloud: bool) -> (String, usize) {
 }
 
 /// `request` as it may leave for an engine. A local turn comes back as it is.
-pub fn egress(mut request: ChatRequest, cloud: bool) -> (Guarded, Report) {
+/// `_vault` is where personal data placeholders will be numbered; until they
+/// ship nothing is put in it.
+pub fn egress(mut request: ChatRequest, _vault: &mut Vault, cloud: bool) -> (Guarded, Report) {
     let mut report = Report::default();
     if !cloud {
         return (Guarded(request), report);
@@ -83,7 +85,7 @@ mod tests {
     #[test]
     fn a_local_turn_comes_back_byte_identical_with_nothing_to_report() {
         let sent = request(&[(Role::User, KEY)]);
-        let (guarded, report) = egress(sent.clone(), false);
+        let (guarded, report) = egress(sent.clone(), &mut Vault::default(), false);
         assert_eq!(*guarded, sent);
         assert_eq!(report, Report::default());
     }
@@ -95,7 +97,7 @@ mod tests {
             (Role::Assistant, &format!("you wrote {KEY}")),
             (Role::User, "clave: hunter2"),
         ]);
-        let (guarded, _) = egress(sent, true);
+        let (guarded, _) = egress(sent, &mut Vault::default(), true);
         let all = format!("{guarded:?}");
         assert!(!all.contains("AAAAAAAA"), "{all}");
         assert!(!all.contains("hunter2"), "{all}");
@@ -121,8 +123,8 @@ mod tests {
     #[test]
     fn guarding_twice_equals_guarding_once() {
         let sent = request(&[(Role::User, &format!("a {KEY} b"))]);
-        let (once, first) = egress(sent, true);
-        let (twice, second) = egress((*once).clone(), true);
+        let (once, first) = egress(sent, &mut Vault::default(), true);
+        let (twice, second) = egress((*once).clone(), &mut Vault::default(), true);
         assert_eq!(twice, once);
         assert_eq!(first.secrets, 1);
         assert_eq!(second, Report::default());
@@ -135,15 +137,15 @@ mod tests {
             (Role::Assistant, "ok"),
             (Role::User, "hi"),
         ]);
-        assert_eq!(egress(old, true).1.secrets, 0);
+        assert_eq!(egress(old, &mut Vault::default(), true).1.secrets, 0);
         let new = request(&[
             (Role::User, KEY),
             (Role::Assistant, "ok"),
             (Role::User, &format!("{KEY} and token=abc12345")),
         ]);
-        assert_eq!(egress(new, true).1.secrets, 2);
+        assert_eq!(egress(new, &mut Vault::default(), true).1.secrets, 2);
         let reply = request(&[(Role::User, "hi"), (Role::Assistant, KEY)]);
-        assert_eq!(egress(reply, true).1.secrets, 0);
+        assert_eq!(egress(reply, &mut Vault::default(), true).1.secrets, 0);
     }
 
     // The engram worker answers over a loopback call, not a tool dispatch: its
@@ -154,7 +156,7 @@ mod tests {
         sent.memory = Some(format!(
             "<project-memory>\n- deploy with token={KEY} (decided 2026-01-02)\n</project-memory>"
         ));
-        let (guarded, report) = egress(sent, true);
+        let (guarded, report) = egress(sent, &mut Vault::default(), true);
         assert_eq!(
             guarded.memory.as_deref(),
             Some(

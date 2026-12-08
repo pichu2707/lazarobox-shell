@@ -485,6 +485,7 @@ impl Lab {
             events: self.turn.0.clone(),
             approver: Arc::new(Unwired),
             pending: Pending::new(),
+            guard: Default::default(),
         }
     }
 
@@ -6861,6 +6862,7 @@ mod close;
 mod commands;
 mod gate_wait;
 mod gates;
+mod guard;
 mod judges;
 mod parallel;
 mod rounds;

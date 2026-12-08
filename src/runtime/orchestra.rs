@@ -48,6 +48,7 @@ use super::{
     },
 };
 use crate::core::ai::chat::prompts::{read_only_worker_system, worker_system};
+use crate::core::ai::guard::{self, Ingress, SessionGuard};
 use crate::core::ai::sanitize::{clean, redact_tokens};
 use crate::core::{
     ai::{
@@ -339,6 +340,8 @@ pub struct OrchScope {
     pub events: mpsc::Sender<StreamEvent>,
     pub approver: Arc<dyn Approver>,
     pub pending: Pending,
+    /// The coordinator pane's vault: its workers restore with it.
+    pub guard: SessionGuard,
 }
 
 /// Where the run manager's events go.
@@ -538,6 +541,7 @@ struct Live {
     events: mpsc::Sender<StreamEvent>,
     approver: Arc<dyn Approver>,
     pending: Pending,
+    guard: SessionGuard,
     /// Where each running worker's tool rows and asks go: the run's current
     /// orchestrator turn, retargeted by [`RunManager::attach`].
     routes: HashMap<WorkerId, Arc<Route>>,
@@ -771,6 +775,7 @@ impl RunManager {
             events: scope.events,
             approver: scope.approver,
             pending: scope.pending,
+            guard: scope.guard,
             routes: HashMap::new(),
             tasks: HashMap::new(),
             shown: HashMap::new(),
@@ -829,6 +834,7 @@ impl RunManager {
             live.events = scope.events;
             live.approver = scope.approver;
             live.pending = scope.pending;
+            live.guard = scope.guard;
             live.turn_over = false;
             // The reply starts clean: a refusal that stood is not carried, and
             // a new one makes the run wait again.
@@ -2019,6 +2025,7 @@ impl RunManager {
             deadline: spec.deadline,
             trace,
             route,
+            guard: live.guard.clone(),
         };
         let manager = Arc::downgrade(self);
         let task = tokio::spawn(async move {
@@ -2445,6 +2452,8 @@ struct Turn {
     /// Where the worker's events reach the chat: the request's mask count
     /// goes there like its tool results' (S1b).
     route: Arc<Route>,
+    /// The coordinator pane's vault, for the guard of the turn and for I2.
+    guard: SessionGuard,
 }
 
 impl Turn {
@@ -2460,6 +2469,7 @@ impl Turn {
             deadline,
             trace,
             route,
+            guard,
         } = self;
         let engine = request.engine.clone();
         let model = request.model.clone();
@@ -2472,13 +2482,18 @@ impl Turn {
             Some(tools) => Box::pin(TEST_DISPATCH.scope(tools.clone(), adapter)),
             None => adapter,
         };
-        let adapter = chat::in_session(adapter, pending, dispatch);
+        let adapter = chat::in_session(adapter, pending, dispatch, guard.clone());
         // Its total limits pause too, at the three sites a chat's never do.
         let adapter = Box::pin(pending::worker_turn(adapter));
         let ended = pending::pausing_timeout(
             deadline,
             &own,
-            drive(adapter, rx, (&engine, model.as_deref()), (&trace, &route)),
+            drive(
+                adapter,
+                rx,
+                (&engine, model.as_deref()),
+                (&trace, &route, &guard),
+            ),
         )
         .await
         .ok();
@@ -2494,7 +2509,7 @@ async fn drive(
     adapter: BoxFuture<'static, ()>,
     mut rx: mpsc::Receiver<StreamEvent>,
     (engine, model): (&str, Option<&str>),
-    (trace, route): (&Tracer, &Route),
+    (trace, route, guard): (&Tracer, &Route, &SessionGuard),
 ) -> Vec<WorkerEvent> {
     let mut held = Held::new(trace, engine, model);
     let run = AssertUnwindSafe(chat::scoped(adapter))
@@ -2502,6 +2517,7 @@ async fn drive(
         .fuse();
     tokio::pin!(run);
     let (mut pipe, mut text, mut running) = (Pipe::new(), String::new(), true);
+    let mut ingress = Ingress::default();
     // The usage of every round the engine reported, then the end.
     let mut events = Vec::new();
     loop {
@@ -2517,6 +2533,13 @@ async fn drive(
         let out = match event {
             Some(event) => pipe.event(event),
             None => pipe.end_without_final(),
+        };
+        // I2: the transcript, the ledger and the report get the real values.
+        let out: Vec<_> = {
+            let vault = guard::open(guard);
+            out.into_iter()
+                .flat_map(|event| ingress.event(&vault, event))
+                .collect()
         };
         for event in out {
             match event {

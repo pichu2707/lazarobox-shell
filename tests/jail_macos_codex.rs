@@ -33,7 +33,7 @@ use lazarobox_shell::{
         tools::registry::FamilySet,
     },
     runtime::{
-        chat::{CliEnv, runner_with},
+        chat::{CliEnv, runner_with, with_fresh_guard},
         jail::probe,
     },
 };
@@ -197,7 +197,7 @@ fn a_real_codex_reaches_openai_through_the_jail() {
         .block_on(async {
             let run = runner_with(None, env, None);
             let (tx, mut rx) = mpsc::channel(4096);
-            let turn = timeout(Duration::from_secs(120), run(request, tx)).await;
+            let turn = timeout(Duration::from_secs(120), with_fresh_guard(run(request, tx))).await;
             let mut events = Vec::new();
             while let Ok(event) = rx.try_recv() {
                 events.push(event);

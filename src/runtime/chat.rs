@@ -45,7 +45,7 @@ use super::{
     orchestra::{OrchScope, RunManager},
     tools::{Pending, ToolHost, TurnScope, Waits, pending::TURN},
 };
-use crate::core::ai::guard;
+use crate::core::ai::guard::{self, Ingress, SessionGuard, Vault};
 use crate::core::{
     ai::{
         ServerPorts,
@@ -439,7 +439,8 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
             };
             // E1: the one place a request is built for an engine. A cloud
             // turn is masked first; the app hears how many secrets were new.
-            let (request, report) = guard::egress(request, cloud);
+            let (request, report) =
+                guard::egress(request, &mut guard::open(&turn_guard(cloud)), cloud);
             if report.secrets + report.personal > 0 {
                 let _ = tx
                     .send(StreamEvent::Masked {
@@ -563,15 +564,40 @@ impl Drop for EndTurn {
     }
 }
 
+tokio::task_local! {
+    /// The guard of the pane whose turn runs: its vault of personal values.
+    pub(crate) static GUARD: SessionGuard;
+}
+
+/// Runs `turn` the way `Chats` does, with a fresh guard: for a caller that
+/// drives a runner directly (the integration tests).
+pub async fn with_fresh_guard<F: Future>(turn: F) -> F::Output {
+    GUARD.scope(SessionGuard::default(), turn).await
+}
+
+/// The guard of the running turn. A cloud turn without one still gets a
+/// throwaway vault, so nothing raw leaves, but its placeholders could never be
+/// restored: debug builds say so.
+fn turn_guard(cloud: bool) -> SessionGuard {
+    let found = GUARD.try_with(Arc::clone).ok();
+    debug_assert!(
+        found.is_some() || !cloud,
+        "a cloud turn runs without a session guard"
+    );
+    found.unwrap_or_default()
+}
+
 /// The adapter future of a turn inside the task-locals of its tool session:
 /// the dispatch a server engine runs its tool loop on, and the count of calls
-/// waiting for the user that the adapter's timers read. A worker turn of the
-/// run manager is wrapped the same way.
+/// waiting for the user that the adapter's timers read, and the guard of the
+/// pane. A worker turn of the run manager is wrapped the same way.
 pub(crate) fn in_session(
     adapter: BoxFuture<'static, ()>,
     pending: Option<Pending>,
     dispatch: Option<Arc<dyn Dispatch>>,
+    guard: SessionGuard,
 ) -> BoxFuture<'static, ()> {
+    let adapter: BoxFuture<'static, ()> = Box::pin(GUARD.scope(guard, adapter));
     let adapter = match dispatch {
         Some(dispatch) => Box::pin(ollama::DISPATCH.scope(dispatch, adapter)),
         None => adapter,
@@ -602,6 +628,7 @@ async fn run_turn(
         waits,
         external,
         notes,
+        guard,
     } = turn;
     let mut request = request;
     let _end = EndTurn { waits, pane, turn };
@@ -618,7 +645,7 @@ async fn run_turn(
         }
         runner(request, tx).await
     };
-    let adapter = in_session(Box::pin(adapter), pending, dispatch);
+    let adapter = in_session(Box::pin(adapter), pending, dispatch, guard.clone());
     let adapter: BoxFuture<'static, ()> = match notes {
         Some(notes) => Box::pin(ollama::NOTES.scope(notes, adapter)),
         None => adapter,
@@ -629,6 +656,7 @@ async fn run_turn(
     let mut listening = true;
     let mut pipe = Pipe::new();
     let mut tail = Tail::default();
+    let mut ingress = Ingress::default();
     loop {
         let event = tokio::select! {
             _ = &mut run, if running => {
@@ -651,6 +679,13 @@ async fn run_turn(
         // are dropped but the turn keeps running: returning would drop the
         // adapter and SIGKILL its group before the polite stop is over. Only
         // `Chats::shutdown` (or the engine ending) stops it then.
+        // I1: the app, its history and the copy buffer get the real values.
+        let out: Vec<_> = {
+            let vault = guard::open(&guard);
+            out.into_iter()
+                .flat_map(|event| ingress.event(&vault, event))
+                .collect()
+        };
         for event in out {
             tail.see(&event);
             if listening && app.send((pane, turn, event)).await.is_err() {
@@ -673,6 +708,8 @@ struct Turn {
     /// The turn's slot for the text the user queues (chat-turn-input);
     /// `None` for a background run.
     notes: Option<ollama::Notes>,
+    /// The vault of the pane: restored into every event on its way to the app.
+    guard: SessionGuard,
 }
 
 /// What a chat needs to offer tools: the host that runs the calls and the hub
@@ -700,10 +737,12 @@ pub fn wires_tools(cli: &CliEnv, request: &ChatRequest) -> bool {
     match adapter_for(&request.engine) {
         Some(Adapter::Ollama | Adapter::Llamacpp) => true,
         // Only inspects the wiring: the scratch guard is dropped, nothing is sent.
-        Some(adapter) => match adapter.build(&guard::egress(request.clone(), true).0) {
-            Invocation::Process(job) => cli::runs_jailed(cli, &job),
-            Invocation::Http { .. } | Invocation::Refused(_) => false,
-        },
+        Some(adapter) => {
+            match adapter.build(&guard::egress(request.clone(), &mut Vault::default(), true).0) {
+                Invocation::Process(job) => cli::runs_jailed(cli, &job),
+                Invocation::Http { .. } | Invocation::Refused(_) => false,
+            }
+        }
         None => false,
     }
 }
@@ -735,6 +774,9 @@ pub struct Chats {
     /// (chat-turn-input): it goes with the turn.
     notes: HashMap<PaneId, (u64, ollama::Notes)>,
     waits: Arc<Waits>,
+    /// The vault of each pane's conversation, made on its first turn. RAM
+    /// only: it goes with `reset_guard`, `drop_guard` and on quit.
+    guards: HashMap<PaneId, SessionGuard>,
     tooling: Option<Tooling>,
     /// The user's MCP servers, started per chat for a turn with tools on.
     externals: Externals,
@@ -755,12 +797,34 @@ impl Chats {
             turns: HashMap::new(),
             notes: HashMap::new(),
             waits: Waits::new(),
+            guards: HashMap::new(),
             tooling: None,
             externals: Externals::default(),
             retiring: Vec::new(),
             live: LiveServers::default(),
             orchestra: None,
         }
+    }
+
+    /// The vault of `pane`'s conversation: made empty on its first turn and
+    /// shared by every turn of the pane (and its run's workers).
+    pub(crate) fn guard_of(&mut self, pane: PaneId) -> SessionGuard {
+        self.guards.entry(pane).or_default().clone()
+    }
+
+    /// Starts `pane`'s conversation over with a new vault: a worker still
+    /// running keeps the old one, which goes with it, so it never writes
+    /// against the new numbering. Says how many values the old one held;
+    /// `None` when there were none, so the app has nothing to tell.
+    pub fn reset_guard(&mut self, pane: PaneId) -> Option<usize> {
+        let held = guard::open(self.guards.get(&pane)?).len();
+        self.guards.insert(pane, SessionGuard::default());
+        (held > 0).then_some(held)
+    }
+
+    /// The pane closed: its vault goes (a running worker keeps its own).
+    pub fn drop_guard(&mut self, pane: PaneId) {
+        self.guards.remove(&pane);
     }
 
     /// The live server state the runner's turns read: quitting stops the
@@ -817,6 +881,7 @@ impl Chats {
                 waits: self.waits.clone(),
                 external: None,
                 notes: None,
+                guard: self.guard_of(pane),
             },
             request,
             channel,
@@ -931,6 +996,7 @@ impl Chats {
                 waits: self.waits.clone(),
                 external,
                 notes: Some(notes.clone()),
+                guard: self.guard_of(pane),
             },
             request,
             channel,
@@ -1008,6 +1074,7 @@ impl Chats {
                     events: events.clone(),
                     approver: approver.clone(),
                     pending: pending.clone(),
+                    guard: self.guards.entry(pane).or_default().clone(),
                 };
                 let opened = match orch.attach {
                     Some(run) => manager.attach(pane, run, scope),
@@ -1339,6 +1406,7 @@ impl Chats {
     pub async fn shutdown(&mut self, bound: Duration) {
         let tasks: Vec<_> = self.turns.drain().map(|(_, task)| task).collect();
         self.notes.clear();
+        self.guards.clear();
         for task in &tasks {
             task.abort();
         }
@@ -1376,6 +1444,8 @@ mod eval_harness;
 mod eval_replay_tests;
 #[cfg(test)]
 mod external_tests;
+#[cfg(test)]
+mod guard_tests;
 #[cfg(test)]
 mod llamacpp_tests;
 mod ollama;
