@@ -18,13 +18,17 @@ pub struct TaskId(pub u32);
 
 impl TaskId {
     /// The next id: takes `*next` and moves it on, so a deleted task's id is
-    /// never handed out again.
-    pub fn take(next: &mut u32) -> TaskId {
+    /// never handed out again. At `u32::MAX` it is an error, not a repeat.
+    pub fn take(next: &mut u32) -> Result<TaskId, IdsExhausted> {
         let id = TaskId(*next);
-        *next = next.saturating_add(1);
-        id
+        *next = next.checked_add(1).ok_or(IdsExhausted)?;
+        Ok(id)
     }
 }
+
+/// Every id of the repo was handed out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct IdsExhausted;
 
 /// Where a task is, in board order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,11 +57,13 @@ impl TaskState {
     }
 }
 
-/// One agent launched for a task: only its kind and when.
+/// One agent launched for a task: its kind and when.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Launch {
     pub kind: String,
     pub launched: i64,
+    /// Fields this version does not know: kept when the file is rewritten.
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -84,12 +90,20 @@ pub enum TitleError {
     TooLong,
 }
 
-/// `text` as one line of plain text: control characters dropped, line breaks
-/// and runs of blanks as one space, trimmed.
+/// Invisible format characters (Unicode category Cf): bidi controls, zero-width
+/// joiners, the byte order mark. They can make a title read as another text.
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+}
+
+/// `text` as one line of plain text: control and format characters dropped,
+/// line breaks and runs of blanks as one space, trimmed.
 pub fn clean_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_format(*c))
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -179,10 +193,13 @@ mod tests {
     #[test]
     fn task_id_from_next_id_never_reused() {
         let mut next = 1;
-        let (a, b) = (TaskId::take(&mut next), TaskId::take(&mut next));
+        let (a, b) = (
+            TaskId::take(&mut next).unwrap(),
+            TaskId::take(&mut next).unwrap(),
+        );
         assert_eq!((a, b, next), (TaskId(1), TaskId(2), 3));
         // Deleting task 2 does not move `next` back.
-        let c = TaskId::take(&mut next);
+        let c = TaskId::take(&mut next).unwrap();
         assert_eq!(c, TaskId(3));
     }
 
@@ -197,5 +214,25 @@ mod tests {
             (task.title.as_str(), task.state, task.created, task.updated),
             ("Fix login", TaskState::Todo, 7, 7)
         );
+    }
+
+    #[test]
+    fn format_characters_are_dropped() {
+        let bidi = "a\u{202e}b\u{2066}c\u{200f}d\u{061c}e\u{200b}f\u{200d}g\u{feff}h";
+        assert_eq!(clean_line(bidi), "abcdefgh");
+        assert_eq!(
+            clean_title("\u{200b}\u{202e} \u{feff}"),
+            Err(TitleError::Empty)
+        );
+    }
+
+    #[test]
+    fn ids_run_out_instead_of_repeating() {
+        let mut next = u32::MAX;
+        assert_eq!(TaskId::take(&mut next), Err(IdsExhausted));
+        assert_eq!(next, u32::MAX);
+        let mut last = u32::MAX - 1;
+        assert_eq!(TaskId::take(&mut last), Ok(TaskId(u32::MAX - 1)));
+        assert_eq!(TaskId::take(&mut last), Err(IdsExhausted));
     }
 }
