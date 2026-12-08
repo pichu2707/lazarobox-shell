@@ -852,6 +852,7 @@ pub fn spawn_detection(
         // never carries less than the budget assumed.
         live.set_ollama_windows(detection.ollama_windows());
         live.set_ollama_remote(&detection);
+        live.set_machine(detection.machine.clone());
         detection
     });
 }
