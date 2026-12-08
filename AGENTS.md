@@ -52,21 +52,32 @@ when the branch merges.
   `target/<profile>/incremental/` whenever build metadata changes and never
   removes the old ones; in the main checkout they reach tens of GB. The script
   lists, for every build folder it knows (main checkout, worktrees, stray
-  `target-*`), the dirs there (any profile) not modified for
-  `--incremental-age DAYS` (default 3), with count and size. `--apply` removes
+  `target-*`), the dirs there not modified for `--incremental-age DAYS`
+  (default 3, at least 1: `0` is rejected), with count and size. It scans any
+  `incremental` dir 2 or 3 levels down: `<build>/<profile>/incremental`, and
+  cross-target or flycheck layouts such as
+  `<build>/aarch64-apple-darwin/debug/incremental` and
+  `<build>/flycheck0/debug/incremental`. A build folder, profile dir or
+  `incremental` dir that is a symlink is skipped with a note, never followed,
+  and an `incremental` dir whose real path is outside the build folder is
+  skipped. `--apply` removes
   those dirs and nothing else in the build folder: it is compiler cache, so a
   stale dir costs at most a slower next build of that crate. This is
   independent of `--cap` and applies even under it. A build folder is skipped,
   with a message, when a process runs a binary from inside it or cargo/rustc is
   building there (a held `target/<profile>/.cargo-lock`, or a cargo/rustc
   process whose cwd or arguments are inside the worktree); where that cannot be
-  detected it prints a note and skips.
+  detected it prints a note and skips. A race remains: cargo starting between
+  that check and the delete can lose a dir it was about to use, which costs at
+  worst a rebuild of that crate. The `--cap` decision uses the total after the
+  pruning.
 - No fixed build slots (`target-w1`, `target-w2`). What replaced them: each
   agent worktree builds into its own `target/`, runs `rm -rf target` after its
   checks, and the lighter dev profile (#677) keeps a cold build cheap.
-- Agent worktrees build with `CARGO_INCREMENTAL=0`: they build cold and run
-  `rm -rf target` after their checks, so the incremental cache is never reused
-  and only costs disk. The main checkout keeps incremental builds.
+- Rule for agents: when you build in a worktree, set `CARGO_INCREMENTAL=0`.
+  Nothing enforces it (no config or script sets it). Worktree builds are cold
+  and end with `rm -rf target`, so the incremental cache is never reused and
+  only costs disk. The main checkout keeps incremental builds.
 - Never run the full test suite from a worktree under `/tmp`: the app's jail
   refuses `/tmp` roots as too broad, and 168 lib tests fail there.
 - A build folder holds compiler output only: removing it (`cargo clean`)

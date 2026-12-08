@@ -16,7 +16,8 @@
 #
 # Stale incremental cache: cargo creates a new `<crate>-<hash>` dir under
 # <target>/<profile>/incremental/ when build metadata changes and never removes
-# the old ones. For every build folder, the dirs there (any profile) not
+# the old ones. For every build folder, the dirs there (any profile, also under
+# a target triple or flycheck*: an `incremental` dir 2 or 3 levels down) not
 # modified for --incremental-age days are listed with count and size; --apply
 # removes them and nothing else in the build folder. They are compiler cache:
 # a stale one costs at most a slower next build of that crate. This is
@@ -34,7 +35,8 @@
 #   --base REF  where merged commits are (default origin/main); run
 #               `git fetch` first so it is current
 #   --incremental-age DAYS
-#               incremental cache dirs older than this are stale (default 3)
+#               incremental cache dirs older than this are stale
+#               (default 3, at least 1)
 set -euo pipefail
 
 usage() {
@@ -82,7 +84,8 @@ human() {
 
 # size_kib <path>: 0 when it is gone.
 size_kib() {
-  if [ -e "$1" ]; then du -sk "$1" 2>/dev/null | awk '{ print $1 }'; else echo 0; fi
+  # First line only: a name with a newline makes du print more than one.
+  if [ -e "$1" ]; then du -sk "$1" 2> /dev/null | awk 'NR == 1 { print $1 }'; else echo 0; fi
 }
 
 # running_in <dir>: sets `running` to one running executable under <dir> and
@@ -125,6 +128,8 @@ running_in() {
 }
 
 case "$age" in '' | *[!0-9]*) echo "clean-builds: bad age: $age (days)" >&2; exit 2 ;; esac
+age=$((10#$age))
+[ "$age" -ge 1 ] || { echo "clean-builds: bad age: $age (days, at least 1)" >&2; exit 2; }
 
 # building_in <dir>: sets `building` to what shows cargo or rustc working in
 # the worktree that holds the build folder <dir> and succeeds, or fails when
@@ -175,29 +180,47 @@ building_in() {
   return 1
 }
 
-# stale_scan <build folder>: sets stale_n, stale_kib and stale_paths (one per
-# line) for the dirs directly under <build>/<profile>/incremental/ not
-# modified for $age days. Nothing else is ever a candidate.
+# stale_scan <build folder>: sets the arrays stale_paths (the dirs directly
+# under an `incremental` dir not modified for $age days) and stale_notes (what
+# was skipped and why), and stale_n and stale_kib. An `incremental` dir is
+# looked for 2 or 3 levels down (<build>/<profile>/incremental, and
+# <build>/<triple>/<profile>/incremental or <build>/flycheck*/<profile>/...).
+# Nothing reached through a symlink is ever a candidate, and an `incremental`
+# dir whose real path is not inside the real build folder is skipped. Arrays,
+# NUL-separated find output: a name with a newline stays one name.
 stale_n=0
 stale_kib=0
-stale_paths=""
+stale_paths=()
+stale_notes=()
 stale_scan() {
-  local inc d
+  local build="$1" canon inc incc d
   stale_n=0
   stale_kib=0
-  stale_paths=""
-  for inc in "$1"/*/incremental; do
-    { [ -d "$inc" ] && [ ! -L "$inc" ]; } || continue
-    while IFS= read -r d; do
-      [ -n "$d" ] || continue
+  stale_paths=()
+  stale_notes=()
+  if [ -L "$build" ]; then
+    stale_notes+=("skipped $build: symlink")
+    return 0
+  fi
+  canon="$(cd "$build" 2> /dev/null && pwd -P)" || return 0
+  # A symlink to a directory where a profile or triple dir, or `incremental`
+  # itself, would be: named, never followed.
+  while IFS= read -r -d '' d; do
+    [ -d "$d" ] || continue
+    stale_notes+=("skipped $d: symlink")
+  done < <(find "$build" -mindepth 1 -maxdepth 3 -type l -print0 2> /dev/null)
+  while IFS= read -r -d '' inc; do
+    incc="$(cd "$inc" 2> /dev/null && pwd -P)" || continue
+    case "$incc" in
+      "$canon"/*) ;;
+      *) stale_notes+=("skipped $inc: outside the build folder"); continue ;;
+    esac
+    while IFS= read -r -d '' d; do
       stale_n=$((stale_n + 1))
       stale_kib=$((stale_kib + $(size_kib "$d")))
-      stale_paths="$stale_paths$d
-"
-    done <<EOF
-$(find "$inc" -mindepth 1 -maxdepth 1 -type d -mmin "+$((age * 1440))" 2> /dev/null)
-EOF
-  done
+      stale_paths+=("$d")
+    done < <(find "$inc" -mindepth 1 -maxdepth 1 -type d -mmin "+$((age * 1440))" -print0 2> /dev/null)
+  done < <(find "$build" -mindepth 2 -maxdepth 3 -name incremental -type d -print0 2> /dev/null)
 }
 
 cap_kib="$(to_kib "$cap")"
@@ -218,7 +241,7 @@ worktrees="$(git worktree list --porcelain | awk '
 main_path="$(printf '%s\n' "$worktrees" | head -n 1 | cut -f 1)"
 
 total=0
-builds="" # every build folder listed, one per line
+builds=() # every build folder listed
 candidates="" # "<commit time>\t<kib>\t<path>\t<branch>" of removable worktrees
 printf '%-8s %8s  %-10s %-34s %s\n' KIND SIZE STATE BRANCH PATH
 
@@ -263,8 +286,7 @@ while IFS="$(printf '\t')" read -r path branch locked; do
     [ -d "$build" ] || continue
     printf '%-8s %8s  %-10s %-34s %s\n' build "$(human "$(size_kib "$build")")" "" "" "$build"
     printf '%-8s %8s  %-10s %-34s   %s\n' "" "" "" "" "compiler output only: removing it costs a rebuild"
-    builds="$builds$build
-"
+    builds+=("$build")
     stale_scan "$build"
     if [ "$stale_n" -gt 0 ]; then
       printf '%-8s %8s  %-10s %-34s   %s\n' "" "" "" "" \
@@ -279,15 +301,20 @@ EOF
 # below, so it runs first and applies even under the cap.
 prune_header=0
 pruned_total=0
-while IFS= read -r build; do
-  [ -n "$build" ] || continue
+for build in ${builds[@]+"${builds[@]}"}; do
   stale_scan "$build"
-  [ "$stale_n" -gt 0 ] || continue
+  if [ "$stale_n" -eq 0 ] && [ "${#stale_notes[@]}" -eq 0 ]; then
+    continue
+  fi
   if [ "$prune_header" = 0 ]; then
     prune_header=1
     echo
     echo "stale incremental cache (older than $age days; independent of --cap: applies even under the cap)"
   fi
+  for note in ${stale_notes[@]+"${stale_notes[@]}"}; do
+    echo "    $note"
+  done
+  [ "$stale_n" -gt 0 ] || continue
   echo "  $build: $stale_n dir(s), $(human "$stale_kib")"
   if running_in "$build"; then
     echo "    skipped $build: running process ($running)"
@@ -302,9 +329,9 @@ while IFS= read -r build; do
     continue
   fi
   pruned=0
+  pruned_kib=0
   listed=0
-  while IFS= read -r d; do
-    [ -n "$d" ] || continue
+  for d in "${stale_paths[@]}"; do
     if [ "$apply" = 0 ]; then
       # A long list helps nobody: show the first ten, count the rest.
       listed=$((listed + 1))
@@ -319,18 +346,17 @@ while IFS= read -r build; do
       */incremental/?*) ;;
       *) continue ;;
     esac
+    [ ! -L "$d" ] || continue
+    dkib="$(size_kib "$d")"
     rm -rf -- "$d"
     pruned=$((pruned + 1))
-  done <<EOF
-$stale_paths
-EOF
+    pruned_kib=$((pruned_kib + dkib))
+  done
   if [ "$apply" = 1 ]; then
-    echo "    pruned $pruned stale incremental dir(s) from $build ($(human "$stale_kib"))"
-    pruned_total=$((pruned_total + stale_kib))
+    echo "    pruned $pruned stale incremental dir(s) from $build ($(human "$pruned_kib"))"
+    pruned_total=$((pruned_total + pruned_kib))
   fi
-done <<EOF
-$builds
-EOF
+done
 if [ "$prune_header" = 1 ] && [ "$apply" = 0 ]; then
   echo "  dry run: pass --apply to remove them (compiler cache only: costs at most a slower next build)"
 fi
@@ -342,10 +368,11 @@ fi
 if [ "$proc_unreadable" = 1 ]; then
   echo "note: some processes could not be read: a binary they run is not detected"
 fi
-echo "total $(human "$total"), cap $(human "$cap_kib")"
 if [ "$pruned_total" -gt 0 ]; then
+  total=$((total - pruned_total))
   echo "(sizes above were measured before pruning $(human "$pruned_total") of incremental cache)"
 fi
+echo "total $(human "$total"), cap $(human "$cap_kib")"
 if [ "$total" -le "$cap_kib" ]; then
   echo "under the cap: nothing to remove"
   exit 0
@@ -360,6 +387,8 @@ removed=0
 while IFS="$(printf '\t')" read -r _ kib path branch; do
   [ -n "$path" ] || continue
   [ "$total" -gt "$cap_kib" ] || break
+  # Measured again: pruning may have shrunk it since the listing.
+  [ "$apply" = 0 ] || kib="$(size_kib "$path")"
   if [ "$apply" = 0 ]; then
     echo "would remove $path ($(human "$kib"))"
   else
