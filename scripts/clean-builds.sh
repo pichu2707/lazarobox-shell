@@ -14,12 +14,27 @@
 # Build folders are only listed, never removed on their own: removing one
 # costs a rebuild and nothing else (`cargo clean`).
 #
+# Stale incremental cache: cargo creates a new `<crate>-<hash>` dir under
+# <target>/<profile>/incremental/ when build metadata changes and never removes
+# the old ones. For every build folder, the dirs there (any profile) not
+# modified for --incremental-age days are listed with count and size; --apply
+# removes them and nothing else in the build folder. They are compiler cache:
+# a stale one costs at most a slower next build of that crate. This is
+# independent of --cap and applies even under it. A build folder is skipped
+# when a process runs a binary from inside it, or when cargo/rustc is building
+# there (a `.cargo-lock` held open, or a cargo/rustc process whose cwd or
+# arguments are inside the worktree); where that cannot be detected the
+# pruning is skipped with a note.
+#
 # Usage: scripts/clean-builds.sh [--apply] [--cap SIZE] [--base REF]
+#                                [--incremental-age DAYS]
 #   --apply     remove instead of only listing
 #   --cap SIZE  total size to stay under, as a number with K, M or G
 #               (default 40G); merged worktrees are removed oldest first
 #   --base REF  where merged commits are (default origin/main); run
 #               `git fetch` first so it is current
+#   --incremental-age DAYS
+#               incremental cache dirs older than this are stale (default 3)
 set -euo pipefail
 
 usage() {
@@ -29,11 +44,13 @@ usage() {
 apply=0
 cap="40G"
 base="origin/main"
+age=3
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) apply=1 ;;
     --cap) cap="${2:?--cap needs a size}"; shift ;;
     --base) base="${2:?--base needs a ref}"; shift ;;
+    --incremental-age) age="${2:?--incremental-age needs a number of days}"; shift ;;
     -h | --help) usage; exit 0 ;;
     *) echo "clean-builds: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -107,6 +124,79 @@ running_in() {
   return 1
 }
 
+case "$age" in '' | *[!0-9]*) echo "clean-builds: bad age: $age (days)" >&2; exit 2 ;; esac
+
+# building_in <dir>: sets `building` to what shows cargo or rustc working in
+# the worktree that holds the build folder <dir> and succeeds, or fails when
+# nothing does. Not called in a subshell: it sets build_check=0 when this
+# system cannot tell. Linux reads /proc (a `.cargo-lock` open in <dir>, or a
+# cargo/rustc process with its cwd or arguments in the worktree); macOS reads
+# the arguments of `ps`.
+build_check=1
+building=""
+building_in() {
+  local given="${1%/}" canon root pid link t comm cwd args
+  canon="$(cd "$1" 2> /dev/null && pwd -P)" || canon="$given"
+  root="$(dirname "$canon")"
+  building=""
+  if [ -r /proc/self/exe ]; then
+    for pid in /proc/[0-9]*; do
+      for link in "$pid"/fd/*; do
+        t="$(readlink "$link" 2> /dev/null)" || continue
+        case "$t" in
+          "$canon"/*/.cargo-lock | "$given"/*/.cargo-lock) building="$t"; return 0 ;;
+        esac
+      done
+      comm=""
+      read -r comm < "$pid/comm" 2> /dev/null || continue
+      case "$comm" in cargo* | rustc*) ;; *) continue ;; esac
+      cwd="$(readlink "$pid/cwd" 2> /dev/null)" || cwd=""
+      case "$cwd" in
+        "$root" | "$root"/*) building="$comm (cwd $cwd)"; return 0 ;;
+      esac
+      args="$(tr '\0' ' ' < "$pid/cmdline" 2> /dev/null)" || args=""
+      case "$args" in
+        *"$root"/* | *"$root "*) building="$comm"; return 0 ;;
+      esac
+    done
+    return 1
+  fi
+  if [ "$(uname -s)" = Darwin ] && args="$(ps -axo command= 2> /dev/null)"; then
+    building="$(printf '%s\n' "$args" | awk -v r="$root/" '
+      { n = split($1, a, "/"); b = a[n] }
+      (b ~ /^cargo/ || b ~ /^rustc/) && index($0, r) { print b; exit }')"
+    [ -n "$building" ]
+    return
+  fi
+  build_check=0
+  return 1
+}
+
+# stale_scan <build folder>: sets stale_n, stale_kib and stale_paths (one per
+# line) for the dirs directly under <build>/<profile>/incremental/ not
+# modified for $age days. Nothing else is ever a candidate.
+stale_n=0
+stale_kib=0
+stale_paths=""
+stale_scan() {
+  local inc d
+  stale_n=0
+  stale_kib=0
+  stale_paths=""
+  for inc in "$1"/*/incremental; do
+    { [ -d "$inc" ] && [ ! -L "$inc" ]; } || continue
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      stale_n=$((stale_n + 1))
+      stale_kib=$((stale_kib + $(size_kib "$d")))
+      stale_paths="$stale_paths$d
+"
+    done <<EOF
+$(find "$inc" -mindepth 1 -maxdepth 1 -type d -mmin "+$((age * 1440))" 2> /dev/null)
+EOF
+  done
+}
+
 cap_kib="$(to_kib "$cap")"
 git rev-parse --git-dir > /dev/null 2>&1 || { echo "clean-builds: not in a git repository" >&2; exit 2; }
 git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
@@ -125,6 +215,7 @@ worktrees="$(git worktree list --porcelain | awk '
 main_path="$(printf '%s\n' "$worktrees" | head -n 1 | cut -f 1)"
 
 total=0
+builds="" # every build folder listed, one per line
 candidates="" # "<commit time>\t<kib>\t<path>\t<branch>" of removable worktrees
 printf '%-8s %8s  %-10s %-34s %s\n' KIND SIZE STATE BRANCH PATH
 
@@ -169,10 +260,70 @@ while IFS="$(printf '\t')" read -r path branch locked; do
     [ -d "$build" ] || continue
     printf '%-8s %8s  %-10s %-34s %s\n' build "$(human "$(size_kib "$build")")" "" "" "$build"
     printf '%-8s %8s  %-10s %-34s   %s\n' "" "" "" "" "compiler output only: removing it costs a rebuild"
+    builds="$builds$build
+"
+    stale_scan "$build"
+    if [ "$stale_n" -gt 0 ]; then
+      printf '%-8s %8s  %-10s %-34s   %s\n' "" "" "" "" \
+        "stale incremental cache: $stale_n dir(s), $(human "$stale_kib"), older than $age days"
+    fi
   done
 done <<EOF
 $worktrees
 EOF
+
+# Stale incremental cache: independent of the cap and of the worktree removal
+# below, so it runs first and applies even under the cap.
+prune_header=0
+pruned_total=0
+while IFS= read -r build; do
+  [ -n "$build" ] || continue
+  stale_scan "$build"
+  [ "$stale_n" -gt 0 ] || continue
+  if [ "$prune_header" = 0 ]; then
+    prune_header=1
+    echo
+    echo "stale incremental cache (older than $age days; independent of --cap: applies even under the cap)"
+  fi
+  echo "  $build: $stale_n dir(s), $(human "$stale_kib")"
+  if running_in "$build"; then
+    echo "    skipped $build: running process ($running)"
+    continue
+  fi
+  if building_in "$build"; then
+    echo "    skipped $build: cargo is building here ($building)"
+    continue
+  fi
+  if [ "$build_check" = 0 ]; then
+    echo "    skipped $build: cannot tell here whether cargo is building"
+    continue
+  fi
+  pruned=0
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    if [ "$apply" = 0 ]; then
+      echo "    would remove $d ($(human "$(size_kib "$d")"))"
+      continue
+    fi
+    case "$d" in
+      */incremental/?*) ;;
+      *) continue ;;
+    esac
+    rm -rf -- "$d"
+    pruned=$((pruned + 1))
+  done <<EOF
+$stale_paths
+EOF
+  if [ "$apply" = 1 ]; then
+    echo "    pruned $pruned stale incremental dir(s) from $build ($(human "$stale_kib"))"
+    pruned_total=$((pruned_total + stale_kib))
+  fi
+done <<EOF
+$builds
+EOF
+if [ "$prune_header" = 1 ] && [ "$apply" = 0 ]; then
+  echo "  dry run: pass --apply to remove them (compiler cache only: costs at most a slower next build)"
+fi
 
 echo
 if [ "$proc_check" = 0 ]; then
@@ -182,6 +333,9 @@ if [ "$proc_unreadable" = 1 ]; then
   echo "note: some processes could not be read: a binary they run is not detected"
 fi
 echo "total $(human "$total"), cap $(human "$cap_kib")"
+if [ "$pruned_total" -gt 0 ]; then
+  echo "(sizes above were measured before pruning $(human "$pruned_total") of incremental cache)"
+fi
 if [ "$total" -le "$cap_kib" ]; then
   echo "under the cap: nothing to remove"
   exit 0
