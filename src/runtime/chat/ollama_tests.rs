@@ -1115,6 +1115,10 @@ async fn tool_results_stop_being_echoed_past_the_cumulative_cap() {
 struct Panics;
 
 impl crate::runtime::mcp::Dispatch for Panics {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(
         &self,
         _call: crate::core::ai::tools::Call,

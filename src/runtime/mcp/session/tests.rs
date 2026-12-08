@@ -38,6 +38,10 @@ use crate::{
 struct Fake(Mutex<Vec<Call>>);
 
 impl Dispatch for Fake {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, call: Call) -> BoxFuture<'static, Outcome> {
         self.0.lock().unwrap().push(call);
         async {
@@ -54,6 +58,10 @@ impl Dispatch for Fake {
 struct Says(&'static str, bool);
 
 impl Dispatch for Says {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, _: Call) -> BoxFuture<'static, Outcome> {
         let (text, is_error) = (self.0, self.1);
         async move {
@@ -113,6 +121,10 @@ impl Drop for SignalOnDrop {
 }
 
 impl Dispatch for Hang {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, _: Call) -> BoxFuture<'static, Outcome> {
         let _ = self.called.send(());
         let guard = SignalOnDrop(self.dropped.clone());
@@ -146,6 +158,10 @@ fn gated() -> (Arc<Gated>, Probe, Arc<tokio::sync::Notify>) {
 }
 
 impl Dispatch for Gated {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, _: Call) -> BoxFuture<'static, Outcome> {
         let _ = self.hang.called.send(());
         let guard = SignalOnDrop(self.hang.dropped.clone());
@@ -168,6 +184,10 @@ struct Panics {
 }
 
 impl Dispatch for Panics {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, _: Call) -> BoxFuture<'static, Outcome> {
         if !self.in_future {
             panic!("boom");

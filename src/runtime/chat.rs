@@ -46,7 +46,6 @@ use super::{
     tools::{Pending, ToolHost, TurnScope, Waits, pending::TURN},
 };
 use crate::core::ai::guard;
-use crate::core::ai::tools::github::forwards_off_machine;
 use crate::core::{
     ai::{
         ServerPorts,
@@ -964,6 +963,11 @@ impl Chats {
             return Ok(None);
         };
         tooling.started.remove(&pane);
+        // The one answer to "does this turn leave the machine": the request
+        // path asks the same `LiveServers::is_cloud`.
+        let cloud = self
+            .live
+            .is_cloud(&request.engine, request.model.as_deref());
         let (Tools::On { origin, .. }, Some(locality)) =
             (&request.tools, locality(&request.engine))
         else {
@@ -1037,7 +1041,7 @@ impl Chats {
             orchestra,
             read_scope: None,
             cli: is_cli_engine(&request.engine),
-            ollama_cloud: forwards_off_machine(&request.engine, request.model.as_deref()),
+            ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: request.github_read.into(),
         };
         let dispatch = tooling.host.dispatch(scope);

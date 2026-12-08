@@ -1088,3 +1088,52 @@ async fn an_orchestrator_run_scopes_its_reads_to_the_chat_origin() {
         manager.cancel(pane(1));
     }
 }
+
+// Chat guardrails S1b (C1): one source of truth for "this turn is cloud". A
+// model the daemon lists as remote under a local name is masked in the request
+// (`LiveServers::is_cloud`), so its tool results are masked too.
+fn remote_under_a_local_name(name: &str) -> crate::core::ai::Detection {
+    use crate::core::ai::{Detection, ModelFacts, marks::Tools as Marks};
+    Detection {
+        model_facts: vec![ModelFacts {
+            engine: "ollama",
+            name: name.into(),
+            params: None,
+            digest: None,
+            tools: Marks::Unknown,
+            window: None,
+            cloud: true,
+        }],
+        ..Detection::default()
+    }
+}
+
+async fn cloud_of(model: &str, remote: Option<&str>) -> bool {
+    let lab = lab();
+    let live = LiveServers::default();
+    if let Some(name) = remote {
+        live.set_ollama_remote(&remote_under_a_local_name(name));
+    }
+    let (chats, _rx) = tooled(&lab, idle());
+    let mut chats = chats.with_live(live);
+    let mut req = with_tools(&lab);
+    req.engine = "ollama".into();
+    req.model = Some(model.into());
+    let (tx, _events) = mpsc::channel(TURN_CHANNEL);
+    let Ok(Some((_, Some(dispatch), _, _))) = chats.open_session(pane(1), 1, &req, &tx, None)
+    else {
+        panic!("a server engine gets a dispatch");
+    };
+    dispatch.cloud()
+}
+
+#[tokio::test]
+async fn a_remote_model_under_a_local_name_is_cloud_for_its_dispatch() {
+    assert!(cloud_of("mine:7b", Some("mine:7b")).await);
+}
+
+#[tokio::test]
+async fn a_cloud_named_model_and_a_local_one_keep_their_dispatch_locality() {
+    assert!(cloud_of("gpt-oss:120b-cloud", None).await);
+    assert!(!cloud_of("mine:7b", None).await);
+}
