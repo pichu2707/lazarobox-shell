@@ -559,3 +559,9 @@ impl App {
         }
     }
 }
+
+impl App {
+    pub(super) fn on_task_git(&mut self, _reply: &TaskGitReply) -> Vec<Effect> {
+        Vec::new()
+    }
+}
