@@ -21,6 +21,10 @@ pub type SessionGuard = Arc<Mutex<Vault>>;
 pub struct Vault {
     by_key: HashMap<(PiiKind, String), usize>,
     values: [Vec<String>; 5],
+    /// A value was masked one way because the vault was full.
+    overflowed: bool,
+    /// The user was told about it.
+    told: bool,
 }
 
 /// The vault of `guard`. A poisoned lock still opens: the vault holds no
@@ -53,7 +57,10 @@ impl Vault {
         let key = (kind, value.to_owned());
         let n = match self.by_key.get(&key) {
             Some(&n) => n,
-            None if self.len() >= CAP => return kind.label().to_owned(),
+            None if self.len() >= CAP => {
+                self.overflowed = true;
+                return kind.label().to_owned();
+            }
             None => {
                 let list = &mut self.values[kind as usize];
                 list.push(value.to_owned());
@@ -62,6 +69,14 @@ impl Vault {
             }
         };
         format!("[{}_{n}]", kind.tag())
+    }
+
+    /// Whether the one-way labels have started and nobody was told yet: true
+    /// once per vault, so the pane says it once per conversation.
+    pub fn take_full_notice(&mut self) -> bool {
+        let first = self.overflowed && !self.told;
+        self.told |= first;
+        first
     }
 
     /// Forgets every value and says how many there were.
@@ -139,6 +154,22 @@ mod tests {
         assert_eq!(v.placeholder(PiiKind::Email, "late@x.com"), "[EMAIL]");
         assert_eq!(v.placeholder(PiiKind::Email, "u0@x.com"), "[EMAIL_1]");
         assert_eq!(v.len(), CAP);
+    }
+
+    // S-cap: the one-way labels are said once, after the first one is used.
+    #[test]
+    fn the_first_one_way_label_is_reported_once() {
+        let mut v = Vault::default();
+        for n in 0..CAP {
+            v.placeholder(PiiKind::Email, &format!("u{n}@x.com"));
+        }
+        assert!(!v.take_full_notice(), "full but nothing masked one way yet");
+        v.placeholder(PiiKind::Email, "late@x.com");
+        assert!(v.take_full_notice());
+        v.placeholder(PiiKind::Phone, "+34 600 123 456");
+        assert!(!v.take_full_notice(), "told once");
+        v.take();
+        assert!(!v.take_full_notice(), "a cleared vault starts over");
     }
 
     #[test]

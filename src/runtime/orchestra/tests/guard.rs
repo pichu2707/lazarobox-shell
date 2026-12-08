@@ -90,7 +90,7 @@ async fn worker_turn(cloud: bool, guard: &SessionGuard, goal: &str) -> (String, 
     let runner: Runner = Arc::new(move |request, tx| {
         let seen = seen.clone();
         Box::pin(async move {
-            let vault = crate::runtime::chat::note_guard();
+            let vault = crate::runtime::chat::note_guard(true);
             let (guarded, _) = crate::core::ai::guard::egress(
                 request,
                 &mut crate::core::ai::guard::open(&vault),

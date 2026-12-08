@@ -814,6 +814,44 @@ async fn a_cloud_turn_sends_no_secret_and_says_so_once() {
     assert_eq!(masked_of(&events), [(1, 0)]);
 }
 
+// S-cap: when the vault is full and a value is masked one way, the pane says
+// so once per conversation, not on every turn.
+#[tokio::test]
+async fn a_full_vault_says_so_once_per_pane() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let (tx, mut rx) = mpsc::channel(APP_CHANNEL);
+    let mut chats = Chats::new(adapter_runner_at(Some(server.port)), tx);
+    {
+        let guard = chats.guard_of(pane(1));
+        let mut vault = crate::core::ai::guard::open(&guard);
+        for n in 0..4096 {
+            vault.placeholder(
+                crate::core::ai::memory::local::pii::PiiKind::Email,
+                &format!("u{n}@example.com"),
+            );
+        }
+    }
+    let mut said = 0;
+    for turn in 1..=2 {
+        let mut req = request("gpt-oss:120b-cloud");
+        req.messages[2].content = "mail late@example.com".into();
+        chats.send(pane(1), turn, req);
+        loop {
+            let (_, _, event) = timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("an event within 10 s")
+                .expect("the channel is open");
+            said += usize::from(
+                matches!(&event, StreamEvent::Notice(n) if n == crate::core::ai::guard::FULL_NOTICE),
+            );
+            if matches!(event, StreamEvent::Done(_) | StreamEvent::Error(_)) {
+                break;
+            }
+        }
+    }
+    assert_eq!(said, 1);
+}
+
 // A cloud model copied under a local-looking name is remote for the daemon:
 // the live detection makes its turn a cloud turn.
 #[tokio::test]

@@ -451,6 +451,9 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
                     })
                     .await;
             }
+            if report.full {
+                let _ = tx.send(StreamEvent::Notice(guard::FULL_NOTICE.into())).await;
+            }
             match adapter.build(&request) {
                 Invocation::Http {
                     wire,
@@ -591,9 +594,15 @@ fn turn_guard(cloud: bool) -> SessionGuard {
 
 /// The guard of the running turn for a queued note (E3), which a CLI engine's
 /// stdin writer may run outside it: without one, a throwaway vault, so the
-/// note still leaves masked.
-pub(crate) fn note_guard() -> SessionGuard {
-    GUARD.try_with(Arc::clone).unwrap_or_default()
+/// note still leaves masked, but its placeholders could never be restored:
+/// debug builds say so, as for [`turn_guard`]. A local turn masks nothing.
+pub(crate) fn note_guard(cloud: bool) -> SessionGuard {
+    let found = GUARD.try_with(Arc::clone).ok();
+    debug_assert!(
+        found.is_some() || !cloud,
+        "a note is masked without a session guard"
+    );
+    found.unwrap_or_default()
 }
 
 /// The adapter future of a turn inside the task-locals of its tool session:

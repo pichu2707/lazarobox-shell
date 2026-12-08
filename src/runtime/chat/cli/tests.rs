@@ -194,7 +194,8 @@ fn job(policy: JailPolicy) -> Job {
 async fn run_job(env: &CliEnv, job: Job) -> Vec<StreamEvent> {
     let (tx, mut rx) = mpsc::channel(64);
     let turn = async {
-        process_turn(env, job, &tx).await;
+        // As in `run_turn`: the turn runs inside the guard of its pane.
+        crate::runtime::chat::with_fresh_guard(process_turn(env, job, &tx)).await;
         drop(tx);
     };
     let collect = async {

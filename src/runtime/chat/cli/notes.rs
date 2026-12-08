@@ -61,7 +61,7 @@ impl Live {
     pub(super) fn new(prompt: &[u8]) -> Self {
         Self {
             prompt: prompt.to_vec(),
-            guard: crate::runtime::chat::note_guard(),
+            guard: crate::runtime::chat::note_guard(true),
             state: Mutex::default(),
         }
     }

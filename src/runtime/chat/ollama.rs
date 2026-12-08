@@ -492,7 +492,7 @@ fn take_note(
     let round = history.last_mut()?;
     let (note, seen) = NOTES.try_with(Notes::take_seen).ok().flatten()?;
     let note = unsent_part(&note, sent.get(seen..).unwrap_or_default())?;
-    let (sendable, report) = guard::mask_text(&note, cloud, &mut guard::open(&note_guard()));
+    let (sendable, report) = guard::mask_text(&note, cloud, &mut guard::open(&note_guard(cloud)));
     round.nudge = Some(match round.nudge.take() {
         Some(nudge) => format!("{nudge}\n\n{sendable}"),
         None => sendable,

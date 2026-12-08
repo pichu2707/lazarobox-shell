@@ -3,7 +3,7 @@
 
 use super::tests::{done, request, scripted};
 use super::*;
-use crate::core::ai::guard::Vault;
+use crate::core::ai::guard::{Vault, open};
 use crate::core::ai::memory::local::pii::PiiKind;
 use std::sync::Mutex;
 use tokio::time::timeout;
@@ -167,6 +167,26 @@ async fn a_turn_without_a_guard_gets_a_throwaway_vault_and_a_local_one_is_silent
 #[should_panic(expected = "without a session guard")]
 fn a_cloud_turn_without_a_guard_trips_the_debug_assert() {
     turn_guard(true);
+}
+
+// A queued note is masked with the guard of the running turn: one outside any
+// turn would get a vault nobody can restore from, so debug builds say so.
+#[test]
+#[should_panic(expected = "without a session guard")]
+fn a_cloud_note_outside_a_turn_trips_the_debug_assert() {
+    note_guard(true);
+}
+
+#[test]
+fn a_local_note_outside_a_turn_gets_a_throwaway_vault() {
+    assert!(open(&note_guard(false)).is_empty());
+}
+
+#[tokio::test]
+async fn a_note_inside_a_turn_gets_the_guard_of_the_turn() {
+    let guard = SessionGuard::default();
+    let found = GUARD.scope(guard.clone(), async { note_guard(true) }).await;
+    assert!(Arc::ptr_eq(&found, &guard));
 }
 
 #[tokio::test]

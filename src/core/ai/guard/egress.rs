@@ -12,7 +12,14 @@ pub struct Report {
     pub secrets: usize,
     /// Personal data items the vault numbered for the first time this turn.
     pub personal: usize,
+    /// The vault ran out of numbers on this turn or an earlier one, and the
+    /// user has not been told: say [`FULL_NOTICE`] once.
+    pub full: bool,
 }
+
+/// What the pane says when the vault is full: the later items cannot come back.
+pub const FULL_NOTICE: &str = "personal data placeholders are full for this conversation: \
+     further items are masked one way and cannot be restored";
 
 /// `text` without its secrets (`[REDACTED]`, for good) and with its personal
 /// values as the vault's placeholders, and how many secrets it held.
@@ -38,7 +45,14 @@ pub fn mask_text(text: &str, cloud: bool, vault: &mut Vault) -> (String, Report)
     let before = vault.len();
     let (out, secrets) = mask(text, vault);
     let personal = vault.len() - before;
-    (out, Report { secrets, personal })
+    (
+        out,
+        Report {
+            secrets,
+            personal,
+            full: false,
+        },
+    )
 }
 
 /// `request` as it may leave for an engine. A local turn comes back as it is.
@@ -66,6 +80,7 @@ pub fn egress(mut request: ChatRequest, vault: &mut Vault, cloud: bool) -> (Guar
         }
     }
     report.personal = vault.len() - before;
+    report.full = vault.take_full_notice();
     (Guarded(request), report)
 }
 
@@ -139,7 +154,8 @@ mod tests {
                 "clave: [REDACTED] and [REDACTED]".to_owned(),
                 Report {
                     secrets: 2,
-                    personal: 0
+                    personal: 0,
+                    full: false
                 }
             )
         );
@@ -195,6 +211,20 @@ mod tests {
     }
 
     #[test]
+    fn the_report_says_once_that_the_vault_is_full() {
+        let mut vault = Vault::default();
+        for n in 0..4096 {
+            vault.placeholder(PiiKind::Email, &format!("u{n}@example.com"));
+        }
+        let sent = || request(&[(Role::User, "mail late@example.com")]);
+        let (guarded, first) = egress(sent(), &mut vault, true);
+        assert_eq!(guarded.messages[0].content, "mail [EMAIL]");
+        assert!(first.full);
+        assert!(!egress(sent(), &mut vault, true).1.full);
+        assert!(!egress(sent(), &mut Vault::default(), true).1.full);
+    }
+
+    #[test]
     fn another_spelling_of_the_same_address_gets_its_own_placeholder() {
         let sent = request(&[(Role::User, "ana@example.com and Ana@Example.com")]);
         let mut vault = Vault::default();
@@ -246,7 +276,8 @@ mod tests {
             report,
             Report {
                 secrets: 1,
-                personal: 1
+                personal: 1,
+                full: false
             }
         );
         let (local, none) = mask_text(&text, false, &mut vault);

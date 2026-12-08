@@ -2446,7 +2446,7 @@ async fn round_with_a_note(cloud: bool, note: &str) -> (Value, Vec<StreamEvent>)
     notes.set(Some(note.into()));
     let request = ask(&lab, true);
     let turn = ollama::tool_turn(&request, fake.port, dispatch, &Timeouts::SERVER, &tx);
-    ollama::NOTES.scope(notes, turn).await;
+    super::with_fresh_guard(ollama::NOTES.scope(notes, turn)).await;
     drop(tx);
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
