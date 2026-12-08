@@ -72,6 +72,7 @@ mod tests {
             tools: Tools::Off,
             families: FamilySet::LEGACY,
             github_read: false,
+            cloud: None,
             local_only: false,
             drive_grant: None,
             ollama: Default::default(),

@@ -266,6 +266,7 @@ fn the_ollama_body_holds_the_block_when_on_and_not_when_off() {
             }],
             ollama: Default::default(),
             github_read: false,
+            cloud: None,
         };
         let Invocation::Http { body, .. } = Adapter::Ollama.build(&Guarded::raw(&request)) else {
             panic!("ollama builds an HTTP invocation");

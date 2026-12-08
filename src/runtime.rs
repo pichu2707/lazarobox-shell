@@ -4331,6 +4331,7 @@ mod tests {
             messages: Vec::new(),
             ollama: Default::default(),
             github_read: false,
+            cloud: None,
         };
         let effects = vec![
             Effect::ChatSend {
@@ -5647,6 +5648,7 @@ mod tests {
             messages: Vec::new(),
             ollama: Default::default(),
             github_read: false,
+            cloud: None,
         }
     }
 

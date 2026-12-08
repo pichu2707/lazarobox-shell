@@ -292,6 +292,7 @@ fn the_locality_of_an_engine_comes_from_its_adapter_kind() {
         messages: Vec::new(),
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
     };
     for (req, want) in [
         (request("ollama", "claude-sonnet"), Locality::Local),

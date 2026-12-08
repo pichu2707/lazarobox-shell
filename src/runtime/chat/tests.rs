@@ -58,6 +58,7 @@ pub(super) fn request(system: &str) -> ChatRequest {
         messages: Vec::new(),
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
     }
 }
 

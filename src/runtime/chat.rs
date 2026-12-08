@@ -415,7 +415,8 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
         live.stamp(&mut request);
         request.cache = live.cache();
         let port = live.ports().port(&request.engine);
-        let cloud = live.is_cloud(&request.engine, request.model.as_deref());
+        // Already stamped when the turn started: never judged a second time.
+        let cloud = live.cloud_of(&mut request);
         let managed = live.managed().filter(|_| request.engine == "llamacpp");
         Box::pin(async move {
             let _tools = tools;
@@ -879,6 +880,8 @@ impl Chats {
         {
             last.content = format!("{}\n\n{note}", last.content);
         }
+        // Judged once: the session and the runner use this one answer.
+        self.live.cloud_of(&mut request);
         let channel = mpsc::channel(TURN_CHANNEL);
         let opened = match self.open_session(pane, turn, &request, &channel.0, orch) {
             Ok(opened) => opened,
@@ -963,11 +966,12 @@ impl Chats {
             return Ok(None);
         };
         tooling.started.remove(&pane);
-        // The one answer to "does this turn leave the machine": the request
-        // path asks the same `LiveServers::is_cloud`.
-        let cloud = self
-            .live
-            .is_cloud(&request.engine, request.model.as_deref());
+        // The turn's one answer, stamped when it started; a request that
+        // reaches here unstamped is judged the same way.
+        let cloud = request.cloud.unwrap_or_else(|| {
+            self.live
+                .is_cloud(&request.engine, request.model.as_deref())
+        });
         let (Tools::On { origin, .. }, Some(locality)) =
             (&request.tools, locality(&request.engine))
         else {
