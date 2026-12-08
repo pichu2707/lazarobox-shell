@@ -134,7 +134,11 @@ struct Slot {
 /// The tails built, one per pane, kept until the chat changes or the tile
 /// changes width. Derived data: it holds nothing a chat does not.
 #[derive(Default)]
-pub struct TailCache(HashMap<PaneId, Slot>);
+pub struct TailCache {
+    slots: HashMap<PaneId, Slot>,
+    /// The title of each tile, by the generation it was read at.
+    titles: HashMap<PaneId, (u64, Option<String>)>,
+}
 
 impl TailCache {
     /// The last `rows` rows for the key `(pane, generation, width)`: the one
@@ -146,7 +150,7 @@ impl TailCache {
         build: impl FnOnce() -> Vec<TailLine>,
     ) -> Vec<TailLine> {
         let fresh = |slot: &Slot| slot.generation == generation && slot.width == width;
-        let slot = match self.0.get(&pane) {
+        let slot = match self.slots.get(&pane) {
             Some(slot) if fresh(slot) && slot.rows >= rows => slot,
             _ => {
                 let lines = build();
@@ -156,8 +160,8 @@ impl TailCache {
                     rows,
                     lines,
                 };
-                self.0.insert(pane, slot);
-                &self.0[&pane]
+                self.slots.insert(pane, slot);
+                &self.slots[&pane]
             }
         };
         let from = slot.lines.len().saturating_sub(rows);
@@ -166,13 +170,26 @@ impl TailCache {
 
     /// Drops the panes that have no tile any more.
     pub fn keep(&mut self, panes: &[PaneId]) {
-        self.0.retain(|pane, _| panes.contains(pane));
+        self.slots.retain(|pane, _| panes.contains(pane));
+        self.titles.retain(|pane, _| panes.contains(pane));
+    }
+
+    /// The title for `(pane, generation)`: read once by `build`, not per frame.
+    pub fn title(
+        &mut self,
+        (pane, generation): (PaneId, u64),
+        build: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let held = self.titles.get(&pane).filter(|(g, _)| *g == generation);
+        let (_, title) = held.cloned().unwrap_or_else(|| (generation, build()));
+        self.titles.insert(pane, (generation, title.clone()));
+        title
     }
 }
 
 impl std::fmt::Debug for TailCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TailCache({} panes)", self.0.len())
+        write!(f, "TailCache({} panes)", self.slots.len())
     }
 }
 
@@ -310,6 +327,31 @@ mod tests {
         ask(2, 2, 30);
         ask(1, 2, 30);
         assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn title_cached_per_pane_generation() {
+        let cache = std::cell::RefCell::new(TailCache::default());
+        let calls = std::cell::Cell::new(0);
+        let ask = |pane: u32, generation: u64| {
+            cache
+                .borrow_mut()
+                .title((PaneId::for_test(pane), generation), || {
+                    calls.set(calls.get() + 1);
+                    Some(format!("t{generation}"))
+                })
+        };
+        assert_eq!(ask(1, 1).as_deref(), Some("t1"));
+        ask(1, 1);
+        assert_eq!(calls.get(), 1, "same key");
+        assert_eq!(ask(1, 2).as_deref(), Some("t2"));
+        ask(2, 2);
+        assert_eq!(calls.get(), 3, "new generation, another pane");
+        ask(2, 2);
+        assert_eq!(calls.get(), 3);
+        cache.borrow_mut().keep(&[PaneId::for_test(1)]);
+        ask(2, 2);
+        assert_eq!(calls.get(), 4, "a pane without a tile is forgotten");
     }
 
     #[test]

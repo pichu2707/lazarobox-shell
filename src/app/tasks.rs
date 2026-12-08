@@ -9,7 +9,7 @@ use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
     field::{Field, Outcome},
     store::Store,
-    tail::{self, TailCache, TailLine},
+    tail::{self, TailCache, TailLine, first_user_title},
     tiles::{self, Pager, Tile},
 };
 use std::cell::RefCell;
@@ -107,6 +107,13 @@ impl Board {
         let key = (pane, chat.generation(), width);
         let mut cache = self.tails.borrow_mut();
         cache.get(key, rows, || tail::tail(chat, width, rows))
+    }
+
+    /// The title of the tile of `pane`, read once per generation of its chat.
+    pub fn title(&self, pane: PaneId, chat: &ChatState) -> Option<String> {
+        let key = (pane, chat.generation());
+        let mut cache = self.tails.borrow_mut();
+        cache.title(key, || first_user_title(chat.entries()))
     }
 
     /// Forgets the tails of the panes that have no tile.
