@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use super::label;
-use crate::core::ai::memory::redact::redact;
+use crate::core::ai::memory::redact::{self, redact};
 use crate::core::ai::sanitize::clean;
 
 /// Most bytes of output kept, marker included.
@@ -26,10 +26,17 @@ pub const TAIL: usize = CAP - HEAD - MARKER_ROOM;
 /// Most bytes of the digest, taken from the end of the cleaned text.
 pub const DIGEST: usize = 2 * 1024;
 
+/// Bytes read past each edge of the cut, so a secret that straddles it is
+/// seen whole and the cut can move off it.
+const LOOK: usize = 1024;
+
 /// The output of one run: a head, a ring for the tail and a byte count.
+/// `ahead` copies the `LOOK` bytes after the head; the ring keeps `LOOK`
+/// bytes before the tail it shows.
 #[derive(Clone, Debug, Default)]
 pub struct Capture {
     head: Vec<u8>,
+    ahead: Vec<u8>,
     tail: VecDeque<u8>,
     total: u64,
 }
@@ -45,10 +52,12 @@ impl Capture {
         let room = HEAD - self.head.len();
         let (first, rest) = bytes.split_at(room.min(bytes.len()));
         self.head.extend_from_slice(first);
-        // Only the last TAIL bytes of a long chunk can survive.
-        let rest = &rest[rest.len().saturating_sub(TAIL)..];
+        let want = LOOK - self.ahead.len();
+        self.ahead.extend_from_slice(&rest[..want.min(rest.len())]);
+        // Only the last TAIL + LOOK bytes of a long chunk can survive.
+        let rest = &rest[rest.len().saturating_sub(TAIL + LOOK)..];
         self.tail.extend(rest);
-        let extra = self.tail.len().saturating_sub(TAIL);
+        let extra = self.tail.len().saturating_sub(TAIL + LOOK);
         self.tail.drain(..extra);
     }
 
@@ -59,21 +68,46 @@ impl Capture {
 
     /// Whether some middle bytes were left out.
     pub fn truncated(&self) -> bool {
-        self.omitted() > 0
+        self.total > (HEAD + TAIL) as u64
+    }
+
+    /// The head and the tail that are kept. Over the cap, an edge that falls
+    /// inside a secret moves off it: the head ends before the secret and the
+    /// tail starts after it, so no part of a secret is left for the mask to
+    /// miss.
+    fn kept(&self) -> (Vec<u8>, Vec<u8>) {
+        let ring: Vec<u8> = self.tail.iter().copied().collect();
+        if !self.truncated() {
+            return (self.head.clone(), ring);
+        }
+        let behind = ring.len() - TAIL;
+        // Head: the head and what follows it, cut where the head ends.
+        let mut window = self.head.clone();
+        window.extend(&self.ahead);
+        let head_end = match secret_start(&window, HEAD) {
+            Some(start) => start,
+            None => HEAD,
+        };
+        // Tail: what precedes it and its first bytes, cut where it starts.
+        let window = &ring[..(behind + LOOK).min(ring.len())];
+        let tail_start = secret_end(window, behind).unwrap_or(behind);
+        (self.head[..head_end].to_vec(), ring[tail_start..].to_vec())
     }
 
     fn omitted(&self) -> u64 {
-        self.total - (self.head.len() + self.tail.len()) as u64
+        let (head, tail) = self.kept();
+        self.total - (head.len() + tail.len()) as u64
     }
 
     /// The kept bytes: head, the marker when something was left out, tail.
     /// At most [`CAP`].
     pub fn bytes(&self) -> Vec<u8> {
-        let mut out = self.head.clone();
+        let (head, tail) = self.kept();
+        let mut out = head;
         if self.truncated() {
             out.extend(format!("\n[... {} bytes omitted ...]\n", self.omitted()).bytes());
         }
-        out.extend(&self.tail);
+        out.extend(tail);
         out
     }
 
@@ -84,13 +118,13 @@ impl Capture {
     /// size budget is applied to the decoded text (a U+FFFD is 3 bytes for 1),
     /// from the leading side of the tail, so `label::wrap` never drops the end.
     pub fn text(&self) -> String {
-        let tail: Vec<u8> = self.tail.iter().copied().collect();
+        let (kept_head, kept_tail) = self.kept();
         // Uncut, the output is one stream: a secret may straddle the head.
         let (head, mut tail) = if self.truncated() {
-            (decode(&self.head), decode(&tail))
+            (decode(&kept_head), decode(&kept_tail))
         } else {
-            let mut all = self.head.clone();
-            all.extend(tail);
+            let mut all = kept_head;
+            all.extend(kept_tail);
             (String::new(), decode(&all))
         };
         let mut gap = if self.truncated() {
@@ -110,6 +144,52 @@ impl Capture {
         }
         format!("{head}{gap}{tail}")
     }
+}
+
+/// Where a secret that crosses byte `cut` of `window` starts, in `window`'s
+/// own bytes (the decoding to text keeps invalid bytes apart from it).
+fn secret_start(window: &[u8], cut: usize) -> Option<usize> {
+    let (text, map) = lossy(window);
+    let cut_text = map.iter().position(|&raw| raw >= cut).unwrap_or(text.len());
+    let start = redact::secret_across(&text, cut_text)?;
+    Some(map.get(start).copied().unwrap_or(cut))
+}
+
+/// Where the secret that crosses byte `cut` of `window` ends, so the tail
+/// can start there; `None` when no secret crosses it.
+fn secret_end(window: &[u8], cut: usize) -> Option<usize> {
+    let (text, map) = lossy(window);
+    let cut_text = map.iter().position(|&raw| raw >= cut).unwrap_or(text.len());
+    redact::secret_across(&text, cut_text)?;
+    // The cut moves forward until no secret crosses it.
+    let end = (cut_text..=text.len())
+        .find(|&at| text.is_char_boundary(at) && redact::secret_across(&text, at).is_none())?;
+    Some(map.get(end).copied().unwrap_or(window.len()))
+}
+
+/// Lossy text of `bytes` and, for each byte of the text, the offset in
+/// `bytes` it came from.
+fn lossy(bytes: &[u8]) -> (String, Vec<usize>) {
+    let mut text = String::new();
+    let mut map = Vec::new();
+    let mut at = 0;
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            for _ in 0..ch.len_utf8() {
+                map.push(at);
+            }
+            at += ch.len_utf8();
+            text.push(ch);
+        }
+        if !chunk.invalid().is_empty() {
+            for _ in 0..'\u{FFFD}'.len_utf8() {
+                map.push(at);
+            }
+            at += chunk.invalid().len();
+            text.push('\u{FFFD}');
+        }
+    }
+    (text, map)
 }
 
 /// Added when the decoded text had to be cut again to fit the wrapper.
@@ -617,5 +697,54 @@ mod tests {
         assert!(text.starts_with("hhhh") && text.contains("bytes omitted"));
         assert!(text.len() <= super::super::label::OUTPUT_CAP);
         assert!(text.ends_with("THE TAIL\n"));
+    }
+
+    // Chat guardrails S1b: neither edge of the head-and-tail cut may keep a
+    // part of a secret, since the mask no longer finds a part.
+    const TOKEN: &str = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAZZZZZZZZ";
+
+    fn assert_no_fragment(text: &str) {
+        assert!(!text.contains(TOKEN), "{text:?}");
+        assert!(!text.contains(&TOKEN[..8]), "{text:?}");
+        assert!(!text.contains(&TOKEN[TOKEN.len() - 8..]), "{text:?}");
+    }
+
+    #[test]
+    fn a_secret_across_the_head_cut_is_not_kept_in_part() {
+        let mut data = vec![b'x'; HEAD - 11];
+        data.push(b' ');
+        data.extend(TOKEN.as_bytes());
+        data.extend(vec![b' '; 100_000]);
+        let capture = fed(&[&data]);
+        assert!(capture.truncated());
+        assert_no_fragment(&capture.text());
+        assert_no_fragment(&String::from_utf8_lossy(&capture.bytes()));
+    }
+
+    #[test]
+    fn a_secret_across_the_tail_cut_is_not_kept_in_part() {
+        let total = 100_000;
+        let mut data = vec![b'x'; total - TAIL - 11];
+        data.push(b' ');
+        data.extend(TOKEN.as_bytes());
+        data.resize(total, b'y');
+        let capture = fed(&[&data]);
+        assert!(capture.truncated());
+        assert_no_fragment(&capture.text());
+        assert_no_fragment(&String::from_utf8_lossy(&capture.bytes()));
+    }
+
+    #[test]
+    fn the_cut_edges_are_the_same_whatever_the_chunking() {
+        let total = 100_000;
+        let mut data = vec![b'x'; total - TAIL - 11];
+        data.push(b' ');
+        data.extend(TOKEN.as_bytes());
+        data.resize(total, b'y');
+        let mut c = Capture::new();
+        for chunk in data.chunks(333) {
+            c.push(chunk);
+        }
+        assert_eq!(c.bytes(), fed(&[&data]).bytes());
     }
 }
