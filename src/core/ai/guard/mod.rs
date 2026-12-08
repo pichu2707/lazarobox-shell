@@ -3,6 +3,8 @@
 //! Secrets become `[REDACTED]` for good; nothing is restored.
 
 mod egress;
+mod restore;
+mod vault;
 
 use std::ops::Deref;
 
@@ -12,6 +14,8 @@ use crate::core::ai::cloud::is_ollama_cloud_model;
 use crate::core::ai::tools::Locality;
 
 pub use egress::{Report, egress, mask_text};
+pub use restore::Restorer;
+pub use vault::{SessionGuard, Vault};
 
 /// A request that went through [`egress`]. `Adapter::build` takes only this
 /// type and only `egress` makes one, so no send path can skip the guard.

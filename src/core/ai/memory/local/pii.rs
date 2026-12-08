@@ -26,8 +26,9 @@ pub struct Masked {
     pub counts: Counts,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+/// The kind of a personal value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PiiKind {
     Email,
     Phone,
     Iban,
@@ -35,21 +36,37 @@ enum Kind {
     Id,
 }
 
-impl Kind {
-    fn label(self) -> &'static str {
+impl PiiKind {
+    /// Every kind, in the order of `kind as usize`.
+    pub const ALL: [PiiKind; 5] = [
+        PiiKind::Email,
+        PiiKind::Phone,
+        PiiKind::Iban,
+        PiiKind::Card,
+        PiiKind::Id,
+    ];
+
+    /// The name inside the label: `EMAIL` for `[EMAIL]`.
+    pub fn tag(self) -> &'static str {
+        let label = self.label();
+        &label[1..label.len() - 1]
+    }
+
+    /// The one-way label of the kind, `[EMAIL]`.
+    pub fn label(self) -> &'static str {
         match self {
-            Kind::Email => "[EMAIL]",
-            Kind::Phone => "[PHONE]",
-            Kind::Iban => "[IBAN]",
-            Kind::Card => "[CARD]",
-            Kind::Id => "[ID]",
+            PiiKind::Email => "[EMAIL]",
+            PiiKind::Phone => "[PHONE]",
+            PiiKind::Iban => "[IBAN]",
+            PiiKind::Card => "[CARD]",
+            PiiKind::Id => "[ID]",
         }
     }
 }
 
 /// A span to mask: `(start, end, kind)`. Both ends sit next to ASCII bytes,
 /// so they are character boundaries.
-type Span = (usize, usize, Kind);
+type Span = (usize, usize, PiiKind);
 
 /// The most digits a run holds before it is too long for any number kind,
 /// which bounds the work per start and keeps the scan linear.
@@ -58,6 +75,28 @@ const MAX_DIGITS: usize = 24;
 /// Replaces every personal value in `text` with the label of its kind:
 /// `[EMAIL]`, `[PHONE]`, `[IBAN]`, `[CARD]` or `[ID]` (DNI, NIE and SSN).
 pub fn mask(text: &str) -> Masked {
+    let mut counts = Counts::default();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, kind) in spans(text) {
+        out.push_str(&text[copied..range.start]);
+        out.push_str(kind.label());
+        copied = range.end;
+        *match kind {
+            PiiKind::Email => &mut counts.email,
+            PiiKind::Phone => &mut counts.phone,
+            PiiKind::Iban => &mut counts.iban,
+            PiiKind::Card => &mut counts.card,
+            PiiKind::Id => &mut counts.id,
+        } += 1;
+    }
+    out.push_str(&text[copied..]);
+    Masked { text: out, counts }
+}
+
+/// Every personal value in `text`, in order and without overlap: its byte
+/// range and kind.
+pub fn spans(text: &str) -> Vec<(std::ops::Range<usize>, PiiKind)> {
     let b = text.as_bytes();
     let emails = emails(b);
     let mut spans = emails.clone();
@@ -90,23 +129,7 @@ pub fn mask(text: &str) -> Masked {
         }
     }
     spans.sort_by_key(|s| s.0);
-    let mut counts = Counts::default();
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (start, end, kind) in spans {
-        out.push_str(&text[copied..start]);
-        out.push_str(kind.label());
-        copied = end;
-        *match kind {
-            Kind::Email => &mut counts.email,
-            Kind::Phone => &mut counts.phone,
-            Kind::Iban => &mut counts.iban,
-            Kind::Card => &mut counts.card,
-            Kind::Id => &mut counts.id,
-        } += 1;
-    }
-    out.push_str(&text[copied..]);
-    Masked { text: out, counts }
+    spans.into_iter().map(|(a, z, k)| (a..z, k)).collect()
 }
 
 fn word(c: u8) -> bool {
@@ -155,7 +178,7 @@ fn emails(b: &[u8]) -> Vec<Span> {
         let valid = start < at && end.is_some();
         let end = end.unwrap_or(at);
         if valid {
-            out.push((start, end, Kind::Email));
+            out.push((start, end, PiiKind::Email));
         }
     }
     out
@@ -222,16 +245,16 @@ fn numbers(b: &[u8], at: usize, from: usize, plus: bool) -> Option<Span> {
         let kind = if digits < 9 || bad_after(b, end) {
             None
         } else if plus {
-            (9..=15).contains(&digits).then_some(Kind::Phone)
+            (9..=15).contains(&digits).then_some(PiiKind::Phone)
         } else if (13..=19).contains(&digits) && luhn(slice) {
-            Some(Kind::Card)
+            Some(PiiKind::Card)
         } else if slice.starts_with(b"00")
             && slice.get(2).is_some_and(|&c| c != b'0')
             && (11..=15).contains(&digits)
         {
-            Some(Kind::Phone)
+            Some(PiiKind::Phone)
         } else if slice.len() == 11 && slice[3] == b'-' && slice[6] == b'-' {
-            ssn(slice).then_some(Kind::Id)
+            ssn(slice).then_some(PiiKind::Id)
         } else {
             phone(slice, digits)
         };
@@ -257,7 +280,7 @@ fn ssn(slice: &[u8]) -> bool {
 /// plain digits starting 6 to 9 (Spain), or short groups, in balanced
 /// parentheses, not an ISO date, and dotted only as three groups so that an
 /// address like `192.168.10.10` is not one.
-fn phone(slice: &[u8], digits: usize) -> Option<Kind> {
+fn phone(slice: &[u8], digits: usize) -> Option<PiiKind> {
     let count = |c: u8| slice.iter().filter(|&&x| x == c).count();
     let groups: Vec<&[u8]> = slice
         .split(|c| !c.is_ascii_digit())
@@ -274,7 +297,7 @@ fn phone(slice: &[u8], digits: usize) -> Option<Kind> {
                 && (count(b'.') == 0
                     || (count(b'.') == 2 && groups.len() == 3 && slice.len() == digits + 2))
         };
-    ok.then_some(Kind::Phone)
+    ok.then_some(PiiKind::Phone)
 }
 
 /// The Luhn checksum over the digits of `slice`.
@@ -303,7 +326,7 @@ fn dni(b: &[u8], i: usize) -> Option<Span> {
         .get(i..i + 8)
         .filter(|d| d.iter().all(u8::is_ascii_digit))?;
     let n = digits.iter().fold(0, |a, c| a * 10 + usize::from(c - b'0'));
-    check_letter(b, i + 8, n).map(|end| (i, end, Kind::Id))
+    check_letter(b, i + 8, n).map(|end| (i, end, PiiKind::Id))
 }
 
 /// A Spanish NIE at `i`: X, Y or Z, 7 digits and the check letter.
@@ -317,7 +340,7 @@ fn nie(b: &[u8], i: usize) -> Option<Span> {
     let n = digits
         .iter()
         .fold(prefix, |a, c| a * 10 + usize::from(c - b'0'));
-    check_letter(b, i + 8, n).map(|end| (i, end, Kind::Id))
+    check_letter(b, i + 8, n).map(|end| (i, end, PiiKind::Id))
 }
 
 /// The end of the letter at `at` (after an optional dash) when it is the
@@ -357,7 +380,7 @@ fn iban(b: &[u8], i: usize) -> Option<Span> {
     (15..=chars.len()).rev().find_map(|n| {
         let end = ends[n - 1];
         let closed = !b.get(end).copied().is_some_and(word);
-        (closed && mod97(&chars[..n]) == 1).then_some((i, end, Kind::Iban))
+        (closed && mod97(&chars[..n]) == 1).then_some((i, end, PiiKind::Iban))
     })
 }
 
@@ -379,6 +402,27 @@ mod tests {
 
     fn masked(text: &str) -> String {
         mask(text).text
+    }
+
+    #[test]
+    fn spans_give_the_kind_and_range_of_each_value() {
+        let text = "a ana@example.com b +34 600 123 456 c ES9121000418450200051332 \
+                    d 4111 1111 1111 1111 e 12345678Z";
+        let found: Vec<(PiiKind, &str)> = spans(text)
+            .into_iter()
+            .map(|(range, kind)| (kind, &text[range]))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (PiiKind::Email, "ana@example.com"),
+                (PiiKind::Phone, "+34 600 123 456"),
+                (PiiKind::Iban, "ES9121000418450200051332"),
+                (PiiKind::Card, "4111 1111 1111 1111"),
+                (PiiKind::Id, "12345678Z"),
+            ]
+        );
+        assert!(spans("nothing personal here, v1.2.3").is_empty());
     }
 
     #[test]
