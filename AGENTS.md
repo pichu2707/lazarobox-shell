@@ -48,9 +48,25 @@ when the branch merges.
 - It never removes a build folder on its own, including a stray top-level
   `target-*`: those are listed only. Free one with `cargo clean`, after
   checking that no process runs a binary from it.
+- Stale incremental cache: cargo creates a new `<crate>-<hash>` dir under
+  `target/<profile>/incremental/` whenever build metadata changes and never
+  removes the old ones; in the main checkout they reach tens of GB. The script
+  lists, for every build folder it knows (main checkout, worktrees, stray
+  `target-*`), the dirs there (any profile) not modified for
+  `--incremental-age DAYS` (default 3), with count and size. `--apply` removes
+  those dirs and nothing else in the build folder: it is compiler cache, so a
+  stale dir costs at most a slower next build of that crate. This is
+  independent of `--cap` and applies even under it. A build folder is skipped,
+  with a message, when a process runs a binary from inside it or cargo/rustc is
+  building there (a held `target/<profile>/.cargo-lock`, or a cargo/rustc
+  process whose cwd or arguments are inside the worktree); where that cannot be
+  detected it prints a note and skips.
 - No fixed build slots (`target-w1`, `target-w2`). What replaced them: each
   agent worktree builds into its own `target/`, runs `rm -rf target` after its
   checks, and the lighter dev profile (#677) keeps a cold build cheap.
+- Agent worktrees build with `CARGO_INCREMENTAL=0`: they build cold and run
+  `rm -rf target` after their checks, so the incremental cache is never reused
+  and only costs disk. The main checkout keeps incremental builds.
 - Never run the full test suite from a worktree under `/tmp`: the app's jail
   refuses `/tmp` roots as too broad, and 168 lib tests fail there.
 - A build folder holds compiler output only: removing it (`cargo clean`)
