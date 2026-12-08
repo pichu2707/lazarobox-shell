@@ -79,3 +79,7 @@ No migration. No config keys. Each slice is one revertible PR (auto-chain, stack
 - [ ] Spec says the snapshot carries the ask summary; the design attaches it in the aggregator. Accept or amend the spec.
 - [ ] Spec chat-notify note says the app never writes BEL; `auto` does today. The `bell` field closes this for alerts only.
 - [ ] `bell` mode sends no agent alert. Confirm with the owner.
+
+## Owner decision (2026-12-08)
+
+- In `[ai] notify = "bell"` mode, agent alerts (S3) ring the bell too, under the same grouping (one bell per grouped alert). It is the last, separable task of S3: if it complicates the slice, it may be deferred as a later improvement without blocking S3.
