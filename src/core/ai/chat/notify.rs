@@ -2,7 +2,15 @@
 //! Pure: the decisions only; the app asks them, the runtime executes them
 //! (writes the bell, runs `notify-send`).
 
-use crate::core::{ai::config::NotifyMode, layout::PaneId};
+use std::time::{Duration, Instant};
+
+use crate::core::{
+    ai::{
+        agents::{AgentKey, AgentState, Transition},
+        config::NotifyMode,
+    },
+    layout::PaneId,
+};
 
 /// How a chat turn ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -144,6 +152,96 @@ pub fn body(pane: PaneId, ended: Ended) -> String {
         Ended::Error => format!("Turn failed in pane {n}"),
         // Never asked for (a cancel does not notify), but never a failure.
         Ended::Cancelled => format!("Turn ended in pane {n}"),
+    }
+}
+
+/// What an agent alert says happened.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AlertKind {
+    /// An approval is pending: the agent cannot go on without the user.
+    Waiting,
+    /// An agent failed.
+    Failed,
+    /// A worker finished (these are grouped, see [`AlertGroup`]).
+    Finished,
+}
+
+/// An alert for an agent of `pane`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Alert {
+    pub kind: AlertKind,
+    pub pane: PaneId,
+}
+
+/// The alert a state change of an agent raises, if any: an approval wait, a
+/// failure of a worker (a chat's own failure has the end-of-turn notice), a
+/// worker finishing. A cancel or a timeout never alerts, and neither does an
+/// agent the user is looking at (same rule and switch as the turn end).
+pub fn alert_for(
+    t: &Transition,
+    focused_pane: PaneId,
+    window_focused: bool,
+    mode: NotifyMode,
+) -> Option<Alert> {
+    let kind = match (t.to, t.key) {
+        (AgentState::Waiting, _) => AlertKind::Waiting,
+        (AgentState::Failed, AgentKey::Worker(..)) => AlertKind::Failed,
+        (AgentState::Done, AgentKey::Worker(..)) => AlertKind::Finished,
+        _ => return None,
+    };
+    let pane = t.key.pane();
+    should_notify(focused_pane, window_focused, pane, Ended::Done, mode)
+        .then_some(Alert { kind, pane })
+}
+
+/// The fixed text of an agent alert: the kind and the pane, nothing else.
+pub fn alert_body(alert: Alert) -> String {
+    let n = alert.pane.number();
+    match alert.kind {
+        AlertKind::Waiting => format!("Agent waiting for you in pane {n}"),
+        AlertKind::Failed => format!("Agent failed in pane {n}"),
+        AlertKind::Finished => format!("Worker finished in pane {n}"),
+    }
+}
+
+/// How long worker finishes are gathered into one notice.
+const GROUP_WINDOW: Duration = Duration::from_secs(5);
+
+/// Worker finishes that would alert, gathered for [`GROUP_WINDOW`] from the
+/// first one. The caller gives the clock.
+#[derive(Default, Debug)]
+pub struct AlertGroup {
+    open: Option<(Instant, PaneId, u32)>,
+}
+
+impl AlertGroup {
+    /// Counts a finish in `pane`, opening the window if none is open.
+    pub fn add(&mut self, pane: PaneId, now: Instant) {
+        match &mut self.open {
+            Some((_, _, count)) => *count += 1,
+            None => self.open = Some((now, pane, 1)),
+        }
+    }
+
+    /// Whether a window is open (its notice is still due).
+    pub fn open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The text of the notice once the window has closed, which also ends it.
+    pub fn due(&mut self, now: Instant) -> Option<String> {
+        let (since, pane, count) = self.open?;
+        if now < since + GROUP_WINDOW {
+            return None;
+        }
+        self.open = None;
+        Some(match count {
+            1 => alert_body(Alert {
+                kind: AlertKind::Finished,
+                pane,
+            }),
+            n => format!("{n} workers finished"),
+        })
     }
 }
 
@@ -363,6 +461,190 @@ mod tests {
         assert_eq!(
             describe_test(NotifyMode::Auto, Some(Ok(())), no("no sound player")),
             "sent: bell + desktop · no sound: no sound player"
+        );
+    }
+
+    // ---- agent alerts (agent-overview S3) ----------------------------------
+
+    use crate::core::ai::{
+        agents::{AgentKey, AgentState, Transition},
+        orchestra::WorkerKey,
+    };
+    use std::time::{Duration, Instant};
+
+    fn chat_key() -> AgentKey {
+        AgentKey::Chat(other())
+    }
+
+    fn worker_key() -> AgentKey {
+        AgentKey::Worker(other(), WorkerKey::for_test(7, 1))
+    }
+
+    fn to(key: AgentKey, to: AgentState) -> Transition {
+        Transition {
+            key,
+            from: Some(AgentState::Working),
+            to,
+        }
+    }
+
+    fn kind(t: Transition) -> Option<AlertKind> {
+        alert_for(&t, A, true, NotifyMode::Auto).map(|a| a.kind)
+    }
+
+    #[test]
+    fn alert_for_wait_fail_done() {
+        assert_eq!(
+            kind(to(chat_key(), AgentState::Waiting)),
+            Some(AlertKind::Waiting)
+        );
+        assert_eq!(
+            kind(to(worker_key(), AgentState::Waiting)),
+            Some(AlertKind::Waiting)
+        );
+        assert_eq!(
+            kind(to(worker_key(), AgentState::Failed)),
+            Some(AlertKind::Failed)
+        );
+        assert_eq!(
+            kind(to(worker_key(), AgentState::Done)),
+            Some(AlertKind::Finished)
+        );
+        assert_eq!(kind(to(worker_key(), AgentState::Working)), None);
+        assert_eq!(kind(to(chat_key(), AgentState::Idle)), None);
+    }
+
+    #[test]
+    fn no_alert_cancel_timeout_cancelled() {
+        for state in [AgentState::Cancelled, AgentState::TimedOut] {
+            assert_eq!(kind(to(worker_key(), state)), None, "{state:?}");
+        }
+    }
+
+    // A chat turn failure keeps the existing end-of-turn notice.
+    #[test]
+    fn failure_not_doubled_with_turn_end() {
+        assert_eq!(kind(to(chat_key(), AgentState::Failed)), None);
+    }
+
+    #[test]
+    fn watched_pane_no_alert() {
+        let key = AgentKey::Chat(A);
+        let t = to(key, AgentState::Waiting);
+        assert_eq!(alert_for(&t, A, true, NotifyMode::Auto), None);
+        let t = to(
+            AgentKey::Worker(A, WorkerKey::for_test(7, 1)),
+            AgentState::Done,
+        );
+        assert_eq!(alert_for(&t, A, true, NotifyMode::Auto), None);
+    }
+
+    #[test]
+    fn window_blurred_alerts() {
+        let t = to(AgentKey::Chat(A), AgentState::Waiting);
+        assert!(alert_for(&t, A, false, NotifyMode::Auto).is_some());
+    }
+
+    #[test]
+    fn notify_off_no_alert() {
+        let t = to(chat_key(), AgentState::Waiting);
+        assert_eq!(alert_for(&t, A, false, NotifyMode::Off), None);
+    }
+
+    #[test]
+    fn alert_body_fixed_no_content() {
+        let pane = other();
+        let n = pane.number();
+        for (kind, want) in [
+            (
+                AlertKind::Waiting,
+                format!("Agent waiting for you in pane {n}"),
+            ),
+            (AlertKind::Failed, format!("Agent failed in pane {n}")),
+            (AlertKind::Finished, format!("Worker finished in pane {n}")),
+        ] {
+            assert_eq!(alert_body(Alert { kind, pane }), want);
+        }
+    }
+
+    fn at(base: Instant, secs: u64) -> Instant {
+        base + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn three_finishes_one_notice_count_3() {
+        let base = Instant::now();
+        let mut g = AlertGroup::default();
+        for s in [0, 1, 3] {
+            g.add(other(), at(base, s));
+        }
+        assert!(g.open());
+        assert_eq!(g.due(at(base, 4)), None, "window still open");
+        assert_eq!(g.due(at(base, 5)).as_deref(), Some("3 workers finished"));
+        assert!(!g.open());
+        assert_eq!(g.due(at(base, 9)), None, "one notice only");
+    }
+
+    #[test]
+    fn one_finish_single_text() {
+        let base = Instant::now();
+        let mut g = AlertGroup::default();
+        let pane = other();
+        g.add(pane, base);
+        assert_eq!(
+            g.due(at(base, 5)),
+            Some(alert_body(Alert {
+                kind: AlertKind::Finished,
+                pane
+            }))
+        );
+    }
+
+    #[test]
+    fn windows_10s_apart_two_notices() {
+        let base = Instant::now();
+        let mut g = AlertGroup::default();
+        g.add(other(), base);
+        assert!(g.due(at(base, 5)).is_some());
+        g.add(other(), at(base, 10));
+        assert_eq!(g.due(at(base, 12)), None);
+        assert!(g.due(at(base, 15)).is_some());
+    }
+
+    // A finish that would not alert never reaches `add`: `alert_for` says no.
+    #[test]
+    fn watched_finish_not_counted() {
+        let base = Instant::now();
+        let mut g = AlertGroup::default();
+        for pane in [other(), A, other()] {
+            let t = to(
+                AgentKey::Worker(pane, WorkerKey::for_test(7, 1)),
+                AgentState::Done,
+            );
+            if let Some(alert) = alert_for(&t, A, true, NotifyMode::Auto) {
+                g.add(alert.pane, base);
+            }
+        }
+        assert_eq!(g.due(at(base, 5)).as_deref(), Some("2 workers finished"));
+    }
+
+    #[test]
+    fn wait_alert_not_delayed() {
+        let base = Instant::now();
+        let mut g = AlertGroup::default();
+        g.add(other(), base);
+        let wait = alert_for(
+            &to(chat_key(), AgentState::Waiting),
+            A,
+            true,
+            NotifyMode::Auto,
+        )
+        .expect("an alert at once");
+        assert_eq!(wait.kind, AlertKind::Waiting);
+        assert!(g.open(), "the window is unaffected");
+        assert_eq!(
+            g.due(at(base, 5)).as_deref(),
+            Some("Worker finished in pane 2")
         );
     }
 }
