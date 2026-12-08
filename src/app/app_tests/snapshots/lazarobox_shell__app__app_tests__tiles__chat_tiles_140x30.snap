@@ -3,7 +3,8 @@ source: src/app/app_tests/tiles.rs
 expression: "screen(&sized(5, (140, 30)), (140, 30)).join(\"\\n\")"
 ---
  1 launch  2  3  4  5
-no tasks · n creates one                ┌ idle · t1 p2 ─────────────────┐┌ idle · t2 p4 ─────────────────┐┌ idle · t3 p6 ──────────────────┐
+Supervise · 0 tasks · 5 agents · 5 live
+no tasks · n creates one                ┌ · idle  t1 p2 ────────────────┐┌ · idle  t2 p4 ────────────────┐┌ · idle  t3 p6 ─────────────────┐
                                         │• working on pane 2            ││• memory: no git repository    ││• memory: no git repository     │
                                         │• tests are green              ││  here; nothing is remembered  ││  here; nothing is remembered   │
                                         │                               ││  for this folder              ││  for this folder               │
@@ -14,9 +15,9 @@ no tasks · n creates one                ┌ idle · t1 p2 ───────
                                         │                               ││                               ││                                │
                                         │                               ││                               ││                                │
                                         │                               ││                               ││                                │
-                                        │                               ││                               ││                                │
+                                        │idle · 0s ago                  ││idle · 0s ago                  ││idle · 0s ago                   │
                                         └───────────────────────────────┘└───────────────────────────────┘└────────────────────────────────┘
-                                        ┌ idle · t4 p8 ──────────────────────────────────┐┌ idle · t5 p10 ─────────────────────────────────┐
+                                        ┌ · idle  t4 p8 ─────────────────────────────────┐┌ · idle  t5 p10 ────────────────────────────────┐
                                         │• memory: no git repository here; nothing is    ││• memory: no git repository here; nothing is    │
                                         │  remembered for this folder                    ││  remembered for this folder                    │
                                         │• working on pane 8                             ││• working on pane 10                            │
@@ -27,8 +28,7 @@ no tasks · n creates one                ┌ idle · t1 p2 ───────
                                         │                                                ││                                                │
                                         │                                                ││                                                │
                                         │                                                ││                                                │
-                                        │                                                ││                                                │
-                                        │                                                ││                                                │
+                                        │idle · 0s ago                                   ││idle · 0s ago                                   │
                                         └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
-0 tasks · 5 agents · 5 live   n new · r ren · m move · d del · s wt · Esc close
+0 tasks · 5 agents · 5 live  n new r ren m mv d del s wt Esc close                                                                 supervise
  ◐ TASKS                                                                                                              ollama › llama3:8b

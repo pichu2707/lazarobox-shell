@@ -12,7 +12,7 @@ use crate::core::tasks::{
     field::{Field, Outcome},
     launch::{Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
-    tail::{self, TailCache},
+    tail::{self, TailCache, TailLine},
     tiles::{self, Pager, Tile},
 };
 use std::cell::RefCell;
@@ -127,7 +127,7 @@ impl Board {
 
     /// The last `rows` rows of the chat of `pane` at `width`, from the board's
     /// own cache: drawing a tile never rebuilds the chat's lines.
-    pub fn tail(&self, pane: PaneId, chat: &ChatState, width: usize, rows: usize) -> Vec<String> {
+    pub fn tail(&self, pane: PaneId, chat: &ChatState, width: usize, rows: usize) -> Vec<TailLine> {
         let key = (pane, chat.generation(), width);
         let mut cache = self.tails.borrow_mut();
         cache.get(key, rows, || tail::tail(chat, width, rows))

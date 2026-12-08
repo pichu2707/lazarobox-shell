@@ -42,6 +42,26 @@ pub struct ChatLayout {
     pub composer: Rect,
 }
 
+/// The style of a transcript line of `kind`: the chat draws with it and so do
+/// the tiles of the task board.
+pub fn line_style(theme: &LazaroboxTheme, kind: LineKind) -> Style {
+    let base = Style::default().bg(theme.bg_base);
+    match kind {
+        LineKind::User => base.fg(theme.primary_cyan),
+        LineKind::Assistant | LineKind::Blank => base,
+        LineKind::Code => Style::default().fg(theme.success_green).bg(theme.bg_panel),
+        LineKind::System => base.fg(theme.warning_orange),
+        LineKind::Waiting => base.fg(theme.text_muted).add_modifier(Modifier::ITALIC),
+        LineKind::Mark | LineKind::Reasoning | LineKind::Usage => base.fg(theme.text_muted),
+        LineKind::ReasoningHead => base.fg(theme.ai_purple),
+        LineKind::Tool => base.fg(theme.info_blue),
+        LineKind::ToolAlert => base.fg(theme.warning_orange),
+        LineKind::Hint | LineKind::Queued => {
+            base.fg(theme.text_muted).add_modifier(Modifier::ITALIC)
+        }
+    }
+}
+
 /// A chat pane as a widget.
 pub struct ChatView<'a> {
     chat: &'a ChatState,
@@ -186,22 +206,7 @@ impl<'a> ChatView<'a> {
     }
 
     fn style(&self, kind: LineKind) -> Style {
-        let theme = self.theme;
-        let base = Style::default().bg(theme.bg_base);
-        match kind {
-            LineKind::User => base.fg(theme.primary_cyan),
-            LineKind::Assistant | LineKind::Blank => base,
-            LineKind::Code => Style::default().fg(theme.success_green).bg(theme.bg_panel),
-            LineKind::System => base.fg(theme.warning_orange),
-            LineKind::Waiting => base.fg(theme.text_muted).add_modifier(Modifier::ITALIC),
-            LineKind::Mark | LineKind::Reasoning | LineKind::Usage => base.fg(theme.text_muted),
-            LineKind::ReasoningHead => base.fg(theme.ai_purple),
-            LineKind::Tool => base.fg(theme.info_blue),
-            LineKind::ToolAlert => base.fg(theme.warning_orange),
-            LineKind::Hint | LineKind::Queued => {
-                base.fg(theme.text_muted).add_modifier(Modifier::ITALIC)
-            }
-        }
+        line_style(self.theme, kind)
     }
 
     /// The chat COPY cursor on the screen, `None` when its line is not drawn.
