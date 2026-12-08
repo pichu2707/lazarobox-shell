@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod agents;
 pub mod catalog;
 pub mod chat;
 pub mod cloud;
