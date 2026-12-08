@@ -3,11 +3,14 @@
 //! visible, display-only line.
 
 use super::*;
-use crate::core::ai::chat::{Phase, folder::MemoryArg, memory_view::MemoryKey};
+use crate::core::ai::chat::{Phase, engine::NoteAnswer, folder::MemoryArg, memory_view::MemoryKey};
 use crate::core::ai::memory::local::{
     note::{NewNote, Origin},
-    port::{Failure, LocalCmd, LocalReply, NO_GIT_LINE, Root},
+    port::{Failure, LocalCmd, LocalReply, ModelCall, NO_GIT_LINE, Root},
     screen::{masked, screen, screen_loaded, screen_trusted},
+};
+use crate::core::ai::tools::memory_note::{
+    self as note_tool, MemoryNote, NO_PROJECT as NOTE_NO_PROJECT, OFF as NOTE_OFF,
 };
 
 /// The line that says a note reached `.lzr/`, once per chat.
@@ -87,7 +90,83 @@ fn trust_cmd(chat: &ChatState, pane: PaneId, root: Root, answer: bool, ids: &[St
 /// The notice of a save after the first one of a chat.
 const UPDATED_NOTICE: &str = "memory: summary updated in .lzr/";
 
+/// What the model is told when the write failed: a fixed text per failure,
+/// never the reason the thread gave, which names paths.
+fn write_failure(failure: &Failure) -> &'static str {
+    match failure {
+        Failure::ReadOnly(_) => note_tool::READ_ONLY,
+        Failure::Io(_) => note_tool::WRITE_FAILED,
+        Failure::Unavailable(_) => note_tool::UNAVAILABLE,
+    }
+}
+
 impl App {
+    /// The model asks to save a note (`memory_note`). No prompt: the note is
+    /// screened, masked and counted here, sent to the memory thread, and the
+    /// model is answered only when the thread replies. Anything that stops
+    /// it is a fixed refusal to the model and a visible line, and writes
+    /// nothing.
+    pub(super) fn on_note_ask(
+        &mut self,
+        id: PaneId,
+        (turn, call): (u64, CallId),
+        asked: MemoryNote,
+    ) -> Vec<Effect> {
+        let on = self.ai.memory_note_on();
+        let answer = |why: &'static str| {
+            vec![Effect::ToolNote {
+                pane: id,
+                turn,
+                call,
+                answer: NoteAnswer::Refused(why),
+            }]
+        };
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return answer(NOTE_NO_PROJECT);
+        };
+        let refused = |chat: &mut ChatState, why: &'static str| {
+            chat.push_system(format!("memory: model {why}"));
+            answer(why)
+        };
+        if !on {
+            return refused(chat, NOTE_OFF);
+        }
+        let Some(root) = chat.local_root().cloned() else {
+            return refused(chat, NOTE_NO_PROJECT);
+        };
+        let area = masked(if asked.area.is_empty() {
+            &root.area
+        } else {
+            &asked.area
+        });
+        let Ok(mut note) = NewNote::new(asked.kind.as_str(), &area, &asked.text, Origin::Model)
+        else {
+            return refused(chat, note_tool::WRITE_FAILED);
+        };
+        match screen(&note.text, Origin::Model.cap()) {
+            Err(refusal) => return refused(chat, refusal.line()),
+            Ok(screened) => {
+                // Only a note that passed the screen takes a slot; a failed
+                // write gives it back.
+                if let Err(why) = chat.take_model_note_slot(turn) {
+                    return refused(chat, why);
+                }
+                if let Some(line) = screened.line() {
+                    chat.push_system(line);
+                }
+                (note.text, note.flags) = (screened.text, screened.flags);
+            }
+        }
+        note.refs = asked.refs.iter().map(|r| masked(r)).collect();
+        self.dirty = true;
+        vec![Effect::LocalMemory(LocalCmd::Remember {
+            pane: id,
+            root,
+            note,
+            call: ModelCall { turn, call },
+        })]
+    }
+
     /// A conversation view opened (or changed folder): asks for the notes of
     /// its project, once. Reads only, and never when `[ai.memory] local` is
     /// off. A view without a directory has no project, and says so.
@@ -298,6 +377,8 @@ impl App {
                 .and_then(PaneState::chat_state)
                 .and_then(|chat| chat.local_root())
                 .map(|root| root.store.clone()),
+            // A note the model saved names its store: it needs no pane.
+            LocalReply::Remembered { store, .. } => Some(store.clone()),
             _ => None,
         };
         if let Some(store) = store {
@@ -318,7 +399,10 @@ impl App {
                     }
                     LocalReply::Saved {
                         note: Some(note), ..
-                    } => other.add_local_note(note.clone(), now),
+                    }
+                    | LocalReply::Remembered { note, .. } => {
+                        other.add_local_note(note.clone(), now)
+                    }
                     _ => {}
                 }
             }
@@ -334,9 +418,13 @@ impl App {
             LocalReply::Failed {
                 failure: Failure::Unavailable(_),
                 ..
+            } | LocalReply::RememberFailed {
+                failure: Failure::Unavailable(_),
+                ..
             }
         );
         let mut pending = None;
+        let mut noted = None;
         match reply {
             // What this machine made is screened again: anyone may have
             // edited a file since.
@@ -391,7 +479,14 @@ impl App {
                     self.dirty = true;
                 }
             }
-            // The chats followed above; this one says it below.
+            // The chats followed above; the model hears it now.
+            LocalReply::Remembered { call, note, .. } => {
+                noted = Some((*call, NoteAnswer::Saved(note.id.clone())));
+            }
+            LocalReply::RememberFailed { call, failure, .. } => {
+                chat.release_model_note_slot(call.turn);
+                noted = Some((*call, NoteAnswer::Failed(write_failure(failure))));
+            }
             LocalReply::Changed { .. }
             | LocalReply::Trusted { .. }
             | LocalReply::TrustFailed { .. }
@@ -432,9 +527,18 @@ impl App {
         for line in lines {
             chat.push_system(line);
         }
-        match pending {
-            Some((text, approved)) => self.save_local_summary(id, &text, approved),
-            None => Vec::new(),
+        let mut effects: Vec<Effect> = noted
+            .map(|(call, answer)| Effect::ToolNote {
+                pane: id,
+                turn: call.turn,
+                call: call.call,
+                answer,
+            })
+            .into_iter()
+            .collect();
+        if let Some((text, approved)) = pending {
+            effects.extend(self.save_local_summary(id, &text, approved));
         }
+        effects
     }
 }

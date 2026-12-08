@@ -46,18 +46,17 @@ pub(super) const R_RESUMED: &str = "a conversation was resumed";
 pub(super) const ORCH_KEEPS_GRANT: &str =
     "GitHub grant kept, but orchestrated turns do not offer GitHub tools";
 
-/// Whether a chat is offered `memory_note` at all. Off until the app can save
-/// a call (S4a'): the tool is declared, parsed and gated, but the model never
-/// sees it, so no call can fail for lack of a save path.
-const MEMORY_NOTE_LIVE: bool = false;
-
 impl App {
     /// The families chat `id` offers its next turn: the saved toggles plus the
     /// GitHub family when this chat holds a grant and tools are on. The one
     /// source of the offered tools and of the context budget.
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
         let saved = self.orch_ceiling(id);
-        let saved = if MEMORY_NOTE_LIVE && self.ai.memory_note_on() {
+        // A chat with no project root (no git, or its load not finished) is
+        // refused every call, so it is not offered the tool.
+        let rooted = (self.panes.get(&id).and_then(PaneState::chat_state))
+            .is_some_and(|chat| chat.local_root().is_some());
+        let saved = if self.ai.memory_note_on() && rooted {
             saved.with(Family::Memory)
         } else {
             saved

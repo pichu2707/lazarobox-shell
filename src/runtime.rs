@@ -2194,6 +2194,22 @@ impl Panes {
                         let _ = wait.send(crate::core::ai::chat::engine::Answer::Screen(text));
                     }
                 }
+                // The model's note was written or refused: the wait is
+                // claimed, and a call that is over is owed nothing.
+                Effect::ToolNote {
+                    pane,
+                    turn,
+                    call,
+                    answer,
+                } => {
+                    let wait = self
+                        .chats
+                        .as_ref()
+                        .and_then(|chats| chats.take(pane, turn, call));
+                    if let Some(wait) = wait {
+                        let _ = wait.send(crate::core::ai::chat::engine::Answer::Noted(answer));
+                    }
+                }
                 // The claim and the write are one step: the pane must still
                 // be in the directory that was checked. The answer is not
                 // sent: the claimed wait is parked after the write, so a cancel or a closed chat also ends the
@@ -2394,10 +2410,9 @@ impl Panes {
                     if let Some(memory) = self.local_memory.as_ref() {
                         memory.send(cmd);
                     } else {
-                        feedback.push(AppEvent::LocalMemory(LocalReply::Failed {
-                            pane: cmd.pane(),
-                            failure: Failure::Unavailable("no memory thread".to_owned()),
-                        }));
+                        feedback.push(AppEvent::LocalMemory(
+                            cmd.failed(Failure::Unavailable("no memory thread".to_owned())),
+                        ));
                     }
                 }
                 // Returns at once: the thread owns the database, and a slow
@@ -5830,7 +5845,9 @@ mod tests {
         waiting_answer(panes, call)
             .map(|answer| match answer {
                 Answer::Decided(decision) => decision,
-                Answer::Ran(_) | Answer::Screen(_) => unreachable!("nothing is parked here"),
+                Answer::Ran(_) | Answer::Screen(_) | Answer::Noted(_) => {
+                    unreachable!("nothing is parked here")
+                }
             })
             .boxed()
     }
@@ -5849,6 +5866,41 @@ mod tests {
         waits
             .approver(id(9), 1, tools::Pending::new())
             .ask(CallId(call), &ask)
+    }
+
+    // The app's answer to a waiting `memory_note` reaches the call.
+    #[tokio::test]
+    async fn a_tool_note_answers_the_waiting_call_with_the_saved_id() {
+        use crate::core::ai::chat::engine::{Answer, CallId, NoteAnswer};
+        let (mut panes, _rx) = panes_with_chats(Arc::new(|_, _| Box::pin(std::future::pending())));
+        let wait = waiting_answer(&panes, 1);
+        panes.apply(vec![Effect::ToolNote {
+            pane: id(9),
+            turn: 1,
+            call: CallId(1),
+            answer: NoteAnswer::Saved("n-ab12".into()),
+        }]);
+        assert_eq!(
+            wait.await,
+            Answer::Noted(NoteAnswer::Saved("n-ab12".into()))
+        );
+    }
+
+    // A reply that comes after the turn was cancelled is owed to nobody.
+    #[tokio::test]
+    async fn a_late_tool_note_after_a_cancelled_turn_is_dropped() {
+        use crate::core::ai::chat::engine::{CallId, Decision, NoteAnswer};
+        let (mut panes, _rx) = panes_with_chats(Arc::new(|_, _| Box::pin(std::future::pending())));
+        let wait = waiting(&panes, 1);
+        panes.chats.as_ref().unwrap().waits().end_turn(id(9), 1);
+        let (_, feedback) = panes.apply(vec![Effect::ToolNote {
+            pane: id(9),
+            turn: 1,
+            call: CallId(1),
+            answer: NoteAnswer::Saved("n-ab12".into()),
+        }]);
+        assert!(feedback.is_empty(), "{feedback:?}");
+        assert!(!matches!(wait.await, Decision::Sent));
     }
 
     // No silent no-op: an answer to a failure with no run manager attached

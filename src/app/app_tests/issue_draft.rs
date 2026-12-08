@@ -343,16 +343,6 @@ fn the_family_follows_its_toggle_and_the_master_switch() {
     assert_eq!(a.offered_families(id2()), FamilySet::LEGACY);
 }
 
-// Until the app can save a note (S4a'), no chat is offered `memory_note`,
-// whatever the switches say: the model cannot call what cannot be saved.
-#[test]
-fn the_memory_note_is_not_offered_to_a_chat_yet() {
-    let (mut a, _turn) = live();
-    a.ai.set_tools_enabled(true);
-    assert!(a.ai.memory_note_on(), "the switches allow it");
-    assert!(!a.offered_families(id2()).contains(Family::Memory));
-}
-
 // No approval slot is taken by the pending draft: a later approval of the
 // same turn still reaches the user, which is why the form waits (D3).
 #[test]

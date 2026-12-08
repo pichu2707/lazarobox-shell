@@ -48,7 +48,7 @@ use crate::{
     core::ai::{
         chat::{
             approval::{ApprovalAsk, Reach, UNSHOWABLE, ask_for},
-            engine::{Answer, CallId, Decision, ScreenText, StreamEvent, ToolStatus},
+            engine::{Answer, CallId, Decision, NoteAnswer, ScreenText, StreamEvent, ToolStatus},
         },
         config::McpApproval,
         orchestra::{
@@ -80,8 +80,9 @@ use crate::{
 pub const NOT_APPROVED: &str = "the user did not approve it";
 /// What the model is told on the user's `y`: the form is theirs (D2).
 pub(super) const READY: &str = "The user accepted: the Feedback form will open with this draft at the end of this turn for the user to review and send. You do not send it.";
-/// What a parsed `memory_note` gets until the app can save one (S4a').
-pub(super) const NOTE_UNAVAILABLE: &str = "note not saved: saving notes is not available yet";
+/// What a `memory_note` is told when the answer was not the app's own: the
+/// save is never claimed.
+const NOTE_UNANSWERED: &str = "note not saved: the memory did not answer";
 /// What a later `gh_issue_draft` of the turn answers after a denial.
 pub(super) const DRAFT_DECLINED: &str = "a draft issue was already denied in this turn";
 /// The key of a denied draft in the turn's `allowed` set.
@@ -1018,9 +1019,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     ask = ask_for(valid, locality);
                 }
             }
-            // The app saves notes on its own, without a prompt; until it
-            // can (S4a'), the model is told so and nothing is written.
-            (Call::MemoryNote(_), _, _) => checked = Err(NOTE_UNAVAILABLE.into()),
+            // The app screens and saves the note on its own, without a
+            // prompt, and answers once the memory thread wrote it.
+            (Call::MemoryNote(note), _, _) => ask = Some(ApprovalAsk::MemoryNote(note.clone())),
             // A user tool of a chat or coordinator turn: the ask carries its
             // server's level when that level lets the call run unasked (D30).
             // A worker (`Some` scope) never gets one: its set is empty (D31).
@@ -1180,6 +1181,27 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     owed.answer(status, &summary);
                     return outcome;
                 }
+                // Fixed texts and the id: the note itself is never echoed.
+                Answer::Noted(noted) => {
+                    let (outcome, status, summary) = match (&call, noted) {
+                        (Call::MemoryNote(_), NoteAnswer::Saved(id)) => {
+                            ended(ToolStatus::Ok, format!("saved {id}"), "note saved")
+                        }
+                        (Call::MemoryNote(_), NoteAnswer::Refused(why)) => {
+                            ended(ToolStatus::Denied, why.to_owned(), why)
+                        }
+                        (Call::MemoryNote(_), NoteAnswer::Failed(why)) => {
+                            ended(ToolStatus::Error, why.to_owned(), why)
+                        }
+                        _ => ended(
+                            ToolStatus::Denied,
+                            format!("denied: {NOT_APPROVED}"),
+                            NOT_APPROVED,
+                        ),
+                    };
+                    owed.answer(status, &summary);
+                    return outcome;
+                }
                 // The frozen text the user read: it answers `read_pane` only.
                 Answer::Screen(text) => {
                     record_denied(denied_command.take());
@@ -1300,6 +1322,15 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         ended(ToolStatus::Error, reason.to_owned(), reason)
                     }
                 },
+                // Only the app's own answer saves a note: nothing else says so.
+                (
+                    Decision::Sent | Decision::SentNotRun(_) | Decision::Typed(_),
+                    Call::MemoryNote(_),
+                ) => ended(
+                    ToolStatus::Error,
+                    NOTE_UNANSWERED.to_owned(),
+                    NOTE_UNANSWERED,
+                ),
                 // After the consent, if the engine needed one: `gh` starts here.
                 (Decision::Sent, Call::Github(gh)) => match github_plan.take() {
                     Some(planned) => github::run(&host, &scope, &gh, planned).await,

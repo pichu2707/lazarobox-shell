@@ -9,7 +9,7 @@ use super::{
     ledger::LedgerError,
     note::{CUT_LINE, LocalNote, NewNote},
 };
-use crate::core::layout::PaneId;
+use crate::core::{ai::chat::engine::CallId, layout::PaneId};
 
 /// The most note files read in one load; the rest are counted and left out.
 pub const MAX_NOTES: usize = 5000;
@@ -45,6 +45,14 @@ impl Others {
     }
 }
 
+/// The tool call a model save answers: the turn and the call, carried to the
+/// thread and back so the model is answered only when its note is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ModelCall {
+    pub turn: u64,
+    pub call: CallId,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LocalCmd {
     /// Read the notes of the project of `cwd`, once, at project entry. `epoch`
@@ -59,6 +67,14 @@ pub enum LocalCmd {
         pane: PaneId,
         root: Root,
         note: NewNote,
+    },
+    /// Write one note the model asked for. Like `Save`, but the reply names
+    /// `call` and always carries the note as written.
+    Remember {
+        pane: PaneId,
+        root: Root,
+        note: NewNote,
+        call: ModelCall,
     },
     /// Pin (`pinned`) or unpin one note of this machine.
     Pin {
@@ -166,6 +182,23 @@ pub enum LocalReply {
         /// The note as written, when the user made it: the chats show it.
         note: Option<LocalNote>,
     },
+    /// A note the model asked for is written; the chats on `store` show it.
+    Remembered {
+        pane: PaneId,
+        call: ModelCall,
+        store: PathBuf,
+        note: LocalNote,
+        /// Set only when this save created `.lzr/`.
+        gitignore: Option<GitignoreOutcome>,
+        /// Something the save did on its own that the user should know.
+        notice: Option<String>,
+    },
+    /// A note the model asked for was not written.
+    RememberFailed {
+        pane: PaneId,
+        call: ModelCall,
+        failure: Failure,
+    },
     /// A cleanup ran: the ids it removed, possibly none.
     Cleaned {
         pane: PaneId,
@@ -221,6 +254,7 @@ impl LocalCmd {
         match self {
             Self::Load { pane, .. }
             | Self::Save { pane, .. }
+            | Self::Remember { pane, .. }
             | Self::Pin { pane, .. }
             | Self::Delete { pane, .. }
             | Self::Cleanup { pane, .. }
@@ -229,11 +263,46 @@ impl LocalCmd {
     }
 }
 
+impl LocalCmd {
+    /// The reply of a command that could not run: a model save is answered by
+    /// its own failure, so the call it holds is never left waiting.
+    pub fn failed(&self, failure: Failure) -> LocalReply {
+        match self {
+            Self::Remember { pane, call, .. } => LocalReply::RememberFailed {
+                pane: *pane,
+                call: *call,
+                failure,
+            },
+            _ => LocalReply::Failed {
+                pane: self.pane(),
+                failure,
+            },
+        }
+    }
+}
+
+/// The most characters of the note text in the line of a model save.
+const SAVED_SHOWN: usize = 80;
+
+/// `memory: model saved [kind · area] <first 80 chars of the text> (id)`. The
+/// text is the screened one; its line breaks are shown as spaces.
+fn model_line(note: &LocalNote) -> String {
+    let text = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown: String = text.chars().take(SAVED_SHOWN).collect();
+    let tag = match note.area.as_str() {
+        "" => note.kind.as_str().to_owned(),
+        area => format!("{} \u{b7} {area}", note.kind.as_str()),
+    };
+    format!("memory: model saved [{tag}] {shown} ({})", note.id)
+}
+
 impl LocalReply {
     pub fn pane(&self) -> PaneId {
         match self {
             Self::Loaded { pane, .. }
             | Self::Saved { pane, .. }
+            | Self::Remembered { pane, .. }
+            | Self::RememberFailed { pane, .. }
             | Self::Changed { pane, .. }
             | Self::Cleaned { pane, .. }
             | Self::CleanFailed { pane, .. }
@@ -320,6 +389,21 @@ impl LocalReply {
                 .chain(notice.clone())
                 .chain(note.is_some().then(|| "memory: note added".to_owned()))
                 .collect(),
+            Self::Remembered {
+                note,
+                gitignore,
+                notice,
+                ..
+            } => [model_line(note)]
+                .into_iter()
+                .chain(gitignore.iter().filter_map(GitignoreOutcome::line))
+                .chain(notice.clone())
+                .collect(),
+            Self::RememberFailed { pane, failure, .. } => Self::Failed {
+                pane: *pane,
+                failure: failure.clone(),
+            }
+            .lines(),
             Self::Cleaned {
                 removed, notice, ..
             } => vec![match notice {
@@ -749,5 +833,112 @@ mod tests {
             id: "n-1".into(),
         };
         assert_eq!((pin.pane(), del.pane()), (PaneId::FIRST, PaneId::FIRST));
+    }
+
+    fn model_note(text: &str, area: &str) -> LocalNote {
+        let mut new =
+            NewNote::new("bugfix", area, text, super::super::note::Origin::Model).unwrap();
+        new.refs = Vec::new();
+        LocalNote::from_new(new, "n-abc1".into(), "m-1".into(), 1)
+    }
+
+    fn call() -> ModelCall {
+        ModelCall {
+            turn: 3,
+            call: CallId(7),
+        }
+    }
+
+    // Owner decision (S4a, Q1): the line of a model save names the kind, the
+    // area, the first 80 characters of the masked text and the id.
+    #[test]
+    fn a_model_save_line_has_the_kind_area_text_and_id() {
+        let long = format!("first line\nsecond {}", "x".repeat(200));
+        let saved = LocalReply::Remembered {
+            pane: PaneId::FIRST,
+            call: call(),
+            store: "/r".into(),
+            note: model_note(&long, "src/app"),
+            gitignore: Some(GitignoreOutcome::Added),
+            notice: Some("a notice".into()),
+        };
+        let lines = saved.lines();
+        let text: String = "first line second ".to_owned() + &"x".repeat(62);
+        assert_eq!(text.chars().count(), 80);
+        assert_eq!(
+            lines[0],
+            format!("memory: model saved [bugfix \u{b7} src/app] {text} (n-abc1)")
+        );
+        assert_eq!(
+            lines.len(),
+            3,
+            "the .gitignore outcome and the notice follow"
+        );
+        assert_eq!(lines[2], "a notice");
+    }
+
+    #[test]
+    fn a_model_save_without_an_area_shows_the_kind_only() {
+        let saved = LocalReply::Remembered {
+            pane: PaneId::FIRST,
+            call: call(),
+            store: "/r".into(),
+            note: model_note("short", ""),
+            gitignore: None,
+            notice: None,
+        };
+        assert_eq!(
+            saved.lines(),
+            ["memory: model saved [bugfix] short (n-abc1)"]
+        );
+    }
+
+    // A thread that cannot run a model save answers with the call, so the
+    // model is never left waiting; any other command keeps the plain failure.
+    #[test]
+    fn a_command_that_cannot_run_fails_with_its_own_call() {
+        let root = Root {
+            store: "/r".into(),
+            area: ".".into(),
+        };
+        let new = NewNote::new("bugfix", ".", "x", super::super::note::Origin::Model).unwrap();
+        let remember = LocalCmd::Remember {
+            pane: PaneId::FIRST,
+            root: root.clone(),
+            note: new.clone(),
+            call: call(),
+        };
+        let failure = Failure::Unavailable("gone".into());
+        assert_eq!(
+            remember.failed(failure.clone()),
+            LocalReply::RememberFailed {
+                pane: PaneId::FIRST,
+                call: call(),
+                failure: failure.clone()
+            }
+        );
+        let save = LocalCmd::Save {
+            pane: PaneId::FIRST,
+            root,
+            note: new,
+        };
+        assert_eq!(
+            save.failed(failure.clone()),
+            LocalReply::Failed {
+                pane: PaneId::FIRST,
+                failure
+            }
+        );
+        assert_eq!(remember.pane(), PaneId::FIRST);
+    }
+
+    #[test]
+    fn a_failed_model_save_says_why_like_any_failure() {
+        let failed = LocalReply::RememberFailed {
+            pane: PaneId::FIRST,
+            call: call(),
+            failure: Failure::ReadOnly("/r/.lzr".into()),
+        };
+        assert_eq!(failed.lines(), ["memory not saved: /r/.lzr is read-only"]);
     }
 }

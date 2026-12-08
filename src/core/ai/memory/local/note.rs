@@ -70,6 +70,8 @@ pub struct NewNote {
     pub cut: bool,
     /// Flags the screen set, kept with the note.
     pub flags: Vec<String>,
+    /// Repo-relative paths the note is about, already masked by the caller.
+    pub refs: Vec<String>,
 }
 
 impl NewNote {
@@ -90,6 +92,7 @@ impl NewNote {
             topic: None,
             cut,
             flags: Vec::new(),
+            refs: Vec::new(),
         })
     }
 }
@@ -163,7 +166,7 @@ impl LocalNote {
             kind: new.kind,
             origin: new.origin,
             text: new.text,
-            refs: Vec::new(),
+            refs: new.refs,
             topic: new.topic,
             created: now,
             updated: now,
@@ -300,6 +303,15 @@ mod tests {
         assert_eq!(cut(Origin::User, 1100).text.chars().count(), 1000);
         assert!(cut(Origin::Summary, 1600).cut && !cut(Origin::Summary, 1500).cut);
         assert_eq!(Origin::Summary.cap(), 1500);
+    }
+
+    #[test]
+    fn the_refs_of_a_new_note_are_written_with_it() {
+        let mut new = NewNote::new("bugfix", "src", "ok", Origin::Model).unwrap();
+        new.refs = vec!["src/a.rs".into()];
+        let note = LocalNote::from_new(new, "n-1".into(), "m".into(), 1);
+        assert_eq!(note.refs, ["src/a.rs"]);
+        assert!(note.to_json().contains("src/a.rs"));
     }
 
     #[test]

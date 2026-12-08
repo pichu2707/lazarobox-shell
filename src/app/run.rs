@@ -810,6 +810,8 @@ impl App {
             }
             // The review view draws a batch; it has no overlay.
             ApprovalAsk::Batch(_) | ApprovalAsk::Commit(_) | ApprovalAsk::Screen { .. } => None,
+            // The app answers a note on its own: no overlay.
+            ApprovalAsk::MemoryNote(_) => None,
             // The label and the change were made one clean line when asked.
             ApprovalAsk::Consent { label, change, .. } => Some(ApprovalPrompt {
                 target: worker_target(Some(label), "review this high-risk change first?"),
