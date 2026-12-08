@@ -10,6 +10,7 @@
 | S2 task-git, worktree, disk confirm | ~330 | No |
 | S3a picker, chat in worktree, links, jump | ~280 | PRs #945 (S1) |
 | S3b chat tiles, grid, paging, chips | ~300 | #945 |
+| S3c supervise screen styling | ~380 | #945 |
 | S4 terminal agents, cell tiles, stop | ~360 | #945 |
 | S5 tile input line, y/n | ~250 | #946 and #947 (S2, shared `DrawnAsk`) |
 | S6 merge check, `R` | ~260 | No |
@@ -102,6 +103,11 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 - [x] 6.1 RED `core/tasks/tail.rs`: `tail_only_last_entries`, `tail_4kib_per_entry`, `tail_stops_at_rows`, `cache_keyed_pane_generation_width`, `no_chat_linecache_eviction`.
 - [x] 6.2 RED: `chips_waiting_running_idle_failed`, `tile_order_waiting_running_idle_ended`, `totals_count_chips`, `tile_holds_no_secrets`.
 - [x] 6.3 GREEN: tail, chips, `src/app/tasks/tiles.rs`; render insta `chat_tiles_80x24`, `chat_tiles_140x30`. Docs.
+
+## S3c: Supervise screen look (stacked on S3b, render only)
+
+- [x] 6.4 RED: `header_bar_names_tasks_agents_live`, `page_with_a_waiting_tile_has_the_attention_dot`, `chips_carry_the_state_color_and_waiting_is_bold`, `border_follows_the_state`, `waiting_tile_says_the_ask_in_the_attention_color`, `ended_tile_without_a_tail_is_centered`, `tail_is_styled_like_the_chat`, `footer_gives_up_pieces_right_to_left`, `status_line_per_chip`, `page_labels_and_waiting_pages`, `title_is_the_first_user_line`.
+- [x] 6.5 GREEN: `Areas.header`, `Tile.meta`, per-chip status, `TailLine` kinds, `line_style` shared with the chat, `TaskBoard::draw`. Insta `supervise_{80x24,140x30,165x25}_{1,3,4}`. Docs.
 
 ## S4: Terminal agents (PR 7, needs layer 1 S1)
 
