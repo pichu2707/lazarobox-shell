@@ -15,7 +15,8 @@ const CAP: usize = 4096;
 pub type SessionGuard = Arc<Mutex<Vault>>;
 
 /// Placeholders for personal values: each kind is numbered from 1 in order of
-/// first appearance, and a value restores to the spelling seen first.
+/// first appearance, and a placeholder restores to the exact spelling it
+/// stands for.
 #[derive(Default)]
 pub struct Vault {
     by_key: HashMap<(PiiKind, String), usize>,
@@ -45,9 +46,11 @@ impl Vault {
     }
 
     /// The placeholder of `value`, `[EMAIL_1]`: the same one for the same
-    /// value in any spelling. The one-way label when the vault is full.
+    /// spelling, another for each other spelling, so a restore always gives
+    /// back the exact text the user wrote. The one-way label when the vault is
+    /// full.
     pub fn placeholder(&mut self, kind: PiiKind, value: &str) -> String {
-        let key = (kind, normal(kind, value));
+        let key = (kind, value.to_owned());
         let n = match self.by_key.get(&key) {
             Some(&n) => n,
             None if self.len() >= CAP => return kind.label().to_owned(),
@@ -68,28 +71,10 @@ impl Vault {
         held
     }
 
-    /// The value behind `[KIND_n]`, as first seen.
+    /// The value behind `[KIND_n]`, in the spelling it was seen.
     pub fn value(&self, kind: PiiKind, n: usize) -> Option<&str> {
         let at = n.checked_sub(1)?;
         self.values[kind as usize].get(at).map(String::as_str)
-    }
-}
-
-/// The key two spellings of one value share.
-fn normal(kind: PiiKind, value: &str) -> String {
-    match kind {
-        PiiKind::Email => value.to_lowercase(),
-        PiiKind::Phone | PiiKind::Card => value.chars().filter(char::is_ascii_digit).collect(),
-        PiiKind::Iban => value
-            .chars()
-            .filter(|c| *c != ' ')
-            .collect::<String>()
-            .to_uppercase(),
-        PiiKind::Id => value
-            .chars()
-            .filter(|c| *c != '-')
-            .collect::<String>()
-            .to_uppercase(),
     }
 }
 
@@ -111,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_value_in_any_spelling_gets_the_same_placeholder() {
+    fn the_same_spelling_gets_the_same_placeholder_and_another_spelling_its_own() {
         let mut v = Vault::default();
         let cases = [
             (PiiKind::Email, "Ana@Example.com", "ana@example.COM"),
@@ -125,22 +110,21 @@ mod tests {
             (PiiKind::Id, "12345678-z", "12345678Z"),
         ];
         for (kind, first, second) in cases {
-            assert_eq!(
-                v.placeholder(kind, first),
-                v.placeholder(kind, second),
-                "{kind:?}"
-            );
+            let one = v.placeholder(kind, first);
+            assert_eq!(v.placeholder(kind, first), one, "{kind:?} idempotent");
+            assert_ne!(v.placeholder(kind, second), one, "{kind:?} {second}");
         }
-        assert_eq!(v.len(), 5);
+        assert_eq!(v.len(), 10);
     }
 
     #[test]
-    fn a_placeholder_restores_to_the_first_seen_spelling() {
+    fn every_spelling_restores_to_exactly_itself() {
         let mut v = Vault::default();
         v.placeholder(PiiKind::Email, "Ana@Example.com");
         v.placeholder(PiiKind::Email, "ana@example.com");
         assert_eq!(v.value(PiiKind::Email, 1), Some("Ana@Example.com"));
-        assert_eq!(v.value(PiiKind::Email, 2), None);
+        assert_eq!(v.value(PiiKind::Email, 2), Some("ana@example.com"));
+        assert_eq!(v.value(PiiKind::Email, 3), None);
         assert_eq!(v.value(PiiKind::Phone, 1), None);
         assert_eq!(v.value(PiiKind::Email, 0), None);
     }

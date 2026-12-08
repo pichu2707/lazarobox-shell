@@ -181,7 +181,7 @@ mod tests {
     fn personal_data_becomes_numbered_placeholders_the_same_for_the_same_value() {
         let sent = request(&[(
             Role::User,
-            "write to ana@example.com and bob@example.com, cc Ana@Example.com",
+            "write to ana@example.com and bob@example.com, cc ana@example.com",
         )]);
         let mut vault = Vault::default();
         let (guarded, report) = egress(sent, &mut vault, true);
@@ -192,6 +192,16 @@ mod tests {
         assert_eq!(report.personal, 2);
         assert_eq!(vault.value(PiiKind::Email, 1), Some("ana@example.com"));
         assert!(!format!("{guarded:?}").contains("example.com"));
+    }
+
+    #[test]
+    fn another_spelling_of_the_same_address_gets_its_own_placeholder() {
+        let sent = request(&[(Role::User, "ana@example.com and Ana@Example.com")]);
+        let mut vault = Vault::default();
+        let (guarded, report) = egress(sent, &mut vault, true);
+        assert_eq!(guarded.messages[0].content, "[EMAIL_1] and [EMAIL_2]");
+        assert_eq!(report.personal, 2);
+        assert_eq!(vault.value(PiiKind::Email, 2), Some("Ana@Example.com"));
     }
 
     #[test]
