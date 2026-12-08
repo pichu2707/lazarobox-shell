@@ -18,6 +18,10 @@ use crate::core::ai::chat::{
     usage,
 };
 
+/// Said in a conversation whose vault of personal data placeholders held
+/// values when the conversation started over.
+const GUARD_RESET_LINE: &str = "personal data placeholders cleared for this conversation";
+
 /// What a confirmed delete does with the notes of its conversation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum NoteChoice {
@@ -161,7 +165,7 @@ impl App {
                     // A mode chosen with the toggle lasts for one conversation.
                     chat.set_approval_mode(mode);
                 }
-                Vec::new()
+                vec![Effect::ResetGuard(id)]
             }
             ListOutcome::Resume(conversation) => {
                 if self.open_elsewhere(conversation, id) {
@@ -611,7 +615,18 @@ impl App {
         };
         effects.extend(lowered);
         effects.extend(self.probe_stored_folder(id, conversation, folder.as_deref()));
+        effects.push(Effect::ResetGuard(id));
         effects
+    }
+
+    /// The vault of the pane held values and was cleared: the conversation
+    /// says so. A pane that closed meanwhile has nothing to tell.
+    pub(super) fn on_guard_reset(&mut self, id: PaneId) -> Vec<Effect> {
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            chat.push_system(GUARD_RESET_LINE);
+            self.dirty = true;
+        }
+        Vec::new()
     }
 
     /// The runtime prepared a system prompt for chat `id`. When the profile

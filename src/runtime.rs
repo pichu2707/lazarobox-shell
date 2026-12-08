@@ -2358,6 +2358,14 @@ impl Panes {
                         chats.end_session(pane);
                     }
                 }
+                // Only a vault that held values is worth a line.
+                Effect::ResetGuard(pane) => {
+                    let held = self
+                        .chats
+                        .as_mut()
+                        .and_then(|chats| chats.reset_guard(pane));
+                    feedback.extend(held.map(|_| AppEvent::GuardReset(pane)));
+                }
                 // One short hold of the store: the chat closed, so its batch
                 // goes, and the app hears how many entries were lost.
                 Effect::BatchClose(pane) => {
@@ -5827,6 +5835,20 @@ mod tests {
         assert!(session(&panes), "a stale decision changes nothing");
         panes.apply(vec![Effect::EndToolSession(id(1))]);
         assert!(!session(&panes));
+        // No vault, or an empty one: the app has nothing to be told.
+        let (_, feedback) = panes.apply(vec![Effect::ResetGuard(id(1))]);
+        assert!(feedback.is_empty(), "{feedback:?}");
+        let chats = panes.chats.as_mut().unwrap();
+        let guard = chats.guard_of(id(1));
+        crate::core::ai::guard::open(&guard).placeholder(
+            crate::core::ai::memory::local::pii::PiiKind::Email,
+            "ana@example.com",
+        );
+        let (_, feedback) = panes.apply(vec![Effect::ResetGuard(id(1))]);
+        assert!(
+            matches!(feedback.as_slice(), [AppEvent::GuardReset(p)] if *p == id(1)),
+            "{feedback:?}"
+        );
         // A close with no batch says nothing; the effect needs no live pane.
         let (_, feedback) = panes.apply(vec![Effect::BatchClose(id(1))]);
         assert!(feedback.is_empty(), "{feedback:?}");

@@ -73,28 +73,28 @@ REFACTOR / gate
 ## Slice S2: PII spans, vault, lifecycle, restore (PR 3, base main after PR 2)
 
 RED
-- [ ] S2.1 `src/core/ai/memory/local/pii.rs` tests: `spans` returns kind and range for email, phone, IBAN, card, ID; `mask` output is byte-identical to today on the existing corpus (characterisation).
-- [ ] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; normalisation (email lower-case, phone and card digits, IBAN upper-case no spaces, ID upper-case no `-`); same value same placeholder; first-seen spelling restored; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
-- [ ] S2.3 `guard/restore.rs` tests: `Restorer` split at every byte offset restores `[EMAIL_1]`; holds back at most 14 bytes; flushes before `ToolCall`/`Usage`/`Done`/`Error` and at end of stream; `[EMAIL_` at end stays literal; unknown `[EMAIL_9]` literal; `[REDACTED]` untouched; answer and reasoning are separate streams.
-- [ ] S2.4 Runtime tests with a pre-filled vault: I1 in `run_turn` restores `Delta`, `ThinkingDelta`, `NoteTaken`, `Notice` before `app.send`; I2 in `drive` (`orchestra.rs:2478`) restores before `Held` and the ledger; the DB rows hold originals.
-- [ ] S2.5 Test: a cloud turn with no `GUARD` task-local uses a throwaway vault, leaks nothing raw, and trips the `debug_assert!`.
-- [ ] S2.6 Test: the summary side run result (collected in `apply_summary`, `core/ai/chat/summary.rs:322`) and the compaction result are restored because I1 runs first; stored text has the real value.
-- [ ] S2.7 Test: no vault map reaches disk, DB, engram, notes or logs (grep-style test over serialised outputs of a session with placeholders).
-- [ ] S2.8 App tests: `Effect::ResetGuard(pane)` is emitted on new chat (`ListOutcome::New`, `app/history.rs:155`), in `on_resumed` (`app/history.rs:548`) and in `stop_effect` (`app.rs:3854`); not emitted when the resume is refused (`open_elsewhere`).
-- [ ] S2.9 Runtime test: `Chats::reset_guard(pane)` returns `Some(n)` for a vault with entries and `None` for an empty or absent one; a later cloud turn starts numbering at 1.
-- [ ] S2.10 App test: when the vault held at least one entry, the pane shows `Entry::System` `personal data placeholders cleared for this conversation` (after new chat and after resume); no line when the vault was empty; no line on pane close or quit.
+- [x] S2.1 `src/core/ai/memory/local/pii.rs` tests: `spans` returns kind and range for email, phone, IBAN, card, ID; `mask` output is byte-identical to today on the existing corpus (characterisation).
+- [x] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; normalisation (email lower-case, phone and card digits, IBAN upper-case no spaces, ID upper-case no `-`); same value same placeholder; first-seen spelling restored; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
+- [x] S2.3 `guard/restore.rs` tests: `Restorer` split at every byte offset restores `[EMAIL_1]`; holds back at most 14 bytes; flushes before `ToolCall`/`Usage`/`Done`/`Error` and at end of stream; `[EMAIL_` at end stays literal; unknown `[EMAIL_9]` literal; `[REDACTED]` untouched; answer and reasoning are separate streams.
+- [x] S2.4 Runtime tests with a pre-filled vault: I1 in `run_turn` restores `Delta`, `ThinkingDelta`, `NoteTaken`, `Notice` before `app.send`; I2 in `drive` (`orchestra.rs:2478`) restores before `Held` and the ledger; the DB rows hold originals.
+- [x] S2.5 Test: a cloud turn with no `GUARD` task-local uses a throwaway vault, leaks nothing raw, and trips the `debug_assert!`.
+- [x] S2.6 Test: the summary side run result (collected in `apply_summary`, `core/ai/chat/summary.rs:322`) and the compaction result are restored because I1 runs first; stored text has the real value.
+- [x] S2.7 Test: no vault map reaches disk, DB, engram, notes or logs (grep-style test over serialised outputs of a session with placeholders).
+- [x] S2.8 App tests: `Effect::ResetGuard(pane)` is emitted on new chat (`ListOutcome::New`, `app/history.rs:155`), in `on_resumed` (`app/history.rs:548`) and in `stop_effect` (`app.rs:3854`); not emitted when the resume is refused (`open_elsewhere`).
+- [x] S2.9 Runtime test: `Chats::reset_guard(pane)` returns `Some(n)` for a vault with entries and `None` for an empty or absent one; a later cloud turn starts numbering at 1.
+- [x] S2.10 App test: when the vault held at least one entry, the pane shows `Entry::System` `personal data placeholders cleared for this conversation` (after new chat and after resume); no line when the vault was empty; no line on pane close or quit.
 
 GREEN
-- [ ] S2.11 `pii.rs`: `pub enum PiiKind`, `pub fn spans`; rebuild `mask` on `spans`.
-- [ ] S2.12 `guard/vault.rs` (`Vault`, `SessionGuard = Arc<Mutex<Vault>>`, never held across `.await`) and `guard/restore.rs` (`Restorer`).
-- [ ] S2.13 `Chats` guard map per pane (lazy on first cloud turn); `GUARD` task-local in `in_session` (`chat.rs:553`) and a `TurnScope` field; `Chats::reset_guard`; drop on pane close and quit.
-- [ ] S2.14 New `Effect::ResetGuard(pane)` in `src/app.rs`; emit at the three points of S2.8; handle in `runtime.rs` next to `EndToolSession` (`runtime.rs:2340`), answering the app with one event when `reset_guard` returned `Some`; the app pushes the System line.
-- [ ] S2.15 I1 in `run_turn` (before `app.send`), I2 in `orchestra.rs` `drive`; egress still produces no placeholders (vault stays empty).
-- [ ] S2.16 `CHANGELOG.md` [Unreleased] only if user-visible; no README change yet (S4 carries the PII wording).
+- [x] S2.11 `pii.rs`: `pub enum PiiKind`, `pub fn spans`; rebuild `mask` on `spans`.
+- [x] S2.12 `guard/vault.rs` (`Vault`, `SessionGuard = Arc<Mutex<Vault>>`, never held across `.await`) and `guard/restore.rs` (`Restorer`).
+- [x] S2.13 `Chats` guard map per pane (made on the first turn, empty until S4; a local turn never writes to it); `GUARD` task-local in `in_session` (`chat.rs:553`); `Chats::reset_guard` clears in place so a run's workers forget too; cleared on pane close (`ResetGuard` in `stop_effect`) and dropped on quit (`shutdown`). The `TurnScope` field moves to S3 (I3 is its only reader; an unread field fails clippy).
+- [x] S2.14 New `Effect::ResetGuard(pane)` in `src/app.rs`; emit at the three points of S2.8; handle in `runtime.rs` next to `EndToolSession` (`runtime.rs:2340`), answering the app with one event when `reset_guard` returned `Some`; the app pushes the System line.
+- [x] S2.15 I1 in `run_turn` (before `app.send`), I2 in `orchestra.rs` `drive` (`OrchScope.guard` carries the coordinator pane's vault to the workers); `egress` takes `&mut Vault` but writes nothing yet (vault stays empty).
+- [x] S2.16 Not user-visible (the vault is empty in production, so no line, no restore): no CHANGELOG entry and no README change; S4 carries both.
 
 REFACTOR / gate
-- [ ] S2.17 Measure; if over 400 move S2.8-S2.10, S2.14 and the drop on close to S2b.
-- [ ] S2.18 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+- [x] S2.17 Measured: 322 code lines (non-blank, non-comment), 423 added with comments and blanks, about 375 net of deletions; no cut to S2b.
+- [x] S2.18 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
 
 ## Slice S3: tool arguments, forced approval (PR 4, base main after PR 3)
 
