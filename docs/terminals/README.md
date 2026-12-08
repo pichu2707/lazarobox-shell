@@ -17,6 +17,7 @@ change a result, so each record names both.
 | Windows Terminal (WSL) | recorded | [windows-terminal/](windows-terminal/README.md) |
 | WezTerm | recorded (Windows build, WSL domain) | [wezterm/](wezterm/README.md) |
 | tmux | recorded (3.5a, private server, no GUI emulator) | [tmux/](tmux/README.md) |
+| Warp | untested: no record; the owner reports daily use without problems (2026-12-08) | - |
 
 Only a terminal listed in `RECORDED_TERMINALS` (`src/core/desktop.rs`) is
 reported as "has a record" by `install-desktop`. Adding a terminal means a
