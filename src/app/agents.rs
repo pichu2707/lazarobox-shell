@@ -53,8 +53,8 @@ impl AgentPanel {
 }
 
 impl App {
-    /// Every agent of every tab, as its chat reports it, with no clock.
-    fn agent_rows_raw(&self) -> Vec<AgentRow> {
+    /// The rows of the overview, in order, since when each is in its state.
+    pub fn agent_rows(&self) -> Vec<AgentRow> {
         let mut rows = Vec::new();
         for (tab, shown) in self.tabs.iter().enumerate() {
             for pane in shown.tree.leaves() {
@@ -66,21 +66,12 @@ impl App {
                 };
                 let folder = (state.effective_cwd()).map(|p| p.to_string_lossy().into_owned());
                 rows.extend(chat.agent_snapshot(pane).into_iter().map(|snap| AgentRow {
+                    since: self.agent_clock.since(snap.key),
                     snap,
                     tab,
                     folder: folder.clone(),
-                    since: None,
                 }));
             }
-        }
-        rows
-    }
-
-    /// The rows of the overview, in order, since when each is in its state.
-    pub fn agent_rows(&self) -> Vec<AgentRow> {
-        let mut rows = self.agent_rows_raw();
-        for row in &mut rows {
-            row.since = self.agent_clock.since(row.snap.key);
         }
         agents::order(&mut rows);
         rows
@@ -103,11 +94,9 @@ impl App {
         let states = self.agent_states();
         let now = self.now();
         self.agent_clock.observe(&states, now);
-        if self.agents.is_some() {
-            let rows = self.agent_rows();
-            if let Some(panel) = self.agents.as_mut() {
-                panel.sync(&rows);
-            }
+        if let Some(mut panel) = self.agents.take() {
+            panel.sync(&self.agent_rows());
+            self.agents = Some(panel);
         }
     }
 
