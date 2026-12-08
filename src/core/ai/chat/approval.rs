@@ -1004,8 +1004,19 @@ pub fn may_run_on_y(
 /// is the server's own approval level (`McpApproval`, owner decision C13),
 /// which the host carried in the ask as `unasked`. That level answers in every
 /// mode, never for a worker, and never in a conversation that read GitHub text
-/// (`blocked`).
-pub fn answers_itself(ask: &ApprovalAsk, mode: ApprovalMode, blocked: bool) -> Option<Decision> {
+/// (`blocked`). A call that carries restored personal data (`restored` is not
+/// empty) is never answered here.
+pub fn answers_itself(
+    ask: &ApprovalAsk,
+    mode: ApprovalMode,
+    blocked: bool,
+    restored: &[String],
+) -> Option<Decision> {
+    // Restored personal data on its way to a network tool: the user decides,
+    // in every mode and at every server level.
+    if !restored.is_empty() {
+        return None;
+    }
     // A user tool is answered by its server's level alone, in every mode: the
     // host set `unasked` from its own start. A blocked conversation asks.
     if let ApprovalAsk::External { unasked, .. } = ask {
@@ -1494,7 +1505,7 @@ mod tests {
                 route(&ask, Origin::Tool, mode, FREE),
                 Route::Prompt(None)
             ));
-            assert_eq!(answers_itself(&ask, mode, false), None);
+            assert_eq!(answers_itself(&ask, mode, false, &[]), None);
         }
     }
 
@@ -2143,34 +2154,34 @@ mod tests {
         };
         for mode in [Ask, Run] {
             for reach in [Root, Broad, Other] {
-                assert_eq!(answers_itself(&read(reach, true), mode, true), None);
-                assert_eq!(answers_itself(&search(reach), mode, true), None);
+                assert_eq!(answers_itself(&read(reach, true), mode, true, &[]), None);
+                assert_eq!(answers_itself(&search(reach), mode, true, &[]), None);
             }
             // The guard's own refusal opens nothing and stays free.
             assert_eq!(
-                answers_itself(&read(Refused, true), mode, true),
+                answers_itself(&read(Refused, true), mode, true, &[]),
                 Some(Decision::Unprompted)
             );
             // The local engine is unchanged.
             for reach in [Root, Broad, Other, Refused, Unshowable] {
                 assert_eq!(
-                    answers_itself(&read(reach, false), mode, true),
-                    answers_itself(&read(reach, false), mode, false),
+                    answers_itself(&read(reach, false), mode, true, &[]),
+                    answers_itself(&read(reach, false), mode, false, &[]),
                     "{mode:?} {reach:?}"
                 );
             }
         }
         assert_eq!(
-            answers_itself(&read(Unshowable, true), Run, true),
+            answers_itself(&read(Unshowable, true), Run, true, &[]),
             Some(Decision::Denied(UNSHOWABLE))
         );
         // Unblocked rows are as they were.
         assert_eq!(
-            answers_itself(&read(Root, true), Run, false),
+            answers_itself(&read(Root, true), Run, false, &[]),
             Some(Decision::Unprompted)
         );
         assert_eq!(
-            answers_itself(&search(Root), Run, false),
+            answers_itself(&search(Root), Run, false, &[]),
             Some(Decision::Unprompted)
         );
     }
@@ -2224,7 +2235,7 @@ mod tests {
         for mode in [ApprovalMode::Run, ApprovalMode::Ask] {
             for reach in [Reach::Root, Reach::Other, Reach::Broad] {
                 assert_eq!(
-                    answers_itself(&worker_ask(reach, true), mode, true),
+                    answers_itself(&worker_ask(reach, true), mode, true, &[]),
                     None,
                     "{mode:?} {reach:?}"
                 );
@@ -2232,14 +2243,20 @@ mod tests {
         }
         // The guard's refusal and an unshowable path keep their answers.
         assert_eq!(
-            answers_itself(&worker_ask(Reach::Refused, true), ApprovalMode::Run, true),
+            answers_itself(
+                &worker_ask(Reach::Refused, true),
+                ApprovalMode::Run,
+                true,
+                &[]
+            ),
             Some(Decision::Unprompted)
         );
         assert_eq!(
             answers_itself(
                 &worker_ask(Reach::Unshowable, true),
                 ApprovalMode::Run,
-                true
+                true,
+                &[]
             ),
             Some(Decision::Denied(UNSHOWABLE))
         );
@@ -2323,14 +2340,18 @@ mod tests {
         };
         for (reach, cloud, run, others) in reads {
             for ask in [read(reach, cloud), worker(reach, cloud)] {
-                assert_eq!(answers_itself(&ask, Run, false), run, "{ask:?}");
-                assert_eq!(answers_itself(&ask, Ask, false), others, "{ask:?}");
+                assert_eq!(answers_itself(&ask, Run, false, &[]), run, "{ask:?}");
+                assert_eq!(answers_itself(&ask, Ask, false, &[]), others, "{ask:?}");
             }
         }
         for (reach, run) in [(Root, free), (Broad, None), (Other, None), (Refused, None)] {
-            assert_eq!(answers_itself(&search(reach), Run, false), run, "{reach:?}");
             assert_eq!(
-                answers_itself(&search(reach), Ask, false),
+                answers_itself(&search(reach), Run, false, &[]),
+                run,
+                "{reach:?}"
+            );
+            assert_eq!(
+                answers_itself(&search(reach), Ask, false, &[]),
                 None,
                 "{reach:?}"
             );
@@ -2347,7 +2368,11 @@ mod tests {
         ];
         for ask in never {
             for mode in [Ask, Run] {
-                assert_eq!(answers_itself(&ask, mode, false), None, "{mode:?} {ask:?}");
+                assert_eq!(
+                    answers_itself(&ask, mode, false, &[]),
+                    None,
+                    "{mode:?} {ask:?}"
+                );
             }
         }
     }
@@ -2367,17 +2392,45 @@ mod tests {
         for level in [McpApproval::Reads, McpApproval::All] {
             for mode in [Ask, Run] {
                 assert_eq!(
-                    answers_itself(&ext(Some(level)), mode, false),
+                    answers_itself(&ext(Some(level)), mode, false, &[]),
                     Some(Decision::Unprompted),
                     "{mode:?} {level:?}"
                 );
                 assert_eq!(
-                    answers_itself(&ext(Some(level)), mode, true),
+                    answers_itself(&ext(Some(level)), mode, true, &[]),
                     None,
                     "blocked {mode:?} {level:?}"
                 );
-                assert_eq!(answers_itself(&ext(None), mode, false), None, "{mode:?}");
+                assert_eq!(
+                    answers_itself(&ext(None), mode, false, &[]),
+                    None,
+                    "{mode:?}"
+                );
             }
+        }
+    }
+
+    // Spec (chat-guardrails, forced approval): a call that carries restored
+    // personal data to a network tool asks in every mode, whatever the
+    // server's level.
+    #[test]
+    fn restored_personal_data_is_answered_by_no_mode_and_no_server_level() {
+        use crate::core::ai::config::{ApprovalMode::*, McpApproval};
+        let ext = |unasked| ApprovalAsk::External {
+            server: "s".into(),
+            tool: "t".into(),
+            args: "{}".into(),
+            unasked,
+        };
+        let restored = vec!["[EMAIL_1]".to_owned()];
+        for mode in [Ask, Run] {
+            for ask in [ext(Some(McpApproval::All)), ext(None), run("ls")] {
+                assert_eq!(answers_itself(&ask, mode, false, &restored), None);
+            }
+            assert_eq!(
+                answers_itself(&ext(Some(McpApproval::All)), mode, false, &[]),
+                Some(Decision::Unprompted)
+            );
         }
     }
 
@@ -2659,7 +2712,7 @@ mod tests {
         for ask in [exec_ask(None), exec_ask(Some((key, "w")))] {
             for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
                 for blocked in [false, true] {
-                    assert_eq!(answers_itself(&ask, mode, blocked), None, "{mode:?}");
+                    assert_eq!(answers_itself(&ask, mode, blocked, &[]), None, "{mode:?}");
                 }
                 for origin in [Origin::Tool, Origin::Block] {
                     assert_eq!(route(&ask, origin, mode, FREE), Route::Prompt(None));
@@ -2850,7 +2903,7 @@ mod tests {
     fn no_approval_mode_answers_the_panes_ask() {
         let ask = ApprovalAsk::Panes { text: "x".into() };
         for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
-            assert_eq!(answers_itself(&ask, mode, false), None, "{mode:?}");
+            assert_eq!(answers_itself(&ask, mode, false, &[]), None, "{mode:?}");
         }
     }
 
@@ -2886,7 +2939,7 @@ mod tests {
         };
         for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
             for blocked in [false, true] {
-                assert_eq!(answers_itself(&ask, mode, blocked), None, "{mode:?}");
+                assert_eq!(answers_itself(&ask, mode, blocked, &[]), None, "{mode:?}");
             }
         }
         for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
@@ -2938,7 +2991,7 @@ mod tests {
         };
         for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
             for blocked in [false, true] {
-                assert_eq!(answers_itself(&ask, mode, blocked), None, "{mode:?}");
+                assert_eq!(answers_itself(&ask, mode, blocked, &[]), None, "{mode:?}");
             }
         }
     }
@@ -3060,7 +3113,7 @@ mod tests {
             for origin in [Origin::Tool, Origin::Block] {
                 assert_eq!(route(&ask, origin, mode, FREE), Route::Prompt(None));
             }
-            assert_eq!(answers_itself(&ask, mode, false), None);
+            assert_eq!(answers_itself(&ask, mode, false, &[]), None);
         }
     }
 

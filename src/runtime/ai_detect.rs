@@ -765,6 +765,7 @@ pub async fn detect_all(
         super::gpu::machine(&env.path)
     );
     detection.machine = machine;
+    detection.local_real = crate::core::ai::gguf::canonical(&models);
     detection.local_models = models;
     detection.windows = windows;
     detection.model_facts = facts;

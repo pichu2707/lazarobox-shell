@@ -659,3 +659,36 @@ fn the_alert_of_a_refused_worker_shows_its_setup_class() {
         "{text}"
     );
 }
+
+// Owner decision 2026-12-08: the failure picker choosing a llamacpp model that
+// names one local GGUF adopts it before the worker is relaunched.
+#[test]
+fn a_choice_of_an_adoptable_llamacpp_model_saves_and_starts_it_before_the_relaunch() {
+    use crate::core::ai::config::Assignment;
+    let (mut a, _) = alerted();
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Summarize, "zzz", &["/m/q.gguf"]);
+    let picked = Assignment {
+        engine: Some("llamacpp".into()),
+        model: Some("q".into()),
+    };
+    let effects = a.choose_override(chat_id(), Task::Review, picked);
+    super::managed_start::assert_adopts_before(&effects, |e| {
+        matches!(e, Effect::OrchDecide { .. })
+    });
+    let notice = a.notice().expect("a notice");
+    assert!(
+        notice.ends_with("; saved as the llama.cpp model"),
+        "{notice}"
+    );
+    let Some(Effect::OrchDecide {
+        choice: UserChoice::Relaunch(roster),
+        ..
+    }) = effects.last()
+    else {
+        panic!("{effects:?}");
+    };
+    assert!(matches!(
+        roster.get(Task::Review),
+        Availability::Ready { engine, .. } if engine == "llamacpp"
+    ));
+}

@@ -230,6 +230,7 @@ async fn ask_user(
         name: ROW.to_owned(),
         summary: clip(question),
         approval: Some(Box::new(ask)),
+        restored: Vec::new(),
     };
     scope.events.send(announce).await.ok()?;
     let owed = Owed {
@@ -278,6 +279,7 @@ async fn note(host: &ToolHost, scope: &TurnScope, status: ToolStatus, summary: &
         name: ROW.to_owned(),
         summary: clip(summary),
         approval: None,
+        restored: Vec::new(),
     };
     if scope.events.send(announce).await.is_err() {
         return;

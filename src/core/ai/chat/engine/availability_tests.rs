@@ -477,12 +477,12 @@ fn the_managed_shortcut_skips_no_check_that_applies_to_llamacpp() {
 
 // Spec: A managed llama-server is opt-in (chat gate unchanged without it).
 #[test]
-fn an_unmanaged_llamacpp_that_is_not_running_is_undetected() {
+fn an_unmanaged_llamacpp_that_is_not_running_is_stopped() {
     let c = cfg(Task::Chat, Some("llamacpp"), Some("qwen2.5"));
     let d = detected(vec![state("llamacpp", Status::NotRunning, &[])]);
     assert!(matches!(
         availability(&c, Some(&d), JAIL),
-        Availability::Undetected { .. }
+        Availability::Stopped { .. }
     ));
 }
 
@@ -936,4 +936,132 @@ fn the_refusal_check_is_one_function_for_availability_and_work_in_flight() {
     }
     let off = AiConfig::default();
     assert!(!refused_by_local_only(&off, None, "claude", None));
+}
+
+fn with_local(status: Status, local: &[&str]) -> Detection {
+    Detection {
+        local_models: local.iter().map(std::path::PathBuf::from).collect(),
+        ..detected(vec![state("llamacpp", status, &[])])
+    }
+}
+
+fn adoptable(model: &str, file: &str) -> Availability {
+    Availability::Adoptable {
+        engine: "llamacpp".to_owned(),
+        model: model.to_owned(),
+        file: std::path::PathBuf::from(file),
+    }
+}
+
+// Owner decision 2026-12-08: a selected model that matches exactly one local
+// GGUF is adoptable: the turn adopts it, so it can start it. It is never
+// `Ready` before that, so no caller can send at a dead port.
+#[test]
+fn an_unmanaged_llamacpp_with_one_gguf_matching_by_stem_is_adoptable() {
+    let d = with_local(
+        Status::NotRunning,
+        &["/m/qwen2.5-0.5b-instruct-q2_k.gguf", "/m/other.gguf"],
+    );
+    let c = cfg(
+        Task::Chat,
+        Some("llamacpp"),
+        Some("qwen2.5-0.5b-instruct-q2_k"),
+    );
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        adoptable(
+            "qwen2.5-0.5b-instruct-q2_k",
+            "/m/qwen2.5-0.5b-instruct-q2_k.gguf"
+        )
+    );
+}
+
+#[test]
+fn an_unmanaged_llamacpp_with_a_full_path_or_split_first_part_is_adoptable() {
+    let d = with_local(Status::NotRunning, &["/m/big-00001-of-00003.gguf"]);
+    for model in ["/m/big-00001-of-00003.gguf", "big", "big-00001-of-00003"] {
+        let c = cfg(Task::Chat, Some("llamacpp"), Some(model));
+        assert_eq!(
+            availability(&c, Some(&d), JAIL),
+            adoptable(model, "/m/big-00001-of-00003.gguf"),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn a_model_named_in_other_case_or_with_the_suffix_is_adoptable() {
+    let d = with_local(Status::NotRunning, &["/m/Qwen-Q2_K.gguf"]);
+    for model in ["qwen-q2_k", "qwen-q2_k.gguf"] {
+        let c = cfg(Task::Chat, Some("llamacpp"), Some(model));
+        assert_eq!(
+            availability(&c, Some(&d), JAIL),
+            adoptable(model, "/m/Qwen-Q2_K.gguf"),
+            "{model}"
+        );
+    }
+}
+
+// Several matches or none: nothing to start. With local files the guidance
+// says to pick one in the menu; with none, to start the server by hand.
+#[test]
+fn an_ambiguous_or_missing_match_is_not_adopted_and_knows_if_files_exist() {
+    let c = cfg(Task::Chat, Some("llamacpp"), Some("q"));
+    for (local, any) in [
+        (&["/a/q.gguf", "/b/q.gguf"][..], true),
+        (&["/m/other.gguf"][..], true),
+        (&[][..], false),
+    ] {
+        let d = with_local(Status::NotRunning, local);
+        let want = Availability::Stopped {
+            engine: "llamacpp".into(),
+            port: 8080,
+            local_models: any,
+        };
+        assert_eq!(availability(&c, Some(&d), JAIL), want, "{local:?}");
+    }
+}
+
+#[test]
+fn a_gguf_is_not_adopted_when_llama_server_is_not_installed() {
+    let d = with_local(Status::NotInstalled, &["/m/q.gguf"]);
+    let c = cfg(Task::Chat, Some("llamacpp"), Some("q"));
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        Availability::Undetected {
+            engine: "llamacpp".into(),
+            status: "not installed".into(),
+        }
+    );
+}
+
+// A managed llama-server serves one model: a task whose model names another
+// local GGUF is not ready (it would silently run on the served one).
+#[test]
+fn a_managed_llamacpp_with_a_model_naming_another_gguf_is_not_ready() {
+    let d = with_local(Status::NotRunning, &["/m/a.gguf", "/m/b.gguf"]);
+    let managed = |model| {
+        cfg(Task::Chat, Some("llamacpp"), Some(model)).with_managed(
+            crate::core::ai::config::ManagedServer {
+                model: std::path::PathBuf::from("/m/a.gguf"),
+            },
+        )
+    };
+    assert_eq!(
+        availability(&managed("b"), Some(&d), JAIL),
+        Availability::OtherModel {
+            engine: "llamacpp".to_owned(),
+            model: "b".to_owned(),
+            serving: "a.gguf".to_owned(),
+        }
+    );
+    for same in ["a", "/m/a.gguf", "unknown-alias"] {
+        assert!(
+            matches!(
+                availability(&managed(same), Some(&d), JAIL),
+                Availability::Ready { .. }
+            ),
+            "{same}"
+        );
+    }
 }

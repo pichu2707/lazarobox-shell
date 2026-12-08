@@ -4337,6 +4337,7 @@ fn ask_call(id: u64, key: WorkerKey) -> StreamEvent {
             reach: Reach::Broad,
             cloud: false,
         })),
+        restored: Vec::new(),
     }
 }
 
@@ -5883,6 +5884,7 @@ async fn a_routes_tool_rows_reach_the_app_as_trace() {
         name: "read_file".into(),
         summary: "a.rs".into(),
         approval: None,
+        restored: Vec::new(),
     };
     let result = StreamEvent::ToolResult {
         id: CallId(4),
@@ -6051,6 +6053,7 @@ async fn text_said_before_a_tool_row_comes_before_it() {
         name: "run".into(),
         summary: String::new(),
         approval: None,
+        restored: Vec::new(),
     });
     let items: Vec<_> = std::iter::from_fn(|| app.try_recv().ok())
         .filter_map(|(_, event)| match event {

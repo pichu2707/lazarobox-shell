@@ -9,6 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, M
 use crate::core::{
     ai::{
         Detection,
+        agents::{AgentClock, AgentKey},
         chat::{
             ChatState, Follow, Phase,
             copy::ChatCopy,
@@ -60,6 +61,7 @@ use crate::core::{
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
+mod agents;
 mod applied;
 mod auto_apply;
 mod auto_run;
@@ -151,6 +153,8 @@ pub enum InputMode {
     Links,
     /// The task board covers the tab; `App.tasks` holds it.
     Tasks,
+    /// The agent overview is open; `App.agents` holds its selection.
+    Agents,
     /// The config menu is open; `App.menu` holds its state (invariant:
     /// `menu.is_some() == (input == Menu)`).
     Menu,
@@ -193,6 +197,7 @@ impl InputMode {
             Self::Menu => "MENU",
             Self::Links => "LINKS",
             Self::Tasks => "TASKS",
+            Self::Agents => "AGENTS",
         }
     }
 }
@@ -1114,6 +1119,16 @@ fn system_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Who asked for a config write whose answer is still to come.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SaveFor {
+    Menu,
+    /// The accepted provider notice of the orchestrator.
+    Notice,
+    /// A send that adopted a local llama.cpp model.
+    Adopt,
+}
+
 pub struct App {
     /// Every pane of every tab; ids are global and never reused.
     panes: HashMap<PaneId, PaneState>,
@@ -1286,6 +1301,9 @@ pub struct App {
     tasks: Option<tasks::Board>,
     /// Boards opened so far: tells an answer of the open board from a late one.
     board_seq: u64,
+    /// The open agent overview; the clock says since when each agent is in its state.
+    agents: Option<agents::AgentPanel>,
+    agent_clock: AgentClock,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1330,9 +1348,10 @@ pub struct App {
     /// The chat showing the provider notice of the orchestrator, until it is
     /// accepted or dismissed (agent-orchestrator D12).
     orch_notice: Option<PaneId>,
-    /// Config writes of an accepted notice still unanswered: their results
-    /// are the notice's, never the menu's (they come back in order).
-    orch_saves: usize,
+    /// Config writes still unanswered, oldest first, and whose each is: the
+    /// runtime answers them in the order they were asked, so each result
+    /// goes to the front owner. A result with none waiting is the menu's.
+    saves: std::collections::VecDeque<SaveFor>,
     /// Why no server can be offered (no usable `engram` on the PATH), as the
     /// worker said once: it names the cause of every `engram is not running`.
     no_server: Option<Reason>,
@@ -1439,6 +1458,8 @@ impl App {
             link_list: None,
             tasks: None,
             board_seq: 0,
+            agents: None,
+            agent_clock: AgentClock::default(),
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -1457,7 +1478,7 @@ impl App {
             offer_pane: None,
             star: star::StarPrompt::default(),
             orch_notice: None,
-            orch_saves: 0,
+            saves: std::collections::VecDeque::new(),
             no_server: None,
             history: false,
             download: None,
@@ -2333,6 +2354,11 @@ impl App {
     }
 
     pub fn update(&mut self, event: AppEvent) -> Vec<Effect> {
+        // Output, the mouse and the animation move no agent between states.
+        let observes = !matches!(
+            event,
+            AppEvent::Pty(..) | AppEvent::Mouse(_) | AppEvent::AnimTick
+        );
         let mut effects = match event {
             AppEvent::Key(key) => {
                 // Only a click right after the one that showed a URL opens it.
@@ -2390,30 +2416,8 @@ impl App {
                 effects
             }
             AppEvent::SpawnFailed(..) => Vec::new(),
-            // The write of an accepted notice is answered to the notice.
-            AppEvent::ConfigSaved if self.orch_saves > 0 => self.on_notice_saved(None),
-            AppEvent::ConfigSaveFailed(message) if self.orch_saves > 0 => {
-                self.on_notice_saved(Some(message))
-            }
-            // Results of a save are stale when the menu is gone.
-            AppEvent::ConfigSaved if self.menu.is_some() => {
-                self.dirty = true;
-                // Where the file is, so the user can find it; a notice from
-                // the save itself (the managed start) replaces it.
-                self.notice = self
-                    .config_path
-                    .as_deref()
-                    .map(|path| format!("saved to {}", self.home_label(path)));
-                self.close_menu(Outcome::Saved)
-            }
-            AppEvent::ConfigSaveFailed(message) => {
-                if let Some(menu) = self.menu.as_mut() {
-                    menu.set_error(message);
-                    self.dirty = true;
-                }
-                Vec::new()
-            }
-            AppEvent::ConfigSaved => Vec::new(),
+            AppEvent::ConfigSaved => self.on_config_saved(None),
+            AppEvent::ConfigSaveFailed(message) => self.on_config_saved(Some(message)),
             // Even an empty (failed) result ends the run, so the triggers re-arm.
             AppEvent::EnginesDetected(detection) => {
                 if let Some(menu) = self.menu.as_mut() {
@@ -2577,6 +2581,9 @@ impl App {
         self.debug_assert_copy_on_shell();
         effects.extend(self.usage_read_effects());
         effects.extend(self.release_held());
+        if observes {
+            self.observe_agents();
+        }
         effects
     }
 
@@ -2651,6 +2658,7 @@ impl App {
                 | InputMode::Resize
                 | InputMode::Links
                 | InputMode::Tasks
+                | InputMode::Agents
         );
         effects.extend(match self.input {
             InputMode::Terminal => self.on_terminal_key(key, held),
@@ -2663,6 +2671,7 @@ impl App {
             InputMode::Menu => self.on_menu_key(&key, held),
             InputMode::Links => self.on_link_list_key(&key, held),
             InputMode::Tasks => self.on_board_key(&key, held),
+            InputMode::Agents => self.on_agents_key(&key, held),
         });
         // The rest of the hold of the key that closed a modal view is not
         // typed into the pane under it.
@@ -3140,7 +3149,46 @@ impl App {
         if edits.is_empty() {
             self.close_menu(Outcome::Saved)
         } else {
+            self.saves.push_back(SaveFor::Menu);
             vec![Effect::SaveConfig(edits)]
+        }
+    }
+
+    /// The answer to the oldest config write still unanswered goes to the one
+    /// that asked for it: an accepted notice, a turn that adopted a local
+    /// model, or the menu (also any answer nobody waits for).
+    fn on_config_saved(&mut self, failed: Option<String>) -> Vec<Effect> {
+        match (self.saves.pop_front(), failed) {
+            (Some(SaveFor::Notice), failed) => self.on_notice_saved(failed),
+            (Some(SaveFor::Adopt), None) => Vec::new(),
+            (Some(SaveFor::Adopt), Some(message)) => {
+                // The server starts all the same; only the choice is lost.
+                self.notice = Some(format!(
+                    "could not save the llama.cpp model: {message}; \
+                     llama-server starts for this session only"
+                ));
+                self.dirty = true;
+                Vec::new()
+            }
+            // Results of a save are stale when the menu is gone.
+            (_, None) if self.menu.is_some() => {
+                self.dirty = true;
+                // Where the file is, so the user can find it; a notice from
+                // the save itself (the managed start) replaces it.
+                self.notice = self
+                    .config_path
+                    .as_deref()
+                    .map(|path| format!("saved to {}", self.home_label(path)));
+                self.close_menu(Outcome::Saved)
+            }
+            (_, None) => Vec::new(),
+            (_, Some(message)) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.set_error(message);
+                    self.dirty = true;
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -3233,6 +3281,7 @@ impl App {
                 PrefixAction::ShowCommands
                 | PrefixAction::ShowLinks
                 | PrefixAction::OpenTasks
+                | PrefixAction::ShowAgents
                 | PrefixAction::NewTab
                 | PrefixAction::NextTab
                 | PrefixAction::PrevTab
@@ -3255,6 +3304,7 @@ impl App {
             Step::Run(PrefixAction::OpenMenu) => self.open_menu(),
             Step::Run(PrefixAction::ShowLinks) => self.open_link_list(),
             Step::Run(PrefixAction::OpenTasks) => self.open_board(),
+            Step::Run(PrefixAction::ShowAgents) => self.open_agents(),
             Step::Run(PrefixAction::OpenChat) => self.open_chat_pane(),
             // They would open a view under the folder picker.
             Step::Run(
@@ -9711,6 +9761,7 @@ mod app_tests {
     mod chat_usage;
 
     /// The `/cost` command and its overlay (ai-cost 1c).
+    mod agents;
     mod chat_cost;
     mod chat_feedback;
 

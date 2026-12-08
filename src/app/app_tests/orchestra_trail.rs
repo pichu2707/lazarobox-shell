@@ -49,6 +49,7 @@ fn call(a: &mut App, turn: u64, id: u64, name: &str, summary: &str) -> Vec<Effec
             name: name.into(),
             summary: summary.into(),
             approval: None,
+            restored: Vec::new(),
         },
     ))
 }

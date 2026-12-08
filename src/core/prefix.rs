@@ -56,6 +56,8 @@ pub enum PrefixAction {
     ShowLinks,
     /// Opens the task board.
     OpenTasks,
+    /// The agent overview (`A`).
+    ShowAgents,
     Focus(Direction),
     SplitRight,
     SplitBelow,
@@ -272,6 +274,8 @@ pub const PREFIX_TREE: &[Binding] = &[
     unhinted(act('u', "links", PrefixAction::ShowLinks)),
     // `b` is the buffer group, so the board takes the capital.
     unhinted(act('B', "task board", PrefixAction::OpenTasks)),
+    // `a` is the approval cycle, so the agent overview takes the capital.
+    unhinted(act('A', "agents", PrefixAction::ShowAgents)),
     unhinted(act('?', "commands (reserved)", PrefixAction::ShowCommands)),
     Binding {
         chord: PREFIX_KEY,
@@ -616,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn root_hint_unchanged_80_cols() {
+    fn root_hint_omits_the_board_at_80_cols() {
         assert_eq!(width(&hint(PREFIX_TREE, 200)), 79);
         assert!(hint(PREFIX_TREE, 80).ends_with("q quit"));
         assert!(!hint(PREFIX_TREE, 200).contains("task board"));
@@ -819,8 +823,8 @@ mod tests {
                 chord.label()
             );
         }
-        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + board + 4 focus + 5 window + 2 tab + 2 go + 9 goto
-        assert_eq!(once.len(), 41);
+        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + board + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
+        assert_eq!(once.len(), 42);
     }
 
     #[test]
@@ -1111,5 +1115,40 @@ mod tests {
             let shown: Vec<&str> = shown.split(" · ").filter(|e| !e.is_empty()).collect();
             assert_eq!(shown, entries[..shown.len()], "partial entry at {max}");
         }
+    }
+
+    // Spec: modal-input "Prefix tree" (agent-overview). `A` (capital: `a` is the
+    // approval cycle) is an unhinted root leaf that opens the agent overview.
+    #[test]
+    fn prefix_a_upper_leaf_valid() {
+        let binding = PREFIX_TREE
+            .iter()
+            .find(|b| b.chord.matches(&plain('A')))
+            .expect("A is bound at the root");
+        assert_eq!(binding.target, Target::Action(PrefixAction::ShowAgents));
+        assert!(!binding.description.is_empty());
+        assert!(!binding.hinted);
+        let roots = PREFIX_TREE.iter().filter(|b| b.chord.matches(&plain('A')));
+        assert_eq!(roots.count(), 1, "no duplicate key at the root");
+        for table in &tables()[1..] {
+            assert_ne!(
+                lookup(table, &plain('A')),
+                Step::Run(PrefixAction::ShowAgents)
+            );
+        }
+    }
+
+    #[test]
+    fn prefix_a_lower_still_approval() {
+        assert_eq!(
+            lookup(PREFIX_TREE, &plain('a')),
+            Step::Run(PrefixAction::ToggleApproval)
+        );
+    }
+
+    #[test]
+    fn root_hint_unchanged_80_cols() {
+        assert_eq!(hint(PREFIX_TREE, 200), FULL_ROOT);
+        assert!(width(&hint(PREFIX_TREE, 200)) <= 80);
     }
 }

@@ -27,6 +27,7 @@ fn coordinator_asks(a: &mut App, turn: u64, call: u64, ask: ApprovalAsk) -> Vec<
             name: "tool".into(),
             summary: "args".into(),
             approval: Some(Box::new(ask)),
+            restored: Vec::new(),
         },
     ))
 }

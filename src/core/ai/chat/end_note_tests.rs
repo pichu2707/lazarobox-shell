@@ -12,6 +12,7 @@ fn call(id: u64) -> StreamEvent {
         name: "run_in_pane".into(),
         summary: "secret-command --flag".into(),
         approval: None,
+        restored: Vec::new(),
     }
 }
 

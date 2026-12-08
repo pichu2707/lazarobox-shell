@@ -330,6 +330,17 @@ async fn level_world(
     declared: &[(&str, &str)],
     approver: Arc<dyn Approver>,
 ) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
+    level_world_with(lab, servers, declared, approver, Default::default()).await
+}
+
+/// [`level_world`] with the vault of the pane given.
+async fn level_world_with(
+    lab: &Lab,
+    servers: &[McpServer],
+    declared: &[(&str, &str)],
+    approver: Arc<dyn Approver>,
+    guard: crate::core::ai::guard::SessionGuard,
+) -> (Arc<dyn Dispatch>, mpsc::Receiver<StreamEvent>) {
     let refs: Vec<&McpServer> = servers.iter().collect();
     let mut set = ExternalSet::start(&refs, &lab.home, host_env, timeouts(WAIT)).await;
     for (name, command) in declared {
@@ -338,6 +349,7 @@ async fn level_world(
     let (tx, rx) = mpsc::channel(32);
     let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
     scope.approver = approver;
+    scope.guard = guard;
     assert!(scope.external.set(Arc::new(set)).is_ok());
     let host = ToolHost::new(Some(lab.home.clone().into()), None, None, Limits::default());
     (host.dispatch(scope), rx)
@@ -382,6 +394,59 @@ async fn all_runs_a_tool_without_a_y_and_the_ask_carries_the_level() {
     let (_, ask, status, _) = pair(&events(&mut rx));
     assert_eq!(status, ToolStatus::Ok);
     assert!(matches!(ask, Some(ApprovalAsk::External { .. })), "{ask:?}");
+}
+
+// Spec (chat-guardrails, forced approval): a level that runs a tool unasked
+// does not cover restored personal data. The host takes no `Unprompted`
+// answer for it, and a `y` sends the real value to the server.
+#[tokio::test]
+async fn restored_data_makes_an_all_level_tool_ask_and_a_y_sends_the_real_value() {
+    use crate::core::ai::config::McpApproval::All;
+    let lab = lab();
+    let server = at(lab.server("fake", "echo", "echoed"), All);
+    let mail = Call::External {
+        name: "fake__echo".into(),
+        server: "fake".into(),
+        tool: "echo".into(),
+        args: json!({"q": "write to [EMAIL_1]"}),
+    };
+    // The app, not knowing the restore, would let it go: not taken.
+    let approver = Modal::new(false, Decision::Denied("the user declined"));
+    let (dispatch, mut rx) = level_world_with(
+        &lab,
+        std::slice::from_ref(&server),
+        &[],
+        approver,
+        super::restore_tests::filled(),
+    )
+    .await;
+    let out = dispatch.call(mail.clone()).await;
+    assert!(
+        out.is_error && out.text.contains("did not approve"),
+        "{out:?}"
+    );
+    assert_eq!(lab.received("fake"), "");
+    let seen = events(&mut rx);
+    assert!(matches!(
+        &seen[0],
+        StreamEvent::ToolCall { restored, .. } if restored == &["[EMAIL_1]"]
+    ));
+    // The user's own `y` sends the real value, never the placeholder.
+    let (dispatch, _rx) = level_world_with(
+        &lab,
+        &[server],
+        &[],
+        Scripted::new(Decision::Sent),
+        super::restore_tests::filled(),
+    )
+    .await;
+    let out = dispatch.call(mail).await;
+    assert!(!out.is_error, "{out:?}");
+    let got = lab.received("fake");
+    assert!(
+        got.contains("ana@example.com") && !got.contains("[EMAIL_1]"),
+        "{got}"
+    );
 }
 
 // Spec (mcp-servers): no key means every call asks.

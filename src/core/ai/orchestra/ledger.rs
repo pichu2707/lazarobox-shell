@@ -87,6 +87,17 @@ pub struct Judgement {
 }
 
 impl Judgement {
+    /// The judgement with `f` applied to its texts.
+    pub fn map_text(self, f: &mut dyn FnMut(String) -> String) -> Self {
+        Self {
+            reason: f(self.reason),
+            done: f(self.done),
+            left: f(self.left),
+            decisions: f(self.decisions),
+            ..self
+        }
+    }
+
     /// The judgement as it is stored: a one-line reason, blank fields as
     /// `none`, everything capped.
     fn normalised(self) -> Self {

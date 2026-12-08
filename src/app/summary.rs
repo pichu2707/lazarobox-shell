@@ -87,19 +87,23 @@ impl App {
                 })];
             }
         }
-        if let Some(reason) = guidance(&availability) {
+        let ready = availability.adopted();
+        if let Some(reason) = guidance(&ready) {
             self.notice = Some(cannot_summarize(&reason));
             return Vec::new();
         }
-        let Some((turn, request)) = chat.begin_summary_at(&availability, now) else {
+        let Some((turn, request)) = chat.begin_summary_at(&ready, now) else {
             return Vec::new();
         };
         self.dirty = true;
-        vec![Effect::ChatSend {
+        // An adoptable model starts before the run asks it.
+        let mut effects = self.adopt_for(&availability);
+        effects.push(Effect::ChatSend {
             pane: id,
             turn,
             request,
-        }]
+        });
+        effects
     }
 
     /// A key while the summary draft of chat `id` is open.

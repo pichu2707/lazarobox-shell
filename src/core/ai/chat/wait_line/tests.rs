@@ -28,6 +28,7 @@ fn call(id: u64, name: &str) -> StreamEvent {
         name: name.into(),
         summary: "x".into(),
         approval: None,
+        restored: Vec::new(),
     }
 }
 

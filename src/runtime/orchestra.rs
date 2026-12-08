@@ -1965,26 +1965,32 @@ impl RunManager {
         let proposer = live.review.proposer(id);
         trace.send(TraceItem::Begin);
         // A turn without tools still runs, as text, and the pane is told why.
-        let session =
-            match self.open_session(pane, key, &spec, proposer, &mut request, route.clone()) {
-                Ok(dispatch) => Some((own.clone(), dispatch)),
-                Err(why) => {
-                    live.run.ran_without_tools(id);
-                    self.send(
-                        pane,
-                        OrchestraEvent::Degraded {
-                            run: key.run,
-                            worker: id,
-                            workers: live.run.worker_count(),
-                            kind: spec.task,
-                            engine: spec.engine.clone(),
-                            model: spec.model.clone(),
-                            why,
-                        },
-                    );
-                    None
-                }
-            };
+        let session = match self.open_session(
+            pane,
+            key,
+            &spec,
+            proposer,
+            &mut request,
+            (route.clone(), live.guard.clone()),
+        ) {
+            Ok(dispatch) => Some((own.clone(), dispatch)),
+            Err(why) => {
+                live.run.ran_without_tools(id);
+                self.send(
+                    pane,
+                    OrchestraEvent::Degraded {
+                        run: key.run,
+                        worker: id,
+                        workers: live.run.worker_count(),
+                        kind: spec.task,
+                        engine: spec.engine.clone(),
+                        model: spec.model.clone(),
+                        why,
+                    },
+                );
+                None
+            }
+        };
         // Only a writer whose session opened with tools is told to use them.
         // Not a review worker (its lens prompt), not the correction (it may
         // not propose the batch) and not a degraded turn (it has no tools).
@@ -2049,7 +2055,7 @@ impl RunManager {
         spec: &WorkerSpec,
         proposer: Option<WorkerId>,
         request: &mut ChatRequest,
-        route: Arc<Route>,
+        (route, guard): (Arc<Route>, SessionGuard),
     ) -> Result<Option<Arc<dyn Dispatch>>, Degrade> {
         let tooling = self.tooling.as_ref().ok_or(Degrade::NoTooling)?;
         let Tools::On { origin, mcp, .. } = &mut request.tools else {
@@ -2096,6 +2102,7 @@ impl RunManager {
             cli: is_cli_engine(&request.engine),
             ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: Default::default(),
+            guard,
         };
         let dispatch = tooling.host.dispatch(scope);
         if matches!(

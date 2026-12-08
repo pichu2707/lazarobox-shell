@@ -194,7 +194,7 @@ impl App {
     /// Whether the engine a turn of chat `id` goes to offers tools.
     pub(super) fn offers_tools(&self, id: PaneId) -> bool {
         matches!(
-            self.turn_availability(id),
+            self.turn_availability(id).adopted(),
             Availability::Ready { engine, .. }
                 if tools_for(&engine, true, None, self.tool_engines) != Tools::Off
         )

@@ -43,6 +43,23 @@ use super::orchestra::{
 };
 use registry::{ArgDef, ArgKind, ArgValue, Family, FamilySet, ToolDef, parse_args, schema};
 
+/// `text` with `f` applied.
+fn opt(text: Option<String>, f: &mut dyn FnMut(String) -> String) -> Option<String> {
+    text.map(f)
+}
+
+/// `value` with `f` applied to every string in it; the keys stay.
+fn map_json(value: Value, f: &mut dyn FnMut(String) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(f(text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(|v| map_json(v, f)).collect()),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().map(|(k, v)| (k, map_json(v, f))).collect())
+        }
+        other => other,
+    }
+}
+
 /// Whether a tool only reads or can change the user's session.
 ///
 /// `Read` does NOT mean free. Whether a call needs the user's `y` is decided
@@ -338,6 +355,87 @@ impl Call {
                 new,
             },
             other => other,
+        }
+    }
+
+    /// The call with `f` applied to every text the model wrote: paths,
+    /// patterns, commands, written text, messages, the strings of a JSON
+    /// argument and the fields of an orchestra call.
+    pub fn map_text(self, f: &mut dyn FnMut(String) -> String) -> Call {
+        match self {
+            Call::FindDir { query } => Call::FindDir { query: f(query) },
+            Call::ListDir { path } => Call::ListDir { path: f(path) },
+            Call::ReadFile { path, lines } => Call::ReadFile {
+                path: f(path),
+                lines,
+            },
+            Call::Glob { pattern, dir } => Call::Glob {
+                pattern: f(pattern),
+                dir: opt(dir, f),
+            },
+            Call::Grep { pattern, dir } => Call::Grep {
+                pattern: f(pattern),
+                dir: opt(dir, f),
+            },
+            Call::RunInPane { command } => Call::RunInPane {
+                command: f(command),
+            },
+            Call::CreateDir { path } => Call::CreateDir { path: f(path) },
+            Call::WriteFile { path, content } => Call::WriteFile {
+                path: f(path),
+                content: f(content),
+            },
+            Call::EditFile { path, old, new } => Call::EditFile {
+                path: f(path),
+                old: f(old),
+                new: f(new),
+            },
+            Call::RunCommand { args } => Call::RunCommand {
+                args: map_json(args, f),
+            },
+            Call::NeedsSpecification { what } => Call::NeedsSpecification { what: f(what) },
+            Call::GitDiff { staged, path } => Call::GitDiff {
+                staged,
+                path: opt(path, f),
+            },
+            Call::GitLog { max_count, path } => Call::GitLog {
+                max_count,
+                path: opt(path, f),
+            },
+            Call::GitAdd { paths } => Call::GitAdd {
+                paths: paths.into_iter().map(&mut *f).collect(),
+            },
+            Call::GitCommit { message } => Call::GitCommit {
+                message: f(message),
+            },
+            Call::GitIdentitySet { name, email } => Call::GitIdentitySet {
+                name: f(name),
+                email: f(email),
+            },
+            Call::External {
+                name,
+                server,
+                tool,
+                args,
+            } => Call::External {
+                name,
+                server,
+                tool,
+                args: map_json(args, f),
+            },
+            Call::IssueDraft(draft) => Call::IssueDraft(issue_draft::IssueDraft {
+                kind: draft.kind,
+                title: f(draft.title),
+                description: f(draft.description),
+            }),
+            Call::Orchestra(call) => Call::Orchestra(call.map_text(f)),
+            other @ (Call::ProposeBatch
+            | Call::ListPanes
+            | Call::ReadPane { .. }
+            | Call::GitStatus
+            | Call::GitCommitReauthor
+            | Call::Github(_)
+            | Call::MemoryNote(_)) => other,
         }
     }
 

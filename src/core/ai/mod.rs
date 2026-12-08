@@ -307,6 +307,9 @@ pub struct Detection {
     /// The llama.cpp model files found on this machine, sorted by file name;
     /// looked for only when `llama-server` is installed.
     pub local_models: Vec<std::path::PathBuf>,
+    /// `local_models` canonicalized, same order (read once at detection so
+    /// availability does no disk access); empty when not computed.
+    pub local_real: Vec<std::path::PathBuf>,
     /// The data home an owned install lives under; `None` when it is not
     /// known (nothing is owned then).
     pub data_home: Option<std::path::PathBuf>,

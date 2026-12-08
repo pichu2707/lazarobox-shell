@@ -100,23 +100,23 @@ REFACTOR / gate
 Tool events (`ToolCall`/`ToolResult` summaries and the restore of tool arguments) are restored in S3, not S2: `Ingress` leaves them untouched until then.
 
 RED
-- [ ] S3.1 `guard/calls.rs` tests: `Call::map_text` visits every model-written string of every variant (paths, `content`, `old`/`new`, `command`, `RunCommand`/`External` JSON strings, commit messages, `Orchestra` briefs, `IssueDraft` fields) and returns the placeholder names replaced; unknown placeholder untouched.
-- [ ] S3.2 Table test for `reaches_network`: `true` for `RunInPane`, `RunCommand`, `External`, `IssueDraft`; `false` for file tools, `Git*`, `ListPanes`/`ReadPane`, `ProposeBatch`, `Github` reads, `Orchestra`. Exhaustive `match`, no `_` arm.
-- [ ] S3.3 Host tests: `edit_file` with `[EMAIL_1]` writes the real value with no forced approval; `run_command` with `[EMAIL_1]` under `run` mode and under an MCP `unasked` level still asks; `RunCommand` is forced regardless of the sandbox (owner decision); unchanged network-reach call follows the normal rule.
-- [ ] S3.4 `approval.rs` tests: `answers_itself(ask, mode, blocked, restored)` returns `None` when `restored` is not empty; the prompt shows the restored values and `contains restored personal data: [EMAIL_1]`.
-- [ ] S3.5 Test: a `write_file`/`edit_file` that would add `[REDACTED]` to a file that does not contain it is refused with a notice; a file that already has it is allowed.
-- [ ] S3.6 Test: the vault is shared by the E2 wrapper (restore of `Call`) so a result goes back masked with the same numbers.
+- [x] S3.1 `guard/calls.rs` tests: `Call::map_text` visits every model-written string of every variant (paths, `content`, `old`/`new`, `command`, `RunCommand`/`External` JSON strings, commit messages, `Orchestra` briefs, `IssueDraft` fields) and returns the placeholder names replaced; unknown placeholder untouched.
+- [x] S3.2 Table test for `reaches_network`: `true` for `RunInPane`, `RunCommand`, `External`, `IssueDraft`; `false` for file tools, `Git*`, `ListPanes`/`ReadPane`, `ProposeBatch`, `Github` reads, `Orchestra`. Exhaustive `match`, no `_` arm.
+- [x] S3.3 Host tests: `edit_file` with `[EMAIL_1]` writes the real value with no forced approval; `run_command` with `[EMAIL_1]` under `run` mode and under an MCP `unasked` level still asks; `RunCommand` is forced regardless of the sandbox (owner decision); unchanged network-reach call follows the normal rule.
+- [x] S3.4 `approval.rs` tests: `answers_itself(ask, mode, blocked, restored)` returns `None` when `restored` is not empty; the prompt shows the restored values and `contains restored personal data: [EMAIL_1]`.
+- [x] S3.5 Test: a `write_file`/`edit_file` that would add `[REDACTED]` to a file that does not contain it is refused with a notice; a file that already has it is allowed.
+- [x] S3.6 Test: the vault is shared by the E2 wrapper (restore of `Call`) so a result goes back masked with the same numbers. (S3 covers the sharing: `TurnScope.guard` is the pane's vault, chat and worker, and the host tests use one pre-filled vault; the numbered masking of results lands in S4 with `pii::spans` in `mask_text`.)
 
 GREEN
-- [ ] S3.7 `guard/calls.rs`: `Call::map_text`, `reaches_network`.
-- [ ] S3.8 `engine.rs`: `StreamEvent::ToolCall.restored: Vec<String>`; `approval.rs`: `restored` parameter and prompt line; fix every `answers_itself` caller.
-- [ ] S3.9 `host.rs`: I3 in the E2 wrapper restores before `execute`; forced ask via `Unprompted::Never` when names are not empty and `reaches_network`.
-- [ ] S3.10 `[REDACTED]` write guard in the write path (`runtime/tools/write.rs`) with a notice.
-- [ ] S3.11 `CHANGELOG.md` [Unreleased]; README pair only if the approval behaviour needs wording (keep both files equal).
+- [x] S3.7 `guard/calls.rs`: `Call::map_text`, `reaches_network`.
+- [x] S3.8 `engine.rs`: `StreamEvent::ToolCall.restored: Vec<String>`; `approval.rs`: `restored` parameter and prompt line; fix every `answers_itself` caller.
+- [x] S3.9 `host.rs`: I3 in the E2 wrapper restores before `execute`; forced ask via `Unprompted::Never` when names are not empty and `reaches_network`.
+- [x] S3.10 `[REDACTED]` write guard in the write path (`runtime/tools/host/files.rs`, `stage_as`: the one place that sees the file and the model's text) with a notice from `run_within`.
+- [x] S3.11 `CHANGELOG.md` [Unreleased]; README pair only if the approval behaviour needs wording (keep both files equal).
 
 REFACTOR / gate
-- [ ] S3.12 Measure; if over 400 move S3.5 and S3.10 to S3b.
-- [ ] S3.13 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+- [x] S3.12 Measured: about 330 production lines (non-blank, non-comment, outside tests); no cut to S3b. Decision: `StreamEvent::ToolCall.restored` lists only the placeholders of a call that can reach the network (the forced-ask set), empty otherwise; the prompt line travels as the prompt's `why`; `MemoryNote` is not restored (the app screens it and it never leaves the machine).
+- [x] S3.13 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
 
 ## Slice S4: turn PII on, workers, end to end (PR 5, base main after PR 4)
 

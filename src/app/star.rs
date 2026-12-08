@@ -64,7 +64,7 @@ impl App {
             && self.trust_prompt(id).is_none()
             && self.orch_guidance(id).is_none()
             && self.orch_refusal(id).is_none()
-            && guidance(&self.turn_availability(id)).is_none()
+            && guidance(&self.turn_availability(id).adopted()).is_none()
             && self.delegate_line(id).is_none();
         (id == self.tab().focus && quiet).then_some(if gh { ASK_GH } else { ASK_PAGE })
     }

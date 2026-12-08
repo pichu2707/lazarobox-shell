@@ -101,6 +101,7 @@ pub(super) fn pair(events: &[StreamEvent]) -> (CallId, Option<ApprovalAsk>, Tool
             approval,
             summary: _,
             name: _,
+            restored: _,
         },
         StreamEvent::ToolResult {
             id: done,

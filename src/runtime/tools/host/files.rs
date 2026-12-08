@@ -257,13 +257,27 @@ pub(super) async fn run_within(
         let stages = host.stages.clone();
         let worker = scope.read_scope.clone();
         let approved = allowed_overwrite(host, scope, &call);
+        let cloud = scope.cloud();
         let done = tokio::task::spawn_blocking(move || {
-            stage(&stages, key, &env, &call, worker.as_ref(), approved)
+            stage(
+                &stages,
+                key,
+                &env,
+                &call,
+                (worker.as_ref(), approved, cloud),
+            )
         })
         .await;
         return match done {
             Ok(Ok(text)) => ended(ToolStatus::Ok, text.clone(), &text),
-            Ok(Err(why)) => ended(ToolStatus::Error, why.clone(), &why),
+            Ok(Err(Refusal::Redacted)) => {
+                let _ = scope
+                    .events
+                    .send(StreamEvent::Notice(REDACTED_NOTICE.into()))
+                    .await;
+                ended(ToolStatus::Error, REDACTED_WRITE.to_owned(), REDACTED_WRITE)
+            }
+            Ok(Err(Refusal::Text(why))) => ended(ToolStatus::Error, why.clone(), &why),
             Err(_) => ended(ToolStatus::Error, COULD_NOT.to_owned(), COULD_NOT),
         };
     }
@@ -287,6 +301,42 @@ pub(super) async fn run_within(
 }
 
 const COULD_NOT: &str = "could not run";
+
+/// What a masked secret looks like in the conversation.
+const MARKER: &str = "[REDACTED]";
+/// The model's answer to a write that would put [`MARKER`] in a file.
+const REDACTED_WRITE: &str = "not written: [REDACTED] stands for a secret this cloud model was \
+     never shown, so it would replace the real value; write the real value yourself or ask for it";
+/// The pane's line for the same refusal: the literal may be legitimate.
+const REDACTED_NOTICE: &str = "write refused: [REDACTED] stands for a secret this cloud model was \
+     never shown; write the real value yourself or ask for it";
+
+/// Why a write was not staged: the `[REDACTED]` guard has its own variant, so
+/// the notice does not hang on the text of the refusal.
+pub(super) enum Refusal {
+    Redacted,
+    Text(String),
+}
+
+impl From<String> for Refusal {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+/// Whether a write of a cloud turn adds [`MARKER`]: it holds more of it than
+/// the text it replaces (`old` of an edit, the file of a write).
+fn adds_redacted(call: &Call, disk: Option<&[u8]>) -> bool {
+    let count = |text: &str| text.matches(MARKER).count();
+    match call {
+        Call::WriteFile { content, .. } => {
+            let held = disk.map_or(0, |bytes| count(&String::from_utf8_lossy(bytes)));
+            count(content) > held
+        }
+        Call::EditFile { old, new, .. } => count(new) > count(old),
+        _ => false,
+    }
+}
 
 /// The last line of an applied batch's result: a small model tends to stop
 /// after the review, with the user's other steps undone (#439).
@@ -520,10 +570,10 @@ fn stage(
     key: StageKey,
     env: &ToolEnv,
     call: &Call,
-    worker: Option<&WorkerScope>,
-    approved: bool,
-) -> Result<String, String> {
-    let (text, change) = stage_as(stages, key, env, call, worker, approved, disk_bytes)?;
+    (worker, approved, cloud): (Option<&WorkerScope>, bool, bool),
+) -> Result<String, Refusal> {
+    let turn = (worker, approved, cloud);
+    let (text, change) = stage_as(stages, key, env, call, turn, disk_bytes)?;
     if let Some(worker) = worker {
         worker.handle.staged(worker.run, worker.worker, change);
     }
@@ -540,7 +590,12 @@ pub(super) fn stage_with_probe(
     call: &Call,
     probe: impl FnOnce(&SecretRoots, &Path) -> Result<Option<Vec<u8>>, Unreadable>,
 ) -> Result<String, String> {
-    stage_as(stages, key, env, call, None, false, probe).map(|(text, _)| text)
+    let turn = (None, false, false);
+    match stage_as(stages, key, env, call, turn, probe) {
+        Ok((text, _)) => Ok(text),
+        Err(Refusal::Text(why)) => Err(why),
+        Err(Refusal::Redacted) => Err(REDACTED_WRITE.to_owned()),
+    }
 }
 
 /// The path a ledger names: relative to the chat's real root, one sanitized
@@ -757,20 +812,19 @@ fn stage_as(
     key: StageKey,
     env: &ToolEnv,
     call: &Call,
-    worker: Option<&WorkerScope>,
-    approved: bool,
+    (worker, approved, cloud): (Option<&WorkerScope>, bool, bool),
     probe: impl FnOnce(&SecretRoots, &Path) -> Result<Option<Vec<u8>>, Unreadable>,
-) -> Result<(String, Change), String> {
+) -> Result<(String, Change), Refusal> {
     let refused = || refused_in(env);
     let roots = load_roots(env).map_err(|_| refused())?;
     if let Some(folder) = broad_folder(env, &roots).or_else(|| ungranted_drive(env, &roots)) {
-        return Err(folder);
+        return Err(folder.into());
     }
     let path = match call {
         Call::CreateDir { path } | Call::WriteFile { path, .. } | Call::EditFile { path, .. } => {
             path
         }
-        _ => return Err(refusal_text(ToolError::UnknownTool).to_owned()),
+        _ => return Err(refusal_text(ToolError::UnknownTool).to_owned().into()),
     };
     let target = resolve_write(&roots, &env.origin, path).ok_or_else(refused)?;
     // An env template's name is for a file, and a read refuses it: a worker
@@ -779,7 +833,7 @@ fn stage_as(
     let probes_env = worker.is_some() && matches!(call, Call::EditFile { .. });
     let folder = matches!(call, Call::CreateDir { .. });
     if (folder || probes_env) && is_env_target(&target.real) {
-        return Err(refused());
+        return Err(refused().into());
     }
     // No scope pre-approves a write, but none outside the scope is staged.
     if let Some(worker) = worker
@@ -787,7 +841,7 @@ fn stage_as(
             .handle
             .allows_write(worker.run, worker.worker, &target.real)
     {
-        return Err(refused());
+        return Err(refused().into());
     }
     // The disk is read before the lock is taken: the lock covers memory only.
     let probed = probe(&roots, &target.real);
@@ -803,7 +857,10 @@ fn stage_as(
         && is_env_target(&target.real)
         && (worker.is_some() || !approved)
     {
-        return Err(refused());
+        return Err(refused().into());
+    }
+    if cloud && adds_redacted(call, disk.as_deref()) {
+        return Err(Refusal::Redacted);
     }
     let existing = match &disk {
         None => Existing::Absent,
@@ -814,7 +871,7 @@ fn stage_as(
     };
     match call {
         // A folder that is already there can never be created by the batch.
-        Call::CreateDir { .. } if disk.is_some() => return Err(refused()),
+        Call::CreateDir { .. } if disk.is_some() => return Err(refused().into()),
         Call::CreateDir { .. } => stages
             .stage_with(key, |b| b.stage_dir(&target))
             .map_err(failed),
@@ -824,7 +881,7 @@ fn stage_as(
         Call::EditFile { old, new, .. } => stages
             .stage_with(key, |b| b.edit_file(&target, old, new, existing))
             .map_err(failed),
-        _ => return Err(refusal_text(ToolError::UnknownTool).to_owned()),
+        _ => return Err(refusal_text(ToolError::UnknownTool).to_owned().into()),
     }?;
     // A worker may never propose this batch: its orphan review still names it.
     // A correction stages into its proposer's batch and never names it.

@@ -83,7 +83,65 @@ pub enum OrchCall {
     },
 }
 
+/// `texts` with `f` applied to each.
+fn all(texts: Vec<String>, f: &mut dyn FnMut(String) -> String) -> Vec<String> {
+    texts.into_iter().map(f).collect()
+}
+
 impl OrchCall {
+    /// The call with `f` applied to every text the coordinator wrote.
+    pub fn map_text(self, f: &mut dyn FnMut(String) -> String) -> OrchCall {
+        match self {
+            OrchCall::Spawn { task, prompt } => OrchCall::Spawn {
+                task,
+                prompt: f(prompt),
+            },
+            OrchCall::SpawnSimple { brief } => OrchCall::SpawnSimple {
+                brief: Brief {
+                    goal: f(brief.goal),
+                    inputs: all(brief.inputs, f),
+                    outputs: brief.outputs.map(|texts| all(texts, f)),
+                    done_when: f(brief.done_when),
+                    out_of_scope: f(brief.out_of_scope),
+                    extra: brief.extra.into_iter().map(|(k, v)| (k, f(v))).collect(),
+                    ..brief
+                },
+            },
+            OrchCall::Handoff { id, note } => OrchCall::Handoff {
+                id,
+                note: note.map_text(f),
+            },
+            OrchCall::StepHandoff { step, mark, note } => OrchCall::StepHandoff {
+                step,
+                mark,
+                note: note.map_text(f),
+            },
+            OrchCall::Feature { specs, tasks, note } => OrchCall::Feature {
+                specs: all(specs, f),
+                tasks: all(tasks, f),
+                note: note.map_text(f),
+            },
+            OrchCall::Correct {
+                spec,
+                text,
+                correction,
+            } => OrchCall::Correct {
+                spec,
+                text: f(text),
+                correction: f(correction),
+            },
+            OrchCall::Raise { tier, reason } => OrchCall::Raise {
+                tier,
+                reason: f(reason),
+            },
+            OrchCall::Finish { summary } => OrchCall::Finish {
+                summary: f(summary),
+            },
+            other
+            @ (OrchCall::Wait { .. } | OrchCall::Collect { .. } | OrchCall::Cancel { .. }) => other,
+        }
+    }
+
     /// The tool's name, as the registry offers it.
     pub fn name(&self) -> &'static str {
         match self {
