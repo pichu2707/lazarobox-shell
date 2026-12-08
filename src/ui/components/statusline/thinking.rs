@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use ratatui::{style::Style, text::Span};
 
 use crate::{
-    core::ai::chat::{StreamPhase, streams::StreamInfo, wrap::text_width},
+    core::ai::{
+        agents::elapsed_text,
+        chat::{StreamPhase, streams::StreamInfo, wrap::text_width},
+    },
     ui::theme::LazaroboxTheme,
 };
 
@@ -44,16 +47,6 @@ pub fn scanner_start(frame: usize) -> usize {
         step
     } else {
         2 * reach - step
-    }
-}
-
-/// `Ns` below a minute, `MmSSs` from a minute.
-pub fn elapsed_text(elapsed: Duration) -> String {
-    let secs = elapsed.as_secs();
-    if secs < 60 {
-        format!("{secs}s")
-    } else {
-        format!("{}m{:02}s", secs / 60, secs % 60)
     }
 }
 

@@ -211,7 +211,7 @@ pub fn fit_line(row: &AgentRow, now: Instant, width: usize) -> String {
         }
         let keep = have.saturating_sub(over).max(1);
         *part = cut(part, keep);
-        over -= have - cols(part);
+        over = over.saturating_sub(have.saturating_sub(cols(part)));
     }
     let mut line = head;
     for part in parts.iter().filter(|p| !p.is_empty()) {
@@ -240,7 +240,8 @@ pub struct AgentClock {
 impl AgentClock {
     /// Takes the states as they are `now`: a new key or a changed state is
     /// stamped and reported once, an unchanged one keeps its stamp, a key
-    /// that is no longer listed is forgotten. A stamp never moves back.
+    /// that is no longer listed is forgotten. A changed state is stamped `now`, or keeps
+    /// the previous stamp when `now` is earlier than it.
     pub fn observe(&mut self, states: &[(AgentKey, AgentState)], now: Instant) -> Vec<Transition> {
         self.seen
             .retain(|key, _| states.iter().any(|(k, _)| k == key));

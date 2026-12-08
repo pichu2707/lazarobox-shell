@@ -1468,4 +1468,57 @@ mod agent_snapshot {
         assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Working));
         assert!(!format!("{:?}", c.agent_snapshot(PANE)).contains("secret-token"));
     }
+
+    #[test]
+    fn snapshot_alert_of_another_run_does_not_wait_the_chat() {
+        let mut c = with_run(&[worker_row(1, 1, WorkerStatus::Running)]);
+        c.set_orch_alert(Some(OrchAlert {
+            run: RunId(9),
+            worker: WorkerId(1),
+            class: ErrorClass::RateLimit,
+            text: String::new(),
+        }));
+        assert_eq!(state_of(&c, AgentKey::Chat(PANE)), Some(AgentState::Idle));
+        assert_eq!(state_of(&c, worker_key(1, 1)), Some(AgentState::Working));
+    }
+
+    #[test]
+    fn snapshot_alert_of_an_ended_worker_does_not_wait_the_chat() {
+        let mut c = with_run(&[worker_row(1, 1, WorkerStatus::Failed)]);
+        c.set_orch_alert(Some(OrchAlert {
+            run: RunId(1),
+            worker: WorkerId(1),
+            class: ErrorClass::RateLimit,
+            text: String::new(),
+        }));
+        assert_eq!(state_of(&c, AgentKey::Chat(PANE)), Some(AgentState::Idle));
+    }
+
+    #[test]
+    fn snapshot_idle_engine_and_model_come_from_one_place() {
+        let mut c = chat();
+        c.request_engine = "ollama".into();
+        c.request_model = String::new();
+        c.fill = Some(ContextFill {
+            fill: budget::Fill {
+                used: 1,
+                capacity: 10,
+            },
+            engine: "gemini".into(),
+            model: Some("flash".into()),
+        });
+        let snap = c.agent_snapshot(PANE);
+        assert_eq!(
+            (snap[0].engine.as_str(), snap[0].model.as_deref()),
+            ("gemini", Some("flash"))
+        );
+    }
+
+    #[test]
+    fn snapshot_new_turn_clears_the_failure() {
+        let mut c = chat();
+        c.set_turn_failure(Some("boom".into()));
+        let _ = sent(&mut c, "again");
+        assert_eq!(c.turn_failure(), None);
+    }
 }

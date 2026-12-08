@@ -1110,7 +1110,6 @@ impl ChatState {
         self.drop_orch_alert();
     }
 
-    /// The selected worker row.
     /// The agents of this pane for the overview: the chat itself, then the
     /// workers of the pane's live run, in the order of the transcript. Reads
     /// state and nothing else; a snapshot holds no message and no text of an
@@ -1125,7 +1124,22 @@ impl ChatState {
             .approvals()
             .pending()
             .is_some_and(|a| a.ask().worker().is_none());
-        let chat_state = if own_ask || alert.is_some() {
+        // An alert waits the chat only while its worker, of the pane's run,
+        // is still queued or running: as its worker row does.
+        let alert_waits = || {
+            alert.is_some_and(|a| {
+                self.orch_run == Some(a.run)
+                    && self.entries.iter().any(|entry| {
+                        matches!(entry, Entry::Worker(row)
+                        if (row.run, row.id) == (a.run, a.worker)
+                            && matches!(
+                                row.status,
+                                WorkerStatus::Queued | WorkerStatus::Running
+                            ))
+                    })
+            })
+        };
+        let chat_state = if own_ask || alert_waits() {
             AgentState::Waiting
         } else if self.phase != Phase::Idle {
             AgentState::Working
@@ -1134,12 +1148,16 @@ impl ChatState {
         } else {
             AgentState::Idle
         };
+        // One source for the pair, never a mix: the request in flight when it
+        // names engine and model; else the last request's fill (it can be one
+        // turn stale once idle, the request is cleared when a turn ends);
+        // else the engine alone, with no model.
         let (engine, model) = match (self.request_engine.as_str(), &self.fill) {
-            ("", Some(fill)) => (fill.engine.clone(), fill.model.clone()),
-            (engine, _) => (
-                engine.to_owned(),
-                (!self.request_model.is_empty()).then(|| self.request_model.clone()),
-            ),
+            (engine, _) if !engine.is_empty() && !self.request_model.is_empty() => {
+                (engine.to_owned(), Some(self.request_model.clone()))
+            }
+            (_, Some(fill)) => (fill.engine.clone(), fill.model.clone()),
+            (engine, None) => (engine.to_owned(), None),
         };
         let mut snaps = vec![AgentSnap {
             key: AgentKey::Chat(pane),
@@ -1183,6 +1201,7 @@ impl ChatState {
         snaps
     }
 
+    /// The selected worker row.
     pub fn selected_worker(&self) -> Option<WorkerId> {
         self.selected
     }
@@ -2195,6 +2214,7 @@ impl ChatState {
         self.clock_reset();
         self.request_model = model.clone().unwrap_or_default();
         self.request_engine = engine.clone();
+        self.turn_failure = None;
         self.generation += 1;
         self.scroll = Scroll::Follow;
         self.told_sent.clone_from(&told);

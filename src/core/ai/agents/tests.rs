@@ -318,3 +318,23 @@ fn fit_sanitizes_text() {
         "{line:?}"
     );
 }
+
+#[test]
+fn fit_wide_chars_cut_mid_char_never_panics_or_overflows() {
+    // Wide chars make a cut narrower than asked; the line still fits.
+    let folder = "/home/me/プロジェクト/あいうえお/かきくけこ";
+    let model = "aあbいcうdえeお-モデル";
+    for engine in ["ollama", "あいうえおかきくけこさしすせそ"] {
+        for cols in 20..120 {
+            let (mut r, now) = long_row(AgentState::Working, model, folder);
+            r.snap.engine = engine.into();
+            let line = fit_line(&r, now, cols);
+            assert!(width(&line) <= cols, "{cols}: {line}");
+        }
+    }
+    // The folder alone is cut when that suffices: model and engine stay.
+    let (r, now) = long_row(AgentState::Working, model, folder);
+    let head_and_parts = width(&fit_line(&r, now, 1000));
+    let line = fit_line(&r, now, head_and_parts - 3);
+    assert!(line.contains("ollama") && line.contains(model), "{line}");
+}
