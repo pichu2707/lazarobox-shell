@@ -10,7 +10,7 @@ use crate::core::ai::{
     agents::{AgentKey, AgentState},
     chat::{
         approval::{ApprovalAsk, Origin, Reply},
-        engine::Decision,
+        engine::{CallId, Decision},
     },
     orchestra::{WorkerId, WorkerKey, worker::WorkerStatus},
 };
@@ -535,7 +535,13 @@ fn chat_mut(a: &mut App) -> &mut ChatState {
 
 /// What the renderer does before a key: it reads the rows and notes the ask.
 fn draw(a: &App) {
-    assert!(a.agents_view().is_some(), "the panel is open");
+    draw_in(a, 80, 25);
+}
+
+/// The same, on a terminal of `cols` by `rows`.
+fn draw_in(a: &App, cols: u16, rows: u16) {
+    let area = ratatui::layout::Rect::new(0, 0, cols, rows);
+    assert!(a.agents_view(area).is_some(), "the panel is open");
 }
 
 /// A live chat with `ask` announced and armed, the panel open and drawn.
@@ -612,10 +618,14 @@ fn y_on_non_waiting_notice() {
 
 #[test]
 fn full_view_refuses_y_and_n() {
-    let (mut a, turn) = live();
-    announce(&mut a, turn, 1, read("note.txt"));
-    let id = chat_mut(&mut a).approvals().pending().unwrap().id();
-    assert!(chat_mut(&mut a).approvals_mut().flag_full_view(id));
+    let (mut a, _) = live();
+    let ask = ApprovalAsk::Panes {
+        text: "pane 1: sh".into(),
+    };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Tool)
+        .unwrap();
     a.open_agents();
     draw(&a);
     for c in ['y', 'n'] {
@@ -779,9 +789,11 @@ fn jump_then_answer_in_chat() {
 #[test]
 fn notices_hold_no_content() {
     let (mut a, turn) = live();
-    announce(&mut a, turn, 1, read("secret-token.txt"));
-    let id = chat_mut(&mut a).approvals().pending().unwrap().id();
-    chat_mut(&mut a).approvals_mut().flag_full_view(id);
+    let why = Some("contains restored personal data".to_owned());
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request_call(read("secret-token.txt"), turn, CallId(1), why)
+        .unwrap();
     a.open_agents();
     draw(&a);
     tap_char(&mut a, 'y');
@@ -801,4 +813,178 @@ fn the_ask_summary_is_the_chat_prompt_on_one_line() {
         format!("{} \u{b7} {}", prompt.target, prompt.command)
     );
     assert!(!summary.contains('\n'));
+}
+
+fn long_read() -> ApprovalAsk {
+    read(&format!("{}/note.txt", "a-long-folder/".repeat(4)))
+}
+
+#[test]
+fn a_command_longer_than_the_ask_line_is_refused() {
+    let (mut a, _) = live();
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(long_read(), Origin::Block)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    for c in ['y', 'n'] {
+        assert_eq!(tap_char(&mut a, c), vec![], "{c}");
+        assert_eq!(notice(&a), IN_CHAT);
+        assert!(pending(&a).is_some(), "{c} leaves it pending");
+    }
+    // The same ask on a wide terminal fits the line and is answered.
+    draw_in(&a, 200, 25);
+    tap_char(&mut a, 'n');
+    assert_eq!(pending(&a), None, "it was answered");
+}
+
+#[test]
+fn the_summary_of_a_row_that_does_not_fit_marks_it_full_view() {
+    let (mut a, _) = live();
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(long_read(), Origin::Block)
+        .unwrap();
+    a.open_agents();
+    let area = ratatui::layout::Rect::new(0, 0, 80, 25);
+    let (rows, at) = a.agents_view(area).unwrap();
+    assert!(rows[at.unwrap()].snap.ask.unwrap().full_view);
+}
+
+#[test]
+fn a_panes_ask_is_refused() {
+    let (mut a, _) = live();
+    let ask = ApprovalAsk::Panes { text: "x".into() };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Tool)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    assert_eq!(tap_char(&mut a, 'y'), vec![]);
+    assert_eq!(notice(&a), IN_CHAT);
+    assert!(pending(&a).is_some());
+}
+
+#[test]
+fn y_is_refused_when_the_ask_line_is_not_drawn() {
+    for rows in [2, 3, 4] {
+        let (mut a, _) = live();
+        chat_mut(&mut a)
+            .approvals_mut()
+            .request(read("note.txt"), Origin::Block)
+            .unwrap();
+        a.open_agents();
+        draw_in(&a, 80, rows);
+        assert_eq!(tap_char(&mut a, 'y'), vec![], "{rows} rows");
+        assert_eq!(notice(&a), IN_CHAT, "{rows} rows");
+        assert!(pending(&a).is_some(), "{rows} rows");
+    }
+}
+
+#[test]
+fn no_summary_is_a_blind_answer() {
+    let (mut a, _) = live();
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(read("note.txt"), Origin::Block)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    let mut row = a.agent_rows()[0].clone();
+    row.summary = None;
+    assert!(!row.snap.ask.unwrap().full_view);
+    assert_eq!(a.answer_refusal(&row), Some(IN_CHAT));
+}
+
+#[test]
+fn a_prompt_with_a_reason_is_refused() {
+    let (mut a, turn) = live();
+    let why = Some("contains restored personal data".to_owned());
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request_call(read("note.txt"), turn, CallId(1), why)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    assert_eq!(tap_char(&mut a, 'y'), vec![]);
+    assert_eq!(notice(&a), IN_CHAT);
+}
+
+#[test]
+fn an_ask_that_changed_after_the_draw_is_refused() {
+    let (mut a, _) = running();
+    a.update(event(row(RUN, 1, WorkerStatus::Running)));
+    let own = chat_mut(&mut a)
+        .approvals_mut()
+        .request(read("a.txt"), Origin::Block)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    // A worker ask queues behind it: the prompt now says "(1 waiting)".
+    let ask = ApprovalAsk::WorkerRead {
+        path: "b.txt".into(),
+        label: "worker".into(),
+        worker: WorkerKey {
+            run: RUN,
+            worker: WorkerId(1),
+        },
+        reach: crate::core::ai::chat::approval::Reach::Other,
+        cloud: false,
+    };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request_call(ask, 1, CallId(2), None)
+        .unwrap();
+    assert_eq!(tap_char(&mut a, 'y'), vec![]);
+    assert!(notice(&a).contains("changed"), "{}", notice(&a));
+    assert_eq!(chat_mut(&mut a).approvals().pending().unwrap().id(), own);
+}
+
+#[test]
+fn a_run_ask_of_a_chat_in_another_tab_is_refused() {
+    let mut a = two_tabs();
+    let ask = ApprovalAsk::Run {
+        command: "ls".into(),
+    };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Block)
+        .unwrap();
+    a.open_agents();
+    draw(&a);
+    assert_eq!(a.agent_rows()[0].snap.key, AgentKey::Chat(chat_id()));
+    assert_eq!(tap_char(&mut a, 'y'), vec![]);
+    assert_eq!(notice(&a), IN_CHAT);
+    assert!(chat_mut(&mut a).approvals().pending().is_some());
+}
+
+#[test]
+fn a_tab_in_the_summary_is_a_space() {
+    let (mut a, _) = live();
+    let ask = ApprovalAsk::Run {
+        command: "a\tb".into(),
+    };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Block)
+        .unwrap();
+    a.open_agents();
+    let summary = a.agent_rows()[0].summary.clone().expect("a summary");
+    assert!(summary.ends_with("a b"), "{summary:?}");
+}
+
+#[test]
+fn a_multi_line_summary_is_full_view() {
+    let (mut a, _) = live();
+    let ask = ApprovalAsk::Run {
+        command: "a\nb".into(),
+    };
+    chat_mut(&mut a)
+        .approvals_mut()
+        .request(ask, Origin::Block)
+        .unwrap();
+    a.open_agents();
+    assert!(a.agent_rows()[0].snap.ask.unwrap().full_view);
 }

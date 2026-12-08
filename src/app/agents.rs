@@ -38,7 +38,17 @@ pub(super) struct AgentPanel {
     at: usize,
     /// The ask the last frame showed for the selected row: `y` and `n` act
     /// only on that one.
-    drawn: std::cell::Cell<Option<(PaneId, u64)>>,
+    drawn: std::cell::RefCell<Option<Drawn>>,
+}
+
+/// The ask a frame showed under the selected row.
+struct Drawn {
+    pane: PaneId,
+    id: u64,
+    /// The line as it was drawn: a key answers only the same text.
+    summary: String,
+    /// Whether the whole line was on screen.
+    whole: bool,
 }
 
 impl AgentPanel {
@@ -88,9 +98,14 @@ impl App {
                     if let (Some(ask), Some(prompt)) = (snap.ask.as_mut(), &prompt)
                         && Some(ask.id) == pending
                     {
-                        ask.full_view |= prompt.notice.is_some() || prompt.why.is_some();
-                        summary = Some(format!("{} \u{b7} {}", prompt.target, prompt.command));
-                        summary = summary.map(|line| line.replace(['\n', '\r'], " "));
+                        let raw = format!("{} \u{b7} {}", prompt.target, prompt.command);
+                        let line = raw.replace(['\n', '\r', '\t'], " ");
+                        ask.full_view |= prompt.notice.is_some()
+                            || prompt.why.is_some()
+                            || raw.contains(['\n', '\r'])
+                            || line.chars().any(char::is_control)
+                            || self.run_leaves_the_tab(pane, chat);
+                        summary = Some(line);
                     }
                     rows.push(AgentRow {
                         since: self.agent_clock.since(snap.key),
@@ -104,6 +119,22 @@ impl App {
         }
         agents::order(&mut rows);
         rows
+    }
+
+    /// Whether the pending ask of `chat` is a command whose target is not a
+    /// shell of the shown tab: `y` would say the target is gone.
+    fn run_leaves_the_tab(&self, pane: PaneId, chat: &ChatState) -> bool {
+        let is_run = (chat.approvals().pending()).is_some_and(|approval| {
+            matches!(
+                approval.ask(),
+                crate::core::ai::chat::approval::ApprovalAsk::Run { .. }
+            )
+        });
+        let in_tab = (self.tab().tree.leaves().contains(&pane))
+            && chat
+                .run_target()
+                .is_some_and(|target| self.shell_panes_in(self.tab()).contains(&target));
+        is_run && !in_tab
     }
 
     /// The state of every agent and nothing else: the lean read of the clock.
@@ -130,27 +161,43 @@ impl App {
     }
 
     /// The rows and the selected one while the panel is open, for the renderer.
-    pub fn agents_view(&self) -> Option<(Vec<AgentRow>, Option<usize>)> {
+    /// `area` is what the popup is drawn in: the ask is noted as answerable
+    /// only if its whole line is drawn there.
+    pub fn agents_view(
+        &self,
+        area: ratatui::layout::Rect,
+    ) -> Option<(Vec<AgentRow>, Option<usize>)> {
         let panel = self
             .agents
             .as_ref()
             .filter(|_| self.input == InputMode::Agents)?;
-        let rows = self.agent_rows();
+        let mut rows = self.agent_rows();
         let at = panel.index(&rows);
-        let ask = at.and_then(|at| {
-            rows[at]
-                .snap
-                .ask
-                .map(|ask| (rows[at].snap.key.pane(), ask.id))
+        let count = rows.len();
+        let drawn = at.and_then(|at| {
+            let row = &mut rows[at];
+            let ask = row.snap.ask.as_mut()?;
+            let summary = row.summary.clone().unwrap_or_default();
+            let whole = !ask.full_view
+                && row.summary.is_some()
+                && agents::ask_fits(area.width, area.height, count, &summary);
+            ask.full_view |= !whole;
+            Some(Drawn {
+                pane: row.snap.key.pane(),
+                id: ask.id,
+                summary,
+                whole,
+            })
         });
-        panel.drawn.set(ask);
+        *panel.drawn.borrow_mut() = drawn;
         Some((rows, at))
     }
 
     /// The selected row of the open panel.
     #[cfg(test)]
     pub(super) fn agents_selected(&self) -> Option<usize> {
-        self.agents_view()?.1
+        self.agents_view(ratatui::layout::Rect::new(0, 0, 80, 25))?
+            .1
     }
 
     /// Opens the panel with the first row selected.
@@ -159,7 +206,7 @@ impl App {
         self.agents = Some(AgentPanel {
             selected: first,
             at: 0,
-            drawn: std::cell::Cell::default(),
+            drawn: std::cell::RefCell::default(),
         });
         self.input = InputMode::Agents;
         self.dirty = true;
@@ -242,7 +289,7 @@ impl App {
     }
 
     /// Why the panel does not answer for `row`, or `None` when it may.
-    fn answer_refusal(&self, row: &AgentRow) -> Option<&'static str> {
+    pub(super) fn answer_refusal(&self, row: &AgentRow) -> Option<&'static str> {
         let pane = row.snap.key.pane();
         if row.snap.state != AgentState::Waiting {
             return Some(NOT_WAITING);
@@ -259,8 +306,20 @@ impl App {
             let queued = approvals.queued().any(|queued| queued.id() == ask.id);
             return Some(if queued { QUEUED } else { CHANGED });
         }
-        if self.agents.as_ref()?.drawn.get() != Some((pane, ask.id)) {
+        // Never a blind answer, whatever kind of ask it is.
+        let Some(summary) = row.summary.as_deref() else {
+            return Some(ANSWER_IN_CHAT);
+        };
+        let panel = self.agents.as_ref()?;
+        let drawn = panel.drawn.borrow();
+        let Some(drawn) = drawn
+            .as_ref()
+            .filter(|d| d.pane == pane && d.id == ask.id && d.summary == summary)
+        else {
             return Some(CHANGED);
+        };
+        if !drawn.whole {
+            return Some(ANSWER_IN_CHAT);
         }
         (!self.approval_armed(pane)).then_some(super::run::JUST_OPENED)
     }
@@ -368,7 +427,7 @@ mod tests {
         let mut panel = AgentPanel {
             selected: Some(rows[3].snap.key),
             at: 3,
-            drawn: std::cell::Cell::default(),
+            drawn: std::cell::RefCell::default(),
         };
         let moved = [
             rows[3].clone(),

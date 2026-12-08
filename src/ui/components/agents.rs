@@ -10,14 +10,14 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Widget},
 };
 
-use crate::core::ai::agents::{AgentRow, fit_line};
+use crate::core::ai::agents::{AgentRow, POPUP_MAX_WIDTH, ask_fits, ask_room, fit_line};
 use crate::ui::theme::LazaroboxTheme;
 
-const MAX_WIDTH: u16 = 160;
+const MAX_WIDTH: u16 = POPUP_MAX_WIDTH;
 const EMPTY: &str = "No agents yet. Esc closes this panel";
 const HINT: &str = "Up/Down or j/k select · Enter go there · Esc close";
 const HINT_ANSWER: &str = "Up/Down select · y approve · n deny · Enter go there · Esc close";
-const HINT_FULL: &str = "Up/Down select · Enter go there: y/n need the full view · Esc close";
+const HINT_FULL: &str = "Up/Down select · Enter go there: answer in its chat · Esc close";
 
 pub struct AgentsPopup<'a> {
     rows: &'a [AgentRow],
@@ -78,7 +78,8 @@ impl Widget for AgentsPopup<'_> {
             buf.set_stringn(inner.x, inner.y, EMPTY, room, base);
         }
         // The ask line takes a line under the selected row when there is room.
-        let extra = usize::from(ask_line.is_some() && body > 1);
+        let room_for_ask = ask_room(area.width, area.height, self.rows.len()).is_some();
+        let extra = usize::from(ask_line.is_some() && room_for_ask);
         let selected = self.selected.unwrap_or(0);
         let rows_room = body - extra;
         let first = (selected + 1).saturating_sub(rows_room);
@@ -101,8 +102,10 @@ impl Widget for AgentsPopup<'_> {
         }
         if hint == 1 {
             let y = inner.y + inner.height - 1;
+            let whole =
+                ask_line.is_some_and(|ask| ask_fits(area.width, area.height, self.rows.len(), ask));
             let text = match chosen.and_then(|row| row.snap.ask) {
-                Some(ask) if ask.full_view => HINT_FULL,
+                Some(ask) if ask.full_view || !whole => HINT_FULL,
                 Some(_) => HINT_ANSWER,
                 None => HINT,
             };
@@ -238,8 +241,21 @@ mod tests {
         let shown = drawn(&asking(true), Some(0), (80, 24));
         assert!(shown.contains("cargo test"), "{shown}");
         assert!(!shown.contains("y approve"), "{shown}");
-        assert!(shown.contains("full view"), "{shown}");
+        assert!(shown.contains("answer in its chat"), "{shown}");
         insta::assert_snapshot!(shown);
+    }
+
+    #[test]
+    fn y_approve_is_never_hinted_when_the_ask_line_is_not_shown() {
+        for height in [2, 3, 4] {
+            let shown = drawn(&asking(false), Some(0), (80, height));
+            assert!(!shown.contains("y approve"), "{height}:\n{shown}");
+        }
+        let mut long = asking(false);
+        long[0].summary = Some("x".repeat(90));
+        let shown = drawn(&long, Some(0), (80, 24));
+        assert!(!shown.contains("y approve"), "{shown}");
+        assert!(shown.contains("answer in its chat"), "{shown}");
     }
 
     #[test]

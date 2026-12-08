@@ -15,5 +15,5 @@ expression: shown
 │  run in pane 1 (~/dev) · cargo test                                          │
 │  working   t1 p2 w2 1m15s ollama llama3.1:70b-instruct-q4_K_M /home/someone/…│
 │  idle      t2 p4 1m15s ollama llama3.1:70b-instruct-q4_K_M /home/someone/pro…│
-│Up/Down select · Enter go there: y/n need the full view · Esc close           │
+│Up/Down select · Enter go there: answer in its chat · Esc close               │
 └──────────────────────────────────────────────────────────────────────────────┘
