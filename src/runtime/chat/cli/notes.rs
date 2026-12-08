@@ -20,7 +20,10 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::ChildStdin};
 
 use super::super::ollama::{NOTES, Notes, unsent_part};
-use crate::core::ai::{chat::claude::user_line, guard::mask_text};
+use crate::core::ai::{
+    chat::claude::user_line,
+    guard::{self, SessionGuard, mask_text},
+};
 
 /// How often a turn looks for a new queued note.
 const POLL: Duration = Duration::from_millis(100);
@@ -29,6 +32,8 @@ const POLL: Duration = Duration::from_millis(100);
 pub(super) struct Live {
     /// The conversation, the first user message: its echo is not a note.
     prompt: Vec<u8>,
+    /// The pane's vault, taken where the turn runs: the stdin writer may not.
+    guard: SessionGuard,
     state: Mutex<State>,
 }
 
@@ -47,6 +52,8 @@ struct State {
     unsaid: Vec<String>,
     /// Secrets masked in notes written since the turn last asked.
     masked: usize,
+    /// Personal data items replaced in them.
+    personal: usize,
 }
 
 impl Live {
@@ -54,6 +61,7 @@ impl Live {
     pub(super) fn new(prompt: &[u8]) -> Self {
         Self {
             prompt: prompt.to_vec(),
+            guard: crate::runtime::chat::note_guard(),
             state: Mutex::default(),
         }
     }
@@ -83,9 +91,14 @@ impl Live {
         self.state().pausing = pausing;
     }
 
-    /// The secrets masked in the notes written since the last call.
-    pub(super) fn masked(&self) -> usize {
-        std::mem::take(&mut self.state().masked)
+    /// The secrets masked and the personal data items replaced in the notes
+    /// written since the last call.
+    pub(super) fn masked(&self) -> (usize, usize) {
+        let mut state = self.state();
+        (
+            std::mem::take(&mut state.masked),
+            std::mem::take(&mut state.personal),
+        )
     }
 
     /// At a pause, the queued text claude has not had: the app's queue still
@@ -100,8 +113,9 @@ impl Live {
         let note = unsent_part(&queued, state.written.get(seen..).unwrap_or_default())?;
         state.written.push(note.clone());
         // E3: a CLI engine is a cloud one, so claude gets the masked text.
-        let (sendable, secrets) = mask_text(&note, true);
-        state.masked += secrets;
+        let (sendable, report) = mask_text(&note, true, &mut guard::open(&self.guard));
+        state.masked += report.secrets;
+        state.personal += report.personal;
         Some(sendable)
     }
 
@@ -114,7 +128,7 @@ impl Live {
         }
         // claude echoes the masked text; the app is told the user's own.
         if let Some(note) = state.written.get(state.taken).cloned()
-            && mask_text(&note, true).0 == text
+            && mask_text(&note, true, &mut guard::open(&self.guard)).0 == text
         {
             state.taken += 1;
             state.unsaid.push(note);

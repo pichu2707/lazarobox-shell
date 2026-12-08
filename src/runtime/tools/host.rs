@@ -423,14 +423,15 @@ impl Dispatch for TurnDispatch {
             // E2: the row the user sees keeps the original; the model gets
             // the masked text, and the turn's notice counts what changed.
             if scope.cloud() {
-                let (text, secrets) = guard::mask_text(&out.text, true);
+                let (text, report) =
+                    guard::mask_text(&out.text, true, &mut guard::open(&scope.guard));
                 out.text = text;
-                if secrets > 0 {
+                if report.secrets + report.personal > 0 {
                     let _ = scope
                         .events
                         .send(StreamEvent::Masked {
-                            secrets,
-                            personal: 0,
+                            secrets: report.secrets,
+                            personal: report.personal,
                         })
                         .await;
                 }

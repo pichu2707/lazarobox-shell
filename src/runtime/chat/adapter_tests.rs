@@ -914,3 +914,54 @@ async fn a_summary_run_on_a_cloud_engine_carries_no_secret() {
     run(server.port, request).await;
     assert!(!sent_text(&server).contains("AAAAAAAA"));
 }
+
+// Chat guardrails (#911, S4): personal data on a cloud turn, end to end. -----
+
+fn personal_of(events: &[StreamEvent]) -> usize {
+    masked_of(events).iter().map(|(_, personal)| personal).sum()
+}
+
+// A resumed session holds the originals: the new vault numbers them again in
+// the order they first appear, and a local turn would send them untouched.
+#[tokio::test]
+async fn a_resumed_session_is_numbered_again_by_first_appearance_on_a_cloud_turn() {
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let mut req = request("gpt-oss:120b-cloud");
+    req.messages[0].content = "write to bob@example.com".into();
+    req.messages[1].content = "sent to bob@example.com".into();
+    req.messages[2].content = "and ana@example.com, then bob@example.com".into();
+    let events = run(server.port, req).await;
+    let (_, json) = server.request(0);
+    let sent: Vec<&str> = json["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["content"].as_str())
+        .collect();
+    assert_eq!(
+        sent[1..],
+        [
+            "write to [EMAIL_1]",
+            "sent to [EMAIL_1]",
+            "and [EMAIL_2], then [EMAIL_1]"
+        ]
+    );
+    assert_eq!(personal_of(&events), 2);
+}
+
+// The answer names `[EMAIL_1]` split across deltas: the app gets the real
+// address, once, and the notice says one item was replaced.
+#[tokio::test]
+async fn a_placeholder_split_across_deltas_shows_the_real_email_on_a_cloud_turn() {
+    let body = concat!(
+        "{\"message\":{\"content\":\"write to [EMA\"},\"done\":false}\n",
+        "{\"message\":{\"content\":\"IL_1] now\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+    );
+    let server = Recorder::start(reply(body)).await;
+    let mut req = request("gpt-oss:120b-cloud");
+    req.messages[2].content = "mail ana@example.com".into();
+    let events = run(server.port, req).await;
+    assert!(!sent_text(&server).contains("example.com"));
+    assert_eq!(text(&events, answer), "write to ana@example.com now");
+    assert_eq!(masked_of(&events), [(0, 1)]);
+}

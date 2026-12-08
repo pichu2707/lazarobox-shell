@@ -4931,6 +4931,36 @@ cat > "$REC/after""#
 }
 
 #[tokio::test]
+async fn an_email_in_a_note_is_written_as_a_placeholder_and_said_taken_as_written() {
+    let lab = lab();
+    lab.claude(&format!(
+        r#"{ECHO}
+IFS= read -r first; echo_user "$first"
+{TOOL_START}
+IFS= read -r note; printf '%s\n' "$note" > "$REC/note"
+{TOOL_RESULT}
+echo_user "$note"
+{ANSWER_OK}
+{RESULT_OK}
+cat > "$REC/after""#
+    ));
+    let mail = "mail ana@example.com";
+    let events = run_with_note(&wired_env(&lab), claude_notes_job(&lab), Some(mail)).await;
+    assert_eq!(lab.recorded("note"), line_of(&user_line("mail [EMAIL_1]")));
+    assert!(
+        events.contains(&StreamEvent::NoteTaken(mail.into())),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&StreamEvent::Masked {
+            secrets: 0,
+            personal: 1
+        }),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_note_taken_back_before_claudes_pause_is_never_written() {
     let lab = lab();
     lab.claude(&format!(

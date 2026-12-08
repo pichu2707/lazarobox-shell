@@ -589,6 +589,13 @@ fn turn_guard(cloud: bool) -> SessionGuard {
     found.unwrap_or_default()
 }
 
+/// The guard of the running turn for a queued note (E3), which a CLI engine's
+/// stdin writer may run outside it: without one, a throwaway vault, so the
+/// note still leaves masked.
+pub(crate) fn note_guard() -> SessionGuard {
+    GUARD.try_with(Arc::clone).unwrap_or_default()
+}
+
 /// The adapter future of a turn inside the task-locals of its tool session:
 /// the dispatch a server engine runs its tool loop on, and the count of calls
 /// waiting for the user that the adapter's timers read, and the guard of the
