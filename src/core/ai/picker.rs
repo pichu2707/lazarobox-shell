@@ -739,7 +739,8 @@ pub const NOT_RECOMMENDED: &str = "not recommended";
 pub const NOT_IN_LIST: &str = "not in your account's list";
 
 /// The label of a task row with its detection marks. An assigned engine
-/// that is not available gets ` (not detected)` and no model mark; a model
+/// that is not available gets ` (not detected)`, or ` (not running)` when it
+/// is installed but stopped, and no model mark; a model
 /// of an available server that is not detected gets ` · download required`.
 /// CLI assignments never get a model mark, and nothing is marked before the
 /// first detection result. The `not recommended` mark follows the effective
@@ -811,9 +812,14 @@ fn detected_label(config: &AiConfig, task: Task, detection: Option<&Detection>) 
         .iter()
         .find(|s| s.id == id && s.status == Status::Available)
     else {
+        // Installed but stopped is not "not detected": it can be started.
+        let mark = match has_status(Some(detection), id, Status::NotRunning) {
+            true => "not running",
+            false => "not detected",
+        };
         return match model {
-            Some(model) => format!("{id} (not detected) › {model}"),
-            None => format!("{id} (not detected)"),
+            Some(model) => format!("{id} ({mark}) › {model}"),
+            None => format!("{id} ({mark})"),
         };
     };
     let is_server = CATALOG
