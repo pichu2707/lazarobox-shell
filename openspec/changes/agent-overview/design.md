@@ -10,8 +10,8 @@ Pure core (`core/ai/agents.rs`) owns row types, state mapping, ordering, the per
 |---|---|---|---|
 | Where state lives | App field `agents: Option<AgentPanel>` (selection keyed by `AgentKey`), rows rebuilt per frame | Cached `Vec<AgentRow>` | Spec: no stale rows; a key-based selection survives reorders |
 | Elapsed time | `AgentClock` in core: `observe(&[(AgentKey, AgentState)], now) -> Vec<Transition>`, fed at the end of `App::update` (except `Pty`/`Mouse`/`AnimTick`) | Stamping `Instant`s in `ChatState`/`Approvals` | `worker_row` and `Approvals::open` take no clock; one tracker also gives S3 its transitions; ended workers use `WorkerRow.elapsed` |
-| Ask summary | Snapshot holds `AskRef { id, full_view }`; the aggregator adds `summary` from `App::approval_prompt(pane)` (`target · command`, one line) | Second summary builder in core | One source of "as the chat shows it"; the prompt depends on app state (run target) |
-| Full view | `ApprovalAsk::needs_full_view()` (Batch, Commit, Screen, Folder, GithubGrant, ToolGrant, DriveGrant) OR `Approval.full_view` (generic, default false, `Approvals::flag_full_view(id)`) OR app-side `prompt.notice.is_some()` | Answering those from the panel | Those asks have their own handlers or facts that must be on screen |
+| Ask summary | Snapshot holds `AskRef { id, full_view }` (`full_view` from the ask kind); the aggregator adds `summary` from `App::approval_prompt(pane)` (`target · command`, one line) | Second summary builder in core | One source of "as the chat shows it"; the prompt depends on app state (run target) |
+| Full view | `ApprovalAsk::needs_full_view()` (Batch, Commit, Screen, Folder, GithubGrant, ToolGrant, DriveGrant, Panes) OR app-side `prompt.notice.is_some()` | Answering those from the panel | Those asks have their own handlers or facts that must be on screen |
 | y/n path | Panel calls `self.on_approval_key(pane, key, false)` after its own guards | Calling `close_approval` directly | Same arming, fit, run-target and decline rules |
 | Stale-ask guard | Renderer stores the drawn ask id in `Cell<Option<(PaneId,u64)>>`; `y`/`n` act only if the fresh pending id matches | Trust the rebuild | An event between draw and key could swap the ask |
 | No BEL | Add `bell: bool` to `Effect::Notify`; turn-end passes `true`, alerts `false`; the runtime rings and arms the late bell only when `bell` | Reusing `Effect::Notify` as-is | Today `auto` rings BEL (`rings_at_once`) and `desktop` falls back to BEL |
@@ -38,7 +38,7 @@ State mapping: own pending approval or orch alert -> waiting; `Phase::Waiting/St
 | S1 | `src/app.rs`, `src/ui/theme.rs` | `InputMode::Agents` ("AGENTS"), field, key routing and modal set, Ctrl+Space notice, `ShowAgents`, clock observe | 30 |
 | S1 | `src/app/agents.rs` | Create: open, rows, keys, jump, notices | 120 |
 | S1 | `src/ui/components/agents.rs`, `src/ui/mod.rs` | Create popup; draw after the link list | 85 |
-| S2 | `src/core/ai/chat/approval.rs` | `full_view` field, `flag_full_view`, `needs_full_view` | 30 |
+| S2 | `src/core/ai/chat/approval.rs` | `needs_full_view` (kind-derived; no settable flag, no `full_view` field) | 30 |
 | S2 | `src/core/ai/agents.rs`, `chat/mod.rs` | `AskRef` in snapshot, summary line | 30 |
 | S2 | `src/app/agents.rs`, `src/app/run.rs` | y/n guards, drawn-id check; `on_approval_key` visibility | 70 |
 | S2 | `src/ui/components/agents.rs` | ask line under selected waiting row, y/n hint | 30 |
@@ -76,10 +76,16 @@ No migration. No config keys. Each slice is one revertible PR (auto-chain, stack
 
 ## Open Questions
 
-- [ ] Spec says the snapshot carries the ask summary; the design attaches it in the aggregator. Accept or amend the spec.
-- [ ] Spec chat-notify note says the app never writes BEL; `auto` does today. The `bell` field closes this for alerts only.
-- [ ] `bell` mode sends no agent alert. Confirm with the owner.
+- [x] Spec says the snapshot carries the ask summary; the design attaches it in the aggregator. Closed: built as designed, the aggregator adds the summary from `App::approval_prompt`; the spec's snapshot requirement is read accordingly.
+- [x] Spec chat-notify note says the app never writes BEL; `auto` does today. Closed: `Effect::Notify.bell` keeps alerts BEL-free, and the spec now allows the BEL only in the owner's `bell` mode.
+- [x] `bell` mode sends no agent alert. Closed by the owner decision below: bell mode rings for alerts (built, task 4.7).
 
 ## Owner decision (2026-12-08)
 
 - In `[ai] notify = "bell"` mode, agent alerts (S3) ring the bell too, under the same grouping (one bell per grouped alert). It is the last, separable task of S3: if it complicates the slice, it may be deferred as a later improvement without blocking S3.
+
+## As built (verify drift closed)
+
+- Full view is derived from the ask kind only; there is no `Approval.full_view` field and no `Approvals::flag_full_view`. The kind list includes `Panes`.
+- Alert flush runs at the end of every observing update, not only on `MemoryTick`.
+- Urgent alerts (wait, failure) of one update are folded into one notice, deduplicated per pane and kind: one alert keeps its fixed text, several read `N agents need you`. A due group notice stays apart. This replaces the earlier "each its own notice" plan.

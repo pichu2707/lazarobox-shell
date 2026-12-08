@@ -48,11 +48,11 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 
 ## S1b: Wiring, app, popup (PR 2)
 
-- [x] 2.1 RED `src/core/ai/chat/folder_tests.rs`: `parse_agents_exact`, `parse_agents_args_refused`, `parse_double_slash_escapes`, `parse_agents_case_sensitive`.
+- [x] 2.1 RED `src/core/ai/chat/folder_tests.rs`: `parse_agents_exact`, `parse_agents_args_refused`, `parse_double_slash_escapes`, `parse_agents_case_sensitive`; app level in `src/app/app_tests/agents.rs`: `a_double_slash_agents_sends_the_message_not_the_panel`, `the_opening_is_not_stored_and_not_in_later_request_history`.
 - [x] 2.2 GREEN: `Command::Agents`/`AgentsArgs` in `chat/folder.rs`; dispatch in `src/app/chat.rs`.
 - [x] 2.3 RED `src/core/prefix.rs` tests: `prefix_a_upper_leaf_valid`, `prefix_a_lower_still_approval`, `root_hint_unchanged_80_cols`.
 - [x] 2.4 GREEN: `unhinted(act('A', "agents", ShowAgents))`.
-- [x] 2.5 RED `src/app/app_tests/agents.rs`: `open_from_composer_no_message_no_chatsend`, `open_during_stream_and_pending_approval`, `open_from_prefix_no_writepty`, `a_in_group_copy_resize_does_nothing`, `close_restores_focus`, `rows_across_tabs_and_workers`, `only_lazarobox_agents`, `rows_hold_no_content`, `empty_panel_line`, `row_disappears_on_pane_close`.
+- [x] 2.5 RED `src/app/app_tests/agents.rs`: `open_from_composer_no_message_no_chatsend`, `open_during_stream_and_pending_approval`, `open_from_prefix_no_writepty`, `ctrl_space_a_opens_the_overview_from_a_chat_showing_the_conversation_list`, `a_in_group_copy_resize_does_nothing`, `close_restores_focus`, `rows_across_tabs_and_workers`, `only_lazarobox_agents`, `rows_hold_no_content`, `empty_panel_line`, `row_disappears_on_pane_close`.
 - [x] 2.6 RED keys: `up_down_clamp_no_wrap`, `jk_act_like_arrows`, `enter_jumps_chat_other_tab`, `enter_jumps_worker_opens_transcript`, `enter_vanished_target_notice`, `held_enter_jumps_once`, `unbound_key_notice_lists_keys`, `empty_panel_keys_notice`, `ctrl_space_notice_no_prefix`, `paste_dropped`, `wheel_ignored`, `repeat_rules`, `esc_no_leak_to_terminal`, `no_config_or_store_change`.
 - [x] 2.7 GREEN: `InputMode::Agents` ("AGENTS") in `src/app.rs`, `src/ui/theme.rs`; field `agents: Option<AgentPanel>`; `ShowAgents`; clock observe at end of `App::update` (not Pty/Mouse/AnimTick); `src/app/agents.rs` (open, rows, keys, jump, notices).
 - [x] 2.8 RED/GREEN render `src/ui/components/agents.rs` (model on `link_list.rs`), draw in `src/ui/mod.rs`: insta `agents_80x24`, `agents_140x30`, `agents_tiny_1x1_to_10x2_no_panic`, `agents_empty`.
@@ -60,8 +60,8 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 
 ## S2: Answer from panel (PR 3)
 
-- [x] 3.1 RED `chat/approval.rs` tests: `full_view_default_unset`, `flag_full_view_sets`, `needs_full_view_kinds` (Batch, Commit, Screen, Folder, GithubGrant, ToolGrant, DriveGrant), `flag_does_not_change_chat_prompt` (insta).
-- [x] 3.2 GREEN: `Approval.full_view`, `Approvals::flag_full_view(id)`, `ApprovalAsk::needs_full_view()`; `AskRef { id, full_view }` in snapshot (`snapshot_ask_flag_reaches`).
+- [x] 3.1 RED `chat/approval.rs` tests: `full_view_default_unset`, `needs_full_view_kinds` (Batch, Commit, Screen, Folder, GithubGrant, ToolGrant, DriveGrant, Panes), and in `src/app/app_tests/agents.rs` `a_full_view_kind_keeps_its_chat_prompt_unchanged`.
+- [x] 3.2 GREEN: `ApprovalAsk::needs_full_view()` (kind-derived, no settable flag); `AskRef { id, full_view }` in snapshot (`snapshot_ask_flag_reaches`).
 - [x] 3.3 RED app tests: `y_approves_ordinary_armed`, `n_denies`, `not_armed_notice`, `y_on_non_waiting_notice`, `full_view_refuses_y_and_n`, `queued_behind_other_ask_notice`, `prompt_notice_refuses`, `stale_ask_changed_notice`, `held_y_answers_once`, `capital_Y_never_approves`, `s1_y_notice_answer_in_chat`, `jump_then_answer_in_chat`, `notices_hold_no_content`.
 - [x] 3.4 GREEN: y/n guards, drawn-id `Cell<Option<(PaneId,u64)>>`, `on_approval_key(pane, key, false)` visibility in `src/app/agents.rs`, `src/app/run.rs`.
 - [x] 3.5 RED/GREEN render: insta `ask_line_under_selected_waiting`, `no_yn_hint_for_full_view`; summary from `App::approval_prompt`.
@@ -73,7 +73,7 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 - [x] 4.2 GREEN: `Alert`, `alert_for(Transition)`, `alert_body`.
 - [x] 4.3 RED `AlertGroup` (injected clock): `three_finishes_one_notice_count_3`, `one_finish_single_text`, `windows_10s_apart_two_notices`, `watched_finish_not_counted`, `wait_alert_not_delayed`.
 - [x] 4.4 GREEN: `AlertGroup` (5 s); emit after observe in `src/app.rs`; flush on `MemoryTick`; `memory_waiting` counts open group (`src/app/context.rs`).
-- [x] 4.5 RED app tests: `several_alerts_one_tick_none_lost`, `redraw_open_overview_no_realert`, `alert_then_overview_agrees`.
-- [x] 4.6 RED/GREEN `Effect::Notify.bell: bool` (`src/app.rs`, `src/runtime.rs`): `turn_end_notify_bell_true`, `alert_notify_bell_false`, `runtime_rings_only_when_bell`, `auto_desktop_alert_no_bel`.
+- [x] 4.5 RED app tests: `several_alerts_one_tick_none_lost`, `urgent_alerts_of_one_update_fold_with_none_lost` (urgent alerts of one update fold into one `N agents need you` notice, deduplicated per pane and kind; a due group notice stays apart), `redraw_open_overview_no_realert`, `alert_then_overview_agrees`.
+- [x] 4.6 RED/GREEN `Effect::Notify.bell: bool` (`src/app.rs`, `src/runtime.rs`): `a_notify_effect_rings_at_once_only_in_auto_and_always_hands_off_the_send` (turn-end notice, `bell: true`), `an_approval_in_an_unwatched_chat_alerts_once` and `a_worker_failure_alerts_at_once_without_bell` (alerts, `bell: false`), `runtime_rings_only_when_bell`, `auto_desktop_alert_no_bel`.
 - [x] 4.7 (Deferrable, last) bell-mode alerts per owner decision: RED `bell_mode_agent_alert_rings`, `bell_mode_grouped_one_bell`, `off_mode_silent`; GREEN in `src/app.rs`/`runtime.rs`. If it complicates S3, defer as a follow-up change.
 - [x] 4.8 Docs: README x2 + CHANGELOG. Run fmt, clippy, test. Manual live check (`run-lazarobox` skill, stub engine). Live check partial: no scripted engine can reach an approval or a worker on this machine (ollama and llama.cpp ports 11434/8080 are taken by the owner's own servers); only the panel open path was driven. The alerts are covered by app tests.
