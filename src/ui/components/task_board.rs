@@ -204,9 +204,16 @@ impl Widget for TaskBoard<'_> {
             (parts.column.into(), parts.grid.into(), parts.footer.into());
         self.column(column, buf, base);
         let tiles = self.app.board_tiles();
-        let cells = parts.cells();
-        let pages = Pager::pages(tiles.len(), cells.len());
+        let per_page = parts.per_page();
+        let pages = Pager::pages(tiles.len(), per_page);
         let page = self.board.page(pages);
+        let shown: Vec<Tile> = tiles
+            .iter()
+            .skip(page * per_page)
+            .take(per_page)
+            .cloned()
+            .collect();
+        let cells = parts.cells(shown.len());
         let note = match (tiles.is_empty(), cells.is_empty()) {
             (true, _) => Some(NO_AGENTS),
             (false, true) => Some(TOO_SMALL),
@@ -222,12 +229,6 @@ impl Widget for TaskBoard<'_> {
                 base.fg(self.theme.text_muted),
             );
         }
-        let shown: Vec<Tile> = tiles
-            .iter()
-            .skip(page * cells.len())
-            .take(cells.len())
-            .cloned()
-            .collect();
         let live: Vec<_> = tiles.iter().map(|t| t.key.pane()).collect();
         self.board.keep_tails(&live);
         self.tiles(&cells, &shown, buf, base);
@@ -362,6 +363,15 @@ mod tests {
         TaskBoard::new(&app, &board, &theme).tiles(&[cell], &[tile], &mut buf, Style::default());
         let row: String = (0..30).map(|x| buf[(x, 1)].symbol()).collect();
         assert!(row.contains("working 1m15s"), "{row:?}");
+    }
+
+    #[test]
+    fn footer_visible_at_165x25() {
+        let rows = screen((165, 25), Some(sample()));
+        assert!(
+            rows.iter().any(|r| r.starts_with("4 tasks · 0 agents")),
+            "{rows:#?}"
+        );
     }
 
     #[test]
