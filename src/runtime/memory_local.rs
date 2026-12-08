@@ -31,9 +31,10 @@ use crate::core::{
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
         note::{LocalNote, NewNote, Origin, Unreadable},
-        port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Root},
+        port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Root, TasksReply},
     },
     layout::PaneId,
+    tasks::store::{self, Commit, ReadOnly, Store},
 };
 
 /// The most bytes read from one note file; a bigger file is unreadable.
@@ -206,6 +207,14 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
             Err(reason) => LocalReply::TrustFailed { pane, reason },
         },
+        LocalCmd::TasksLoad { pane, cwd } => LocalReply::Tasks {
+            pane,
+            reply: tasks_load(home, &cwd),
+        },
+        LocalCmd::TasksSave { pane, cwd, store } => LocalReply::Tasks {
+            pane,
+            reply: tasks_save(home, &cwd, store),
+        },
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
             Ok((removed, notice)) => LocalReply::Cleaned {
                 pane,
@@ -216,6 +225,66 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             Err(reason) => LocalReply::CleanFailed { pane, reason },
         },
     }
+}
+
+/// The tasks file, in `.lzr/` next to the notes.
+const TASKS_FILE: &str = "tasks.json";
+
+/// The tasks file of the repo of `cwd`, read: an empty store when there is none.
+fn tasks_load(home: Option<&Path>, cwd: &str) -> TasksReply {
+    let Some((root, _)) = workspace::memory_root(Path::new(cwd), home) else {
+        return TasksReply::NoRepo;
+    };
+    match read_tasks(&root.join(STORE_DIR).join(TASKS_FILE)) {
+        Ok(store) => TasksReply::Loaded(store),
+        Err(why) => TasksReply::ReadOnly(why),
+    }
+}
+
+/// The store at `path`: empty when the file is missing; a file that cannot be
+/// read whole, or that is not a valid tasks file, is `ReadOnly`.
+fn read_tasks(path: &Path) -> Result<Store, ReadOnly> {
+    match read_regular(path, store::FILE_CAP) {
+        Err(ReadError::Missing) => Ok(Store::empty()),
+        Err(_) => Err(ReadOnly::Unreadable),
+        Ok(bytes) => store::decode(&bytes),
+    }
+}
+
+/// Saves `mine` as the tasks file of the repo of `cwd`, if the file is still
+/// at the `rev` `mine` was read at. The file is read again under the lock, so
+/// two lazarobox processes never overwrite each other; an unreadable or newer
+/// file is never written.
+fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
+    let Some((root, _)) = workspace::memory_root(Path::new(cwd), home) else {
+        return TasksReply::NoRepo;
+    };
+    let lzr = root.join(STORE_DIR);
+    let file = lzr.join(TASKS_FILE);
+    let run = || -> Result<TasksReply, Failure> {
+        if fs::symlink_metadata(&lzr).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Failure::Io(".lzr is a link; refused".to_owned()));
+        }
+        let created = !lzr.exists();
+        fs::create_dir_all(&lzr).map_err(|e| failure(&e, &root))?;
+        let _lock = lock(&lzr.join("tasks.lock")).map_err(|e| failure(&e, &lzr))?;
+        let disk = match read_tasks(&file) {
+            Ok(disk) => disk,
+            Err(why) => return Ok(TasksReply::ReadOnly(why)),
+        };
+        match store::commit(disk, mine) {
+            Commit::Conflict(disk) => Ok(TasksReply::Conflict(disk)),
+            Commit::Saved(store) => {
+                write_atomic(&file, store::encode(&store).as_bytes(), 0o644)
+                    .map_err(|e| failure(&e, &lzr))?;
+                Ok(TasksReply::Saved {
+                    store,
+                    gitignore: created.then(|| gitignore::ensure(&root)),
+                })
+            }
+        }
+    };
+    run().unwrap_or_else(TasksReply::Failed)
 }
 
 /// The nonce of one load and whether it is weak: 16 bytes of `/dev/urandom`,
@@ -2544,5 +2613,161 @@ mod tests {
         }
         assert!(copy.exists(), "the copy is left alone");
         assert!(rig.notes_dir().join(format!("{id}.json")).exists());
+    }
+
+    mod tasks {
+        use super::*;
+        use crate::core::tasks::{Task, TaskId};
+
+        fn tasks_file(rig: &Rig) -> PathBuf {
+            rig.repo.join(".lzr/tasks.json")
+        }
+
+        fn load(rig: &Rig, cwd: &Path) -> TasksReply {
+            let cmd = LocalCmd::TasksLoad {
+                pane: PANE,
+                cwd: cwd.to_string_lossy().into_owned(),
+            };
+            reply(handle(Some(&rig.data), None, cmd))
+        }
+
+        fn save(rig: &Rig, cwd: &Path, store: Store) -> TasksReply {
+            let cmd = LocalCmd::TasksSave {
+                pane: PANE,
+                cwd: cwd.to_string_lossy().into_owned(),
+                store,
+            };
+            reply(handle(Some(&rig.data), None, cmd))
+        }
+
+        fn reply(reply: LocalReply) -> TasksReply {
+            match reply {
+                LocalReply::Tasks { reply, .. } => reply,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// A store at `rev` holding one task named `title`.
+        fn store(rev: u64, title: &str) -> Store {
+            let mut store = Store::empty();
+            store.rev = rev;
+            store.tasks = vec![Task::new(TaskId(1), title, 5).unwrap()];
+            store.next_id = 2;
+            store
+        }
+
+        #[test]
+        fn load_missing_is_empty() {
+            let rig = Rig::new();
+            assert_eq!(load(&rig, &rig.repo), TasksReply::Loaded(Store::empty()));
+            assert!(!rig.repo.join(".lzr").exists(), "a load never creates it");
+            let outside = tempfile::tempdir().unwrap();
+            assert_eq!(load(&rig, outside.path()), TasksReply::NoRepo);
+        }
+
+        #[test]
+        fn save_atomic_under_flock() {
+            let rig = Rig::new();
+            std::thread::scope(|scope| {
+                let results: Vec<_> = (0..4)
+                    .map(|n| {
+                        let (rig, name) = (&rig, format!("t{n}"));
+                        scope.spawn(move || save(rig, &rig.repo, store(0, &name)))
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|h| h.join().unwrap())
+                    .collect();
+                let saved = |r: &&TasksReply| matches!(r, TasksReply::Saved { .. });
+                // All four read rev 0: the lock lets exactly one write.
+                assert_eq!(results.iter().filter(saved).count(), 1, "{results:?}");
+                assert!(
+                    results
+                        .iter()
+                        .filter(|r| !saved(r))
+                        .all(|r| matches!(r, TasksReply::Conflict(s) if s.rev == 1))
+                );
+            });
+            let TasksReply::Loaded(disk) = load(&rig, &rig.repo) else {
+                panic!("the file must load");
+            };
+            assert_eq!((disk.rev, disk.tasks.len()), (1, 1));
+            let left: Vec<_> = fs::read_dir(rig.repo.join(".lzr"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.ends_with(".tmp"))
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+
+        #[test]
+        fn stale_rev_conflict() {
+            let rig = Rig::new();
+            let TasksReply::Saved { store: first, .. } = save(&rig, &rig.repo, store(0, "a"))
+            else {
+                panic!("the first save must write");
+            };
+            assert_eq!(first.rev, 1);
+            let before = fs::read(tasks_file(&rig)).unwrap();
+            assert_eq!(
+                save(&rig, &rig.repo, store(0, "b")),
+                TasksReply::Conflict(first.clone())
+            );
+            assert_eq!(fs::read(tasks_file(&rig)).unwrap(), before);
+            let next = store(1, "c");
+            assert!(
+                matches!(save(&rig, &rig.repo, next), TasksReply::Saved { store, .. } if store.rev == 2)
+            );
+        }
+
+        #[test]
+        fn gitignore_added_on_create() {
+            let rig = Rig::new();
+            let outcome = |reply| match reply {
+                TasksReply::Saved { gitignore, .. } => gitignore,
+                other => panic!("{other:?}"),
+            };
+            let first = save(&rig, &rig.repo, store(0, "a"));
+            assert_eq!(outcome(first), Some(GitignoreOutcome::Created));
+            assert_eq!(
+                fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
+                ".lzr/\n"
+            );
+            assert_eq!(outcome(save(&rig, &rig.repo, store(1, "b"))), None);
+        }
+
+        #[test]
+        fn linked_worktree_uses_main_lzr() {
+            let rig = Rig::new();
+            let wt = rig.linked_worktree();
+            assert!(matches!(
+                save(&rig, &wt.join("a"), store(0, "a")),
+                TasksReply::Saved { .. }
+            ));
+            assert!(tasks_file(&rig).exists());
+            assert!(!wt.join(".lzr").exists());
+            let TasksReply::Loaded(seen) = load(&rig, &rig.repo) else {
+                panic!("the main checkout must read it");
+            };
+            assert_eq!(seen.tasks[0].title, "a");
+        }
+
+        #[test]
+        fn broken_file_is_never_written() {
+            let rig = Rig::new();
+            fs::create_dir_all(rig.repo.join(".lzr")).unwrap();
+            fs::write(tasks_file(&rig), "<<<<<<< not json").unwrap();
+            let readonly = TasksReply::ReadOnly(ReadOnly::Unreadable);
+            assert_eq!(load(&rig, &rig.repo), readonly);
+            assert_eq!(save(&rig, &rig.repo, store(0, "a")), readonly);
+            assert_eq!(fs::read(tasks_file(&rig)).unwrap(), b"<<<<<<< not json");
+            let newer = br#"{"version":9,"tasks":[]}"#;
+            fs::write(tasks_file(&rig), newer).unwrap();
+            assert_eq!(
+                save(&rig, &rig.repo, store(0, "a")),
+                TasksReply::ReadOnly(ReadOnly::Newer)
+            );
+            assert_eq!(fs::read(tasks_file(&rig)).unwrap(), newer);
+        }
     }
 }

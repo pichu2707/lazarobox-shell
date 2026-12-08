@@ -339,6 +339,10 @@ impl App {
     /// is a system line: shown, never stored and never sent to the model. An
     /// answer for a closed pane or for the folder the chat left is dropped.
     pub(super) fn on_local_reply(&mut self, reply: &LocalReply) -> Vec<Effect> {
+        // The task board answers for itself; no chat has anything to add.
+        if matches!(reply, LocalReply::Tasks { .. }) {
+            return Vec::new();
+        }
         let id = reply.pane();
         let now = (self.wall)();
         if let LocalReply::Loaded { epoch, .. } = reply
@@ -491,7 +495,8 @@ impl App {
             | LocalReply::Trusted { .. }
             | LocalReply::TrustFailed { .. }
             | LocalReply::Cleaned { .. }
-            | LocalReply::CleanFailed { .. } => {}
+            | LocalReply::CleanFailed { .. }
+            | LocalReply::Tasks { .. } => {}
             LocalReply::NoteFailed { id: note, .. } => {
                 if let Some(view) = chat.memory_panel_mut() {
                     view.forget_deleting(note);
