@@ -74,7 +74,7 @@ REFACTOR / gate
 
 RED
 - [x] S2.1 `src/core/ai/memory/local/pii.rs` tests: `spans` returns kind and range for email, phone, IBAN, card, ID; `mask` output is byte-identical to today on the existing corpus (characterisation).
-- [x] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; normalisation (email lower-case, phone and card digits, IBAN upper-case no spaces, ID upper-case no `-`); same value same placeholder; first-seen spelling restored; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
+- [x] S2.2 `guard/vault.rs` tests: numbering per kind from 1 by first appearance; exact-spelling keys (no normalisation); same spelling same placeholder; another spelling gets its own placeholder and restores to itself; cap 4096 then `[EMAIL]` one-way label; `Debug` prints `Vault(n entries)`.
 - [x] S2.3 `guard/restore.rs` tests: `Restorer` split at every byte offset restores `[EMAIL_1]`; holds back at most 14 bytes; flushes before `ToolCall`/`Usage`/`Done`/`Error` and at end of stream; `[EMAIL_` at end stays literal; unknown `[EMAIL_9]` literal; `[REDACTED]` untouched; answer and reasoning are separate streams.
 - [x] S2.4 Runtime tests with a pre-filled vault: I1 in `run_turn` restores `Delta`, `ThinkingDelta`, `NoteTaken`, `Notice` before `app.send`; I2 in `drive` (`orchestra.rs:2478`) restores before `Held` and the ledger; the DB rows hold originals.
 - [x] S2.5 Test: a cloud turn with no `GUARD` task-local uses a throwaway vault, leaks nothing raw, and trips the `debug_assert!`.
@@ -121,11 +121,11 @@ REFACTOR / gate
 ## Slice S4: turn PII on, workers, end to end (PR 5, base main after PR 4)
 
 RED
-- [x] S4.1 Egress tests: `write to ana@example.com` becomes `write to [EMAIL_1]`; two emails numbered `_1`/`_2`; `Ana@Example.com` and `ana@example.com` share `[EMAIL_1]`; shared history prefix byte-identical across two turns; idempotent.
+- [x] S4.1 Egress tests: `write to ana@example.com` becomes `write to [EMAIL_1]`; two emails numbered `_1`/`_2`; `Ana@Example.com` after `ana@example.com` gets `[EMAIL_2]` (exact-spelling keys); shared history prefix byte-identical across two turns; idempotent.
 - [x] S4.2 Notice tests: `1 personal data item replaced before sending` / `N personal data items replaced before sending`, counting only vault entries created by this egress; none on the next turn.
 - [x] S4.3 E2/E3 tests with PII: MCP result with an email and a secret goes back as `[EMAIL_n]` and `[REDACTED]`; queued note masked.
 - [x] S4.4 Orchestra tests: goal `email ana@example.com the report` reaches the worker prompt as `[EMAIL_1]` (`orchestra.rs:2454`); a worker edit with `[EMAIL_1]` writes the real value; the chat and the worker share numbering; local worker gets the real value; ledger stores originals.
-- [x] S4.5 Resume test: a stored session with two emails resumed and sent to a cloud engine yields `[EMAIL_1]`, `[EMAIL_2]` in first-appearance order; old rows untouched, nothing reported.
+- [x] S4.5 Resume test: a stored session with two emails resumed and sent to a cloud engine yields `[EMAIL_1]`, `[EMAIL_2]` in first-appearance order; old rows untouched, nothing reported at app start (the replaced items are reported on the first cloud turn).
 - [x] S4.6 End-to-end test: `[EMAIL_1]` split across deltas shows the real email on screen and in the DB; summary and compaction results are stored restored.
 
 GREEN
