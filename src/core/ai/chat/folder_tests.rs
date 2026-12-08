@@ -508,3 +508,32 @@ fn drive_folders_follow_the_drive_read_policy() {
         Err(Refusal::NotAllowed)
     );
 }
+
+// ---- /agents (agent-overview 2.1) -------------------------------------------
+
+#[test]
+fn parse_agents_exact() {
+    assert_eq!(parse_command("/agents"), Command::Agents);
+    assert_eq!(parse_command("  /agents \n"), Command::Agents);
+}
+
+#[test]
+fn parse_agents_args_refused() {
+    assert_eq!(parse_command("/agents now"), Command::AgentsArgs);
+    assert_eq!(parse_command("/agents\tx y"), Command::AgentsArgs);
+}
+
+#[test]
+fn parse_double_slash_escapes() {
+    assert_eq!(
+        parse_command("//agents is a command"),
+        Command::Escaped("/agents is a command".to_owned())
+    );
+}
+
+#[test]
+fn parse_agents_case_sensitive() {
+    assert_eq!(parse_command("/Agents"), Command::Plain);
+    assert_eq!(parse_command("/agentss"), Command::Plain);
+    assert_eq!(parse_command("what does /agents do"), Command::Plain);
+}

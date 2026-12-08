@@ -14,7 +14,7 @@ const GATE_OFF: &str = "The orchestrator is off; enable it in the menu (Ctrl+Spa
 /// Said on a pane that is not a chat.
 const CHAT_ONLY: &str = "The worker transcript is for chat panes; open one with Ctrl+Space c";
 /// Said when another view of the chat is open.
-const VIEW_OPEN: &str = "Close this view first";
+pub(super) const VIEW_OPEN: &str = "Close this view first";
 /// Said by a key the view does not use.
 const UNUSED_KEY: &str = "Esc closes the transcript";
 /// Said by a prefix key that would replace the transcript.
