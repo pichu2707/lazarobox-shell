@@ -1284,6 +1284,8 @@ pub struct App {
     link_list: Option<LinkList>,
     /// The open task board; `input` is `Tasks` while it is `Some`.
     tasks: Option<tasks::Board>,
+    /// Boards opened so far: tells an answer of the open board from a late one.
+    board_seq: u64,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1436,6 +1438,7 @@ impl App {
             clip_link: false,
             link_list: None,
             tasks: None,
+            board_seq: 0,
             link_press: None,
             shown_link: None,
             hf_account: None,

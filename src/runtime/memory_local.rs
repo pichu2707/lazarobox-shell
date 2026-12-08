@@ -207,12 +207,19 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
             Err(reason) => LocalReply::TrustFailed { pane, reason },
         },
-        LocalCmd::TasksLoad { pane, cwd } => LocalReply::Tasks {
+        LocalCmd::TasksLoad { pane, cwd, seq } => LocalReply::Tasks {
             pane,
+            seq,
             reply: tasks_load(home, &cwd),
         },
-        LocalCmd::TasksSave { pane, cwd, store } => LocalReply::Tasks {
+        LocalCmd::TasksSave {
             pane,
+            cwd,
+            store,
+            seq,
+        } => LocalReply::Tasks {
+            pane,
+            seq,
             reply: tasks_save(home, &cwd, store),
         },
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
@@ -2668,6 +2675,7 @@ mod tests {
             let cmd = LocalCmd::TasksLoad {
                 pane: PANE,
                 cwd: cwd.to_string_lossy().into_owned(),
+                seq: 1,
             };
             reply(handle(Some(&rig.data), None, cmd))
         }
@@ -2677,6 +2685,7 @@ mod tests {
                 pane: PANE,
                 cwd: cwd.to_string_lossy().into_owned(),
                 store,
+                seq: 1,
             };
             reply(handle(Some(&rig.data), None, cmd))
         }

@@ -9,9 +9,15 @@ use ratatui::{
     widgets::{Clear, Widget},
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
 use crate::{
     app::Board,
-    core::tasks::{TaskState, tiles},
+    core::{
+        ai::chat::wrap::text_width,
+        tasks::{TaskState, tiles},
+    },
     ui::theme::LazaroboxTheme,
 };
 
@@ -61,7 +67,7 @@ impl<'a> TaskBoard<'a> {
             let state = task.state.label();
             let mark = if task.worktree.is_some() { " ⎇" } else { "" };
             let head = format!("#{} {state}{mark} ", task.id.0);
-            let room = width.saturating_sub(head.chars().count());
+            let room = width.saturating_sub(text_width(&head));
             let title = cut(&task.title, room);
             let on = n == selected;
             let style = if on {
@@ -99,16 +105,24 @@ impl<'a> TaskBoard<'a> {
     }
 }
 
-/// `text` cut to `room` characters, with `…` where it was cut.
+/// `text` cut to `room` display columns, with `…` where it was cut.
 fn cut(text: &str, room: usize) -> String {
-    if text.chars().count() <= room {
+    if text_width(text) <= room {
         return text.to_owned();
     }
-    let keep = room.saturating_sub(1);
-    text.chars()
-        .take(keep)
-        .chain((room > 0).then_some('…'))
-        .collect()
+    let mut out = String::new();
+    let mut used = 0;
+    for g in text.graphemes(true) {
+        used += UnicodeWidthStr::width(g);
+        if used >= room {
+            break;
+        }
+        out.push_str(g);
+    }
+    if room > 0 {
+        out.push('…');
+    }
+    out
 }
 
 impl Widget for TaskBoard<'_> {
@@ -176,6 +190,7 @@ mod tests {
             let reply = TasksReply::Loaded(store);
             app.update(AppEvent::LocalMemory(LocalReply::Tasks {
                 pane: PaneId::FIRST,
+                seq: 1,
                 reply,
             }));
         }
@@ -259,5 +274,17 @@ mod tests {
                 .any(|r| r.starts_with("#1 todo Fix login") && r.contains('…'))
         );
         assert_eq!(rows[1].trim(), "no live agent");
+    }
+
+    #[test]
+    fn wide_titles_are_cut_by_display_width() {
+        let title = "日本語のタイトルですよ";
+        let room = 24 - "#1 todo ".len();
+        let cut = cut(title, room);
+        assert!(text_width(&cut) <= room, "{cut:?}");
+        assert!(cut.ends_with('…'), "{cut:?}");
+        assert_eq!(super::cut("short", room), "short");
+        let rows = screen((24, 6), Some(store(&[(title, TaskState::Todo, false)])));
+        assert!(rows[0].contains('…'), "{:?}", rows[0]);
     }
 }
