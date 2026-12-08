@@ -16,6 +16,10 @@ baseline.
 
 - **A write cannot put `[REDACTED]` into your files.** The model only ever sees `[REDACTED]` where a secret was masked, so on a cloud turn a `write_file` or `edit_file` that adds more occurrences of that text than the one it replaces (an edit's old text, or the file as it is) is refused, with the line `write refused: [REDACTED] stands for a secret this cloud model was never shown; write the real value yourself or ask for it` in the chat and a reason the model can act on. Local engines are never masked, so they are never refused, and a file that already holds `[REDACTED]` can still be edited. The prompt line `contains restored personal data` also shows on command and issue-draft asks, and next to a GitHub block reason. Tool calls also get ready for the personal-data placeholders that come later: a call that comes back with a placeholder gets the real value before it runs, and one that can reach the network (`run_in_pane`, `run_command`, MCP tools and issue drafts) always asks for your `y`, in every approval mode and at every MCP approval level, and the prompt says `contains restored personal data: [EMAIL_1]`. Nothing is replaced by a placeholder yet, so for now only the write guard shows.
 
+### Fixed
+
+- **llamacpp starts by itself for a model you selected.** With `engine = "llamacpp"` and a model chosen by name or path but no `managed = true`, the chat said `not running; start or install it, then refresh` and nothing could fix it. Now, when `llama-server` is installed but stopped and the model matches exactly one local `.gguf` (full path or file stem; a split model by its first part), the first message saves `managed = true` and that `model` as a menu pick would, starts it (`starting llama-server with <file>…`, then `llama-server is ready`) and sends your message once it is ready. When it cannot start by itself, the chat says to pick a model marked `lazarobox starts it` in the menu (Ctrl+Space m, Models) instead of suggesting to install or refresh, and an installed but stopped engine reads `(not running)` instead of `(not detected)` in the task rows.
+
 ## [1.53.0] - 2026-12-08
 
 ### Added
