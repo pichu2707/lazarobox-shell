@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn root_hint_unchanged_80_cols() {
+    fn root_hint_omits_the_board_at_80_cols() {
         assert_eq!(width(&hint(PREFIX_TREE, 200)), 79);
         assert!(hint(PREFIX_TREE, 80).ends_with("q quit"));
         assert!(!hint(PREFIX_TREE, 200).contains("task board"));

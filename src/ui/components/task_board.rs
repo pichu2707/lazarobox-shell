@@ -64,20 +64,17 @@ impl<'a> TaskBoard<'a> {
         let first = (selected + 1).saturating_sub(rows);
         for (n, task) in tasks.iter().enumerate().skip(first).take(rows) {
             let y = u16::try_from((n - first) * 2).unwrap_or(0);
-            let state = task.state.label();
             let mark = if task.worktree.is_some() { " ⎇" } else { "" };
-            let head = format!("#{} {state}{mark} ", task.id.0);
+            let head = format!("#{} {}{mark} ", task.id.0, task.state.label());
             let room = width.saturating_sub(text_width(&head));
             let title = cut(&task.title, room);
-            let on = n == selected;
-            let style = if on {
-                base.add_modifier(Modifier::REVERSED)
-            } else {
-                base
+            let style = match n == selected {
+                true => base.add_modifier(Modifier::REVERSED),
+                false => base,
             };
             buf.set_stringn(area.x, area.y + y, format!("{head}{title}"), width, style);
-            let tint = self.state_color(task.state);
-            buf.set_stringn(area.x, area.y + y, &head, width, style.fg(tint));
+            let tint = style.fg(self.state_color(task.state));
+            buf.set_stringn(area.x, area.y + y, &head, width, tint);
             if y + 1 < area.height {
                 let muted = base.fg(self.theme.text_muted);
                 buf.set_stringn(area.x, area.y + y + 1, NO_AGENT, width, muted);
@@ -87,21 +84,11 @@ impl<'a> TaskBoard<'a> {
 
     fn footer(&self, area: Rect, buf: &mut Buffer, base: Style) {
         let count = self.board.tasks().len();
-        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-        let mut text = format!(
-            "{} · {} · 0 live",
-            plural(count, "task"),
-            plural(0, "agent")
-        );
+        let s = if count == 1 { "" } else { "s" };
         // The keys come last: a narrow footer cuts them before the totals.
-        text += &format!("   {KEYS}");
-        buf.set_stringn(
-            area.x,
-            area.y,
-            &text,
-            usize::from(area.width),
-            base.fg(self.theme.text_muted),
-        );
+        let text = format!("{count} task{s} · 0 agents · 0 live   {KEYS}");
+        let width = usize::from(area.width);
+        buf.set_stringn(area.x, area.y, text, width, base.fg(self.theme.text_muted));
     }
 }
 

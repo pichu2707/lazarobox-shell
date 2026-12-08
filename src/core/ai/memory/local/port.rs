@@ -122,7 +122,6 @@ pub enum LocalCmd {
     TasksSave {
         pane: PaneId,
         cwd: String,
-        seq: u64,
         store: Store,
     },
 }
@@ -266,6 +265,7 @@ pub enum LocalReply {
     /// The answer to a tasks load or save.
     Tasks {
         pane: PaneId,
+        /// The board a load answers; `0` for a save.
         seq: u64,
         reply: TasksReply,
     },

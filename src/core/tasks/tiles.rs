@@ -72,12 +72,9 @@ impl Pager {
     /// Moves one page; `false` when it is already the first or the last.
     pub fn step(&mut self, forward: bool, pages: usize) -> bool {
         let now = self.page(pages);
-        let next = match forward {
-            true => (now + 1).min(pages.saturating_sub(1)),
-            false => now.saturating_sub(1),
-        };
-        self.page = next;
-        next != now
+        let to = [now.saturating_sub(1), now + 1][usize::from(forward)];
+        self.page = to.min(pages.saturating_sub(1));
+        self.page != now
     }
 }
 

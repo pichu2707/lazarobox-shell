@@ -5,7 +5,7 @@
 use super::*;
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::tasks::{
-    Task, TaskId,
+    Task,
     store::Store,
     tiles::{self, Pager},
 };
@@ -67,11 +67,6 @@ impl Board {
     pub fn selected(&self) -> Option<usize> {
         let last = self.tasks().len().checked_sub(1)?;
         Some(self.selected.min(last))
-    }
-
-    pub fn selected_id(&self) -> Option<TaskId> {
-        let at = self.selected()?;
-        Some(self.tasks()[at].id)
     }
 }
 
@@ -211,7 +206,7 @@ impl App {
         };
         // No agent tiles yet: one page, so a page key only says where it is.
         if !board.pager.step(forward, Pager::pages(0, per_page)) {
-            let end = if forward { "last" } else { "first" };
+            let end = ["first", "last"][usize::from(forward)];
             self.notice = Some(format!("tasks: this is the {end} page"));
         }
     }
