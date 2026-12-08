@@ -159,6 +159,28 @@ impl Ingress {
                 match other {
                     StreamEvent::NoteTaken(text) => StreamEvent::NoteTaken(whole(&text)),
                     StreamEvent::Notice(text) => StreamEvent::Notice(whole(&text)),
+                    StreamEvent::ToolCall {
+                        id,
+                        name,
+                        summary,
+                        approval,
+                        restored,
+                    } => StreamEvent::ToolCall {
+                        id,
+                        name,
+                        summary: whole(&summary),
+                        approval,
+                        restored,
+                    },
+                    StreamEvent::ToolResult {
+                        id,
+                        status,
+                        summary,
+                    } => StreamEvent::ToolResult {
+                        id,
+                        status,
+                        summary: whole(&summary),
+                    },
                     other => other,
                 }
             }
@@ -288,6 +310,41 @@ mod tests {
         }
         let out = deltas(i.event(&v, StreamEvent::NoteTaken("a [EMAIL_1]".into())));
         assert_eq!(out, "N(a ana@example.com)");
+    }
+
+    // Spec (chat-guardrails, tool events): the summaries of a call and of its
+    // result are restored; the ask and the restored names are the host's own.
+    #[test]
+    fn tool_event_summaries_are_restored_and_the_rest_is_untouched() {
+        use crate::core::ai::chat::engine::{CallId, ToolStatus};
+        let v = vault();
+        let mut i = Ingress::default();
+        let call = StreamEvent::ToolCall {
+            id: CallId(1),
+            name: "tool [EMAIL_1]".into(),
+            summary: "mail [EMAIL_1] and [EMAIL_9]".into(),
+            approval: None,
+            restored: vec!["[EMAIL_1]".into()],
+        };
+        let want = StreamEvent::ToolCall {
+            id: CallId(1),
+            name: "tool [EMAIL_1]".into(),
+            summary: "mail ana@example.com and [EMAIL_9]".into(),
+            approval: None,
+            restored: vec!["[EMAIL_1]".into()],
+        };
+        assert_eq!(i.event(&v, call), vec![want]);
+        let result = StreamEvent::ToolResult {
+            id: CallId(1),
+            status: ToolStatus::Ok,
+            summary: "sent to [EMAIL_1]".into(),
+        };
+        let want = StreamEvent::ToolResult {
+            id: CallId(1),
+            status: ToolStatus::Ok,
+            summary: "sent to ana@example.com".into(),
+        };
+        assert_eq!(i.event(&v, result), vec![want]);
     }
 
     #[test]

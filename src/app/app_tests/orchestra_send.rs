@@ -488,6 +488,7 @@ fn a_draft_in_an_orchestrator_turn_opens_the_filled_form_at_its_end() {
             name: "gh_issue_draft".into(),
             summary: "args".into(),
             approval: Some(Box::new(ask_)),
+            restored: Vec::new(),
         },
     ));
     NOW_MS.with(|n| n.set(n.get() + 1_000));

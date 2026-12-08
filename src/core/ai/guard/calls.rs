@@ -68,6 +68,8 @@ mod tests {
 
     const MAIL: &str = "ana@example.com";
 
+    type Text = dyn Fn(&str) -> String;
+
     fn vault() -> Vault {
         let mut v = Vault::default();
         v.placeholder(PiiKind::Email, MAIL);
@@ -79,7 +81,7 @@ mod tests {
     fn pairs() -> Vec<(Call, Call)> {
         let s = |t: &str| format!("{t} [EMAIL_1]");
         let r = |t: &str| format!("{t} {MAIL}");
-        let brief = |f: &dyn Fn(&str) -> String| Brief {
+        let brief = |f: &Text| Brief {
             goal: f("goal"),
             inputs: vec![f("in")],
             outputs: Some(vec![f("out")]),
@@ -89,15 +91,14 @@ mod tests {
             answers: Some(1),
             free_text: false,
         };
-        let draft = |f: &dyn Fn(&str) -> String| IssueDraft {
+        let draft = |f: &Text| IssueDraft {
             kind: Kind::Bug,
             title: f("title"),
             description: f("body"),
         };
-        let run = |f: &dyn Fn(&str) -> String| json!({"program": f("p"), "args": [f("a"), "plain"], "cwd": f("c")});
-        let ext =
-            |f: &dyn Fn(&str) -> String| json!({"to": f("to"), "n": 3, "deep": {"x": [f("y")]}});
-        let both = |make: &dyn Fn(&dyn Fn(&str) -> String) -> Call| (make(&s), make(&r));
+        let run = |f: &Text| json!({"program": f("p"), "args": [f("a"), "plain"], "cwd": f("c")});
+        let ext = |f: &Text| json!({"to": f("to"), "n": 3, "deep": {"x": [f("y")]}});
+        let both = |make: &dyn Fn(&Text) -> Call| (make(&s), make(&r));
         vec![
             both(&|f| Call::FindDir { query: f("q") }),
             both(&|f| Call::ListDir { path: f("p") }),

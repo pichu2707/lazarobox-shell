@@ -50,6 +50,16 @@ pub(super) fn announce(a: &mut App, turn: u64, call: u64, ask: ApprovalAsk) -> V
 }
 
 pub(super) fn announce_now(a: &mut App, turn: u64, call: u64, ask: ApprovalAsk) -> Vec<Effect> {
+    announce_restored(a, (turn, call), ask, Vec::new())
+}
+
+/// [`announce_now`] of a call whose placeholders the host restored.
+pub(super) fn announce_restored(
+    a: &mut App,
+    (turn, call): (u64, u64),
+    ask: ApprovalAsk,
+    restored: Vec<String>,
+) -> Vec<Effect> {
     a.update(AppEvent::Chat(
         id2(),
         turn,
@@ -58,6 +68,7 @@ pub(super) fn announce_now(a: &mut App, turn: u64, call: u64, ask: ApprovalAsk) 
             name: "tool".into(),
             summary: "args".into(),
             approval: Some(Box::new(ask)),
+            restored,
         },
     ))
 }
@@ -586,6 +597,7 @@ fn rows_of_free_calls_do_not_disturb_a_pending_prompt() {
                 name: "find_dir".into(),
                 summary: "q".into(),
                 approval: None,
+                restored: Vec::new(),
             },
         ));
         result(&mut a, turn, call, status);
@@ -730,6 +742,37 @@ fn an_unasked_user_tool_runs_with_no_prompt_and_keeps_its_row() {
     assert_eq!(tool_rows(&a), 2, "both calls have a row");
 }
 
+// Spec (chat-guardrails, forced approval): restored personal data in a call
+// for a network tool opens the prompt even where a server's level would let
+// the call run, and the prompt says why.
+#[test]
+fn restored_data_makes_an_unasked_user_tool_prompt_and_says_so() {
+    let (mut a, turn) = live();
+    let restored = vec!["[EMAIL_1]".to_owned()];
+    let effects = announce_restored(&mut a, (turn, 1), unasked_external(), restored);
+    assert_eq!(effects, Vec::new());
+    assert!(pending(&a).is_some());
+    let prompt = a.approval_prompt(id2()).unwrap();
+    assert_eq!(
+        prompt.why.as_deref(),
+        Some("contains restored personal data: [EMAIL_1]")
+    );
+}
+
+// The same for a command in a pane: no safe-command route runs it by itself.
+#[test]
+fn restored_data_keeps_a_command_in_a_pane_from_running_by_itself() {
+    let (mut a, turn) = live();
+    let restored = vec!["[EMAIL_1]".to_owned(), "[PHONE_1]".to_owned()];
+    announce_restored(&mut a, (turn, 1), run("ls"), restored);
+    assert!(pending(&a).is_some());
+    let why = a.approval_prompt(id2()).unwrap().why.unwrap();
+    assert!(
+        why.contains("contains restored personal data: [EMAIL_1], [PHONE_1]"),
+        "{why}"
+    );
+}
+
 // Spec (mcp-servers): tools turned off mid-turn deny before the level is
 // read, and the call is still recorded.
 #[test]
@@ -869,6 +912,7 @@ fn the_target_is_a_shell_of_the_chats_tab_not_the_active_one() {
             name: "run_in_pane".into(),
             summary: "cd x".into(),
             approval: Some(Box::new(run("cd x"))),
+            restored: Vec::new(),
         },
     ));
     let state = super::run_pane::chat(&a, chat_pane);
@@ -892,6 +936,7 @@ fn a_chat_whose_tab_has_no_shell_denies_a_run() {
             name: "run_in_pane".into(),
             summary: "x".into(),
             approval: Some(Box::new(run("x"))),
+            restored: Vec::new(),
         },
     ));
     assert_eq!(
@@ -1514,6 +1559,7 @@ mod guard {
                 name: "run_in_pane".into(),
                 summary: "cd x".into(),
                 approval: Some(Box::new(run("cd x"))),
+                restored: Vec::new(),
             },
         ));
         assert!(pending(&a).is_some(), "the ask is shown");
@@ -2368,7 +2414,7 @@ fn no_approval_mode_answers_a_workers_command_ask() {
     for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
         for blocked in [false, true] {
             assert_eq!(
-                answers_itself(&worker_exec(2), mode, blocked),
+                answers_itself(&worker_exec(2), mode, blocked, &[]),
                 None,
                 "{mode:?} {blocked}"
             );

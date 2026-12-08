@@ -1081,6 +1081,7 @@ fn tool_call(id: u64, summary: &str) -> StreamEvent {
         name: "find_dir".into(),
         summary: summary.into(),
         approval: None,
+        restored: Vec::new(),
     }
 }
 

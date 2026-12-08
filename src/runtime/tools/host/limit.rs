@@ -90,6 +90,7 @@ pub(super) async fn check(host: &ToolHost, scope: &TurnScope, asked: &[String]) 
             "line limit?"
         }),
         approval: Some(Box::new(ask)),
+        restored: Vec::new(),
     };
     if scope.events.send(announce).await.is_err() {
         return Limited::Stop(CANCELLED.to_owned());

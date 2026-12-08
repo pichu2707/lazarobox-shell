@@ -404,6 +404,10 @@ pub enum StreamEvent {
         name: String,
         summary: String,
         approval: Option<Box<ApprovalAsk>>,
+        /// The placeholders (`[EMAIL_1]`) the host replaced by their real
+        /// values in a call that can reach the network: no mode answers such
+        /// an ask by itself. Empty for any other call.
+        restored: Vec<String>,
     },
     /// The end of the call `id`, exactly one per `ToolCall`.
     ToolResult {
