@@ -158,6 +158,21 @@ impl LiveServers {
         crate::core::ai::guard::is_cloud(engine, model, state.remote.as_ref())
     }
 
+    /// The one answer to "does this turn leave the machine": the first call
+    /// for a request judges it ([`Self::is_cloud`]) and stamps it on the
+    /// request; every later one gives the stamp back, so a detection that
+    /// lands mid-turn never gives the request and its tools different answers.
+    pub fn cloud_of(&self, request: &mut ChatRequest) -> bool {
+        match request.cloud {
+            Some(cloud) => cloud,
+            None => {
+                let cloud = self.is_cloud(&request.engine, request.model.as_deref());
+                request.cloud = Some(cloud);
+                cloud
+            }
+        }
+    }
+
     /// Puts the Ollama window on `request` when it is an Ollama turn: the
     /// same value for chat, compaction, summary and worker turns, so the
     /// model is never reloaded because of them. Other engines are untouched.
@@ -217,6 +232,7 @@ mod tests {
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,
             ollama: OllamaWire::default(),
             github_read: false,
+            cloud: None,
             cache: CacheOptions::default(),
         }
     }

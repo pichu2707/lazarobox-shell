@@ -46,7 +46,6 @@ use super::{
     tools::{Pending, ToolHost, TurnScope, Waits, pending::TURN},
 };
 use crate::core::ai::guard;
-use crate::core::ai::tools::github::forwards_off_machine;
 use crate::core::{
     ai::{
         ServerPorts,
@@ -416,7 +415,8 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
         live.stamp(&mut request);
         request.cache = live.cache();
         let port = live.ports().port(&request.engine);
-        let cloud = live.is_cloud(&request.engine, request.model.as_deref());
+        // Already stamped when the turn started: never judged a second time.
+        let cloud = live.cloud_of(&mut request);
         let managed = live.managed().filter(|_| request.engine == "llamacpp");
         Box::pin(async move {
             let _tools = tools;
@@ -880,6 +880,8 @@ impl Chats {
         {
             last.content = format!("{}\n\n{note}", last.content);
         }
+        // Judged once: the session and the runner use this one answer.
+        self.live.cloud_of(&mut request);
         let channel = mpsc::channel(TURN_CHANNEL);
         let opened = match self.open_session(pane, turn, &request, &channel.0, orch) {
             Ok(opened) => opened,
@@ -964,6 +966,12 @@ impl Chats {
             return Ok(None);
         };
         tooling.started.remove(&pane);
+        // The turn's one answer, stamped when it started; a request that
+        // reaches here unstamped is judged the same way.
+        let cloud = request.cloud.unwrap_or_else(|| {
+            self.live
+                .is_cloud(&request.engine, request.model.as_deref())
+        });
         let (Tools::On { origin, .. }, Some(locality)) =
             (&request.tools, locality(&request.engine))
         else {
@@ -1037,7 +1045,7 @@ impl Chats {
             orchestra,
             read_scope: None,
             cli: is_cli_engine(&request.engine),
-            ollama_cloud: forwards_off_machine(&request.engine, request.model.as_deref()),
+            ollama_cloud: cloud && locality == crate::core::ai::tools::Locality::Local,
             github_read: request.github_read.into(),
         };
         let dispatch = tooling.host.dispatch(scope);

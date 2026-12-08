@@ -10,6 +10,14 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **Tool results and queued notes are masked before a cloud engine sees them too.** What tools return to the model (built-in and MCP, in every round of the Ollama tool loop, also in the turns of orchestrator workers) and the notes you queue during a turn now go out with every secret replaced by `[REDACTED]`, while the chat keeps showing the original. A turn adds them to its one line, `1 secret masked before sending` (`N secrets masked before sending`), which adds up what was new in it. An Ollama model that Ollama lists as remote counts as cloud even under a local name. Whether a turn is cloud is decided once, when it starts, and the request, the tool results and the notes all use that answer. A tool result cut at its size cap (also the head and tail of a command's output) no longer leaves part of a secret that the cut split. llama.cpp, LM Studio, vLLM and local Ollama models stay unmasked.
+
+### Changed
+
+- **The GitHub cloud consent covers more Ollama models.** The first read of each repository asks for your `y`, and the reads after a GitHub read ask too, now also for an Ollama model that the daemon lists as remote, even under a local name, and for Ollama `*-cloud` orchestra workers.
+
 ## [1.52.0] - 2026-12-08
 
 ### Added

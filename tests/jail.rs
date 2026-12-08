@@ -460,6 +460,10 @@ fn the_granted_loader_cannot_run_a_program_whose_folder_is_not_readable() {
 struct Done;
 
 impl Dispatch for Done {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(&self, _call: Call) -> BoxFuture<'static, Outcome> {
         async {
             Outcome {

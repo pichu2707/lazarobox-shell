@@ -42,6 +42,22 @@ async fn world(
     mpsc::Receiver<StreamEvent>,
     Arc<ExternalSet>,
 ) {
+    world_in(Locality::Local, lab, delay, text, call_limit, approver).await
+}
+
+/// [`world`] for an engine of the given `locality`.
+async fn world_in(
+    locality: Locality,
+    lab: &Lab,
+    delay: &str,
+    text: &str,
+    call_limit: Duration,
+    approver: Arc<dyn Approver>,
+) -> (
+    Arc<dyn Dispatch>,
+    mpsc::Receiver<StreamEvent>,
+    Arc<ExternalSet>,
+) {
     let server = lab.slow("fake", "echo", text, delay);
     let set = Arc::new(
         ExternalSet::start(
@@ -56,7 +72,7 @@ async fn world(
         .await,
     );
     let (tx, rx) = mpsc::channel(32);
-    let mut scope = TurnScope::new(tx, Locality::Local, lab.home.clone());
+    let mut scope = TurnScope::new(tx, locality, lab.home.clone());
     scope.approver = approver;
     assert!(scope.external.set(set.clone()).is_ok());
     let host = ToolHost::new(Some(lab.home.clone().into()), None, None, Limits::default());
@@ -88,6 +104,52 @@ async fn y_sends_the_call_and_the_result_comes_back_wrapped() {
         got.contains("\"name\":\"echo\"") && got.contains("\"q\":\"hi\""),
         "{got}"
     );
+}
+
+// Chat guardrails (#911, S1b, E2): what a server returns is masked on a cloud
+// turn, and the host's own ToolResult row keeps what the user may see.
+#[tokio::test]
+async fn a_cloud_turn_masks_a_secret_in_a_server_result_and_a_local_turn_does_not() {
+    let secret = "clave: hunter2 and sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+    let lab = lab();
+    let approver = Scripted::new(Decision::Sent);
+    let (dispatch, mut rx, _set) =
+        world_in(Locality::Cloud, &lab, "0", secret, WAIT, approver.clone()).await;
+    let out = dispatch.call(call()).await;
+    assert!(!out.text.contains("hunter2"), "{}", out.text);
+    assert!(!out.text.contains("AAAAAAAA"), "{}", out.text);
+    assert!(out.text.contains("clave: [REDACTED]"), "{}", out.text);
+    let masked = events(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            StreamEvent::Masked { secrets, personal } => Some((secrets, personal)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(masked, [(2, 0)]);
+    let (dispatch, mut rx, _set) =
+        world_in(Locality::Local, &lab, "0", secret, WAIT, approver).await;
+    let out = dispatch.call(call()).await;
+    assert!(out.text.contains("hunter2"), "{}", out.text);
+    assert!(
+        !events(&mut rx)
+            .iter()
+            .any(|e| matches!(e, StreamEvent::Masked { .. }))
+    );
+}
+
+// Chat guardrails (#911, S1b): a token the output cap would cut in half does
+// not leave its first part, which the mask no longer recognizes.
+#[tokio::test]
+async fn a_secret_across_the_output_cap_is_not_left_half_unmasked() {
+    let key = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAA";
+    let text = format!("{} {key} tail", "x".repeat(label::OUTPUT_CAP - 10));
+    let lab = lab();
+    let approver = Scripted::new(Decision::Sent);
+    let (dispatch, _rx, _set) = world_in(Locality::Cloud, &lab, "0", &text, WAIT, approver).await;
+    let out = dispatch.call(call()).await;
+    assert!(!out.text.contains("sk-"), "{}", out.text);
+    assert!(!out.text.contains("api03"), "{}", out.text);
 }
 
 // Spec: a result over the cap is cut.

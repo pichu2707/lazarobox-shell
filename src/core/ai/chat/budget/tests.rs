@@ -291,6 +291,7 @@ fn worker_request(system_chars: usize, prompt_chars: usize, num_ctx: Option<usiz
         drive_grant: None,
         cache: Default::default(),
         github_read: false,
+        cloud: None,
         families: FamilySet::EMPTY,
         engine: "ollama".into(),
         model: Some("llama3:8b".into()),

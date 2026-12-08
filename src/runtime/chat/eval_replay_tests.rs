@@ -468,6 +468,10 @@ async fn the_probe_names_the_cause_when_the_helper_cannot_run_a_command() {
 async fn the_probe_fails_on_any_failing_runner() {
     struct Failing;
     impl crate::runtime::mcp::Dispatch for Failing {
+        fn cloud(&self) -> bool {
+            false
+        }
+
         fn call(
             &self,
             _: Call,
@@ -522,6 +526,10 @@ fn a_helper_older_than_a_source_file_is_warned_about() {
 struct Programs(&'static [&'static str]);
 
 impl crate::runtime::mcp::Dispatch for Programs {
+    fn cloud(&self) -> bool {
+        false
+    }
+
     fn call(
         &self,
         call: Call,

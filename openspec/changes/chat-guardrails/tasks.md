@@ -58,17 +58,17 @@ REFACTOR / gate
 ## Slice S1b: tool results and queued notes (PR 2, base main after PR 1)
 
 RED
-- [ ] S1b.1 Test in `src/runtime/tools/host` tests: `ToolHost::dispatch` (`host.rs:391`) masks a built-in tool `Outcome.text` and an MCP result containing a secret on a cloud turn; local turn unchanged (Spec: MCP result masked, secrets part).
-- [ ] S1b.2 Tests for E3: a note queued during a turn is masked at `src/runtime/chat/ollama.rs:478` and `src/runtime/chat/cli/notes.rs:91` on cloud turns, untouched on local.
-- [ ] S1b.3 Test: secrets masked in tool results and notes add to the `Masked` count of the turn; one notice line per turn.
+- [x] S1b.1 Test in `src/runtime/tools/host` tests: `ToolHost::dispatch` (`host.rs:391`) masks a built-in tool `Outcome.text` and an MCP result containing a secret on a cloud turn; local turn unchanged (Spec: MCP result masked, secrets part).
+- [x] S1b.2 Tests for E3: a note queued during a turn is masked at `src/runtime/chat/ollama.rs:478` and `src/runtime/chat/cli/notes.rs:91` on cloud turns, untouched on local.
+- [x] S1b.3 Test: secrets masked in tool results and notes add to the `Masked` count of the turn; one notice line per turn.
 
 GREEN
-- [ ] S1b.4 E2 wrapper inside `ToolHost::dispatch` (`host.rs:391`, the only constructor of `TurnDispatch`) using `TurnScope.locality`/`ollama_cloud` as the cloud answer.
-- [ ] S1b.5 E3 at the two `NOTES` take sites.
-- [ ] S1b.6 Carry the masked counts to the turn's notice. `CHANGELOG.md` [Unreleased] line.
+- [x] S1b.4 E2 wrapper inside `ToolHost::dispatch` (`host.rs:391`, the only constructor of `TurnDispatch`) using `TurnScope.locality`/`ollama_cloud` as the cloud answer. `ollama_cloud` is not recomputed from the model name: `Chats::open_session` and the orchestra worker session take it from `LiveServers::is_cloud` (the same answer as the request path, including a model the daemon lists as remote under a local name), and `Dispatch::cloud` is a required method.
+- [x] S1b.5 E3 at the two `NOTES` take sites.
+- [x] S1b.6 Carry the masked counts to the turn's notice. `CHANGELOG.md` [Unreleased] line.
 
 REFACTOR / gate
-- [ ] S1b.7 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
+- [x] S1b.7 Exit gate: `cargo test`; `cargo clippy --all-targets -- -D warnings`; `cargo fmt --check`; `rm -rf target`.
 
 ## Slice S2: PII spans, vault, lifecycle, restore (PR 3, base main after PR 2)
 

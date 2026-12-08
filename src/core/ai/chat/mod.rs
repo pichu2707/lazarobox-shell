@@ -522,6 +522,10 @@ pub struct ChatState {
     /// The part of `external_tools` the fill of the turn in flight counted,
     /// replaced when the runtime reports this turn's.
     fill_external: usize,
+    /// Secrets the guard masked in this turn so far, and the text of the row
+    /// that says so: what the tool results and notes add updates that one
+    /// line, found by its text because rows can come in before it.
+    masked: (usize, Option<String>),
     /// The engine of the request in flight, as sent.
     request_engine: String,
     /// What the last turn used, summed over its `Usage` events. Cleared by
@@ -726,6 +730,7 @@ impl ChatState {
             tools_reserve: 0,
             external_tools: 0,
             fill_external: 0,
+            masked: (0, None),
             request_engine: String::new(),
             turn_usage: None,
             usage_config: crate::core::ai::config::UsageConfig::default(),
@@ -2111,6 +2116,7 @@ impl ChatState {
         self.text_since_tool = false;
         self.notice_since_tool = false;
         self.run_fallbacks = 0;
+        self.masked = (0, None);
         self.phase = Phase::Waiting { slow: false };
         self.started = Some(now);
         self.clock_reset();
@@ -2134,6 +2140,7 @@ impl ChatState {
                 messages: context.messages,
                 ollama: Default::default(),
                 github_read: false,
+                cloud: None,
             }),
         }
     }
@@ -2251,8 +2258,22 @@ impl ChatState {
             }
             // Told every turn that masks something, so not deduplicated.
             StreamEvent::Masked { secrets, personal } => {
+                self.masked.0 += secrets;
+                if secrets > 0 {
+                    let text = engine::masked_lines(self.masked.0, 0).remove(0);
+                    let told = self.masked.1.replace(text.clone());
+                    let row = told.and_then(|told| {
+                        self.entries
+                            .iter_mut()
+                            .rfind(|e| matches!(e, Entry::System(t) if *t == told))
+                    });
+                    match row {
+                        Some(row) => *row = Entry::System(text),
+                        None => self.entries.push(Entry::System(text)),
+                    }
+                }
                 self.entries.extend(
-                    engine::masked_lines(secrets, personal)
+                    engine::masked_lines(0, personal)
                         .into_iter()
                         .map(Entry::System),
                 );

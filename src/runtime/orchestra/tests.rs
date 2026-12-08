@@ -114,6 +114,10 @@ enum Script {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     // only the Linux-only write tests use it
     LocalAuthor { lens: Duration },
+    /// Asks its session's dispatch whether the turn is cloud (the answer goes
+    /// to `Seen::proposed` as `cloud` or `local`), says `masked` secrets were
+    /// masked in its request, and answers `done`.
+    ProbesCloud { masked: usize },
 }
 
 /// What the fake engine saw.
@@ -324,6 +328,23 @@ fn fake(script: Script) -> (Runner, Arc<Seen>) {
                     assert!(!wrote.is_error, "{wrote:?}");
                     let proposed = tools.call(crate::core::ai::tools::Call::ProposeBatch).await;
                     mine.proposed.lock().unwrap().push(proposed);
+                    ("done", StreamEvent::Done(Finish::Stop))
+                }
+                Script::ProbesCloud { masked } => {
+                    let Ok(tools) = TEST_DISPATCH.try_with(Arc::clone) else {
+                        let _dropped = OnDrop(mine);
+                        return std::future::pending().await;
+                    };
+                    let _ = tx
+                        .send(StreamEvent::Masked {
+                            secrets: masked,
+                            personal: 0,
+                        })
+                        .await;
+                    mine.proposed.lock().unwrap().push(Outcome {
+                        text: if tools.cloud() { "cloud" } else { "local" }.into(),
+                        is_error: false,
+                    });
                     ("done", StreamEvent::Done(Finish::Stop))
                 }
                 Script::SaysThenHangs(text) => {
@@ -1316,6 +1337,7 @@ async fn a_codex_worker_command_equals_the_chat_command_apart_from_the_prompt() 
         families: FamilySet::LEGACY,
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
     };
     let job = |request: &ChatRequest| -> Job {
         match adapter_for("codex").unwrap().build(&Guarded::raw(request)) {
@@ -2510,6 +2532,7 @@ async fn ctrl_c_cancels_the_orchestrator_turn_and_every_worker() {
         families: FamilySet::LEGACY,
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
     };
     chats.send(pane(), 1, request);
     let (run, handle) = lab.start_open(codex_review());
@@ -7033,4 +7056,82 @@ async fn a_dropped_or_cut_held_still_stamps_wall_time() {
         }
     }
     assert_eq!(rows, [(Some(700), true), (Some(1_100), true)]);
+}
+
+// Chat guardrails S1b (C2, W2): a worker on an Ollama cloud model, by name or
+// because the daemon lists it as remote, gets masked tool results, and its
+// request-level count reaches the chat's notice like its tool-result counts.
+async fn worker_cloud_probe(model: &str, remote: bool) -> (String, Vec<StreamEvent>, Option<bool>) {
+    let live = crate::runtime::chat::LiveServers::new(Default::default(), None);
+    if remote {
+        live.set_ollama_remote(&crate::core::ai::Detection {
+            model_facts: vec![crate::core::ai::ModelFacts {
+                engine: "ollama",
+                name: model.into(),
+                params: None,
+                digest: None,
+                tools: crate::core::ai::marks::Tools::Unknown,
+                window: None,
+                cloud: true,
+            }],
+            ..Default::default()
+        });
+    }
+    let assigned = [
+        (Task::Orchestrate, "claude", "opus"),
+        (Task::Review, "ollama", model),
+    ];
+    let engines = vec![found("claude", &[]), found("ollama", &[model])];
+    let mut lab = lab_with(Script::ProbesCloud { masked: 3 }, |manager, home| {
+        tooled(manager, home).with_live(live)
+    });
+    let (_, handle) = lab.start_open(roster(&assigned, engines, JAIL));
+    handle.call(spawn(Task::Review, "check")).await;
+    assert_eq!(handle.call(wait(1)).await, fine("1: done"));
+    let probe = lab.seen.proposed.lock().unwrap().remove(0);
+    let mut events = Vec::new();
+    while let Ok(event) = lab.turn.1.try_recv() {
+        events.push(event);
+    }
+    // What the worker's request carried: the one answer stamped at launch.
+    let stamped = lab
+        .seen
+        .requests()
+        .into_iter()
+        .find(|r| r.engine == "ollama")
+        .and_then(|r| r.cloud);
+    (probe.text, events, stamped)
+}
+
+fn masked_secrets(events: &[StreamEvent]) -> usize {
+    events
+        .iter()
+        .map(|e| match e {
+            StreamEvent::Masked { secrets, .. } => *secrets,
+            _ => 0,
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn a_cloud_named_ollama_worker_is_masked_and_its_count_reaches_the_chat() {
+    let (cloud, events, stamped) = worker_cloud_probe("x-cloud", false).await;
+    assert_eq!(cloud, "cloud");
+    assert_eq!(stamped, Some(true));
+    // The request's count reaches the chat like the tool results' (W2).
+    assert_eq!(masked_secrets(&events), 3, "{events:?}");
+}
+
+#[tokio::test]
+async fn an_ollama_worker_the_daemon_lists_as_remote_is_masked() {
+    let (cloud, _, stamped) = worker_cloud_probe("mine:7b", true).await;
+    assert_eq!(cloud, "cloud");
+    assert_eq!(stamped, Some(true));
+}
+
+#[tokio::test]
+async fn a_local_ollama_worker_stays_local() {
+    let (cloud, _, stamped) = worker_cloud_probe("mine:7b", false).await;
+    assert_eq!(cloud, "local");
+    assert_eq!(stamped, Some(false));
 }

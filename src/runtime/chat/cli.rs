@@ -1715,6 +1715,13 @@ async fn relay(
             decoder.feed(&buf[..n])
         };
         live.inspect(|live| live.pausing(decoder.pausing()));
+        if let Some(secrets) = live.map(notes::Live::masked).filter(|n| *n > 0) {
+            let masked = StreamEvent::Masked {
+                secrets,
+                personal: 0,
+            };
+            tx.send(masked).await.map_err(|_| Stop::Cancelled)?;
+        }
         for event in events {
             if let StreamEvent::NoteTaken(text) = &event {
                 live.inspect(|live| live.echoed(text));

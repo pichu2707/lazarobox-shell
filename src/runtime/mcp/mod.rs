@@ -68,6 +68,11 @@ pub struct Outcome {
 /// pending approval is withdrawn.
 pub trait Dispatch: Send + Sync {
     fn call(&self, call: Call) -> BoxFuture<'static, Outcome>;
+
+    /// Whether what this turn's engine receives leaves the machine: the
+    /// guard masks the text the user queues for it (E3). Required, so a new
+    /// implementer cannot fail open.
+    fn cloud(&self) -> bool;
 }
 
 thread_local! {

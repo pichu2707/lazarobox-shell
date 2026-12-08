@@ -89,6 +89,7 @@ async fn turn(env: CliEnv, model: Option<String>, text: &str) -> Vec<StreamEvent
         }],
         ollama: Default::default(),
         github_read: false,
+        cloud: None,
         drive_grant: None,
     };
     chats.send(PaneId::FIRST, 1, request);
