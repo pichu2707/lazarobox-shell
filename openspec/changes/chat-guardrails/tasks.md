@@ -48,8 +48,8 @@ GREEN
 - [x] S1.8 `redact.rs`: `credential` in `KEYS`; `rk_test_`, `whsec_` in `PREFIXES`; whole-segment `pass`/`pwd`/`clave`/`contraseña` in assignment form only; `PWD`/`OLDPWD` excluded; dedicated `name_run` for `ñ`/`Ñ`.
 - [x] S1.9 Create `src/core/ai/guard/{mod,egress}.rs`: `Guarded` (private constructor, `#[cfg(test)] Guarded::raw`), `is_cloud`, `egress(req, cloud) -> (Guarded, Report)` for secrets; `Report` carries counts.
 - [x] S1.10 `src/core/ai/chat/adapters.rs`: `build`/`build_with` take `&Guarded`; fix callers; `wires_tools` (`chat.rs:685`) uses a scratch guard and drops it.
-- [x] S1.11 `src/runtime/chat.rs:428-434`: call `guard::egress` at E1 in `runner_live` and emit `StreamEvent::Masked`; `src/core/ai/chat/engine.rs` adds the variant with singular/plural text; the app chat handler renders it as `Entry::System`.
-- [x] S1.12 `README.md` and `README.es.md` together, same sections and order: what is masked, local engines exempt, the limits (names, addresses and free-text personal data are not caught; CLI engines' own tools are out of reach; secrets are one-way, keep them in env or files tools read locally). `CHANGELOG.md` [Unreleased].
+- [x] S1.11 `src/runtime/chat.rs:428-434`: call `guard::egress` at E1 in `runner_live` (the cloud answer comes from `LiveServers::is_cloud`, which adds the daemon's remote listing to the name rule) and emit `StreamEvent::Masked`; `src/core/ai/chat/engine.rs` adds the variant with singular/plural text; the app chat handler renders it as `Entry::System`.
+- [x] S1.12 `README.md` and `README.es.md` together, same sections and order: what is masked, local engines exempt, the limits (names, addresses and free-text personal data are not caught; tool results and queued notes are not masked until S1b; CLI engines' own tools are out of reach; secrets are one-way, keep them in env or files tools read locally). `CHANGELOG.md` [Unreleased].
 
 REFACTOR / gate
 - [x] S1.13 Tidy; measure production lines. If over 400, move S1.10 to the end and cut the README pair into S1b.
