@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.53.0] - 2026-12-08
+
 ### Added
 
 - **Tool results and queued notes are masked before a cloud engine sees them too.** What tools return to the model (built-in and MCP, in every round of the Ollama tool loop, also in the turns of orchestrator workers) and the notes you queue during a turn now go out with every secret replaced by `[REDACTED]`, while the chat keeps showing the original. A turn adds them to its one line, `1 secret masked before sending` (`N secrets masked before sending`), which adds up what was new in it. An Ollama model that Ollama lists as remote counts as cloud even under a local name. Whether a turn is cloud is decided once, when it starts, and the request, the tool results and the notes all use that answer. A tool result cut at its size cap (also the head and tail of a command's output) no longer leaves part of a secret that the cut split. llama.cpp, LM Studio, vLLM and local Ollama models stay unmasked.
@@ -3402,7 +3404,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.52.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.53.0...HEAD
+[1.53.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.49.0...v1.50.0
