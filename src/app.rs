@@ -19,7 +19,7 @@ use crate::core::{
             folder::{Probed, Purpose as FolderPurpose, Refusal},
             folder_picker::{Completion, Source as PickerSource},
             list::fit,
-            notify::{Ended, body, plays_sound, should_notify},
+            notify::{AlertGroup, Ended, body, plays_sound, should_notify},
             prompts::Resolved,
             review::BatchEvent,
             store::{StoreCmd, StoreReply},
@@ -1298,6 +1298,8 @@ pub struct App {
     /// The open agent overview; the clock says since when each agent is in its state.
     agents: Option<agents::AgentPanel>,
     agent_clock: AgentClock,
+    /// Worker finishes waiting for their one notice (agent-overview S3).
+    alerts: AlertGroup,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1452,6 +1454,7 @@ impl App {
             link_list: None,
             agents: None,
             agent_clock: AgentClock::default(),
+            alerts: AlertGroup::default(),
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -2574,7 +2577,7 @@ impl App {
         effects.extend(self.usage_read_effects());
         effects.extend(self.release_held());
         if observes {
-            self.observe_agents();
+            effects.extend(self.observe_agents());
         }
         effects
     }

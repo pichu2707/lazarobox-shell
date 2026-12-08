@@ -1018,3 +1018,209 @@ fn a_resize_after_the_draw_refuses_y_until_the_next_draw() {
     assert_eq!(notice(&a), "That ask changed: check it and answer again");
     assert!(pending(&a).is_some());
 }
+
+// ---- S3: alerts -------------------------------------------------------------
+
+use crate::core::ai::config::NotifyMode;
+
+fn advance(ms: u64) {
+    NOW_MS.with(|n| n.set(n.get() + ms));
+}
+
+/// The notices among `effects`: body and whether they ring the bell.
+fn notices(effects: &[Effect]) -> Vec<(String, bool)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Notify { body, bell, .. } => Some((body.clone(), *bell)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Only the alert effects (`Notify`, `Bell`) of `effects`.
+fn only_alerts(effects: Vec<Effect>) -> Vec<Effect> {
+    effects
+        .into_iter()
+        .filter(|e| matches!(e, Effect::Notify { .. } | Effect::Bell))
+        .collect()
+}
+
+fn bells(effects: &[Effect]) -> usize {
+    effects.iter().filter(|e| **e == Effect::Bell).count()
+}
+
+/// An orchestra run of workers 1..=3 in the chat of pane 2, the user looking
+/// at the shell, with `mode` as `[ai] notify`.
+fn alerting(mode: NotifyMode) -> (App, u64) {
+    let (mut a, turn) = running();
+    a.ai.set_notify(mode);
+    for id in [1, 2, 3] {
+        a.update(event(row(RUN, id, WorkerStatus::Running)));
+    }
+    a.set_focus(PaneId::FIRST);
+    (a, turn)
+}
+
+fn finish(a: &mut App, id: u32, status: WorkerStatus) -> Vec<Effect> {
+    a.update(event(row(RUN, id, status)))
+}
+
+#[test]
+fn three_finishes_one_notice_after_the_window() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    for id in [1, 2, 3] {
+        assert_eq!(
+            only_alerts(finish(&mut a, id, WorkerStatus::Done)),
+            vec![],
+            "{id}"
+        );
+        advance(1_000);
+    }
+    assert!(
+        a.memory_waiting(),
+        "the tick is armed while the window is open"
+    );
+    assert_eq!(
+        only_alerts(a.update(AppEvent::MemoryTick)),
+        vec![],
+        "still open"
+    );
+    advance(3_000);
+    assert_eq!(
+        notices(&a.update(AppEvent::MemoryTick)),
+        vec![("3 workers finished".to_owned(), false)]
+    );
+    assert!(!a.memory_waiting());
+    advance(10_000);
+    assert_eq!(only_alerts(a.update(AppEvent::MemoryTick)), vec![], "once");
+}
+
+#[test]
+fn a_worker_failure_alerts_at_once_without_bell() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    let effects = finish(&mut a, 1, WorkerStatus::Failed);
+    assert_eq!(
+        notices(&effects),
+        vec![("Agent failed in pane 2".to_owned(), false)]
+    );
+    assert_eq!(bells(&effects), 0);
+}
+
+#[test]
+fn cancelled_and_timed_out_workers_never_alert() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    assert_eq!(
+        only_alerts(finish(&mut a, 1, WorkerStatus::Cancelled)),
+        vec![]
+    );
+    assert_eq!(
+        only_alerts(finish(&mut a, 2, WorkerStatus::TimedOut)),
+        vec![]
+    );
+    assert!(!a.memory_waiting());
+}
+
+#[test]
+fn a_watched_chat_never_alerts() {
+    let (mut a, _) = alerting(NotifyMode::Auto);
+    a.set_focus(chat_id());
+    assert_eq!(only_alerts(finish(&mut a, 1, WorkerStatus::Failed)), vec![]);
+    finish(&mut a, 2, WorkerStatus::Done);
+    assert!(!a.memory_waiting(), "a watched finish opens no window");
+}
+
+#[test]
+fn an_approval_in_an_unwatched_chat_alerts_once() {
+    let (mut a, turn) = live();
+    a.ai.set_notify(NotifyMode::Auto);
+    a.set_focus(PaneId::FIRST);
+    let effects = announce(&mut a, turn, 1, read("note.txt"));
+    assert_eq!(
+        notices(&effects),
+        vec![("Agent waiting for you in pane 2".to_owned(), false)]
+    );
+    assert_eq!(bells(&effects), 0);
+}
+
+#[test]
+fn several_alerts_one_tick_none_lost() {
+    let (mut a, turn) = alerting(NotifyMode::Auto);
+    finish(&mut a, 1, WorkerStatus::Done);
+    advance(5_000);
+    // The window is over; the same update brings an approval wait.
+    let effects = announce_now(&mut a, turn, 1, read("note.txt"));
+    let got = notices(&effects);
+    assert_eq!(got.len(), 2, "{effects:?}");
+    assert!(got.contains(&("Worker finished in pane 2".to_owned(), false)));
+    assert!(got.contains(&("Agent waiting for you in pane 2".to_owned(), false)));
+}
+
+#[test]
+fn redraw_open_overview_no_realert() {
+    let (mut a, turn) = live();
+    a.ai.set_notify(NotifyMode::Auto);
+    a.set_focus(PaneId::FIRST);
+    assert_eq!(
+        notices(&announce(&mut a, turn, 1, read("note.txt"))).len(),
+        1
+    );
+    let resized = a.update(AppEvent::Resize {
+        cols: 100,
+        rows: 30,
+    });
+    assert_eq!(only_alerts(resized), vec![]);
+    assert_eq!(notices(&open(&mut a)), vec![]);
+    draw(&a);
+    assert_eq!(only_alerts(a.update(AppEvent::MemoryTick)), vec![]);
+    assert_eq!(only_alerts(a.update(AppEvent::AnimTick)), vec![]);
+}
+
+#[test]
+fn alert_then_overview_agrees() {
+    let (mut a, turn) = live();
+    a.ai.set_notify(NotifyMode::Auto);
+    a.set_focus(PaneId::FIRST);
+    announce(&mut a, turn, 1, read("note.txt"));
+    let effects = a.open_agents();
+    assert_eq!(notices(&effects), vec![]);
+    let rows = a.agent_rows();
+    assert_eq!(rows[0].snap.key, AgentKey::Chat(chat_id()));
+    assert_eq!(rows[0].snap.state, AgentState::Waiting);
+    assert!(rows[0].snap.ask.is_some(), "marked");
+}
+
+#[test]
+fn bell_mode_agent_alert_rings() {
+    let (mut a, turn) = live();
+    a.ai.set_notify(NotifyMode::Bell);
+    a.set_focus(PaneId::FIRST);
+    assert_eq!(
+        only_alerts(announce(&mut a, turn, 1, read("note.txt"))),
+        [Effect::Bell]
+    );
+}
+
+#[test]
+fn bell_mode_grouped_one_bell() {
+    let (mut a, _) = alerting(NotifyMode::Bell);
+    for id in [1, 2, 3] {
+        assert_eq!(only_alerts(finish(&mut a, id, WorkerStatus::Done)), vec![]);
+    }
+    advance(5_000);
+    let effects = only_alerts(a.update(AppEvent::MemoryTick));
+    assert_eq!(effects, [Effect::Bell]);
+}
+
+#[test]
+fn off_mode_silent() {
+    let (mut a, turn) = alerting(NotifyMode::Off);
+    assert_eq!(only_alerts(finish(&mut a, 1, WorkerStatus::Failed)), vec![]);
+    finish(&mut a, 2, WorkerStatus::Done);
+    advance(5_000);
+    assert_eq!(only_alerts(a.update(AppEvent::MemoryTick)), vec![]);
+    assert_eq!(
+        only_alerts(announce_now(&mut a, turn, 1, read("note.txt"))),
+        vec![]
+    );
+}
