@@ -32,6 +32,8 @@ Each slice stays under 400 production lines; S1 may split into S1a (store + giti
 - S4: model saves tagged notes mid-chat (visible line per save) and the conflict flow (ask first; on OK replace with a visible trace; on no keep the old note).
 - S5: automatic engram mirror; engram notes join the ranker as candidates, deduped by topic key, local wins ties.
 
+Archive note (2026-12-08): this change closes after S4a'. S4b (conflict flow, `Conflicting notes ask first`) moved to GitHub issue #926, including the superseded cleanup rule. S5 and S5' (engram mirror, engram notes as candidates) moved to GitHub issue #927. Their requirements stay in this archived change only (the `engram-client` delta and the S4b and S5 requirements of `project-memory-store` and `memory-retrieval`); they were not merged into `openspec/specs/`.
+
 ### Non-goals
 - Embeddings or vector search.
 - Cross-project memory (engram's job).
