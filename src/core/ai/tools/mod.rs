@@ -526,6 +526,8 @@ pub enum ToolError {
     NoteLines,
     /// `memory_note`: more than 5 refs, or one that is not repo-relative.
     NoteRefs,
+    /// `memory_note`: an area that is not one short repo-relative line.
+    NoteArea,
 }
 
 /// The one required string argument of the 0.18.0 tools.

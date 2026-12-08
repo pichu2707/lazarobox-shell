@@ -135,6 +135,10 @@ fn refs_must_be_repo_relative() {
         let args = json!({"kind": "bugfix", "text": "A note.", "refs": [bad]});
         assert_eq!(parse(args), Err(ToolError::NoteRefs), "{bad:?}");
     }
+    for bad in [" /etc/passwd", "\t~/x", " ../x", "src/a.rs ", "a b "] {
+        let args = json!({"kind": "bugfix", "text": "A note.", "refs": [bad]});
+        assert_eq!(parse(args), Err(ToolError::NoteRefs), "{bad:?}");
+    }
     let fine = json!({"kind": "bugfix", "text": "A note.", "refs": ["./src/a.rs", "a..b/c"]});
     assert!(parse(fine).is_ok());
 }
@@ -144,4 +148,68 @@ fn the_family_gates_the_tool() {
     let args = ok("A note.");
     let off = parse_call_in("memory_note", &args, &Default::default(), FamilySet::ALL);
     assert_eq!(off, Err(ToolError::UnknownTool));
+}
+
+#[test]
+fn a_valid_area_passes() {
+    for area in ["src/app", ".", "backend", ""] {
+        let args = json!({"kind": "bugfix", "area": area, "text": "A note."});
+        assert!(parse(args).is_ok(), "{area:?}");
+    }
+    let at = json!({"kind": "bugfix", "area": "é".repeat(80), "text": "A note."});
+    assert!(parse(at).is_ok());
+}
+
+#[test]
+fn a_bad_area_is_refused_with_a_fixed_text_that_never_echoes_it() {
+    let long = "a".repeat(81);
+    let long_chars = "é".repeat(81);
+    for bad in [
+        long.as_str(),
+        long_chars.as_str(),
+        "src\napp",
+        "src\rapp",
+        "src\tapp",
+        "src\u{1b}[31mapp",
+        "/etc",
+        "..",
+        "../x",
+        "~",
+        "~/x",
+        " src/app",
+        "src/app ",
+        "\\x",
+    ] {
+        let args = json!({"kind": "bugfix", "area": bad, "text": "A note."});
+        assert_eq!(parse(args), Err(ToolError::NoteArea), "{bad:?}");
+    }
+    assert_eq!(
+        refusal_text(ToolError::NoteArea),
+        "note not saved: area must be one short line"
+    );
+}
+
+#[test]
+fn debug_never_prints_the_text() {
+    let note = MemoryNote {
+        kind: MemKind::Decision,
+        area: "backend".into(),
+        text: "token=sk-live-1234567890abcdef".into(),
+        refs: vec!["a".into()],
+    };
+    let shown = format!("{note:?}");
+    assert!(!shown.contains("sk-live"), "{shown}");
+    assert!(shown.contains("backend") && shown.contains("30"), "{shown}");
+}
+
+#[test]
+fn lone_cr_and_unicode_separators_count_as_line_breaks() {
+    for sep in ["\r", "\r\n", "\u{2028}", "\u{2029}", "\n"] {
+        assert!(parse(ok(&["a"; 6].join(sep))).is_ok(), "{sep:?}");
+        assert_eq!(
+            parse(ok(&["a"; 7].join(sep))),
+            Err(ToolError::NoteLines),
+            "{sep:?}"
+        );
+    }
 }
