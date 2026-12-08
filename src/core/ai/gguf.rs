@@ -98,8 +98,10 @@ pub fn order(mut found: Vec<PathBuf>) -> Vec<PathBuf> {
 /// The local model files `model` names: the full path of one, or the stem of
 /// its file with or without `.gguf` and without letter case (for a split
 /// model, with or without `-00001-of-0000N`). One file reached through two
-/// folders (a link, a cache) counts once.
-pub fn matching<'a>(local: &'a [PathBuf], model: &str) -> Vec<&'a Path> {
+/// folders (a link, a cache) counts once, judged on `real`: the canonical
+/// paths of `local`, read at detection ([`canonical`]) so this does no disk
+/// access. Without one for a file, the file stands for itself.
+pub fn matching<'a>(local: &'a [PathBuf], real: &[PathBuf], model: &str) -> Vec<&'a Path> {
     let wanted = model.to_ascii_lowercase();
     let wanted = wanted.strip_suffix(".gguf").unwrap_or(&wanted);
     let named = |file: &Path| {
@@ -115,14 +117,27 @@ pub fn matching<'a>(local: &'a [PathBuf], model: &str) -> Vec<&'a Path> {
     };
     let mut seen = Vec::new();
     let mut found = Vec::new();
-    for file in local.iter().map(PathBuf::as_path).filter(|f| named(f)) {
-        let real = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    for (i, file) in local.iter().enumerate() {
+        let file = file.as_path();
+        if !named(file) {
+            continue;
+        }
+        let real = real.get(i).map_or(file, PathBuf::as_path);
         if !seen.contains(&real) {
             seen.push(real);
             found.push(file);
         }
     }
     found
+}
+
+/// The canonical path of each of `local`, in order (the file itself when it
+/// cannot be resolved). Reads the disk: call it at detection, never per frame.
+pub fn canonical(local: &[PathBuf]) -> Vec<PathBuf> {
+    local
+        .iter()
+        .map(|f| f.canonicalize().unwrap_or_else(|_| f.clone()))
+        .collect()
 }
 
 /// What the picker shows for a model: its file name.

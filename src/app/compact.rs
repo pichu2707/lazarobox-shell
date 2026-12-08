@@ -19,7 +19,8 @@ use crate::core::ai::{
 impl App {
     /// A turn of chat `id` ended well: asks for a compaction run when the
     /// conversation is due for one and its engine is ready. Any
-    /// other state starts nothing; the truncation marker stands.
+    /// other state starts nothing (an adoptable llama-server too: it starts
+    /// on a user action only); the truncation marker stands.
     pub(super) fn start_compaction(&mut self, id: PaneId) -> Vec<Effect> {
         if self.ai.compaction() == CompactionMode::Off {
             return Vec::new();
@@ -28,17 +29,14 @@ impl App {
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
-        let Some((turn, request)) = chat.begin_compaction(&availability.adopted()) else {
+        let Some((turn, request)) = chat.begin_compaction(&availability) else {
             return Vec::new();
         };
-        // An adoptable model starts before the run asks it.
-        let mut effects = self.adopt_for(&availability);
-        effects.push(Effect::ChatCompact {
+        vec![Effect::ChatCompact {
             pane: id,
             turn,
             request,
-        });
-        effects
+        }]
     }
 
     /// Whether the engine of a side run (compaction, digest) is ready. Chat

@@ -1034,3 +1034,34 @@ fn a_gguf_is_not_adopted_when_llama_server_is_not_installed() {
         }
     );
 }
+
+// A managed llama-server serves one model: a task whose model names another
+// local GGUF is not ready (it would silently run on the served one).
+#[test]
+fn a_managed_llamacpp_with_a_model_naming_another_gguf_is_not_ready() {
+    let d = with_local(Status::NotRunning, &["/m/a.gguf", "/m/b.gguf"]);
+    let managed = |model| {
+        cfg(Task::Chat, Some("llamacpp"), Some(model)).with_managed(
+            crate::core::ai::config::ManagedServer {
+                model: std::path::PathBuf::from("/m/a.gguf"),
+            },
+        )
+    };
+    assert_eq!(
+        availability(&managed("b"), Some(&d), JAIL),
+        Availability::OtherModel {
+            engine: "llamacpp".to_owned(),
+            model: "b".to_owned(),
+            serving: "a.gguf".to_owned(),
+        }
+    );
+    for same in ["a", "/m/a.gguf", "unknown-alias"] {
+        assert!(
+            matches!(
+                availability(&managed(same), Some(&d), JAIL),
+                Availability::Ready { .. }
+            ),
+            "{same}"
+        );
+    }
+}

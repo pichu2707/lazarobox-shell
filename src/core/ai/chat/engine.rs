@@ -520,11 +520,21 @@ pub enum Availability {
     /// An unmanaged llamacpp whose selected model names exactly one local
     /// GGUF, with the server stopped: not ready until a user action adopts
     /// `file` as the managed server (`App::adopt_for`), which makes it
-    /// `Ready`. A caller that cannot adopt treats it as not ready.
+    /// `Ready`. Only a send, a summary the user asks for or a model picked
+    /// for a failed worker adopts; background work (compaction, digest) and a
+    /// worker task never do, and treat it as not ready.
     Adoptable {
         engine: String,
         model: String,
         file: PathBuf,
+    },
+    /// A managed llama-server serves one model, and this task's model names
+    /// another local GGUF: it would silently run on `serving` (its file
+    /// name), so it is not ready.
+    OtherModel {
+        engine: String,
+        model: String,
+        serving: String,
     },
     /// llama-server is installed but not running, and no single local GGUF
     /// can be started for the selected model. `local_models`: whether the
@@ -623,7 +633,7 @@ pub fn adoptable_gguf(cfg: &AiConfig, detection: &Detection, model: &str) -> Opt
     if cfg.managed().is_some() || !stopped || model.is_empty() {
         return None;
     }
-    match gguf::matching(&detection.local_models, model).as_slice() {
+    match gguf::matching(&detection.local_models, &detection.local_real, model).as_slice() {
         [one] => Some(one.to_path_buf()),
         _ => None,
     }
@@ -669,6 +679,16 @@ pub fn availability_for_with(
             .model
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| server.model.display().to_string());
+        let named = gguf::matching(&detection.local_models, &detection.local_real, &model);
+        if let [one] = named.as_slice()
+            && *one != server.model
+        {
+            return Availability::OtherModel {
+                engine,
+                model,
+                serving: gguf::label(&server.model),
+            };
+        }
         return Availability::Ready {
             engine,
             model: Some(model),

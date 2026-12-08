@@ -574,19 +574,58 @@ fn local_only_off_sends_the_orchestrator_turn_as_before() {
     assert_eq!(sends(&ask(&mut a, "plan it")), 1);
 }
 
-// Owner decision 2026-12-08: a worker task on a llamacpp model that names one
-// local GGUF is adopted when the run starts, so its worker can reach a server.
+// Owner rule: only a user action starts llama-server, and the orchestrator
+// send is the user's for its coordinator alone. A worker task on an adoptable
+// model under a coordinator that is not llamacpp starts nothing and reads as
+// not ready, with the guidance saying a chat message starts it.
 #[test]
-fn a_worker_on_an_adoptable_llamacpp_saves_and_starts_it_before_the_run() {
+fn a_worker_on_an_adoptable_llamacpp_under_another_coordinator_is_not_adopted() {
     let mut a = orch_app();
     super::managed_start::with_stopped_llamacpp(&mut a, Task::Review, "q", &["/m/q.gguf"]);
     toggle(&mut a);
     let effects = ask(&mut a, "plan it");
-    super::managed_start::assert_adopts_before(&effects, |e| {
-        matches!(e, Effect::OrchestrateSend { .. })
-    });
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveConfig(_) | Effect::StartManaged { .. })),
+        "{effects:?}"
+    );
+    assert!(a.ai.managed().is_none());
     let (_, _, _, orch) = orchestrated(&effects).unwrap();
-    assert_eq!(orch.roster.get(Task::Review), &ready("llamacpp", Some("q")));
+    let review = orch.roster.get(Task::Review);
+    assert!(!matches!(review, Availability::Ready { .. }), "{review:?}");
+    let text = crate::core::ai::chat::guidance::guidance(review).unwrap();
+    assert!(text.contains("a chat message"), "{text}");
+}
+
+// A llamacpp coordinator adopts its own model; a worker naming another GGUF
+// would run on that server, so it is not ready and the guidance names both.
+#[test]
+fn a_worker_naming_another_gguf_than_the_adopted_coordinator_is_not_ready() {
+    let mut a = orch_app().with_tool_engines(&["claude", "ollama", "llamacpp"]);
+    let local = ["/m/a.gguf", "/m/b.gguf"];
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Orchestrate, "a", &local);
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Review, "b", &local);
+    toggle(&mut a);
+    let effects = ask(&mut a, "plan it");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartManaged { .. })),
+        "{effects:?}"
+    );
+    let (_, _, _, orch) = orchestrated(&effects).unwrap();
+    assert!(matches!(
+        orch.roster.get(Task::Orchestrate),
+        Availability::Ready { .. }
+    ));
+    let review = orch.roster.get(Task::Review);
+    assert!(!matches!(review, Availability::Ready { .. }), "{review:?}");
+    let text = crate::core::ai::chat::guidance::guidance(review).unwrap();
+    assert!(
+        text.contains("serves a.gguf") && text.contains("names b"),
+        "{text}"
+    );
 }
 
 #[test]

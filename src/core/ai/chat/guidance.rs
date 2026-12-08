@@ -158,14 +158,23 @@ pub fn guidance(availability: &Availability) -> Option<String> {
             "{engine}: llama-server is not running on 127.0.0.1:{port}; start it: \
              llama-server --port {port} -m <model.gguf>"
         ),
-        // Only a path that did not adopt shows this: the send adopts it.
+        Availability::OtherModel {
+            engine,
+            model,
+            serving,
+        } => format!(
+            "{engine} serves {serving}; this task names {model}: pick {serving} for it, \
+             or change the llama.cpp model in the menu (Ctrl+Space m)"
+        ),
+        // Only a path that did not adopt shows this: a user action adopts it.
         Availability::Adoptable { engine, file, .. } => {
             let name = file.file_name().map_or_else(
                 || file.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
             format!(
-                "{engine}: llama-server not started yet for {name}; send a chat message to start it"
+                "{engine}: llama-server not started yet for {name}; a chat message or \
+                 the summary key (Prefix s) on a llamacpp task starts it"
             )
         }
         Availability::NoModel { engine } => {
@@ -395,6 +404,20 @@ mod tests {
 
     // Local files exist but none is the one to start (several match, or none
     // does): picking a model lazarobox starts can help.
+    #[test]
+    fn a_model_other_than_the_served_one_names_both() {
+        let text = guidance(&Availability::OtherModel {
+            engine: "llamacpp".into(),
+            model: "b".into(),
+            serving: "a.gguf".into(),
+        })
+        .unwrap();
+        assert!(
+            text.contains("llamacpp serves a.gguf; this task names b"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_stopped_llama_server_with_local_models_points_to_the_models_pick() {
         let text = guidance(&Availability::Stopped {

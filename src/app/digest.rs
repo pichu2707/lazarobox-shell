@@ -7,14 +7,15 @@ use super::*;
 use crate::core::ai::{chat::engine::Availability, window::ollama_num_ctx};
 
 impl App {
-    /// A turn of chat `id` ended well: asks for a digest run when one is due.
-    /// Nothing happens with the local switch off.
+    /// A turn of chat `id` ended well: asks for a digest run when one is due,
+    /// never on an adoptable llama-server (it starts on a user action only).
+    /// Nothing happens with the local switch off, nor on an adoptable
+    /// llama-server: it starts on a user action only.
     pub(super) fn start_digest(&mut self, id: PaneId) -> Vec<Effect> {
         if !self.ai.memory.local {
             return Vec::new();
         }
-        let availability = self.side_availability();
-        let ready = availability.adopted();
+        let ready = self.side_availability();
         let window = self.side_window(&ready);
         let busy = self.server_busy(id, &ready);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
@@ -25,14 +26,11 @@ impl App {
         let Some((turn, request)) = chat.begin_digest(&ready) else {
             return Vec::new();
         };
-        // An adoptable model starts before the run asks it.
-        let mut effects = self.adopt_for(&availability);
-        effects.push(Effect::ChatCompact {
+        vec![Effect::ChatCompact {
             pane: id,
             turn,
             request,
-        });
-        effects
+        }]
     }
 
     /// One event of a digest run of chat `id`. A kept text is saved as the

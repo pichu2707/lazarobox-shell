@@ -172,16 +172,23 @@ fn a_model_name_matches_without_letter_case_and_with_the_gguf_suffix() {
         "QWEN2.5-0.5B-Q2_K",
         "qwen2.5-0.5b-q2_k.gguf",
     ] {
-        assert_eq!(names(matching(&local, model)), local, "{model}");
+        assert_eq!(
+            names(matching(&local, &canonical(&local), model)),
+            local,
+            "{model}"
+        );
     }
-    assert!(matching(&local, "qwen").is_empty());
+    assert!(matching(&local, &canonical(&local), "qwen").is_empty());
 }
 
 #[test]
 fn a_split_model_matches_by_its_name_without_letter_case() {
     let local = [p("/m/Big-00001-of-00003.gguf")];
-    assert_eq!(names(matching(&local, "big")), local);
-    assert_eq!(names(matching(&local, "big.gguf")), local);
+    assert_eq!(names(matching(&local, &canonical(&local), "big")), local);
+    assert_eq!(
+        names(matching(&local, &canonical(&local), "big.gguf")),
+        local
+    );
 }
 
 #[test]
@@ -193,11 +200,38 @@ fn one_file_reached_through_two_folders_is_one_match() {
     let alias = dir.path().join("alias");
     std::os::unix::fs::symlink(&real, &alias).unwrap();
     let local = [real.join("q.gguf"), alias.join("q.gguf")];
-    assert_eq!(matching(&local, "q"), [local[0].as_path()]);
+    assert_eq!(
+        matching(&local, &canonical(&local), "q"),
+        [local[0].as_path()]
+    );
+}
+
+#[test]
+fn matching_dedupes_on_the_precomputed_canonical_paths_without_reading_disk() {
+    // None of these exist: only the given canonical paths can say they are
+    // one file.
+    let local = [p("/a/q.gguf"), p("/b/q.gguf"), p("/c/q.gguf")];
+    let real = [p("/real/q.gguf"), p("/real/q.gguf"), p("/other/q.gguf")];
+    assert_eq!(
+        names(matching(&local, &real, "q")),
+        [local[0].clone(), local[2].clone()]
+    );
+}
+
+#[test]
+fn canonical_resolves_links_and_keeps_a_missing_file_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("q.gguf"), b"x").unwrap();
+    let link = dir.path().join("link.gguf");
+    std::os::unix::fs::symlink(dir.path().join("q.gguf"), &link).unwrap();
+    let local = [link, p("/missing/z.gguf")];
+    let real = canonical(&local);
+    assert_eq!(real[0], dir.path().join("q.gguf").canonicalize().unwrap());
+    assert_eq!(real[1], local[1]);
 }
 
 #[test]
 fn two_different_files_with_one_name_stay_two_matches() {
     let local = [p("/a/q.gguf"), p("/b/q.gguf")];
-    assert_eq!(matching(&local, "q").len(), 2);
+    assert_eq!(matching(&local, &canonical(&local), "q").len(), 2);
 }

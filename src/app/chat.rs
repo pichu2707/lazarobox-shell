@@ -7,7 +7,7 @@ use crate::core::ai::chat::{
     SendOutcome,
     adapters::tools_reserve_tokens,
     composer::COMPOSER_CAP,
-    engine::{Availability, Tools, availability, availability_for, tools_for},
+    engine::{Availability, Tools, availability, tools_for},
     folder::{Command, Purpose, parse_command},
     guidance::guidance,
     memory::MemBadge,
@@ -736,10 +736,9 @@ impl App {
                 self.hide_server_offer(id);
                 // A selected model that names one local GGUF: the config
                 // keeps it and the server starts, before the engine is asked.
+                // Only the engine that answers this send: the orchestrator
+                // starts it for a llamacpp coordinator, never for a worker.
                 let mut effects = self.adopt_for(asked);
-                if self.orchestrating(id) {
-                    effects.extend(self.adopt_roster());
-                }
                 // The conversation is saved before the engine starts.
                 effects.extend(self.store_effects(id));
                 effects.extend(self.stop_digests_on(id, &request.engine));
@@ -773,17 +772,6 @@ impl App {
         self.saves.push_back(SaveFor::Adopt);
         let mut effects = vec![Effect::SaveConfig(managed_edits(&server).into())];
         effects.extend(self.start_managed(None));
-        effects
-    }
-
-    /// `adopt_for` for every task of the menu: an orchestrator run may launch
-    /// a worker on any of them, so its start adopts what they name.
-    fn adopt_roster(&mut self) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        for task in Task::ALL {
-            let each = availability_for(task, &self.ai, self.engines.as_ref(), self.jail);
-            effects.extend(self.adopt_for(&each));
-        }
         effects
     }
 

@@ -902,26 +902,10 @@ impl App {
                 .iter()
                 .map(|&task| {
                     let engines = self.engines.as_ref();
-                    let each = availability_for(task, config, engines, self.jail);
-                    (task, Self::unadopted(config, each))
+                    (task, availability_for(task, config, engines, self.jail))
                 })
                 .collect(),
         )
-    }
-
-    /// A roster is built where nothing adopts (it is also built when the
-    /// local-only mode changes): an adoptable model is not ready there, and
-    /// says its server is not running. Whoever launches a run adopts first
-    /// (`adopt_for`), and then the menu config no longer says adoptable.
-    fn unadopted(config: &AiConfig, availability: Availability) -> Availability {
-        match availability {
-            Availability::Adoptable { engine, .. } => Availability::Stopped {
-                port: config.servers().port(&engine).unwrap_or_default(),
-                engine,
-                local_models: true,
-            },
-            other => other,
-        }
     }
 
     /// `m` or `p` on the alert: the menu picker of the failed worker's task,
@@ -1030,6 +1014,10 @@ impl App {
         let mut effects = self.adopt_for(&ready);
         if !effects.is_empty() {
             config.keep_servers_of(&self.ai);
+            // The pick is kept in the config, not only for this worker.
+            if let Some(note) = self.notice.as_mut() {
+                note.push_str("; saved as the llama.cpp model");
+            }
         }
         let choice = UserChoice::Relaunch(self.roster(&config));
         effects.push(Effect::OrchDecide {

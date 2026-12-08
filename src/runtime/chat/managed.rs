@@ -10,9 +10,11 @@
 //!   stem; a split model by its first part) turns it on as a menu pick would:
 //!   `managed = true` and the model path are saved, the status line says
 //!   `starting llama-server with <file>…`, and the message goes once it is
-//!   ready. A summary, compaction, digest or orchestrator run does the same
-//!   before it goes out. Several matches, or none, start nothing: the chat
-//!   says to pick a model in the menu, or how to start it by hand.
+//!   ready. A summary you ask for (`Prefix s`) and a model you pick for a failed
+//!   worker do the same before they go out; the orchestrator does it only for
+//!   a llamacpp coordinator. Automatic compaction and the idle digest never
+//!   start it. Several matches, or none, start nothing: the chat says to pick
+//!   a model in the menu, or how to start it by hand.
 //! - The program is `llama-server`, looked up in the login `PATH` lazarobox
 //!   gives its tools (absolute entries only, never the current folder) and run
 //!   by that absolute path with that `PATH`, one argv element per argument:

@@ -675,6 +675,11 @@ fn a_choice_of_an_adoptable_llamacpp_model_saves_and_starts_it_before_the_relaun
     super::managed_start::assert_adopts_before(&effects, |e| {
         matches!(e, Effect::OrchDecide { .. })
     });
+    let notice = a.notice().expect("a notice");
+    assert!(
+        notice.ends_with("; saved as the llama.cpp model"),
+        "{notice}"
+    );
     let Some(Effect::OrchDecide {
         choice: UserChoice::Relaunch(roster),
         ..
