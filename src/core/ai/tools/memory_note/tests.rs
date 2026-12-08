@@ -5,8 +5,8 @@
 use serde_json::{Value, json};
 
 use super::*;
-use crate::core::ai::tools::{Call, mcp::refusal_text, parse_call_in, registry::Family};
 use crate::core::ai::tools::registry::FamilySet;
+use crate::core::ai::tools::{Call, mcp::refusal_text, parse_call_in, registry::Family};
 
 fn set() -> FamilySet {
     FamilySet::LEGACY.with(Family::Memory)
@@ -73,7 +73,10 @@ fn a_missing_kind_has_its_own_fixed_refusal() {
         refusal_text(ToolError::NoteKindMissing),
         "note not saved: missing kind"
     );
-    assert_eq!(parse(json!({"kind": "decision"})), Err(ToolError::MissingArgument));
+    assert_eq!(
+        parse(json!({"kind": "decision"})),
+        Err(ToolError::MissingArgument)
+    );
 }
 
 #[test]

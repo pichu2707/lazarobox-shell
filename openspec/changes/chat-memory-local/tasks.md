@@ -9,7 +9,7 @@ Sources: proposal.md, design.md (engram #4103), specs/{project-memory-store,memo
 | Estimated production lines (total) | ~4,700 (non-test .rs, no blanks/comments, as rustfmt lays them out) |
 | 400-line budget risk | High overall; every slice below is planned under 400 |
 | Chained PRs recommended | Yes |
-| Suggested split | S1a > S1a2 > S1a3 > S1a4 > S1b > S1b' > S1b2 > S1b2' > S1c > S1c' > S1c'' > S2a > S2a' > S2b > S3 > S4a > S4b > S5 > S5' |
+| Suggested split | S1a > S1a2 > S1a3 > S1a4 > S1b > S1b' > S1b2 > S1b2' > S1c > S1c' > S1c'' > S2a > S2a' > S2b > S3 > S4a > S4a' > S4b > S5 > S5' |
 | Delivery strategy | auto-chain |
 | Chain strategy | stacked-to-main |
 
@@ -37,7 +37,8 @@ Re-slice after apply batch 1: S1a measured about 743 production lines against a 
 | S2a' | Pin and delete | 200 | Low |
 | S2b | Cleanup and user note editor | 360 | Medium |
 | S3 | Trust prompt | 380 | Medium |
-| S4a | `memory_note` tool | 380 | Medium |
+| S4a | `memory_note` declaration, parse, limits, gating, prompt sentence (not offered yet) | 230 | Low |
+| S4a' | Save pipeline, counters, visible line, other chats follow, answer after the thread confirms | 270 | Medium |
 | S4b | Conflict flow | 380 | Medium |
 | S5 | Mirror plan (pure), gate, ledger `mirrored` | 250 | Medium |
 | S5' | Mirror executor, `lzr/` slug and route, candidates | 245 | Medium |
@@ -177,11 +178,20 @@ S3 review round (PR #925): the composer never answers the question (no `y`/`n` c
 
 S3 apply note (2026-12-08, branch `feat/chat-memory-s3`, stacked on S2b): 3.1 and 3.2 done. The private ledger holds `trust` (`true` yes, `false` declined, absent not asked) and `trusted: {id: hash}`; a value of another type is a damaged ledger (never rewritten). A load keeps own notes as before and splits the foreign ones: unchanged trusted ones (`trust` true and the id and content hash match) come back as `Others.trusted`, the rest as `Others.strangers` (as read from disk, so an answer names exactly what was read); with a damaged or newer ledger no stranger is held, because no answer could be saved (the ledger line already explains). `LocalCmd::Trust{answer, notes}` writes the answer under the lock, read-merge-write: a yes trusts the `notes` it names by id and hash, a no clears `trusted`; replies are `Trusted` (carries the notes now trusted, fans out to every chat on the store) and `TrustFailed` (a line, the question stays). The chat holds `Others` (trusted and strangers raw) and `local_notes` holds the screened trusted notes with `Loaded.other = true`, so ranking, the nonce block, the budget and `/memory why` need no change and the same `screen_loaded` rules apply (strong marker: never injected; weak: flagged, injected as data; C5). The question is a hint line in `chat_guidance` (like the server offer and the star prompt): shown while the chat is idle and nothing else answers keys; a plain `y` or `n` on an empty composer answers, other keys are the chat's; star prompt and server offer keep their order. While a decision is pending the S1 line is replaced by `memory: N notes from others (not created on this machine): not used until you answer`; after a decline the S1 line stays. Asking again: new or changed foreign notes after a yes are strangers again and the question comes back once per load; a decline asks nothing until `t`. Panel: `t` asks `trust N notes from others? ...` (strangers held, also after a decline) or `stop using notes from others? ...` (trusted rows, none waiting) or says `no notes from others`; `y` trusts, `n` declines (or keeps when only offered to stop), any other key says `memory: trust decision unchanged`; trusted rows read `other`; `p` and `d` on them say `a note from others cannot be pinned or deleted here` (the thread would refuse anyway, as the ledger does not vouch for them); cleanup and `local_summary_topic` ignore them. Known limits: the question lives on the hint line only (a busy chat, an open panel or another prompt hides it, with the waiting line left in the transcript); a stop (`t`, `y`) clears every trusted id at once; trusted ids are never pruned from the ledger; the spec scenario "Foreign instruction-like note" now reads: not injected before trust, and after trust a strong marker still bars it. Decisions in engram `sdd/chat-memory-local/decisions-trust`.
 
-## S4a: Model saves (base: main after S3)
+## S4a: Model saves, tool side (base: main after S3)
 
-- [ ] 4a.1 RED `memory_note{kind,area?,text,refs?}` in chat-only `Family::Memory` (gh_issue_draft pattern): text <=600 chars/6 lines, refs <=5, 5 per turn, 20 per chat; missing kind gives `note not saved: missing kind`; token redacted on disk; line `saved project memory: <title> (<kind>, <area>)`; tool results are fixed text and never echo note text; content from answer text, never reasoning.
-- [ ] 4a.2 RED workers and `local=false` have no `memory_note` tool.
-- [ ] 4a.3 GREEN tool, limits, wiring. CHANGELOG. Run exit gate.
+Owner decisions (2026-12-08): S4a is split. S4a declares, parses, limits and gates the tool and tells the model when to save; S4a' saves. The visible line of a save is `memory: model saved [kind · area] <first 80 chars of masked text> (n-xxxx)` (design D10); the earlier text `saved project memory: <title> (<kind>, <area>)` is superseded. The tool result to the model is fixed text (`saved n-xxxx`), never the note. The model is answered only after the memory thread confirms the write. The coordinator turn never gets the tool; workers never get it (D10).
+
+- [x] 4a.1 RED `memory_note{kind,area?,text,refs?}` in chat-only `Family::Memory` (gh_issue_draft pattern): text <=600 chars/6 lines and refs <=5 repo-relative (no absolute, no `..`), refused and never cut; `kind` optional in the table so a missing one gives `note not saved: missing kind`; unknown kind refused with fixed text; the visible row shows only kind and area; no refusal echoes the note.
+- [x] 4a.2 RED gating: offered only when tools are on and `[ai.memory] local` is on (`AiConfig::memory_note_on`); never in a worker toolset or the coordinator turn; the host gate refuses it without the family.
+- [x] 4a.3 GREEN tool, parse, host gate, prompt sentence next to the draft sentence (answer content only, never reasoning; small tagged notes). Until S4a' the tool is declared but not offered (`MEMORY_NOTE_LIVE` in `app/github.rs`), so the model cannot call it; a call that reaches the host anyway is answered `note not saved: saving notes is not available yet`. No CHANGELOG and no README: nothing user-visible ships. Run exit gate.
+
+## S4a': Model saves, app side (base: main after S4a)
+
+- [ ] 4a'.1 RED app save pipeline: `NewNote` with refs and origin `model`, `screen()`, `LocalCmd::Save`; 5 saves per turn and 20 per chat (new `ChatState` counters), over the limit refused with a fixed line; token redacted on disk; `local = false` or no root saves nothing.
+- [ ] 4a'.2 RED visible line `memory: model saved [kind · area] <first 80 chars of masked text> (n-xxxx)` through `push_system` (the notice dedupe would swallow identical lines); other chats on the store follow the note (the saved note comes back for origin `model` too).
+- [ ] 4a'.3 RED the model is answered `saved n-xxxx` only after `LocalReply::Saved`; on failure `note not saved: <reason>`; a pending-call map; refusals are fixed text and never echo note text.
+- [ ] 4a'.4 GREEN wiring: flip `MEMORY_NOTE_LIVE` (and offer the family from `offered_families`), replace the interim `NOTE_UNAVAILABLE` answer, remove the `Call::MemoryNote` host arm that refuses. CHANGELOG; README pair. Run exit gate.
 
 ## S4b: Conflicts (base: main after S4a)
 

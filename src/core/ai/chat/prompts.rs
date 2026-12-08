@@ -193,6 +193,10 @@ const ABILITIES: [(Family, &str); 3] = [
 /// that the tool's own y/n is the permission. One sentence, ASCII.
 pub(crate) const DRAFT_OFFER: &str = "Call the issue draft tool to offer a lazarobox issue only when the user asks for one, when you cannot do what was asked because lazarobox lacks it, or when a lazarobox tool or this chat fails, never for errors in the user's own code or commands; its yes/no prompt is the user's permission, so do not ask first.";
 
+/// What a turn that offers `memory_note` is told about it, after the draft
+/// sentence: when to save, what, and from where. One sentence, ASCII.
+pub(crate) const MEMORY_OFFER: &str = "Call the memory note tool only after a decision, a fix or a discovery that a later chat needs; save one small note with its kind and area, written from your answer and never from your reasoning, and never put secrets or personal data in it.";
+
 /// What a coordinator that offers the draft tool is told on top of
 /// [`DRAFT_OFFER`]: it drafts the issue itself, no worker can (#769).
 pub(crate) const COORDINATOR_DRAFT: &str =
@@ -224,6 +228,11 @@ pub fn with_tools(system: &str, families: FamilySet) -> String {
             String::new()
         };
         format!("{block} {DRAFT_OFFER}{own}")
+    } else {
+        block
+    };
+    let block = if families.contains(Family::Memory) {
+        format!("{block} {MEMORY_OFFER}")
     } else {
         block
     };

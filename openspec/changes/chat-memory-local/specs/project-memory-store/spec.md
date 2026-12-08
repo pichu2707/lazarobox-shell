@@ -241,12 +241,12 @@ The `/memory` panel MUST list the notes of the project (area, kind, text, pinned
 - THEN it shows `no notes yet` and nothing panics, also in a 10x2 pane
 
 ### Requirement: Model saves tagged notes [S4]
-The model MAY save a note mid-chat after a decision or a fix. Each note MUST carry `area` and `kind`, pass the same redaction, never-store and size rules, and show a visible line per save: `saved project memory: <title> (<kind>, <area>)`. A save that fails validation MUST show `note not saved: <reason>`. The note content comes from the model's answer text only, never from reasoning.
+The model MAY save a note mid-chat after a decision or a fix. Each note MUST carry `area` and `kind`, pass the same redaction, never-store and size rules, and show a visible line per save: `memory: model saved [<kind> · <area>] <first 80 chars of the masked text> (<id>)`. A save that fails validation MUST show `note not saved: <reason>`. The note content comes from the model's answer text only, never from reasoning.
 
 #### Scenario: Visible save
 - GIVEN the model saves a note with kind `bugfix` and area `backend`
 - WHEN it is stored
-- THEN `saved project memory: <title> (bugfix, backend)` is shown
+- THEN `memory: model saved [bugfix · backend] <first 80 chars> (n-xxxx)` is shown
 
 #### Scenario: Untagged is refused
 - GIVEN a model save without a kind
