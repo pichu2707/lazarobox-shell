@@ -94,9 +94,9 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 
 ## S3a: Launch chat (PR 5, needs layer 1 S1)
 
-- [ ] 5.1 RED: `picker_every_launch`, `picker_lists_chat_and_detected`, `picker_cancel_launches_nothing`, `picker_held_enter_once`, `picker_unbound_key_notice`.
-- [ ] 5.2 RED: `first_launch_creates_worktree_and_tab`, `later_agent_splits_into_task_tab`, `chat_root_is_worktree_jail`, `link_holds_no_paneid_on_disk`, `doing_set_on_launch`, `jump_activates_task_tab`, `jump_no_live_agent_notice`, `agent_row_carries_task`.
-- [ ] 5.3 GREEN: `open_chat_in(folder)` (`src/app/chat.rs`), `src/app/tasks/launch.rs`, `Link`, `AgentRow.task` (`core/ai/agents.rs`). Docs.
+- [x] 5.1 RED: `picker_every_launch`, `picker_lists_chat_and_detected`, `picker_cancel_launches_nothing`, `picker_held_enter_once`, `picker_unbound_key_notice`.
+- [x] 5.2 RED: `first_launch_creates_worktree_and_tab`, `later_agent_splits_into_task_tab`, `chat_root_is_worktree_jail`, `link_holds_no_paneid_on_disk`, `doing_set_on_launch`, `jump_activates_task_tab`, `jump_no_live_agent_notice`, `agent_row_carries_task`.
+- [x] 5.3 GREEN: `open_chat_in(folder)` (`src/app/chat.rs`), `src/app/tasks/launch.rs`, `Link`, `AgentRow.task` (`core/ai/agents.rs`). Docs.
 
 ## S3b: Chat tiles (PR 6, needs layer 1 S1)
 
