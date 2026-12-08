@@ -813,6 +813,45 @@ async fn a_cloud_turn_sends_no_secret_and_says_so_once() {
     assert_eq!(masked_of(&events), [(1, 0)]);
 }
 
+// A cloud model copied under a local-looking name is remote for the daemon:
+// the live detection makes its turn a cloud turn.
+#[tokio::test]
+async fn a_model_the_daemon_lists_as_remote_is_masked_under_a_local_name() {
+    use crate::core::ai::{Detection, ModelFacts, marks::Tools as Marks};
+    let server = Recorder::start(reply("{\"done\":true}\n")).await;
+    let live = LiveServers::new(ServerPorts::every(server.port), None);
+    live.set_ollama_remote(&Detection {
+        model_facts: vec![ModelFacts {
+            engine: "ollama",
+            name: "mine:7b".into(),
+            params: None,
+            digest: None,
+            tools: Marks::Unknown,
+            window: None,
+            cloud: true,
+        }],
+        ..Detection::default()
+    });
+    let (tx, mut rx) = mpsc::channel(APP_CHANNEL);
+    let mut chats = Chats::new(adapter_runner_live(live.clone()), tx).with_live(live);
+    chats.send(pane(1), 1, leaky("ollama", "mine:7b"));
+    let mut events = Vec::new();
+    loop {
+        let (_, _, event) = timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("an event within 10 s")
+            .expect("the channel is open");
+        let last = matches!(event, StreamEvent::Done(_) | StreamEvent::Error(_));
+        events.push(event);
+        if last {
+            break;
+        }
+    }
+    let sent = sent_text(&server);
+    assert!(!sent.contains("AAAAAAAA"), "{sent}");
+    assert_eq!(masked_of(&events), [(1, 0)]);
+}
+
 #[tokio::test]
 async fn a_local_turn_is_byte_identical_and_says_nothing() {
     for engine in ["ollama", "llamacpp", "lmstudio", "vllm"] {

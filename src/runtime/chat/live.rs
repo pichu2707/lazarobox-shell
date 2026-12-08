@@ -10,7 +10,7 @@ use std::{
 
 use super::Managed;
 use crate::core::ai::{
-    CacheOptions, ServerPorts, catalog::same_model, chat::engine::ChatRequest,
+    CacheOptions, Detection, ServerPorts, catalog::same_model, chat::engine::ChatRequest,
     config::OllamaOptions, window::ollama_num_ctx,
 };
 
@@ -29,6 +29,9 @@ struct State {
     windows: Vec<(String, usize)>,
     /// The prompt-cache options every turn carries.
     cache: CacheOptions,
+    /// The Ollama models the daemon lists as remote, as the last detection
+    /// read them (a `Detection` holding only those facts).
+    remote: Option<Detection>,
     /// Local-only mode, as last saved: detection skips the model listings.
     local_only: bool,
 }
@@ -42,6 +45,7 @@ impl LiveServers {
             ollama: OllamaOptions::default(),
             windows: Vec::new(),
             cache: CacheOptions::default(),
+            remote: None,
             local_only: false,
         })))
     }
@@ -126,6 +130,27 @@ impl LiveServers {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .windows = windows;
+    }
+
+    /// Keeps the Ollama models `detection` lists as remote, for the egress
+    /// guard: a cloud model copied under a local name is still cloud.
+    pub fn set_ollama_remote(&self, detection: &Detection) {
+        let mut remote = Detection::default();
+        remote.model_facts = detection
+            .model_facts
+            .iter()
+            .filter(|f| f.engine == "ollama" && f.cloud)
+            .cloned()
+            .collect();
+        self.0.write().unwrap_or_else(PoisonError::into_inner).remote = Some(remote);
+    }
+
+    /// Whether a turn of `engine` with `model` leaves the machine, by name
+    /// and by what the last detection listed as remote. A model not probed
+    /// yet is judged by name alone.
+    pub fn is_cloud(&self, engine: &str, model: Option<&str>) -> bool {
+        let state = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        crate::core::ai::guard::is_cloud(engine, model, state.remote.as_ref())
     }
 
     /// Puts the Ollama window on `request` when it is an Ollama turn: the

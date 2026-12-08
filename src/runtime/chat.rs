@@ -416,6 +416,7 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
         live.stamp(&mut request);
         request.cache = live.cache();
         let port = live.ports().port(&request.engine);
+        let cloud = live.is_cloud(&request.engine, request.model.as_deref());
         let managed = live.managed().filter(|_| request.engine == "llamacpp");
         Box::pin(async move {
             let _tools = tools;
@@ -438,7 +439,6 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
             };
             // E1: the one place a request is built for an engine. A cloud
             // turn is masked first; the app hears how many secrets were new.
-            let cloud = guard::is_cloud(&request.engine, request.model.as_deref(), None);
             let (request, report) = guard::egress(request, cloud);
             if report.secrets + report.personal > 0 {
                 let _ = tx
