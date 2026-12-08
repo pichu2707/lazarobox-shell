@@ -134,14 +134,24 @@ impl Ollama {
                 manifests,
                 ram,
                 tools,
-            }) => manifests
-                .iter()
-                .enumerate()
-                .map(|(index, (tag, manifest))| PickRow {
-                    tools: tag_mark(*tools, tag),
-                    ..item(index, size_label(model, tag, manifest, *ram, machine))
-                })
-                .collect(),
+            }) => {
+                // Built once: the Sizes screen's own RAM reading, the GPU's.
+                let machine = machine.map(|m| Machine {
+                    ram: *ram,
+                    ..m.clone()
+                });
+                manifests
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (tag, manifest))| PickRow {
+                        tools: tag_mark(*tools, tag),
+                        ..item(
+                            index,
+                            size_label(model, tag, manifest, *ram, machine.as_ref()),
+                        )
+                    })
+                    .collect()
+            }
             Some(Screen::Confirm(confirm)) => confirm_lines(confirm)
                 .iter()
                 // A long link or folder is wrapped, not cut.
@@ -201,11 +211,7 @@ fn size_label(
     };
     let label = format!("{model}:{tag}  {}", hf::size_label(manifest.size));
     let speed = match machine {
-        Some(machine) => Machine {
-            ram,
-            ..machine.clone()
-        }
-        .speed(manifest.size),
+        Some(machine) => machine.speed(manifest.size),
         None => ram
             .filter(|ram| !hf::fits(manifest.size, *ram))
             .map(|_| Speed::TooBig),

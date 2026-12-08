@@ -618,15 +618,26 @@ fn listed_models(
     if hidden {
         rows.push(info(OLLAMA_CLOUD_HIDDEN, Mark::Plain));
     }
-    if let Some(note) = &detection.machine.gpu_note {
+    // The GPU note and the speed marks are for Ollama's list alone.
+    if let Some(note) = detection
+        .machine
+        .gpu_note
+        .as_ref()
+        .filter(|_| engine == "ollama")
+    {
         rows.extend(note_rows(note));
     }
     rows
 }
 
 /// The mark of an installed model: `✓` with its speed when the size is known
-/// (the size Ollama lists, else the parameters), plain `✓` otherwise.
+/// (the size Ollama lists, else the parameters), plain `✓` otherwise. Only
+/// Ollama's local models are judged: other engines and cloud models run
+/// elsewhere than on this GPU.
 fn speed_mark(engine: &str, detection: &Detection, name: &str) -> Mark {
+    if engine != "ollama" || is_ollama_cloud_model(Some(detection), name) {
+        return Mark::Downloaded;
+    }
     let machine = &detection.machine;
     let speed = detection
         .ollama_size(name)
