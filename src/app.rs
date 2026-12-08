@@ -2642,7 +2642,11 @@ impl App {
                 return Vec::new();
             }
         };
-        let held = self.hold.track(&key, (self.clock)());
+        let window = match self.input {
+            InputMode::Tasks => crate::core::keys::BOARD_HOLD_WINDOW,
+            _ => crate::core::keys::HOLD_WINDOW,
+        };
+        let held = self.hold.track_within(&key, (self.clock)(), window);
         if let Some(code) = self.held_exit {
             // A held key that left COPY, the menu or a prompt must not reach
             // the pane as typed text.

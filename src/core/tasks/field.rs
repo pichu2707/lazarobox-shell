@@ -3,7 +3,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::core::ai::chat::composer::Composer;
+use crate::core::ai::chat::composer::{Composer, is_text};
 
 /// The most characters typed; the title rules cut it further when it is saved.
 pub const CAP: usize = 512;
@@ -13,9 +13,10 @@ pub const CAP: usize = 512;
 pub enum Outcome {
     /// Edited; the field stays open.
     Typing,
-    /// A key the field did not take, or a character past [`CAP`]; the field
-    /// stays open.
-    Ignored,
+    /// A key the field has no use for; the field stays open.
+    Unbound,
+    /// A character that did not fit under [`CAP`].
+    Full,
     /// Enter: this is the text.
     Submit(String),
     /// Esc or Ctrl+C: the field is dropped.
@@ -66,8 +67,8 @@ impl Field {
                 };
             }
             KeyCode::Char(c) if plain => {
-                if self.line.len() >= CAP {
-                    return Outcome::Ignored;
+                if self.line.len() >= CAP && is_text(c) {
+                    return Outcome::Full;
                 }
                 self.line.insert(c);
             }
@@ -77,9 +78,28 @@ impl Field {
             KeyCode::Right if plain => self.line.right(),
             KeyCode::Home if plain => self.line.home(),
             KeyCode::End if plain => self.line.end(),
-            _ => return Outcome::Ignored,
+            _ => return Outcome::Unbound,
         }
         Outcome::Typing
+    }
+
+    /// Inserts pasted `text` as one line: breaks and tabs become spaces,
+    /// other control and format characters are dropped, and what does not
+    /// fit under [`CAP`] is cut. Says whether something was cut.
+    pub fn paste(&mut self, text: &str) -> bool {
+        let text = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+        let mut cut = false;
+        for c in text.chars() {
+            let before = self.line.len();
+            self.line.insert(c);
+            cut |= is_text(c) && self.line.len() == before;
+        }
+        cut
+    }
+
+    /// The characters held.
+    pub fn char_count(&self) -> usize {
+        self.line.len()
     }
 }
 
@@ -115,8 +135,17 @@ mod tests {
         assert_eq!(field.text(), "abcd");
         assert_eq!(Field::new("x\ny\tz").text(), "x y z");
         let ctrl = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
-        assert_eq!(field.on_key(&ctrl, false), Outcome::Ignored);
+        assert_eq!(field.on_key(&ctrl, false), Outcome::Unbound);
         assert_eq!(field.text(), "abcd");
+    }
+
+    #[test]
+    fn paste_is_one_clean_line_cut_at_the_cap() {
+        let mut field = Field::new("a");
+        assert!(!field.paste("b\r\nc\td\u{1b}"));
+        assert_eq!(field.text(), "ab c d");
+        assert!(field.paste(&"x".repeat(600)));
+        assert_eq!(field.char_count(), CAP);
     }
 
     #[test]

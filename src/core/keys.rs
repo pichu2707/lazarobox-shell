@@ -177,6 +177,11 @@ fn strip_marker(input: &[u8], marker: &[u8]) -> Vec<u8> {
 /// dropped where only a Press may act.
 pub const HOLD_WINDOW: Duration = Duration::from_millis(500);
 
+/// The window of the task board: only the 30 ms stream of an auto-repeat is a
+/// hold there. A deliberate second press, such as the two `n` of "Notes",
+/// comes later than this and types.
+pub const BOARD_HOLD_WINDOW: Duration = Duration::from_millis(100);
+
 /// The last key event, to tell a held key from a new press. The clock is the
 /// caller's, so the rule stays deterministic.
 #[derive(Debug, Default, Clone, Copy)]
@@ -190,10 +195,15 @@ impl Hold {
     /// event within [`HOLD_WINDOW`] of it (inclusive). Every event of a hold
     /// renews the window; any other key ends it.
     pub fn track(&mut self, key: &KeyEvent, now: Instant) -> bool {
+        self.track_within(key, now, HOLD_WINDOW)
+    }
+
+    /// [`track`](Self::track) with the window of the view that gets the key.
+    pub fn track_within(&mut self, key: &KeyEvent, now: Instant, window: Duration) -> bool {
         let same = self.last.is_some_and(|(code, mods, last)| {
             code == key.code
                 && mods == key.modifiers
-                && now.saturating_duration_since(last) <= HOLD_WINDOW
+                && now.saturating_duration_since(last) <= window
         });
         self.last = Some((key.code, key.modifiers, now));
         key.kind == KeyEventKind::Repeat || same
@@ -660,6 +670,17 @@ mod tests {
             !hold.track(&y, after),
             "a gap over the window is a new press"
         );
+    }
+
+    #[test]
+    fn the_board_window_takes_only_a_stream_as_the_hold() {
+        let t0 = Instant::now();
+        let mut hold = Hold::default();
+        let n = press(c('n'));
+        let ms = Duration::from_millis;
+        assert!(!hold.track_within(&n, t0, BOARD_HOLD_WINDOW));
+        assert!(hold.track_within(&n, t0 + ms(30), BOARD_HOLD_WINDOW));
+        assert!(!hold.track_within(&n, t0 + ms(180), BOARD_HOLD_WINDOW));
     }
 
     #[test]
