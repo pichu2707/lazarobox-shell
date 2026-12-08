@@ -110,13 +110,19 @@ pub enum LocalCmd {
         notes: Vec<LocalNote>,
     },
     /// Read the task board of the repo of `cwd`.
-    TasksLoad { pane: PaneId, cwd: String },
+    TasksLoad {
+        pane: PaneId,
+        cwd: String,
+        /// The board that asked; the answer carries it back.
+        seq: u64,
+    },
     /// Write the task board of the repo of `cwd`. `.lzr/` is created here, on
     /// the first save, never at load. The store carries the `rev` it was read
     /// at: a file written since is a conflict, not overwritten.
     TasksSave {
         pane: PaneId,
         cwd: String,
+        seq: u64,
         store: Store,
     },
 }
@@ -260,6 +266,7 @@ pub enum LocalReply {
     /// The answer to a tasks load or save.
     Tasks {
         pane: PaneId,
+        seq: u64,
         reply: TasksReply,
     },
     Failed {

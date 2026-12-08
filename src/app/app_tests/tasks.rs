@@ -26,7 +26,11 @@ fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
 }
 
 fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
-    AppEvent::LocalMemory(LocalReply::Tasks { pane, reply })
+    answer(1, pane, reply)
+}
+
+fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Tasks { pane, seq, reply })
 }
 
 fn store(titles: &[&str]) -> Store {
@@ -311,4 +315,62 @@ fn no_config_change() {
     a.update(key('j'));
     a.update(esc());
     assert_eq!(*a.config(), before);
+}
+
+#[test]
+fn a_late_no_repo_reply_leaves_another_modal_alone() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(esc());
+    press(&mut a, "m");
+    assert_eq!(a.input(), InputMode::Menu);
+    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    assert!(a.menu().is_some());
+    assert_eq!(a.input(), InputMode::Menu);
+    assert!(a.notice().is_some_and(|n| n.contains("git repo")));
+}
+
+#[test]
+fn a_stale_load_does_not_fill_the_newer_board() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(esc());
+    press(&mut a, "B");
+    a.update(answer(
+        1,
+        PaneId::FIRST,
+        TasksReply::Loaded(store(&["old"])),
+    ));
+    assert!(a.board().is_some_and(|b| b.loading_now()));
+    a.update(answer(
+        2,
+        PaneId::FIRST,
+        TasksReply::Loaded(store(&["new"])),
+    ));
+    assert_eq!(selected(&a), Some(TaskId(1)));
+    assert_eq!(a.board().map(|b| b.tasks().len()), Some(1));
+}
+
+#[test]
+fn a_stale_load_after_close_sets_no_notice() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(esc());
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["old"]))));
+    assert!(a.board().is_none());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn a_stale_failure_stays_visible_but_does_not_block_the_newer_board() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(esc());
+    press(&mut a, "B");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    assert!(a.board().is_some_and(|b| b.loading_now()));
+    assert!(a.notice().is_some_and(|n| n.contains("disk full")));
 }
