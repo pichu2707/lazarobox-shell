@@ -161,10 +161,7 @@ pub fn decode(bytes: &[u8]) -> Result<Store, ReadOnly> {
         }
     }
     store.next_id = store.next_id.max(store.id_floor());
-    store.extra = file
-        .into_iter()
-        .filter(|(key, _)| !FILE_KEYS.contains(&key.as_str()))
-        .collect();
+    store.extra = kept(&file, &FILE_KEYS);
     Ok(store)
 }
 
@@ -189,10 +186,7 @@ fn task_of(record: &Value) -> Option<Task> {
                 Some(Launch {
                     kind: clean_line(l.get("kind")?.as_str()?),
                     launched: l.get("launched")?.as_i64()?,
-                    extra: (l.as_object()?.iter())
-                        .filter(|(key, _)| !LAUNCH_KEYS.contains(&key.as_str()))
-                        .map(|(key, v)| (key.clone(), v.clone()))
-                        .collect(),
+                    extra: kept(l.as_object()?, &LAUNCH_KEYS),
                 })
             })
             .collect::<Option<_>>()?,
@@ -214,12 +208,14 @@ fn task_of(record: &Value) -> Option<Task> {
         created: obj.get("created")?.as_i64()?,
         updated: obj.get("updated")?.as_i64()?,
         launches,
-        extra: obj
-            .iter()
-            .filter(|(key, _)| !TASK_KEYS.contains(&key.as_str()))
-            .map(|(key, v)| (key.clone(), v.clone()))
-            .collect(),
+        extra: kept(obj, &TASK_KEYS),
     })
+}
+
+/// The fields of `obj` that are not in `known`.
+fn kept(obj: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+    let unknown = obj.iter().filter(|(key, _)| !known.contains(&key.as_str()));
+    unknown.map(|(key, v)| (key.clone(), v.clone())).collect()
 }
 
 /// A task as a record: the known fields only, over the ones kept.
@@ -227,9 +223,12 @@ fn record_of(task: &Task) -> Value {
     let mut obj = task.extra.clone();
     let launches: Vec<Value> = (task.launches.iter())
         .map(|l| {
+            let own = [
+                ("kind", l.kind.clone().into()),
+                ("launched", l.launched.into()),
+            ];
             let mut obj = l.extra.clone();
-            obj.insert("kind".into(), l.kind.clone().into());
-            obj.insert("launched".into(), l.launched.into());
+            obj.extend(own.map(|(key, v)| (key.to_owned(), v)));
             Value::Object(obj)
         })
         .collect();
