@@ -12,7 +12,9 @@ baseline.
 
 ### Added
 
-- **A read-only task board.** `/tasks` in the chat composer, or `Ctrl+Space` then `B`, opens a screen over the tab with the tasks of the repository (id, state, title), a footer with the totals and the keys, and `Esc` to close it. The tasks are read from `.lzr/tasks.json`; a missing repository, an unreadable file or one from a newer lazarobox is said in a notice and nothing is written. Creating and moving tasks, worktrees and agents come in later releases.
+- **A task board.** `/tasks` in the chat composer, or `Ctrl+Space` then `B`, opens a screen over the tab with the tasks of the repository (id, state, title), a footer with the totals and the keys, and `Esc` to close it. The tasks are read from `.lzr/tasks.json`; a missing repository, an unreadable file or one from a newer lazarobox is said in a notice and the file is never written. Worktrees and agents come in later releases.
+- **Create, rename, move and delete tasks on the board.** `n` opens a one-line title field (`Enter` saves a `todo` task, `Esc` drops it), `r` renames the selected task, `m` moves it to a state (`1`-`4`) and `d` deletes it after a `y`. Titles are cleaned and limited to 80 characters; a task with a worktree cannot be deleted; a file changed by another lazarobox is shown again with a notice instead of being overwritten; every refused key says why.
+- **Board edits are safer and say more.** Saves always go to the repository the board was opened on; a paste is dropped with a notice; keys the field does not use, typing past 512 characters and renaming to the same title all say so; a conflict keeps the selected task and says what to do when the board is closed; a memory thread that cannot run a task command no longer leaves the board waiting.
 
 ### Fixed
 
