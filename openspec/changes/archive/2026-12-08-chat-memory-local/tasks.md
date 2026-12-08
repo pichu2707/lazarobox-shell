@@ -210,6 +210,10 @@ Owner decisions (2026-12-08): S4a is split. S4a declares, parses, limits and gat
 - [ ] 5.3 RED candidates: engram notes join the ranker, deduped by topic key, local wins; mirrored titles dropped; same sanitizer, cap, nonce wrapper, budget; one merged block; engram absent equals local-only.
 - [ ] 5.4 GREEN mirror plan (pure) in `local/`, executor in runtime, slug/route accept `lzr/`. CHANGELOG; README pair. Run exit gate.
 
+## Archive note (2026-12-08)
+
+Archived with the change closed after S4a'. Unchecked items in S4b (4b.1-4b.3), S5 (5.1-5.4) and close-out 6.1-6.2 are intentional: S4b moved to #926, S5 and S5' to #927, and 6.1-6.2 are post-merge chores, not completed work left stale. Their delta requirements were kept out of `openspec/specs/` and stay in the archived change.
+
 ## Close-out
 
 - [ ] 6.1 After the last slice merges: close #431 with a link to the merged PRs; comment on #366 that only the Drive sync remains.
