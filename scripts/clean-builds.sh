@@ -299,10 +299,17 @@ while IFS= read -r build; do
     continue
   fi
   pruned=0
+  listed=0
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     if [ "$apply" = 0 ]; then
-      echo "    would remove $d ($(human "$(size_kib "$d")"))"
+      # A long list helps nobody: show the first ten, count the rest.
+      listed=$((listed + 1))
+      if [ "$listed" -le 10 ]; then
+        echo "    would remove $d ($(human "$(size_kib "$d")"))"
+      elif [ "$listed" = 11 ]; then
+        echo "    ... and $((stale_n - 10)) more"
+      fi
       continue
     fi
     case "$d" in
