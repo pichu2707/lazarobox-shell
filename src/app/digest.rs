@@ -14,21 +14,25 @@ impl App {
             return Vec::new();
         }
         let availability = self.side_availability();
-        let window = self.side_window(&availability);
-        let busy = self.server_busy(id, &availability);
+        let ready = availability.adopted();
+        let window = self.side_window(&ready);
+        let busy = self.server_busy(id, &ready);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
         chat.set_digest_window(window);
         chat.set_server_busy(busy);
-        match chat.begin_digest(&availability) {
-            Some((turn, request)) => vec![Effect::ChatCompact {
-                pane: id,
-                turn,
-                request,
-            }],
-            None => Vec::new(),
-        }
+        let Some((turn, request)) = chat.begin_digest(&ready) else {
+            return Vec::new();
+        };
+        // An adoptable model starts before the run asks it.
+        let mut effects = self.adopt_for(&availability);
+        effects.push(Effect::ChatCompact {
+            pane: id,
+            turn,
+            request,
+        });
+        effects
     }
 
     /// One event of a digest run of chat `id`. A kept text is saved as the

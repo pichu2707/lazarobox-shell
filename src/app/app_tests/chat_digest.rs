@@ -446,3 +446,19 @@ fn the_window_of_an_ollama_model_is_its_own_held_to_the_cap() {
     assert!(cap < 1_000_000);
     assert_eq!(a.side_window(&ready), Some(cap));
 }
+
+#[test]
+fn a_digest_on_an_adoptable_llamacpp_saves_and_starts_it_before_the_run() {
+    let mut a = with_root(app("claude", true));
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Summarize, "q", &["/m/q.gguf"]);
+    // A local engine needs a known window for a digest to go out.
+    let mut found = a.engines.clone().unwrap();
+    found.windows.push(("llamacpp", 32_768));
+    a.update(AppEvent::EnginesDetected(found));
+    exchange(&mut a, 600);
+    let (second, _) = exchange(&mut a, 600);
+    super::managed_start::assert_adopts_before(
+        &second,
+        |e| matches!(e, Effect::ChatCompact { request, .. } if request.engine == "llamacpp"),
+    );
+}

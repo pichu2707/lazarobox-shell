@@ -860,3 +860,20 @@ fn turning_local_only_on_leaves_a_local_compaction_run_going() {
         "{effects:?}"
     );
 }
+
+#[test]
+fn a_compaction_on_an_adoptable_llamacpp_saves_and_starts_it_before_the_run() {
+    let mut a = app(true, Some("tiny"));
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Summarize, "q", &["/m/q.gguf"]);
+    for _ in 0..14 {
+        let (end, _) = exchange(&mut a, 1_000);
+        if compaction_of(&end).is_some() {
+            super::managed_start::assert_adopts_before(
+                &end,
+                |e| matches!(e, Effect::ChatCompact { request, .. } if request.engine == "llamacpp"),
+            );
+            return;
+        }
+    }
+    panic!("no compaction run went out");
+}

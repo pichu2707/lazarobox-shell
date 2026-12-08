@@ -7,7 +7,7 @@ use crate::core::ai::chat::{
     SendOutcome,
     adapters::tools_reserve_tokens,
     composer::COMPOSER_CAP,
-    engine::{Availability, Tools, adoptable_gguf, availability, tools_for},
+    engine::{Availability, Tools, availability, availability_for, tools_for},
     folder::{Command, Purpose, parse_command},
     guidance::guidance,
     memory::MemBadge,
@@ -232,7 +232,7 @@ impl App {
 
     /// How full the focused chat's context was at its last send, in percent.
     pub fn status_context(&self) -> Option<u8> {
-        let Availability::Ready { engine, model } = self.chat_availability() else {
+        let Availability::Ready { engine, model } = self.chat_availability().adopted() else {
             return None;
         };
         self.focused_state()
@@ -518,7 +518,7 @@ impl App {
             return Some(star.to_owned());
         }
         self.orch_refusal(id)
-            .or_else(|| guidance(&self.turn_availability(id)))
+            .or_else(|| guidance(&self.turn_availability(id).adopted()))
             .or_else(|| self.trust_prompt(id))
             .or_else(|| self.delegate_line(id))
             .or_else(|| self.github_hint(id))
@@ -653,6 +653,11 @@ impl App {
         availability: &Availability,
         attach: Option<RunId>,
     ) -> Vec<Effect> {
+        // An adoptable model counts as ready for the turn; it is adopted below,
+        // once the turn is accepted.
+        let asked = availability;
+        let adopted_view = asked.adopted();
+        let availability = &adopted_view;
         // An orchestrator turn that could not offer its tools does not go;
         // the pane shows why.
         if self.orch_refusal(id).is_some() {
@@ -731,7 +736,10 @@ impl App {
                 self.hide_server_offer(id);
                 // A selected model that names one local GGUF: the config
                 // keeps it and the server starts, before the engine is asked.
-                let mut effects = self.adopt_local_gguf(availability);
+                let mut effects = self.adopt_for(asked);
+                if self.orchestrating(id) {
+                    effects.extend(self.adopt_roster());
+                }
                 // The conversation is saved before the engine starts.
                 effects.extend(self.store_effects(id));
                 effects.extend(self.stop_digests_on(id, &request.engine));
@@ -744,29 +752,38 @@ impl App {
         }
     }
 
-    /// A turn on an unmanaged llamacpp whose selected model names exactly one
-    /// local GGUF adopts it as a menu pick would: the config keeps
-    /// `managed = true` and the model, the server starts, and the notice says
-    /// so. Nothing otherwise.
-    fn adopt_local_gguf(&mut self, availability: &Availability) -> Vec<Effect> {
-        let Availability::Ready {
-            engine,
-            model: Some(model),
-        } = availability
-        else {
+    /// The shared adoption step. A run a user starts on an unmanaged llamacpp
+    /// whose selected model names exactly one local GGUF
+    /// ([`Availability::Adoptable`]) adopts it as a menu pick would: the
+    /// config keeps `managed = true` and the model, the server starts and the
+    /// notice says so. The effects go before the run's own. Nothing for any
+    /// other availability, nor when a server is already managed (it serves
+    /// one model).
+    pub(super) fn adopt_for(&mut self, availability: &Availability) -> Vec<Effect> {
+        let Availability::Adoptable { file, .. } = availability else {
             return Vec::new();
         };
-        let adoptable = self.engines.as_ref().filter(|_| engine == "llamacpp");
-        let Some(file) = adoptable.and_then(|d| adoptable_gguf(&self.ai, d, model)) else {
+        if self.ai.managed().is_some() {
             return Vec::new();
-        };
-        self.ai.manage(file);
-        self.adopt_save = true;
+        }
+        self.ai.manage(file.clone());
         let Some(server) = self.ai.managed().cloned() else {
             return Vec::new();
         };
+        self.saves.push_back(SaveFor::Adopt);
         let mut effects = vec![Effect::SaveConfig(managed_edits(&server).into())];
         effects.extend(self.start_managed(None));
+        effects
+    }
+
+    /// `adopt_for` for every task of the menu: an orchestrator run may launch
+    /// a worker on any of them, so its start adopts what they name.
+    fn adopt_roster(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for task in Task::ALL {
+            let each = availability_for(task, &self.ai, self.engines.as_ref(), self.jail);
+            effects.extend(self.adopt_for(&each));
+        }
         effects
     }
 

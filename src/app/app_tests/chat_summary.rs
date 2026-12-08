@@ -813,3 +813,34 @@ fn local_only_refuses_the_summary_on_a_cloud_chat_engine() {
         )
     );
 }
+
+// Owner decision 2026-12-08: a run a user starts on a llamacpp model that
+// names one local GGUF adopts it first, like a send does.
+#[test]
+fn the_summary_on_an_adoptable_llamacpp_saves_and_starts_it_before_the_run() {
+    use crate::core::ai::config::Task;
+    let mut a = ready_chat();
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Chat, "q", &["/m/q.gguf"]);
+    let effects = press(&mut a, "s");
+    super::managed_start::assert_adopts_before(
+        &effects,
+        |e| matches!(e, Effect::ChatSend { request, .. } if request.engine == "llamacpp"),
+    );
+}
+
+#[test]
+fn the_summary_on_several_matching_ggufs_sends_nothing_and_says_what_to_do() {
+    use crate::core::ai::config::Task;
+    let mut a = ready_chat();
+    super::managed_start::with_stopped_llamacpp(
+        &mut a,
+        Task::Chat,
+        "q",
+        &["/a/q.gguf", "/b/q.gguf"],
+    );
+    assert_eq!(press(&mut a, "s"), vec![]);
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("llama-server is not running"))
+    );
+}

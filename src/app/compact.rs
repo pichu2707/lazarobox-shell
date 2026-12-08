@@ -28,14 +28,17 @@ impl App {
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
-        match chat.begin_compaction(&availability) {
-            Some((turn, request)) => vec![Effect::ChatCompact {
-                pane: id,
-                turn,
-                request,
-            }],
-            None => Vec::new(),
-        }
+        let Some((turn, request)) = chat.begin_compaction(&availability.adopted()) else {
+            return Vec::new();
+        };
+        // An adoptable model starts before the run asks it.
+        let mut effects = self.adopt_for(&availability);
+        effects.push(Effect::ChatCompact {
+            pane: id,
+            turn,
+            request,
+        });
+        effects
     }
 
     /// Whether the engine of a side run (compaction, digest) is ready. Chat

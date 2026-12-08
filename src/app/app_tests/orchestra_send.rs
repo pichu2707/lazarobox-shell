@@ -573,3 +573,41 @@ fn local_only_off_sends_the_orchestrator_turn_as_before() {
     toggle(&mut a);
     assert_eq!(sends(&ask(&mut a, "plan it")), 1);
 }
+
+// Owner decision 2026-12-08: a worker task on a llamacpp model that names one
+// local GGUF is adopted when the run starts, so its worker can reach a server.
+#[test]
+fn a_worker_on_an_adoptable_llamacpp_saves_and_starts_it_before_the_run() {
+    let mut a = orch_app();
+    super::managed_start::with_stopped_llamacpp(&mut a, Task::Review, "q", &["/m/q.gguf"]);
+    toggle(&mut a);
+    let effects = ask(&mut a, "plan it");
+    super::managed_start::assert_adopts_before(&effects, |e| {
+        matches!(e, Effect::OrchestrateSend { .. })
+    });
+    let (_, _, _, orch) = orchestrated(&effects).unwrap();
+    assert_eq!(orch.roster.get(Task::Review), &ready("llamacpp", Some("q")));
+}
+
+#[test]
+fn a_worker_on_several_matching_ggufs_is_not_ready_and_starts_nothing() {
+    let mut a = orch_app();
+    super::managed_start::with_stopped_llamacpp(
+        &mut a,
+        Task::Review,
+        "q",
+        &["/a/q.gguf", "/b/q.gguf"],
+    );
+    toggle(&mut a);
+    let effects = ask(&mut a, "plan it");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartManaged { .. }))
+    );
+    let (_, _, _, orch) = orchestrated(&effects).unwrap();
+    assert!(!matches!(
+        orch.roster.get(Task::Review),
+        Availability::Ready { .. }
+    ));
+}

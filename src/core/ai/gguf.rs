@@ -96,23 +96,33 @@ pub fn order(mut found: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 /// The local model files `model` names: the full path of one, or the stem of
-/// its file (for a split model, with or without `-00001-of-0000N`).
+/// its file with or without `.gguf` and without letter case (for a split
+/// model, with or without `-00001-of-0000N`). One file reached through two
+/// folders (a link, a cache) counts once.
 pub fn matching<'a>(local: &'a [PathBuf], model: &str) -> Vec<&'a Path> {
+    let wanted = model.to_ascii_lowercase();
+    let wanted = wanted.strip_suffix(".gguf").unwrap_or(&wanted);
     let named = |file: &Path| {
         let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
             return false;
         };
-        let name = split_part(&stem.to_ascii_lowercase())
+        let stem = stem.to_ascii_lowercase();
+        let name = split_part(&stem)
             .and_then(|_| stem.rsplit_once("-of-"))
             .and_then(|(rest, _)| rest.rsplit_once('-'))
             .map(|(name, _)| name);
-        file == Path::new(model) || stem == model || name == Some(model)
+        file == Path::new(model) || stem == wanted || name == Some(wanted)
     };
-    local
-        .iter()
-        .map(PathBuf::as_path)
-        .filter(|file| named(file))
-        .collect()
+    let mut seen = Vec::new();
+    let mut found = Vec::new();
+    for file in local.iter().map(PathBuf::as_path).filter(|f| named(f)) {
+        let real = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+        if !seen.contains(&real) {
+            seen.push(real);
+            found.push(file);
+        }
+    }
+    found
 }
 
 /// What the picker shows for a model: its file name.
