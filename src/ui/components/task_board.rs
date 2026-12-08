@@ -75,6 +75,9 @@ impl<'a> TaskBoard<'a> {
             let inner = block.inner(area);
             block.render(area, buf);
             let AgentKey::Chat(pane) = tile.key else {
+                let room = usize::from(inner.width);
+                let status = cut(&tile.status, room);
+                buf.set_stringn(inner.x, inner.y, status, room, base);
                 continue;
             };
             let Some(PaneView::Chat(chat)) = self.app.pane_view(pane) else {
@@ -330,6 +333,35 @@ mod tests {
     #[test]
     fn board_140x30() {
         insta::assert_snapshot!(screen((140, 30), Some(sample())).join("\n"));
+    }
+
+    #[test]
+    fn worker_tile_shows_its_status() {
+        use crate::core::ai::orchestra::{RunId, WorkerId, WorkerKey};
+        let app = App::new(80, 24);
+        let board = Board::loading(1, "/srv/app".into());
+        let theme = LazaroboxTheme::default();
+        let key = WorkerKey {
+            run: RunId(1),
+            worker: WorkerId(2),
+        };
+        let tile = Tile {
+            key: AgentKey::Worker(PaneId::FIRST, key),
+            chip: Chip::Running,
+            title: "t1 p1 w2 claude".into(),
+            status: "working 1m15s".into(),
+        };
+        let area = Rect::new(0, 0, 30, 6);
+        let mut buf = Buffer::empty(area);
+        let cell = crate::core::layout::Rect {
+            x: 0,
+            y: 0,
+            width: 30,
+            height: 6,
+        };
+        TaskBoard::new(&app, &board, &theme).tiles(&[cell], &[tile], &mut buf, Style::default());
+        let row: String = (0..30).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(row.contains("working 1m15s"), "{row:?}");
     }
 
     #[test]

@@ -102,7 +102,7 @@ pub struct Board {
 }
 
 impl Board {
-    fn loading(seq: u64, cwd: String) -> Board {
+    pub(crate) fn loading(seq: u64, cwd: String) -> Board {
         Board {
             cwd,
             seq,
@@ -283,7 +283,12 @@ impl App {
     /// Seam for S3a: once agents are linked to tasks, the rows are filtered
     /// here to the linked ones.
     pub fn board_tiles(&self) -> Vec<Tile> {
-        let mut tiles: Vec<Tile> = self.agent_rows().iter().map(tiles::tile_of).collect();
+        let now = self.now();
+        let mut tiles: Vec<Tile> = self
+            .agent_rows()
+            .iter()
+            .map(|row| tiles::tile_of(row, now))
+            .collect();
         tiles::order(&mut tiles);
         tiles
     }

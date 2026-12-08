@@ -1,12 +1,12 @@
 //! The board's geometry, paging and order. Pure: the screen asks, the app and
 //! the widget answer from it.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, time::Instant};
 
 use super::{Task, TaskState};
 use crate::core::{
     ai::{
-        agents::{AgentKey, AgentRow, AgentState},
+        agents::{AgentKey, AgentRow, AgentState, elapsed_text},
         sanitize,
     },
     layout::Rect,
@@ -127,10 +127,13 @@ pub struct Tile {
     pub key: AgentKey,
     pub chip: Chip,
     pub title: String,
+    /// A worker has no transcript to tail: its state and time, as the agents
+    /// panel says them. Empty for a chat.
+    pub status: String,
 }
 
 /// The tile of a row of the agents panel.
-pub fn tile_of(row: &AgentRow) -> Tile {
+pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
     let pane = row.snap.key.pane().number();
     let place = match row.snap.key {
         AgentKey::Chat(_) => format!("t{} p{pane}", row.tab + 1),
@@ -138,10 +141,19 @@ pub fn tile_of(row: &AgentRow) -> Tile {
     };
     let engine = sanitize::clean(&row.snap.engine);
     let title = format!("{place} {engine}").replace(|c: char| c.is_control(), " ");
+    let status = match row.snap.key {
+        AgentKey::Chat(_) => String::new(),
+        AgentKey::Worker(..) => format!(
+            "{} {}",
+            row.snap.state.label(),
+            elapsed_text(row.elapsed(now))
+        ),
+    };
     Tile {
         key: row.snap.key,
         chip: Chip::of(row.snap.state),
         title: title.trim().to_owned(),
+        status,
     }
 }
 
@@ -281,7 +293,7 @@ mod tests {
 
     #[test]
     fn chips_waiting_running_idle_failed() {
-        let label = |state| tile_of(&row(1, state)).chip.label();
+        let label = |state| tile_of(&row(1, state), Instant::now()).chip.label();
         assert_eq!(label(AgentState::Waiting), "waiting");
         assert_eq!(label(AgentState::Working), "running");
         assert_eq!(label(AgentState::Idle), "idle");
@@ -303,7 +315,7 @@ mod tests {
         ];
         let mut tiles: Vec<Tile> = (1..)
             .zip(states)
-            .map(|(n, s)| tile_of(&row(n, s)))
+            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
             .collect();
         order(&mut tiles);
         let chips: Vec<_> = tiles.iter().map(|t| t.chip.label()).collect();
@@ -326,7 +338,7 @@ mod tests {
         ];
         let tiles: Vec<Tile> = (1..)
             .zip(states)
-            .map(|(n, s)| tile_of(&row(n, s)))
+            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
             .collect();
         let totals = Totals::of(&tiles);
         assert_eq!(
@@ -338,11 +350,31 @@ mod tests {
     }
 
     #[test]
+    fn worker_tile_status_line() {
+        use crate::core::ai::orchestra::{RunId, WorkerId, WorkerKey};
+        use std::time::Duration;
+        let key = WorkerKey {
+            run: RunId(1),
+            worker: WorkerId(2),
+        };
+        let mut worker = row(1, AgentState::Working);
+        worker.snap.key = AgentKey::Worker(worker.snap.key.pane(), key);
+        let now = Instant::now();
+        worker.since = Some(now);
+        let tile = tile_of(&worker, now + Duration::from_secs(75));
+        assert_eq!(tile.status, "working 1m15s");
+        worker.snap.state = AgentState::Done;
+        worker.snap.ended_after = Some(Duration::from_secs(9));
+        assert_eq!(tile_of(&worker, now).status, "done 9s");
+        assert_eq!(tile_of(&row(1, AgentState::Working), now).status, "");
+    }
+
+    #[test]
     fn tile_holds_no_secrets() {
         let mut dirty = row(1, AgentState::Working);
         dirty.snap.engine = "claude\u{1b}[2J\u{7}".into();
         dirty.folder = Some("/srv/secret-token".into());
-        let tile = tile_of(&dirty);
+        let tile = tile_of(&dirty, Instant::now());
         assert!(!tile.title.chars().any(char::is_control), "{tile:?}");
         assert!(!format!("{tile:?}").contains("secret-token"));
     }
