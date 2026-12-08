@@ -135,14 +135,19 @@ impl LiveServers {
     /// Keeps the Ollama models `detection` lists as remote, for the egress
     /// guard: a cloud model copied under a local name is still cloud.
     pub fn set_ollama_remote(&self, detection: &Detection) {
-        let mut remote = Detection::default();
-        remote.model_facts = detection
-            .model_facts
-            .iter()
-            .filter(|f| f.engine == "ollama" && f.cloud)
-            .cloned()
-            .collect();
-        self.0.write().unwrap_or_else(PoisonError::into_inner).remote = Some(remote);
+        let remote = Detection {
+            model_facts: detection
+                .model_facts
+                .iter()
+                .filter(|f| f.engine == "ollama" && f.cloud)
+                .cloned()
+                .collect(),
+            ..Detection::default()
+        };
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remote = Some(remote);
     }
 
     /// Whether a turn of `engine` with `model` leaves the machine, by name
