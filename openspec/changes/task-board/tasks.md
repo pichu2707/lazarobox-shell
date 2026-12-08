@@ -108,6 +108,7 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 
 - [x] 6.4 RED: `header_bar_names_tasks_agents_live`, `page_with_a_waiting_tile_has_the_attention_dot`, `chips_carry_the_state_color_and_waiting_is_bold`, `border_follows_the_state`, `waiting_tile_says_the_ask_in_the_attention_color`, `ended_tile_without_a_tail_is_centered`, `tail_is_styled_like_the_chat`, `footer_gives_up_pieces_right_to_left`, `status_line_per_chip`, `page_labels_and_waiting_pages`, `title_is_the_first_user_line`.
 - [x] 6.5 GREEN: `Areas.header`, `Tile.meta`, per-chip status, `TailLine` kinds, `line_style` shared with the chat, `TaskBoard::draw`. Insta `supervise_{80x24,140x30,165x25}_{1,3,4}`. Docs.
+- [x] Review fixes shipped as S3d (attention never dropped, paging hint, spinner tick, waiting row, title cache).
 
 ## S4: Terminal agents (PR 7, needs layer 1 S1)
 
