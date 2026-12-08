@@ -21,7 +21,7 @@ use crate::{
     ui::theme::LazaroboxTheme,
 };
 
-const KEYS: &str = "n new · r rename · m move · d del · s tree · Esc";
+const KEYS: &str = "n new · r ren · m move · d del · s wt · Esc close";
 const NO_TASKS: &str = "no tasks · n creates one";
 const NO_AGENTS: &str = "no agents";
 const LOADING: &str = "reading tasks…";
@@ -339,7 +339,9 @@ mod tests {
     fn footer_keys_name_the_edit_keys() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].contains("n new") && rows[22].contains("s tree"),
+            rows[22].contains("n new")
+                && rows[22].contains("s wt")
+                && rows[22].ends_with("Esc close"),
             "{:?}",
             rows[22]
         );
