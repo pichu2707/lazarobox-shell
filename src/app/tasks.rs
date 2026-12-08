@@ -26,14 +26,17 @@ enum View {
 
 /// The open board: the tasks as read, the selection and the page.
 pub struct Board {
+    /// Which load this board waits for.
+    seq: u64,
     view: View,
     selected: usize,
     pager: Pager,
 }
 
 impl Board {
-    fn loading() -> Board {
+    fn loading(seq: u64) -> Board {
         Board {
+            seq,
             view: View::Loading,
             selected: 0,
             pager: Pager::default(),
@@ -93,12 +96,14 @@ impl App {
             self.notice = Some(NO_REPO.to_owned());
             return Vec::new();
         };
-        self.tasks = Some(Board::loading());
+        self.board_seq += 1;
+        self.tasks = Some(Board::loading(self.board_seq));
         self.input = InputMode::Tasks;
         self.dirty = true;
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane: self.tab().focus,
             cwd: cwd.to_string_lossy().into_owned(),
+            seq: self.board_seq,
         })]
     }
 
@@ -125,23 +130,28 @@ impl App {
 
     /// An answer of the `.lzr` thread about the tasks. Every outcome that
     /// needs a word is a notice; none is dropped.
-    pub(super) fn on_tasks_reply(&mut self, reply: &TasksReply) -> Vec<Effect> {
+    pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
+        // A load answers the board that asked; a late one changes nothing.
+        let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let line = match reply {
             TasksReply::NoRepo => {
-                self.close_board();
+                if mine {
+                    self.close_board();
+                }
                 Some(NO_REPO.to_owned())
             }
             TasksReply::Loaded(store) => {
-                if let Some(board) = self.tasks.as_mut() {
-                    board.view = View::Ready(store.clone());
-                }
+                let Some(board) = self.tasks.as_mut().filter(|_| mine) else {
+                    return Vec::new();
+                };
+                board.view = View::Ready(store.clone());
                 let skipped = store.skipped();
                 (skipped > 0)
                     .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"))
             }
             TasksReply::ReadOnly(why) => {
-                if let Some(board) = self.tasks.as_mut() {
+                if let Some(board) = self.tasks.as_mut().filter(|_| mine) {
                     board.view = View::Blocked(why.line().to_owned());
                 }
                 Some(why.line().to_owned())
@@ -150,7 +160,7 @@ impl App {
             TasksReply::Saved { gitignore, .. } => gitignore.as_ref().and_then(|g| g.line()),
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
-                if let Some(board) = self.tasks.as_mut().filter(|b| b.loading_now()) {
+                if let Some(board) = self.tasks.as_mut().filter(|b| mine && b.loading_now()) {
                     board.view = View::Blocked(line.clone());
                 }
                 Some(line)
