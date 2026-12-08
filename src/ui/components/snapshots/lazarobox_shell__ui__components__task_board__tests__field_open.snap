@@ -1,8 +1,8 @@
 ---
 source: src/ui/components/task_board.rs
-assertion_line: 310
 expression: "rows.join(\"\\n\")"
 ---
+Supervise · 4 tasks · 0 agents · 0 live
 #2 doing ⎇ Move the cache… no agents
   no live agent
 #4 review ⎇ Review the pa…
@@ -11,7 +11,6 @@ expression: "rows.join(\"\\n\")"
   no live agent
 #3 done Write the release…
   no live agent
-
 
 
 
