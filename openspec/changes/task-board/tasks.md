@@ -50,6 +50,8 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## S1a: Core and store (PR 1)
 
+Shipped as two PRs: S1a (core, store) and S1a2 (IO, runtime save path).
+
 - [x] 1.1 Create `src/core/tasks/mod.rs`; check clippy shows no dead_code (as agent-overview 1.1).
 - [x] 1.2 RED `core/tasks/mod.rs` tests: `slug_lowercases_and_dashes`, `slug_empty_falls_back`, `slug_capped`, `state_order_and_labels`, `task_id_from_next_id_never_reused`, `title_sanitized`.
 - [x] 1.3 GREEN: `Task`, `TaskId(u32)`, `TaskState`, `slug`.
