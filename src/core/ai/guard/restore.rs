@@ -91,6 +91,36 @@ impl Restorer {
     }
 }
 
+/// `text` with every placeholder the vault knows replaced by its value; the
+/// placeholders replaced are added to `names`, once each. For a text that is
+/// whole, such as the argument of a tool call.
+pub fn restore_text(vault: &Vault, text: &str, names: &mut Vec<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(off) = text[at..].find('[') {
+        out.push_str(&text[at..at + off]);
+        at += off;
+        let Scan::Whole(len, kind, n) = scan(&text[at..]) else {
+            out.push('[');
+            at += 1;
+            continue;
+        };
+        let literal = &text[at..at + len];
+        match vault.value(kind, n) {
+            Some(value) => {
+                out.push_str(value);
+                if !names.iter().any(|name| name == literal) {
+                    names.push(literal.to_owned());
+                }
+            }
+            None => out.push_str(literal),
+        }
+        at += len;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// Restores the events of one turn on their way to the app (and to the
 /// ledger of a worker): the answer and the reasoning are two streams.
 #[derive(Default)]
@@ -129,6 +159,28 @@ impl Ingress {
                 match other {
                     StreamEvent::NoteTaken(text) => StreamEvent::NoteTaken(whole(&text)),
                     StreamEvent::Notice(text) => StreamEvent::Notice(whole(&text)),
+                    StreamEvent::ToolCall {
+                        id,
+                        name,
+                        summary,
+                        approval,
+                        restored,
+                    } => StreamEvent::ToolCall {
+                        id,
+                        name,
+                        summary: whole(&summary),
+                        approval,
+                        restored,
+                    },
+                    StreamEvent::ToolResult {
+                        id,
+                        status,
+                        summary,
+                    } => StreamEvent::ToolResult {
+                        id,
+                        status,
+                        summary: whole(&summary),
+                    },
                     other => other,
                 }
             }
@@ -258,6 +310,41 @@ mod tests {
         }
         let out = deltas(i.event(&v, StreamEvent::NoteTaken("a [EMAIL_1]".into())));
         assert_eq!(out, "N(a ana@example.com)");
+    }
+
+    // Spec (chat-guardrails, tool events): the summaries of a call and of its
+    // result are restored; the ask and the restored names are the host's own.
+    #[test]
+    fn tool_event_summaries_are_restored_and_the_rest_is_untouched() {
+        use crate::core::ai::chat::engine::{CallId, ToolStatus};
+        let v = vault();
+        let mut i = Ingress::default();
+        let call = StreamEvent::ToolCall {
+            id: CallId(1),
+            name: "tool [EMAIL_1]".into(),
+            summary: "mail [EMAIL_1] and [EMAIL_9]".into(),
+            approval: None,
+            restored: vec!["[EMAIL_1]".into()],
+        };
+        let want = StreamEvent::ToolCall {
+            id: CallId(1),
+            name: "tool [EMAIL_1]".into(),
+            summary: "mail ana@example.com and [EMAIL_9]".into(),
+            approval: None,
+            restored: vec!["[EMAIL_1]".into()],
+        };
+        assert_eq!(i.event(&v, call), vec![want]);
+        let result = StreamEvent::ToolResult {
+            id: CallId(1),
+            status: ToolStatus::Ok,
+            summary: "sent to [EMAIL_1]".into(),
+        };
+        let want = StreamEvent::ToolResult {
+            id: CallId(1),
+            status: ToolStatus::Ok,
+            summary: "sent to ana@example.com".into(),
+        };
+        assert_eq!(i.event(&v, result), vec![want]);
     }
 
     #[test]

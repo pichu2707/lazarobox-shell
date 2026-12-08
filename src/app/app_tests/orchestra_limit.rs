@@ -190,7 +190,7 @@ fn a_key_typed_before_the_prompt_is_armed_answers_nothing() {
 fn no_approval_mode_answers_a_limit_ask() {
     let ask = limit(1, "simple x>y");
     for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
-        assert_eq!(answers_itself(&ask, mode, false), None, "{mode:?}");
+        assert_eq!(answers_itself(&ask, mode, false, &[]), None, "{mode:?}");
     }
 }
 

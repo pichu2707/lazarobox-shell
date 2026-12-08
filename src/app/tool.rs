@@ -58,10 +58,13 @@ pub(super) const NO_DRAFT: &str = "no draft issue was opened";
 pub(super) const FEEDBACK_HINT: &str =
     "If this looks like a lazarobox problem, type /feedback to report it";
 
+/// The prompt line of a call that carries restored personal data.
+pub(super) const RESTORED_LINE: &str = "contains restored personal data";
+
 /// What a tool event says about a call that may wait for the user.
 pub(super) enum ToolEvent {
     /// The call is announced and needs the user.
-    Ask(CallId, ApprovalAsk),
+    Ask(CallId, ApprovalAsk, Vec<String>),
     /// The call ended: whatever waited for it is stale.
     Over(CallId, ToolStatus, String),
 }
@@ -72,8 +75,9 @@ impl ToolEvent {
             StreamEvent::ToolCall {
                 id,
                 approval: Some(ask),
+                restored,
                 ..
-            } => Some(Self::Ask(*id, (**ask).clone())),
+            } => Some(Self::Ask(*id, (**ask).clone(), restored.clone())),
             StreamEvent::ToolResult {
                 id,
                 status,
@@ -185,8 +189,10 @@ impl App {
                 }
                 Vec::new()
             }
-            Some(ToolEvent::Ask(call, ask)) if live => self.on_tool_ask(id, turn, call, ask),
-            Some(ToolEvent::Ask(call, ask)) => {
+            Some(ToolEvent::Ask(call, ask, restored)) if live => {
+                self.on_tool_ask(id, turn, call, (ask, &restored))
+            }
+            Some(ToolEvent::Ask(call, ask, _)) => {
                 Self::deny_for(id, ask.worker(), turn, call, TURN_OVER)
             }
             None => Vec::new(),
@@ -206,7 +212,7 @@ impl App {
         id: PaneId,
         turn: u64,
         call: CallId,
-        ask: ApprovalAsk,
+        (ask, restored): (ApprovalAsk, &[String]),
     ) -> Vec<Effect> {
         let worker = ask.worker();
         // The app answers a model's note on its own: no prompt, no overlay.
@@ -263,7 +269,8 @@ impl App {
         let chat = self.panes.get(&id).and_then(PaneState::chat_state);
         let mode = chat.map(ChatState::approval_mode);
         let blocked = chat.and_then(ChatState::block_why);
-        if let Some(decision) = mode.and_then(|mode| answers_itself(&ask, mode, blocked.is_some()))
+        if let Some(decision) =
+            mode.and_then(|mode| answers_itself(&ask, mode, blocked.is_some(), restored))
         {
             return vec![Effect::ToolDecision {
                 pane: id,
@@ -329,7 +336,15 @@ impl App {
             | ApprovalAsk::Folder { .. } => None,
         };
         let mut why = blocked_read_reason(&ask, blocked).map(str::to_owned);
-        if let (ApprovalAsk::Run { command }, Some(target)) = (&ask, target) {
+        // Personal data the host put back: the user sees it, and no route
+        // runs the command by itself.
+        if !restored.is_empty() {
+            let line = format!("{RESTORED_LINE}: {}", restored.join(", "));
+            why = Some(why.map_or(line.clone(), |first| format!("{first}; {line}")));
+        }
+        if let (ApprovalAsk::Run { command }, Some(target)) = (&ask, target)
+            && restored.is_empty()
+        {
             match self.auto_route(id, target, &ask, false) {
                 Route::AutoRun(safe) => {
                     return self.check_run(id, (turn, call), target, safe.as_str());

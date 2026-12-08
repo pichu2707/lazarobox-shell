@@ -18,6 +18,7 @@ fn tool_call() -> StreamEvent {
         name: "wait".to_owned(),
         summary: "wait".to_owned(),
         approval: None,
+        restored: Vec::new(),
     }
 }
 

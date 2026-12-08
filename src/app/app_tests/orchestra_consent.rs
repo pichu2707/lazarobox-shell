@@ -58,7 +58,10 @@ fn y_consents_and_n_declines_to_the_workers_session() {
 #[test]
 fn no_approval_mode_answers_a_consent() {
     for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
-        assert_eq!(answers_itself(&consent(1, "code x>y"), mode, false), None);
+        assert_eq!(
+            answers_itself(&consent(1, "code x>y"), mode, false, &[]),
+            None
+        );
     }
 }
 
@@ -97,7 +100,7 @@ fn the_judge_consent_prompt_is_one_line_naming_the_models() {
         worker: WorkerKey::for_test(1, 1),
         text,
     };
-    assert_eq!(answers_itself(&ask, ApprovalMode::Ask, false), None);
+    assert_eq!(answers_itself(&ask, ApprovalMode::Ask, false, &[]), None);
     announce(&mut a, turn, 1, ask);
     let prompt = a.approval_prompt(id2()).unwrap();
     assert!(prompt.target.contains("judge"), "{prompt:?}");

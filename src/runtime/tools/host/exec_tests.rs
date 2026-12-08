@@ -151,6 +151,40 @@ async fn refused(w: &World, call: Call) -> (String, bool) {
     (out.text, !asks.asked().is_empty())
 }
 
+// Spec (chat-guardrails, forced approval): `run_command` asks for restored
+// personal data whatever the sandbox does, and shows the real value.
+#[tokio::test]
+async fn a_command_with_restored_data_asks_with_the_real_value() {
+    let w = world();
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let (tx, mut rx) = mpsc::channel(32);
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = asks.clone();
+    scope.families = exec_set();
+    scope.stage_key = Some(key());
+    scope.guard = super::restore_tests::filled();
+    let out = w
+        .host
+        .dispatch(scope)
+        .call(command("cargo", &["test", "[EMAIL_1]"], None))
+        .await;
+    assert!(out.is_error, "{out:?}");
+    let asked = asks.asked();
+    assert!(
+        matches!(&asked[..], [ApprovalAsk::Exec { .. }]),
+        "{asked:?} {out:?}"
+    );
+    assert!(
+        format!("{asked:?}").contains("ana@example.com"),
+        "{asked:?}"
+    );
+    let seen: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(matches!(
+        &seen[0],
+        StreamEvent::ToolCall { restored, .. } if restored == &["[EMAIL_1]"]
+    ));
+}
+
 // Scenario "No jail": refused, and no prompt opens.
 #[tokio::test]
 async fn without_a_jail_a_command_is_refused_before_it_asks() {

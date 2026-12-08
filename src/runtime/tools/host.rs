@@ -51,7 +51,7 @@ use crate::{
             engine::{Answer, CallId, Decision, NoteAnswer, ScreenText, StreamEvent, ToolStatus},
         },
         config::McpApproval,
-        guard,
+        guard::{self, SessionGuard},
         orchestra::{
             WorkerKey,
             commands::{Ran, RanEnd},
@@ -177,6 +177,9 @@ pub struct TurnScope {
     /// the turn and again by the host when it starts `gh`, so it applies to
     /// the next call of the same turn.
     pub github_read: AtomicBool,
+    /// The pane's vault of personal values: a tool call that comes back with
+    /// placeholders is restored from it before it runs.
+    pub guard: SessionGuard,
 }
 
 impl TurnScope {
@@ -198,6 +201,7 @@ impl TurnScope {
             cli: false,
             ollama_cloud: false,
             github_read: AtomicBool::new(false),
+            guard: SessionGuard::default(),
         }
     }
 
@@ -446,6 +450,8 @@ const NOT_COMMAND: &str = "that call is not a command";
 /// No nonce could be made, so the rows cannot be wrapped as data.
 const NO_PANES: &str = "the panes cannot be listed now";
 const NO_SCREEN: &str = "the screen cannot be sent now";
+/// A call with restored personal data had no ask to show: nothing runs.
+const NO_ASK: &str = "personal data cannot be sent without your approval";
 /// A server tool was approved but the turn has no running server for it.
 const NO_SERVER: &str = "that tool is not available";
 
@@ -786,6 +792,10 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
     } else {
         call
     };
+    // I3: the model wrote placeholders where the user's values are; the tool
+    // gets the real ones. What is restored is told only when the call can reach
+    // the network: that one asks every time (see below).
+    let (call, restored) = guard::restore(call, &guard::open(&scope.guard));
     let id = CallId(host.next.fetch_add(1, Ordering::Relaxed));
     // The command is the sanitizer's, so the ask shows what would be typed.
     // `if let` guards need a newer Rust than the MSRV, so the closing is a
@@ -1069,6 +1079,20 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             (valid, locality, _) => ask = ask_for(valid, locality),
         }
     }
+    // Restored personal data on its way to a network tool: the user decides
+    // every time, in every approval mode and at every server level.
+    let restored = match &checked {
+        Ok(call) if guard::reaches_network(call) => restored,
+        _ => Vec::new(),
+    };
+    if !restored.is_empty() {
+        unprompted = Unprompted::Never;
+        if ask.is_none() && declined.is_none() {
+            checked = Err(NO_ASK.into());
+            // Never silent: the pane says it too, not only the model's result.
+            let _ = scope.events.send(StreamEvent::Notice(NO_ASK.into())).await;
+        }
+    }
     // Asked before the announcement: `Approver::ask` registers the wait at
     // once, so an answer that comes the instant the `ToolCall` is seen (D18
     // auto-type) finds it.
@@ -1113,6 +1137,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             clip(&call.argument())
         },
         approval: ask.map(Box::new),
+        restored,
     };
     if scope.events.send(announce).await.is_err() {
         unseen(&mut sealed);
@@ -1503,5 +1528,7 @@ mod memory_note_tests;
 mod orchestra_tests;
 #[cfg(test)]
 mod panes_tests;
+#[cfg(test)]
+mod restore_tests;
 #[cfg(test)]
 mod tests;

@@ -75,6 +75,7 @@ fn the_block_survives_an_error_result_and_the_next_turn() {
             name: "gh_issue_view".into(),
             summary: "#9999".into(),
             approval: None,
+            restored: Vec::new(),
         },
     );
     state.note_github_read();
@@ -103,6 +104,7 @@ fn other_tool_events_do_not_block() {
             name: "read_file".into(),
             summary: "a.rs".into(),
             approval: None,
+            restored: Vec::new(),
         },
     );
     state.apply(

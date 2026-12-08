@@ -13,6 +13,7 @@ fn call(id: u64, name: &str, summary: &str) -> StreamEvent {
         name: name.into(),
         summary: summary.into(),
         approval: None,
+        restored: Vec::new(),
     }
 }
 
