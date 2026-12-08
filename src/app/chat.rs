@@ -518,6 +518,7 @@ impl App {
         }
         self.orch_refusal(id)
             .or_else(|| guidance(&self.turn_availability(id)))
+            .or_else(|| self.trust_prompt(id))
             .or_else(|| self.delegate_line(id))
             .or_else(|| self.github_hint(id))
             .or_else(|| self.toggle_hint(id))

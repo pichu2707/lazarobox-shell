@@ -61,6 +61,7 @@ impl App {
             // Whatever else answers keys, or says the chat cannot send yet,
             // comes first.
             && self.server_offer_prompt(id).is_none()
+            && self.trust_prompt(id).is_none()
             && self.orch_guidance(id).is_none()
             && self.orch_refusal(id).is_none()
             && guidance(&self.turn_availability(id)).is_none()

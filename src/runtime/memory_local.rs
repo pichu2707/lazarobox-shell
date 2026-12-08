@@ -31,7 +31,7 @@ use crate::core::{
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
         note::{LocalNote, NewNote, Origin, Unreadable},
-        port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Root},
+        port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Root},
     },
     layout::PaneId,
 };
@@ -171,6 +171,20 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
         ),
         LocalCmd::Delete { pane, root, id } => act_on(data, pane, &root, id, Change::Deleted),
+        LocalCmd::Trust {
+            pane,
+            root,
+            answer,
+            notes,
+        } => match remember_trust(data, &root, answer, &notes) {
+            Ok(()) => LocalReply::Trusted {
+                pane,
+                store: root.store,
+                answer,
+                notes: if answer { notes } else { Vec::new() },
+            },
+            Err(reason) => LocalReply::TrustFailed { pane, reason },
+        },
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
             Ok((removed, notice)) => LocalReply::Cleaned {
                 pane,
@@ -233,6 +247,7 @@ fn load(
             ledger: None,
             nonce,
             weak_nonce,
+            others: Others::default(),
         };
     };
     let area = area_of(&work.to_string_lossy(), cwd).unwrap_or_else(|| ".".to_owned());
@@ -241,6 +256,10 @@ fn load(
         found => (found.and_then(Result::ok).unwrap_or_default(), None),
     };
     let (mut notes, mut foreign, mut unreadable, mut newer, mut capped) = (Vec::new(), 0, 0, 0, 0);
+    let mut others = Others {
+        trust: ledger.trust,
+        ..Others::default()
+    };
     match note_files(&store) {
         Ok((files, seen)) => {
             capped = seen.saturating_sub(files.len());
@@ -252,7 +271,21 @@ fn load(
                     .map(|b| LocalNote::parse(&b))
                 {
                     Some(Ok(note)) if ledger.is_local(&note) => notes.push(note),
-                    Some(Ok(_)) => foreign += 1,
+                    // A note from others counts only under its own file name: a
+                    // copy under another name is one more note not used, never
+                    // held or trusted a second time.
+                    Some(Ok(note)) if file.file_stem().is_none_or(|s| *s != *note.id) => {
+                        foreign += 1;
+                    }
+                    Some(Ok(note)) if ledger.is_trusted(&note) => others.trusted.push(note),
+                    Some(Ok(note)) => {
+                        foreign += 1;
+                        // With a ledger that cannot be used no answer can be
+                        // saved, so no question is held.
+                        if ledger_error.is_none() {
+                            others.strangers.push(note);
+                        }
+                    }
                     Some(Err(Unreadable::Newer)) => newer += 1,
                     _ => unreadable += 1,
                 }
@@ -273,6 +306,7 @@ fn load(
         ledger: ledger_error,
         nonce,
         weak_nonce,
+        others,
     }
 }
 
@@ -499,6 +533,36 @@ fn change_note(
         );
     }
     Ok(None)
+}
+
+/// Remembers the answer about notes from others in the private ledger. A yes
+/// trusts exactly `notes`, by id and content hash, so a note that changes
+/// later is asked about again; a no forgets what was trusted. A damaged or
+/// newer ledger is left as it is.
+fn remember_trust(
+    data: Option<&Path>,
+    root: &Root,
+    answer: bool,
+    notes: &[LocalNote],
+) -> Result<(), String> {
+    let data = data.ok_or("private data folder unavailable")?;
+    let io = |e: io::Error| e.to_string();
+    private_dir(&data.join("memory")).map_err(io)?;
+    let _lock = lock(&data.join("memory.lock")).map_err(io)?;
+    let ledger_file = ledger_path(data, &root.store);
+    let mut ledger = read_ledger(&ledger_file)
+        .map_err(|_| "the private ledger is damaged or newer; it was left as it is")?;
+    ledger.trust = Some(answer);
+    if answer {
+        for note in notes {
+            ledger
+                .trusted
+                .insert(note.id.clone(), ledger::content_hash(note));
+        }
+    } else {
+        ledger.trusted.clear();
+    }
+    write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).map_err(io)
 }
 
 /// Removes the duplicate and stale notes of this machine (D10), under the
@@ -1701,6 +1765,195 @@ mod tests {
                 pinned,
             },
         )
+    }
+
+    /// A note a teammate committed: an id and machine this ledger never saw.
+    fn teammate_note(rig: &Rig, id: &str, text: &str) {
+        let json = format!(
+            r#"{{"v":1,"id":"{id}","kind":"decision","area":".","text":"{text}","origin":"user","machine":"m-team","created":5,"updated":5}}"#
+        );
+        fs::create_dir_all(rig.notes_dir()).unwrap();
+        fs::write(rig.notes_dir().join(format!("{id}.json")), json).unwrap();
+    }
+
+    fn others_of(rig: &Rig) -> (Others, usize) {
+        match rig.load(&rig.repo) {
+            LocalReply::Loaded {
+                others, foreign, ..
+            } => (others, foreign),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn answer(rig: &Rig, answer: bool, notes: Vec<LocalNote>) -> LocalReply {
+        handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Trust {
+                pane: PANE,
+                root: rig.root(),
+                answer,
+                notes,
+            },
+        )
+    }
+
+    #[test]
+    fn a_foreign_note_is_held_for_the_question_and_not_used() {
+        let rig = Rig::new();
+        rig.save("mine");
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, foreign) = others_of(&rig);
+        assert_eq!((foreign, others.trust), (1, None));
+        assert_eq!(others.trusted, []);
+        assert_eq!(others.strangers.len(), 1);
+        assert_eq!(others.strangers[0].id, "n-team1");
+        assert!(others.awaiting());
+        assert_eq!(loaded_notes(&rig).0.len(), 1, "only the own note is used");
+    }
+
+    #[test]
+    fn yes_trusts_the_notes_it_was_asked_about_and_the_next_load_uses_them() {
+        let rig = Rig::new();
+        rig.save("mine");
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, _) = others_of(&rig);
+        let reply = answer(&rig, true, others.strangers.clone());
+        let LocalReply::Trusted {
+            answer,
+            notes,
+            store,
+            ..
+        } = reply
+        else {
+            panic!("{reply:?}");
+        };
+        assert_eq!((answer, notes.len(), store), (true, 1, rig.repo.clone()));
+        let (after, foreign) = others_of(&rig);
+        assert_eq!((foreign, after.trust), (0, Some(true)));
+        assert_eq!(after.trusted.len(), 1);
+        assert_eq!(after.trusted[0].text, "use Axum");
+        assert_eq!(after.strangers, []);
+        assert!(!after.awaiting());
+        // The own note is still the machine's own.
+        assert_eq!(loaded_notes(&rig).0.len(), 1);
+    }
+
+    #[test]
+    fn a_yes_trusts_only_the_notes_it_names_and_a_later_save_keeps_it() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "one");
+        let (others, _) = others_of(&rig);
+        answer(&rig, true, others.strangers);
+        // A pull brings another note after the question.
+        teammate_note(&rig, "n-team2", "two");
+        let (after, foreign) = others_of(&rig);
+        assert_eq!((after.trusted.len(), foreign), (1, 1));
+        assert_eq!(after.strangers[0].id, "n-team2");
+        assert!(after.awaiting(), "new notes ask again");
+        // A save rewrites the ledger and must not lose the answer.
+        rig.save("mine");
+        let (kept, _) = others_of(&rig);
+        assert_eq!((kept.trust, kept.trusted.len()), (Some(true), 1));
+    }
+
+    #[test]
+    fn a_verbatim_copy_under_another_file_name_is_never_held_or_trusted_twice() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "use Axum");
+        // Sorts before the real file, so it is read first.
+        let copy = fs::read_to_string(rig.notes_dir().join("n-team1.json")).unwrap();
+        fs::write(rig.notes_dir().join("n-copy.json"), copy).unwrap();
+        let (others, foreign) = others_of(&rig);
+        assert_eq!(others.strangers.len(), 1, "one note, once");
+        assert_eq!(foreign, 2, "the copy is still counted as not used");
+        answer(&rig, true, others.strangers);
+        let (after, foreign) = others_of(&rig);
+        assert_eq!(
+            (after.trusted.len(), after.strangers.len(), foreign),
+            (1, 0, 1)
+        );
+        // Another note's content under a trusted note's name is not trusted.
+        let other = fs::read_to_string(rig.notes_dir().join("n-copy.json")).unwrap();
+        fs::write(
+            rig.notes_dir().join("n-team1.json"),
+            other.replace("n-team1", "n-evil"),
+        )
+        .unwrap();
+        assert_eq!(others_of(&rig).0.trusted.len(), 0);
+    }
+
+    #[test]
+    fn a_trusted_note_that_changes_is_held_again() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, _) = others_of(&rig);
+        answer(&rig, true, others.strangers);
+        teammate_note(&rig, "n-team1", "use Actix");
+        let (after, foreign) = others_of(&rig);
+        assert_eq!((after.trusted.len(), foreign), (0, 1));
+        assert!(after.awaiting());
+    }
+
+    #[test]
+    fn a_decline_is_remembered_keeps_the_notes_unused_and_asks_nothing() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, _) = others_of(&rig);
+        let reply = answer(&rig, false, Vec::new());
+        assert!(
+            matches!(reply, LocalReply::Trusted { answer: false, .. }),
+            "{reply:?}"
+        );
+        let (after, foreign) = others_of(&rig);
+        assert_eq!(
+            (foreign, after.trust, after.trusted.len()),
+            (1, Some(false), 0)
+        );
+        assert_eq!(after.strangers, others.strangers, "kept for the `t` key");
+        assert!(!after.awaiting());
+        // New notes after a decline do not ask either.
+        teammate_note(&rig, "n-team2", "two");
+        assert!(!others_of(&rig).0.awaiting());
+    }
+
+    #[test]
+    fn stopping_trust_forgets_what_was_trusted() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, _) = others_of(&rig);
+        answer(&rig, true, others.strangers);
+        answer(&rig, false, Vec::new());
+        let (after, foreign) = others_of(&rig);
+        assert_eq!(
+            (after.trust, after.trusted.len(), foreign),
+            (Some(false), 0, 1)
+        );
+        // Asking yes again names the notes again.
+        answer(&rig, true, after.strangers);
+        assert_eq!(others_of(&rig).0.trusted.len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_ledger_holds_nothing_back_and_refuses_an_answer() {
+        let rig = Rig::new();
+        rig.save("mine");
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, _) = others_of(&rig);
+        let ledger = rig.ledger_file();
+        fs::write(&ledger, "{").unwrap();
+        let (damaged, foreign) = others_of(&rig);
+        assert_eq!(
+            (foreign, damaged.strangers.len()),
+            (2, 0),
+            "no question to ask"
+        );
+        assert!(!damaged.awaiting());
+        let LocalReply::TrustFailed { reason, .. } = answer(&rig, true, others.strangers) else {
+            panic!("not refused");
+        };
+        assert!(reason.contains("damaged or newer"), "{reason}");
+        assert_eq!(fs::read_to_string(&ledger).unwrap(), "{", "left as it was");
     }
 
     fn delete(rig: &Rig, id: &str) -> LocalReply {

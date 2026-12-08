@@ -10,7 +10,7 @@ use crate::core::ai::{
     memory::local::{
         gitignore::GitignoreOutcome,
         note::{LocalNote, NewNote, Origin},
-        port::{Change, Failure, LocalCmd, LocalReply, Root},
+        port::{Change, Failure, LocalCmd, LocalReply, Others, Root},
     },
 };
 
@@ -74,6 +74,7 @@ fn loaded(epoch: u32, root: bool, foreign: usize, unreadable: usize) -> AppEvent
         ledger: None,
         nonce: String::new(),
         weak_nonce: false,
+        others: Default::default(),
     })
 }
 
@@ -94,6 +95,7 @@ fn loaded_with(notes: Vec<LocalNote>, foreign: usize) -> AppEvent {
         ledger: None,
         nonce: "abc123".into(),
         weak_nonce: false,
+        others: Default::default(),
     })
 }
 
@@ -329,6 +331,7 @@ fn a_load_that_hit_the_note_cap_says_how_many_were_not_read() {
         ledger: None,
         nonce: String::new(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     assert_eq!(
         systems(&a),
@@ -761,6 +764,7 @@ fn a_chat_in_another_subfolder_of_the_same_repo_follows_a_change() {
         ledger: None,
         nonce: "n".into(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     a.update(changed("n-2", Change::Deleted));
     assert_eq!(chat_at(&a, second).local_notes().len(), 1);
@@ -822,6 +826,7 @@ fn a_pin_or_delete_without_a_project_says_so() {
         ledger: None,
         nonce: String::new(),
         weak_nonce: false,
+        others: Default::default(),
     }));
     ask_why(&mut a, "/memory");
     assert!(panel(&a).is_some(), "the notes are listed");
@@ -883,6 +888,7 @@ fn a_change_reaches_every_chat_on_the_same_store_and_no_other() {
             ledger: None,
             nonce: "n".into(),
             weak_nonce: false,
+            others: Default::default(),
         })
     };
     let event = load(&a, second, "/srv/app");
@@ -1171,6 +1177,7 @@ fn a_cleanup_reaches_every_chat_on_the_store_even_when_its_pane_is_gone() {
         ledger: None,
         nonce: "n".into(),
         weak_nonce: false,
+        others: Default::default(),
     });
     a.update(event);
     a.update(AppEvent::LocalMemory(LocalReply::Cleaned {
@@ -1334,6 +1341,7 @@ fn a_refresh_from_another_chat_keeps_the_editor_of_this_one() {
         ledger: None,
         nonce: "n".into(),
         weak_nonce: false,
+        others: Default::default(),
     });
     a.update(event);
     ask_why(&mut a, "/memory");
@@ -1394,4 +1402,291 @@ fn a_saved_cut_user_note_says_the_cut_then_that_it_was_added() {
         systems(&a),
         ["note cut to 1000 characters", "memory: note added"]
     );
+}
+
+// S3: the trust question for notes from others -------------------------------------
+
+fn teammate(id: &str, text: &str) -> LocalNote {
+    let new = NewNote::new("decision", ".", text, Origin::User).unwrap();
+    LocalNote::from_new(new, id.into(), "m-team".into(), 1_700_000_000)
+}
+
+fn two_strangers() -> Vec<LocalNote> {
+    vec![
+        teammate("n-t1", "deploy with docker on friday"),
+        teammate("n-t2", "the api uses sqlx"),
+    ]
+}
+
+/// A load whose notes include `strangers` waiting for the question.
+fn load_asking(pane: PaneId, strangers: Vec<LocalNote>, trust: Option<bool>) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Loaded {
+        pane,
+        epoch: 0,
+        root: Some(root()),
+        notes: Vec::new(),
+        foreign: strangers.len(),
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "abc123".into(),
+        weak_nonce: false,
+        others: Others {
+            trust,
+            trusted: Vec::new(),
+            strangers,
+        },
+    })
+}
+
+fn asked() -> App {
+    let (mut a, _) = opened(true);
+    a.update(load_asking(chat_id(), two_strangers(), None));
+    a
+}
+
+fn trusted_reply(answer: bool, notes: Vec<LocalNote>) -> AppEvent {
+    AppEvent::LocalMemory(LocalReply::Trusted {
+        pane: chat_id(),
+        store: "/srv/app".into(),
+        answer,
+        notes,
+    })
+}
+
+const WAITING: &str = "memory: 2 notes from others (not created on this machine): open /memory to review them; t trusts or not";
+
+/// The trust answer sent by the `t` question of the open panel.
+fn trust_in_panel(a: &mut App, answer: char) -> Vec<LocalCmd> {
+    key_of(a, KeyCode::Char('t'));
+    local_cmds(&key_of(a, KeyCode::Char(answer)))
+}
+
+fn trust_cmd(answer: bool) -> LocalCmd {
+    LocalCmd::Trust {
+        pane: chat_id(),
+        root: root(),
+        answer,
+        notes: if answer { two_strangers() } else { Vec::new() },
+    }
+}
+
+#[test]
+fn notes_from_others_wait_behind_a_hint_that_points_to_the_panel_and_are_not_used() {
+    let mut a = asked();
+    assert_eq!(systems(&a), [WAITING]);
+    let hint = a.chat_guidance(chat_id()).expect("the hint is on screen");
+    assert!(hint.starts_with("2 notes from others"), "{hint}");
+    assert!(hint.contains("open /memory to review them"), "{hint}");
+    assert!(
+        a.guidance_is_hint(chat_id()),
+        "drawn muted, not as a problem"
+    );
+    assert_eq!(memory_of_turn(&mut a, "how do we deploy docker?"), None);
+}
+
+#[test]
+fn typing_yes_or_no_with_the_hint_showing_sends_the_text_and_decides_nothing() {
+    for text in ["yes, deploy it with docker", "no, deploy it with make"] {
+        let mut a = asked();
+        type_text(&mut a, text);
+        assert_eq!(composer(&a), text, "no letter was eaten");
+        let effects = enter(&mut a);
+        assert!(
+            matches!(effects.as_slice(), [Effect::ChatSend { request, .. }, ..]
+                if request.messages.last().is_some_and(|m| m.content == text)),
+            "{effects:?}"
+        );
+        assert_eq!(local_cmds(&effects), vec![], "no decision was made");
+        assert!(chat_of(&a).local_others().awaiting(), "still undecided");
+    }
+}
+
+#[test]
+fn the_notes_from_others_are_listed_read_only_and_marked_not_used() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    let view = panel(&a).expect("open");
+    assert_eq!(view.rows().len(), 2);
+    let row = view.row_text(0, 120);
+    assert!(
+        row.contains("deploy with docker") && row.contains("not used)"),
+        "{row}"
+    );
+    key_of(&mut a, KeyCode::Enter);
+    assert!(panel(&a).expect("open").is_expanded());
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('p'))), vec![]);
+}
+
+#[test]
+fn t_then_y_trusts_the_notes_through_the_store_thread_and_they_join_the_next_turn() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    assert_eq!(trust_in_panel(&mut a, 'y'), vec![trust_cmd(true)]);
+    // Nothing is used until the thread remembers the answer.
+    assert!(chat_of(&a).local_notes().is_empty());
+    a.update(trusted_reply(true, two_strangers()));
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: 2 notes from others trusted; used as data only")
+    );
+    assert_eq!(a.chat_guidance(chat_id()), None);
+    key_of(&mut a, KeyCode::Esc);
+    let memory = memory_of_turn(&mut a, "how do we deploy docker?").expect("a block");
+    assert!(memory.contains("deploy with docker on friday"), "{memory}");
+}
+
+#[test]
+fn t_then_n_declines_and_the_notes_stay_unused() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    assert_eq!(trust_in_panel(&mut a, 'n'), vec![trust_cmd(false)]);
+    a.update(trusted_reply(false, Vec::new()));
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: notes from others are not used (t in /memory changes this)")
+    );
+    assert_eq!(a.chat_guidance(chat_id()), None);
+    key_of(&mut a, KeyCode::Esc);
+    assert_eq!(memory_of_turn(&mut a, "how do we deploy docker?"), None);
+}
+
+#[test]
+fn t_then_another_key_keeps_the_question_and_says_so() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    assert_eq!(trust_in_panel(&mut a, 'x'), vec![]);
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: trust decision unchanged")
+    );
+    assert!(chat_of(&a).local_others().awaiting());
+}
+
+#[test]
+fn a_decline_is_not_asked_again_at_the_next_load_and_the_ignored_line_comes_back() {
+    let (mut a, _) = opened(true);
+    a.update(load_asking(chat_id(), two_strangers(), Some(false)));
+    assert_eq!(a.chat_guidance(chat_id()), None);
+    assert_eq!(
+        systems(&a),
+        ["memory: 2 notes from others ignored (not created on this machine)"]
+    );
+}
+
+#[test]
+fn the_hint_hides_while_a_turn_runs() {
+    let (mut busy, _) = opened(true);
+    busy.update(load_asking(chat_id(), two_strangers(), None));
+    type_text(&mut busy, "hello");
+    enter(&mut busy);
+    assert_eq!(busy.chat_guidance(chat_id()), None);
+}
+
+#[test]
+fn a_failed_answer_is_said_and_the_question_stays() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    trust_in_panel(&mut a, 'y');
+    a.update(AppEvent::LocalMemory(LocalReply::TrustFailed {
+        pane: chat_id(),
+        reason: "disk full".into(),
+    }));
+    assert_eq!(
+        systems(&a).last().map(String::as_str),
+        Some("memory: could not save the answer (disk full); notes from others stay unused")
+    );
+    assert!(chat_of(&a).local_others().awaiting());
+}
+
+#[test]
+fn trusted_rows_read_other_and_a_stop_returns_them_to_the_unused_list() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    trust_in_panel(&mut a, 'y');
+    a.update(trusted_reply(true, two_strangers()));
+    let view = panel(&a).expect("still open");
+    assert_eq!(view.rows().len(), 2);
+    assert!(
+        view.row_text(0, 120).contains(", other)"),
+        "{}",
+        view.row_text(0, 120)
+    );
+    key_of(&mut a, KeyCode::Char('t'));
+    assert!(
+        panel(&a)
+            .and_then(|v| v.confirm_prompt(120))
+            .is_some_and(|p| p.starts_with("stop using"))
+    );
+    assert_eq!(
+        local_cmds(&key_of(&mut a, KeyCode::Char('y'))),
+        vec![trust_cmd(false)]
+    );
+    a.update(trusted_reply(false, Vec::new()));
+    let view = panel(&a).expect("open");
+    assert!(
+        view.row_text(0, 120).contains("not used)"),
+        "listed again, not used"
+    );
+    assert_eq!(chat_of(&a).local_notes().len(), 0);
+}
+
+#[test]
+fn a_reload_with_other_notes_drops_the_question_says_so_and_y_trusts_nothing() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    key_of(&mut a, KeyCode::Char('t'));
+    let mut three = two_strangers();
+    three.push(teammate("n-t3", "a note that came with the pull"));
+    a.update(load_asking(chat_id(), three, None));
+    assert_eq!(panel(&a).and_then(|v| v.confirm_prompt(120)), None);
+    assert!(
+        systems(&a).contains(&"memory: the notes from others changed; press t again".to_owned())
+    );
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
+    // Asked again, the question is about the three now.
+    key_of(&mut a, KeyCode::Char('t'));
+    let LocalCmd::Trust { notes, .. } = &local_cmds(&key_of(&mut a, KeyCode::Char('y')))[0] else {
+        panic!("not a trust command");
+    };
+    assert_eq!(notes.len(), 3);
+}
+
+#[test]
+fn a_question_is_dropped_when_another_pane_answered_and_nothing_is_left_to_trust() {
+    let mut a = asked();
+    ask_why(&mut a, "/memory");
+    key_of(&mut a, KeyCode::Char('t'));
+    a.update(trusted_reply(true, two_strangers()));
+    assert_eq!(panel(&a).and_then(|v| v.confirm_prompt(120)), None);
+    assert_eq!(local_cmds(&key_of(&mut a, KeyCode::Char('y'))), vec![]);
+}
+
+#[test]
+fn an_answer_reaches_every_chat_on_the_store_that_holds_the_notes_and_says_so_there() {
+    let mut a = asked();
+    press(&mut a, "c");
+    let second = a.focused();
+    assert_ne!(second, chat_id());
+    let epoch = chat_at(&a, second).memory_epoch();
+    let mut event = load_asking(second, two_strangers(), None);
+    if let AppEvent::LocalMemory(LocalReply::Loaded { epoch: e, .. }) = &mut event {
+        *e = epoch;
+    }
+    a.update(event);
+    assert!(chat_at(&a, second).trust_prompt().is_some());
+    a.update(trusted_reply(true, two_strangers()));
+    assert_eq!(chat_at(&a, second).trust_prompt(), None);
+    assert_eq!(chat_at(&a, second).local_notes().len(), 2);
+    assert!(chat_at(&a, second).local_notes().iter().all(|l| l.other));
+    let line = Entry::System("memory: 2 notes from others trusted; used as data only".into());
+    for pane in [chat_id(), second] {
+        let said = chat_at(&a, pane)
+            .entries()
+            .iter()
+            .filter(|e| **e == line)
+            .count();
+        assert_eq!(said, 1, "pane {pane:?} says it once");
+    }
 }

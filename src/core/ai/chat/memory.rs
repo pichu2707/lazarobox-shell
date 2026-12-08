@@ -14,7 +14,11 @@ use super::{
 };
 use crate::core::ai::memory::{
     context::ContextBlock,
-    local::{note::Origin, port::Root, screen::Loaded},
+    local::{
+        note::Origin,
+        port::{Others, Root},
+        screen::Loaded,
+    },
     port::{Reason, SaveId},
     reply::ProjectError,
 };
@@ -201,6 +205,9 @@ pub struct ChatMemory {
     pub(super) local_loaded: bool,
     /// The load failed: the thread could not read the notes.
     pub(super) local_failed: bool,
+    /// The notes made elsewhere: the answer about them, the ones trusted and
+    /// the ones still unused, as read from disk.
+    pub(super) local_others: Others,
     /// The nonce of the load and the last turn's injection.
     pub(super) local: super::local_memory::LocalMemory,
     /// The topic the local summary note of this chat is upserted under.
@@ -243,6 +250,7 @@ impl ChatMemory {
             local_notes: Vec::new(),
             local_loaded: false,
             local_failed: false,
+            local_others: Others::default(),
             local: Default::default(),
             local_topic: None,
             local_approved: false,
@@ -350,7 +358,7 @@ impl ChatState {
             self.memory
                 .local_notes
                 .iter()
-                .filter(|l| l.note.origin == Origin::Summary)
+                .filter(|l| l.note.origin == Origin::Summary && !l.other)
                 .filter(|l| {
                     l.note
                         .topic
@@ -720,6 +728,7 @@ impl ChatState {
         memory.local_loaded = false;
         memory.local_failed = false;
         memory.local = Default::default();
+        memory.local_others = Others::default();
         memory.local_topic = None;
         memory.local_approved = false;
         memory.local_rolled = false;
