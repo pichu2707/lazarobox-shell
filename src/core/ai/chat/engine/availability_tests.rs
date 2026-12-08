@@ -937,3 +937,74 @@ fn the_refusal_check_is_one_function_for_availability_and_work_in_flight() {
     let off = AiConfig::default();
     assert!(!refused_by_local_only(&off, None, "claude", None));
 }
+
+fn with_local(status: Status, local: &[&str]) -> Detection {
+    Detection {
+        local_models: local.iter().map(std::path::PathBuf::from).collect(),
+        ..detected(vec![state("llamacpp", status, &[])])
+    }
+}
+
+// Owner decision 2026-12-08: a selected model that matches exactly one local
+// GGUF is adopted, so the turn can start it.
+#[test]
+fn an_unmanaged_llamacpp_with_one_gguf_matching_by_stem_is_ready() {
+    let d = with_local(
+        Status::NotRunning,
+        &["/m/qwen2.5-0.5b-instruct-q2_k.gguf", "/m/other.gguf"],
+    );
+    let c = cfg(
+        Task::Chat,
+        Some("llamacpp"),
+        Some("qwen2.5-0.5b-instruct-q2_k"),
+    );
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        ready("llamacpp", Some("qwen2.5-0.5b-instruct-q2_k"))
+    );
+}
+
+#[test]
+fn an_unmanaged_llamacpp_with_a_full_path_or_split_first_part_is_ready() {
+    let d = with_local(Status::NotRunning, &["/m/big-00001-of-00003.gguf"]);
+    for model in ["/m/big-00001-of-00003.gguf", "big", "big-00001-of-00003"] {
+        let c = cfg(Task::Chat, Some("llamacpp"), Some(model));
+        assert_eq!(
+            availability(&c, Some(&d), JAIL),
+            ready("llamacpp", Some(model)),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn an_ambiguous_or_missing_match_is_not_adopted() {
+    let c = cfg(Task::Chat, Some("llamacpp"), Some("q"));
+    for local in [
+        &["/a/q.gguf", "/b/q.gguf"][..],
+        &["/m/other.gguf"][..],
+        &[][..],
+    ] {
+        let d = with_local(Status::NotRunning, local);
+        assert!(
+            matches!(
+                availability(&c, Some(&d), JAIL),
+                Availability::Undetected { .. }
+            ),
+            "{local:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gguf_is_not_adopted_when_llama_server_is_not_installed() {
+    let d = with_local(Status::NotInstalled, &["/m/q.gguf"]);
+    let c = cfg(Task::Chat, Some("llamacpp"), Some("q"));
+    assert_eq!(
+        availability(&c, Some(&d), JAIL),
+        Availability::Undetected {
+            engine: "llamacpp".into(),
+            status: "not installed".into(),
+        }
+    );
+}

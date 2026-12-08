@@ -14,6 +14,7 @@ use crate::core::ai::{
     CATALOG, Detection, Kind, Status,
     cloud::is_ollama_cloud_model,
     config::{AiConfig, Profile, Task},
+    gguf,
     jail::JailSupport,
     orchestra::{
         RunId,
@@ -578,6 +579,24 @@ pub fn refused_by_local_only(
                     .is_some_and(|m| is_ollama_cloud_model(detection, m)))
 }
 
+/// The one local GGUF a turn on an unmanaged, installed but stopped
+/// llama-server adopts as the managed model: the file `model` names (full
+/// path, or file stem) when exactly one local file matches. `None` when
+/// managed already, not installed or running, or none or several match.
+pub fn adoptable_gguf(cfg: &AiConfig, detection: &Detection, model: &str) -> Option<PathBuf> {
+    let stopped = detection
+        .engines
+        .iter()
+        .any(|s| s.id == "llamacpp" && s.status == Status::NotRunning);
+    if cfg.managed().is_some() || !stopped || model.is_empty() {
+        return None;
+    }
+    match gguf::matching(&detection.local_models, model).as_slice() {
+        [one] => Some(one.to_path_buf()),
+        _ => None,
+    }
+}
+
 /// `availability_for` with the explicit gate list and adapter test.
 pub fn availability_for_with(
     task: Task,
@@ -621,6 +640,17 @@ pub fn availability_for_with(
         return Availability::Ready {
             engine,
             model: Some(model),
+        };
+    }
+    // A selected model that names exactly one local GGUF: the turn adopts it
+    // as the managed server (see `adoptable_gguf`).
+    if engine == "llamacpp"
+        && let Some(model) = assignment.model.as_deref()
+        && adoptable_gguf(cfg, detection, model).is_some()
+    {
+        return Availability::Ready {
+            engine,
+            model: Some(model.to_owned()),
         };
     }
     let available = detection

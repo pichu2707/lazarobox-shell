@@ -95,6 +95,26 @@ pub fn order(mut found: Vec<PathBuf>) -> Vec<PathBuf> {
     found
 }
 
+/// The local model files `model` names: the full path of one, or the stem of
+/// its file (for a split model, with or without `-00001-of-0000N`).
+pub fn matching<'a>(local: &'a [PathBuf], model: &str) -> Vec<&'a Path> {
+    let named = |file: &Path| {
+        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        let name = split_part(&stem.to_ascii_lowercase())
+            .and_then(|_| stem.rsplit_once("-of-"))
+            .and_then(|(rest, _)| rest.rsplit_once('-'))
+            .map(|(name, _)| name);
+        file == Path::new(model) || stem == model || name == Some(model)
+    };
+    local
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|file| named(file))
+        .collect()
+}
+
 /// What the picker shows for a model: its file name.
 pub fn label(model: &Path) -> String {
     model.file_name().map_or_else(
