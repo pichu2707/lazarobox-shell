@@ -70,10 +70,6 @@ impl Board {
         let at = self.selected()?;
         Some(self.tasks()[at].id)
     }
-
-    pub fn page(&self, pages: usize) -> usize {
-        self.pager.page(pages)
-    }
 }
 
 /// The line for a failed read or write.
