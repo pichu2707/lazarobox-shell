@@ -22,7 +22,7 @@ use crate::{
         },
         tasks::{
             TaskState,
-            tail::{TailLine, first_user_title},
+            tail::TailLine,
             tiles::{self, Chip, Pager, Tile, Totals},
         },
     },
@@ -445,7 +445,7 @@ impl Widget for TaskBoard<'_> {
                 return Source::default();
             };
             Source {
-                title: first_user_title(chat.entries()),
+                title: self.board.title(pane, chat),
                 tail: self.board.tail(pane, chat, width, rows),
             }
         };
