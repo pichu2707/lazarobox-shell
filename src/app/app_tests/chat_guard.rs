@@ -3,7 +3,7 @@
 
 use super::chat_history::{
     ask, chat_id, chat_of, conversation, created, delta, detection, finish, listed, listing,
-    opened, prompt_for, resumed, rows, sent_turn, stores, systems,
+    prompt_for, resumed, rows, sent_turn, stores, systems,
 };
 use super::*;
 use crate::core::ai::{
