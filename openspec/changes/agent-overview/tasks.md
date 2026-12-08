@@ -60,12 +60,12 @@ Dead-code note: `lib.rs` declares `pub mod core`, and the crate has no `dead_cod
 
 ## S2: Answer from panel (PR 3)
 
-- [ ] 3.1 RED `chat/approval.rs` tests: `full_view_default_unset`, `flag_full_view_sets`, `needs_full_view_kinds` (Batch, Commit, Screen, Folder, GithubGrant, ToolGrant, DriveGrant), `flag_does_not_change_chat_prompt` (insta).
-- [ ] 3.2 GREEN: `Approval.full_view`, `Approvals::flag_full_view(id)`, `ApprovalAsk::needs_full_view()`; `AskRef { id, full_view }` in snapshot (`snapshot_ask_flag_reaches`).
-- [ ] 3.3 RED app tests: `y_approves_ordinary_armed`, `n_denies`, `not_armed_notice`, `y_on_non_waiting_notice`, `full_view_refuses_y_and_n`, `queued_behind_other_ask_notice`, `prompt_notice_refuses`, `stale_ask_changed_notice`, `held_y_answers_once`, `capital_Y_never_approves`, `s1_y_notice_answer_in_chat`, `jump_then_answer_in_chat`, `notices_hold_no_content`.
-- [ ] 3.4 GREEN: y/n guards, drawn-id `Cell<Option<(PaneId,u64)>>`, `on_approval_key(pane, key, false)` visibility in `src/app/agents.rs`, `src/app/run.rs`.
-- [ ] 3.5 RED/GREEN render: insta `ask_line_under_selected_waiting`, `no_yn_hint_for_full_view`; summary from `App::approval_prompt`.
-- [ ] 3.6 Docs: README x2 + CHANGELOG. Run fmt, clippy, test.
+- [x] 3.1 RED `chat/approval.rs` tests: `full_view_default_unset`, `flag_full_view_sets`, `needs_full_view_kinds` (Batch, Commit, Screen, Folder, GithubGrant, ToolGrant, DriveGrant), `flag_does_not_change_chat_prompt` (insta).
+- [x] 3.2 GREEN: `Approval.full_view`, `Approvals::flag_full_view(id)`, `ApprovalAsk::needs_full_view()`; `AskRef { id, full_view }` in snapshot (`snapshot_ask_flag_reaches`).
+- [x] 3.3 RED app tests: `y_approves_ordinary_armed`, `n_denies`, `not_armed_notice`, `y_on_non_waiting_notice`, `full_view_refuses_y_and_n`, `queued_behind_other_ask_notice`, `prompt_notice_refuses`, `stale_ask_changed_notice`, `held_y_answers_once`, `capital_Y_never_approves`, `s1_y_notice_answer_in_chat`, `jump_then_answer_in_chat`, `notices_hold_no_content`.
+- [x] 3.4 GREEN: y/n guards, drawn-id `Cell<Option<(PaneId,u64)>>`, `on_approval_key(pane, key, false)` visibility in `src/app/agents.rs`, `src/app/run.rs`.
+- [x] 3.5 RED/GREEN render: insta `ask_line_under_selected_waiting`, `no_yn_hint_for_full_view`; summary from `App::approval_prompt`.
+- [x] 3.6 Docs: README x2 + CHANGELOG. Run fmt, clippy, test.
 
 ## S3: Alerts (PR 4)
 

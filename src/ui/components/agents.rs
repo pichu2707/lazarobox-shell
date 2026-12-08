@@ -10,12 +10,14 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Widget},
 };
 
-use crate::core::ai::agents::{AgentRow, fit_line};
+use crate::core::ai::agents::{AgentRow, POPUP_MAX_WIDTH, ask_fits, ask_room, fit_line};
 use crate::ui::theme::LazaroboxTheme;
 
-const MAX_WIDTH: u16 = 160;
+const MAX_WIDTH: u16 = POPUP_MAX_WIDTH;
 const EMPTY: &str = "No agents yet. Esc closes this panel";
 const HINT: &str = "Up/Down or j/k select · Enter go there · Esc close";
+const HINT_ANSWER: &str = "Up/Down select · y approve · n deny · Enter go there · Esc close";
+const HINT_FULL: &str = "Up/Down select · Enter go there: answer in its chat · Esc close";
 
 pub struct AgentsPopup<'a> {
     rows: &'a [AgentRow],
@@ -42,7 +44,10 @@ impl<'a> AgentsPopup<'a> {
 
 impl Widget for AgentsPopup<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let lines = u16::try_from(self.rows.len().max(1)).unwrap_or(u16::MAX);
+        let chosen = self.selected.and_then(|at| self.rows.get(at));
+        let ask_line = chosen.and_then(|row| row.summary.as_deref());
+        let lines = u16::try_from(self.rows.len().max(1) + usize::from(ask_line.is_some()))
+            .unwrap_or(u16::MAX);
         let (width, height) = (
             area.width.min(MAX_WIDTH),
             area.height.min(lines.saturating_add(3)),
@@ -72,21 +77,39 @@ impl Widget for AgentsPopup<'_> {
         if self.rows.is_empty() {
             buf.set_stringn(inner.x, inner.y, EMPTY, room, base);
         }
+        // The ask line takes a line under the selected row when there is room.
+        let room_for_ask = ask_room(area.width, area.height, self.rows.len()).is_some();
+        let extra = usize::from(ask_line.is_some() && room_for_ask);
         let selected = self.selected.unwrap_or(0);
-        let first = (selected + 1).saturating_sub(body);
+        let rows_room = body - extra;
+        let first = (selected + 1).saturating_sub(rows_room);
         for (y, (index, row)) in
-            (inner.y..).zip(self.rows.iter().enumerate().skip(first).take(body))
+            (inner.y..).zip(self.rows.iter().enumerate().skip(first).take(rows_room))
         {
-            let style = match Some(index) == self.selected {
+            let selected_row = Some(index) == self.selected;
+            let style = match selected_row {
                 true => base.add_modifier(Modifier::REVERSED),
                 false => base,
             };
+            // Rows under the selected one move down by the ask line.
+            let shift = u16::from(extra == 1 && self.selected.is_some_and(|at| index > at));
             let line = fit_line(row, self.now, room);
-            buf.set_stringn(inner.x, y, format!("{line:<room$}"), room, style);
+            buf.set_stringn(inner.x, y + shift, format!("{line:<room$}"), room, style);
+            if let Some(ask) = ask_line.filter(|_| selected_row && extra == 1) {
+                let text = format!("  {ask}");
+                buf.set_stringn(inner.x, y + 1, text, room, base.fg(theme.text_muted));
+            }
         }
         if hint == 1 {
             let y = inner.y + inner.height - 1;
-            buf.set_stringn(inner.x, y, HINT, room, base.fg(theme.text_muted));
+            let whole =
+                ask_line.is_some_and(|ask| ask_fits(area.width, area.height, self.rows.len(), ask));
+            let text = match chosen.and_then(|row| row.snap.ask) {
+                Some(ask) if ask.full_view || !whole => HINT_FULL,
+                Some(_) => HINT_ANSWER,
+                None => HINT,
+            };
+            buf.set_stringn(inner.x, y, text, room, base.fg(theme.text_muted));
         }
     }
 }
@@ -100,7 +123,7 @@ mod tests {
     use super::*;
     use crate::core::{
         ai::{
-            agents::{AgentKey, AgentRow, AgentSnap, AgentState},
+            agents::{AgentKey, AgentRow, AgentSnap, AgentState, AskRef},
             orchestra::{RunId, WorkerId, WorkerKey},
         },
         layout::PaneId,
@@ -116,6 +139,7 @@ mod tests {
             engine: "ollama".to_owned(),
             model: Some("llama3.1:70b-instruct-q4_K_M".to_owned()),
             ended_after: None,
+            ask: None,
         }
     }
 
@@ -141,6 +165,7 @@ mod tests {
                 tab,
                 folder: Some(FOLDER.to_owned()),
                 since: Some(since),
+                summary: None,
             })
             .collect()
     }
@@ -185,6 +210,54 @@ mod tests {
         insta::assert_snapshot!(shown);
     }
 
+    fn asking(full_view: bool) -> Vec<AgentRow> {
+        let mut rows = rows(Instant::now());
+        let row = &mut rows[0];
+        row.snap.state = AgentState::Waiting;
+        row.snap.ask = Some(AskRef { id: 5, full_view });
+        row.summary = Some("run in pane 1 (~/dev) \u{b7} cargo test".to_owned());
+        rows
+    }
+
+    #[test]
+    fn ask_line_under_selected_waiting() {
+        let shown = drawn(&asking(false), Some(0), (80, 24));
+        let lines: Vec<&str> = shown.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.contains("[!]") || l.contains("waiting"));
+        let at = at.expect("the waiting row");
+        assert!(lines[at + 1].contains("cargo test"), "{shown}");
+        assert!(shown.contains("y approve"), "{shown}");
+        insta::assert_snapshot!(shown);
+        // Not selected: no ask line.
+        let other = drawn(&asking(false), Some(1), (80, 24));
+        assert!(!other.contains("cargo test"), "{other}");
+        assert!(!other.contains("y approve"), "{other}");
+    }
+
+    #[test]
+    fn no_yn_hint_for_full_view() {
+        let shown = drawn(&asking(true), Some(0), (80, 24));
+        assert!(shown.contains("cargo test"), "{shown}");
+        assert!(!shown.contains("y approve"), "{shown}");
+        assert!(shown.contains("answer in its chat"), "{shown}");
+        insta::assert_snapshot!(shown);
+    }
+
+    #[test]
+    fn y_approve_is_never_hinted_when_the_ask_line_is_not_shown() {
+        for height in [2, 3, 4] {
+            let shown = drawn(&asking(false), Some(0), (80, height));
+            assert!(!shown.contains("y approve"), "{height}:\n{shown}");
+        }
+        let mut long = asking(false);
+        long[0].summary = Some("x".repeat(90));
+        let shown = drawn(&long, Some(0), (80, 24));
+        assert!(!shown.contains("y approve"), "{shown}");
+        assert!(shown.contains("answer in its chat"), "{shown}");
+    }
+
     #[test]
     fn agents_empty() {
         let shown = drawn(&[], None, (80, 24));
@@ -212,6 +285,7 @@ mod tests {
                 tab: usize::try_from(n).unwrap(),
                 folder: None,
                 since: None,
+                summary: None,
             })
             .collect();
         let shown = drawn(&many, Some(19), (80, 6));

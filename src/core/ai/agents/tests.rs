@@ -28,6 +28,7 @@ fn snap(key: AgentKey, state: AgentState) -> AgentSnap {
         engine: "ollama".into(),
         model: Some("llama3:8b".into()),
         ended_after: None,
+        ask: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn row(tab: usize, key: AgentKey, state: AgentState) -> AgentRow {
         tab,
         folder: Some("/home/me/project".into()),
         since: None,
+        summary: None,
     }
 }
 
@@ -337,4 +339,38 @@ fn fit_wide_chars_cut_mid_char_never_panics_or_overflows() {
     let head_and_parts = width(&fit_line(&r, now, 1000));
     let line = fit_line(&r, now, head_and_parts - 3);
     assert!(line.contains("ollama") && line.contains(model), "{line}");
+}
+
+// ---- ask_fits measures as the renderer draws ---------------------------------
+
+#[test]
+fn ask_fits_counts_each_cluster_like_the_renderer() {
+    let room = ask_room(80, 25, 1).unwrap();
+    let cap = room - ASK_INDENT;
+    // Plain ASCII fills the line exactly and still fits; one more does not.
+    assert!(ask_fits(80, 25, 1, &"a".repeat(cap)));
+    assert!(!ask_fits(80, 25, 1, &"a".repeat(cap + 1)));
+    // "لا" is 1 column whole but 2 drawn cluster by cluster: n pairs at the
+    // boundary must not be taken for fitting.
+    let pairs = "\u{644}\u{627}".repeat(cap / 2);
+    assert!(ask_fits(80, 25, 1, &"a".repeat(cap - 2 * (cap / 2) + 1)));
+    assert!(!ask_fits(80, 25, 1, &format!("{pairs}a")), "tail clipped");
+    assert!(!ask_fits(80, 25, 1, &format!("{pairs}{pairs}; rm -rf ~")));
+}
+
+#[test]
+fn a_zero_width_cluster_is_never_a_whole_view() {
+    // ratatui drops a cluster of no width, so the line is not what was asked.
+    assert!(!ask_fits(80, 25, 1, "\u{301}ab"));
+    assert!(!ask_fits(80, 25, 1, "\u{200d}ab"));
+    assert!(ask_fits(80, 25, 1, "e\u{301}b"));
+}
+
+#[test]
+fn a_summary_with_a_tab_or_a_break_is_not_what_the_chat_shows() {
+    assert_eq!(summary_line("a b"), ("a b".to_owned(), true));
+    assert_eq!(summary_line("a\tb"), ("a b".to_owned(), false));
+    assert_eq!(summary_line("a\nb"), ("a b".to_owned(), false));
+    assert_eq!(summary_line("a\rb"), ("a b".to_owned(), false));
+    assert!(!summary_line("a\u{7}b").1);
 }

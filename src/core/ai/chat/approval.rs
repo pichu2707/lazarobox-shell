@@ -358,6 +358,22 @@ impl ApprovalAsk {
         }
     }
 
+    /// Whether the ask has its own view or facts the user must see: the
+    /// agent overview never answers it.
+    pub fn needs_full_view(&self) -> bool {
+        matches!(
+            self,
+            Self::Batch(_)
+                | Self::Commit(_)
+                | Self::Screen { .. }
+                | Self::Folder { .. }
+                | Self::GithubGrant { .. }
+                | Self::ToolGrant { .. }
+                | Self::DriveGrant { .. }
+                | Self::Panes { .. }
+        )
+    }
+
     /// The worker whose session the ask belongs to, `None` for a chat's own.
     /// The answer, and the withdrawal when the worker ends, are addressed to
     /// that session and no other.
@@ -1133,6 +1149,12 @@ impl Approval {
     pub fn why(&self) -> Option<&str> {
         self.why.as_deref()
     }
+
+    /// Whether the ask must be read in the chat: of a kind that
+    /// [`ApprovalAsk::needs_full_view`].
+    pub fn full_view(&self) -> bool {
+        self.ask.needs_full_view()
+    }
 }
 
 /// What the user answered.
@@ -1457,6 +1479,59 @@ impl Approvals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The agent overview answers only asks that need nothing else on screen.
+    #[test]
+    fn full_view_default_unset() {
+        let mut approvals = Approvals::default();
+        approvals
+            .request(ApprovalAsk::read("a.txt"), Origin::Tool)
+            .unwrap();
+        assert!(!approvals.pending().unwrap().full_view());
+    }
+
+    #[test]
+    fn needs_full_view_kinds() {
+        use crate::core::ai::chat::review::CommitReview;
+        let dir = PathBuf::from("/x");
+        let needs = [
+            ApprovalAsk::Batch(crate::core::ai::chat::review_view::testing::numbered(1)),
+            ApprovalAsk::Commit(Arc::new(CommitReview::new("m", None, &[], b""))),
+            ApprovalAsk::Screen {
+                pane: 1,
+                scrollback: None,
+                review: None,
+            },
+            ApprovalAsk::Folder {
+                from: String::new(),
+                to: dir.clone(),
+                note: None,
+                checking: false,
+            },
+            ApprovalAsk::GithubGrant {
+                repo: String::new(),
+                folder: dir.clone(),
+            },
+            ApprovalAsk::ToolGrant {
+                toggle: ToolToggle::Write,
+                folder: dir.clone(),
+            },
+            ApprovalAsk::DriveGrant { folder: dir },
+            ApprovalAsk::Panes { text: "x".into() },
+        ];
+        for ask in &needs {
+            assert!(ask.needs_full_view(), "{ask:?}");
+        }
+        let ordinary = [
+            ApprovalAsk::read("a.txt"),
+            ApprovalAsk::Run {
+                command: "ls".into(),
+            },
+        ];
+        for ask in &ordinary {
+            assert!(!ask.needs_full_view(), "{ask:?}");
+        }
+    }
 
     // A typed command's line, with or without why `y` did not run it, is an
     // outcome: shown, never stored or sent.

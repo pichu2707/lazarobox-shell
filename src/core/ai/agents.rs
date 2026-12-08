@@ -9,9 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{orchestra::WorkerKey, sanitize};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::{chat::wrap::text_width, orchestra::WorkerKey, sanitize};
 use crate::core::layout::PaneId;
 
 /// Who an agent is: a chat pane, or one worker of a run that a chat pane
@@ -92,6 +94,60 @@ pub struct AgentSnap {
     pub model: Option<String>,
     /// How long a worker ran, once it ended; the clock stops there.
     pub ended_after: Option<Duration>,
+    /// The approval the agent waits on, if it has one.
+    pub ask: Option<AskRef>,
+}
+
+/// Which approval an agent waits on, and whether it must be read in full in
+/// the chat: never its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AskRef {
+    pub id: u64,
+    pub full_view: bool,
+}
+
+/// The widest the panel is drawn.
+pub const POPUP_MAX_WIDTH: u16 = 160;
+/// The columns the ask line is indented by.
+pub const ASK_INDENT: usize = 2;
+
+/// The columns of the ask line under the selected row, when the panel over an
+/// area of `width` by `height` with `rows` rows draws it at all: not in a
+/// panel too small, nor with a single body line. One place, for the renderer
+/// and for the key.
+pub fn ask_room(width: u16, height: u16, rows: usize) -> Option<usize> {
+    let lines = u16::try_from(rows.max(1) + 1).unwrap_or(u16::MAX);
+    let (width, height) = (
+        width.min(POPUP_MAX_WIDTH),
+        height.min(lines.saturating_add(3)),
+    );
+    if width < 3 || height < 3 {
+        return None;
+    }
+    let inner = height - 2;
+    let body = inner - u16::from(inner > 1);
+    (body > 1).then(|| usize::from(width - 2))
+}
+
+/// `raw` on one line, and whether that line stands for what the chat shows:
+/// false when a line break or a tab was turned into a space, or a control
+/// character is left (the chat draws those differently).
+pub fn summary_line(raw: &str) -> (String, bool) {
+    let line = raw.replace(['\n', '\r', '\t'], " ");
+    let same = !raw.contains(['\n', '\r', '\t']) && !line.chars().any(char::is_control);
+    (line, same)
+}
+
+/// Whether the ask line shows all of `summary` in that panel. Measured per
+/// grapheme cluster as ratatui draws it, which also drops a cluster of no
+/// width: a summary with one is never whole.
+pub fn ask_fits(width: u16, height: u16, rows: usize, summary: &str) -> bool {
+    let drops = summary
+        .graphemes(true)
+        .any(|g| UnicodeWidthStr::width(g) == 0);
+    !drops
+        && ask_room(width, height, rows)
+            .is_some_and(|room| ASK_INDENT + text_width(summary) <= room)
 }
 
 /// One line of the overview.
@@ -102,6 +158,8 @@ pub struct AgentRow {
     pub folder: Option<String>,
     /// When the agent entered its state, from [`AgentClock`].
     pub since: Option<Instant>,
+    /// What the pending ask would do, as the chat shows it: one sanitized line.
+    pub summary: Option<String>,
 }
 
 impl AgentRow {

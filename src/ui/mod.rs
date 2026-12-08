@@ -124,7 +124,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
             };
             if app.menu().is_none()
                 && app.link_list().is_none()
-                && app.agents_view().is_none()
+                && app.agents_view(frame.area()).is_none()
                 && let Some(position) = position
             {
                 frame.set_cursor_position(position);
@@ -170,7 +170,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
     if let Some(list) = app.link_list() {
         frame.render_widget(LinkListPopup::new(list, theme), frame.area());
     }
-    if let Some((rows, selected)) = app.agents_view() {
+    if let Some((rows, selected)) = app.agents_view(frame.area()) {
         let popup = AgentsPopup::new(&rows, selected, app.now(), theme);
         frame.render_widget(popup, frame.area());
     }
