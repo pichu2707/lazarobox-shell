@@ -7,7 +7,12 @@ use std::{
     time::Instant,
 };
 
-use super::{TaskId, merge::Found, slug};
+use super::{
+    TaskId,
+    cleanup::{Clean, Done, Verdict},
+    merge::Found,
+    slug,
+};
 use crate::core::{layout::PaneId, pane::PaneSize, pty::SpawnSpec};
 
 /// Why a worktree cannot be created.
@@ -65,6 +70,16 @@ pub enum TaskGitCmd {
         cwd: String,
         probes: Vec<Probe>,
     },
+    /// What may be done with this worktree, in the repo of `cwd`; with
+    /// `remove`, and only when every rule holds, removes it. `live` is what
+    /// the app knows: a pane or an agent of the task is inside it.
+    Cleanup {
+        seq: u64,
+        cwd: String,
+        task: Clean,
+        live: bool,
+        remove: bool,
+    },
 }
 
 /// A task the merge check looks at.
@@ -98,6 +113,13 @@ pub enum TaskGitReply {
     Merged {
         seq: u64,
         found: Vec<(TaskId, Found)>,
+    },
+    Cleaned {
+        seq: u64,
+        id: TaskId,
+        verdict: Verdict,
+        /// What was removed; `None` for a look, or when the verdict refused.
+        done: Option<Done>,
     },
     Failed {
         seq: u64,

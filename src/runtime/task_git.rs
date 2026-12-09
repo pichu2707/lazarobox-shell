@@ -20,6 +20,7 @@ use crate::core::{
     pty::SpawnSpec,
     tasks::{
         TaskId,
+        cleanup::{self, Clean, Done, Facts, Running, Tree, exe_under},
         launch::{
             self, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, refname_ok,
             validate, worktree_path,
@@ -146,7 +147,7 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
 fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
-        TaskGitCmd::Merge { seq, .. } => *seq,
+        TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
         TaskGitCmd::Agents => 0,
     }
 }
@@ -164,6 +165,8 @@ struct Git {
     query: Duration,
     add: Duration,
     path: OsString,
+    /// Where the running programs are listed.
+    proc: PathBuf,
 }
 
 impl Default for Git {
@@ -173,6 +176,7 @@ impl Default for Git {
             query: Duration::from_secs(10),
             add: Duration::from_secs(120),
             path: OsString::new(),
+            proc: PathBuf::from("/proc"),
         }
     }
 }
@@ -187,6 +191,16 @@ enum Fail {
 
 fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
     match cmd {
+        TaskGitCmd::Cleanup {
+            seq,
+            cwd,
+            task,
+            live,
+            remove,
+        } => match repo_of(Path::new(&cwd)) {
+            Ok(repo) => cleanup(git, (&repo, Path::new(&cwd)), &task, live, remove, seq),
+            Err(reason) => failed(seq, &reason),
+        },
         TaskGitCmd::Merge { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
             Ok(repo) => {
                 let mut gh = find_on_path("gh", &git.path);
@@ -315,7 +329,10 @@ impl Git {
 
     /// Runs git in `dir`: its output, or why it failed.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<String, Fail> {
-        let limit = [self.query, self.add][usize::from(args.starts_with(&["worktree", "add"]))];
+        // Adding or removing a worktree of 20 GB takes longer than a query.
+        let slow =
+            args.starts_with(&["worktree", "add"]) || args.starts_with(&["worktree", "remove"]);
+        let limit = [self.query, self.add][usize::from(slow)];
         finish(self.command(dir, args), limit)
     }
 
@@ -394,6 +411,11 @@ fn found_for(git: &Git, repo: &Path, gh: &mut Option<PathBuf>, probe: &Probe) ->
 /// The pull request `gh` lists for the branch, `None` when `gh` fails or
 /// answers something else. Never asks a question or writes.
 fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
+    merge::parse_gh(&gh_text(gh, repo, args)?)
+}
+
+/// What `gh` prints for `args`, `None` when it fails.
+fn gh_text(gh: &Path, repo: &Path, args: &[String]) -> Option<String> {
     let mut cmd = Command::new(gh);
     cmd.args(args).current_dir(repo);
     cmd.env("GH_PROMPT_DISABLED", "1")
@@ -408,7 +430,7 @@ fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    merge::parse_gh(&finish(cmd, GH_LIMIT).ok()?)
+    finish(cmd, GH_LIMIT).ok()
 }
 
 /// Whether `path` is a worktree of `repo` on `branch` already.
@@ -502,6 +524,187 @@ fn add(
         return made.map(|_| unreachable!());
     }
     Ok((branch, target, base, start))
+}
+
+/// Whether a program runs from a file inside `dir`: read from `proc` on
+/// Linux, from `ps` on macOS; `Unknown` where neither can be read.
+fn running_in(proc: &Path, dir: &Path) -> Running {
+    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    let under = |exe: &str| exe_under(exe, &canon) || exe_under(exe, dir);
+    let yes = |hit: bool| if hit { Running::Yes } else { Running::No };
+    if fs::read_link(proc.join("self/exe")).is_ok() {
+        let Ok(entries) = fs::read_dir(proc) else {
+            return Running::Unknown;
+        };
+        let pid = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
+        let mut exes = entries.flatten().filter(|e| pid(&e.file_name()));
+        let mut unread = false;
+        let hit = exes.any(|e| match fs::read_link(e.path().join("exe")) {
+            Ok(exe) => under(&exe.to_string_lossy()),
+            Err(why) => {
+                unread |= why.kind() == std::io::ErrorKind::PermissionDenied;
+                false
+            }
+        });
+        // A process of another user cannot be read: said, not refused.
+        let none = [Running::No, Running::NoUnread][usize::from(unread)];
+        return if hit { Running::Yes } else { none };
+    }
+    if cfg!(target_os = "macos")
+        && let Ok(out) = Command::new("ps").args(["-axo", "comm="]).output()
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        return yes(text.lines().any(|l| under(l.trim())));
+    }
+    Running::Unknown
+}
+
+/// The ref a task starts from, as `add` derives it: the target of
+/// `origin/HEAD`, else the branch of the main checkout.
+fn derived_base(git: &Git, repo: &Path) -> Option<String> {
+    let origin = git.run(
+        repo,
+        &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+    );
+    let main = git.run(repo, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    base_ref(origin.ok().as_deref(), main.ok().as_deref()).ok()
+}
+
+/// The unsafe facts about a task worktree, read without changing anything.
+/// Stops at the first fact that decides: a path outside the pattern or a
+/// folder that is gone runs no git command inside it. Also the branch the
+/// worktree has checked out.
+fn inspect(
+    git: &Git,
+    (repo, cwd): (&Path, &Path),
+    task: &Clean,
+    live: bool,
+) -> (Facts, Option<String>) {
+    let path = Path::new(&task.path);
+    // Only "not found" is a folder that is gone; any other error is no answer.
+    let meta = path.symlink_metadata();
+    let gone = matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let canon = meta.ok().and_then(|_| fs::canonicalize(path).ok());
+    let mut facts = Facts {
+        in_pattern: cleanup::in_pattern(repo, task.id, path),
+        main: false,
+        own: false,
+        locked: false,
+        base_branch: false,
+        // Until read, nothing but "could not read" is claimed against it.
+        base_ok: true,
+        exists: !gone,
+        tree: Tree::Unread,
+        in_base: true,
+        head: String::new(),
+        merged_heads: Vec::new(),
+        running: Running::No,
+        live,
+    };
+    let Some(canon) = canon.filter(|_| facts.in_pattern) else {
+        return (facts, None);
+    };
+    let list = git.run(repo, &["worktree", "list", "--porcelain"]);
+    let list = list.unwrap_or_default();
+    let blocks: Vec<&str> = list.split("\n\n").collect();
+    let field = |b: &str, key: &str| {
+        b.lines()
+            .find_map(|l| l.strip_prefix(key).map(str::to_owned))
+    };
+    let same = |b: &&&str| {
+        let at = field(b, "worktree ");
+        at.and_then(|p| fs::canonicalize(p).ok()) == Some(canon.clone())
+    };
+    facts.main = blocks.first().is_some_and(|b| same(&b));
+    let entry = blocks.iter().find(same);
+    facts.locked = entry.is_some_and(|b| b.lines().any(|l| l.starts_with("locked")));
+    let branch = entry.and_then(|b| field(b, "branch "));
+    let inside = |dir: &Path| fs::canonicalize(dir).is_ok_and(|d| d.starts_with(&canon));
+    facts.own = inside(cwd) || std::env::current_dir().is_ok_and(|d| inside(&d));
+    // The recorded base is a file anyone can edit: the repo's own is used.
+    let derived = derived_base(git, repo);
+    let base = derived.as_deref();
+    let recorded = task.base.as_deref();
+    facts.base_ok = recorded == base
+        && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != task.branch.as_deref());
+    let local = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
+    let held = local.map(|l| format!("refs/heads/{l}"));
+    facts.base_branch = branch.is_some() && branch == held;
+    let link = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink());
+    if entry.is_some() && !link {
+        let status = ["status", "--porcelain", "--untracked-files=normal"];
+        facts.tree = git
+            .run(path, &status)
+            .map_or(Tree::Unread, |t| cleanup::tree_of(&t));
+    }
+    facts.head = git.run(path, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let ancestor = ["merge-base", "--is-ancestor", &facts.head];
+    let in_base = base.map(|b| git.run(repo, &[&ancestor[..], &[b]].concat()));
+    facts.in_base = !facts.head.is_empty() && in_base.is_some_and(|r| r.is_ok());
+    if !facts.in_base
+        && let (Some(gh), Some(args), Some(base)) = (
+            find_on_path("gh", &git.path),
+            task.branch.as_deref().and_then(merge::gh_args),
+            base,
+        )
+    {
+        let text = gh_text(&gh, repo, &args);
+        facts.merged_heads = text
+            .map(|t| merge::merged_heads(&t, base))
+            .unwrap_or_default();
+    }
+    facts.running = running_in(&git.proc, path);
+    (facts, branch)
+}
+
+/// Looks at a task worktree and, when `remove` and every rule holds, removes
+/// it with `git worktree remove` (never forced) and its branch with `git
+/// branch -d` (never `-D`): a branch git refuses to delete stays.
+fn cleanup(
+    git: &Git,
+    dirs: (&Path, &Path),
+    task: &Clean,
+    live: bool,
+    remove: bool,
+    seq: u64,
+) -> TaskGitReply {
+    let (facts, checked_out) = inspect(git, dirs, task, live);
+    let verdict = cleanup::verdict(&facts);
+    let mut done = None;
+    if remove && matches!(verdict, cleanup::Verdict::Remove { .. }) {
+        let args = ["worktree", "remove", task.path.as_str()];
+        if let Err(reason) = git.ask(dirs.0, &args, "git could not remove the worktree") {
+            return failed(seq, &reason);
+        }
+        done = Some(drop_branch(git, dirs.0, task, checked_out.as_deref()));
+    }
+    TaskGitReply::Cleaned {
+        seq,
+        id: task.id,
+        verdict,
+        done,
+    }
+}
+
+/// `git branch -d` for the task's branch, only when it is a task branch and
+/// the one the removed worktree had checked out.
+fn drop_branch(git: &Git, repo: &Path, task: &Clean, checked_out: Option<&str>) -> Done {
+    let branch = task.branch.as_deref().filter(|b| refname_ok(b));
+    let ours = branch
+        .filter(|b| b.starts_with("task/") && checked_out == Some(&format!("refs/heads/{b}")));
+    let Some(branch) = ours else {
+        return Done::BranchKept("it is not the branch of that worktree".to_owned());
+    };
+    match git.run(repo, &["branch", "-d", branch]) {
+        Ok(_) => Done::Removed,
+        Err(Fail::Git(line)) if !line.is_empty() => {
+            Done::BranchKept(format!("git branch -d refused it: {line}"))
+        }
+        Err(_) => Done::BranchKept("git branch -d did not finish".to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -898,7 +1101,7 @@ pub(crate) mod tests {
             prog: prog.into_os_string(),
             query: Duration::from_secs(query),
             add: Duration::from_secs(add),
-            path: OsString::new(),
+            ..Git::default()
         }
     }
 
@@ -1146,5 +1349,431 @@ pub(crate) mod tests {
         };
         let err = vet_agent(&env, path.as_os_str(), &gone).unwrap_err();
         assert!(err.contains("is gone"), "{err}");
+    }
+
+    // ---- S7: cleanup ----
+
+    use crate::core::tasks::cleanup::{Clean, Done, Reason, Verdict};
+
+    /// The repo with a clean worktree `app-task-7-x` on `task/7-x`, which is at
+    /// the commit of `main`: everything it has is in the base.
+    fn tree_rig() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let (dir, repo) = rig();
+        let tree = repo.parent().unwrap().join("app-task-7-x");
+        let target = tree.to_string_lossy().into_owned();
+        run(
+            &repo,
+            &["worktree", "add", "-q", "-b", "task/7-x", &target, "main"],
+        );
+        (dir, repo, tree)
+    }
+
+    fn clean_of(tree: &Path) -> Clean {
+        Clean {
+            id: TaskId(7),
+            branch: Some("task/7-x".to_owned()),
+            path: tree.to_string_lossy().into_owned(),
+            base: Some("main".to_owned()),
+        }
+    }
+
+    /// Runs the cleanup of `task` from `cwd`; the verdict and what was done.
+    fn cleanup_at(git: &Git, cwd: &Path, task: Clean, remove: bool) -> (Verdict, Option<Done>) {
+        let cmd = TaskGitCmd::Cleanup {
+            seq: 5,
+            cwd: cwd.to_string_lossy().into_owned(),
+            task,
+            live: false,
+            remove,
+        };
+        match handle(git, cmd) {
+            TaskGitReply::Cleaned {
+                seq: 5,
+                id: TaskId(7),
+                verdict,
+                done,
+            } => (verdict, done),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn cleanup(git: &Git, repo: &Path, task: Clean, remove: bool) -> (Verdict, Option<Done>) {
+        cleanup_at(git, repo, task, remove)
+    }
+
+    /// Whether the verdict lets the worktree go; the real `/proc` may hold
+    /// processes this user cannot read, which is noted and never refuses.
+    fn removes(verdict: &Verdict) -> bool {
+        matches!(verdict, Verdict::Remove { .. })
+    }
+
+    fn branches(repo: &Path) -> String {
+        run(repo, &["branch", "--list", "task/*"])
+    }
+
+    /// A `git` that logs the arguments of every call and then runs the real
+    /// one; `gh` is looked up in `bin`.
+    fn logging_git(dir: &Path, bin: &Path) -> Git {
+        let prog = dir.join("logging-git");
+        let log = dir.join("git.log");
+        let text = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n",
+            log.display()
+        );
+        crate::runtime::test_script::write_executable(&prog, text);
+        Git {
+            prog: prog.into_os_string(),
+            path: bin.as_os_str().to_owned(),
+            ..Git::default()
+        }
+    }
+
+    #[test]
+    fn remove_worktree_and_branch_d() {
+        let (_dir, repo, tree) = tree_rig();
+        // A look removes nothing.
+        let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&tree), false);
+        assert!(removes(&verdict) && done.is_none());
+        assert!(tree.exists());
+        let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&tree), true);
+        assert!(removes(&verdict) && done == Some(Done::Removed));
+        assert!(!tree.exists());
+        assert_eq!(branches(&repo), "");
+        assert_eq!(
+            run(&repo, &["worktree", "list", "--porcelain"])
+                .matches("worktree ")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn squash_keeps_branch_with_notice() {
+        let (dir, repo, tree) = tree_rig();
+        let work = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&work[..], &["--allow-empty", "-m", "work"]].concat(),
+        );
+        let head = run(&tree, &["rev-parse", "HEAD"]);
+        // Not in main, but the pull request of exactly this head was merged.
+        let json = format!(
+            r#"[{{"number":3,"state":"MERGED","headRefOid":"{head}","baseRefName":"main"}}]"#
+        );
+        let gh = fake_gh(dir.path(), &json, 0);
+        let git = logging_git(dir.path(), Path::new(&gh.path));
+        let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
+        assert!(removes(&verdict), "{verdict:?}");
+        let Some(Done::BranchKept(why)) = done else {
+            panic!("{done:?}");
+        };
+        assert!(
+            why.contains("task/7-x"),
+            "git's own line, not a guess: {why}"
+        );
+        assert!(!tree.exists(), "the worktree went");
+        assert_eq!(branches(&repo), "task/7-x", "the branch stays");
+        let log = fs::read_to_string(dir.path().join("git.log")).unwrap();
+        assert!(log.contains("branch -d task/7-x"), "{log}");
+        assert!(!log.contains("-D"), "{log}");
+    }
+
+    #[test]
+    fn a_merged_pr_of_another_head_does_not_free_the_worktree() {
+        let (dir, repo, tree) = tree_rig();
+        let work = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&work[..], &["--allow-empty", "-m", "work"]].concat(),
+        );
+        let json =
+            r#"[{"number":3,"state":"MERGED","headRefOid":"0000000000","baseRefName":"main"}]"#;
+        let git = fake_gh(dir.path(), json, 0);
+        let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::NotMerged]));
+        assert_eq!(done, None);
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn never_force() {
+        let (dir, repo, tree) = tree_rig();
+        let git = logging_git(dir.path(), Path::new(""));
+        cleanup(&git, &repo, clean_of(&tree), true);
+        // A refused one too: dirty.
+        let (_d2, repo2, tree2) = tree_rig();
+        fs::write(tree2.join("new.txt"), "x").unwrap();
+        cleanup(&git, &repo2, clean_of(&tree2), true);
+        let log = fs::read_to_string(dir.path().join("git.log")).unwrap();
+        for line in log.lines() {
+            let args: Vec<&str> = line.split_whitespace().collect();
+            for bad in [
+                "--force", "-f", "-ff", "-D", "--delete", "rm", "clean", "reset",
+            ] {
+                assert!(!args.contains(&bad), "{line}");
+            }
+        }
+        let removes = log
+            .lines()
+            .filter(|l| l.contains("worktree remove"))
+            .count();
+        assert_eq!(removes, 1, "only the clean one: {log}");
+        assert!(log.contains("branch -d task/7-x"), "{log}");
+    }
+
+    #[test]
+    fn refusals_change_nothing_and_list_every_reason() {
+        let (_dir, repo, tree) = tree_rig();
+        // Build output is ignored, as in a real checkout: it goes with the tree.
+        fs::create_dir_all(repo.join(".git/info")).unwrap();
+        fs::write(repo.join(".git/info/exclude"), "target/\n").unwrap();
+        fs::write(tree.join("new.txt"), "x").unwrap();
+        fs::create_dir_all(tree.join("target")).unwrap();
+        fs::write(tree.join("target/out"), "x").unwrap();
+        let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&tree), true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::Untracked]));
+        assert_eq!(done, None);
+        assert!(tree.join("new.txt").exists() && tree.join("target/out").exists());
+        fs::remove_file(tree.join("new.txt")).unwrap();
+        fs::write(tree.join("README"), "x").unwrap();
+        run(&tree, &["add", "README"]);
+        let (verdict, _) = cleanup(&Git::default(), &repo, clean_of(&tree), true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::Dirty]));
+        run(&repo, &["worktree", "lock", tree.to_str().unwrap()]);
+        let (verdict, _) = cleanup(&Git::default(), &repo, clean_of(&tree), false);
+        assert_eq!(
+            verdict,
+            Verdict::Refuse(vec![Reason::Locked, Reason::Dirty])
+        );
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn never_the_main_checkout_the_own_tree_or_a_path_outside_the_pattern() {
+        let (_dir, repo, tree) = tree_rig();
+        let mut task = clean_of(&repo);
+        let (verdict, done) = cleanup(&Git::default(), &repo, task.clone(), true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::Pattern]), None)
+        );
+        task.path = repo.parent().unwrap().to_string_lossy().into_owned();
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::Pattern]));
+        assert!(repo.join(".git").exists());
+        // The board was opened inside that worktree: lazarobox runs from it.
+        let (verdict, done) = cleanup_at(&Git::default(), &tree, clean_of(&tree), true);
+        assert_eq!((verdict, done), (Verdict::Refuse(vec![Reason::Own]), None));
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn a_recorded_base_the_repo_does_not_give_is_refused() {
+        let (_dir, repo, tree) = tree_rig();
+        for base in ["task/7-x", "HEAD", "dev", "origin/main"] {
+            let mut task = clean_of(&tree);
+            task.base = Some(base.to_owned());
+            let (verdict, done) = cleanup(&Git::default(), &repo, task, true);
+            assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]), "{base}");
+            assert_eq!(done, None);
+            assert!(tree.exists());
+        }
+        let mut none = clean_of(&tree);
+        none.base = None;
+        let (verdict, _) = cleanup(&Git::default(), &repo, none, true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]));
+    }
+
+    #[test]
+    fn a_tree_on_the_local_branch_of_the_base_is_refused() {
+        let (_dir, repo) = rig();
+        run(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        run(&repo, &["checkout", "-q", "-b", "dev"]);
+        let tree = repo.parent().unwrap().join("app-task-7-x");
+        run(
+            &repo,
+            &["worktree", "add", "-q", tree.to_str().unwrap(), "main"],
+        );
+        let mut task = clean_of(&tree);
+        task.base = Some("origin/main".to_owned());
+        let (verdict, done) = cleanup(&Git::default(), &repo, task, true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::BaseBranch]), None)
+        );
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn a_pr_merged_into_another_branch_does_not_count() {
+        let (dir, repo, tree) = tree_rig();
+        let work = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&work[..], &["--allow-empty", "-m", "work"]].concat(),
+        );
+        let head = run(&tree, &["rev-parse", "HEAD"]);
+        let json = format!(
+            r#"[{{"number":3,"state":"MERGED","headRefOid":"{head}","baseRefName":"dev"}}]"#
+        );
+        let git = fake_gh(dir.path(), &json, 0);
+        let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::NotMerged]), None)
+        );
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn only_not_found_is_a_folder_that_is_gone() {
+        let (_dir, repo) = rig();
+        // A name too long for the filesystem: the lookup fails, not "not found".
+        let name = format!("app-task-7-{}", "x".repeat(250));
+        let path = repo.parent().unwrap().join(name);
+        let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&path), true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::Unread]), None)
+        );
+    }
+
+    #[test]
+    fn unreadable_processes_are_noted_and_do_not_refuse() {
+        let (dir, repo, tree) = tree_rig();
+        let proc = dir.path().join("proc");
+        fs::create_dir_all(proc.join("self")).unwrap();
+        symlink("/usr/bin/this", proc.join("self/exe")).unwrap();
+        fs::create_dir_all(proc.join("50")).unwrap();
+        symlink("/usr/bin/other", proc.join("50/exe")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(proc.join("50"), fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_link(proc.join("50/exe")).is_ok();
+        let git = Git {
+            proc: proc.clone(),
+            ..Git::default()
+        };
+        let found = running_in(&proc, &tree);
+        let (verdict, _) = cleanup(&git, &repo, clean_of(&tree), false);
+        fs::set_permissions(proc.join("50"), fs::Permissions::from_mode(0o755)).unwrap();
+        if readable {
+            return; // root reads everything: nothing to note
+        }
+        assert_eq!(found, Running::NoUnread);
+        assert_eq!(verdict, Verdict::Remove { unread: true });
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_only_a_record() {
+        let (_dir, repo, tree) = tree_rig();
+        fs::remove_dir_all(&tree).unwrap();
+        let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&tree), true);
+        assert_eq!((verdict, done), (Verdict::Gone, None));
+        assert!(
+            branches(&repo).contains("task/7-x"),
+            "nothing else is touched"
+        );
+    }
+
+    #[test]
+    fn a_branch_that_is_not_the_one_of_the_worktree_is_kept() {
+        let (_dir, repo, tree) = tree_rig();
+        run(&repo, &["branch", "task/9-other"]);
+        let mut task = clean_of(&tree);
+        task.branch = Some("task/9-other".to_owned());
+        let (_, done) = cleanup(&Git::default(), &repo, task, true);
+        assert!(matches!(done, Some(Done::BranchKept(_))), "{done:?}");
+        assert!(branches(&repo).contains("task/9-other"));
+    }
+
+    #[test]
+    fn running_exe_proc_scan() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let tree = root.join("app-task-7-x");
+        let proc = root.join("proc");
+        for (pid, exe) in [
+            ("self", "/usr/bin/this"),
+            ("41", "/usr/bin/sleep"),
+            (
+                "42",
+                &format!("{} (deleted)", tree.join("target/release/app").display()),
+            ),
+        ] {
+            fs::create_dir_all(proc.join(pid)).unwrap();
+            symlink(exe, proc.join(pid).join("exe")).unwrap();
+        }
+        // A name that is not a pid is never read.
+        fs::create_dir_all(proc.join("sys")).unwrap();
+        symlink(tree.join("x"), proc.join("sys/exe")).unwrap();
+        assert_eq!(running_in(&proc, &tree), Running::Yes);
+        fs::remove_dir_all(proc.join("42")).unwrap();
+        assert_eq!(running_in(&proc, &tree), Running::No);
+        // A system with no /proc and no `ps` to ask cannot tell.
+        let none = root.join("no-proc");
+        fs::create_dir(&none).unwrap();
+        if !cfg!(target_os = "macos") {
+            assert_eq!(running_in(&none, &tree), Running::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_running_program_in_the_tree_refuses_the_cleanup() {
+        let (dir, repo, tree) = tree_rig();
+        let proc = dir.path().join("proc");
+        fs::create_dir_all(proc.join("self")).unwrap();
+        symlink("/usr/bin/this", proc.join("self/exe")).unwrap();
+        fs::create_dir_all(proc.join("9")).unwrap();
+        symlink(tree.join("target/release/app"), proc.join("9/exe")).unwrap();
+        let git = Git {
+            proc,
+            ..Git::default()
+        };
+        let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::Running]), None)
+        );
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn a_live_agent_refuses_the_cleanup() {
+        let (_dir, repo, tree) = tree_rig();
+        let cmd = TaskGitCmd::Cleanup {
+            seq: 5,
+            cwd: repo.to_string_lossy().into_owned(),
+            task: clean_of(&tree),
+            live: true,
+            remove: true,
+        };
+        let TaskGitReply::Cleaned { verdict, .. } = handle(&Git::default(), cmd) else {
+            panic!("not cleaned");
+        };
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::Live]));
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn cleanup_never_runs_in_the_projects_own_repo() {
+        let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let task = clean_of(&own.parent().unwrap().join("lazarobox-shell-task-7-x"));
+        let cmd = TaskGitCmd::Cleanup {
+            seq: 5,
+            cwd: own.to_string_lossy().into_owned(),
+            task,
+            live: false,
+            remove: true,
+        };
+        let line = reason(handle(&Git::default(), cmd));
+        assert!(line.contains("never use the project's own repo"), "{line}");
     }
 }

@@ -639,6 +639,11 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
+            // Nothing asks for a cleanup yet (S7b): an answer is still said.
+            TaskGitReply::Cleaned { id, verdict, .. } => {
+                self.notice = Some(format!("tasks: #{}: {}", id.0, verdict.state()));
+                Vec::new()
+            }
             TaskGitReply::Failed { seq, reason } => {
                 // Only the failure of the creation this board waits for ends it.
                 if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
