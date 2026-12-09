@@ -119,20 +119,17 @@ git -C "$R" config user.name "Neon Demo"
 git -C "$R" config user.email "demo@neon-arcade.example"
 git -C "$R" add -A
 git -C "$R" commit -q -m "feat: neon arcade skeleton"
-# Two tasks already on the board; the tape creates the third with `n`.
+# Five tasks already on the board; the tape creates the sixth with `n`.
 NOW=$(date +%s)
 mkdir -p "$R/.lzr"
-cat > "$R/.lzr/tasks.json" <<JSON
+task() { printf '    {"created": %s, "id": %s, "launches": [], "note": "", "state": "todo",\n     "title": "%s", "updated": %s}' "$NOW" "$1" "$2" "$NOW"; }
 {
-  "next_id": 3,
-  "rev": 2,
-  "tasks": [
-    {"created": $NOW, "id": 1, "launches": [], "note": "", "state": "todo",
-     "title": "High-score table", "updated": $NOW},
-    {"created": $NOW, "id": 2, "launches": [], "note": "", "state": "todo",
-     "title": "Fix the title glow", "updated": $NOW}
-  ],
-  "version": 1
-}
-JSON
+  printf '{\n  "next_id": 6,\n  "rev": 5,\n  "tasks": [\n'
+  task 1 "High-score table"; printf ',\n'
+  task 2 "Fix the title glow"; printf ',\n'
+  task 3 "Explain the score parser"; printf ',\n'
+  task 4 "Start screen"; printf ',\n'
+  task 5 "Better README intro"; printf '\n'
+  printf '  ],\n  "version": 1\n}\n'
+} > "$R/.lzr/tasks.json"
 echo "demo ready: $R (model $MODEL)"
