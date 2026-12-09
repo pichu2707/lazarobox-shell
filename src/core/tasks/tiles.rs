@@ -12,7 +12,7 @@ use super::{
 };
 use crate::core::{
     ai::{
-        agents::{AgentKey, AgentRow, AgentState, elapsed_text},
+        agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
         sanitize,
     },
     layout::Rect,
@@ -172,6 +172,35 @@ pub struct Tile {
     pub task: Option<TaskId>,
     /// The program of a terminal agent; `None` for a lazarobox chat.
     pub term: Option<&'static str>,
+    /// The approval the agent waits on, as the agents panel knows it.
+    pub ask: Option<TileAsk>,
+}
+
+/// The ask of a waiting tile: which one, whether it needs the chat's full
+/// view, and the one line the chat shows for it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TileAsk {
+    pub id: u64,
+    pub full_view: bool,
+    pub summary: Option<String>,
+}
+
+/// What a waiting tile says when its ask is not shown whole.
+pub const ANSWER: &str = " · answer in the chat";
+
+/// The bottom row of a tile in `width` columns and whether it shows the whole
+/// ask of a waiting agent: `y` and `n` answer only an ask this row showed.
+pub fn status_row(tile: &Tile, width: usize) -> (String, bool) {
+    if tile.chip != Chip::Waiting {
+        return (tile.status.clone(), false);
+    }
+    let line = tile.ask.as_ref().filter(|ask| !ask.full_view);
+    let line = line.and_then(|ask| ask.summary.as_deref());
+    let whole = line.map(|summary| format!("{} · {summary}", tile.status));
+    match whole {
+        Some(text) if fits_in(width, 0, &text) => (text, true),
+        _ => (format!("{}{ANSWER}", tile.status), false),
+    }
 }
 
 /// The tile of a row of the agents panel.
@@ -197,6 +226,11 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
         term: None,
+        ask: row.snap.ask.map(|ask| TileAsk {
+            id: ask.id,
+            full_view: ask.full_view,
+            summary: row.summary.clone(),
+        }),
     }
 }
 
@@ -218,6 +252,7 @@ pub fn term_tile(term: &Term, task: TaskId, now: Instant) -> Tile {
         status: status_text(chip, to.saturating_duration_since(from)),
         task: Some(task),
         term: Some(term.program),
+        ask: None,
     }
 }
 
@@ -326,6 +361,11 @@ impl Pager {
         self.page.min(pages.saturating_sub(1))
     }
 
+    /// Shows `page`, which the next draw keeps inside the pages there are.
+    pub fn show(&mut self, page: usize) {
+        self.page = page;
+    }
+
     /// Moves one page; `false` when it is already the first or the last.
     pub fn step(&mut self, forward: bool, pages: usize) -> bool {
         let now = self.page(pages);
@@ -347,7 +387,10 @@ pub fn ordered(tasks: &[Task]) -> Vec<&Task> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::tasks::{Task, TaskState};
+    use crate::core::{
+        ai::chat::wrap::text_width,
+        tasks::{Task, TaskState},
+    };
 
     fn body(width: u16, height: u16) -> Rect {
         Rect {
@@ -610,6 +653,48 @@ mod tests {
         assert!(!pager.step(true, 2), "last page is the end");
         assert_eq!(pager.page(2), 1);
         assert_eq!(pager.page(1), 0, "fewer pages pull it back");
+    }
+
+    fn waiting_tile(summary: Option<&str>, full_view: bool) -> Tile {
+        let mut waiting = row(1, AgentState::Waiting);
+        waiting.snap.ask = Some(crate::core::ai::agents::AskRef { id: 7, full_view });
+        waiting.summary = summary.map(str::to_owned);
+        tile_of(&waiting, Instant::now())
+    }
+
+    #[test]
+    fn the_status_row_names_an_ask_that_fits_whole() {
+        let tile = waiting_tile(Some("run in pane 1 \u{b7} cargo test"), false);
+        let (text, whole) = status_row(&tile, 80);
+        assert!(whole, "{text}");
+        assert_eq!(text, "waiting 0s \u{b7} run in pane 1 \u{b7} cargo test");
+        // One column short, it is cut: it is not whole and says where to answer.
+        let width = text_width(&text);
+        assert!(status_row(&tile, width).1);
+        let (cut, whole) = status_row(&tile, width - 1);
+        assert!(!whole);
+        assert_eq!(cut, format!("waiting 0s{ANSWER}"));
+    }
+
+    #[test]
+    fn an_ask_that_needs_the_chat_is_never_whole() {
+        for tile in [
+            waiting_tile(Some("run ls"), true),
+            waiting_tile(None, false),
+            waiting_tile(Some("a\u{200b}b"), false),
+        ] {
+            let (text, whole) = status_row(&tile, 80);
+            assert!(!whole, "{text}");
+            assert_eq!(text, format!("waiting 0s{ANSWER}"));
+        }
+    }
+
+    #[test]
+    fn a_tile_that_does_not_wait_shows_its_status_only() {
+        let mut idle = row(1, AgentState::Idle);
+        idle.summary = Some("run ls".to_owned());
+        let tile = tile_of(&idle, Instant::now());
+        assert_eq!(status_row(&tile, 80), (tile.status.clone(), false));
     }
 
     #[test]

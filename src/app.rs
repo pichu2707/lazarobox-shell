@@ -9890,6 +9890,7 @@ mod app_tests {
     /// The GitHub star prompt (goal #744).
     mod star;
     mod tasks;
+    mod tile_input;
     mod tiles;
 
     /// Enter on the Updates row: the install pane and the copy fallback.

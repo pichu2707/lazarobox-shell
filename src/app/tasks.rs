@@ -5,15 +5,16 @@
 
 use serde_json::Value;
 
-use super::*;
+use super::{agents::DrawnAsk, *};
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
+use crate::core::keys::encode_paste;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
     field::{Field, Outcome},
     launch::{Link, Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
-    tiles::{self, Pager, Tile},
+    tiles::{self, Chip, Pager, Tile},
 };
 use std::cell::RefCell;
 
@@ -21,7 +22,7 @@ mod launch;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -46,6 +47,20 @@ const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
 const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
 const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with n or r";
+const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
+const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
+const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
+const ENDED: &str = "tasks: that agent has ended";
+const WORKER: &str = "tasks: a worker takes no text; Enter jumps to its chat";
+const INPUT_KEYS: &str = "tasks: Enter sends, Esc cancels";
+const INPUT_FULL: &str = "tasks: a line holds at most 512 characters";
+const NOTHING: &str = "tasks: nothing to send";
+const NO_SLASH: &str = "tasks: a line starting with / is not sent from here";
+const DRAFT: &str = "tasks: that chat has a draft in its composer; clear it first";
+const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter goes there";
+const NOT_SENT: &str = "tasks: not sent; the chat could not take it now";
+const TERM_NO_ASK: &str =
+    "tasks: terminal agents have no approvals here; type into the input line with i";
 
 /// What the board has to show.
 enum View {
@@ -77,6 +92,14 @@ enum Mode {
     /// The confirmation of stopping the live terminal agent of this task.
     /// It names the pane it asked about: only that one is stopped.
     Stop(TaskId, &'static str, PaneId),
+    /// A line being typed to the agent of a tile; `fresh` as in `Field`.
+    Input(Aim, Field, bool),
+}
+
+/// The tile a line goes to, and how the footer names it.
+struct Aim {
+    key: AgentKey,
+    label: String,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +142,11 @@ pub struct Board {
     launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
     landing: Option<PaneId>,
+    /// Whether the arrows pick tiles, and the tile picked.
+    tiles_focus: bool,
+    tile: Option<AgentKey>,
+    /// The ask the last frame showed whole under the picked tile.
+    drawn: DrawnAsk,
 }
 
 impl Board {
@@ -141,7 +169,30 @@ impl Board {
             after: None,
             launching: None,
             landing: None,
+            tiles_focus: false,
+            tile: None,
+            drawn: DrawnAsk::default(),
         }
+    }
+
+    /// Whether the arrows pick tiles instead of tasks.
+    pub fn tiles_focused(&self) -> bool {
+        self.tiles_focus
+    }
+
+    /// The tile picked with Tab.
+    pub fn selected_tile(&self) -> Option<AgentKey> {
+        self.tile
+    }
+
+    /// Whether `key` is the picked tile and the tiles have the focus.
+    pub fn marks(&self, key: AgentKey) -> bool {
+        self.tiles_focus && self.tile == Some(key)
+    }
+
+    /// A frame is about to be drawn: no ask is on screen until it shows one.
+    pub fn forget_ask(&self) {
+        self.drawn.clear();
     }
 
     /// The page of the grid shown out of `pages`.
@@ -182,6 +233,7 @@ impl Board {
     pub fn prompt(&self, width: usize) -> Option<(String, Option<usize>)> {
         let (label, field) = match &self.mode {
             Mode::Nav => return None,
+            Mode::Input(aim, field, _) => (aim.label.clone(), field),
             Mode::Field(edit, field, _) => match edit {
                 Edit::Create => ("new task: ".to_owned(), field),
                 Edit::Rename(id) => (format!("rename #{}: ", id.0), field),
@@ -665,6 +717,7 @@ impl App {
             Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
             Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
+            Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
         }
     }
 
@@ -676,12 +729,23 @@ impl App {
             KeyCode::Esc if plain => self.close_board(),
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
+            KeyCode::Tab if plain && !held => self.toggle_tiles(),
+            KeyCode::Char('i') if plain && !held => self.begin_input(),
+            // `n` creates a task while the column has the focus.
+            KeyCode::Char('y' | 'n')
+                if key.modifiers.is_empty() && held && self.tiles_focused() => {}
+            KeyCode::Char(c @ ('y' | 'n'))
+                if key.modifiers.is_empty() && !held && (c == 'y' || self.tiles_focused()) =>
+            {
+                return self.answer_from_tile(c == 'y');
+            }
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
             KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x')) if plain && !held => {
                 return self.begin(c);
             }
+            KeyCode::Enter if plain && !held && self.tiles_focused() => self.jump_to_tile(),
             KeyCode::Enter if plain && !held => self.jump_to_task(),
             KeyCode::Enter if plain => {}
             _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
@@ -993,14 +1057,18 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
-        let Mode::Field(_, field, fresh) = &mut board.mode else {
-            self.notice = Some(PASTE_DROPPED.to_owned());
-            return Vec::new();
+        let (field, fresh, title) = match &mut board.mode {
+            Mode::Field(_, field, fresh) => (field, fresh, true),
+            Mode::Input(_, field, fresh) => (field, fresh, false),
+            _ => {
+                self.notice = Some(PASTE_DROPPED.to_owned());
+                return Vec::new();
+            }
         };
         let before = field.char_count();
         let cut = field.paste(text);
         *fresh = false;
-        let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+        let crossed = title && before <= TITLE_MAX && field.char_count() > TITLE_MAX;
         self.notice = if cut {
             Some(PASTE_CUT.to_owned())
         } else {
@@ -1010,6 +1078,9 @@ impl App {
     }
 
     fn move_selection(&mut self, down: bool) {
+        if self.tiles_focused() {
+            return self.move_tile(down);
+        }
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
@@ -1032,6 +1103,231 @@ impl App {
         if !board.pager.step(forward, Pager::pages(tiles, per_page)) {
             let end = ["first", "last"][usize::from(forward)];
             self.notice = Some(format!("tasks: this is the {end} page"));
+        }
+    }
+}
+
+impl App {
+    /// Tab: the arrows pick tiles, or tasks again.
+    fn toggle_tiles(&mut self) {
+        let (tiles, per_page) = (self.board_tiles(), self.per_page());
+        let Some(board) = self.tasks.as_mut() else {
+            return;
+        };
+        if board.tiles_focus {
+            board.tiles_focus = false;
+        } else if tiles.is_empty() {
+            self.notice = Some(NO_TILES.to_owned());
+        } else {
+            // The tile that was picked if it is still there, else the first
+            // one of the page.
+            let kept = board.tile.filter(|k| tiles.iter().any(|t| t.key == *k));
+            let page = board.page(Pager::pages(tiles.len(), per_page));
+            let first = tiles.get(page * per_page).unwrap_or(&tiles[0]).key;
+            board.tile = Some(kept.unwrap_or(first));
+            board.tiles_focus = true;
+        }
+    }
+
+    fn tiles_focused(&self) -> bool {
+        self.tasks.as_ref().is_some_and(|b| b.tiles_focus)
+    }
+
+    /// Enter on a picked tile: the tab of its agent, and the board closes.
+    fn jump_to_tile(&mut self) {
+        if let Some(tile) = self.picked_tile() {
+            self.show_pane(tile.key.pane());
+        }
+    }
+
+    fn per_page(&self) -> usize {
+        tiles::areas(self.screen().body).per_page()
+    }
+
+    /// Up and Down with the tiles in focus: the next or previous tile, with
+    /// the page that holds it.
+    fn move_tile(&mut self, down: bool) {
+        let (tiles, per_page) = (self.board_tiles(), self.per_page());
+        let Some(board) = self.tasks.as_mut() else {
+            return;
+        };
+        let at = board
+            .tile
+            .and_then(|k| tiles.iter().position(|t| t.key == k));
+        let next = match at {
+            Some(at) if down => (at + 1).min(tiles.len().saturating_sub(1)),
+            Some(at) => at.saturating_sub(1),
+            None => 0,
+        };
+        if let Some(tile) = tiles.get(next) {
+            board.tile = Some(tile.key);
+            board.pager.show(next.checked_div(per_page).unwrap_or(0));
+        }
+    }
+
+    /// The tile `i`, `y` and `n` act on, or why there is none.
+    fn picked_tile(&mut self) -> Option<Tile> {
+        let picked = self.tasks.as_ref().filter(|b| b.tiles_focus)?.tile;
+        let Some(key) = picked else {
+            self.notice = Some(PICK_A_TILE.to_owned());
+            return None;
+        };
+        let tile = self.board_tiles().into_iter().find(|t| t.key == key);
+        if tile.is_none() {
+            self.notice = Some(NO_TILE.to_owned());
+        }
+        tile
+    }
+
+    /// `i`: opens the line of the picked tile.
+    fn begin_input(&mut self) {
+        if !self.tiles_focused() {
+            self.notice = Some(PICK_A_TILE.to_owned());
+            return;
+        }
+        let Some(tile) = self.picked_tile() else {
+            return;
+        };
+        let refusal = match tile.chip {
+            _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
+            Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
+            _ => None,
+        };
+        match (refusal, self.tasks.as_mut()) {
+            (Some(line), _) => self.notice = Some(line.to_owned()),
+            (None, Some(board)) => {
+                let aim = Aim {
+                    key: tile.key,
+                    label: format!("to {}: ", tile.title),
+                };
+                board.mode = Mode::Input(aim, Field::new(""), true);
+            }
+            _ => {}
+        }
+    }
+
+    /// A key in the line of a tile. Enter sends it; a held key edits but
+    /// never sends.
+    fn on_input_key(
+        &mut self,
+        (aim, mut field, fresh): (Aim, Field, bool),
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        if held && fresh {
+            return self.keep(Mode::Input(aim, field, true));
+        }
+        match field.on_key(key, held) {
+            Outcome::Cancel => Vec::new(),
+            Outcome::Typing => self.keep(Mode::Input(aim, field, false)),
+            Outcome::Unbound => {
+                self.notice = (!held).then(|| INPUT_KEYS.to_owned());
+                self.keep(Mode::Input(aim, field, fresh))
+            }
+            Outcome::Full => self.refused_input(aim, field, INPUT_FULL),
+            Outcome::Submit(text) => self.send_to_tile(aim, field, &text),
+        }
+    }
+
+    /// Says why the line was not sent and keeps it open with its text.
+    fn refused_input(&mut self, aim: Aim, field: Field, line: &str) -> Vec<Effect> {
+        self.notice = Some(line.to_owned());
+        self.keep(Mode::Input(aim, field, false))
+    }
+
+    /// Sends `text` to the agent of the tile, as typing in its own pane would.
+    fn send_to_tile(&mut self, aim: Aim, field: Field, text: &str) -> Vec<Effect> {
+        let pane = aim.key.pane();
+        let sent = match self.panes.get(&pane) {
+            _ if text.trim().is_empty() => Err(NOTHING),
+            _ if text.trim_start().starts_with('/') => Err(NO_SLASH),
+            Some(state) if state.chat_state().is_some() => self.send_to_chat(pane, text),
+            Some(_) => self.send_to_term(pane, text),
+            None => Err(ENDED),
+        };
+        sent.unwrap_or_else(|line| self.refused_input(aim, field, line))
+    }
+
+    /// The chat takes the text through its composer and its send, and only
+    /// when the composer holds nothing of the user's own.
+    fn send_to_chat(&mut self, pane: PaneId, text: &str) -> Result<Vec<Effect>, &'static str> {
+        let chat = self.panes.get_mut(&pane).and_then(PaneState::chat_mut);
+        let chat = chat.ok_or(ENDED)?;
+        if !chat.composer().is_empty() {
+            return Err(DRAFT);
+        }
+        if !chat.conversation_shown() {
+            return Err(NOT_SHOWN);
+        }
+        chat.composer_mut().paste(text);
+        let effects = self.chat_submit(pane);
+        // What the send left in the composer is ours: it goes, and a send
+        // that did not happen is said.
+        let chat = self.panes.get_mut(&pane).and_then(PaneState::chat_mut);
+        let kept = chat.is_some_and(|chat| {
+            let kept = !chat.composer().is_empty();
+            chat.composer_mut().clear();
+            kept
+        });
+        if kept && effects.is_empty() {
+            self.drop_parked_send(pane);
+            return Err(NOT_SENT);
+        }
+        Ok(effects)
+    }
+
+    /// The text and a Return, framed as a paste when the program asked for it.
+    fn send_to_term(&mut self, pane: PaneId, text: &str) -> Result<Vec<Effect>, &'static str> {
+        let live = (self.task_links.values().flatten())
+            .any(|l| matches!(l, Link::Term(t) if t.pane == pane && t.end.is_none()));
+        let pty = self.panes.get_mut(&pane).and_then(PaneState::pty_mut);
+        let pty = pty.filter(|_| live).ok_or(ENDED)?;
+        let mut bytes = encode_paste(text, pty.emu.modes());
+        bytes.push(b'\r');
+        pty.emu.set_scrollback(0);
+        Ok(vec![Effect::WritePty(pane, bytes)])
+    }
+
+    /// `y` and `n` on the picked tile: the chat's own approval key, after the
+    /// checks that make sure the user saw this very ask whole.
+    fn answer_from_tile(&mut self, approve: bool) -> Vec<Effect> {
+        let Some(tile) = self.picked_tile() else {
+            if !self.tiles_focused() {
+                self.notice = Some(PICK_A_TILE.to_owned());
+            }
+            return Vec::new();
+        };
+        if tile.term.is_some() {
+            self.notice = Some(TERM_NO_ASK.to_owned());
+            return Vec::new();
+        }
+        let row = (self.agent_rows().into_iter()).find(|row| row.snap.key == tile.key);
+        let refusal = row
+            .as_ref()
+            .zip(self.tasks.as_ref())
+            .map_or(Some(NO_TILE), |(row, board)| {
+                self.answer_refusal(row, &board.drawn)
+            });
+        if let Some(said) = refusal {
+            self.notice = Some(said.to_owned());
+            return Vec::new();
+        }
+        let answer = KeyCode::Char(if approve { 'y' } else { 'n' });
+        self.on_approval_key(
+            tile.key.pane(),
+            KeyEvent::new(answer, KeyModifiers::NONE),
+            false,
+        )
+    }
+
+    /// The ask the picked tile drew this frame, whole or not.
+    pub fn note_ask(&self, tile: &Tile, whole: bool) {
+        if let (Some(board), Some(ask)) = (self.tasks.as_ref(), tile.ask.as_ref()) {
+            let summary = ask.summary.as_deref();
+            let pane = (tile.key.pane(), ask.id);
+            board
+                .drawn
+                .note(pane, summary, ask.full_view, self.term, |_| whole);
         }
     }
 }

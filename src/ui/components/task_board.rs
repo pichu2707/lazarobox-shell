@@ -26,7 +26,7 @@ use crate::{
         tasks::{
             TaskId, TaskState,
             tail::TailLine,
-            tiles::{self, Chip, Pager, Tile, Totals},
+            tiles::{self, Chip, Pager, Tile, Totals, status_row},
         },
     },
     ui::{
@@ -46,8 +46,6 @@ const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
 const NO_AGENT: &str = "  no live agent";
-/// What a waiting tile adds to its wait time: the ask is the chat's to answer.
-const ANSWER: &str = " · answer in the chat";
 /// The tail's prefix for a tool row, in place of the chat's.
 const TOOL_MARK: &str = "⎿ ";
 
@@ -101,7 +99,16 @@ impl<'a> TaskBoard<'a> {
     }
 
     /// The chip, the title and `engine · model` on the top border.
-    fn tile_head(&self, area: Rect, tile: &Tile, title: &str, buf: &mut Buffer, base: Style) {
+    #[allow(clippy::too_many_arguments)]
+    fn tile_head(
+        &self,
+        area: Rect,
+        tile: &Tile,
+        picked: bool,
+        title: &str,
+        buf: &mut Buffer,
+        base: Style,
+    ) {
         let room = usize::from(area.width.saturating_sub(2));
         let (x, y) = (area.x + 1, area.y);
         let mut chip = base.fg(self.chip_color(tile.chip));
@@ -125,7 +132,11 @@ impl<'a> TaskBoard<'a> {
         if avail > 0 {
             let text = format!("  {} ", cut(title, avail));
             let at = x + u16::try_from(chip_w).unwrap_or(0);
-            buf.set_stringn(at, y, &text, avail + 3, base.fg(self.theme.neutral));
+            let mut style = base.fg(self.theme.neutral);
+            if picked {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            buf.set_stringn(at, y, &text, avail + 3, style);
         }
         if right > 0 {
             let at = x + u16::try_from(room - right).unwrap_or(0);
@@ -137,6 +148,7 @@ impl<'a> TaskBoard<'a> {
     /// status on the last row. An ended tile with nothing to tail says its
     /// status in the middle instead.
     fn tile(&self, area: Rect, tile: &Tile, src: &Source, buf: &mut Buffer, base: Style) {
+        let picked = self.board.marks(tile.key);
         let color = self.border_color(tile.chip);
         let kind = match tile.chip {
             Chip::Waiting => BorderType::Thick,
@@ -147,13 +159,8 @@ impl<'a> TaskBoard<'a> {
             .border_style(base.fg(color));
         let inner = block.inner(area);
         block.render(area, buf);
-        self.tile_head(
-            area,
-            tile,
-            src.title.as_deref().unwrap_or(&tile.title),
-            buf,
-            base,
-        );
+        let title = src.title.as_deref().unwrap_or(&tile.title);
+        self.tile_head(area, tile, picked, title, buf, base);
         if inner.is_empty() {
             return;
         }
@@ -195,13 +202,15 @@ impl<'a> TaskBoard<'a> {
             }
             buf.set_stringn(inner.x, y, &text, width, style);
         }
-        let (text, style) = match tile.chip {
-            Chip::Waiting => (
-                format!("{}{ANSWER}", tile.status),
-                base.fg(self.theme.warning_orange)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            _ => (tile.status.clone(), base.fg(self.theme.text_muted)),
+        let (text, whole) = status_row(tile, width);
+        if picked {
+            self.app.note_ask(tile, whole);
+        }
+        let style = match tile.chip {
+            Chip::Waiting => base
+                .fg(self.theme.warning_orange)
+                .add_modifier(Modifier::BOLD),
+            _ => base.fg(self.theme.text_muted),
         };
         buf.set_stringn(inner.x, inner.y + body, cut(&text, width), width, style);
     }
@@ -389,6 +398,7 @@ impl<'a> TaskBoard<'a> {
         source: &dyn Fn(&Tile, usize, usize) -> Source,
     ) {
         let base = Style::default().bg(self.theme.bg_base);
+        self.board.forget_ask();
         Clear.render(area, buf);
         buf.set_style(area, base);
         let parts = tiles::areas(area.into());
@@ -786,6 +796,7 @@ mod tests {
             status: status.into(),
             task: None,
             term: None,
+            ask: None,
         }
     }
 

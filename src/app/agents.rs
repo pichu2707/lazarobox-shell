@@ -44,10 +44,15 @@ pub(super) struct AgentPanel {
     at: usize,
     /// The ask the last frame showed for the selected row: `y` and `n` act
     /// only on that one.
-    drawn: std::cell::RefCell<Option<Drawn>>,
+    pub(super) drawn: DrawnAsk,
 }
 
-/// The ask a frame showed under the selected row.
+/// The ask a frame showed under the selected row or tile, held by the panel
+/// and by the task board alike: a key answers only the ask it names, drawn
+/// whole, for this terminal.
+#[derive(Default)]
+pub(super) struct DrawnAsk(std::cell::RefCell<Option<Drawn>>);
+
 struct Drawn {
     pane: PaneId,
     id: u64,
@@ -57,6 +62,51 @@ struct Drawn {
     whole: bool,
     /// The terminal it was drawn for: a resize since makes it stale.
     term: (u16, u16),
+}
+
+impl DrawnAsk {
+    /// Notes the ask of `pane` a frame drew; `fits` says whether its line was
+    /// whole. An ask flagged for the full view or with no line never is.
+    pub(super) fn note(
+        &self,
+        (pane, id): (PaneId, u64),
+        summary: Option<&str>,
+        full_view: bool,
+        term: (u16, u16),
+        fits: impl FnOnce(&str) -> bool,
+    ) -> bool {
+        let line = summary.unwrap_or_default();
+        let whole = !full_view && summary.is_some() && fits(line);
+        let summary = line.to_owned();
+        *self.0.borrow_mut() = Some(Drawn {
+            pane,
+            id,
+            summary,
+            whole,
+            term,
+        });
+        whole
+    }
+
+    /// A frame that drew no ask.
+    pub(super) fn clear(&self) {
+        *self.0.borrow_mut() = None;
+    }
+
+    /// Whether the last frame drew this very ask whole: `None` when it drew
+    /// something else (another ask, another text, another terminal).
+    pub(super) fn shown(
+        &self,
+        (pane, id): (PaneId, u64),
+        summary: &str,
+        term: (u16, u16),
+    ) -> Option<bool> {
+        let drawn = self.0.borrow();
+        let drawn = drawn
+            .as_ref()
+            .filter(|d| d.pane == pane && d.id == id && d.summary == summary && d.term == term);
+        drawn.map(|d| d.whole)
+    }
 }
 
 impl AgentPanel {
@@ -246,20 +296,21 @@ impl App {
         let drawn = at.and_then(|at| {
             let row = &mut rows[at];
             let ask = row.snap.ask.as_mut()?;
-            let summary = row.summary.clone().unwrap_or_default();
-            let whole = !ask.full_view
-                && row.summary.is_some()
-                && agents::ask_fits(area.width, area.height, count, &summary);
+            let (pane, term) = (row.snap.key.pane(), self.term);
+            let fits = |line: &str| agents::ask_fits(area.width, area.height, count, line);
+            let whole = panel.drawn.note(
+                (pane, ask.id),
+                row.summary.as_deref(),
+                ask.full_view,
+                term,
+                fits,
+            );
             ask.full_view |= !whole;
-            Some(Drawn {
-                pane: row.snap.key.pane(),
-                id: ask.id,
-                summary,
-                whole,
-                term: self.term,
-            })
+            Some(())
         });
-        *panel.drawn.borrow_mut() = drawn;
+        if drawn.is_none() {
+            panel.drawn.clear();
+        }
         Some((rows, at))
     }
 
@@ -276,7 +327,7 @@ impl App {
         self.agents = Some(AgentPanel {
             selected: first,
             at: 0,
-            drawn: std::cell::RefCell::default(),
+            drawn: DrawnAsk::default(),
         });
         self.input = InputMode::Agents;
         self.dirty = true;
@@ -347,7 +398,8 @@ impl App {
             return Vec::new();
         };
         let pane = rows[at].snap.key.pane();
-        if let Some(said) = self.answer_refusal(&rows[at]) {
+        let refusal = (self.agents.as_ref()).and_then(|p| self.answer_refusal(&rows[at], &p.drawn));
+        if let Some(said) = refusal {
             self.notice = Some(said.to_owned());
             return Vec::new();
         }
@@ -359,7 +411,7 @@ impl App {
     }
 
     /// Why the panel does not answer for `row`, or `None` when it may.
-    pub(super) fn answer_refusal(&self, row: &AgentRow) -> Option<&'static str> {
+    pub(super) fn answer_refusal(&self, row: &AgentRow, drawn: &DrawnAsk) -> Option<&'static str> {
         let pane = row.snap.key.pane();
         if row.snap.state != AgentState::Waiting {
             return Some(NOT_WAITING);
@@ -380,15 +432,10 @@ impl App {
         let Some(summary) = row.summary.as_deref() else {
             return Some(ANSWER_IN_CHAT);
         };
-        let panel = self.agents.as_ref()?;
-        let drawn = panel.drawn.borrow();
-        let Some(drawn) = drawn.as_ref().filter(|d| {
-            d.pane == pane && d.id == ask.id && d.summary == summary && d.term == self.term
-        }) else {
-            return Some(CHANGED);
-        };
-        if !drawn.whole {
-            return Some(ANSWER_IN_CHAT);
+        match drawn.shown((pane, ask.id), summary, self.term) {
+            None => return Some(CHANGED),
+            Some(false) => return Some(ANSWER_IN_CHAT),
+            Some(true) => {}
         }
         (!self.approval_armed(pane)).then_some(super::run::JUST_OPENED)
     }
@@ -497,7 +544,7 @@ mod tests {
         let mut panel = AgentPanel {
             selected: Some(rows[3].snap.key),
             at: 3,
-            drawn: std::cell::RefCell::default(),
+            drawn: DrawnAsk::default(),
         };
         let moved = [
             rows[3].clone(),
@@ -508,5 +555,28 @@ mod tests {
         panel.sync(&moved);
         let left = &moved[1..];
         assert_eq!(panel.index(left), Some(0));
+    }
+
+    #[test]
+    fn drawn_ask_shared_by_panel_and_board() {
+        let drawn = DrawnAsk::default();
+        let (pane, term) = (PaneId::for_test(2), (80, 25));
+        assert_eq!(drawn.shown((pane, 1), "run", term), None, "nothing drawn");
+        assert!(drawn.note((pane, 1), Some("run"), false, term, |_| true));
+        assert_eq!(drawn.shown((pane, 1), "run", term), Some(true));
+        // Another ask, another text or another terminal is not what was drawn.
+        assert_eq!(drawn.shown((pane, 2), "run", term), None);
+        assert_eq!(drawn.shown((pane, 1), "walk", term), None);
+        assert_eq!(drawn.shown((PaneId::for_test(3), 1), "run", term), None);
+        assert_eq!(drawn.shown((pane, 1), "run", (100, 25)), None);
+        // A line that did not fit, a flagged ask and a missing line are never whole.
+        assert!(!drawn.note((pane, 1), Some("run"), false, term, |_| false));
+        assert_eq!(drawn.shown((pane, 1), "run", term), Some(false));
+        assert!(!drawn.note((pane, 1), Some("run"), true, term, |_| true));
+        assert_eq!(drawn.shown((pane, 1), "run", term), Some(false));
+        assert!(!drawn.note((pane, 1), None, false, term, |_| true));
+        assert_eq!(drawn.shown((pane, 1), "", term), Some(false));
+        drawn.clear();
+        assert_eq!(drawn.shown((pane, 1), "", term), None);
     }
 }
