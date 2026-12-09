@@ -1006,7 +1006,15 @@ mod tests {
             .collect();
         let start = std::time::Instant::now();
         let out = run(&notes, "area3", "why thing7 and area3 fail", 2400);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // The bound catches a blow-up (quadratic scoring), not a slow machine:
+        // a debug build on a shared CI runner, next to thousands of parallel
+        // tests, took over 2 s (macOS Intel), so debug builds get more room.
+        let bound = if cfg!(debug_assertions) { 15 } else { 2 };
+        let took = start.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(bound),
+            "ranking 5000 notes took {took:?}, over {bound} s"
+        );
         assert!(out.used <= 2400 && out.picked.len() <= MAX_PICKED);
     }
 }
