@@ -128,9 +128,9 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 
 ## S6: Merge check (PR 9)
 
-- [ ] 9.1 RED `core/tasks/merge.rs`: `gh_merged_moves_done`, `gh_open_no_move`, `gh_closed_unmerged_no_move`, `fallback_ancestor_marked_as_of_last_fetch`, `fresh_branch_tip_eq_start_not_merged`, `only_forward_moves`, `manual_move_wins`, `moves_only_on_pr_state_change`.
-- [ ] 9.2 RED: `gh_absent_falls_back`, `gh_readonly_args_only` (`pr list`, no write verbs), `r_rechecks`, `open_triggers_check`, `save_after_move_uses_rev`.
-- [ ] 9.3 GREEN: `merge.rs`, `PrCheck` in `task_git.rs`, `R` key. Docs.
+- [x] 9.1 RED `core/tasks/merge.rs`: `gh_merged_moves_done`, `gh_open_no_move`, `gh_closed_unmerged_no_move`, `fallback_ancestor_marked_as_of_last_fetch`, `fresh_branch_tip_eq_start_not_merged`, `only_forward_moves`, `manual_move_wins`, `moves_only_on_pr_state_change`.
+- [x] 9.2 RED: `gh_absent_falls_back`, `gh_readonly_args_only` (`pr list`, no write verbs), `r_rechecks`, `open_triggers_check`, `save_after_move_uses_rev`.
+- [x] 9.3 GREEN: `merge.rs`, `PrCheck` in `task_git.rs`, `R` key. Docs.
 
 ## S7: Cleanup (PR 10)
 
