@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Orchestrator workers can read git, and say plainly what is chat-only (#973).** With the AI menu's **Git** row on, every worker kind gets `git_status`, `git_diff` and `git_log` in the run's repository, asking as in a chat (`git_diff` only on a cloud engine); a reviewer, judge or the correction, which looks at a batch still being staged, gets none. No worker ever gets `git_add`, `git_commit` or the GitHub tools: workers are told those are chat-only (or that the git reads need the **Git** row when it is off) and say so in their answer, and the coordinator never starts a worker for them. The **Git**, **Git write** and **GitHub** rows of the Tools tab now say what reaches workers.
+
 ## [1.55.0] - 2026-12-09
 
 ### Added
