@@ -49,7 +49,7 @@ fn open(a: &mut App) {
     }));
 }
 
-fn screen(a: &App, size: (u16, u16)) -> Vec<String> {
+pub(super) fn screen(a: &App, size: (u16, u16)) -> Vec<String> {
     let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
     terminal
         .draw(|f| crate::ui::render(f, a, &LazaroboxTheme::default()))
@@ -181,7 +181,7 @@ fn the_task_column_lists_its_agents_in_place_of_no_live_agent() {
 use crate::core::{pty::PtyEvent, tasks::launch::Term};
 
 /// A terminal agent of task 900 on the first pane, with `text` on its screen.
-fn term_app(text: &str) -> (App, PaneId) {
+pub(super) fn term_app(text: &str) -> (App, PaneId) {
     let mut a = launched(80, 25);
     let pane = a.focused();
     let term = Term {

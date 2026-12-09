@@ -1,0 +1,34 @@
+---
+source: src/app/app_tests/tile_input.rs
+expression: text
+---
+Supervise · 0 tasks · 1 agents · 1 live · 1 waiting
+no tasks · n creates one                ┏ ! waiting  q ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ollama · llama3:8b ┓
+                                        ┃› q                                                                                               ┃
+                                        ┃hello                                                                                             ┃
+                                        ┃› q                                                                                               ┃
+                                        ┃⎿ tool args                                                                                       ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃                                                                                                  ┃
+                                        ┃waiting 1s · send a file's text to the engine · read note.txt                                     ┃
+                                        ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+0 tasks · 1 agents · 1 live · 1 waiting  n new r ren m mv d del s wt Esc close                                                     supervise
+ ◐ TASKS  /launch                                                                   ▰▰▰━━━━━ ⠋ thinking llama3:8b 1s  ollama › llama3:8b

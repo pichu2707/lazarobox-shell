@@ -142,12 +142,15 @@ pub fn summary_line(raw: &str) -> (String, bool) {
 /// grapheme cluster as ratatui draws it, which also drops a cluster of no
 /// width: a summary with one is never whole.
 pub fn ask_fits(width: u16, height: u16, rows: usize, summary: &str) -> bool {
-    let drops = summary
-        .graphemes(true)
-        .any(|g| UnicodeWidthStr::width(g) == 0);
-    !drops
-        && ask_room(width, height, rows)
-            .is_some_and(|room| ASK_INDENT + text_width(summary) <= room)
+    ask_room(width, height, rows).is_some_and(|room| fits_in(room, ASK_INDENT, summary))
+}
+
+/// Whether `text`, after `indent` columns, is drawn whole in `room` columns:
+/// per grapheme cluster, and a cluster of no width is dropped by the drawing,
+/// so a text with one is never whole. One rule, for every place that asks.
+pub fn fits_in(room: usize, indent: usize, text: &str) -> bool {
+    let drops = text.graphemes(true).any(|g| UnicodeWidthStr::width(g) == 0);
+    !drops && indent + text_width(text) <= room
 }
 
 /// One line of the overview.

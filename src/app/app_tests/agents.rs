@@ -973,7 +973,10 @@ fn no_summary_is_a_blind_answer() {
     let mut row = a.agent_rows()[0].clone();
     row.summary = None;
     assert!(!row.snap.ask.unwrap().full_view);
-    assert_eq!(a.answer_refusal(&row), Some(IN_CHAT));
+    assert_eq!(
+        a.answer_refusal(&row, &a.agents.as_ref().unwrap().drawn),
+        Some(IN_CHAT)
+    );
 }
 
 #[test]

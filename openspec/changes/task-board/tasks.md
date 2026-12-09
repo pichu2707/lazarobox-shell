@@ -121,10 +121,10 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 
 ## S5: Tile input and answering (PR 8, needs layer 1 S2)
 
-- [ ] 8.1 RED `app/agents.rs`: `drawn_ask_shared_by_panel_and_board`; GREEN: extract `DrawnAsk`.
-- [ ] 8.2 RED: `enter_chat_sets_composer_then_chat_submit`, `enter_refused_composer_nonempty`, `enter_terminal_writes_text_cr`, `enter_terminal_bracketed_paste`, `leading_slash_refused_notice`, `empty_enter_noop`, `field_cap_512`, `no_raw_passthrough`.
-- [ ] 8.3 RED: `y_approves_whole_view_only`, `n_denies`, `full_view_refuses_y_and_n`, `stale_ask_notice`, `held_y_once`, `capital_Y_never`, `y_on_terminal_tile_notice`.
-- [ ] 8.4 GREEN: tile field, `answer_refusal` + `on_approval_key`. Render insta `tile_input_open`, `tile_ask_line`. Docs. Manual live check (stub engine, approval).
+- [x] 8.1 RED `app/agents.rs`: `drawn_ask_shared_by_panel_and_board`; GREEN: extract `DrawnAsk`.
+- [x] 8.2 RED: `enter_chat_sets_composer_then_chat_submit`, `enter_refused_composer_nonempty`, `enter_terminal_writes_text_cr`, `enter_terminal_bracketed_paste`, `leading_slash_refused_notice`, `empty_enter_noop`, `field_cap_512`, `no_raw_passthrough`.
+- [x] 8.3 RED: `y_approves_whole_view_only`, `n_denies`, `full_view_refuses_y_and_n`, `stale_ask_notice`, `held_y_once`, `capital_Y_never`, `y_on_terminal_tile_notice`.
+- [x] 8.4 GREEN: tile field, `answer_refusal` + `on_approval_key`. Render insta `tile_input_open`, `tile_ask_line`. Docs. Manual live check (stub engine, approval).
 
 ## S6: Merge check (PR 9)
 
