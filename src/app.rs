@@ -1019,6 +1019,11 @@ enum NewPane {
         path: std::ffi::OsString,
     },
     Chat(Box<ChatState>),
+    /// A terminal agent of a task, run directly in the task's worktree.
+    Agent {
+        program: &'static str,
+        cwd: PathBuf,
+    },
     /// A shell tab in `$HOME` for the install or login of a connector. What
     /// is typed into it is kept by [`App::start_connector`].
     Connector,
@@ -2442,6 +2447,9 @@ impl App {
                 self.update_ended(id, UpdateEnded::NotStarted);
                 Vec::new()
             }
+            AppEvent::SpawnFailed(id, _) if self.task_of(id).is_some() => {
+                self.task_spawn_failed(id)
+            }
             AppEvent::SpawnFailed(id, error) if self.is_shell(id) => {
                 let effects = self.remove_pane(id);
                 self.notice = Some(format!("spawn failed: {error}"));
@@ -3526,6 +3534,9 @@ impl App {
                 let home = self.home.as_deref().filter(|h| (self.dir_exists)(h));
                 self.spawn_spec(Some(home.unwrap_or(Path::new("/")).to_path_buf()), size)
             }
+            NewPane::Agent { program, cwd } => {
+                crate::core::tasks::launch::terminal_spec(program, cwd.clone(), size)
+            }
             NewPane::Shell | NewPane::Chat(_) => self.spawn_spec(cwd, size),
         }
     }
@@ -3594,13 +3605,14 @@ impl App {
         }
         let cwd = self.inherited_cwd();
         let size = self.layout_sizes()[&new];
+        let spec = self.spec_for(&kind, cwd, size);
         let state = self.new_state(kind, size);
         let spawn = matches!(state.content, PaneContent::Pty(_));
         self.panes.insert(new, state);
         self.set_focus(new);
         let mut effects = self.relayout();
         if spawn {
-            effects.push(Effect::SpawnPane(new, self.spawn_spec(cwd, size)));
+            effects.push(Effect::SpawnPane(new, spec));
         }
         effects
     }
@@ -3620,14 +3632,19 @@ impl App {
             .map_or(0, |(_, r)| if axis == Axis::X { r.width } else { r.height });
         let what = match kind {
             NewPane::Chat(_) => "chat",
-            NewPane::Shell | NewPane::Update { .. } | NewPane::Connector => "split",
+            NewPane::Shell
+            | NewPane::Update { .. }
+            | NewPane::Connector
+            | NewPane::Agent { .. } => "split",
         };
         format!("{what}: pane too {word} ({have} {unit}, needs {need})")
     }
 
     fn new_state(&self, kind: NewPane, size: PaneSize) -> PaneState {
         match kind {
-            NewPane::Shell | NewPane::Connector => PaneState::new(size, self.hostname.as_deref()),
+            NewPane::Shell | NewPane::Connector | NewPane::Agent { .. } => {
+                PaneState::new(size, self.hostname.as_deref())
+            }
             NewPane::Update {
                 program,
                 args,
@@ -4192,6 +4209,12 @@ impl App {
     }
 
     fn on_pty(&mut self, id: PaneId, event: PtyEvent) -> Vec<Effect> {
+        let mut effects = self.term_event(id, &event);
+        effects.extend(self.pty_event(id, event));
+        effects
+    }
+
+    fn pty_event(&mut self, id: PaneId, event: PtyEvent) -> Vec<Effect> {
         match event {
             PtyEvent::Output(bytes) => {
                 // Panes of hidden tabs are not on screen: feed them, don't redraw.

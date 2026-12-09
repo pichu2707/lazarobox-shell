@@ -2,10 +2,13 @@
 //! base, and what the git thread is asked and answers. No IO but one
 //! existence check; every value is checked here before any git call.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    time::Instant,
+};
 
 use super::{TaskId, slug};
-use crate::core::layout::PaneId;
+use crate::core::{layout::PaneId, pane::PaneSize, pty::SpawnSpec};
 
 /// Why a worktree cannot be created.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -206,18 +209,76 @@ pub fn validate(repo: &Path, branch: &str, path: &Path, base: &str) -> Result<()
 /// The programs the picker lists after the lazarobox chat.
 pub const TERMINAL_AGENTS: [&str; 4] = ["claude", "codex", "gemini", "opencode"];
 
-/// An agent of a task, in memory only: a pane id never reaches the disk.
+/// How a terminal agent ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum End {
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// How a terminal agent ended: stopped from the board is `Cancelled`, exit
+/// code 0 is `Done`, any other code (or none reported) is `Failed`.
+pub fn end_of(status: Option<u32>, stopped: bool) -> End {
+    match (stopped, status) {
+        (true, _) => End::Cancelled,
+        (false, Some(0)) => End::Done,
+        (false, _) => End::Failed,
+    }
+}
+
+/// A terminal agent of a task: its program, when it started, what its process
+/// reported and, once it exited, how and when it ended.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Term {
+    pub pane: PaneId,
+    pub program: &'static str,
+    pub since: Instant,
+    pub status: Option<u32>,
+    pub stopped: bool,
+    pub end: Option<(End, Instant)>,
+    /// The last rows of its screen, copied once when it ended.
+    pub tail: Vec<String>,
+}
+
+/// The most rows and columns of a screen kept when an agent ends.
+pub const EXIT_ROWS: usize = 24;
+pub const EXIT_COLS: usize = 160;
+
+/// An agent of a task, in memory only: a pane id never reaches the disk.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Link {
     Chat(PaneId),
+    Term(Term),
 }
 
 impl Link {
-    pub fn pane(self) -> PaneId {
+    pub fn pane(&self) -> PaneId {
         match self {
-            Self::Chat(pane) => pane,
+            Self::Chat(pane) => *pane,
+            Self::Term(term) => term.pane,
         }
     }
+}
+
+/// How to start a terminal agent: its program as found on the PATH, no
+/// arguments (the task text never reaches it), the worktree as folder, and
+/// its exit code reported.
+pub fn terminal_spec(program: &str, cwd: PathBuf, size: PaneSize) -> SpawnSpec {
+    let mut spec = SpawnSpec::new(Some(program), cwd, size);
+    spec.report_status = true;
+    spec
+}
+
+/// What the picker says while a terminal agent is highlighted.
+pub const PICK_NOTICE: &str = "not masked or approved by lazarobox; the chat is";
+
+/// What a launch of the terminal agent `program` says, every time.
+pub fn launch_notice(program: &str) -> String {
+    format!(
+        "tasks: lazarobox cannot mask secrets or personal data, or ask approvals, for what \
+         {program} sends or does; the lazarobox chat can"
+    )
 }
 
 /// The picker line of task `id` in `width` columns: the chat, then each
@@ -249,7 +310,9 @@ pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> Strin
         };
         format!("{left}{}{right}", items[lo..=hi].join(" \u{b7} "))
     };
-    let fits = |lo, hi| text(lo, hi).chars().count() <= room;
+    let notice = (at > 0).then_some(PICK_NOTICE);
+    let reserve = notice.map_or(0, |n| n.chars().count() + 3);
+    let fits = |lo, hi| text(lo, hi).chars().count() + reserve <= room;
     let at = at.min(items.len() - 1);
     let (mut lo, mut hi) = (at, at);
     loop {
@@ -261,7 +324,17 @@ pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> Strin
             break;
         }
     }
-    head + &text(lo, hi)
+    let options = text(lo, hi);
+    let left = room.saturating_sub(options.chars().count() + 3);
+    let notice = notice.filter(|_| left > 0).map(|n| {
+        let cut: String = if n.chars().count() <= left {
+            n.to_owned()
+        } else {
+            n.chars().take(left - 1).chain(['\u{2026}']).collect()
+        };
+        format!(" \u{b7} {cut}")
+    });
+    head + &options + &notice.unwrap_or_default()
 }
 
 /// Whether the worktree `path` recorded for task `id` is still where this
@@ -401,5 +474,44 @@ mod tests {
             }
         }
         assert!(pick_line(TaskId(1), 2, &found, 80).contains("codex \u{2717}]"));
+    }
+
+    #[test]
+    fn spawn_spec_cwd_worktree_args_empty_report_status() {
+        let size = crate::core::pane::PaneSize { rows: 24, cols: 80 };
+        let spec = terminal_spec("claude", PathBuf::from("/w/app-task-1-a"), size);
+        assert_eq!(spec.program, PathBuf::from("claude"));
+        assert!(spec.args.is_empty());
+        assert_eq!(spec.cwd, PathBuf::from("/w/app-task-1-a"));
+        assert!(spec.report_status);
+        assert_eq!((spec.umask, spec.size), (None, size));
+        let known = ["TERM", "COLORTERM", crate::core::nesting::ENV_VAR];
+        assert!(spec.env.iter().all(|(k, _)| known.contains(&k.as_str())));
+    }
+
+    #[test]
+    fn a_terminal_agent_ends_done_failed_or_cancelled() {
+        assert_eq!(end_of(Some(0), false), End::Done);
+        assert_eq!(end_of(Some(2), false), End::Failed);
+        assert_eq!(end_of(None, false), End::Failed);
+        assert_eq!(end_of(Some(0), true), End::Cancelled);
+        assert_eq!(end_of(None, true), End::Cancelled);
+    }
+
+    #[test]
+    fn the_picker_names_the_missing_protection_of_a_terminal_agent() {
+        let found = ["claude".to_owned()];
+        assert!(!pick_line(TaskId(1), 0, &found, 80).contains("masked"));
+        for width in [80, 60, 40] {
+            let line = pick_line(TaskId(1), 1, &found, width);
+            assert!(line.contains("[claude]"), "{line}");
+            assert!(
+                line.contains("masked") || line.ends_with('\u{2026}'),
+                "{line}"
+            );
+            assert!(line.chars().count() <= width, "{width}: {line}");
+        }
+        let line = pick_line(TaskId(12), 2, &found, 80);
+        assert!(line.contains(PICK_NOTICE), "{line}");
     }
 }

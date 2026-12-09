@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Task, TaskId, TaskState};
+use super::{
+    Task, TaskId, TaskState,
+    launch::{End, Term},
+};
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text},
@@ -167,6 +170,8 @@ pub struct Tile {
     pub status: String,
     /// The task the agent was launched for.
     pub task: Option<TaskId>,
+    /// The program of a terminal agent; `None` for a lazarobox chat.
+    pub term: Option<&'static str>,
 }
 
 /// The tile of a row of the agents panel.
@@ -191,6 +196,28 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         meta: meta.replace(|c: char| c.is_control(), " "),
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
+        term: None,
+    }
+}
+
+/// The tile of a terminal agent of task `task`: running while its process
+/// lives, then `done`, `failed` or `cancelled`. It is labelled as a terminal
+/// agent, and its `key` only names the pane: no chat stands behind it.
+pub fn term_tile(term: &Term, task: TaskId, now: Instant) -> Tile {
+    let (chip, from, to) = match term.end {
+        None => (Chip::Running, term.since, now),
+        Some((End::Done, at)) => (Chip::Done, at, now),
+        Some((End::Failed, at)) => (Chip::Failed, at, now),
+        Some((End::Cancelled, at)) => (Chip::Cancelled, at, now),
+    };
+    Tile {
+        key: AgentKey::Chat(term.pane),
+        chip,
+        title: term.program.to_owned(),
+        meta: "terminal agent".to_owned(),
+        status: status_text(chip, to.saturating_duration_since(from)),
+        task: Some(task),
+        term: Some(term.program),
     }
 }
 

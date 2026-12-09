@@ -10,7 +10,7 @@ use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
     field::{Field, Outcome},
-    launch::{Size, TaskGitCmd, TaskGitReply, total_label},
+    launch::{Link, Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
     tiles::{self, Pager, Tile},
@@ -21,7 +21,7 @@ mod launch;
 pub(crate) use launch::Opening;
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, Enter jumps, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -72,6 +72,10 @@ enum Mode {
     Forget(TaskId),
     /// The picker of the agent to launch for this task, and the row it is on.
     Pick(TaskId, usize),
+    /// The confirmation of a second agent on this task, for picker row `usize`.
+    Shared(TaskId, usize),
+    /// The confirmation of stopping the live terminal agent of this task.
+    Stop(TaskId, &'static str),
 }
 
 #[derive(Clone, Copy)]
@@ -109,7 +113,7 @@ pub struct Board {
     /// The terminal agents the picker lists as found.
     detected: Vec<String>,
     /// The task a chat is being opened for once its worktree exists.
-    after: Option<TaskId>,
+    after: Option<(TaskId, usize)>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     launching: Option<TaskId>,
     /// The chat to show when the save that marks its task comes back.
@@ -205,6 +209,17 @@ impl Board {
             }
             Mode::Pick(id, at) => {
                 let line = crate::core::tasks::launch::pick_line(*id, *at, &self.detected, width);
+                return Some((line, None));
+            }
+            Mode::Shared(id, _) => {
+                let line = format!(
+                    "#{} has a live agent; both share its branch and files and can overwrite each other · y launches, other keys cancel",
+                    id.0
+                );
+                return Some((line, None));
+            }
+            Mode::Stop(id, program) => {
+                let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));
             }
             Mode::Forget(id) => {
@@ -328,6 +343,13 @@ impl App {
             .filter(|row| row.task.is_some())
             .map(|row| tiles::tile_of(row, now))
             .collect();
+        let terms = self.task_links.iter().flat_map(|(id, links)| {
+            links.iter().filter_map(move |link| match link {
+                Link::Term(term) => Some(tiles::term_tile(term, *id, now)),
+                Link::Chat(_) => None,
+            })
+        });
+        tiles.extend(terms);
         tiles::order(&mut tiles);
         tiles
     }
@@ -433,7 +455,7 @@ impl App {
             }
             TasksReply::Saved { store, gitignore } => {
                 self.reload(store, focus);
-                effects = after.map_or_else(Vec::new, |id| self.launch_after_save(id));
+                effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
                 gitignore.as_ref().and_then(|g| g.line())
             }
             TasksReply::Failed(failure) => {
@@ -596,6 +618,8 @@ impl App {
             Mode::Start(id) => self.on_start_key(id, key, held),
             Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
+            Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
+            Mode::Stop(id, program) => self.on_stop_key((id, program), key, held),
         }
     }
 
@@ -610,7 +634,7 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a')) if plain && !held => {
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x')) if plain && !held => {
                 return self.begin(c);
             }
             KeyCode::Enter if plain && !held => self.jump_to_task(),
@@ -641,6 +665,13 @@ impl App {
             (_, None) if key != 'n' => Some(NONE_SELECTED),
             (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
+            (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
+                Some(if self.live_pane(t.id).is_some() {
+                    launch::STOP_CHAT
+                } else {
+                    launch::NO_LIVE
+                })
+            }
             _ => None,
         };
         let mode = match (key, task) {
@@ -650,6 +681,7 @@ impl App {
             ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
             ('a', Some(t)) => Mode::Pick(t.id, 0),
+            ('x', Some(t)) => Mode::Stop(t.id, self.live_term(t.id).map_or("agent", |l| l.1)),
             _ => Mode::Field(Edit::Create, Field::new(""), true),
         };
         let mut effects = Vec::new();
