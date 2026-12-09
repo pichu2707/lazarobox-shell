@@ -4,6 +4,7 @@
 use serde_json::{Map, Value};
 
 pub mod field;
+pub mod launch;
 pub mod store;
 pub mod tiles;
 

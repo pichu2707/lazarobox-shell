@@ -58,6 +58,7 @@ use crate::core::{
     prefix::{self, Binding, Group, PREFIX_TREE, PrefixAction, Step},
     probe::Probe,
     pty::{PtyEvent, SpawnSpec},
+    tasks::launch::{TaskGitCmd, TaskGitReply},
     update::{Fallback, InstallEnv, UpdateAction},
 };
 
@@ -267,6 +268,8 @@ pub enum AppEvent {
     /// What the local memory thread answered (`.lzr/`). It may arrive after
     /// its pane is gone.
     LocalMemory(LocalReply),
+    /// The git thread of the task board answered.
+    TaskGit(TaskGitReply),
     /// The store thread answered a command of a pane.
     Store(StoreReply),
     /// The background update check answered (or the cache was read): the
@@ -740,6 +743,9 @@ pub enum Effect {
     /// Ask the local memory thread (the `.lzr/` store) for something. Returns
     /// at once: the answer comes back as one `AppEvent::LocalMemory`.
     LocalMemory(LocalCmd),
+    /// Ask the git thread of the task board for something (a worktree, the
+    /// sizes). Returns at once: the answer comes back as `AppEvent::TaskGit`.
+    TaskGit(TaskGitCmd),
     /// A command for the store thread. It never waits for the database.
     Store(StoreCmd),
     /// Resolve the system prompt of a conversation just started in `pane`:
@@ -2447,6 +2453,7 @@ impl App {
             AppEvent::Chat(id, turn, event) => self.on_chat(id, turn, event),
             AppEvent::Memory(reply) => self.on_memory_reply(&reply),
             AppEvent::LocalMemory(reply) => self.on_local_reply(&reply),
+            AppEvent::TaskGit(reply) => self.on_task_git(&reply),
             AppEvent::Store(reply) => {
                 let mut effects = self.on_history_reply(&reply);
                 effects.extend(self.on_store_reply(&reply));

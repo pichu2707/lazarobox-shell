@@ -59,6 +59,7 @@ pub(crate) mod refused_port;
 mod run_check;
 pub mod secrets_write;
 pub mod star;
+pub mod task_git;
 #[cfg(test)]
 pub(crate) mod test_script;
 /// The check's reasons that never count toward the pause, for the app tests.
@@ -77,6 +78,7 @@ use crate::core::ai::tools::{
 };
 use crate::core::menu::feedback::{Request, SendReply};
 use crate::core::pty::Probe;
+use crate::core::tasks::launch::TaskGitReply;
 use ai_detect::spawn_detection;
 use chat::Chats;
 use chat_store::StoreHandle;
@@ -377,6 +379,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     let (chat_tx, chat_rx) = mpsc::channel(chat::APP_CHANNEL);
     let (memory_tx, memory_rx) = mpsc::channel(MEMORY_CHANNEL);
     let (local_tx, local_rx) = mpsc::channel(MEMORY_CHANNEL);
+    let (git_tx, git_rx) = mpsc::channel(MEMORY_CHANNEL);
     // Off unless the config activates it: then no worker ever starts, nothing
     // touches the network and the token is never read from the environment.
     // A pane's command still gets `memory applies after a restart` back, for
@@ -768,6 +771,8 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
             env::var_os("HOME").map(PathBuf::from),
             local_tx,
         ))
+        // The git work of the task board: worktrees and their sizes.
+        .with_task_git(task_git::spawn(git_tx))
         // The Connectors probe: the chat start path with the same values, on
         // the Hub's channel; one `y` per probe.
         .with_prober(mcp::probe::Prober::new(
@@ -865,6 +870,7 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
         chat: chat_rx,
         memory: memory_rx,
         local_memory: local_rx,
+        task_git: git_rx,
         store: store_rx,
         prompt: prompt_rx,
         update: update_rx,
@@ -1124,6 +1130,8 @@ struct Inbox {
     memory: mpsc::Receiver<MemReply>,
     /// What the local memory thread answered.
     local_memory: mpsc::Receiver<LocalReply>,
+    /// What the task board's git thread answered.
+    task_git: mpsc::Receiver<TaskGitReply>,
     store: mpsc::Receiver<StoreReply>,
     prompt: mpsc::Receiver<(PaneId, Resolved)>,
     update: mpsc::Receiver<Option<String>>,
@@ -1191,6 +1199,7 @@ async fn run_loop(
         chat: mut chat_rx,
         memory: mut memory_rx,
         local_memory: mut local_memory_rx,
+        task_git: mut task_git_rx,
         store: mut store_rx,
         prompt: mut prompt_rx,
         update: mut update_rx,
@@ -1279,6 +1288,13 @@ async fn run_loop(
             // so this arm never reads a closed channel before shutdown.
             Some(reply) = local_memory_rx.recv() => {
                 if step(&mut app, AppEvent::LocalMemory(reply), panes) {
+                    return Ok(());
+                }
+            }
+            // The git thread's sender lives in `panes.task_git`, so this arm
+            // never reads a closed channel before shutdown.
+            Some(reply) = task_git_rx.recv() => {
+                if step(&mut app, AppEvent::TaskGit(reply), panes) {
                     return Ok(());
                 }
             }
@@ -1627,6 +1643,9 @@ struct Panes {
     /// The local project memory thread. `None` ignores its effects (unit
     /// tests).
     local_memory: Option<LocalMemory>,
+    /// The task board's git thread. `None` answers every command with a
+    /// failure (unit tests).
+    task_git: Option<task_git::TaskGit>,
     /// The chat history thread. `None` ignores the store effects (unit tests).
     store: Option<StoreHandle>,
     /// The session of every pane spawned, closed ones included: their jobs
@@ -1695,6 +1714,7 @@ impl Panes {
             folder_probes: None,
             memory: Memory::off(),
             local_memory: None,
+            task_git: None,
             store: None,
             sessions: Vec::new(),
             list_running: Box::new(jobs::running),
@@ -1833,6 +1853,12 @@ impl Panes {
 
     fn with_run_checks(mut self, checker: run_check::Checker) -> Self {
         self.run_checks = Some(checker);
+        self
+    }
+
+    /// Sets the git thread of the task board.
+    fn with_task_git(mut self, git: task_git::TaskGit) -> Self {
+        self.task_git = Some(git);
         self
     }
 
@@ -2447,6 +2473,11 @@ impl Panes {
                         ));
                     }
                 }
+                // Returns at once: the thread runs git and reads the disk.
+                Effect::TaskGit(cmd) => match self.task_git.as_ref() {
+                    Some(git) => git.send(cmd),
+                    None => feedback.push(AppEvent::TaskGit(task_git::unavailable(&cmd))),
+                },
                 // Returns at once: the thread owns the database, and a slow
                 // write only delays its own queue.
                 Effect::Store(cmd) => {

@@ -83,11 +83,13 @@ Shipped as two PRs: S1c (editing) and S1c2 (paste, field notices, hold window).
 
 ## S2: Worktrees (PR 4)
 
-- [ ] 4.1 RED `core/tasks/launch.rs`: `branch_name_task_id_slug`, `path_beside_repo`, `base_origin_head_else_main_branch`, `existing_path_refused`.
-- [ ] 4.2 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `add_records_start_commit`, `add_refused_existing_dir`, `sizes_no_follow_symlinks`, `sizes_cap_5s_at_least`, `git_missing_notice`.
-- [ ] 4.3 GREEN: `Effect::TaskGit`, `AppEvent::TaskGit`, thread in `src/runtime.rs`.
+Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.4: confirm sub-mode, sizes, docs).
+
+- [x] 4.1 RED `core/tasks/launch.rs`: `branch_name_task_id_slug`, `path_beside_repo`, `base_origin_head_else_main_branch`, `existing_path_refused`.
+- [x] 4.2 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `add_records_start_commit`, `add_refused_existing_dir`, `git_missing_notice` (the sizes tests move to S2b).
+- [x] 4.3 GREEN: `Effect::TaskGit`, `AppEvent::TaskGit`, thread in `src/runtime.rs`.
 - [ ] 4.4 RED app: `confirm_shows_count_and_total`, `declined_creates_nothing`, `size_shown_on_column`, `failure_notice_task_unchanged`. GREEN: confirm sub-mode. Docs.
-- [ ] 4.5 Validate branch, worktree and base at use, before any git call: no leading `-`, no `..`, no absolute worktree outside the repo's parent, and a git refname check.
+- [x] 4.5 Validate branch, worktree and base at use, before any git call: no leading `-`, no `..`, no absolute worktree outside the repo's parent, and a git refname check.
 
 ## S3a: Launch chat (PR 5, needs layer 1 S1)
 
