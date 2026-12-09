@@ -280,7 +280,7 @@ const WORKER_GIT_READ: &str = "Git: you may read the repository with git_status,
 
 /// What a worker with `git_branch_delete` is told on top of
 /// [`WORKER_GIT_READ`] (#979). ASCII.
-const WORKER_GIT_BRANCH: &str = "Branches: git_branch_delete deletes one local branch with git branch -d, and the user is asked every time. Never delete the current or the base branch. If git refuses because the branch is not merged, say so in your answer and keep the branch: do not try another way.";
+const WORKER_GIT_BRANCH: &str = "Branches: git_branch_delete deletes one local branch with git branch -d, and the user is asked every time. Never delete the current or the base branch. If git refuses because the branch is not merged, say so in your answer and keep the branch; call it again with force true only when the user asked for the branch to go anyway: that is a separate question that warns the commits can be lost. Never retry on your own.";
 
 /// What a worker without the git reads (the menu's Git switch is off) is told
 /// instead of [`WORKER_GIT_READ`]: the reads are the menu's, git write and

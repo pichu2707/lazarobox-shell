@@ -1697,9 +1697,10 @@ fn branch_world() -> Option<World> {
     Some(w)
 }
 
-fn delete(branch: &str) -> Call {
+fn delete(branch: &str, force: bool) -> Call {
     Call::GitBranchDelete {
         branch: branch.to_owned(),
+        force,
     }
 }
 
@@ -1747,7 +1748,7 @@ async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
     assert_eq!(tip.len(), 40);
     let no = Asks::new(Decision::Denied("the user declined"));
     let out = turn(&w, Locality::Local, no.clone(), write_set())
-        .call(delete("feat/merged"))
+        .call(delete("feat/merged", false))
         .await;
     assert!(out.is_error, "{out:?}");
     assert_eq!(
@@ -1755,6 +1756,7 @@ async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
         vec![ApprovalAsk::GitBranchDelete {
             branch: "feat/merged".into(),
             commit: tip,
+            unmerged: None,
             worker: None,
         }]
     );
@@ -1762,7 +1764,7 @@ async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
 
     let yes = Asks::new(Decision::Sent);
     let out = turn(&w, Locality::Local, yes.clone(), write_set())
-        .call(delete("feat/merged"))
+        .call(delete("feat/merged", false))
         .await;
     assert!(!out.is_error, "{out:?}");
     assert!(out.text.contains("Deleted branch feat/merged"), "{out:?}");
@@ -1774,18 +1776,20 @@ async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
 #[tokio::test]
 async fn an_unprompted_reply_never_deletes_a_branch() {
     let Some(w) = branch_world() else { return };
-    let asks = Asks::new(Decision::Unprompted);
-    let out = turn(&w, Locality::Local, asks, write_set())
-        .call(delete("feat/merged"))
-        .await;
-    assert!(out.is_error, "{out:?}");
-    assert!(has_branch(&w.proj, "feat/merged"));
+    for force in [false, true] {
+        let asks = Asks::new(Decision::Unprompted);
+        let out = turn(&w, Locality::Local, asks, write_set())
+            .call(delete("feat/unmerged", force))
+            .await;
+        assert!(out.is_error, "{out:?}");
+        assert!(has_branch(&w.proj, "feat/unmerged"), "force {force}");
+    }
 }
 
 // #979: each case is refused before any question, with a reason the worker
-// can relay, and nothing is deleted.
+// can relay, and nothing is deleted. A forced call is refused the same way.
 #[tokio::test]
-async fn a_branch_delete_is_refused_before_the_prompt() {
+async fn a_branch_delete_is_refused_before_the_prompt_even_when_forced() {
     let Some(w) = branch_world() else { return };
     // A branch checked out in another worktree.
     let other = w.proj.parent().unwrap().join("other-checkout");
@@ -1809,13 +1813,18 @@ async fn a_branch_delete_is_refused_before_the_prompt() {
         ("a b", "not a plain branch name"),
         ("feat/nope", "does not exist"),
     ];
-    for (name, why) in cases {
-        let asks = Asks::new(Decision::Sent);
-        let out = turn(&w, Locality::Local, asks.clone(), write_set())
-            .call(delete(name))
-            .await;
-        assert!(out.is_error && out.text.contains(why), "{name}: {out:?}");
-        assert!(asks.asked().is_empty(), "{name}");
+    for force in [false, true] {
+        for (name, why) in cases {
+            let asks = Asks::new(Decision::Sent);
+            let out = turn(&w, Locality::Local, asks.clone(), write_set())
+                .call(delete(name, force))
+                .await;
+            assert!(
+                out.is_error && out.text.contains(why),
+                "{name} {force}: {out:?}"
+            );
+            assert!(asks.asked().is_empty(), "{name} {force}");
+        }
     }
     for name in ["work", "main", "feat/elsewhere"] {
         assert!(has_branch(&w.proj, name), "{name}");
@@ -1823,21 +1832,65 @@ async fn a_branch_delete_is_refused_before_the_prompt() {
 }
 
 // #979: git refuses an unmerged branch under `-d`: git's reason comes back,
-// the branch is kept, nothing is retried and the reply does not offer force.
+// the branch is kept and nothing is retried (one question, no force).
 #[tokio::test]
 async fn an_unmerged_branch_is_kept_with_gits_reason_and_never_retried() {
     let Some(w) = branch_world() else { return };
     let asks = Asks::new(Decision::Sent);
     let out = turn(&w, Locality::Local, asks.clone(), write_set())
-        .call(delete("feat/unmerged"))
+        .call(delete("feat/unmerged", false))
         .await;
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("not fully merged"), "{out:?}");
     assert!(out.text.contains("<untrusted-tool-output"), "{out:?}");
-    // Our own words (before git's, wrapped as data) never offer force.
-    let ours = out.text.split("<untrusted").next().unwrap();
-    assert!(!ours.contains("force"), "{ours}");
     assert!(has_branch(&w.proj, "feat/unmerged"));
+    assert_eq!(asks.asked().len(), 1);
+}
+
+// #979: a forced delete asks in a question of its own: it says the branch is
+// not merged and how many commits would be lost. `n` keeps the branch.
+#[tokio::test]
+async fn a_forced_delete_asks_separately_and_a_declined_force_keeps_the_branch() {
+    let Some(w) = branch_world() else { return };
+    let tip = out_of(&w.proj, &["rev-parse", "feat/unmerged"]);
+    let no = Asks::new(Decision::Denied("the user declined"));
+    let out = turn(&w, Locality::Local, no.clone(), write_set())
+        .call(delete("feat/unmerged", true))
+        .await;
+    assert!(out.is_error, "{out:?}");
+    assert_eq!(
+        no.asked(),
+        vec![ApprovalAsk::GitBranchDelete {
+            branch: "feat/unmerged".into(),
+            commit: tip,
+            unmerged: Some(1),
+            worker: None,
+        }]
+    );
+    assert!(has_branch(&w.proj, "feat/unmerged"));
+}
+
+// #979: with the user's `y` the forced delete runs `-D`; a merged branch is
+// never forced (the plain delete does it), and force without a base is refused.
+#[tokio::test]
+async fn a_forced_delete_runs_after_y_and_only_for_an_unmerged_branch() {
+    let Some(w) = branch_world() else { return };
+    let asks = Asks::new(Decision::Sent);
+    let out = turn(&w, Locality::Local, asks.clone(), write_set())
+        .call(delete("feat/merged", true))
+        .await;
+    assert!(
+        out.is_error && out.text.contains("delete it without force"),
+        "{out:?}"
+    );
+    assert!(asks.asked().is_empty());
+    assert!(has_branch(&w.proj, "feat/merged"));
+
+    let out = turn(&w, Locality::Local, asks.clone(), write_set())
+        .call(delete("feat/unmerged", true))
+        .await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(!has_branch(&w.proj, "feat/unmerged"));
     assert_eq!(asks.asked().len(), 1);
 }
 
@@ -1848,7 +1901,7 @@ async fn a_worker_deletes_a_branch_asking_with_its_label_and_otherwise_has_no_to
     let Some(w) = branch_world() else { return };
     let asks = Asks::new(Decision::Sent);
     let out = branch_worker(&w, asks.clone(), worker_set())
-        .call(delete("feat/merged"))
+        .call(delete("feat/merged", false))
         .await;
     assert!(!out.is_error, "{out:?}");
     assert!(!has_branch(&w.proj, "feat/merged"));
@@ -1868,7 +1921,7 @@ async fn a_worker_deletes_a_branch_asking_with_its_label_and_otherwise_has_no_to
     let none = Asks::new(Decision::Sent);
     let reads = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
     let out = branch_worker(&w, none.clone(), reads)
-        .call(delete("feat/unmerged"))
+        .call(delete("feat/unmerged", false))
         .await;
     assert!(out.is_error && out.text == unknown, "{out:?}");
     assert!(none.asked().is_empty() && has_branch(&w.proj, "feat/unmerged"));
@@ -1887,7 +1940,7 @@ fn no_origin(w: &World) {
 async fn refused_as_base(w: &World, name: &str) {
     let asks = Asks::new(Decision::Sent);
     let out = turn(w, Locality::Local, asks.clone(), write_set())
-        .call(delete(name))
+        .call(delete(name, false))
         .await;
     assert!(
         out.is_error && out.text.contains("base branch"),
@@ -1921,8 +1974,113 @@ async fn the_fixed_base_names_and_the_default_branch_are_protected_without_origi
         refused_as_base(&w, name).await;
     }
     let out = turn(&w, Locality::Local, Asks::new(Decision::Sent), write_set())
-        .call(delete("feat/merged"))
+        .call(delete("feat/merged", false))
         .await;
     assert!(!out.is_error, "{out:?}");
     assert!(!has_branch(&w.proj, "feat/merged"));
+}
+
+// #979: the lost commits are the ones no other branch or remote holds, so the
+// force question is right with no origin/HEAD and with an unrelated main
+// checkout branch; no base is needed for the count.
+#[tokio::test]
+async fn the_forced_ask_counts_the_commits_only_that_branch_holds() {
+    let Some(w) = branch_world() else { return };
+    no_origin(&w);
+    // A second commit on the unmerged branch: two are only there.
+    sh(&w.proj, &["checkout", "-q", "feat/unmerged"]);
+    std::fs::write(w.proj.join("c.txt"), "c\n").unwrap();
+    sh(&w.proj, &["add", "c.txt"]);
+    sh(&w.proj, &["commit", "-q", "-m", "second"]);
+    sh(&w.proj, &["checkout", "-q", "work"]);
+    let no = Asks::new(Decision::Denied("the user declined"));
+    let out = turn(&w, Locality::Local, no.clone(), write_set())
+        .call(delete("feat/unmerged", true))
+        .await;
+    assert!(out.is_error, "{out:?}");
+    let [ApprovalAsk::GitBranchDelete { unmerged, .. }] = &no.asked()[..] else {
+        panic!("{:?}", no.asked());
+    };
+    assert_eq!(*unmerged, Some(2));
+    // One more branch holds the first commit: only the second is lost.
+    sh(&w.proj, &["branch", "feat/copy", "feat/unmerged~1"]);
+    let no = Asks::new(Decision::Denied("the user declined"));
+    let _ = turn(&w, Locality::Local, no.clone(), write_set())
+        .call(delete("feat/unmerged", true))
+        .await;
+    let [ApprovalAsk::GitBranchDelete { unmerged, .. }] = &no.asked()[..] else {
+        panic!("{:?}", no.asked());
+    };
+    assert_eq!(*unmerged, Some(1));
+}
+
+// #979: when every commit is on another branch or a remote, nothing would be
+// lost: the force is refused before the prompt and the plain delete is told.
+#[tokio::test]
+async fn a_forced_delete_with_nothing_to_lose_is_refused_before_the_prompt() {
+    let Some(w) = branch_world() else { return };
+    sh(&w.proj, &["branch", "feat/copy", "feat/unmerged"]);
+    for name in ["feat/unmerged", "feat/copy"] {
+        let asks = Asks::new(Decision::Sent);
+        let out = turn(&w, Locality::Local, asks.clone(), write_set())
+            .call(delete(name, true))
+            .await;
+        assert!(
+            out.is_error && out.text.contains("delete it without force"),
+            "{name}: {out:?}"
+        );
+        assert!(asks.asked().is_empty(), "{name}");
+        assert!(has_branch(&w.proj, name), "{name}");
+    }
+    // A remote branch that holds the commit counts too.
+    sh(&w.proj, &["branch", "-D", "feat/copy"]);
+    sh(
+        &w.proj,
+        &[
+            "update-ref",
+            "refs/remotes/origin/feat/unmerged",
+            "feat/unmerged",
+        ],
+    );
+    let asks = Asks::new(Decision::Sent);
+    let out = turn(&w, Locality::Local, asks.clone(), write_set())
+        .call(delete("feat/unmerged", true))
+        .await;
+    assert!(out.is_error && asks.asked().is_empty(), "{out:?}");
+    assert!(has_branch(&w.proj, "feat/unmerged"));
+}
+
+// #979: defence in depth: a forced run without the count the user read is not
+// what was asked, so nothing runs.
+#[tokio::test]
+async fn a_forced_run_without_the_reviewed_count_deletes_nothing() {
+    let Some(w) = branch_world() else { return };
+    let tip = out_of(&w.proj, &["rev-parse", "feat/unmerged"]);
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let ask = |unmerged| {
+        Some(ApprovalAsk::GitBranchDelete {
+            branch: "feat/unmerged".into(),
+            commit: tip.clone(),
+            unmerged,
+            worker: None,
+        })
+    };
+    for (force, unmerged) in [(true, None), (false, Some(1))] {
+        let (out, _, _) = super::git::run(
+            &w.host,
+            &scope,
+            &delete("feat/unmerged", force),
+            ask(unmerged),
+        )
+        .await;
+        assert!(out.is_error, "{force} {unmerged:?}: {out:?}");
+        assert!(has_branch(&w.proj, "feat/unmerged"), "{force} {unmerged:?}");
+    }
 }

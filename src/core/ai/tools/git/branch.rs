@@ -100,9 +100,35 @@ pub fn parse_base(raw: &str) -> Option<String> {
 }
 
 /// `git branch -d -- <name>`: git itself refuses a branch that is not merged.
-pub fn branch_delete_argv(dir: &GitDir, name: &str) -> Result<Vec<String>, GitError> {
+/// `-D` only with `force`, which the user approved in a question of its own.
+pub fn branch_delete_argv(dir: &GitDir, name: &str, force: bool) -> Result<Vec<String>, GitError> {
     check_branch(name)?;
-    Ok(with(dir, &["branch", "-d", "--", name]))
+    let flag = if force { "-D" } else { "-d" };
+    Ok(with(dir, &["branch", flag, "--", name]))
+}
+
+/// The commits only `name` holds: reachable from it and from no other local
+/// or remote branch. These are the ones a forced delete loses.
+pub fn lost_count_argv(dir: &GitDir, name: &str) -> Result<Vec<String>, GitError> {
+    check_branch(name)?;
+    let tip = format!("refs/heads/{name}");
+    // The pattern is relative to `refs/heads/`, which `--branches` strips.
+    let exclude = format!("--exclude={name}");
+    let words = [
+        "rev-list",
+        "--count",
+        &tip,
+        "--not",
+        &exclude,
+        "--branches",
+        "--remotes",
+    ];
+    Ok(with(dir, &words))
+}
+
+/// The count in the output of [`lost_count_argv`].
+pub fn parse_count(raw: &str) -> Option<usize> {
+    raw.trim().parse().ok()
 }
 
 /// The branches git itself names as the default one, besides `origin/HEAD`.
@@ -218,7 +244,7 @@ mod tests {
     // The delete is `branch -d --` and nothing else: no force, no remote.
     #[test]
     fn the_delete_argv_is_branch_d_and_never_force() {
-        let argv = branch_delete_argv(&gd(), "feat/x").unwrap();
+        let argv = branch_delete_argv(&gd(), "feat/x", false).unwrap();
         assert_eq!(tail(&argv, 4), ["branch", "-d", "--", "feat/x"]);
         for word in [
             "-D", "--force", "-f", "push", "--delete", "fetch", "--prune",
@@ -226,7 +252,40 @@ mod tests {
             assert!(!argv.iter().any(|a| a == word), "{word}");
         }
         assert!(argv.iter().any(|a| a == "--no-pager"));
-        assert_eq!(branch_delete_argv(&gd(), "-D"), Err(GitError::Branch));
+        assert_eq!(
+            branch_delete_argv(&gd(), "-D", false),
+            Err(GitError::Branch)
+        );
+        // The forced one is `-D` and nothing else changes: still no remote.
+        let forced = branch_delete_argv(&gd(), "feat/x", true).unwrap();
+        assert_eq!(tail(&forced, 4), ["branch", "-D", "--", "feat/x"]);
+        for word in ["--force", "-f", "push", "--delete", "fetch", "--prune"] {
+            assert!(!forced.iter().any(|a| a == word), "{word}");
+        }
+        assert_eq!(branch_delete_argv(&gd(), "-D", true), Err(GitError::Branch));
+    }
+
+    #[test]
+    fn the_lost_count_is_what_no_other_branch_or_remote_holds() {
+        let argv = lost_count_argv(&gd(), "feat/x").unwrap();
+        assert_eq!(
+            tail(&argv, 7),
+            [
+                "rev-list",
+                "--count",
+                "refs/heads/feat/x",
+                "--not",
+                "--exclude=feat/x",
+                "--branches",
+                "--remotes"
+            ]
+        );
+        assert_eq!(lost_count_argv(&gd(), "-x"), Err(GitError::Branch));
+        assert_eq!(lost_count_argv(&gd(), "a b"), Err(GitError::Branch));
+        assert_eq!(parse_count("3\n"), Some(3));
+        assert_eq!(parse_count("0\n"), Some(0));
+        assert_eq!(parse_count("x"), None);
+        assert_eq!(parse_count(""), None);
     }
 
     #[test]

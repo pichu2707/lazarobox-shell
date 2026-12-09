@@ -157,7 +157,10 @@ mod tests {
                 name: f("n"),
                 email: f("e"),
             }),
-            both(&|f| Call::GitBranchDelete { branch: f("b") }),
+            both(&|f| Call::GitBranchDelete {
+                branch: f("b"),
+                force: false,
+            }),
             both(&|f| Call::External {
                 name: "srv_tool".into(),
                 server: "srv".into(),
