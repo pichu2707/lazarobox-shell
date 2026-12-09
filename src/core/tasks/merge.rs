@@ -152,27 +152,20 @@ pub fn gh_args(branch: &str) -> Option<Vec<String>> {
     })
 }
 
-/// The pull request that counts in `gh`'s JSON: merged beats open beats
-/// closed, the newest of its state. `None` when the text is not the list.
+/// The pull request that counts in `gh`'s JSON: the newest one that is merged
+/// or open, else the newest closed. Only `state` says merged. `None` when the text is not the list.
 pub fn parse_gh(json: &str) -> Option<Option<Pr>> {
     let list: Value = serde_json::from_str(json).ok()?;
     let mut best: Option<Pr> = None;
     for item in list.as_array()? {
         let number = item.get("number")?.as_u64()?;
-        let merged = item.get("mergedAt").is_some_and(|m| !m.is_null());
-        let state = match (item.get("state")?.as_str()?, merged) {
-            ("MERGED", _) | (_, true) => PrState::Merged,
-            ("OPEN", _) => PrState::Open,
-            ("CLOSED", _) => PrState::Closed,
+        let state = match item.get("state")?.as_str()? {
+            "MERGED" => PrState::Merged,
+            "OPEN" => PrState::Open,
+            "CLOSED" => PrState::Closed,
             _ => return None,
         };
-        let weight = |p: Pr| {
-            (
-                p.state != PrState::Closed,
-                p.state == PrState::Merged,
-                p.number,
-            )
-        };
+        let weight = |p: Pr| (p.state != PrState::Closed, p.number);
         let pr = Pr { number, state };
         if best.is_none_or(|b| weight(pr) > weight(b)) {
             best = Some(pr);
@@ -328,15 +321,48 @@ mod tests {
     }
 
     #[test]
+    fn only_the_state_says_merged() {
+        // A merge date on a PR whose state is not MERGED never moves a task.
+        for state in ["OPEN", "CLOSED"] {
+            let json =
+                format!(r#"[{{"number":3,"state":"{state}","mergedAt":"0001-01-01T00:00:00Z"}}]"#);
+            let got = parse_gh(&json).unwrap().unwrap();
+            assert_ne!(got.state, PrState::Merged, "{state}");
+            let (t, _) = after(task(TaskState::Doing), &Found::Gh(Some(got)));
+            assert_ne!(t.state, TaskState::Done, "{state}");
+        }
+    }
+
+    #[test]
     fn gh_json_picks_the_pr_that_counts() {
         let one = r#"[{"number":3,"state":"CLOSED","mergedAt":null},
             {"number":5,"state":"OPEN","mergedAt":null},
             {"number":4,"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z"}]"#;
-        let merged = Pr {
-            number: 4,
-            state: PrState::Merged,
+        // The newest of the PRs that are not closed counts.
+        let open = Pr {
+            number: 5,
+            state: PrState::Open,
         };
-        assert_eq!(parse_gh(one), Some(Some(merged)));
+        assert_eq!(parse_gh(one), Some(Some(open)));
+        let reused = r#"[{"number":2,"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z"},
+            {"number":6,"state":"OPEN","mergedAt":null}]"#;
+        assert_eq!(
+            parse_gh(reused),
+            Some(Some(Pr {
+                number: 6,
+                state: PrState::Open
+            }))
+        );
+        let newer = r#"[{"number":2,"state":"OPEN","mergedAt":null},
+            {"number":6,"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z"},
+            {"number":9,"state":"CLOSED","mergedAt":null}]"#;
+        assert_eq!(
+            parse_gh(newer),
+            Some(Some(Pr {
+                number: 6,
+                state: PrState::Merged
+            }))
+        );
         assert_eq!(parse_gh("[]"), Some(None));
         assert_eq!(parse_gh("not json"), None);
         assert_eq!(parse_gh(r#"[{"number":1,"state":"WEIRD"}]"#), None);

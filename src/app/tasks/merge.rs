@@ -40,7 +40,9 @@ impl App {
             .collect();
         let refusal = refusal.or((probes.is_empty() && manual).then_some(NO_BRANCH));
         if refusal.is_some() || probes.is_empty() {
-            self.notice = manual.then_some(refusal).flatten().map(str::to_owned);
+            if let Some(line) = refusal.filter(|_| manual) {
+                self.notice = Some(line.to_owned());
+            }
             return Vec::new();
         }
         self.board_seq += 1;
@@ -78,7 +80,8 @@ impl App {
                 Some((*id, merge::verdict(task, f)))
             })
             .collect();
-        let line = summary(&verdicts, manual);
+        let unread = found.iter().filter(|(_, f)| *f == Found::Unread).count();
+        let line = summary(&verdicts, unread, manual);
         let changes: Vec<_> = verdicts.into_iter().filter(|(_, v)| v.changes()).collect();
         let effects = if changes.is_empty() {
             Vec::new()
@@ -100,7 +103,7 @@ impl App {
 
 /// What the check says, without a title: ids and states only. Quiet when
 /// nothing moved and the user did not ask.
-fn summary(verdicts: &[(TaskId, Verdict)], manual: bool) -> Option<String> {
+fn summary(verdicts: &[(TaskId, Verdict)], unread: usize, manual: bool) -> Option<String> {
     let moved: Vec<String> = (verdicts.iter())
         .filter_map(|(id, v)| Some(format!("#{} to {}", id.0, v.state?.label())))
         .collect();
@@ -121,6 +124,9 @@ fn summary(verdicts: &[(TaskId, Verdict)], manual: bool) -> Option<String> {
     }
     if parts.is_empty() {
         parts.push("nothing to move".to_owned());
+    }
+    if unread > 0 {
+        parts.push(format!("{unread} could not be read"));
     }
     if verdicts.iter().any(|(_, v)| v.local) {
         parts.push("as of the last fetch".to_owned());

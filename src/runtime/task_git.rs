@@ -398,7 +398,10 @@ fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
     cmd.args(args).current_dir(repo);
     cmd.env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("NO_COLOR", "1");
+        .env("NO_COLOR", "1")
+        // Another repo or host than the one the folder says would be asked.
+        .env_remove("GH_REPO")
+        .env_remove("GH_HOST");
     for var in GIT_ENV {
         cmd.env_remove(var);
     }

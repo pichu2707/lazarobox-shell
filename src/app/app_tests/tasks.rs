@@ -2865,3 +2865,65 @@ fn the_keys_line_lists_refresh() {
     a.update(key('z'));
     assert!(a.notice().is_some_and(|n| n.contains("R checks merges")));
 }
+
+#[test]
+fn a_squash_merge_without_gh_moves_nothing_and_claims_nothing() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let found = Found::Local {
+        tip: "def".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: false,
+    };
+    let effects = a.update(merged_reply(seq, found.clone()));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_none_or(|n| !n.contains("merged")));
+    let_go();
+    let again = a.update_settled(key('R'));
+    let (seq, _) = merges(&again).remove(0);
+    a.update(merged_reply(seq, found));
+    let line = a.notice().unwrap_or_default();
+    assert!(
+        line.contains("nothing to move") && !line.contains("merged"),
+        "{line}"
+    );
+}
+
+#[test]
+fn unread_branches_are_counted_on_a_manual_check() {
+    let mut store = merge_store();
+    let mut second = Task::new(TaskId(3), "c", 10).unwrap();
+    second.branch = Some("task/3-c".to_owned());
+    store.tasks.push(second);
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, probes) = merges(&effects).remove(0);
+    assert_eq!(probes.len(), 2);
+    let both = |seq| {
+        AppEvent::TaskGit(TaskGitReply::Merged {
+            seq,
+            found: vec![(TaskId(1), Found::Gh(None)), (TaskId(3), Found::Unread)],
+        })
+    };
+    a.update(both(seq));
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("could not be read")),
+        "open is quiet"
+    );
+    let_go();
+    let again = a.update_settled(key('R'));
+    a.update(both(merges(&again).remove(0).0));
+    let line = a.notice().unwrap_or_default();
+    assert!(line.contains("1 could not be read"), "{line}");
+}
+
+#[test]
+fn the_quiet_check_keeps_the_notice_on_screen() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.notice = Some("tasks: something earlier".to_owned());
+    // Loaded with no branch: the open check has nothing to ask and stays quiet.
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
+    assert_eq!(a.notice(), Some("tasks: something earlier"));
+}
