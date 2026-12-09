@@ -6,17 +6,22 @@ use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
-    widgets::{Clear, Widget},
+    text::Line,
+    widgets::{Block, Clear, Widget},
 };
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::Board,
+    app::{App, Board, PaneView},
     core::{
+        ai::agents::AgentKey,
         ai::chat::wrap::text_width,
-        tasks::{TaskState, tiles},
+        tasks::{
+            TaskState,
+            tiles::{self, Chip, Pager, Tile, Totals},
+        },
     },
     ui::theme::LazaroboxTheme,
 };
@@ -24,18 +29,68 @@ use crate::{
 const KEYS: &str = "n new · r ren · m move · d del · s wt · Esc close";
 const NO_TASKS: &str = "no tasks · n creates one";
 const NO_AGENTS: &str = "no agents";
+const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
 const NO_AGENT: &str = "  no live agent";
 
 pub struct TaskBoard<'a> {
+    app: &'a App,
     board: &'a Board,
     theme: &'a LazaroboxTheme,
 }
 
 impl<'a> TaskBoard<'a> {
-    pub fn new(board: &'a Board, theme: &'a LazaroboxTheme) -> Self {
-        Self { board, theme }
+    pub fn new(app: &'a App, board: &'a Board, theme: &'a LazaroboxTheme) -> Self {
+        Self { app, board, theme }
+    }
+
+    fn chip_color(&self, chip: Chip) -> Color {
+        match chip {
+            Chip::Waiting => self.theme.warning_orange,
+            Chip::Running => self.theme.primary_cyan,
+            Chip::Idle | Chip::Cancelled => self.theme.text_muted,
+            Chip::Failed => self.theme.error_red,
+            Chip::Done => self.theme.success_green,
+        }
+    }
+
+    /// The tiles of one page, each in its cell: the chip and title on the
+    /// border, the tail of the chat inside. Reads state only.
+    fn tiles(
+        &self,
+        cells: &[crate::core::layout::Rect],
+        page: &[Tile],
+        buf: &mut Buffer,
+        base: Style,
+    ) {
+        for (cell, tile) in cells.iter().zip(page) {
+            let area: Rect = (*cell).into();
+            let color = self.chip_color(tile.chip);
+            let head = Line::styled(
+                format!(" {} · {} ", tile.chip.label(), tile.title),
+                base.fg(color),
+            );
+            let block = Block::bordered().border_style(base.fg(color)).title(head);
+            let inner = block.inner(area);
+            block.render(area, buf);
+            let AgentKey::Chat(pane) = tile.key else {
+                let room = usize::from(inner.width);
+                let status = cut(&tile.status, room);
+                buf.set_stringn(inner.x, inner.y, status, room, base);
+                continue;
+            };
+            let Some(PaneView::Chat(chat)) = self.app.pane_view(pane) else {
+                continue;
+            };
+            let rows = usize::from(inner.height);
+            let width = usize::from(inner.width);
+            let lines = self.board.tail(pane, chat, width, rows);
+            for (n, line) in lines.iter().enumerate() {
+                let y = inner.y + u16::try_from(n).unwrap_or(0);
+                buf.set_stringn(inner.x, y, line, width, base);
+            }
+        }
     }
 
     fn state_color(&self, state: TaskState) -> Color {
@@ -82,7 +137,7 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style) {
+    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, totals: (Totals, String)) {
         let width = usize::from(area.width);
         // A key that waits for more takes the whole row.
         if let Some((line, cursor)) = self.board.prompt(width) {
@@ -104,7 +159,14 @@ impl<'a> TaskBoard<'a> {
         let count = self.board.tasks().len();
         let s = if count == 1 { "" } else { "s" };
         // The keys come last: a narrow footer cuts them before the totals.
-        let text = format!("{count} task{s} · 0 agents · 0 live   {KEYS}");
+        let (totals, page) = totals;
+        let waiting = match totals.waiting {
+            0 => String::new(),
+            n => format!(" · {n} waiting"),
+        };
+        let (agents, live) = (totals.agents(), totals.live());
+        let text =
+            format!("{count} task{s} · {agents} agents · {live} live{waiting}{page}   {KEYS}");
         buf.set_stringn(area.x, area.y, text, width, base.fg(self.theme.text_muted));
     }
 }
@@ -141,16 +203,40 @@ impl Widget for TaskBoard<'_> {
         let (column, grid, footer): (Rect, Rect, Rect) =
             (parts.column.into(), parts.grid.into(), parts.footer.into());
         self.column(column, buf, base);
-        if !grid.is_empty() {
+        let tiles = self.app.board_tiles();
+        let per_page = parts.per_page();
+        let pages = Pager::pages(tiles.len(), per_page);
+        let page = self.board.page(pages);
+        let shown: Vec<Tile> = tiles
+            .iter()
+            .skip(page * per_page)
+            .take(per_page)
+            .cloned()
+            .collect();
+        let cells = parts.cells(shown.len());
+        let note = match (tiles.is_empty(), cells.is_empty()) {
+            (true, _) => Some(NO_AGENTS),
+            (false, true) => Some(TOO_SMALL),
+            _ => None,
+        };
+        if let (Some(note), false) = (note, grid.is_empty()) {
+            let room = usize::from(grid.width - 1);
             buf.set_stringn(
                 grid.x + 1,
                 grid.y,
-                NO_AGENTS,
-                usize::from(grid.width - 1),
+                note,
+                room,
                 base.fg(self.theme.text_muted),
             );
         }
-        self.footer(footer, buf, base);
+        let live: Vec<_> = tiles.iter().map(|t| t.key.pane()).collect();
+        self.board.keep_tails(&live);
+        self.tiles(&cells, &shown, buf, base);
+        let label = match pages > 1 {
+            true => format!(" · page {}/{pages}", page + 1),
+            false => String::new(),
+        };
+        self.footer(footer, buf, base, (Totals::of(&tiles), label));
     }
 }
 
@@ -248,6 +334,44 @@ mod tests {
     #[test]
     fn board_140x30() {
         insta::assert_snapshot!(screen((140, 30), Some(sample())).join("\n"));
+    }
+
+    #[test]
+    fn worker_tile_shows_its_status() {
+        use crate::core::ai::orchestra::{RunId, WorkerId, WorkerKey};
+        let app = App::new(80, 24);
+        let board = Board::loading(1, "/srv/app".into());
+        let theme = LazaroboxTheme::default();
+        let key = WorkerKey {
+            run: RunId(1),
+            worker: WorkerId(2),
+        };
+        let tile = Tile {
+            key: AgentKey::Worker(PaneId::FIRST, key),
+            chip: Chip::Running,
+            title: "t1 p1 w2 claude".into(),
+            status: "working 1m15s".into(),
+        };
+        let area = Rect::new(0, 0, 30, 6);
+        let mut buf = Buffer::empty(area);
+        let cell = crate::core::layout::Rect {
+            x: 0,
+            y: 0,
+            width: 30,
+            height: 6,
+        };
+        TaskBoard::new(&app, &board, &theme).tiles(&[cell], &[tile], &mut buf, Style::default());
+        let row: String = (0..30).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(row.contains("working 1m15s"), "{row:?}");
+    }
+
+    #[test]
+    fn footer_visible_at_165x25() {
+        let rows = screen((165, 25), Some(sample()));
+        assert!(
+            rows.iter().any(|r| r.starts_with("4 tasks · 0 agents")),
+            "{rows:#?}"
+        );
     }
 
     #[test]

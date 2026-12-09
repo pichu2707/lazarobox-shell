@@ -1,10 +1,16 @@
 //! The board's geometry, paging and order. Pure: the screen asks, the app and
 //! the widget answer from it.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, time::Instant};
 
 use super::{Task, TaskState};
-use crate::core::layout::Rect;
+use crate::core::{
+    ai::{
+        agents::{AgentKey, AgentRow, AgentState, elapsed_text},
+        sanitize,
+    },
+    layout::Rect,
+};
 
 /// The narrowest task column; below twice this the column takes the width.
 const COLUMN_MIN: u16 = 24;
@@ -46,6 +52,173 @@ impl Areas {
     /// How many tiles fit at once.
     pub fn per_page(&self) -> usize {
         usize::from(self.grid.width / TILE_W) * usize::from(self.grid.height / TILE_H)
+    }
+}
+
+impl Areas {
+    /// The rectangle of each of the `count` tiles of a page, row by row. The
+    /// columns and rows are chosen for `count` (never more than fit at the
+    /// minimum tile size) and the tiles share the whole grid, the last row
+    /// stretched over its own tiles. Empty when not even one tile fits.
+    pub fn cells(&self, count: usize) -> Vec<Rect> {
+        let (max_cols, max_rows) = (self.grid.width / TILE_W, self.grid.height / TILE_H);
+        let count = count.min(usize::from(max_cols) * usize::from(max_rows));
+        if count == 0 {
+            return Vec::new();
+        }
+        let (max_cols, max_rows) = (usize::from(max_cols), usize::from(max_rows));
+        let side = (1..=count).find(|n| n * n >= count).unwrap_or(1);
+        let cols = side.max(count.div_ceil(max_rows)).min(max_cols);
+        let rows = count.div_ceil(cols);
+        // `n` of `parts` equal slices of `total`: where slice `i` starts.
+        let at = |total: u16, parts: usize, i: usize| {
+            u16::try_from(usize::from(total) * i / parts).unwrap_or(total)
+        };
+        (0..count)
+            .map(|n| {
+                let (row, col) = (n / cols, n % cols);
+                let in_row = if row + 1 == rows {
+                    count - row * cols
+                } else {
+                    cols
+                };
+                let (x0, x1) = (
+                    at(self.grid.width, in_row, col),
+                    at(self.grid.width, in_row, col + 1),
+                );
+                let (y0, y1) = (
+                    at(self.grid.height, rows, row),
+                    at(self.grid.height, rows, row + 1),
+                );
+                Rect {
+                    x: self.grid.x + x0,
+                    y: self.grid.y + y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                }
+            })
+            .collect()
+    }
+}
+
+/// What a tile says of its agent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Chip {
+    Waiting,
+    Running,
+    Idle,
+    Failed,
+    Done,
+    Cancelled,
+}
+
+impl Chip {
+    pub fn of(state: AgentState) -> Chip {
+        match state {
+            AgentState::Waiting => Chip::Waiting,
+            AgentState::Working => Chip::Running,
+            AgentState::Idle => Chip::Idle,
+            AgentState::Done => Chip::Done,
+            AgentState::Cancelled => Chip::Cancelled,
+            AgentState::Failed | AgentState::TimedOut => Chip::Failed,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Chip::Waiting => "waiting",
+            Chip::Running => "running",
+            Chip::Idle => "idle",
+            Chip::Failed => "failed",
+            Chip::Done => "done",
+            Chip::Cancelled => "cancelled",
+        }
+    }
+
+    /// Waiting, running, idle, then every ended state.
+    fn rank(self) -> u8 {
+        match self {
+            Chip::Waiting => 0,
+            Chip::Running => 1,
+            Chip::Idle => 2,
+            Chip::Failed | Chip::Done | Chip::Cancelled => 3,
+        }
+    }
+}
+
+/// One agent of the grid. It holds who the agent is and its chip, never a line
+/// of what it said: the tail is read at draw time and kept by no one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tile {
+    pub key: AgentKey,
+    pub chip: Chip,
+    pub title: String,
+    /// A worker has no transcript to tail: its state and time, as the agents
+    /// panel says them. Empty for a chat.
+    pub status: String,
+}
+
+/// The tile of a row of the agents panel.
+pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
+    let pane = row.snap.key.pane().number();
+    let place = match row.snap.key {
+        AgentKey::Chat(_) => format!("t{} p{pane}", row.tab + 1),
+        AgentKey::Worker(_, key) => format!("t{} p{pane} w{}", row.tab + 1, key.worker.0),
+    };
+    let engine = sanitize::clean(&row.snap.engine);
+    let title = format!("{place} {engine}").replace(|c: char| c.is_control(), " ");
+    let status = match row.snap.key {
+        AgentKey::Chat(_) => String::new(),
+        AgentKey::Worker(..) => format!(
+            "{} {}",
+            row.snap.state.label(),
+            elapsed_text(row.elapsed(now))
+        ),
+    };
+    Tile {
+        key: row.snap.key,
+        chip: Chip::of(row.snap.state),
+        title: title.trim().to_owned(),
+        status,
+    }
+}
+
+/// Waiting first, then running, idle and ended; each group keeps the order
+/// the rows came in (tab, pane, worker), so no clock moves a tile.
+pub fn order(tiles: &mut [Tile]) {
+    tiles.sort_by_key(|tile| tile.chip.rank());
+}
+
+/// The tiles by chip, for the footer.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Totals {
+    pub waiting: usize,
+    pub running: usize,
+    pub idle: usize,
+    pub ended: usize,
+}
+
+impl Totals {
+    pub fn of(tiles: &[Tile]) -> Totals {
+        let mut totals = Totals::default();
+        for tile in tiles {
+            match tile.chip.rank() {
+                0 => totals.waiting += 1,
+                1 => totals.running += 1,
+                2 => totals.idle += 1,
+                _ => totals.ended += 1,
+            }
+        }
+        totals
+    }
+
+    pub fn agents(&self) -> usize {
+        self.live() + self.ended
+    }
+
+    /// The agents that have not ended.
+    pub fn live(&self) -> usize {
+        self.waiting + self.running + self.idle
     }
 }
 
@@ -124,6 +297,160 @@ mod tests {
         let a = areas(body(140, 30));
         assert_eq!((a.column.width, a.grid.width), (40, 100));
         assert_eq!(a.per_page(), 12);
+    }
+
+    fn row(pane: u32, state: AgentState) -> AgentRow {
+        use crate::core::{ai::agents::AgentSnap, layout::PaneId};
+        AgentRow {
+            snap: AgentSnap {
+                key: AgentKey::Chat(PaneId::for_test(pane)),
+                state,
+                engine: "claude".into(),
+                model: None,
+                ended_after: None,
+                ask: None,
+            },
+            tab: 0,
+            folder: None,
+            since: None,
+            summary: None,
+        }
+    }
+
+    #[test]
+    fn chips_waiting_running_idle_failed() {
+        let label = |state| tile_of(&row(1, state), Instant::now()).chip.label();
+        assert_eq!(label(AgentState::Waiting), "waiting");
+        assert_eq!(label(AgentState::Working), "running");
+        assert_eq!(label(AgentState::Idle), "idle");
+        assert_eq!(label(AgentState::Failed), "failed");
+        assert_eq!(label(AgentState::TimedOut), "failed");
+        assert_eq!(label(AgentState::Done), "done");
+        assert_eq!(label(AgentState::Cancelled), "cancelled");
+    }
+
+    #[test]
+    fn tile_order_waiting_running_idle_ended() {
+        let states = [
+            AgentState::Done,
+            AgentState::Idle,
+            AgentState::Working,
+            AgentState::Failed,
+            AgentState::Waiting,
+            AgentState::Working,
+        ];
+        let mut tiles: Vec<Tile> = (1..)
+            .zip(states)
+            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
+            .collect();
+        order(&mut tiles);
+        let chips: Vec<_> = tiles.iter().map(|t| t.chip.label()).collect();
+        assert_eq!(
+            chips,
+            ["waiting", "running", "running", "idle", "done", "failed"]
+        );
+        // Stable inside a group: pane 3 came before pane 6.
+        assert!(tiles[1].title.starts_with("t1 p3") && tiles[2].title.starts_with("t1 p6"));
+    }
+
+    #[test]
+    fn totals_count_chips() {
+        let states = [
+            AgentState::Idle,
+            AgentState::Working,
+            AgentState::Waiting,
+            AgentState::Done,
+            AgentState::Failed,
+        ];
+        let tiles: Vec<Tile> = (1..)
+            .zip(states)
+            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
+            .collect();
+        let totals = Totals::of(&tiles);
+        assert_eq!(
+            (totals.waiting, totals.running, totals.idle, totals.ended),
+            (1, 1, 1, 2)
+        );
+        assert_eq!((totals.agents(), totals.live()), (5, 3));
+        assert_eq!(Totals::of(&[]), Totals::default());
+    }
+
+    #[test]
+    fn worker_tile_status_line() {
+        use crate::core::ai::orchestra::{RunId, WorkerId, WorkerKey};
+        use std::time::Duration;
+        let key = WorkerKey {
+            run: RunId(1),
+            worker: WorkerId(2),
+        };
+        let mut worker = row(1, AgentState::Working);
+        worker.snap.key = AgentKey::Worker(worker.snap.key.pane(), key);
+        let now = Instant::now();
+        worker.since = Some(now);
+        let tile = tile_of(&worker, now + Duration::from_secs(75));
+        assert_eq!(tile.status, "working 1m15s");
+        worker.snap.state = AgentState::Done;
+        worker.snap.ended_after = Some(Duration::from_secs(9));
+        assert_eq!(tile_of(&worker, now).status, "done 9s");
+        assert_eq!(tile_of(&row(1, AgentState::Working), now).status, "");
+    }
+
+    #[test]
+    fn tile_holds_no_secrets() {
+        let mut dirty = row(1, AgentState::Working);
+        dirty.snap.engine = "claude\u{1b}[2J\u{7}".into();
+        dirty.folder = Some("/srv/secret-token".into());
+        let tile = tile_of(&dirty, Instant::now());
+        assert!(!tile.title.chars().any(char::is_control), "{tile:?}");
+        assert!(!format!("{tile:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn cells_fill_the_grid_without_overlap() {
+        for (w, h, shown, count) in [
+            (80, 24, 9, 3),
+            (140, 30, 99, 12),
+            (80, 7, 5, 1),
+            (27, 24, 4, 0),
+            (10, 2, 4, 0),
+        ] {
+            let a = areas(body(w, h));
+            let cells = a.cells(shown.min(a.per_page()));
+            assert_eq!(cells.len(), count, "{w}x{h}");
+            for (n, c) in cells.iter().enumerate() {
+                assert!(c.x + c.width <= a.grid.x + a.grid.width, "{w}x{h}");
+                assert!(c.y + c.height <= a.grid.y + a.grid.height, "{w}x{h}");
+                assert!(c.width >= TILE_W && c.height >= TILE_H);
+                assert!(cells[..n].iter().all(|o| o.x != c.x || o.y != c.y));
+            }
+        }
+    }
+
+    /// The area covered by `cells`, as (width of the first row, height of the
+    /// first column).
+    fn span(cells: &[Rect]) -> (u16, u16) {
+        let right = cells.iter().map(|c| c.x + c.width).max().unwrap_or(0);
+        let low = cells.iter().map(|c| c.y + c.height).max().unwrap_or(0);
+        let (x, y) = (cells[0].x, cells[0].y);
+        (right - x, low - y)
+    }
+
+    #[test]
+    fn cells_stretch_to_the_whole_area() {
+        let a = areas(body(165, 24));
+        for (count, shape) in [(1, (1, 1)), (2, (2, 1)), (3, (2, 2)), (4, (2, 2))] {
+            let cells = a.cells(count);
+            assert_eq!(cells.len(), count);
+            assert_eq!(span(&cells).0, a.grid.width, "{count} tiles: width");
+            let cols = cells.iter().filter(|c| c.y == cells[0].y).count();
+            assert_eq!(cols, shape.0, "{count} tiles: columns");
+            assert_eq!(span(&cells).1, a.grid.height, "{count} tiles: height");
+        }
+        let two = a.cells(2);
+        assert_eq!(
+            (two[0].height, two[1].height),
+            (a.grid.height, a.grid.height)
+        );
     }
 
     #[test]

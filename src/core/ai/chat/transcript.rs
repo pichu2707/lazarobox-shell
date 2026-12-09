@@ -224,6 +224,18 @@ struct Marks {
 /// The prefix of the selected worker row.
 const SELECTED_PREFIX: &str = "> ";
 
+/// The rows of one entry on its own, with no mark: what a tile of the task
+/// board shows of an entry.
+pub fn entry_lines(entry: &Entry, width: usize) -> Vec<Line> {
+    let mut out = Vec::new();
+    let marks = Marks {
+        hint: false,
+        selected: false,
+    };
+    entry_rows(entry, width, marks, &mut out);
+    out
+}
+
 fn entry_rows(entry: &Entry, width: usize, marks: Marks, out: &mut Vec<Line>) {
     let hint = marks.hint;
     match entry {
@@ -363,7 +375,7 @@ pub(super) fn assistant_rows(text: &str, width: usize, hint: bool, out: &mut Vec
 /// Whether `line` is a fence. One that closes a block is any line starting
 /// with three backticks. One that opens a block must have no backtick after
 /// its opening run (CommonMark), so inline code like ```a``` is prose.
-pub(super) fn is_fence(line: &str, in_code: bool) -> bool {
+pub(crate) fn is_fence(line: &str, in_code: bool) -> bool {
     let Some(rest) = line.trim_start().strip_prefix("```") else {
         return false;
     };
