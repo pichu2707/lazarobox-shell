@@ -776,18 +776,33 @@ impl App {
             ApprovalAsk::GitBranchDelete {
                 branch,
                 commit,
+                unmerged,
                 worker,
-            } => Some(ApprovalPrompt {
-                target: worker_target(
-                    worker.as_ref().map(|(_, label)| label.as_str()),
-                    "delete a local branch (git branch -d; git keeps it unless it is merged)",
-                ),
-                command: format!("{branch} ({})", commit.get(..7).unwrap_or(commit)),
-                keys: EXTERNAL_KEYS,
-                armed,
-                why: None,
-                notice: None,
-            }),
+            } => {
+                let label = worker.as_ref().map(|(_, label)| label.as_str());
+                let (target, notice) = match unmerged {
+                    None => (
+                        "delete a local branch (git branch -d; git keeps it unless it is merged)",
+                        None,
+                    ),
+                    Some(n) => (
+                        "FORCE-delete a local branch that is NOT merged (git branch -D)",
+                        Some(format!(
+                            "{n} commit{} on it {} on no other branch or remote and can be lost",
+                            if *n == 1 { "" } else { "s" },
+                            if *n == 1 { "is" } else { "are" }
+                        )),
+                    ),
+                };
+                Some(ApprovalPrompt {
+                    target: worker_target(label, target),
+                    command: format!("{branch} ({})", commit.get(..7).unwrap_or(commit)),
+                    keys: EXTERNAL_KEYS,
+                    armed,
+                    why: None,
+                    notice,
+                })
+            }
             // The program, arguments and folder are what will run, and the host
             // refused text that would not show as it is. The notice is part of
             // what is approved, so the pane must fit it (it is not `why`).

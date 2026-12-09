@@ -1093,16 +1093,21 @@ fn a_worker_hears_that_git_write_and_github_are_chat_only() {
 }
 
 // #979: a worker with the branch delete is told how it works: git branch -d,
-// the user asks every time; add, commit and GitHub stay chat-only. One without it hears none of that.
+// the user asks every time, a forced delete is a separate question; add,
+// commit and GitHub stay chat-only. One without it hears none of that.
 #[test]
 fn a_worker_with_the_branch_delete_hears_how_it_works() {
     use crate::core::ai::tools::registry::{Family, FamilySet};
     let reads = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
     let got = worker_git_note("be brief", reads.with(Family::GitBranch));
-    for needle in ["git_branch_delete", "git branch -d"] {
+    for needle in [
+        "git_branch_delete",
+        "git branch -d",
+        "force",
+        "separate question",
+    ] {
         assert!(got.contains(needle), "{needle}: {got}");
     }
-    assert!(!got.contains("force"), "{got}");
     assert!(
         got.contains("Adding, committing") && got.contains("chat-only"),
         "{got}"

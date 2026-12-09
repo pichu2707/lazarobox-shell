@@ -22,7 +22,8 @@ mod reauthor;
 pub use branch::{
     Current, FIXED_BASES, MAX_BRANCH_BYTES, Worktrees, base_branch_argv, branch_delete_argv,
     branch_tip_argv, check_branch, current_branch_argv, default_branch_argv, is_protected,
-    parse_base, parse_current, parse_worktrees, reason_line, short_id, worktrees_argv,
+    lost_count_argv, parse_base, parse_count, parse_current, parse_worktrees, reason_line,
+    short_id, worktrees_argv,
 };
 pub use identity::{identity_get_argv, identity_set_argvs, only_identity_changed};
 use parse::tidy;

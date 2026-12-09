@@ -237,15 +237,20 @@ pub enum ApprovalAsk {
         from: String,
         to: String,
     },
-    /// Delete the local branch `branch` with `git branch -d` (#979), which
-    /// git refuses unless it is merged. The host builds it after its checks:
-    /// `branch` is the validated name and `commit` the full id of its tip (the
-    /// run compares it; the prompt shows seven characters); `worker` is the worker that asks and its label,
-    /// as for [`ApprovalAsk::Exec`] (`None` for a chat). Never routed by the
-    /// approval mode: every mode asks, and a held key never approves.
+    /// Delete the local branch `branch` (#979): with `git branch -d`, which
+    /// git refuses unless it is merged, or, when `unmerged` holds the number
+    /// of commits only that branch holds (on no other branch or remote),
+    /// with `git branch -D`: a question of its own that says the branch is
+    /// NOT merged. The host builds it after its checks: `branch` is the
+    /// validated name and `commit` the full id of its tip (the run compares
+    /// it; the prompt shows seven characters); `worker` is the worker that
+    /// asks and its label, as for [`ApprovalAsk::Exec`] (`None` for a chat).
+    /// Never routed by the approval mode: every mode asks, and a held key
+    /// never approves.
     GitBranchDelete {
         branch: String,
         commit: String,
+        unmerged: Option<usize>,
         worker: Option<(WorkerKey, String)>,
     },
     /// Record the index as a commit. The user reads the message, the signing

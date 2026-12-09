@@ -73,8 +73,10 @@ const NO_BRANCH: &str = "refused: the branch does not exist";
 const IS_CURRENT: &str = "refused: that is the current branch";
 const IS_BASE: &str = "refused: that is the base branch";
 const IN_WORKTREE: &str = "refused: the branch is checked out in a worktree";
+const IS_MERGED: &str = "refused: no commit would be lost (every one is on another branch or remote): delete it without force";
 const BRANCH_MOVED: &str = "the branch changed after the question; ask again";
 const KEPT: &str = "the branch was kept";
+const FORCE_HINT: &str = "if the user wants it gone anyway, call again with force true: the user is asked in a separate question";
 const IDENTITY_NOT_CONFIRMED: &str =
     "the commit identity could not be confirmed after the write; check .git/config";
 
@@ -147,7 +149,9 @@ pub(super) async fn plan(
         Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
         Call::GitCommit { message } => plan_commit(host, scope, message).await.map(Some),
         Call::GitCommitReauthor => plan_reauthor(host, scope).await.map(Some),
-        Call::GitBranchDelete { branch } => plan_branch(host, scope, branch).await.map(Some),
+        Call::GitBranchDelete { branch, force } => {
+            plan_branch(host, scope, branch, *force).await.map(Some)
+        }
         _ => Ok(None),
     };
     Ok(planned?)
@@ -252,8 +256,8 @@ pub(super) async fn run(
         Call::GitCommit { message } => commit(host, scope, message, reviewed, &nonce).await,
         Call::GitIdentitySet { name, email } => identity(host, scope, name, email, &nonce).await,
         Call::GitCommitReauthor => reauthor(host, scope, reviewed, &nonce).await,
-        Call::GitBranchDelete { branch } => {
-            branch_delete(host, scope, branch, reviewed, &nonce).await
+        Call::GitBranchDelete { branch, force } => {
+            branch_delete(host, scope, (branch, *force), reviewed, &nonce).await
         }
         _ => go(host, scope, call, &nonce).await,
     };
@@ -362,7 +366,7 @@ fn is_identity_write(change: &Change) -> bool {
 
 /// The checks before a branch delete, plan and run alike: the branch exists
 /// and is neither the current one, the base, nor checked out in any worktree.
-/// Returns the full id of its tip.
+/// A forced delete passes the same checks. Returns the full id of the tip.
 async fn branch_checks(opened: &Opened, name: &str) -> Result<String, &'static str> {
     let dir = &opened.repo.dir;
     let tip = exec(
@@ -410,41 +414,74 @@ async fn branch_checks(opened: &Opened, name: &str) -> Result<String, &'static s
     Ok(tip)
 }
 
-/// The ask of a branch delete: the name and the short tip. Nothing is
-/// deleted yet.
+/// How many commits only `name` holds (reachable from no other branch or
+/// remote branch): the ones a forced delete would lose. Needs no base.
+/// Zero means the plain delete does the work.
+async fn lost_commits(opened: &Opened, name: &str) -> Result<usize, &'static str> {
+    let argv = pure::lost_count_argv(&opened.repo.dir, name).map_err(GitError::reason)?;
+    let count = text_of(opened, argv, true).await;
+    match count.as_deref().and_then(pure::parse_count) {
+        Some(0) => Err(IS_MERGED),
+        Some(n) => Ok(n),
+        None => Err(FAILED),
+    }
+}
+
+/// The ask of a branch delete: the name and the tip, and for a forced one
+/// how many commits would be lost. Nothing is deleted yet.
 async fn plan_branch(
     host: &ToolHost,
     scope: &TurnScope,
     name: &str,
+    force: bool,
 ) -> Result<ApprovalAsk, &'static str> {
     let opened = open(host, scope).await?;
     let tip = branch_checks(&opened, name).await?;
+    let unmerged = match force {
+        true => Some(lost_commits(&opened, name).await?),
+        false => None,
+    };
     Ok(ApprovalAsk::GitBranchDelete {
         branch: name.to_owned(),
         commit: tip,
+        unmerged,
         worker: None,
     })
 }
 
 /// The approved delete: the checks again, and the branch must still be at the
 /// commit the user read. Git's refusal of an unmerged branch is reported and
-/// the branch kept: nothing is retried.
+/// the branch kept: nothing is retried with force.
 async fn branch_delete(
     host: &ToolHost,
     scope: &TurnScope,
-    name: &str,
+    (name, force): (&str, bool),
     reviewed: Option<ApprovalAsk>,
     nonce: &str,
 ) -> Result<(Outcome, ToolStatus, String), &'static str> {
-    let Some(ApprovalAsk::GitBranchDelete { branch, commit, .. }) = reviewed else {
+    let Some(ApprovalAsk::GitBranchDelete {
+        branch,
+        commit,
+        unmerged,
+        ..
+    }) = reviewed
+    else {
         return Err(COULD_NOT);
     };
+    // A forced delete without the count the user read, or a plain one with
+    // it, is not what was asked: nothing runs.
+    if force != unmerged.is_some() {
+        return Err(COULD_NOT);
+    }
     let opened = open(host, scope).await?;
     let tip = branch_checks(&opened, name).await?;
     if branch != name || commit != tip {
         return Err(BRANCH_MOVED);
     }
-    let argv = pure::branch_delete_argv(&opened.repo.dir, name).map_err(GitError::reason)?;
+    if force && lost_commits(&opened, name).await.ok() != unmerged {
+        return Err(BRANCH_MOVED);
+    }
+    let argv = pure::branch_delete_argv(&opened.repo.dir, name, force).map_err(GitError::reason)?;
     let ran = exec(&opened, argv, false).await?;
     let ended = &ran.done.ended;
     let ok = ended.exit == Some(0) && !ended.timed_out;
@@ -463,7 +500,8 @@ async fn branch_delete(
         ));
     }
     let reason = pure::reason_line(&raw);
-    let text = format!("{FAILED}: {reason}\n{KEPT}\n{body}");
+    let hint = if force { "" } else { FORCE_HINT };
+    let text = format!("{FAILED}: {reason}\n{KEPT}; {hint}\n{body}");
     let summary = format!("not deleted: {reason}");
     Ok(finish(
         &opened,

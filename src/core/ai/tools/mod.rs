@@ -205,10 +205,12 @@ pub enum Call {
     /// Rewrites the author of HEAD with the repo identity (`commit --amend
     /// --reset-author --no-edit`). It names no revision: only HEAD.
     GitCommitReauthor,
-    /// Deletes one local branch with `git branch -d` (#979). `branch` is the
-    /// model's text; the host validates it before it asks.
+    /// Deletes one local branch: `git branch -d`, or `-D` only when `force`
+    /// is set, which the user approves in a question of its own (#979).
+    /// `branch` is the model's text; the host validates it before it asks.
     GitBranchDelete {
         branch: String,
+        force: bool,
     },
     /// A tool of a user MCP server. It is always a write tool: every call
     /// needs the user's `y`. `name` is the qualified name the model used;
@@ -315,9 +317,10 @@ impl std::fmt::Debug for Call {
                 .field("email_len", &email.len())
                 .finish(),
             Call::GitCommitReauthor => f.write_str("GitCommitReauthor"),
-            Call::GitBranchDelete { branch } => f
+            Call::GitBranchDelete { branch, force } => f
                 .debug_struct("GitBranchDelete")
                 .field("branch_len", &branch.len())
+                .field("force", force)
                 .finish(),
             Call::External {
                 name,
@@ -421,7 +424,10 @@ impl Call {
                 name: f(name),
                 email: f(email),
             },
-            Call::GitBranchDelete { branch } => Call::GitBranchDelete { branch: f(branch) },
+            Call::GitBranchDelete { branch, force } => Call::GitBranchDelete {
+                branch: f(branch),
+                force,
+            },
             Call::External {
                 name,
                 server,
@@ -569,7 +575,9 @@ impl Call {
             Call::GitCommit { message } => Cow::Borrowed(message),
             Call::GitIdentitySet { name, email } => Cow::Owned(format!("{name} <{email}>")),
             Call::GitCommitReauthor => Cow::Borrowed("HEAD"),
-            Call::GitBranchDelete { branch } => Cow::Borrowed(branch),
+            Call::GitBranchDelete { branch, force } => {
+                Cow::Owned(format!("{branch}{}", if *force { " (force)" } else { "" }))
+            }
             Call::NeedsSpecification { what } => Cow::Borrowed(what),
             Call::Glob { pattern, dir } | Call::Grep { pattern, dir } => match dir {
                 Some(dir) => Cow::Owned(format!("{pattern} in {dir}")),
@@ -990,17 +998,25 @@ const BUILT_INS: [ToolDef; 34] = [
     },
     ToolDef {
         name: "git_branch_delete",
-        description: "Delete one local branch of the repository at the root, with git branch -d (never -D, never a remote). `branch` is the plain branch name. Refused for the current branch, a base branch (origin/HEAD, init.defaultBranch, the main checkout's, main, master, develop, trunk), a branch checked out in any worktree and a name that does not exist; git itself refuses a branch that is not merged into its upstream, or into HEAD when it has none (a squash-merged one is not), and it is then kept and its reason comes back. The user approves every delete and sees the branch and its commit.",
+        description: "Delete one local branch of the repository at the root (never a remote). `branch` is the plain branch name. By default it runs git branch -d, which git refuses for a branch that is not merged into its upstream, or into HEAD when it has none (a squash-merged one is not): the branch is then kept and git's reason comes back. Only then may you call it again with force: true (git branch -D), and the user is asked in a separate question that says the branch is not merged and how many commits only that branch holds would be lost; never force without the user's wish. Refused even with force: the current branch, a base branch (origin/HEAD, init.defaultBranch, the main checkout's, main, master, develop, trunk), a branch checked out in any worktree and a name that does not exist. The user approves every delete and sees the branch and its commit.",
         access: Access::Write,
         family: Family::GitBranch,
-        args: &[ArgDef {
-            name: "branch",
-            kind: ArgKind::Str {
-                max: git::MAX_BRANCH_BYTES,
+        args: &[
+            ArgDef {
+                name: "branch",
+                kind: ArgKind::Str {
+                    max: git::MAX_BRANCH_BYTES,
+                },
+                required: true,
+                gate: None,
             },
-            required: true,
-            gate: None,
-        }],
+            ArgDef {
+                name: "force",
+                kind: ArgKind::Bool,
+                required: false,
+                gate: None,
+            },
+        ],
     },
     // The GitHub reads: `gh` on the host, the repository is always `origin`.
     ToolDef {
@@ -1399,7 +1415,10 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
         }),
         "git_commit" => Ok(Call::GitCommit { message: text }),
         "git_commit_reauthor" => Ok(Call::GitCommitReauthor),
-        "git_branch_delete" => Ok(Call::GitBranchDelete { branch: text }),
+        "git_branch_delete" => Ok(Call::GitBranchDelete {
+            branch: text,
+            force: matches!(parsed.get("force"), Some(ArgValue::Bool(true))),
+        }),
         "git_identity_set" => Ok(Call::GitIdentitySet {
             name: text,
             email: field("email"),
@@ -2763,7 +2782,16 @@ mod tests {
         assert_eq!(
             call,
             Call::GitBranchDelete {
-                branch: "feat/x".into()
+                branch: "feat/x".into(),
+                force: false
+            }
+        );
+        let forced = parse(json!({"branch": "feat/x", "force": true})).unwrap();
+        assert_eq!(
+            forced,
+            Call::GitBranchDelete {
+                branch: "feat/x".into(),
+                force: true
             }
         );
         assert!(call.is_git_branch() && call.uses_git());
@@ -2774,7 +2802,7 @@ mod tests {
         );
         assert_eq!(parse(json!({})), Err(ToolError::MissingArgument));
         for extra in [
-            json!({"branch": "a", "force": true}),
+            json!({"branch": "a", "all": true}),
             json!({"branch": "a", "remote": "origin"}),
         ] {
             assert_eq!(parse(extra), Err(ToolError::ExtraArgument));
