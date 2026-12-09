@@ -3564,26 +3564,24 @@ impl App {
         effects
     }
 
-    /// Why a split the layout refused did nothing: the size of the pane, the
-    /// minimum the split needs, and what to do (a refused key is never silent).
+    /// Why a split the layout refused did nothing: the size of the pane and the
+    /// minimum the split needs (a refused key is never silent). Short, with the
+    /// numbers first, so the statusline does not clip them.
     fn too_small_notice(&self, axis: Axis, kind: &NewPane, target: PaneId) -> String {
-        let (word, unit, fix, need) = match axis {
-            Axis::X => ("narrow", "columns", "widen it", 2 * MIN_PANE.1 + 1),
-            Axis::Y => ("short", "rows", "make it taller", 2 * MIN_PANE.0 + 1),
+        let (word, unit, need) = match axis {
+            Axis::X => ("narrow", "cols", 2 * MIN_PANE.1 + 1),
+            Axis::Y => ("short", "rows", 2 * MIN_PANE.0 + 1),
         };
         let have = tile(&self.tab().tree, self.screen.body)
             .panes
             .iter()
             .find(|(id, _)| *id == target)
             .map_or(0, |(_, r)| if axis == Axis::X { r.width } else { r.height });
-        let (what, article) = match kind {
-            NewPane::Chat(_) => ("chat", "a chat"),
-            _ => ("split", "a split"),
+        let what = match kind {
+            NewPane::Chat(_) => "chat",
+            NewPane::Shell | NewPane::Update { .. } | NewPane::Connector => "split",
         };
-        format!(
-            "{what}: this pane is too {word} ({have} {unit}; {article} needs {need}) \
-             · {fix} or split another way"
-        )
+        format!("{what}: pane too {word} ({have} {unit}, needs {need})")
     }
 
     fn new_state(&self, kind: NewPane, size: PaneSize) -> PaneState {

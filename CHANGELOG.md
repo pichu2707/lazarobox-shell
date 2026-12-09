@@ -12,7 +12,7 @@ baseline.
 
 ### Fixed
 
-- **`Ctrl+Space` `c` in a very narrow pane no longer does nothing in silence.** A chat (and a split) needs a pane of at least 21 columns (a split below needs 5 rows); in a smaller one the key opened nothing and showed nothing. It now shows a notice with the size of the pane, what it needs and what to do: `chat: this pane is too narrow (20 columns; a chat needs 21) · widen it or split another way`. Splits right and below say the same for their own minimum.
+- **`Ctrl+Space` `c` in a very narrow pane no longer does nothing in silence.** A chat (and a split) needs a pane of at least 21 columns (a split below needs 5 rows); in a smaller one the key opened nothing and showed nothing. It now shows a short notice with the size of the pane and what it needs: `chat: pane too narrow (20 cols, needs 21)`. Splits right and below say the same for their own minimum: `split: pane too narrow (… cols, needs 21)` and `split: pane too short (4 rows, needs 5)`.
 
 ## [1.54.0] - 2026-12-09
 

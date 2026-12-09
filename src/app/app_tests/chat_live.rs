@@ -205,11 +205,27 @@ fn opening_a_chat_in_a_narrow_pane_says_why_and_what_to_do() {
     assert!(!effects.contains(&Effect::DetectEngines), "{effects:?}");
     assert_eq!(
         a.notice(),
-        Some(
-            "chat: this pane is too narrow (20 columns; a chat needs 21) \
-             · widen it or split another way"
-        )
+        Some("chat: pane too narrow (20 cols, needs 21)")
     );
+}
+
+#[test]
+fn a_split_right_in_a_narrow_pane_says_the_columns() {
+    let mut a = launched(20, 10);
+    press(&mut a, "wv");
+    assert_eq!(a.tiling().panes.len(), 1);
+    assert_eq!(
+        a.notice(),
+        Some("split: pane too narrow (20 cols, needs 21)")
+    );
+}
+
+#[test]
+fn a_split_below_in_a_short_pane_says_the_rows() {
+    let mut a = launched(80, 5);
+    press(&mut a, "wh");
+    assert_eq!(a.tiling().panes.len(), 1);
+    assert_eq!(a.notice(), Some("split: pane too short (4 rows, needs 5)"));
 }
 
 #[test]
