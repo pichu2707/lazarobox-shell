@@ -2,4 +2,4 @@
 source: src/ui/components/task_board.rs
 expression: text
 ---
-9 tasks · 0 agents · 0 live · n new · r rename · Esc close
+9 tasks · 0 agents · 0 live · a agent · Esc close

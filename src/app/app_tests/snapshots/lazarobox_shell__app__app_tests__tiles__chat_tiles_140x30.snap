@@ -30,5 +30,5 @@ no tasks · n creates one                ┌ · idle  t1 p2 ──────�
                                         │                                                ││                                                │
                                         │idle · 0s ago                                   ││idle · 0s ago                                   │
                                         └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
-0 tasks · 5 agents · 5 live · n new · r rename · m move · d delete · s worktree · a agent · x stop · Tab tiles · Esc close         supervise
+0 tasks · 5 agents · 5 live · a agent · Tab tiles · n new · r rename · m move · d delete · s worktree · x stop · Esc close         supervise
  ◐ TASKS                                                                                                              ollama › llama3:8b

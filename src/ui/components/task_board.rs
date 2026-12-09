@@ -39,14 +39,14 @@ use crate::{
 
 /// The footer's keys while the task column has the focus, `Esc close` apart.
 const KEYS_COLUMN: [&str; 8] = [
+    "a agent",
+    "Tab tiles",
     "n new",
     "r rename",
     "m move",
     "d delete",
     "s worktree",
-    "a agent",
     "x stop",
-    "Tab tiles",
 ];
 /// The same while the tiles have it.
 const KEYS_TILES: [&str; 4] = ["i type", "y approve", "n deny", "Enter go"];
@@ -783,8 +783,8 @@ mod tests {
     fn footer_keys_name_the_edit_keys() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].contains("n new")
-                && rows[22].contains("d delete")
+            rows[22].contains("a agent")
+                && rows[22].contains("Tab tiles")
                 && rows[22].contains("Esc close"),
             "{:?}",
             rows[22]
@@ -1162,7 +1162,7 @@ mod tests {
         };
         let full = footer_text(totals, 4, false, 150);
         assert!(
-            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · n new"),
+            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · a agent"),
             "{full:?}"
         );
         assert!(full.ends_with("supervise"), "{full:?}");
@@ -1186,7 +1186,7 @@ mod tests {
             "{at80:?}"
         );
         let at60 = footer_text(totals, 4, false, 60);
-        assert!(at60.ends_with("n new · Esc close"), "{at60:?}");
+        assert!(at60.ends_with("1 waiting · Esc close"), "{at60:?}");
         assert_eq!(
             footer_text(totals, 4, false, 30),
             "4 tasks · 4 agents · 1 waiting"
