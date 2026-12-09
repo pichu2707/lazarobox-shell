@@ -378,7 +378,7 @@ fn r_empty(at: usize) -> Range<usize> {
 /// A character the composer accepts: not a control or format character,
 /// except the ZWJ, which glues emoji sequences together. The variation
 /// selectors (U+FE0E, U+FE0F) are not format characters and pass already.
-fn is_text(c: char) -> bool {
+pub(crate) fn is_text(c: char) -> bool {
     c == '\u{200d}' || (!c.is_control() && !is_format(c))
 }
 
