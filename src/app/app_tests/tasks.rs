@@ -2927,3 +2927,21 @@ fn the_quiet_check_keeps_the_notice_on_screen() {
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     assert_eq!(a.notice(), Some("tasks: something earlier"));
 }
+
+#[test]
+fn a_cleanup_answer_is_never_dropped_silently() {
+    use crate::core::tasks::cleanup::{Reason, Verdict as Clearance};
+    let mut a = open(&["a"]);
+    let why = vec![Reason::Locked, Reason::Untracked];
+    a.update(AppEvent::TaskGit(TaskGitReply::Cleaned {
+        seq: 9,
+        id: TaskId(1),
+        verdict: Clearance::Refuse(why),
+        done: None,
+    }));
+    let line = a.notice().unwrap();
+    assert!(
+        line.contains("#1") && line.contains("locked, untracked files"),
+        "{line}"
+    );
+}
