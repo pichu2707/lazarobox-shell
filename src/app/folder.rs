@@ -455,6 +455,7 @@ impl App {
         self.cd_requests.remove(&id);
         self.follow_folders.remove(&id);
         self.opening.remove(&id);
+        self.drop_task_pane(id);
         self.outside_open.remove(&id);
         self.forget_github_repo(id);
         self.github_hinted.retain(|(pane, _)| *pane != id);

@@ -3,7 +3,7 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 0 agents · 0 live
-#2 doing ⎇ Move the cache… no agents
+#2 doing ⎇ Move the cache… no agent launched for a task · a launches one
   no live agent
 #4 review ⎇ Review the pa…
   no live agent

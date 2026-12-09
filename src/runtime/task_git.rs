@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::workspace;
+use super::{ai_detect::find_on_path, workspace};
 use crate::core::tasks::{
     TaskId,
     launch::{
@@ -42,10 +42,12 @@ const GIT_ENV: [&str; 10] = [
 /// The runtime's handle on the git work.
 pub struct TaskGit {
     replies: tokio::sync::mpsc::Sender<TaskGitReply>,
+    /// The `PATH` the terminal agents are looked up on.
+    path: OsString,
 }
 
-pub fn spawn(replies: tokio::sync::mpsc::Sender<TaskGitReply>) -> TaskGit {
-    TaskGit { replies }
+pub fn spawn(replies: tokio::sync::mpsc::Sender<TaskGitReply>, path: OsString) -> TaskGit {
+    TaskGit { replies, path }
 }
 
 impl TaskGit {
@@ -54,10 +56,19 @@ impl TaskGit {
     pub fn send(&self, cmd: TaskGitCmd) {
         let seq = seq_of(&cmd);
         let replies = self.replies.clone();
+        let path = self.path.clone();
         let started = std::thread::Builder::new()
             .name("task-git".to_owned())
             .spawn(move || {
-                let reply = catch_unwind(AssertUnwindSafe(|| handle(&Git::default(), cmd)));
+                let reply = catch_unwind(AssertUnwindSafe(|| {
+                    handle(
+                        &Git {
+                            path,
+                            ..Git::default()
+                        },
+                        cmd,
+                    )
+                }));
                 let reply = reply.unwrap_or_else(|_| failed(seq, "an internal error stopped git"));
                 let _ = replies.blocking_send(reply);
             });
@@ -77,6 +88,7 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
 fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
+        TaskGitCmd::Agents => 0,
     }
 }
 
@@ -92,6 +104,7 @@ struct Git {
     prog: OsString,
     query: Duration,
     add: Duration,
+    path: OsString,
 }
 
 impl Default for Git {
@@ -100,6 +113,7 @@ impl Default for Git {
             prog: OsString::from("git"),
             query: Duration::from_secs(10),
             add: Duration::from_secs(120),
+            path: OsString::new(),
         }
     }
 }
@@ -114,6 +128,12 @@ enum Fail {
 
 fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
     match cmd {
+        TaskGitCmd::Agents => TaskGitReply::Agents {
+            found: (launch::TERMINAL_AGENTS.into_iter())
+                .filter(|name| find_on_path(name, &git.path).is_some())
+                .map(str::to_owned)
+                .collect(),
+        },
         TaskGitCmd::Sizes { seq, paths } => TaskGitReply::Sizes {
             seq,
             sizes: sizes_of(&paths, Instant::now() + SIZE_CAP),
@@ -596,6 +616,7 @@ mod tests {
             prog: prog.into_os_string(),
             query: Duration::from_secs(query),
             add: Duration::from_secs(add),
+            path: OsString::new(),
         }
     }
 
@@ -685,5 +706,21 @@ mod tests {
         assert_eq!(seq, 9);
         assert!(matches!(sizes[0], (ref p, Size::Bytes(_)) if *p == path));
         assert_eq!(sizes[1], ("rel/../x".to_owned(), Size::Unknown));
+    }
+
+    #[test]
+    fn agents_are_the_terminal_programs_found_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["codex", "opencode", "vim"] {
+            crate::runtime::test_script::write_executable(&dir.path().join(name), "#!/bin/sh\n");
+        }
+        let git = Git {
+            path: dir.path().as_os_str().to_owned(),
+            ..Git::default()
+        };
+        let TaskGitReply::Agents { found } = handle(&git, TaskGitCmd::Agents) else {
+            panic!("not the agents");
+        };
+        assert_eq!(found, ["codex", "opencode"]);
     }
 }

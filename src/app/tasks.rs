@@ -18,6 +18,7 @@ use crate::core::tasks::{
 use std::cell::RefCell;
 
 mod launch;
+pub(crate) use launch::Opening;
 
 /// What a refused or unbound key says.
 const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, Enter jumps, Up/Down select, Esc closes";
@@ -66,6 +67,9 @@ enum Mode {
     Delete(TaskId),
     /// The confirmation of a worktree for this task, with the disk it adds to.
     Start(TaskId),
+    /// The confirmation of forgetting the recorded worktree of this task, whose
+    /// folder is gone.
+    Forget(TaskId),
     /// The picker of the agent to launch for this task, and the row it is on.
     Pick(TaskId, usize),
 }
@@ -200,8 +204,16 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Pick(id, at) => {
+                let line = crate::core::tasks::launch::pick_line(*id, *at, &self.detected, width);
+                return Some((line, None));
+            }
+            Mode::Forget(id) => {
+                let tree = self
+                    .store()
+                    .and_then(|s| s.tasks.iter().find(|t| t.id == *id));
+                let tree = tree.and_then(|t| t.worktree.as_deref()).unwrap_or_default();
                 return Some((
-                    crate::core::tasks::launch::pick_line(*id, *at, &self.detected),
+                    format!("#{}'s worktree {tree} is gone; y forgets it", id.0),
                     None,
                 ));
             }
@@ -329,8 +341,7 @@ impl App {
         };
         self.board_seq += 1;
         let cwd = cwd.to_string_lossy().into_owned();
-        let mut board = Board::loading(self.board_seq, cwd.clone());
-        board.detected.clone_from(&self.terminal_agents);
+        let board = Board::loading(self.board_seq, cwd.clone());
         self.tasks = Some(board);
         self.input = InputMode::Tasks;
         self.dirty = true;
@@ -384,6 +395,9 @@ impl App {
         let after = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
+        let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
+            .then(|| self.marking.take())
+            .flatten();
         // A load answers the board that asked; a late one changes nothing.
         let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
@@ -432,7 +446,22 @@ impl App {
         };
         // A save that did not happen leaves a worktree nobody recorded.
         let lost = matches!(reply, TasksReply::Conflict(_) | TasksReply::Failed(_));
-        let line = if lost { unrecorded.or(line) } else { line };
+        let disk = if matches!(reply, TasksReply::Conflict(_)) {
+            " (the file changed on disk)"
+        } else {
+            ""
+        };
+        let unmarked = unmarked.map(|id| {
+            format!(
+                "tasks: the agent opened but #{} was not marked doing{disk}",
+                id.0
+            )
+        });
+        let line = if lost {
+            unrecorded.or(unmarked).or(line)
+        } else {
+            line
+        };
         if line.is_some() {
             self.notice = line;
         }
@@ -476,6 +505,12 @@ impl App {
                 }
                 Vec::new()
             }
+            TaskGitReply::Agents { found } => {
+                if let Some(board) = self.tasks.as_mut() {
+                    board.detected.clone_from(found);
+                }
+                Vec::new()
+            }
             TaskGitReply::Failed { seq, reason } => {
                 // Only the failure of the creation this board waits for ends it.
                 if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
@@ -493,9 +528,11 @@ impl App {
                 base,
                 start,
             } => {
-                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
-                    board.creating = None;
-                }
+                let board = self.tasks.as_mut().filter(|b| b.seq == *seq);
+                let after = board.and_then(|b| {
+                    b.creating = None;
+                    b.after.take()
+                });
                 let (b, p) = (branch.clone(), path.clone());
                 let (base, start) = (base.clone(), start.clone());
                 let has = self.tasks.as_ref().is_some_and(|board| {
@@ -504,6 +541,7 @@ impl App {
                         .iter()
                         .any(|t| t.id == *id && t.worktree.is_some())
                 });
+                self.gone_trees.remove(path);
                 if has {
                     self.notice = Some(format!(
                         "tasks: #{} already has a worktree; {path} was not recorded",
@@ -525,6 +563,7 @@ impl App {
                     self.notice = Some(format!("tasks: created {branch}"));
                     if let Some(board) = self.tasks.as_mut() {
                         board.recording = Some(lost);
+                        board.after = after;
                     }
                     effects.extend(self.measure(Some(path.clone())));
                 }
@@ -555,6 +594,7 @@ impl App {
             Mode::Move(id) => self.on_move_key(id, key, held),
             Mode::Delete(id) => self.on_delete_key(id, key, held),
             Mode::Start(id) => self.on_start_key(id, key, held),
+            Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
         }
     }
@@ -571,7 +611,7 @@ impl App {
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
             KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a')) if plain && !held => {
-                self.begin(c)
+                return self.begin(c);
             }
             KeyCode::Enter if plain && !held => self.jump_to_task(),
             KeyCode::Enter if plain => {}
@@ -582,9 +622,14 @@ impl App {
     }
     /// `n`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
-    fn begin(&mut self, key: char) {
+    fn begin(&mut self, key: char) -> Vec<Effect> {
         let Some(board) = self.tasks.as_ref() else {
-            return;
+            return Vec::new();
+        };
+        let gone = |t: &Task| {
+            t.worktree
+                .as_ref()
+                .is_some_and(|w| self.gone_trees.contains(w))
         };
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
@@ -594,22 +639,32 @@ impl App {
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
             (_, None) if key != 'n' => Some(NONE_SELECTED),
-            (_, Some(t)) if key == 'd' && t.worktree.is_some() => Some(HAS_WORKTREE),
-            (_, Some(t)) if key == 's' && t.worktree.is_some() => Some(HAS_ONE),
+            (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
+            (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             _ => None,
         };
         let mode = match (key, task) {
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
             ('d', Some(t)) => Mode::Delete(t.id),
+            ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
             ('a', Some(t)) => Mode::Pick(t.id, 0),
             _ => Mode::Field(Edit::Create, Field::new(""), true),
         };
+        let mut effects = Vec::new();
+        if matches!(mode, Mode::Pick(..)) {
+            effects.push(Effect::TaskGit(TaskGitCmd::Agents));
+        }
         match (refusal, self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
             (None, Some(board)) => board.mode = mode,
             _ => {}
+        }
+        if refusal.is_some() {
+            Vec::new()
+        } else {
+            effects
         }
     }
 
@@ -710,13 +765,30 @@ impl App {
             self.notice = Some(KEPT.to_owned());
             return Vec::new();
         }
-        self.save_with(|store, _| {
+        let gone = self.gone_trees.clone();
+        self.save_with(move |store, _| {
             let at = store.tasks.iter().position(|t| t.id == id).ok_or(GONE)?;
-            if store.tasks[at].worktree.is_some() {
+            if (store.tasks[at].worktree.as_ref()).is_some_and(|w| !gone.contains(w)) {
                 return Err(HAS_WORKTREE);
             }
             store.tasks.remove(at);
             Ok(None)
+        })
+    }
+
+    /// Only `y` forgets the record of a worktree whose folder is gone.
+    fn on_forget_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Forget(id));
+        }
+        if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
+            self.notice = Some(KEPT.to_owned());
+            return Vec::new();
+        }
+        self.change(id, |task| {
+            (task.branch, task.worktree, task.base) = (None, None, None);
+            task.extra.remove("start");
+            Ok(())
         })
     }
 
@@ -772,12 +844,20 @@ impl App {
         id: TaskId,
         edit: impl FnOnce(&mut Task) -> Result<(), &'static str>,
     ) -> Vec<Effect> {
-        self.save_with(move |store, now| {
+        self.save_with(Self::task_edit(id, edit))
+    }
+
+    /// The store edit that changes task `id`.
+    fn task_edit(
+        id: TaskId,
+        edit: impl FnOnce(&mut Task) -> Result<(), &'static str>,
+    ) -> impl FnOnce(&mut Store, i64) -> Result<Option<TaskId>, &'static str> {
+        move |store, now| {
             let task = store.tasks.iter_mut().find(|t| t.id == id).ok_or(GONE)?;
             edit(task)?;
             task.updated = now;
             Ok(Some(id))
-        })
+        }
     }
 
     /// Applies `edit` to a copy of the store and sends it to be saved at the
@@ -788,19 +868,32 @@ impl App {
         &mut self,
         edit: impl FnOnce(&mut Store, i64) -> Result<Option<TaskId>, &'static str>,
     ) -> Vec<Effect> {
-        let (now, pane) = ((self.wall)(), self.tab().focus);
-        let Some(board) = self.tasks.as_mut() else {
+        let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
         let cwd = board.cwd.clone();
-        let Some(mut store) = board.store().cloned() else {
+        let Some(store) = board.store().cloned() else {
             self.notice = Some(READING.to_owned());
             return Vec::new();
         };
+        self.save_in(cwd, store, edit)
+    }
+
+    /// Sends `store` edited by `edit` to be saved in the repo of `cwd`, at the
+    /// `rev` it was read at; the board, if open, waits for the answer.
+    fn save_in(
+        &mut self,
+        cwd: String,
+        mut store: Store,
+        edit: impl FnOnce(&mut Store, i64) -> Result<Option<TaskId>, &'static str>,
+    ) -> Vec<Effect> {
+        let (now, pane) = ((self.wall)(), self.tab().focus);
         match edit(&mut store, now) {
             Ok(focus) => {
-                board.saving = true;
-                board.focus = focus;
+                if let Some(board) = self.tasks.as_mut() {
+                    board.saving = true;
+                    board.focus = focus;
+                }
                 vec![Effect::LocalMemory(LocalCmd::TasksSave {
                     pane,
                     cwd,

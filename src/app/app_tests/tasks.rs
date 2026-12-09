@@ -1243,17 +1243,20 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
 
 use crate::core::ai::chat::folder::{Probed, Purpose, Refusal, Verdict};
 
-const TREE: &str = "/srv/app-task-1";
+const TREE: &str = "/launch-task-1-a";
 
 /// A board of two tasks: #1 has a worktree, #2 none; `claude` and `codex` are
 /// on the PATH.
 fn launchable() -> App {
     let mut store = store(&["a", "b"]);
     store.tasks[0].worktree = Some(TREE.to_owned());
-    let mut a = launched(80, 25).with_terminal_agents(&["claude", "codex"]);
-    press(&mut a, "B");
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
-    a.take_dirty();
+    found(launchable_with(store), &["claude", "codex"])
+}
+
+/// What the git thread answers to the detection of the terminal agents.
+fn found(mut a: App, names: &[&str]) -> App {
+    let found = names.iter().map(|n| (*n).to_owned()).collect();
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
     a
 }
 
@@ -1316,12 +1319,12 @@ fn picker_lists_chat_and_detected() {
     let line = prompt(&a).unwrap();
     assert!(line.starts_with("agent for #1: [chat]"), "{line}");
     assert!(line.contains("claude · codex"), "{line}");
-    assert!(line.contains("gemini (n/a)") && line.contains("opencode (n/a)"));
+    assert!(line.contains("gemini ✗") && line.contains("opencode ✗"));
     // Down stops at the last row.
     for _ in 0..9 {
         a.update_settled(key('j'));
     }
-    assert!(prompt(&a).is_some_and(|p| p.contains("[opencode (n/a)]")));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[opencode ✗]")));
 }
 
 #[test]
@@ -1411,7 +1414,7 @@ fn first_launch_creates_worktree_and_tab() {
         seq: 1,
         id: TaskId(2),
         branch: "task/2-b".to_owned(),
-        path: "/srv/app-task-2-b".to_owned(),
+        path: "/launch-task-2-b".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc".to_owned(),
     };
@@ -1429,7 +1432,7 @@ fn first_launch_creates_worktree_and_tab() {
     assert_eq!(a.tab_count(), 2, "a tab for the task");
     assert_eq!(
         probe_effects(&effects).first().map(|p| p.0.clone()),
-        Some(PathBuf::from("/srv/app-task-2-b"))
+        Some(PathBuf::from("/launch-task-2-b"))
     );
 }
 
@@ -1639,4 +1642,332 @@ fn edits_wait_while_a_launch_lands() {
         "{:?}",
         a.notice()
     );
+}
+
+// ---- S3a review fixes ----
+
+/// A board of `store`, with `claude` on the PATH.
+fn launchable_with(store: Store) -> App {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    a.take_dirty();
+    found(a, &["claude"])
+}
+
+/// A board whose task #1 records `path` as its worktree.
+fn recorded(path: &str) -> App {
+    let mut store = store(&["a"]);
+    store.tasks[0].worktree = Some(path.to_owned());
+    launchable_with(store)
+}
+
+fn probe_result(a: &mut App, pane: PaneId, result: Result<Probed, Refusal>) -> Vec<Effect> {
+    let purpose = Purpose::Open;
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose,
+        result,
+    })
+}
+
+fn probed_at(path: &str) -> Result<Probed, Refusal> {
+    Ok(Probed {
+        path: path.into(),
+        verdict: Verdict::Concrete,
+        drive: false,
+    })
+}
+
+#[test]
+fn a_recorded_path_outside_the_repo_row_never_opens_a_chat() {
+    for path in [
+        "/home/me/other",
+        "/launch-task-9-x",
+        "/launch-task-1-a/../x",
+        "/launch",
+        "relative-task-1",
+    ] {
+        let mut a = recorded(path);
+        let effects = choose_chat(&mut a);
+        assert!(probe_effects(&effects).is_empty(), "{path}: {effects:?}");
+        assert_eq!(a.tab_count(), 1, "{path}");
+        let notice = a.notice().unwrap_or_default();
+        assert!(
+            notice.contains("#1's worktree") && notice.contains("is not beside this repo"),
+            "{path}: {notice}"
+        );
+        assert!(notice.contains(".lzr/tasks.json"), "{notice}");
+    }
+}
+
+#[test]
+fn a_symlinked_worktree_is_refused_when_the_probe_resolves_elsewhere() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let effects = probe_result(&mut a, pane, probed_at("/home/me/elsewhere"));
+    assert!(saves(&effects).is_empty());
+    assert!(a.pane(pane).is_none());
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("is not beside this repo")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn the_picker_line_fits_and_shows_the_selected_option() {
+    let mut big = store(&["a"]);
+    big.tasks[0].id = TaskId(123);
+    for width in [40, 80] {
+        let mut a = launchable_with(big.clone());
+        a.update_settled(key('a'));
+        for row in 0..5 {
+            let (line, _) = a.board().unwrap().prompt(width).unwrap();
+            assert!(line.chars().count() <= width, "{width}: {line}");
+            let names = ["chat", "claude", "codex", "gemini", "opencode"];
+            assert!(
+                line.contains(&format!("[{}", names[row])),
+                "{width} row {row}: {line}"
+            );
+            assert!(line.contains(']'), "{line}");
+            a.update_settled(key('j'));
+        }
+        let (line, _) = a.board().unwrap().prompt(width).unwrap();
+        assert!(line.starts_with("agent for #123: "), "{line}");
+    }
+    let mut a = launchable_with(big);
+    a.update_settled(key('a'));
+    a.update_settled(key('j'));
+    let (line, _) = a.board().unwrap().prompt(30).unwrap();
+    assert!(line.contains('…'), "a cut side shows a mark: {line}");
+    assert!(!line.contains("(n/a)"), "{line}");
+}
+
+#[test]
+fn jump_is_refused_while_a_launch_lands() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    at(&mut a, 9_000, enter());
+    assert!(
+        a.notice().is_some_and(|n| n.contains("launching")),
+        "{:?}",
+        a.notice()
+    );
+    assert_eq!(a.input(), InputMode::Tasks);
+}
+
+#[test]
+fn closing_the_board_while_launching_still_marks_the_task_doing() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(sent.tasks[0].state, TaskState::Doing);
+    assert_eq!(sent.tasks[0].launches.len(), 1);
+    assert_eq!(sent.rev, 7, "the CAS rev the launch started from");
+}
+
+#[test]
+fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let mut disk = sent;
+    disk.rev += 3;
+    disk.tasks[0].launches.clear();
+    disk.tasks[0].state = TaskState::Todo;
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        notice.contains("the agent opened but #1 was not marked doing")
+            && notice.contains("the file changed on disk"),
+        "{notice}"
+    );
+    // The board shows the file again; another launch is allowed and says the
+    // task already has a live chat.
+    press(&mut a, "B");
+    a.update(answer(
+        3,
+        PaneId::FIRST,
+        TasksReply::Loaded(launched_store()),
+    ));
+    let effects = choose_chat_at(&mut a, 20_000);
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("#1 already has a live chat; opening another")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+/// A board where `a`, Enter, `y` waits on git for task #2's worktree.
+fn creating_for_two() -> App {
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    a.update_settled(key('a'));
+    a.update_settled(enter());
+    a.update_settled(key('y'));
+    a
+}
+
+fn two_added() -> AppEvent {
+    AppEvent::TaskGit(TaskGitReply::Added {
+        seq: 1,
+        id: TaskId(2),
+        branch: "task/2-b".to_owned(),
+        path: "/launch-task-2-b".to_owned(),
+        base: "origin/main".to_owned(),
+        start: "abc".to_owned(),
+    })
+}
+
+fn saved_with_tree_for_two() -> AppEvent {
+    let mut disk = store(&["a", "b"]);
+    disk.tasks[1].worktree = Some("/launch-task-2-b".to_owned());
+    disk.rev = 9;
+    answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: disk,
+            gitignore: None,
+        },
+    )
+}
+
+#[test]
+fn an_added_that_is_not_recorded_forgets_the_launch_that_waited() {
+    // The task already has a worktree when git answers.
+    let mut a = creating_for_two();
+    let mut has = store(&["a", "b"]);
+    has.tasks[1].worktree = Some("/launch-task-2-b".to_owned());
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(has)));
+    a.update(two_added());
+    let effects = a.update(saved_with_tree_for_two());
+    assert!(probe_effects(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.tab_count(), 1);
+    // The task is gone when git answers: nothing can be recorded.
+    let mut a = creating_for_two();
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
+    a.update(two_added());
+    let effects = a.update(saved_with_tree_for_two());
+    assert!(probe_effects(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.tab_count(), 1);
+}
+
+#[test]
+fn a_refused_folder_names_the_reason() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probe_result(&mut a, pane, Err(Refusal::NotFound));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("folder not found")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+/// A board whose task #1 has a worktree its chat found gone.
+fn with_gone_tree() -> App {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probe_result(&mut a, pane, Err(Refusal::NotFound));
+    a
+}
+
+#[test]
+fn a_gone_worktree_can_be_forgotten_with_y_only() {
+    let mut a = with_gone_tree();
+    a.update_settled(key('s'));
+    assert_eq!(
+        prompt(&a).as_deref(),
+        Some("#1's worktree /launch-task-1-a is gone; y forgets it")
+    );
+    assert!(
+        a.update_settled(key('n')).is_empty(),
+        "any other key keeps it"
+    );
+    a.update_settled(key('s'));
+    let sent = the_save(&a.update_settled(key('y')));
+    let task = &sent.tasks[0];
+    assert_eq!(
+        (&task.worktree, &task.branch, &task.base),
+        (&None, &None, &None)
+    );
+    assert!(!task.extra.contains_key("start"));
+}
+
+#[test]
+fn a_task_whose_worktree_folder_is_gone_can_be_deleted() {
+    let mut a = with_gone_tree();
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert_eq!(sent.tasks.len(), 1);
+}
+
+#[test]
+fn an_existing_worktree_keeps_s_and_d_refused() {
+    let mut a = launchable();
+    a.update_settled(key('s'));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("already has a worktree"))
+    );
+    a.update_settled(key('d'));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("still has a worktree"))
+    );
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_closed_pane_drops_its_link_and_a_pending_launch() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    a.remove_pane(pane);
+    assert!(a.task_of(pane).is_none());
+    assert!(a.task_opening.is_empty());
+    assert!(a.task_links.is_empty());
+    // The probe never answers: the board is not stuck launching.
+    a.update_settled(key('n'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+}
+
+#[test]
+fn opening_the_picker_detects_the_agents_off_the_ui_thread() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
+    let effects = a.update_settled(key('a'));
+    assert_eq!(git_cmds(&effects), vec![TaskGitCmd::Agents]);
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("claude ✗"),
+        "none are known before the answer: {line}"
+    );
+    let found = vec!["claude".to_owned()];
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("claude") && !line.contains("claude ✗"),
+        "{line}"
+    );
+    assert!(line.contains("codex ✗"), "{line}");
+    // A refused `a` detects nothing.
+    a.update_settled(esc());
+    a.update_settled(esc());
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    assert!(a.update_settled(key('a')).is_empty());
 }

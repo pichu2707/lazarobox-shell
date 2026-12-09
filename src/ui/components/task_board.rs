@@ -39,7 +39,7 @@ const KEYS: &str = "n new r ren m mv d del s wt Esc close";
 /// The screen's name, last on the footer and the first piece to go.
 const MODE: &str = "supervise";
 const NO_TASKS: &str = "no tasks · n creates one";
-const NO_AGENTS: &str = "no agents";
+const NO_AGENTS: &str = "no agent launched for a task · a launches one";
 const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
@@ -700,6 +700,13 @@ mod tests {
             "{:?}",
             rows[1]
         );
+    }
+
+    #[test]
+    fn an_empty_grid_names_the_key_that_launches_an_agent() {
+        let rows = screen((140, 30), Some(sample()));
+        let want = "no agent launched for a task · a launches one";
+        assert!(rows.iter().any(|r| r.contains(want)), "{rows:?}");
     }
 
     #[test]

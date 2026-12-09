@@ -3,9 +3,10 @@
 //! and the jump back to it. A refusal is always a notice.
 
 use super::*;
+use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
 use crate::core::tasks::{
     Launch,
-    launch::{Link, TERMINAL_AGENTS},
+    launch::{Link, TERMINAL_AGENTS, beside},
 };
 
 pub(super) const LAUNCHING: &str = "tasks: an agent is launching; wait for it";
@@ -14,11 +15,47 @@ const LATER: &str =
     "tasks: terminal agents arrive in a later release; the lazarobox chat launches now";
 const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc closes";
 const NO_ROOM: &str = "tasks: no room to open the agent here";
-const REFUSED: &str = "tasks: the task folder was refused; no agent opened";
-const UNMARKED: &str = "tasks: the agent opened but the task was not marked doing";
+
+/// A chat opening for a task, with what marking the task needs once its
+/// folder is probed: the board may be closed by then.
+pub(crate) struct Opening {
+    task: TaskId,
+    path: PathBuf,
+    cwd: String,
+    store: Store,
+}
+
+fn not_beside(id: TaskId, path: &str) -> String {
+    format!(
+        "tasks: #{}'s worktree {path} is not beside this repo; fix it in .lzr/tasks.json",
+        id.0
+    )
+}
 
 /// The rows of the picker: the chat, then the terminal agents.
 const ROWS: usize = TERMINAL_AGENTS.len() + 1;
+
+impl Opening {
+    /// Why the probe of the folder does not accept it for this task's chat.
+    fn refusal(&self, result: &Result<Probed, Refusal>) -> Option<String> {
+        let why = match result {
+            Ok(p) => match p.verdict {
+                Verdict::Concrete if p.path == self.path => return None,
+                Verdict::Concrete => {
+                    return Some(not_beside(self.task, &self.path.to_string_lossy()));
+                }
+                Verdict::Home => "your home folder",
+                Verdict::AboveHome => "a folder above your home",
+                Verdict::Outside => "outside your home folder",
+                Verdict::BroadDrive => "a whole drive",
+            },
+            Err(refusal) => refusal.text(),
+        };
+        Some(format!(
+            "tasks: the task folder was refused ({why}); no agent opened"
+        ))
+    }
+}
 
 impl Board {
     /// Ends the wait of a launch: the chat to show once its task is saved.
@@ -75,7 +112,8 @@ impl App {
     fn choose(&mut self, id: TaskId, at: usize) -> Vec<Effect> {
         if at > 0 {
             let program = TERMINAL_AGENTS[at - 1];
-            let found = self.terminal_agents.iter().any(|f| f == program);
+            let found =
+                (self.tasks.as_ref()).is_some_and(|b| b.detected.iter().any(|f| f == program));
             self.notice = Some(if found {
                 LATER.to_owned()
             } else {
@@ -113,21 +151,46 @@ impl App {
     }
 
     /// Opens a chat in `path` for `id`: a tab of its own the first time, a
-    /// split of that tab after. The board stays until the task is marked.
+    /// split of that tab after. The task is marked when its folder is probed,
+    /// whether the board is still open or not.
     fn launch(&mut self, id: TaskId, path: String) -> Vec<Effect> {
+        let board = self.tasks.as_ref();
+        let (cwd, store) = (board.map(|b| b.cwd.clone()), board.and_then(|b| b.store()));
+        let (Some(cwd), Some(store)) = (cwd, store.cloned()) else {
+            return Vec::new();
+        };
+        if beside(Path::new(&cwd), id, Path::new(&path)).is_err() {
+            self.notice = Some(not_beside(id, &path));
+            return Vec::new();
+        }
         let before = self.panes.len();
         let live = self.live_pane(id);
         if let Some(pane) = live {
             self.show_pane_quietly(pane);
         }
-        let effects = self.open_chat_in(Some(PathBuf::from(path)), live.is_none());
+        let path = PathBuf::from(path);
+        let effects = self.open_chat_in(Some(path.clone()), live.is_none());
         if self.panes.len() == before {
             self.notice = Some(NO_ROOM.to_owned());
             return effects;
         }
+        if live.is_some() {
+            self.notice = Some(format!(
+                "tasks: #{} already has a live chat; opening another",
+                id.0
+            ));
+        }
         let pane = self.tab().focus;
         (self.task_links.entry(id).or_default()).push(Link::Chat(pane));
-        self.task_opening.insert(pane, id);
+        self.task_opening.insert(
+            pane,
+            Opening {
+                task: id,
+                path,
+                cwd,
+                store,
+            },
+        );
         if let Some(board) = self.tasks.as_mut() {
             board.launching = Some(id);
         }
@@ -136,9 +199,11 @@ impl App {
 
     /// The folder was accepted: the task goes to `doing` (a `review` or
     /// `done` task keeps its state) and records the launch.
-    pub(crate) fn task_launched(&mut self, id: TaskId, pane: PaneId) -> Vec<Effect> {
+    pub(crate) fn task_launched(&mut self, open: Opening, pane: PaneId) -> Vec<Effect> {
         let now = (self.wall)();
-        let effects = self.change(id, move |task| {
+        self.gone_trees.remove(&*open.path.to_string_lossy());
+        let id = open.task;
+        let edit = Self::task_edit(id, move |task| {
             if task.state == TaskState::Todo {
                 task.state = TaskState::Doing;
             }
@@ -151,25 +216,51 @@ impl App {
             });
             Ok(())
         });
+        let effects = self.save_in(open.cwd, open.store, edit);
+        self.marking = (!effects.is_empty()).then_some(id);
         match self.tasks.as_mut() {
             Some(board) if !effects.is_empty() => board.landing = Some(pane),
             Some(board) => board.launching = None,
-            None => self.notice = Some(UNMARKED.to_owned()),
+            None => {}
         }
         effects
     }
 
-    /// The folder was refused: the pane closes, the task is left as it was.
-    pub(crate) fn task_chat_refused(&mut self, pane: PaneId, id: TaskId) -> Vec<Effect> {
-        if let Some(links) = self.task_links.get_mut(&id) {
-            links.retain(|l| l.pane() != pane);
+    /// The probe of a task chat's folder refused it, when it did: the pane
+    /// closes and the task is left as it was. `None` when the folder is fine.
+    pub(crate) fn refuse_task_chat(
+        &mut self,
+        pane: PaneId,
+        open: &Opening,
+        result: &Result<Probed, Refusal>,
+    ) -> Option<Vec<Effect>> {
+        let line = open.refusal(result)?;
+        if matches!(result, Err(Refusal::NotFound)) {
+            self.gone_trees
+                .insert(open.path.to_string_lossy().into_owned());
         }
         if let Some(board) = self.tasks.as_mut() {
             board.launching = None;
         }
         let effects = self.remove_pane(pane);
-        self.notice = Some(REFUSED.to_owned());
-        effects
+        self.notice = Some(line);
+        Some(effects)
+    }
+
+    /// A pane closed: its link, and the launch that waited for its folder.
+    pub(crate) fn drop_task_pane(&mut self, pane: PaneId) {
+        self.task_links
+            .values_mut()
+            .for_each(|l| l.retain(|l| l.pane() != pane));
+        self.task_links.retain(|_, links| !links.is_empty());
+        let task = self.task_opening.remove(&pane).map(|o| o.task);
+        if let Some(board) = self
+            .tasks
+            .as_mut()
+            .filter(|b| task.is_some() && b.launching == task)
+        {
+            board.launching = None;
+        }
     }
 
     /// Enter on a task: the tab of its agent, or why there is none.
@@ -178,6 +269,10 @@ impl App {
             self.notice = Some(NONE_SELECTED.to_owned());
             return;
         };
+        if self.tasks.as_ref().is_some_and(|b| b.launching.is_some()) {
+            self.notice = Some(LAUNCHING.to_owned());
+            return;
+        }
         match self.live_pane(id) {
             Some(pane) => self.show_pane(pane),
             None => self.notice = Some(NO_AGENT.to_owned()),
