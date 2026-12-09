@@ -2624,3 +2624,306 @@ fn the_wait_of_a_launch_ends_when_the_retried_mark_ends() {
     a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(!a.launch_waiting());
 }
+
+// Merge check (task-board S6).
+
+use crate::core::tasks::{
+    launch::Probe,
+    merge::{Found, Pr, PrState},
+};
+
+/// A board on tasks `a` (doing, with a branch) and `b` (no branch).
+fn merge_store() -> Store {
+    let mut store = store(&["a", "b"]);
+    let task = &mut store.tasks[0];
+    task.state = TaskState::Doing;
+    task.branch = Some("task/1-a".to_owned());
+    task.base = Some("origin/main".to_owned());
+    task.worktree = Some("/srv/app-task-1-a".to_owned());
+    task.extra.insert("start".to_owned(), "abc".into());
+    store
+}
+
+fn open_merge() -> (App, Vec<Effect>) {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(merge_store())));
+    (a, effects)
+}
+
+fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
+    let mut found = Vec::new();
+    for cmd in git_cmds(effects) {
+        if let TaskGitCmd::Merge { seq, probes, .. } = cmd {
+            found.push((seq, probes));
+        }
+    }
+    found
+}
+
+fn merged_reply(seq: u64, found: Found) -> AppEvent {
+    let found = vec![(TaskId(1), found)];
+    AppEvent::TaskGit(TaskGitReply::Merged { seq, found })
+}
+
+fn pr(number: u64, state: PrState) -> Found {
+    Found::Gh(Some(Pr { number, state }))
+}
+
+fn task_one(store: &Store) -> &Task {
+    store.tasks.iter().find(|t| t.id == TaskId(1)).unwrap()
+}
+
+#[test]
+fn open_triggers_check() {
+    let (_a, effects) = open_merge();
+    let found = merges(&effects);
+    assert_eq!(found.len(), 1, "{effects:?}");
+    let probes = &found[0].1;
+    let want = Probe {
+        id: TaskId(1),
+        branch: "task/1-a".to_owned(),
+        base: Some("origin/main".to_owned()),
+        start: Some("abc".to_owned()),
+    };
+    assert_eq!(probes, &vec![want], "only tasks with a branch");
+    // A board with no branch asks nothing.
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
+    assert!(merges(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn r_rechecks() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    // A check is running: a second one is not started, and it says so.
+    let again = a.update_settled(key('R'));
+    assert!(merges(&again).is_empty(), "{again:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("already running")));
+    a.update(merged_reply(seq, Found::Gh(None)));
+    let_go();
+    let again = a.update_settled(key('R'));
+    assert_eq!(merges(&again).len(), 1, "{again:?}");
+    // `r` is still the rename key.
+    a.update(merged_reply(merges(&again)[0].0, Found::Gh(None)));
+    a.update_settled(key('r'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("rename")));
+}
+
+#[test]
+fn r_with_nothing_to_check_says_so() {
+    let mut a = open(&["a"]);
+    let effects = a.update_settled(key('R'));
+    assert!(merges(&effects).is_empty());
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("no task has a branch"))
+    );
+}
+
+#[test]
+fn save_after_move_uses_rev() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let effects = a.update(merged_reply(seq, pr(4, PrState::Merged)));
+    let sent = the_save(&effects);
+    assert_eq!(sent.rev, 7, "the rev the board read");
+    let task = task_one(&sent);
+    assert_eq!((task.state, task.pr), (TaskState::Done, Some(4)));
+    assert_ne!(task.updated, 10, "touched");
+    // The board shows it when the save comes back.
+    assert_eq!(a.board().unwrap().tasks().len(), 2);
+    let shown = a.board().unwrap().tasks();
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.id == TaskId(1) && t.state == TaskState::Doing)
+    );
+    settle(&mut a, sent);
+    let shown = a.board().unwrap().tasks();
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.id == TaskId(1) && t.state == TaskState::Done)
+    );
+    assert!(
+        a.notice().is_some_and(|n| n.contains("#1")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn open_pr_moves_to_review_and_records_it() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let sent = the_save(&a.update(merged_reply(seq, pr(9, PrState::Open))));
+    assert_eq!(
+        (task_one(&sent).state, task_one(&sent).pr),
+        (TaskState::Review, Some(9))
+    );
+}
+
+#[test]
+fn gh_absent_falls_back() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let found = Found::Local {
+        tip: "def".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: true,
+    };
+    let sent = the_save(&a.update(merged_reply(seq, found)));
+    assert_eq!(task_one(&sent).state, TaskState::Done);
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("as of the last fetch")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn closed_unmerged_says_so_and_moves_nothing() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let effects = a.update(merged_reply(seq, pr(4, PrState::Closed)));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("closed without merging"))
+    );
+    for sent in saves(&effects) {
+        assert_eq!(task_one(&sent).state, TaskState::Doing);
+    }
+}
+
+#[test]
+fn check_failure_says_so_and_changes_nothing() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let effects = a.update(merged_reply(seq, Found::Unread));
+    assert!(saves(&effects).is_empty());
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("could not read the merge state"))
+    );
+    // A failed command ends the check too: R works again.
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let failed = TaskGitReply::Failed {
+        seq,
+        reason: "tasks: git is not installed or not on PATH".to_owned(),
+    };
+    a.update(AppEvent::TaskGit(failed));
+    assert_eq!(merges(&a.update_settled(key('R'))).len(), 1);
+}
+
+#[test]
+fn a_manual_check_with_nothing_to_move_says_so() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    a.update(merged_reply(seq, Found::Gh(None)));
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("nothing")),
+        "open is quiet"
+    );
+    let again = a.update_settled(key('R'));
+    let (seq, _) = merges(&again).remove(0);
+    a.update(merged_reply(seq, Found::Gh(None)));
+    assert!(a.notice().is_some_and(|n| n.contains("nothing to move")));
+}
+
+#[test]
+fn a_late_or_stale_answer_changes_nothing() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let stale = a.update(merged_reply(seq + 5, pr(4, PrState::Merged)));
+    assert!(saves(&stale).is_empty());
+    a.update(esc());
+    let closed = a.update(merged_reply(seq, pr(4, PrState::Merged)));
+    assert!(saves(&closed).is_empty());
+    assert_eq!(a.input(), InputMode::Terminal);
+}
+
+#[test]
+fn an_answer_during_a_save_is_not_applied_and_says_so() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    a.update_settled(key('m'));
+    let moving = a.update_settled(key('4'));
+    assert_eq!(saves(&moving).len(), 1, "a save is out");
+    let effects = a.update(merged_reply(seq, pr(4, PrState::Merged)));
+    assert!(saves(&effects).is_empty());
+    assert!(a.notice().is_some_and(|n| n.contains("press R again")));
+}
+
+#[test]
+fn the_keys_line_lists_refresh() {
+    let mut a = open(&["a"]);
+    a.update(key('z'));
+    assert!(a.notice().is_some_and(|n| n.contains("R checks merges")));
+}
+
+#[test]
+fn a_squash_merge_without_gh_moves_nothing_and_claims_nothing() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let found = Found::Local {
+        tip: "def".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: false,
+    };
+    let effects = a.update(merged_reply(seq, found.clone()));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_none_or(|n| !n.contains("merged")));
+    let_go();
+    let again = a.update_settled(key('R'));
+    let (seq, _) = merges(&again).remove(0);
+    a.update(merged_reply(seq, found));
+    let line = a.notice().unwrap_or_default();
+    assert!(
+        line.contains("nothing to move") && !line.contains("merged"),
+        "{line}"
+    );
+}
+
+#[test]
+fn unread_branches_are_counted_on_a_manual_check() {
+    let mut store = merge_store();
+    let mut second = Task::new(TaskId(3), "c", 10).unwrap();
+    second.branch = Some("task/3-c".to_owned());
+    store.tasks.push(second);
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, probes) = merges(&effects).remove(0);
+    assert_eq!(probes.len(), 2);
+    let both = |seq| {
+        AppEvent::TaskGit(TaskGitReply::Merged {
+            seq,
+            found: vec![(TaskId(1), Found::Gh(None)), (TaskId(3), Found::Unread)],
+        })
+    };
+    a.update(both(seq));
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("could not be read")),
+        "open is quiet"
+    );
+    let_go();
+    let again = a.update_settled(key('R'));
+    a.update(both(merges(&again).remove(0).0));
+    let line = a.notice().unwrap_or_default();
+    assert!(line.contains("1 could not be read"), "{line}");
+}
+
+#[test]
+fn the_quiet_check_keeps_the_notice_on_screen() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.notice = Some("tasks: something earlier".to_owned());
+    // Loaded with no branch: the open check has nothing to ask and stays quiet.
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
+    assert_eq!(a.notice(), Some("tasks: something earlier"));
+}

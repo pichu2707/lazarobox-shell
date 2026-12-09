@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use super::{TaskId, slug};
+use super::{TaskId, merge::Found, slug};
 use crate::core::{layout::PaneId, pane::PaneSize, pty::SpawnSpec};
 
 /// Why a worktree cannot be created.
@@ -59,6 +59,22 @@ pub enum TaskGitCmd {
     },
     /// Which of the terminal agents are on the PATH.
     Agents,
+    /// What each of these branches says about its merge, in the repo of `cwd`.
+    Merge {
+        seq: u64,
+        cwd: String,
+        probes: Vec<Probe>,
+    },
+}
+
+/// A task the merge check looks at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Probe {
+    pub id: TaskId,
+    pub branch: String,
+    /// The ref the branch was made from, and the commit it started at.
+    pub base: Option<String>,
+    pub start: Option<String>,
 }
 
 /// What the git thread answers.
@@ -78,6 +94,10 @@ pub enum TaskGitReply {
     },
     Agents {
         found: Vec<String>,
+    },
+    Merged {
+        seq: u64,
+        found: Vec<(TaskId, Found)>,
     },
     Failed {
         seq: u64,
@@ -175,7 +195,7 @@ pub fn path_free(path: &Path) -> Result<(), Refusal> {
 }
 
 /// Whether `name` is a ref git accepts and none that could pass as an option.
-fn refname_ok(name: &str) -> bool {
+pub fn refname_ok(name: &str) -> bool {
     let part = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.ends_with(".lock");
     !name.starts_with('-')
         && !name.ends_with('.')

@@ -21,14 +21,19 @@ use crate::core::{
     tasks::{
         TaskId,
         launch::{
-            self, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, validate, worktree_path,
+            self, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, refname_ok,
+            validate, worktree_path,
         },
+        merge::{self, Found, Pr},
     },
 };
 
 /// The longest a `Sizes` command counts, all its folders together; a bigger
 /// tree answers `at least`.
 const SIZE_CAP: Duration = Duration::from_secs(5);
+
+/// The longest `gh` may take to answer for one branch.
+const GH_LIMIT: Duration = Duration::from_secs(20);
 
 /// The git variables that would send git to another repo than `-C` names.
 const GIT_ENV: [&str; 10] = [
@@ -141,6 +146,7 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
 fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
+        TaskGitCmd::Merge { seq, .. } => *seq,
         TaskGitCmd::Agents => 0,
     }
 }
@@ -181,6 +187,16 @@ enum Fail {
 
 fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
     match cmd {
+        TaskGitCmd::Merge { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
+            Ok(repo) => {
+                let mut gh = find_on_path("gh", &git.path);
+                let found = (probes.iter())
+                    .map(|p| (p.id, found_for(git, &repo, &mut gh, p)))
+                    .collect();
+                TaskGitReply::Merged { seq, found }
+            }
+            Err(reason) => failed(seq, &reason),
+        },
         TaskGitCmd::Agents => TaskGitReply::Agents {
             found: (launch::TERMINAL_AGENTS.into_iter())
                 .filter(|name| find_on_path(name, &git.path).is_some())
@@ -297,36 +313,10 @@ impl Git {
         cmd
     }
 
-    /// Runs git in `dir`: its output, or why it failed. A git that outlives
-    /// its limit is killed.
+    /// Runs git in `dir`: its output, or why it failed.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<String, Fail> {
         let limit = [self.query, self.add][usize::from(args.starts_with(&["worktree", "add"]))];
-        let mut child = self
-            .command(dir, args)
-            .spawn()
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => Fail::Missing,
-                _ => Fail::Git(first_line(&e.to_string())),
-            })?;
-        let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
-        let end = Instant::now() + limit;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Fail::Late(limit.as_secs()));
-                }
-                Err(e) => return Err(Fail::Git(first_line(&e.to_string()))),
-            }
-        };
-        let read = |rx: mpsc::Receiver<String>| rx.recv_timeout(Duration::from_secs(1));
-        if !status.success() {
-            return Err(Fail::Git(first_line(&read(err).unwrap_or_default())));
-        }
-        Ok(read(out).unwrap_or_default().trim().to_owned())
+        finish(self.command(dir, args), limit)
     }
 
     /// Like [`Git::run`], with the line of the git that is missing.
@@ -338,6 +328,87 @@ impl Git {
             Fail::Git(line) => format!("tasks: {why}: {line}"),
         })
     }
+}
+
+/// Runs `cmd` to its end within `limit`: its output, or why it failed. A
+/// program that outlives its limit is killed.
+fn finish(mut cmd: Command, limit: Duration) -> Result<String, Fail> {
+    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Fail::Missing,
+        _ => Fail::Git(first_line(&e.to_string())),
+    })?;
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let end = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Fail::Late(limit.as_secs()));
+            }
+            Err(e) => return Err(Fail::Git(first_line(&e.to_string()))),
+        }
+    };
+    let read = |rx: mpsc::Receiver<String>| rx.recv_timeout(Duration::from_secs(1));
+    if !status.success() {
+        return Err(Fail::Git(first_line(&read(err).unwrap_or_default())));
+    }
+    Ok(read(out).unwrap_or_default().trim().to_owned())
+}
+
+/// What the merge check finds for one task: `gh`'s answer, or, when `gh` is
+/// absent, not logged in or failing (it is not tried again then), the local
+/// refs. Read-only; never fetches.
+fn found_for(git: &Git, repo: &Path, gh: &mut Option<PathBuf>, probe: &Probe) -> Found {
+    let Some(args) = merge::gh_args(&probe.branch) else {
+        return Found::Unread;
+    };
+    if let Some(bin) = gh.as_deref() {
+        match gh_prs(bin, repo, &args) {
+            Some(pr) => return Found::Gh(pr),
+            None => *gh = None,
+        }
+    }
+    let base = probe.base.as_deref().filter(|b| refname_ok(b));
+    let branch = format!("refs/heads/{}", probe.branch);
+    let tip = git.run(repo, &["rev-parse", "--verify", "-q", &branch]);
+    let (Some(base), Ok(tip)) = (base, tip) else {
+        return Found::Unread;
+    };
+    let ancestor = match git.run(repo, &["merge-base", "--is-ancestor", &tip, base]) {
+        Ok(_) => true,
+        // Exit 1 means "not an ancestor" and prints nothing; other exits say why.
+        Err(Fail::Git(line)) if line.is_empty() => false,
+        Err(_) => return Found::Unread,
+    };
+    let start = probe.start.clone();
+    Found::Local {
+        tip,
+        start,
+        ancestor,
+    }
+}
+
+/// The pull request `gh` lists for the branch, `None` when `gh` fails or
+/// answers something else. Never asks a question or writes.
+fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
+    let mut cmd = Command::new(gh);
+    cmd.args(args).current_dir(repo);
+    cmd.env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1")
+        // Another repo or host than the one the folder says would be asked.
+        .env_remove("GH_REPO")
+        .env_remove("GH_HOST");
+    for var in GIT_ENV {
+        cmd.env_remove(var);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    merge::parse_gh(&finish(cmd, GH_LIMIT).ok()?)
 }
 
 /// Whether `path` is a worktree of `repo` on `branch` already.
@@ -438,6 +509,7 @@ pub(crate) mod tests {
     use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
+    use crate::core::tasks::merge::PrState;
 
     /// A repo `app` with one commit, in a folder that is not under `/tmp`.
     fn rig() -> (tempfile::TempDir, PathBuf) {
@@ -478,6 +550,163 @@ pub(crate) mod tests {
             TaskGitReply::Failed { reason, .. } => reason,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A repo with `task/7-x` merged into `main` (`--no-ff`), and the commit
+    /// it started at.
+    fn merged_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["branch", "task/7-x"]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        run(
+            &repo,
+            &[
+                &commit[..],
+                &["commit", "-q", "--allow-empty", "-m", "work"],
+            ]
+            .concat(),
+        );
+        run(&repo, &["checkout", "-q", "main"]);
+        run(
+            &repo,
+            &[
+                &commit[..],
+                &["merge", "-q", "--no-ff", "-m", "m", "task/7-x"],
+            ]
+            .concat(),
+        );
+        (dir, repo, start)
+    }
+
+    fn probe(branch: &str, start: &str) -> Probe {
+        Probe {
+            id: TaskId(7),
+            branch: branch.to_owned(),
+            base: Some("main".to_owned()),
+            start: Some(start.to_owned()),
+        }
+    }
+
+    fn check(git: &Git, repo: &Path, probes: Vec<Probe>) -> Vec<(TaskId, Found)> {
+        let cmd = TaskGitCmd::Merge {
+            seq: 9,
+            cwd: repo.to_string_lossy().into_owned(),
+            probes,
+        };
+        match handle(git, cmd) {
+            TaskGitReply::Merged { seq: 9, found } => found,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A `gh` that logs its arguments and prints `out` (exit `code`).
+    fn fake_gh(dir: &Path, out: &str, code: u8) -> Git {
+        let bin = dir.join("ghbin");
+        fs::create_dir_all(&bin).unwrap();
+        let text = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\necho '{out}'\nexit {code}\n",
+            dir.join("gh.log").display()
+        );
+        crate::runtime::test_script::write_executable(&bin.join("gh"), text);
+        Git {
+            path: bin.into_os_string(),
+            ..Git::default()
+        }
+    }
+
+    #[test]
+    fn gh_absent_falls_back() {
+        let (_dir, repo, start) = merged_rig();
+        let tip = run(&repo, &["rev-parse", "task/7-x"]);
+        let found = check(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let want = Found::Local {
+            tip,
+            start: Some(start),
+            ancestor: true,
+        };
+        assert_eq!(found, vec![(TaskId(7), want)]);
+    }
+
+    #[test]
+    fn fallback_says_not_an_ancestor_and_never_fetches() {
+        let (_dir, repo, start) = rig_with_open_branch();
+        let found = check(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert!(matches!(
+            found[0].1,
+            Found::Local {
+                ancestor: false,
+                ..
+            }
+        ));
+        let gone = check(&Git::default(), &repo, vec![probe("task/7-none", &start)]);
+        assert_eq!(gone[0].1, Found::Unread);
+    }
+
+    fn rig_with_open_branch() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(
+            &repo,
+            &[&commit[..], &["commit", "-q", "--allow-empty", "-m", "w"]].concat(),
+        );
+        run(&repo, &["checkout", "-q", "main"]);
+        (dir, repo, start)
+    }
+
+    #[test]
+    fn gh_answer_is_used_and_called_read_only() {
+        let (dir, repo, start) = merged_rig();
+        let json = r#"[{"number":12,"state":"OPEN","mergedAt":null}]"#;
+        let git = fake_gh(dir.path(), json, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        let pr = Pr {
+            number: 12,
+            state: PrState::Open,
+        };
+        assert_eq!(found, vec![(TaskId(7), Found::Gh(Some(pr)))]);
+        let log = fs::read_to_string(dir.path().join("gh.log")).unwrap();
+        let args: Vec<_> = log.lines().collect();
+        assert_eq!(&args[..2], ["pr", "list"]);
+        assert!(args.contains(&"task/7-x"), "{args:?}");
+    }
+
+    #[test]
+    fn gh_failure_falls_back_for_the_rest() {
+        let (dir, repo, start) = merged_rig();
+        let git = fake_gh(dir.path(), "gh: not logged in", 1);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert!(matches!(found[0].1, Found::Local { ancestor: true, .. }));
+        // `gh` that answers nonsense is no answer either.
+        let git = fake_gh(dir.path(), "not json", 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert!(matches!(found[0].1, Found::Local { .. }));
+    }
+
+    #[test]
+    fn hostile_branch_runs_nothing() {
+        let (dir, repo, start) = merged_rig();
+        let git = fake_gh(dir.path(), "[]", 0);
+        let bad = probe("task/1-x; rm -rf ~", &start);
+        let found = check(&git, &repo, vec![bad, probe("-x", &start)]);
+        assert!(found.iter().all(|(_, f)| *f == Found::Unread), "{found:?}");
+        assert!(!dir.path().join("gh.log").exists());
+    }
+
+    #[test]
+    fn merge_check_changes_nothing_in_the_repo() {
+        let (dir, repo, start) = merged_rig();
+        let before = run(&repo, &["for-each-ref"]);
+        check(
+            &fake_gh(dir.path(), "[]", 0),
+            &repo,
+            vec![probe("task/7-x", &start)],
+        );
+        assert_eq!(run(&repo, &["for-each-ref"]), before);
+        assert_eq!(run(&repo, &["status", "--porcelain"]), "");
     }
 
     #[test]
