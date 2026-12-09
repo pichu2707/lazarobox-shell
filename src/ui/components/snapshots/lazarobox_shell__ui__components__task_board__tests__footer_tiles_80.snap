@@ -1,0 +1,5 @@
+---
+source: src/ui/components/task_board.rs
+expression: text
+---
+9 tasks · 0 agents · 0 live · i type · y approve · n deny · Enter go · Esc close

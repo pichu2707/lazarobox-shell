@@ -26,4 +26,4 @@ Supervise · 4 tasks · 1 agents · 1 live
                                         │                                                                                                                           │
                                         │running 1m12s                                                                                                              │
                                         └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-4 tasks · 1 agents · 1 live  n new r ren m mv d del s wt Esc close                                                                                          supervise
+4 tasks · 1 agents · 1 live · n new · r rename · m move · d delete · s worktree · a agent · x stop · Tab tiles · Esc close                                  supervise

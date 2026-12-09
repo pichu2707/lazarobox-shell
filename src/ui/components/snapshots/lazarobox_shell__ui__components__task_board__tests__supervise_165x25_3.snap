@@ -26,4 +26,4 @@ Supervise · 4 tasks · 3 agents · 2 live · 1 waiting
                                         │                                                                                                                           │
                                         │                                                                                                                           │
                                         └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-4 tasks · 3 agents · 2 live · 1 waiting  n new r ren m mv d del s wt Esc close                                                                              supervise
+4 tasks · 3 agents · 2 live · 1 waiting · n new · r rename · m move · d delete · s worktree · a agent · x stop · Tab tiles · Esc close                      supervise
