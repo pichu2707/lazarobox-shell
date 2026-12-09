@@ -2017,7 +2017,7 @@ impl RunManager {
         // review lens or judge (their answer has a fixed shape) and not the
         // correction.
         if session.is_some() && live.review.system(id).is_none() && !live.review.corrects(id) {
-            request.system = worker_git_note(&request.system, spec.families);
+            request.system = worker_git_note(&request.system, request.families);
         }
         // The one message goes whole and Ollama cuts what passes its window
         // without saying so: the trace says it (#557). The runner stamps the
@@ -2071,7 +2071,15 @@ impl RunManager {
         // Defensive: every `MCP_VERIFIED` engine is in `CATALOG` today, so
         // this exit is not reached; it stays so it is never silent.
         let locality = locality(&request.engine).ok_or(Degrade::NoLocality)?;
-        let families = spec.families;
+        // A worker with a proposer (a reader or the correction) works on a
+        // batch that is still staging, where every git read would answer
+        // "propose them first": it is offered no git (#973).
+        let families = if proposer.is_some() {
+            spec.families.without(Family::Git)
+        } else {
+            spec.families
+        };
+        request.families = families;
         // Only a chat pane may type into the user's session, and only a
         // chat or the coordinator reads the panes.
         debug_assert!(!families.contains(Family::Pane));

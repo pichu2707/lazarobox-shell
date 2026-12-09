@@ -244,7 +244,11 @@ async fn level_one_runs_one_read_only_judge_and_says_what_it_did() {
     let judges = judge_requests(&lab);
     assert_eq!(judges.len(), 1);
     assert_eq!(lab.seen.requests().iter().filter(|r| is_lens(r)).count(), 0);
-    assert_eq!(judges[0].families, Toolset::ReadOnly.families());
+    // A judge has a proposer: no git (#973).
+    assert_eq!(
+        judges[0].families,
+        Toolset::ReadOnly.families().without(Family::Git)
+    );
     assert_eq!(judges[0].system, judge_builtin(Profile::Programmer));
     assert!(user_of(&judges[0]).contains("<untrusted"), "wrapped");
     let lines = said(&mut lab);

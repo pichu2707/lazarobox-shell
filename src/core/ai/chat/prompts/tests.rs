@@ -1077,6 +1077,13 @@ fn a_worker_hears_that_git_write_and_github_are_chat_only() {
     }
     let without = worker_git_note("be brief", FamilySet::EMPTY.with(Family::Read));
     assert!(!without.contains("git_status"), "{without}");
+    // Off by default: the git reads are the menu's Git row, not chat-only
+    // (verifier B2).
+    assert!(without.contains("Git row"), "{without}");
+    assert!(
+        !without.contains("Git and the GitHub tools are chat-only"),
+        "{without}"
+    );
     for text in [&got, &without] {
         assert!(text.contains("chat-only"), "{text}");
         assert!(text.contains("GitHub"), "{text}");

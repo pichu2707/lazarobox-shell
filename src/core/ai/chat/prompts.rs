@@ -279,8 +279,9 @@ pub fn read_only_worker_system(system: &str) -> String {
 const WORKER_GIT_READ: &str = "Git: you may read the repository with git_status, git_diff and git_log. Adding, committing and the GitHub tools are chat-only: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
 
 /// What a worker without the git reads (the menu's Git switch is off) is told
-/// instead of [`WORKER_GIT_READ`]. ASCII.
-const WORKER_GIT_NONE: &str = "Git and the GitHub tools are chat-only here: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
+/// instead of [`WORKER_GIT_READ`]: the reads are the menu's, git write and
+/// GitHub are chat-only. ASCII.
+const WORKER_GIT_NONE: &str = "Git: you have no git tools; the git reads need the Git row of the AI menu on. Adding, committing and the GitHub tools are chat-only: no worker has them. If the task needs any of them, do not try another way; say so in your answer.";
 
 /// `system` for a worker whose session has tools, with its git line: the git
 /// reads it has, and that git write and GitHub are chat-only (#973). Only

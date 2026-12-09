@@ -4830,7 +4830,11 @@ async fn a_granted_review_runs_read_only_lens_workers_and_ends_clean() {
     let lenses: Vec<_> = requests.iter().filter(|r| is_lens(r)).collect();
     assert_eq!(lenses.len(), 2, "{} requests", requests.len());
     for lens in &lenses {
-        assert_eq!(lens.families, Toolset::ReadOnly.families());
+        // A lens has a proposer: no git (#973).
+        assert_eq!(
+            lens.families,
+            Toolset::ReadOnly.families().without(Family::Git)
+        );
         assert!(user_of(lens).contains("<untrusted"), "wrapped");
         assert!(user_of(lens).contains("Cargo.lock"));
     }
@@ -4889,7 +4893,11 @@ async fn a_blocker_gets_one_code_correction_and_a_cleared_one_is_corrected() {
     let requests = lab.seen.requests();
     let fixes: Vec<_> = requests.iter().filter(|r| is_correction(r)).collect();
     assert_eq!(fixes.len(), 1);
-    assert_eq!(fixes[0].families, Toolset::Code.families());
+    // The correction has a proposer: no git (#973).
+    assert_eq!(
+        fixes[0].families,
+        Toolset::Code.families().without(Family::Git)
+    );
     assert!(user_of(fixes[0]).contains("pins a yanked crate"));
     assert_eq!(
         lab.manager.reviews(pane(), run)[0].outcome,
@@ -6822,6 +6830,34 @@ async fn a_correction_worker_does_not_get_the_worker_prompt() {
     let request = lab.seen.first().await;
     let kind = load_prompt(None, Profile::Programmer, Task::Code).text;
     assert_eq!(request.system, kind);
+}
+
+// #973 (verifier B1): a worker with a proposer (a reader or the correction)
+// looks at another worker's batch while it is still staging, so a git read
+// could only answer "propose them first": it is offered no git, even with the
+// menu's Git on. The correction stands for both: the rule is the proposer.
+#[tokio::test]
+async fn a_worker_with_a_proposer_gets_no_git_tools() {
+    use super::review::Role;
+    let lab = writing_lab(Script::Hang);
+    let (run, _handle) = lab.start_writing_run(&Waits::new(), TEN_MINUTES);
+    lab.manager
+        .start_review(
+            pane(),
+            run,
+            Role::Correction,
+            WorkerId(1),
+            "fix".into(),
+            None,
+        )
+        .unwrap();
+    let request = lab.seen.first().await;
+    assert!(
+        !request.families.contains(Family::Git),
+        "{:?}",
+        request.families
+    );
+    assert!(request.families.contains(Family::Write));
 }
 
 // A worker whose session did not open runs as text with no tools: telling it
