@@ -69,6 +69,12 @@ const PUSHED: &str =
 const SAME_AUTHOR: &str =
     "HEAD already has that author; set another one with git_identity_set first";
 const HEAD_MOVED: &str = "HEAD or the identity changed after the question; ask again";
+const NO_BRANCH: &str = "refused: the branch does not exist";
+const IS_CURRENT: &str = "refused: that is the current branch";
+const IS_BASE: &str = "refused: that is the base branch";
+const IN_WORKTREE: &str = "refused: the branch is checked out in a worktree";
+const BRANCH_MOVED: &str = "the branch changed after the question; ask again";
+const KEPT: &str = "the branch was kept";
 const IDENTITY_NOT_CONFIRMED: &str =
     "the commit identity could not be confirmed after the write; check .git/config";
 
@@ -128,6 +134,9 @@ pub(super) async fn plan(
             pure::check_add(&refs).map_err(GitError::reason)?;
         }
         Call::GitCommit { message } => pure::check_message(message).map_err(GitError::reason)?,
+        Call::GitBranchDelete { branch, .. } => {
+            pure::check_branch(branch).map_err(GitError::reason)?;
+        }
         Call::GitIdentitySet { name, email } => {
             pure::Identity::new(name, email).map_err(GitError::reason)?;
         }
@@ -138,6 +147,7 @@ pub(super) async fn plan(
         Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
         Call::GitCommit { message } => plan_commit(host, scope, message).await.map(Some),
         Call::GitCommitReauthor => plan_reauthor(host, scope).await.map(Some),
+        Call::GitBranchDelete { branch } => plan_branch(host, scope, branch).await.map(Some),
         _ => Ok(None),
     };
     Ok(planned?)
@@ -242,6 +252,9 @@ pub(super) async fn run(
         Call::GitCommit { message } => commit(host, scope, message, reviewed, &nonce).await,
         Call::GitIdentitySet { name, email } => identity(host, scope, name, email, &nonce).await,
         Call::GitCommitReauthor => reauthor(host, scope, reviewed, &nonce).await,
+        Call::GitBranchDelete { branch } => {
+            branch_delete(host, scope, branch, reviewed, &nonce).await
+        }
         _ => go(host, scope, call, &nonce).await,
     };
     result.unwrap_or_else(fail)
@@ -345,6 +358,111 @@ fn is_identity_write(change: &Change) -> bool {
         && known
         && (change.after.as_deref())
             .is_some_and(|after| pure::only_identity_changed(change.before.as_deref(), after))
+}
+
+/// The checks before a branch delete, plan and run alike: the branch exists
+/// and is neither the current one, the base, nor checked out in any worktree.
+/// Returns the full id of its tip.
+async fn branch_checks(opened: &Opened, name: &str) -> Result<String, &'static str> {
+    let dir = &opened.repo.dir;
+    let tip = exec(
+        opened,
+        pure::branch_tip_argv(dir, name).map_err(GitError::reason)?,
+        true,
+    )
+    .await?;
+    let tip = match (tip.done.ended.exit, tip.done.ended.timed_out) {
+        (Some(0), false) => match runtime::status_output(&tip.done) {
+            Output::Text(raw) if !raw.trim().is_empty() => raw.trim().to_owned(),
+            _ => return Err(FAILED),
+        },
+        (Some(1), false) => return Err(NO_BRANCH),
+        _ => return Err(FAILED),
+    };
+    if text_of(opened, pure::current_branch_argv(dir), true)
+        .await
+        .is_some_and(|current| current.trim() == name)
+    {
+        return Err(IS_CURRENT);
+    }
+    let listing = text_of(opened, pure::worktrees_argv(dir), true).await;
+    let trees = pure::parse_worktrees(&listing.ok_or(FAILED)?);
+    let origin = text_of(opened, pure::base_branch_argv(dir), true).await;
+    let base = origin
+        .as_deref()
+        .and_then(pure::parse_base)
+        .or_else(|| trees.main.clone());
+    if base.as_deref() == Some(name) {
+        return Err(IS_BASE);
+    }
+    if trees.all.iter().any(|checked| checked == name) {
+        return Err(IN_WORKTREE);
+    }
+    Ok(tip)
+}
+
+/// The ask of a branch delete: the name and the short tip. Nothing is
+/// deleted yet.
+async fn plan_branch(
+    host: &ToolHost,
+    scope: &TurnScope,
+    name: &str,
+) -> Result<ApprovalAsk, &'static str> {
+    let opened = open(host, scope).await?;
+    let tip = branch_checks(&opened, name).await?;
+    Ok(ApprovalAsk::GitBranchDelete {
+        branch: name.to_owned(),
+        commit: pure::short_id(&tip),
+        worker: None,
+    })
+}
+
+/// The approved delete: the checks again, and the branch must still be at the
+/// commit the user read. Git's refusal of an unmerged branch is reported and
+/// the branch kept: nothing is retried.
+async fn branch_delete(
+    host: &ToolHost,
+    scope: &TurnScope,
+    name: &str,
+    reviewed: Option<ApprovalAsk>,
+    nonce: &str,
+) -> Result<(Outcome, ToolStatus, String), &'static str> {
+    let Some(ApprovalAsk::GitBranchDelete { branch, commit, .. }) = reviewed else {
+        return Err(COULD_NOT);
+    };
+    let opened = open(host, scope).await?;
+    let tip = branch_checks(&opened, name).await?;
+    if branch != name || commit != pure::short_id(&tip) {
+        return Err(BRANCH_MOVED);
+    }
+    let argv = pure::branch_delete_argv(&opened.repo.dir, name).map_err(GitError::reason)?;
+    let ran = exec(&opened, argv, false).await?;
+    let ended = &ran.done.ended;
+    let ok = ended.exit == Some(0) && !ended.timed_out;
+    // Git's words hold the branch name: data, wrapped like any other.
+    let raw = ran.done.capture.text();
+    let body = label::wrap(nonce, &raw);
+    if ok {
+        let summary = format!("deleted {name}");
+        let text = format!("deleted {name}\n{body}");
+        return Ok(finish(
+            &opened,
+            ran.changes,
+            (ToolStatus::Ok, &summary),
+            text,
+            nonce,
+        ));
+    }
+    let reason = pure::reason_line(&raw);
+    let text = format!("{FAILED}: {reason}\n{KEPT}\n{body}");
+    let summary = format!("not deleted: {reason}");
+    Ok(finish(
+        &opened,
+        ran.changes,
+        (ToolStatus::Error, &summary),
+        text,
+        nonce,
+    ))
 }
 
 /// The ask of a re-author: HEAD's subject, its author and the new one, once

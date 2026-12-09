@@ -1012,13 +1012,31 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             }
             // A git verb is judged before it asks: a refusal opens no prompt. An
             // add or a commit builds its own ask (a commit keeps it to compare).
-            (call, locality, _) if call.uses_git() => match git::plan(&host, &scope, call).await {
-                Ok(planned) => {
-                    reviewed = planned.clone();
-                    ask = planned.or_else(|| ask_for(call, locality));
+            (call, locality, read_scope) if call.uses_git() => {
+                match git::plan(&host, &scope, call).await {
+                    Ok(planned) => {
+                        reviewed = planned.clone();
+                        ask = planned.or_else(|| ask_for(call, locality));
+                        // A worker's delete names the worker, as its command does.
+                        if let (Some(ApprovalAsk::GitBranchDelete { worker, .. }), Some(w)) =
+                            (ask.as_mut(), read_scope.as_ref())
+                        {
+                            *worker = Some((w.key(), w.ask_label()));
+                        }
+                    }
+                    Err(why) => {
+                        // A worker's refusal is told in the pane too (#979).
+                        if let (true, Some(worker)) = (call.is_git_branch(), read_scope) {
+                            let line = format!(
+                                "worker {}: git_branch_delete refused: {why}",
+                                worker.ask_label()
+                            );
+                            let _ = scope.events.send(StreamEvent::Notice(line)).await;
+                        }
+                        checked = Err(why.into());
+                    }
                 }
-                Err(why) => checked = Err(why.into()),
-            },
+            }
             // The correction of a review only stages: the worker whose change
             // is under review proposes the batch.
             (Call::ProposeBatch, _, Some(worker))
@@ -1443,7 +1461,19 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 }
                 // Only after `y` on a cloud engine, at once on a local one.
                 (Decision::Sent, call) if call.uses_git() => {
-                    git::run(&host, &scope, &call, reviewed.take()).await
+                    let result = git::run(&host, &scope, &call, reviewed.take()).await;
+                    // What a worker deleted, or why not, is told in the pane
+                    // too: no silent failure (#979).
+                    if let (true, Some(worker)) = (call.is_git_branch(), &scope.read_scope) {
+                        let line = format!(
+                            "worker {}: git_branch_delete {}: {}",
+                            worker.ask_label(),
+                            call.argument(),
+                            result.2
+                        );
+                        let _ = scope.events.send(StreamEvent::Notice(line)).await;
+                    }
+                    result
                 }
                 // The approval mode answers only a read or a search, never
                 // for the user: nothing is added to the reads the user

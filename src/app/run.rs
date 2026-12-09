@@ -771,6 +771,23 @@ impl App {
                 why: None,
                 notice: None,
             }),
+            // The host made the name and the short commit one clean line each,
+            // and a worker's label names the worker first, as for a command.
+            ApprovalAsk::GitBranchDelete {
+                branch,
+                commit,
+                worker,
+            } => Some(ApprovalPrompt {
+                target: worker_target(
+                    worker.as_ref().map(|(_, label)| label.as_str()),
+                    "delete a local branch (git branch -d; git keeps it unless it is merged)",
+                ),
+                command: format!("{branch} ({commit})"),
+                keys: EXTERNAL_KEYS,
+                armed,
+                why: None,
+                notice: None,
+            }),
             // The program, arguments and folder are what will run, and the host
             // refused text that would not show as it is. The notice is part of
             // what is approved, so the pane must fit it (it is not `why`).

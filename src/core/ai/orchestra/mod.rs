@@ -85,9 +85,9 @@ impl From<PaneId> for SessionKey {
 /// The tools a session is offered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toolset {
-    /// `find_dir`, `list_dir` and `read_file`, and the git reads
-    /// (`git_status`, `git_diff`, `git_log`, #973): what every worker but a
-    /// `code` one gets.
+    /// `find_dir`, `list_dir` and `read_file`, the git reads (`git_status`,
+    /// `git_diff`, `git_log`, #973) and `git_branch_delete` (#979): what every
+    /// worker but a `code` one gets.
     ReadOnly,
     /// The read tools, the coding-tools write tools (S7): `create_dir`,
     /// `write_file`, `edit_file` and `propose_batch`, and `run_command` (W6).
@@ -109,10 +109,11 @@ impl Toolset {
     /// gate for both the list and the parse. No toolset gets `Pane`: only a
     /// chat pane may type into the user's session. The coordinator gets
     /// `PaneRead`, asked as in a chat (W11); a worker gets no pane tool.
-    /// Every worker reads git (#973); git write and GitHub stay chat-only.
+    /// Every worker reads git (#973) and may delete a merged local branch
+    /// (#979, see [`Self::capped`]); add, commit and GitHub stay chat-only.
     pub fn families(self) -> FamilySet {
         let read = FamilySet::EMPTY.with(Family::Read);
-        let worker = read.with(Family::Git);
+        let worker = read.with(Family::Git).with(Family::GitBranch);
         match self {
             Self::ReadOnly => worker,
             Self::Code => worker.with(Family::Write).with(Family::Exec),
@@ -126,13 +127,19 @@ impl Toolset {
     }
 
     /// [`Self::families`] under the menu's ceiling: Write, Exec and Git go
-    /// when `menu` lacks them, and nothing else changes, so the result is
+    /// when `menu` lacks them, the branch delete goes unless `menu` has both
+    /// Git and Git write (#979), and nothing else changes, so the result is
     /// never wider than the role's own set.
     pub fn capped(self, menu: FamilySet) -> FamilySet {
-        [Family::Write, Family::Exec, Family::Git]
+        let capped = [Family::Write, Family::Exec, Family::Git]
             .into_iter()
             .filter(|family| !menu.contains(*family))
-            .fold(self.families(), FamilySet::without)
+            .fold(self.families(), FamilySet::without);
+        if menu.contains(Family::Git) && menu.contains(Family::GitWrite) {
+            capped
+        } else {
+            capped.without(Family::GitBranch)
+        }
     }
 
     /// The toolset of a worker kind: `Code` for a `code` worker, `Simple`

@@ -1092,6 +1092,30 @@ fn a_worker_hears_that_git_write_and_github_are_chat_only() {
     }
 }
 
+// #979: a worker with the branch delete is told how it works: git branch -d,
+// the user asks every time; add, commit and GitHub stay chat-only. One without it hears none of that.
+#[test]
+fn a_worker_with_the_branch_delete_hears_how_it_works() {
+    use crate::core::ai::tools::registry::{Family, FamilySet};
+    let reads = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
+    let got = worker_git_note("be brief", reads.with(Family::GitBranch));
+    for needle in ["git_branch_delete", "git branch -d"] {
+        assert!(got.contains(needle), "{needle}: {got}");
+    }
+    assert!(!got.contains("force"), "{got}");
+    assert!(
+        got.contains("Adding, committing") && got.contains("chat-only"),
+        "{got}"
+    );
+    assert!(got.is_ascii(), "{got}");
+    for text in [
+        worker_git_note("be brief", reads),
+        worker_git_note("x", FamilySet::EMPTY),
+    ] {
+        assert!(!text.contains("git_branch_delete"), "{text}");
+    }
+}
+
 // #973 (S2): the coordinator never starts a worker for git write or GitHub;
 // it tells the user they run in a chat without ORCH.
 #[test]
@@ -1101,4 +1125,6 @@ fn the_coordinator_never_delegates_git_write_or_github() {
     assert!(got.contains("chat-only"), "{got}");
     assert!(got.contains("never start a worker for them"), "{got}");
     assert!(got.contains("Ctrl+O"), "{got}");
+    // #979: the one git write a worker may do.
+    assert!(got.contains("git_branch_delete"), "{got}");
 }

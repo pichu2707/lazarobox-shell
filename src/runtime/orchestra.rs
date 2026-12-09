@@ -2073,9 +2073,12 @@ impl RunManager {
         let locality = locality(&request.engine).ok_or(Degrade::NoLocality)?;
         // A worker with a proposer (a reader or the correction) works on a
         // batch that is still staging, where every git read would answer
-        // "propose them first": it is offered no git (#973).
+        // "propose them first": it is offered no git (#973), nor the branch
+        // delete (#979).
         let families = if proposer.is_some() {
-            spec.families.without(Family::Git)
+            spec.families
+                .without(Family::Git)
+                .without(Family::GitBranch)
         } else {
             spec.families
         };

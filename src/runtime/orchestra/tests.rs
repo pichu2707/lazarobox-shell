@@ -1397,7 +1397,8 @@ async fn a_worker_session_lists_only_the_read_tools_and_refuses_the_rest() {
             "read_file",
             "git_status",
             "git_diff",
-            "git_log"
+            "git_log",
+            "git_branch_delete"
         ]
     );
     for name in ["spawn_agent", "run_in_pane", "git_commit", "gh_issue_list"] {
@@ -3079,7 +3080,8 @@ async fn a_code_worker_is_offered_the_write_tools_and_no_more() {
             "run_command",
             "git_status",
             "git_diff",
-            "git_log"
+            "git_log",
+            "git_branch_delete"
         ]
     );
     assert!(!names.iter().any(|name| name == "run_in_pane"));
@@ -4833,7 +4835,10 @@ async fn a_granted_review_runs_read_only_lens_workers_and_ends_clean() {
         // A lens has a proposer: no git (#973).
         assert_eq!(
             lens.families,
-            Toolset::ReadOnly.families().without(Family::Git)
+            Toolset::ReadOnly
+                .families()
+                .without(Family::Git)
+                .without(Family::GitBranch)
         );
         assert!(user_of(lens).contains("<untrusted"), "wrapped");
         assert!(user_of(lens).contains("Cargo.lock"));
@@ -4896,7 +4901,10 @@ async fn a_blocker_gets_one_code_correction_and_a_cleared_one_is_corrected() {
     // The correction has a proposer: no git (#973).
     assert_eq!(
         fixes[0].families,
-        Toolset::Code.families().without(Family::Git)
+        Toolset::Code
+            .families()
+            .without(Family::Git)
+            .without(Family::GitBranch)
     );
     assert!(user_of(fixes[0]).contains("pins a yanked crate"));
     assert_eq!(
@@ -6951,6 +6959,7 @@ async fn a_simple_worker_on_a_read_only_goal_launches_with_read_tools_and_a_note
     let reads = FamilySet::EMPTY
         .with(Family::Read)
         .with(Family::Git)
+        .with(Family::GitBranch)
         .with(Family::Clarify);
     assert_eq!(request.families, reads);
     assert!(

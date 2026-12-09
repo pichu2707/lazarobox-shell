@@ -14,10 +14,16 @@ use super::paths::{SECRET_DIRS, SECRET_FILES, SECRET_PATTERNS, is_excluded_name}
 use crate::core::ai::jail::CREDENTIAL_DIRS;
 use crate::core::ai::sanitize::is_format;
 
+mod branch;
 mod identity;
 mod parse;
 mod reauthor;
 
+pub use branch::{
+    MAX_BRANCH_BYTES, Worktrees, base_branch_argv, branch_delete_argv, branch_tip_argv,
+    check_branch, current_branch_argv, parse_base, parse_worktrees, reason_line, short_id,
+    worktrees_argv,
+};
 pub use identity::{identity_get_argv, identity_set_argvs, only_identity_changed};
 use parse::tidy;
 pub use parse::{Commit, Entry, Kind, Status, parse_log, parse_status, render_log, render_status};
@@ -71,6 +77,8 @@ pub enum GitError {
     /// A commit name or email that is empty, long, or holds a control or bidi
     /// character.
     Identity,
+    /// A branch name that is not a plain, valid one.
+    Branch,
 }
 
 impl GitError {
@@ -83,6 +91,9 @@ impl GitError {
             Self::Message => "invalid commit message",
             Self::GitDir => "invalid git dir",
             Self::Identity => "invalid commit identity",
+            Self::Branch => {
+                "not a plain branch name: use letters, digits and . _ - / only, not starting with - . or /"
+            }
         }
     }
 }
