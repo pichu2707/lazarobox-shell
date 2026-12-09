@@ -198,6 +198,21 @@ fn opening_a_chat_in_a_pane_too_small_changes_nothing() {
 }
 
 #[test]
+fn opening_a_chat_in_a_narrow_pane_says_why_and_what_to_do() {
+    let mut a = launched(20, 10);
+    let effects = press(&mut a, "c");
+    assert_eq!(a.tiling().panes.len(), 1);
+    assert!(!effects.contains(&Effect::DetectEngines), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some(
+            "chat: this pane is too narrow (20 columns; a chat needs 21) \
+             · widen it or split another way"
+        )
+    );
+}
+
+#[test]
 fn a_chat_can_open_another_independent_chat() {
     let mut a = launched(120, 25);
     press(&mut a, "c");

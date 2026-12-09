@@ -49,8 +49,8 @@ use crate::core::{
     },
     keys::{Hold, backspace_alias, encode_key, encode_paste},
     layout::{
-        Axis, Direction, Node, PaneId, PaneIds, Rect, Removal, SplitError, Tiling, neighbour,
-        pane_at, tile,
+        Axis, Direction, MIN_PANE, Node, PaneId, PaneIds, Rect, Removal, SplitError, Tiling,
+        neighbour, pane_at, tile,
     },
     link_list::{LinkList, ListAction},
     menu::{MenuCommand, MenuState},
@@ -3545,7 +3545,11 @@ impl App {
         let body = self.screen.body;
         match self.tab_mut().tree.split(body, target, new, axis) {
             Ok(()) => {}
-            Err(SplitError::TooSmall | SplitError::NotFound) => return self.relayout(),
+            Err(SplitError::TooSmall) => {
+                self.notice = Some(self.too_small_notice(axis, &kind, target));
+                return self.relayout();
+            }
+            Err(SplitError::NotFound) => return self.relayout(),
         }
         let cwd = self.inherited_cwd();
         let size = self.layout_sizes()[&new];
@@ -3558,6 +3562,28 @@ impl App {
             effects.push(Effect::SpawnPane(new, self.spawn_spec(cwd, size)));
         }
         effects
+    }
+
+    /// Why a split the layout refused did nothing: the size of the pane, the
+    /// minimum the split needs, and what to do (a refused key is never silent).
+    fn too_small_notice(&self, axis: Axis, kind: &NewPane, target: PaneId) -> String {
+        let (word, unit, fix, need) = match axis {
+            Axis::X => ("narrow", "columns", "widen it", 2 * MIN_PANE.1 + 1),
+            Axis::Y => ("short", "rows", "make it taller", 2 * MIN_PANE.0 + 1),
+        };
+        let have = tile(&self.tab().tree, self.screen.body)
+            .panes
+            .iter()
+            .find(|(id, _)| *id == target)
+            .map_or(0, |(_, r)| if axis == Axis::X { r.width } else { r.height });
+        let (what, article) = match kind {
+            NewPane::Chat(_) => ("chat", "a chat"),
+            _ => ("split", "a split"),
+        };
+        format!(
+            "{what}: this pane is too {word} ({have} {unit}; {article} needs {need}) \
+             · {fix} or split another way"
+        )
     }
 
     fn new_state(&self, kind: NewPane, size: PaneSize) -> PaneState {
