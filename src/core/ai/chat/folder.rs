@@ -91,6 +91,10 @@ pub enum Command {
     /// The user-only `/feedback` command: opens the Feedback form with the
     /// text that follows it, trimmed.
     Feedback(String),
+    /// The user-only `/tasks` command (task-board): opens the board.
+    Tasks,
+    /// `/tasks` followed by text: refused with a notice, nothing is sent.
+    TasksArgs,
 }
 
 /// What follows `/memory`.
@@ -105,7 +109,7 @@ pub enum MemoryArg {
 }
 
 /// Reads a composer text. Only the exact tokens `/cd`, `/cost`, `/agents`, `/applied`, `/memory`, `/github`,
-/// `/write`, `/exec` and `/feedback` are commands (the text is the token, or
+/// `/write`, `/exec`, `/tasks` and `/feedback` are commands (the text is the token, or
 /// the token followed by whitespace); `//cd`, `//cost`, `//agents`, `//github`,
 /// `//write`, `//exec` and `//feedback` escape them.
 pub fn parse_command(text: &str) -> Command {
@@ -135,8 +139,10 @@ pub fn parse_command(text: &str) -> Command {
         "/exec" if rest.is_empty() => Command::Exec,
         "/exec" => Command::ExecArgs,
         "/feedback" => Command::Feedback(rest.to_owned()),
+        "/tasks" if rest.is_empty() => Command::Tasks,
+        "/tasks" => Command::TasksArgs,
         "//cd" | "//cost" | "//agents" | "//applied" | "//memory" | "//github" | "//write"
-        | "//exec" | "//feedback" => Command::Escaped(text[1..].to_owned()),
+        | "//exec" | "//feedback" | "//tasks" => Command::Escaped(text[1..].to_owned()),
         _ => Command::Plain,
     }
 }

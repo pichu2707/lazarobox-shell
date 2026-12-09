@@ -1,0 +1,277 @@
+//! The supervise screen of the task board (task-board S1b): the task column on
+//! the left, the grid of agent tiles on the right, the totals at the bottom.
+//! It covers the tab body; nothing here writes anything.
+
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    widgets::{Clear, Widget},
+};
+
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::{
+    app::Board,
+    core::{
+        ai::chat::wrap::text_width,
+        tasks::{TaskState, tiles},
+    },
+    ui::theme::LazaroboxTheme,
+};
+
+const KEYS: &str = "Up/Down select · [ ] page · Esc close";
+const NO_TASKS: &str = "no tasks yet";
+const NO_AGENTS: &str = "no agents";
+const LOADING: &str = "reading tasks…";
+/// The task column's second line for a task nothing runs for.
+const NO_AGENT: &str = "  no live agent";
+
+pub struct TaskBoard<'a> {
+    board: &'a Board,
+    theme: &'a LazaroboxTheme,
+}
+
+impl<'a> TaskBoard<'a> {
+    pub fn new(board: &'a Board, theme: &'a LazaroboxTheme) -> Self {
+        Self { board, theme }
+    }
+
+    fn state_color(&self, state: TaskState) -> Color {
+        match state {
+            TaskState::Doing => self.theme.primary_cyan,
+            TaskState::Review => self.theme.ai_purple,
+            TaskState::Todo => self.theme.warning_orange,
+            TaskState::Done => self.theme.success_green,
+        }
+    }
+
+    /// The task rows, two lines each, with the selected one in view.
+    fn column(&self, area: Rect, buf: &mut Buffer, base: Style) {
+        let width = usize::from(area.width);
+        let tasks = self.board.tasks();
+        let Some(selected) = self.board.selected() else {
+            let (text, color) = match self.board.blocked() {
+                Some(why) => (why, self.theme.error_red),
+                None if self.board.loading_now() => (LOADING, self.theme.text_muted),
+                None => (NO_TASKS, self.theme.text_muted),
+            };
+            buf.set_stringn(area.x, area.y, text, width, base.fg(color));
+            return;
+        };
+        let rows = usize::from(area.height / 2);
+        let first = (selected + 1).saturating_sub(rows);
+        for (n, task) in tasks.iter().enumerate().skip(first).take(rows) {
+            let y = u16::try_from((n - first) * 2).unwrap_or(0);
+            let mark = if task.worktree.is_some() { " ⎇" } else { "" };
+            let head = format!("#{} {}{mark} ", task.id.0, task.state.label());
+            let room = width.saturating_sub(text_width(&head));
+            let title = cut(&task.title, room);
+            let style = match n == selected {
+                true => base.add_modifier(Modifier::REVERSED),
+                false => base,
+            };
+            buf.set_stringn(area.x, area.y + y, format!("{head}{title}"), width, style);
+            let tint = style.fg(self.state_color(task.state));
+            buf.set_stringn(area.x, area.y + y, &head, width, tint);
+            if y + 1 < area.height {
+                let muted = base.fg(self.theme.text_muted);
+                buf.set_stringn(area.x, area.y + y + 1, NO_AGENT, width, muted);
+            }
+        }
+    }
+
+    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style) {
+        let count = self.board.tasks().len();
+        let s = if count == 1 { "" } else { "s" };
+        // The keys come last: a narrow footer cuts them before the totals.
+        let text = format!("{count} task{s} · 0 agents · 0 live   {KEYS}");
+        let width = usize::from(area.width);
+        buf.set_stringn(area.x, area.y, text, width, base.fg(self.theme.text_muted));
+    }
+}
+
+/// `text` cut to `room` display columns, with `…` where it was cut.
+fn cut(text: &str, room: usize) -> String {
+    if text_width(text) <= room {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for g in text.graphemes(true) {
+        used += UnicodeWidthStr::width(g);
+        if used >= room {
+            break;
+        }
+        out.push_str(g);
+    }
+    if room > 0 {
+        out.push('…');
+    }
+    out
+}
+
+impl Widget for TaskBoard<'_> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
+        }
+        let base = Style::default().bg(self.theme.bg_base);
+        Clear.render(area, buf);
+        buf.set_style(area, base);
+        let parts = tiles::areas(area.into());
+        let (column, grid, footer): (Rect, Rect, Rect) =
+            (parts.column.into(), parts.grid.into(), parts.footer.into());
+        self.column(column, buf, base);
+        if !grid.is_empty() {
+            buf.set_stringn(
+                grid.x + 1,
+                grid.y,
+                NO_AGENTS,
+                usize::from(grid.width - 1),
+                base.fg(self.theme.text_muted),
+            );
+        }
+        self.footer(footer, buf, base);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    };
+
+    use super::*;
+    use crate::{
+        app::{App, AppEvent},
+        core::{
+            ai::memory::local::port::{LocalReply, TasksReply},
+            layout::PaneId,
+            tasks::{Task, TaskId, store::Store},
+        },
+        ui::render,
+    };
+
+    fn store(tasks: &[(&str, TaskState, bool)]) -> Store {
+        let mut store = Store::empty();
+        for (n, (title, state, worktree)) in tasks.iter().enumerate() {
+            let mut task = Task::new(TaskId(u32::try_from(n + 1).unwrap()), title, 1).unwrap();
+            task.state = *state;
+            task.worktree = worktree.then(|| "/srv/app-task-1".to_owned());
+            store.tasks.push(task);
+        }
+        store
+    }
+
+    /// The screen of an app of `(w, h)` with the board open on `tasks`.
+    fn screen(size: (u16, u16), tasks: Option<Store>) -> Vec<String> {
+        let mut app = App::new(size.0, size.1).with_env(Some("/bin/zsh"), None, "/srv/app".into());
+        let key = |c, mods| AppEvent::Key(KeyEvent::new(KeyCode::Char(c), mods));
+        app.update(key(' ', KeyModifiers::CONTROL));
+        app.update(key('B', KeyModifiers::NONE));
+        if let Some(store) = tasks {
+            let reply = TasksReply::Loaded(store);
+            app.update(AppEvent::LocalMemory(LocalReply::Tasks {
+                pane: PaneId::FIRST,
+                seq: 1,
+                reply,
+            }));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+        terminal
+            .draw(|f| render(f, &app, &LazaroboxTheme::default()))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..size.1)
+            .map(|y| {
+                (0..size.0)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn sample() -> Store {
+        store(&[
+            (
+                "Fix login redirect loop on the staging environment",
+                TaskState::Todo,
+                false,
+            ),
+            ("Move the cache behind a trait", TaskState::Doing, true),
+            ("Write the release notes", TaskState::Done, false),
+            ("Review the parser change", TaskState::Review, true),
+        ])
+    }
+
+    #[test]
+    fn board_80x24() {
+        let rows = screen((80, 24), Some(sample()));
+        assert!(rows.iter().all(|r| r.chars().count() <= 80));
+        insta::assert_snapshot!(rows.join("\n"));
+    }
+
+    #[test]
+    fn board_140x30() {
+        insta::assert_snapshot!(screen((140, 30), Some(sample())).join("\n"));
+    }
+
+    #[test]
+    fn board_empty() {
+        insta::assert_snapshot!(screen((80, 24), Some(store(&[]))).join("\n"));
+    }
+
+    #[test]
+    fn board_tiny_1x1_no_panic() {
+        for size in [(1, 1), (2, 1), (1, 2), (10, 2), (30, 3), (47, 5), (60, 1)] {
+            for tasks in [None, Some(store(&[])), Some(sample())] {
+                screen(size, tasks);
+            }
+        }
+    }
+
+    #[test]
+    fn footer_totals() {
+        let rows = screen((80, 24), Some(sample()));
+        assert!(
+            rows[22].starts_with("4 tasks · 0 agents · 0 live"),
+            "{:?}",
+            rows[22]
+        );
+        let rows = screen((20, 24), Some(store(&[("a", TaskState::Todo, false)])));
+        assert!(rows[22].starts_with("1 task · 0 agents"), "{:?}", rows[22]);
+    }
+
+    #[test]
+    fn column_keeps_id_and_state_when_the_title_is_cut() {
+        let rows = screen((80, 24), Some(sample()));
+        assert!(
+            rows[0].starts_with("#2 doing ⎇ Move the cache"),
+            "{:?}",
+            rows[0]
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("#1 todo Fix login") && r.contains('…'))
+        );
+        assert_eq!(rows[1].trim(), "no live agent");
+    }
+
+    #[test]
+    fn wide_titles_are_cut_by_display_width() {
+        let title = "日本語のタイトルですよ";
+        let room = 24 - "#1 todo ".len();
+        let cut = cut(title, room);
+        assert!(text_width(&cut) <= room, "{cut:?}");
+        assert!(cut.ends_with('…'), "{cut:?}");
+        assert_eq!(super::cut("short", room), "short");
+        let rows = screen((24, 6), Some(store(&[(title, TaskState::Todo, false)])));
+        assert!(rows[0].contains('…'), "{:?}", rows[0]);
+    }
+}

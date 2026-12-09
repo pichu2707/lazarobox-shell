@@ -556,6 +556,11 @@ impl App {
                 self.agents_refused(id);
                 return Vec::new();
             }
+            Command::Tasks => return self.tasks_submit(id),
+            Command::TasksArgs => {
+                self.tasks_refused(id);
+                return Vec::new();
+            }
             Command::Cost => return self.cost_submit(id),
             Command::CostArgs => {
                 self.cost_refused(id);

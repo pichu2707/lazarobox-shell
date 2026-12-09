@@ -1,0 +1,28 @@
+---
+source: src/ui/components/task_board.rs
+expression: "rows.join(\"\\n\")"
+---
+#2 doing ⎇ Move the cache… no agents
+  no live agent
+#4 review ⎇ Review the pa…
+  no live agent
+#1 todo Fix login redirec…
+  no live agent
+#3 done Write the release…
+  no live agent
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+4 tasks · 0 agents · 0 live   Up/Down select · [ ] page · Esc close
+ ◐ TASKS  /srv/app                                                       zsh

@@ -1502,6 +1502,10 @@ List keys (`Enter` resumes, `n`/`Esc` starts a new one, `a` toggles project/all,
 
 Limits: when reopening a conversation, the extra tags come out in alphabetical order. The `Ctrl+Space` `T` combination has not yet been checked by hand in Kitty.
 
+### Task board: `/tasks` (alpha)
+
+`/tasks` typed in the chat composer and sent with `Enter`, or `Ctrl+Space` and then `B` (a capital) from any pane, opens the task board over the whole tab. For now it is read-only: it lists the tasks of the repository, each with its id, state (`doing`, `review`, `todo`, `done`) and title, with `no live agent` under it, and says `no agents` where the agent tiles will go. A footer gives the totals (`3 tasks · 0 agents · 0 live`) and the keys. `Up`/`Down` (or `j`/`k`) move the selection and stop at both ends, `[` and `]` (or `PageUp`/`PageDown`) turn the page when there is more than one, and `Esc` or `Ctrl+C` closes the board and leaves the focus where it was. While it is open no key reaches a pane or a composer, and a pasted text is dropped; a key that does nothing shows a notice. The tasks live in `.lzr/tasks.json` of the repository (the main checkout's, also from a linked worktree), are private and are not sent anywhere; the board needs a git repository (`tasks need a git repo` otherwise). A file written by a newer lazarobox, or one that cannot be read, shows a notice and an empty read-only board, and the file is never written. `/tasks` is a command of yours: it creates no message and nothing reaches the model; with text after it (`/tasks now`) it warns `/tasks takes no arguments` and keeps the text. To send a message that is `/tasks`, type `//tasks`.
+
 ### AI usage: `/cost` (alpha)
 
 > **Alpha.** Engines report usage in formats that change: figures may be missing or may not match what the provider bills you, depending on the engine and the account. If you see something odd, open it as an issue on [GitHub](https://github.com/pichu2707/lazarobox-shell/issues) (if you work with an AI agent in this repository, its `report-lazarobox-issue` skill does it for you, with your permission).

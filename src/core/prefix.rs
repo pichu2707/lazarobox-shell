@@ -56,6 +56,8 @@ pub enum PrefixAction {
     ShowLinks,
     /// The agent overview (`A`).
     ShowAgents,
+    /// Opens the task board.
+    OpenTasks,
     Focus(Direction),
     SplitRight,
     SplitBelow,
@@ -272,6 +274,8 @@ pub const PREFIX_TREE: &[Binding] = &[
     unhinted(act('u', "links", PrefixAction::ShowLinks)),
     // `a` is the approval cycle, so the agent overview takes the capital.
     unhinted(act('A', "agents", PrefixAction::ShowAgents)),
+    // `b` is the buffer group, so the board takes the capital.
+    unhinted(act('B', "task board", PrefixAction::OpenTasks)),
     unhinted(act('?', "commands (reserved)", PrefixAction::ShowCommands)),
     Binding {
         chord: PREFIX_KEY,
@@ -591,6 +595,37 @@ mod tests {
         assert!(hint(PREFIX_TREE, 80).ends_with("q quit"));
     }
 
+    // Spec: modal-input "Task board key" (S1b). `B` (capital: `b` is the
+    // buffer group) is an unhinted root leaf, bound nowhere else.
+    #[test]
+    fn prefix_b_upper_opens_board() {
+        let binding = PREFIX_TREE
+            .iter()
+            .find(|b| b.chord.matches(&plain('B')))
+            .expect("B is bound at the root");
+        assert_eq!(binding.target, Target::Action(PrefixAction::OpenTasks));
+        assert_eq!(binding.description, "task board");
+        assert!(!binding.hinted);
+        for table in &tables()[1..] {
+            assert_ne!(
+                lookup(table, &plain('B')),
+                Step::Run(PrefixAction::OpenTasks)
+            );
+        }
+    }
+
+    #[test]
+    fn prefix_b_lower_unchanged() {
+        assert!(matches!(lookup(PREFIX_TREE, &plain('b')), Step::Enter(_)));
+    }
+
+    #[test]
+    fn root_hint_omits_the_board_at_80_cols() {
+        assert_eq!(width(&hint(PREFIX_TREE, 200)), 79);
+        assert!(hint(PREFIX_TREE, 80).ends_with("q quit"));
+        assert!(!hint(PREFIX_TREE, 200).contains("task board"));
+    }
+
     // Spec: Restart shows an interrupted run (S9 9.1c). `r` is an unhinted
     // root group (the root hint is full): `r r` resumes the newest interrupted
     // run, `r d` discards it. No unprefixed chat key is involved.
@@ -788,8 +823,8 @@ mod tests {
                 chord.label()
             );
         }
-        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
-        assert_eq!(once.len(), 41);
+        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + board + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
+        assert_eq!(once.len(), 42);
     }
 
     #[test]

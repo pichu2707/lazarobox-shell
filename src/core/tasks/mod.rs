@@ -4,6 +4,7 @@
 use serde_json::{Map, Value};
 
 pub mod store;
+pub mod tiles;
 
 /// The longest title, in characters.
 pub const TITLE_MAX: usize = 80;

@@ -9,4 +9,5 @@ pub mod scroll_badge;
 pub mod separators;
 pub mod statusline;
 pub mod tab_bar;
+pub mod task_board;
 pub mod terminal_view;

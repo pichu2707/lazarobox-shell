@@ -17,6 +17,7 @@ use components::{
     separators::SeparatorView,
     statusline::{StatusLine, thinking::ThinkingView},
     tab_bar::TabBar,
+    task_board::TaskBoard,
     terminal_view::{TerminalView, cell_position, cursor_position},
 };
 use theme::LazaroboxTheme;
@@ -54,7 +55,17 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
     let tiling = app.tiling();
     let focused = app.focused();
     let mut focused_rect = Rect::default();
-    for &(id, rect) in &tiling.panes {
+    // The board covers the panes; they keep running under it.
+    let board = app.board();
+    if let Some(board) = board {
+        let body = within(frame, screen.body);
+        frame.render_widget(TaskBoard::new(board, theme), body);
+    }
+    let (shown, separators): (&[_], &[_]) = match board {
+        Some(_) => (&[], &[]),
+        None => (&tiling.panes, &tiling.separators),
+    };
+    for &(id, rect) in shown {
         let area = within(frame, rect);
         // The separators accent the focused pane, whatever its kind.
         if id == focused {
@@ -133,7 +144,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
     }
     frame.render_widget(
         SeparatorView::new(
-            &tiling.separators,
+            separators,
             focused_rect,
             theme.input_accent(app.input()),
             theme.text_muted,
