@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.54.0] - 2026-12-09
+
 ### Added
 
 - **Speed marks on Ollama models.** Installed models in the Ollama model list now carry `fast` (fits your GPU), `slow` (fits your RAM only, so it runs on the CPU) or `too big` (fits neither) after `✓`, and each `Sizes` row of the Ollama download screens ends with the same mark. The GPU memory is read once from `nvidia-smi` (the largest GPU; also on WSL, trying `/usr/lib/wsl/lib/nvidia-smi` too), outside the interface, with a 2-second limit, retried on refresh after a failure; without a GPU everything that fits your RAM is `slow`, and if `nvidia-smi` fails for a reason other than not being installed, the model list says why. On native Apple Silicon the GPU counts as two thirds of the unified memory. Only the Ollama list shows marks and the note; cloud models carry none. The `Popular` rows and the Hugging Face screens carry no speed mark yet.
@@ -3422,7 +3424,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.53.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...HEAD
+[1.54.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.53.0...v1.54.0
 [1.53.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.50.0...v1.51.0
