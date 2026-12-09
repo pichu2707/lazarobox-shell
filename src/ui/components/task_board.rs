@@ -18,11 +18,14 @@ use crate::{
     core::{
         ai::{
             agents::AgentKey,
-            chat::{transcript::TOOL_PREFIX, wrap::text_width},
+            chat::{
+                transcript::{LineKind, TOOL_PREFIX},
+                wrap::text_width,
+            },
         },
         tasks::{
             TaskState,
-            tail::{TailLine, first_user_title},
+            tail::TailLine,
             tiles::{self, Chip, Pager, Tile, Totals},
         },
     },
@@ -41,9 +44,8 @@ const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
 const NO_AGENT: &str = "  no live agent";
-/// The bottom row of a waiting tile: what the agents panel knows of the ask
-/// is that it is there, so the tile says no more.
-const ASK: &str = "waiting · y/n in chat";
+/// What a waiting tile adds to its wait time: the ask is the chat's to answer.
+const ANSWER: &str = " · answer in the chat";
 /// The tail's prefix for a tool row, in place of the chat's.
 const TOOL_MARK: &str = "⎿ ";
 
@@ -69,7 +71,7 @@ fn glyph(chip: Chip, frame: usize) -> char {
         Chip::Idle => '·',
         Chip::Failed => '✗',
         Chip::Done => '✓',
-        Chip::Cancelled => '–',
+        Chip::Cancelled => '-',
     }
 }
 
@@ -166,21 +168,27 @@ impl<'a> TaskBoard<'a> {
         let skip = src.tail.len().saturating_sub(usize::from(body));
         for (y, line) in (inner.y..).zip(src.tail.iter().skip(skip)) {
             let mut style = line_style(self.theme, line.kind);
+            if line.kind == LineKind::Code {
+                buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
+            }
             let text = match line.text.strip_prefix(TOOL_PREFIX) {
                 Some(rest) => format!("{TOOL_MARK}{rest}"),
                 None => line.text.clone(),
             };
-            if line.kind == crate::core::ai::chat::transcript::LineKind::User {
+            if line.kind == LineKind::User {
                 style = style.fg(self.theme.text_muted);
             }
             buf.set_stringn(inner.x, y, &text, width, style);
         }
-        let (text, tint) = match tile.chip {
-            Chip::Waiting => (ASK, self.theme.warning_orange),
-            _ => (tile.status.as_str(), self.theme.text_muted),
+        let (text, style) = match tile.chip {
+            Chip::Waiting => (
+                format!("{}{ANSWER}", tile.status),
+                base.fg(self.theme.warning_orange)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            _ => (tile.status.clone(), base.fg(self.theme.text_muted)),
         };
-        let last = inner.y + body;
-        buf.set_stringn(inner.x, last, cut(text, width), width, base.fg(tint));
+        buf.set_stringn(inner.x, inner.y + body, cut(&text, width), width, style);
     }
 
     /// The tiles of one page, each in its cell.
@@ -201,8 +209,9 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    /// `Supervise · N tasks · A agents · L live` and the page tabs. The tabs
-    /// go first when it is narrow, then the counts from the right.
+    /// `Supervise · N tasks · A agents · L live · W waiting` and the page tabs.
+    /// When it is narrow the tabs shrink to `page i/n · [ ]`, `page i/n` and a
+    /// bare dot, then the counts go from the right; the waiting count stays.
     fn header(
         &self,
         area: Rect,
@@ -219,47 +228,70 @@ impl<'a> TaskBoard<'a> {
             format!("{} agents", totals.agents()),
             format!("{} live", totals.live()),
         ];
-        let title = base
-            .fg(self.theme.primary_cyan)
-            .add_modifier(Modifier::BOLD);
-        buf.set_stringn(area.x, area.y, "Supervise", width, title);
+        let bold = |color| base.fg(color).add_modifier(Modifier::BOLD);
+        let (cyan, muted) = (
+            bold(self.theme.primary_cyan),
+            base.fg(self.theme.text_muted),
+        );
+        let attn = bold(self.theme.warning_orange);
+        buf.set_stringn(area.x, area.y, "Supervise", width, cyan);
+        // The waiting count is reserved first and dropped last.
+        let wait = (totals.waiting > 0).then(|| format!(" · {} waiting", totals.waiting));
+        let wait_w = wait.as_deref().map_or(0, text_width);
         let mut used = text_width("Supervise");
-        let muted = base.fg(self.theme.text_muted);
-        let tabs_w: usize = tabs
-            .iter()
-            .map(|(l, w)| text_width(l) + usize::from(*w) + 3)
-            .sum();
-        let counts_w: usize = counts.iter().map(|c| text_width(c) + 3).sum();
-        let show_tabs = tabs.len() > 1 && used + counts_w + tabs_w + 2 <= width;
+        let mut put = |used: usize, text: &str, style: Style| {
+            let x = area.x + u16::try_from(used).unwrap_or(0);
+            buf.set_stringn(x, area.y, text, width.saturating_sub(used), style);
+        };
         for count in &counts {
             let next = used + 3 + text_width(count);
-            if next > width {
+            if next + wait_w > width {
                 break;
             }
-            let x = area.x + u16::try_from(used).unwrap_or(0);
-            buf.set_stringn(x, area.y, format!(" · {count}"), width - used, muted);
+            put(used, &format!(" · {count}"), muted);
             used = next;
         }
-        if !show_tabs {
-            return;
+        if let Some(wait) = wait {
+            put(used, &wait, attn);
+            used += wait_w;
         }
-        let mut x = area.x + u16::try_from(width - tabs_w.saturating_sub(3) - 1).unwrap_or(0);
+        // The tabs, else `page i/n · [ ]`, else `page i/n`, else a bare dot
+        // for a waiting tile on another page.
+        let others = tabs.iter().enumerate().any(|(n, (_, w))| n != at && *w);
+        let page = format!("page {}/{}", at + 1, tabs.len());
+        let dot = |mut v: Vec<(String, Style)>| {
+            if others {
+                v.push((" ●".to_owned(), attn));
+            }
+            v
+        };
+        let mut tabbed = Vec::new();
         for (n, (label, waits)) in tabs.iter().enumerate() {
             if n > 0 {
-                buf.set_stringn(x, area.y, " · ", 3, muted);
-                x += 3;
+                tabbed.push((" · ".to_owned(), muted));
             }
-            let style = match n == at {
-                true => base
-                    .fg(self.theme.primary_cyan)
-                    .add_modifier(Modifier::BOLD),
-                false => muted,
-            };
-            buf.set_stringn(x, area.y, label, width, style);
-            x += u16::try_from(text_width(label)).unwrap_or(0);
+            tabbed.push((label.clone(), if n == at { cyan } else { muted }));
             if *waits {
-                buf.set_stringn(x, area.y, "●", 1, base.fg(self.theme.warning_orange));
-                x += 1;
+                tabbed.push(("●".to_owned(), attn));
+            }
+        }
+        let mut options = vec![
+            tabbed,
+            dot(vec![(format!("{page} · [ ]"), muted)]),
+            dot(vec![(page, muted)]),
+        ];
+        if others {
+            options.push(vec![("●".to_owned(), attn)]);
+        }
+        let size = |o: &Vec<(String, Style)>| o.iter().map(|(t, _)| text_width(t)).sum::<usize>();
+        let fit = options
+            .iter()
+            .find(|o| tabs.len() > 1 && used + 2 + size(o) <= width);
+        if let Some(option) = fit {
+            let mut x = width - size(option);
+            for (text, style) in option {
+                put(x, text, *style);
+                x += text_width(text);
             }
         }
     }
@@ -393,16 +425,25 @@ fn footer_text(totals: Totals, tasks: usize, width: usize) -> String {
     }
     parts.push(("  ", KEYS.to_owned()));
     let total = parts.len();
+    let waits = totals.waiting > 0;
+    let wait_w = text_width(parts[3].0) + text_width(&parts[3].1);
     let mut text = String::new();
     let mut kept = 0;
-    for (sep, part) in &parts {
-        if text_width(&text) + text_width(sep) + text_width(part) > width {
-            break;
+    let mut cut_off = false;
+    for (n, (sep, part)) in parts.iter().enumerate() {
+        let is_wait = waits && n == 3;
+        // Until the waiting count is in, its room is not for sale.
+        let reserve = if waits && n < 3 { wait_w } else { 0 };
+        let need = text_width(&text) + text_width(sep) + text_width(part) + reserve;
+        if cut_off && !is_wait || need > width {
+            cut_off = true;
+            continue;
         }
         text.push_str(sep);
         text.push_str(part);
         kept += 1;
     }
+    let text = text.strip_prefix(" · ").unwrap_or(&text).to_owned();
     let room = width.saturating_sub(text_width(&text) + 2);
     if kept == total && room >= text_width(MODE) {
         let pad = width - text_width(&text);
@@ -445,7 +486,7 @@ impl Widget for TaskBoard<'_> {
                 return Source::default();
             };
             Source {
-                title: first_user_title(chat.entries()),
+                title: self.board.title(pane, chat),
                 tail: self.board.tail(pane, chat, width, rows),
             }
         };
@@ -889,22 +930,85 @@ mod tests {
     }
 
     #[test]
-    fn waiting_tile_says_the_ask_in_the_attention_color() {
+    fn waiting_tile_keeps_its_wait_and_says_where_to_answer() {
         let buf = paint((140, 30), &four());
         let theme = LazaroboxTheme::default();
         let rows = rows_of(&buf);
         let y = rows
             .iter()
-            .position(|r| r.contains("waiting · y/n in chat"))
+            .position(|r| r.contains("waiting 8s · answer in the chat"))
             .unwrap();
-        let cell = at(&buf, u16::try_from(y).unwrap(), "y");
+        assert!(!rows[y].contains("y/n"), "{:?}", rows[y]);
+        let cell = at(&buf, u16::try_from(y).unwrap(), "8");
         assert_eq!(cell.fg, theme.warning_orange);
+        assert!(cell.modifier.contains(Modifier::BOLD));
         let ordinary = rows
             .iter()
             .position(|r| r.contains("running 1m12s"))
             .unwrap();
         let dim = at(&buf, u16::try_from(ordinary).unwrap(), "1");
         assert_eq!(dim.fg, theme.text_muted);
+    }
+
+    /// `n` idle tiles, the last one waiting: on the last page.
+    fn many(n: u32) -> Vec<Tile> {
+        (1..=n)
+            .map(|i| match i == n {
+                true => mk(i, Chip::Waiting, "waiting 8s"),
+                false => mk(i, Chip::Idle, "idle · 1m ago"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn header_never_loses_the_waiting_tile() {
+        let theme = LazaroboxTheme::default();
+        for width in [40, 60, 80] {
+            let buf = paint((width, 24), &many(30));
+            let row = rows_of(&buf)[0].clone();
+            let col = row
+                .find("1 waiting")
+                .unwrap_or_else(|| panic!("{width}: {row:?}"));
+            let cell = &buf[(u16::try_from(row[..col].chars().count()).unwrap(), 0)];
+            assert_eq!(cell.fg, theme.warning_orange, "{width}");
+            assert!(cell.modifier.contains(Modifier::BOLD), "{width}");
+            if width > 40 {
+                assert!(row.contains('●'), "{width}: a bare dot at least: {row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn header_shows_the_page_and_the_paging_keys_when_tabs_do_not_fit() {
+        let idle: Vec<Tile> = (1..=30)
+            .map(|n| mk(n, Chip::Idle, "idle · 1m ago"))
+            .collect();
+        let row = rows_of(&paint((80, 24), &idle))[0].clone();
+        assert!(row.contains("page 1/") && row.ends_with("· [ ]"), "{row:?}");
+        let row = rows_of(&paint((80, 24), &many(30)))[0].clone();
+        assert!(row.contains("1 waiting") && row.contains('●'), "{row:?}");
+    }
+
+    #[test]
+    fn code_rows_paint_their_background_across_the_tile() {
+        let tile = mk(2, Chip::Running, "running 1m15s");
+        let area = Rect::new(0, 0, 30, 6);
+        let mut buf = Buffer::empty(area);
+        let app = App::new(80, 24);
+        let board = Board::loading(1, "/srv/app".into());
+        let theme = LazaroboxTheme::default();
+        let src = Source {
+            title: None,
+            tail: lines(&[(LineKind::Code, "let x = 1;")]),
+        };
+        TaskBoard::new(&app, &board, &theme).tile(area, &tile, &src, &mut buf, Style::default());
+        assert_eq!(buf[(28, 1)].bg, theme.bg_panel);
+        assert_eq!(buf[(1, 1)].bg, theme.bg_panel);
+    }
+
+    #[test]
+    fn cancelled_glyph_is_one_column_of_ascii() {
+        assert_eq!(glyph(Chip::Cancelled, 0), '-');
     }
 
     #[test]
@@ -965,7 +1069,7 @@ mod tests {
             "{full:?}"
         );
         assert!(full.ends_with("supervise"), "{full:?}");
-        let marks = ["tasks", "agents", "live", "waiting", "Esc", "supervise"];
+        let marks = ["waiting", "tasks", "agents", "live", "Esc", "supervise"];
         let mut gone = 0;
         for width in (10..=140).rev() {
             let text = footer_text(totals, 4, width);
@@ -986,7 +1090,8 @@ mod tests {
         );
         let at60 = footer_text(totals, 4, 60);
         assert!(at60.ends_with("1 waiting"), "{at60:?}");
-        assert_eq!(footer_text(totals, 4, 30), "4 tasks · 4 agents · 3 live");
+        assert_eq!(footer_text(totals, 4, 30), "4 tasks · 4 agents · 1 waiting");
+        assert_eq!(footer_text(totals, 4, 12), "1 waiting");
     }
 
     #[test]
