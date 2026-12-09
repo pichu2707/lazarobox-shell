@@ -85,7 +85,8 @@ impl From<PaneId> for SessionKey {
 /// The tools a session is offered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toolset {
-    /// `find_dir`, `list_dir` and `read_file`: what every worker but a
+    /// `find_dir`, `list_dir` and `read_file`, and the git reads
+    /// (`git_status`, `git_diff`, `git_log`, #973): what every worker but a
     /// `code` one gets.
     ReadOnly,
     /// The read tools, the coding-tools write tools (S7): `create_dir`,
@@ -108,13 +109,15 @@ impl Toolset {
     /// gate for both the list and the parse. No toolset gets `Pane`: only a
     /// chat pane may type into the user's session. The coordinator gets
     /// `PaneRead`, asked as in a chat (W11); a worker gets no pane tool.
+    /// Every worker reads git (#973); git write and GitHub stay chat-only.
     pub fn families(self) -> FamilySet {
         let read = FamilySet::EMPTY.with(Family::Read);
+        let worker = read.with(Family::Git);
         match self {
-            Self::ReadOnly => read,
-            Self::Code => read.with(Family::Write).with(Family::Exec),
+            Self::ReadOnly => worker,
+            Self::Code => worker.with(Family::Write).with(Family::Exec),
             // `Clarify` has no toggle: the ceiling never takes it away.
-            Self::Simple => read
+            Self::Simple => worker
                 .with(Family::Write)
                 .with(Family::Exec)
                 .with(Family::Clarify),
@@ -122,11 +125,11 @@ impl Toolset {
         }
     }
 
-    /// [`Self::families`] under the menu's ceiling: Write and Exec go when
-    /// `menu` lacks them, and nothing else changes, so the result is never
-    /// wider than the role's own set.
+    /// [`Self::families`] under the menu's ceiling: Write, Exec and Git go
+    /// when `menu` lacks them, and nothing else changes, so the result is
+    /// never wider than the role's own set.
     pub fn capped(self, menu: FamilySet) -> FamilySet {
-        [Family::Write, Family::Exec]
+        [Family::Write, Family::Exec, Family::Git]
             .into_iter()
             .filter(|family| !menu.contains(*family))
             .fold(self.families(), FamilySet::without)

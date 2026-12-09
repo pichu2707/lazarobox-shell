@@ -12,6 +12,7 @@ use super::{RunId, Toolset, WorkerId};
 use crate::core::ai::chat::engine::Availability;
 use crate::core::ai::config::Task;
 use crate::core::ai::tools::registry::{Family, FamilySet};
+use crate::core::ai::tools::registry_with;
 
 const EVERY_FAMILY: [Family; 10] = [
     Family::Read,
@@ -91,16 +92,20 @@ fn the_cap_never_widens_a_toolset() {
     }
 }
 
-// Spec ("Ceiling limits a writer"): Write and Exec go when the menu lacks
-// them, and nothing else goes.
+// Spec ("Ceiling limits a writer"): Write, Exec and Git go when the menu
+// lacks them (#973), and nothing else goes.
 #[test]
-fn the_cap_removes_write_and_exec_and_nothing_else() {
+fn the_cap_removes_write_exec_and_git_and_nothing_else() {
     for toolset in EVERY_TOOLSET {
-        for menu in menus() {
+        for menu in menus()
+            .into_iter()
+            .flat_map(|menu| [menu, menu.without(Family::Git)])
+        {
             let capped = toolset.capped(menu);
             for family in EVERY_FAMILY {
                 let held = toolset.families().contains(family);
-                let gone = matches!(family, Family::Write | Family::Exec) && !menu.contains(family);
+                let gone = matches!(family, Family::Write | Family::Exec | Family::Git)
+                    && !menu.contains(family);
                 assert_eq!(
                     capped.contains(family),
                     held && !gone,
@@ -126,6 +131,56 @@ fn a_full_menu_leaves_every_toolset_as_it_was() {
             Toolset::Orchestrator.families()
         );
     }
+}
+
+fn tool_names(set: FamilySet) -> Vec<String> {
+    registry_with(&[], set)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect()
+}
+
+// #973 (S1): every worker kind gets git_status, git_diff and git_log only
+// when the menu's Git switch is on, and never git write or GitHub, whatever
+// the menu holds. The coordinator gets no git tool.
+#[test]
+fn a_worker_reads_git_only_under_the_git_switch_and_never_writes_it() {
+    for toolset in [Toolset::ReadOnly, Toolset::Code, Toolset::Simple] {
+        let on = toolset.capped(FamilySet::ALL);
+        assert!(on.contains(Family::Git), "{toolset:?}");
+        assert!(!on.contains(Family::GitWrite), "{toolset:?}");
+        assert!(!on.contains(Family::Github), "{toolset:?}");
+        let names = tool_names(on);
+        for tool in ["git_status", "git_diff", "git_log"] {
+            assert!(names.contains(&tool.to_owned()), "{toolset:?} {tool}");
+        }
+        for tool in ["git_add", "git_commit", "gh_issue_list", "gh_pr_view"] {
+            assert!(!names.contains(&tool.to_owned()), "{toolset:?} {tool}");
+        }
+        let off = toolset.capped(FamilySet::ALL.without(Family::Git));
+        assert!(!off.contains(Family::Git), "{toolset:?}");
+        assert!(!tool_names(off).contains(&"git_status".to_owned()));
+    }
+    assert!(
+        !Toolset::Orchestrator
+            .capped(FamilySet::ALL)
+            .contains(Family::Git)
+    );
+}
+
+// #973 (S1): a spawned worker carries Git under the switch, and a read-only
+// one still keys no batch: its reads never turn into a stage view.
+#[test]
+fn a_spawned_worker_gets_git_only_under_the_switch_and_keys_no_batch() {
+    let now = Instant::now();
+    let mut on = run_with(FamilySet::ALL);
+    let review = on.spawn(now, Task::Review, "look").unwrap();
+    let spec = on.spec(review).unwrap();
+    assert!(spec.families.contains(Family::Git));
+    assert!(!spec.keys_a_batch());
+    let mut off = run_with(FamilySet::ALL.without(Family::Git));
+    let review = off.spawn(now, Task::Review, "look").unwrap();
+    assert!(!off.spec(review).unwrap().families.contains(Family::Git));
 }
 
 // D25: a spec writes when its own set holds Write, not when its kind is `code`.
@@ -358,15 +413,18 @@ fn a_retried_worker_keeps_what_the_menu_still_allows() {
 }
 
 // Spec (agent-tools, "Role toolsets [auto]"; agent-orchestrator, "A code
-// worker with run_command [W6, auto]"): the `code` role holds Read, Write and
-// Exec, and nothing else.
+// worker with run_command [W6, auto]"; #973): the `code` role holds Read,
+// Write, Exec and the git reads, and nothing else.
 #[test]
-fn the_code_role_holds_read_write_and_exec() {
+fn the_code_role_holds_read_write_exec_and_git() {
     let code = Toolset::Code.families();
     for family in EVERY_FAMILY {
         assert_eq!(
             code.contains(family),
-            matches!(family, Family::Read | Family::Write | Family::Exec),
+            matches!(
+                family,
+                Family::Read | Family::Write | Family::Exec | Family::Git
+            ),
             "{family:?}"
         );
     }
@@ -383,7 +441,8 @@ fn exec_off_removes_exec_only_from_the_code_role() {
 }
 
 // Spec ("The menu never widens [W2, auto]"): a `review` worker stays exactly
-// read-only with Write and Exec on, and a `code` spawn carries Exec.
+// read-only (the reads and the git reads, #973) with Write and Exec on, and a
+// `code` spawn carries Exec.
 #[test]
 fn exec_on_reaches_a_code_spawn_and_never_a_review_one() {
     let mut run = run_with(FamilySet::ALL);
@@ -393,7 +452,7 @@ fn exec_on_reaches_a_code_spawn_and_never_a_review_one() {
     assert!(run.spec(code).unwrap().families.contains(Family::Exec));
     assert_eq!(
         run.spec(review).unwrap().families,
-        FamilySet::EMPTY.with(Family::Read)
+        FamilySet::EMPTY.with(Family::Read).with(Family::Git)
     );
 }
 

@@ -1388,8 +1388,19 @@ async fn a_worker_session_lists_only_the_read_tools_and_refuses_the_rest() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["find_dir", "list_dir", "read_file"]);
-    for name in ["spawn_agent", "run_in_pane"] {
+    // The reads and the git reads (#973); never git write or GitHub.
+    assert_eq!(
+        names,
+        [
+            "find_dir",
+            "list_dir",
+            "read_file",
+            "git_status",
+            "git_diff",
+            "git_log"
+        ]
+    );
+    for name in ["spawn_agent", "run_in_pane", "git_commit", "gh_issue_list"] {
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": name, "arguments": {"kind": "review", "prompt": "x", "command": "ls"}}});
         let refused = exchange(&mut client, call).await;
@@ -3065,7 +3076,10 @@ async fn a_code_worker_is_offered_the_write_tools_and_no_more() {
             "write_file",
             "edit_file",
             "propose_batch",
-            "run_command"
+            "run_command",
+            "git_status",
+            "git_diff",
+            "git_log"
         ]
     );
     assert!(!names.iter().any(|name| name == "run_in_pane"));
@@ -4816,7 +4830,11 @@ async fn a_granted_review_runs_read_only_lens_workers_and_ends_clean() {
     let lenses: Vec<_> = requests.iter().filter(|r| is_lens(r)).collect();
     assert_eq!(lenses.len(), 2, "{} requests", requests.len());
     for lens in &lenses {
-        assert_eq!(lens.families, Toolset::ReadOnly.families());
+        // A lens has a proposer: no git (#973).
+        assert_eq!(
+            lens.families,
+            Toolset::ReadOnly.families().without(Family::Git)
+        );
         assert!(user_of(lens).contains("<untrusted"), "wrapped");
         assert!(user_of(lens).contains("Cargo.lock"));
     }
@@ -4875,7 +4893,11 @@ async fn a_blocker_gets_one_code_correction_and_a_cleared_one_is_corrected() {
     let requests = lab.seen.requests();
     let fixes: Vec<_> = requests.iter().filter(|r| is_correction(r)).collect();
     assert_eq!(fixes.len(), 1);
-    assert_eq!(fixes[0].families, Toolset::Code.families());
+    // The correction has a proposer: no git (#973).
+    assert_eq!(
+        fixes[0].families,
+        Toolset::Code.families().without(Family::Git)
+    );
     assert!(user_of(fixes[0]).contains("pins a yanked crate"));
     assert_eq!(
         lab.manager.reviews(pane(), run)[0].outcome,
@@ -6760,9 +6782,13 @@ async fn a_code_worker_system_prompt_adds_the_worker_instruction() {
     handle.call(spawn(Task::Code, "write it")).await;
     let request = lab.seen.first().await;
     let code = load_prompt(None, Profile::Programmer, Task::Code).text;
+    // Then its git line (#973).
     assert_eq!(
         request.system,
-        crate::core::ai::chat::prompts::worker_system(&code)
+        crate::core::ai::chat::prompts::worker_git_note(
+            &crate::core::ai::chat::prompts::worker_system(&code),
+            request.families
+        )
     );
     assert!(
         request.system.contains("propose_batch"),
@@ -6806,6 +6832,34 @@ async fn a_correction_worker_does_not_get_the_worker_prompt() {
     assert_eq!(request.system, kind);
 }
 
+// #973 (verifier B1): a worker with a proposer (a reader or the correction)
+// looks at another worker's batch while it is still staging, so a git read
+// could only answer "propose them first": it is offered no git, even with the
+// menu's Git on. The correction stands for both: the rule is the proposer.
+#[tokio::test]
+async fn a_worker_with_a_proposer_gets_no_git_tools() {
+    use super::review::Role;
+    let lab = writing_lab(Script::Hang);
+    let (run, _handle) = lab.start_writing_run(&Waits::new(), TEN_MINUTES);
+    lab.manager
+        .start_review(
+            pane(),
+            run,
+            Role::Correction,
+            WorkerId(1),
+            "fix".into(),
+            None,
+        )
+        .unwrap();
+    let request = lab.seen.first().await;
+    assert!(
+        !request.families.contains(Family::Git),
+        "{:?}",
+        request.families
+    );
+    assert!(request.families.contains(Family::Write));
+}
+
 // A worker whose session did not open runs as text with no tools: telling it
 // to call tools would be false.
 #[tokio::test]
@@ -6835,7 +6889,10 @@ async fn a_retried_writing_worker_has_the_worker_text_once() {
     let requests = lab.seen.requests();
     assert_eq!(requests.len(), 2);
     let kind = load_prompt(None, Profile::Programmer, Task::Code).text;
-    let want = crate::core::ai::chat::prompts::worker_system(&kind);
+    let want = crate::core::ai::chat::prompts::worker_git_note(
+        &crate::core::ai::chat::prompts::worker_system(&kind),
+        requests[0].families,
+    );
     assert_eq!(requests[0].system, want);
     assert_eq!(requests[1].system, want);
 }
@@ -6889,8 +6946,12 @@ async fn a_simple_worker_on_a_read_only_goal_launches_with_read_tools_and_a_note
         fine("worker 1: running")
     );
     let request = lab.seen.first().await;
-    // Read, and `needs_specification` (W8c): a stripped worker may still ask.
-    let reads = FamilySet::EMPTY.with(Family::Read).with(Family::Clarify);
+    // Read, the git reads (#973) and `needs_specification` (W8c): a
+    // stripped worker may still ask.
+    let reads = FamilySet::EMPTY
+        .with(Family::Read)
+        .with(Family::Git)
+        .with(Family::Clarify);
     assert_eq!(request.families, reads);
     assert!(
         request.system.contains("not available to you"),

@@ -151,6 +151,10 @@ pub struct TurnScope {
     /// Whose batch the write tools fill, and whose staged changes the read
     /// tools show. `None` for a turn that cannot stage.
     pub stage_key: Option<StageKey>,
+    /// The key a git verb runs under when the turn has no [`Self::stage_key`]:
+    /// a read-only worker's own batch key (#973). Its dropped-run sink and its
+    /// batch check use it; the reads never see a stage through it.
+    pub git_key: Option<StageKey>,
     /// The Windows drive folder the user let this chat write in (openspec
     /// `wsl-drive-access` D7): set from the chat's grant when the turn starts.
     /// `None` for a worker, and for a chat without a grant.
@@ -194,6 +198,7 @@ impl TurnScope {
             external: Slot::default(),
             families: FamilySet::LEGACY,
             stage_key: None,
+            git_key: None,
             drive_grant: None,
             allowed: Mutex::default(),
             orchestra: None,
@@ -217,6 +222,12 @@ impl TurnScope {
     fn reads_ask(&self, locality: Locality) -> bool {
         locality == Locality::Cloud
             || (self.ollama_cloud && self.github_read.load(Ordering::Relaxed))
+    }
+
+    /// The key a git verb runs under: the stage key, or the worker's own
+    /// key when it has none (#973). `None`: git is an unknown tool here.
+    pub(super) fn git_key(&self) -> Option<StageKey> {
+        self.stage_key.or(self.git_key)
     }
 
     /// Whether this is a read-only review worker with a batch to look at: it

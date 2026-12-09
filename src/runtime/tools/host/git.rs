@@ -87,11 +87,11 @@ async fn exec(opened: &Opened, argv: Vec<String>, read_verb: bool) -> Result<Ran
         .map_err(fault_text)
 }
 
-/// What every git verb needs before it can ask: a chat that can stage, a jail,
-/// a root the path guard allows (on a Windows drive, the folder the user
-/// granted) and no batch waiting.
+/// What every git verb needs before it can ask: a chat that can stage or a
+/// worker with git (#973), a jail, a root the path guard allows (on a Windows
+/// drive, the folder the user granted) and no batch waiting.
 async fn ready(host: &ToolHost, scope: &TurnScope) -> Result<(), Cow<'static, str>> {
-    let Some(key) = scope.stage_key else {
+    let Some(key) = scope.git_key() else {
         return Err(refusal_text(ToolError::UnknownTool).into());
     };
     if !host.exec.jailed() {
@@ -583,9 +583,10 @@ fn finish(
     ended(status, text, summary)
 }
 
-/// The preflight of a chat's repository: the run context and what git says.
+/// The preflight of the repository of a chat or a worker's run: the run
+/// context and what git says.
 async fn open(host: &ToolHost, scope: &TurnScope) -> Result<Opened, &'static str> {
-    let key = scope.stage_key.ok_or(COULD_NOT)?;
+    let key = scope.git_key().ok_or(COULD_NOT)?;
     let helper = host.exec.helper.clone().ok_or(COULD_NOT)?;
     let parent = scratch_parent(host).ok_or(COULD_NOT)?;
     let read = host.exec.read.clone();

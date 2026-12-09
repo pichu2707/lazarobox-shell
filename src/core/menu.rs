@@ -959,7 +959,12 @@ fn is_github_row(kind: Option<&ItemKind>) -> bool {
 
 /// The line of the GitHub row: it only reads, so the caution above would be
 /// untrue; what enabling does is the block it starts in a chat. ASCII.
-const GITHUB_HINT: &str = "Reads issues and PRs; locks auto-run in that chat";
+const GITHUB_HINT: &str = "Reads issues and PRs in chat only; locks auto-run";
+/// The line of the Git row: what reaches the workers too (#973). ASCII.
+const GIT_HINT: &str = "Reads status, diff, log; workers get it too";
+/// The caution of the Git write row: it changes files, and only in a chat,
+/// never in a worker (#973). ASCII.
+const GIT_WRITE_HINT: &str = "Can change files; chat only, never workers";
 /// The line of the Approval row: the mode is per chat and `run` runs only
 /// these verbs, those of `exec::SPECS` (a test keeps them equal). ASCII.
 pub(crate) const APPROVAL_HINT: &str = "ask: y runs; run: safe reads alone, rest y; per chat";
@@ -1961,11 +1966,19 @@ impl MenuState {
             return None;
         }
         match self.selected_kind()? {
+            ItemKind::Draft(AiChoice {
+                value: DraftValue::Flag(flag),
+                ..
+            }) if flag.table == TOOLS_TABLE && flag.key == "git_write" => Some(GIT_WRITE_HINT),
             ItemKind::Draft(choice) if choice.caution => Some(CAUTION),
             ItemKind::Draft(AiChoice {
                 value: DraftValue::Flag(flag),
                 ..
             }) if flag.key == "github" => Some(GITHUB_HINT),
+            ItemKind::Draft(AiChoice {
+                value: DraftValue::Flag(flag),
+                ..
+            }) if flag.table == TOOLS_TABLE && flag.key == "git" => Some(GIT_HINT),
             ItemKind::Draft(AiChoice {
                 value: DraftValue::List(list),
                 ..

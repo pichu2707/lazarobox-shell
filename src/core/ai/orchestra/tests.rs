@@ -765,11 +765,13 @@ fn a_refused_retry_reports_zero_elapsed_time() {
 fn each_toolset_maps_to_its_families() {
     use crate::core::ai::tools::registry::{Family, FamilySet};
     let read = FamilySet::EMPTY.with(Family::Read);
-    assert_eq!(Toolset::ReadOnly.families(), read);
+    // Every worker reads git (#973).
+    let worker = read.with(Family::Git);
+    assert_eq!(Toolset::ReadOnly.families(), worker);
     // The reads, the write family (S7) and Exec (W6), nothing else.
     assert_eq!(
         Toolset::Code.families(),
-        read.with(Family::Write).with(Family::Exec)
+        worker.with(Family::Write).with(Family::Exec)
     );
     let orchestrator = Toolset::Orchestrator.families();
     // The pane reads join the coordinator (W11); `run_in_pane` never does.
