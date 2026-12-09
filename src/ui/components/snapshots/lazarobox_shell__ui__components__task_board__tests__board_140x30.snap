@@ -1,6 +1,5 @@
 ---
 source: src/ui/components/task_board.rs
-assertion_line: 250
 expression: "screen((140, 30), Some(sample())).join(\"\\n\")"
 ---
 #2 doing ⎇ Move the cache behind a trait no agents
@@ -31,5 +30,5 @@ expression: "screen((140, 30), Some(sample())).join(\"\\n\")"
 
 
 
-4 tasks · 0 agents · 0 live   n new · r rename · m move · d delete · Esc close
+4 tasks · 0 agents · 0 live   n new · r ren · m move · d del · s wt · Esc close
  ◐ TASKS  /srv/app                                                                                                                   zsh

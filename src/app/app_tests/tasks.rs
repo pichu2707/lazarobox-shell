@@ -11,6 +11,7 @@ use crate::core::{
     },
     tasks::{
         Task, TaskId, TaskState,
+        launch::{Size, TaskGitCmd, TaskGitReply},
         store::{ReadOnly, Store},
     },
 };
@@ -855,4 +856,385 @@ fn renaming_to_the_same_title_saves_nothing() {
     assert_eq!(a.notice(), Some("tasks: title unchanged"));
     a.update_settled(key('n'));
     assert!(prompt(&a).is_some(), "not stuck waiting for a save");
+}
+
+const GB: u64 = 1 << 30;
+
+/// The request of the sizes asked when a board with worktrees is loaded: the
+/// board took the first number and the request the second.
+const FIRST_SIZES: u64 = 2;
+
+/// A board on tasks `a`, `b`, `c`; the first two have a worktree. Returns the
+/// effects the load caused.
+fn open_trees() -> (App, Vec<Effect>) {
+    let mut store = store(&["a", "b", "c"]);
+    for (n, task) in store.tasks.iter_mut().take(2).enumerate() {
+        task.worktree = Some(format!("/srv/app-task-{}", n + 1));
+    }
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    (a, effects)
+}
+
+fn git_cmds(effects: &[Effect]) -> Vec<TaskGitCmd> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::TaskGit(cmd) => Some(cmd.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sizes(seq: u64, list: &[(&str, Size)]) -> AppEvent {
+    let sizes = list.iter().map(|(p, s)| ((*p).to_owned(), *s)).collect();
+    AppEvent::TaskGit(TaskGitReply::Sizes { seq, sizes })
+}
+
+/// The board with `c` (no worktree) selected and its start confirmation open.
+fn confirming() -> App {
+    let (mut a, _) = open_trees();
+    a.update_settled(key('j'));
+    a.update_settled(key('j'));
+    a.update_settled(key('s'));
+    a
+}
+
+#[test]
+fn opening_measures_the_task_worktrees_once() {
+    let (_, effects) = open_trees();
+    let want = TaskGitCmd::Sizes {
+        seq: FIRST_SIZES,
+        paths: vec!["/srv/app-task-1".to_owned(), "/srv/app-task-2".to_owned()],
+    };
+    assert_eq!(git_cmds(&effects), vec![want]);
+    let mut none = launched(80, 25);
+    press(&mut none, "B");
+    let effects = none.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
+    assert!(git_cmds(&effects).is_empty(), "no worktree, no size job");
+}
+
+#[test]
+fn confirm_shows_count_and_total() {
+    let mut a = confirming();
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("2 task worktrees") && line.contains("calculating…"),
+        "{line}"
+    );
+    let both = [
+        ("/srv/app-task-1", Size::Bytes(10 * GB)),
+        ("/srv/app-task-2", Size::Bytes(15 * GB)),
+    ];
+    a.update(sizes(FIRST_SIZES, &both));
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("2 task worktrees · 25 GB"), "{line}");
+    let one_lost = [
+        ("/srv/app-task-1", Size::Bytes(10 * GB)),
+        ("/srv/app-task-2", Size::Unknown),
+    ];
+    a.update(sizes(FIRST_SIZES, &one_lost));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("2 task worktrees · 10 GB + 1 unreadable"),
+        "{line}"
+    );
+    a.update(sizes(9, &both));
+    assert!(
+        prompt(&a).unwrap().contains("10 GB"),
+        "a stale answer changes nothing"
+    );
+}
+
+#[test]
+fn confirm_with_no_worktree_says_zero() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('s'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("0 task worktrees")));
+}
+
+#[test]
+fn y_starts_the_creation_and_the_board_stays_live() {
+    let mut a = confirming();
+    let effects = a.update_settled(key('y'));
+    let want = TaskGitCmd::Add {
+        seq: 1,
+        cwd: "/launch".to_owned(),
+        id: TaskId(3),
+        title: "c".to_owned(),
+    };
+    assert_eq!(git_cmds(&effects), vec![want], "{effects:?}");
+    assert_eq!(prompt(&a), None);
+    a.update_settled(key('k'));
+    assert_eq!(selected(&a), Some(TaskId(2)), "keys still act");
+    for c in ['n', 'd', 's'] {
+        assert!(a.update_settled(key(c)).is_empty());
+        assert!(
+            a.notice().is_some_and(|n| n.contains("being created")),
+            "{c}"
+        );
+    }
+    a.update_settled(esc());
+    assert_eq!(a.input(), InputMode::Terminal, "Esc closes while git runs");
+}
+
+#[test]
+fn declined_creates_nothing() {
+    for decline in [key('n'), key('Y'), esc(), enter()] {
+        let mut a = confirming();
+        let effects = a.update_settled(decline);
+        assert!(git_cmds(&effects).is_empty(), "{effects:?}");
+        assert_eq!(prompt(&a), None);
+        assert!(
+            a.notice().is_some_and(|n| n.contains("not created")),
+            "{:?}",
+            a.notice()
+        );
+    }
+}
+
+#[test]
+fn a_held_key_never_decides_the_confirmation() {
+    let (mut a, _) = open_trees();
+    at(&mut a, 1_000, key('j'));
+    at(&mut a, 1_100, key('j'));
+    let_go();
+    at(&mut a, 5_000, key('s'));
+    let held = at(&mut a, 5_010, key('s'));
+    assert!(
+        held.is_empty() && prompt(&a).is_some(),
+        "the hold of s decides nothing"
+    );
+    let_go();
+    let first = at(&mut a, 9_000, key('y'));
+    assert_eq!(git_cmds(&first).len(), 1);
+    let held = at(&mut a, 9_010, key('y'));
+    assert!(git_cmds(&held).is_empty(), "a held y acts once: {held:?}");
+}
+
+#[test]
+fn a_task_with_a_worktree_is_not_started_again() {
+    let (mut a, _) = open_trees();
+    assert!(a.update_settled(key('s')).is_empty());
+    assert_eq!(prompt(&a), None);
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("already has a worktree"))
+    );
+}
+
+fn added() -> AppEvent {
+    AppEvent::TaskGit(TaskGitReply::Added {
+        seq: 1,
+        id: TaskId(3),
+        branch: "task/3-c".to_owned(),
+        path: "/srv/app-task-3-c".to_owned(),
+        base: "origin/main".to_owned(),
+        start: "abc123".to_owned(),
+    })
+}
+
+#[test]
+fn an_added_worktree_is_recorded_once_and_measured() {
+    let mut a = confirming();
+    a.update_settled(key('y'));
+    let effects = a.update(added());
+    let sent = the_save(&effects);
+    let task = sent.tasks.iter().find(|t| t.id == TaskId(3)).unwrap();
+    assert_eq!(task.branch.as_deref(), Some("task/3-c"));
+    assert_eq!(task.worktree.as_deref(), Some("/srv/app-task-3-c"));
+    assert_eq!(task.base.as_deref(), Some("origin/main"));
+    assert_eq!(
+        task.extra.get("start").and_then(|v| v.as_str()),
+        Some("abc123")
+    );
+    let Some(TaskGitCmd::Sizes { paths, .. }) = git_cmds(&effects).pop() else {
+        panic!("no size job after a creation");
+    };
+    assert_eq!(paths.len(), 3, "the new one is measured too");
+    a.update(esc());
+    assert_eq!(
+        a.input(),
+        InputMode::Terminal,
+        "free to close once it is recorded"
+    );
+}
+
+#[test]
+fn failure_notice_task_unchanged() {
+    let mut a = confirming();
+    a.update_settled(key('y'));
+    let failed = TaskGitReply::Failed {
+        seq: 1,
+        reason: "tasks: that branch already exists".to_owned(),
+    };
+    let effects = a.update(AppEvent::TaskGit(failed));
+    assert!(effects.is_empty(), "nothing is saved");
+    assert_eq!(a.notice(), Some("tasks: that branch already exists"));
+    assert!(
+        a.board()
+            .unwrap()
+            .tasks()
+            .iter()
+            .all(|t| t.id != TaskId(3) || t.worktree.is_none())
+    );
+    a.update_settled(key('s'));
+    assert!(prompt(&a).is_some(), "it can be asked again");
+}
+
+#[test]
+fn size_shown_on_column() {
+    let (mut a, _) = open_trees();
+    let board = a.board().unwrap();
+    assert_eq!(board.worktree_mark(board.tasks()[0]), " ⎇");
+    a.update(sizes(
+        FIRST_SIZES,
+        &[
+            ("/srv/app-task-1", Size::Bytes(12 * GB)),
+            ("/srv/app-task-2", Size::Unknown),
+        ],
+    ));
+    let board = a.board().unwrap();
+    assert_eq!(board.worktree_mark(board.tasks()[0]), " ⎇ 12 GB");
+    assert_eq!(board.worktree_mark(board.tasks()[1]), " ⎇ unknown");
+    assert_eq!(board.worktree_mark(board.tasks()[2]), "");
+}
+
+fn sizes_seq(effects: &[Effect]) -> u64 {
+    let Some(TaskGitCmd::Sizes { seq, .. }) = git_cmds(effects).pop() else {
+        panic!("no size job: {effects:?}");
+    };
+    seq
+}
+
+fn load_seq(effects: &[Effect]) -> u64 {
+    let Some(LocalCmd::TasksLoad { seq, .. }) = loads(effects).pop() else {
+        panic!("no load: {effects:?}");
+    };
+    seq
+}
+
+/// The board closed while git creates the worktree of `c`, then opened again
+/// and loaded with the same tasks.
+fn reopened_while_creating() -> App {
+    let mut a = confirming();
+    a.update_settled(key('y'));
+    a.update_settled(esc());
+    let seq = load_seq(&press(&mut a, "B"));
+    let mut store = store(&["a", "b", "c"]);
+    store.tasks[0].worktree = Some("/srv/app-task-1".to_owned());
+    store.tasks[1].worktree = Some("/srv/app-task-2".to_owned());
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)));
+    a
+}
+
+#[test]
+fn replies_older_than_the_newest_size_request_are_ignored() {
+    let (mut a, loaded) = open_trees();
+    let first = sizes_seq(&loaded);
+    for c in ['j', 'j', 's', 'y'] {
+        a.update_settled(key(c));
+    }
+    let second = sizes_seq(&a.update(added()));
+    assert_ne!(first, second);
+    let one = |gb| [("/srv/app-task-1", Size::Bytes(gb * GB))];
+    a.update(sizes(second, &one(5)));
+    a.update(sizes(first, &one(12)));
+    let board = a.board().unwrap();
+    assert_eq!(board.worktree_mark(board.tasks()[0]), " ⎇ 5 GB");
+}
+
+#[test]
+fn esc_closes_the_board_while_git_creates() {
+    let mut a = confirming();
+    a.update_settled(key('y'));
+    a.update_settled(esc());
+    assert_eq!(a.input(), InputMode::Terminal);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("keeps creating")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_late_added_after_reopening_is_recorded_when_the_task_has_none() {
+    let mut a = reopened_while_creating();
+    let effects = a.update(added());
+    let task = the_save(&effects);
+    let task = task.tasks.iter().find(|t| t.id == TaskId(3)).unwrap();
+    assert_eq!(task.worktree.as_deref(), Some("/srv/app-task-3-c"));
+}
+
+#[test]
+fn a_late_added_for_a_task_with_a_worktree_is_ignored_with_a_notice() {
+    let mut a = reopened_while_creating();
+    let sent = the_save(&a.update(added()));
+    let saved = TasksReply::Saved {
+        store: sent,
+        gitignore: None,
+    };
+    a.update(answer(0, PaneId::FIRST, saved));
+    let again = a.update(added());
+    assert!(saves(&again).is_empty(), "{again:?}");
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("already has a worktree")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_stale_failure_leaves_the_pending_creation_alone() {
+    let mut a = reopened_while_creating();
+    a.update_settled(key('j'));
+    a.update_settled(key('j'));
+    a.update_settled(key('s'));
+    a.update_settled(key('y'));
+    let stale = TaskGitReply::Failed {
+        seq: 1,
+        reason: "tasks: old failure".to_owned(),
+    };
+    a.update(AppEvent::TaskGit(stale));
+    let board = a.board().unwrap();
+    assert_eq!(board.worktree_mark(board.tasks()[2]), " ⎇…");
+}
+
+const UNRECORDED: &str = "tasks: worktree /srv/app-task-3-c (branch task/3-c) was created but \
+                          not recorded; press s on the task to record it";
+
+#[test]
+fn a_worktree_that_cannot_be_recorded_is_named() {
+    // The board is closed.
+    let mut a = confirming();
+    a.update_settled(key('y'));
+    a.update_settled(esc());
+    a.update(added());
+    assert_eq!(a.notice(), Some(UNRECORDED));
+    // The task is gone.
+    let mut a = confirming();
+    a.update_settled(key('y'));
+    let gone = TaskGitReply::Added {
+        seq: 1,
+        id: TaskId(9),
+        branch: "task/3-c".to_owned(),
+        path: "/srv/app-task-3-c".to_owned(),
+        base: "main".to_owned(),
+        start: "abc".to_owned(),
+    };
+    a.update(AppEvent::TaskGit(gone));
+    assert_eq!(a.notice(), Some(UNRECORDED));
+    // The save conflicts or fails.
+    for lost in [
+        TasksReply::Conflict(store(&["z"])),
+        TasksReply::Failed(Failure::Io("disk full".to_owned())),
+    ] {
+        let mut a = confirming();
+        a.update_settled(key('y'));
+        a.update(added());
+        a.update(answer(0, PaneId::FIRST, lost));
+        assert_eq!(a.notice(), Some(UNRECORDED));
+    }
 }

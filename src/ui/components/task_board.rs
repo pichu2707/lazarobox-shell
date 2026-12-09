@@ -21,7 +21,7 @@ use crate::{
     ui::theme::LazaroboxTheme,
 };
 
-const KEYS: &str = "n new · r rename · m move · d delete · Esc close";
+const KEYS: &str = "n new · r ren · m move · d del · s wt · Esc close";
 const NO_TASKS: &str = "no tasks · n creates one";
 const NO_AGENTS: &str = "no agents";
 const LOADING: &str = "reading tasks…";
@@ -64,7 +64,7 @@ impl<'a> TaskBoard<'a> {
         let first = (selected + 1).saturating_sub(rows);
         for (n, task) in tasks.iter().enumerate().skip(first).take(rows) {
             let y = u16::try_from((n - first) * 2).unwrap_or(0);
-            let mark = if task.worktree.is_some() { " ⎇" } else { "" };
+            let mark = self.board.worktree_mark(task);
             let head = format!("#{} {}{mark} ", task.id.0, task.state.label());
             let room = width.saturating_sub(text_width(&head));
             let title = cut(&task.title, room);
@@ -318,6 +318,14 @@ mod tests {
     }
 
     #[test]
+    fn worktree_confirm_footer() {
+        let rows = screen_after((80, 24), Some(sample()), "jjs");
+        let want =
+            "worktree for #1? 2 task worktrees · calculating… · y creates, other keys cancel";
+        assert_eq!(rows[22], want);
+    }
+
+    #[test]
     fn empty_board_names_the_create_key() {
         let rows = screen((80, 24), Some(store(&[])));
         assert!(
@@ -331,7 +339,9 @@ mod tests {
     fn footer_keys_name_the_edit_keys() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].contains("n new") && rows[22].contains("d delete"),
+            rows[22].contains("n new")
+                && rows[22].contains("s wt")
+                && rows[22].ends_with("Esc close"),
             "{:?}",
             rows[22]
         );

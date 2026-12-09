@@ -3,22 +3,31 @@
 //! moved and deleted here, each as one save of the whole store at the `rev` it
 //! was read at. No key reaches a pane while the board is open.
 
+use serde_json::Value;
+
 use super::*;
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
     field::{Field, Outcome},
+    launch::{Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
     tiles::{self, Pager},
 };
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, Up/Down select, Esc closes";
+const KEYS_LINE: &str =
+    "tasks: n new, r rename, m move, d delete, s worktree, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
 const NONE_SELECTED: &str = "tasks: no task selected; n creates one";
 const HAS_WORKTREE: &str = "tasks: this task still has a worktree; clean it up first";
+const CREATING: &str = "tasks: a worktree is being created; wait for it";
+const KEEPS_CREATING: &str =
+    "tasks: git keeps creating the worktree; it is recorded if the board is open when it ends";
+const HAS_ONE: &str = "tasks: this task already has a worktree";
+const NOT_CREATED: &str = "tasks: worktree not created";
 const GONE: &str = "tasks: that task is gone";
 const NO_IDS: &str = "tasks: no task ids are left in this repo";
 const KEPT: &str = "tasks: not deleted";
@@ -52,6 +61,8 @@ enum Mode {
     Move(TaskId),
     /// The confirmation of the delete of this task.
     Delete(TaskId),
+    /// The confirmation of a worktree for this task, with the disk it adds to.
+    Start(TaskId),
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +86,15 @@ pub struct Board {
     saving: bool,
     /// The task to select when the save comes back.
     focus: Option<TaskId>,
+    /// The sizes of the task worktrees; `None` while they are counted.
+    sizes: Option<Vec<(String, Size)>>,
+    /// The task whose worktree git is creating: nothing else is edited and the
+    /// board stays open until it is recorded.
+    creating: Option<TaskId>,
+    /// The request of the sizes that count: older answers are dropped.
+    measured: u64,
+    /// What to say if the save that records a new worktree does not happen.
+    recording: Option<String>,
 }
 
 impl Board {
@@ -88,6 +108,10 @@ impl Board {
             mode: Mode::Nav,
             saving: false,
             focus: None,
+            sizes: None,
+            creating: None,
+            measured: 0,
+            recording: None,
         }
     }
 
@@ -122,11 +146,57 @@ impl Board {
                 let line = format!("delete #{}? y deletes, any other key cancels", id.0);
                 return Some((line, None));
             }
+            Mode::Start(id) => {
+                let line = format!(
+                    "worktree for #{}? {} · y creates, other keys cancel",
+                    id.0,
+                    self.disk()
+                );
+                return Some((line, None));
+            }
         };
         let room = width.saturating_sub(label.chars().count());
         let (text, cursor) = field.window(room);
         let at = label.chars().count() + cursor;
         Some((label + &text, Some(at)))
+    }
+
+    /// The task worktrees there are and the disk they take.
+    fn disk(&self) -> String {
+        let trees = self.store().map_or_else(Vec::new, |store| {
+            store
+                .tasks
+                .iter()
+                .filter_map(|t| t.worktree.as_deref())
+                .collect()
+        });
+        let s = if trees.len() == 1 { "" } else { "s" };
+        let count = format!("{} task worktree{s}", trees.len());
+        match (&self.sizes, trees.is_empty()) {
+            (_, true) => count,
+            (None, _) => format!("{count} · calculating…"),
+            (Some(list), _) => {
+                let known: Vec<_> = list
+                    .iter()
+                    .filter(|(p, _)| trees.contains(&p.as_str()))
+                    .map(|(_, s)| *s)
+                    .collect();
+                format!("{count} · {}", total_label(&known))
+            }
+        }
+    }
+
+    /// What follows a task's title on the board for its worktree: the mark and
+    /// its size once known, a pending mark while git creates it.
+    pub fn worktree_mark(&self, task: &Task) -> String {
+        match (&task.worktree, self.creating == Some(task.id)) {
+            (Some(path), _) => {
+                let size = self.sizes.iter().flatten().find(|(p, _)| p == path);
+                size.map_or(" ⎇".to_owned(), |(_, s)| format!(" ⎇ {}", s.label()))
+            }
+            (None, true) => " ⎇…".to_owned(),
+            (None, false) => String::new(),
+        }
     }
 
     fn selected_id(&self) -> Option<TaskId> {
@@ -222,6 +292,9 @@ impl App {
     }
 
     fn close_board(&mut self) {
+        if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
+            self.notice = Some(KEEPS_CREATING.to_owned());
+        }
         self.tasks = None;
         self.input = InputMode::Terminal;
     }
@@ -231,15 +304,17 @@ impl App {
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
         // Any answer but a load ends the save that waited for it.
-        let focus = (!matches!(reply, TasksReply::Loaded(_)))
+        let (focus, unrecorded) = (!matches!(reply, TasksReply::Loaded(_)))
             .then_some(self.tasks.as_mut())
             .flatten()
-            .and_then(|board| {
+            .map(|board| {
                 board.saving = false;
-                board.focus.take()
-            });
+                (board.focus.take(), board.recording.take())
+            })
+            .unwrap_or_default();
         // A load answers the board that asked; a late one changes nothing.
         let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
+        let mut effects = Vec::new();
         let line = match reply {
             TasksReply::NoRepo => {
                 if mine {
@@ -252,6 +327,7 @@ impl App {
                     return Vec::new();
                 };
                 board.view = View::Ready(store.clone());
+                effects = self.measure(None);
                 let skipped = store.skipped();
                 (skipped > 0)
                     .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"))
@@ -281,10 +357,103 @@ impl App {
                 Some(line)
             }
         };
+        // A save that did not happen leaves a worktree nobody recorded.
+        let lost = matches!(reply, TasksReply::Conflict(_) | TasksReply::Failed(_));
+        let line = if lost { unrecorded.or(line) } else { line };
         if line.is_some() {
             self.notice = line;
         }
-        Vec::new()
+        effects
+    }
+
+    /// Asks the git thread for the sizes of the task worktrees, and `extra`.
+    fn measure(&mut self, extra: Option<String>) -> Vec<Effect> {
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        let trees = board.store().map_or_else(Vec::new, |store| {
+            store
+                .tasks
+                .iter()
+                .filter_map(|t| t.worktree.clone())
+                .collect()
+        });
+        let paths: Vec<String> = trees.into_iter().chain(extra).collect();
+        board.sizes = paths.is_empty().then(Vec::new);
+        if board.sizes.is_some() {
+            return Vec::new();
+        }
+        self.board_seq += 1;
+        board.measured = self.board_seq;
+        let seq = self.board_seq;
+        vec![Effect::TaskGit(TaskGitCmd::Sizes { seq, paths })]
+    }
+
+    /// An answer of the git thread: sizes for the board, a worktree to record,
+    /// or why there is none. Every failure is a notice.
+    pub(super) fn on_task_git(&mut self, reply: &TaskGitReply) -> Vec<Effect> {
+        self.dirty = true;
+        match reply {
+            TaskGitReply::Sizes { seq, sizes } => {
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.measured == *seq) {
+                    board.sizes = Some(sizes.clone());
+                }
+                Vec::new()
+            }
+            TaskGitReply::Failed { seq, reason } => {
+                // Only the failure of the creation this board waits for ends it.
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
+                    board.creating = None;
+                }
+                self.notice = Some(reason.clone());
+                Vec::new()
+            }
+            TaskGitReply::Added {
+                seq,
+                id,
+                branch,
+                path,
+                base,
+                start,
+            } => {
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
+                    board.creating = None;
+                }
+                let (b, p) = (branch.clone(), path.clone());
+                let (base, start) = (base.clone(), start.clone());
+                let has = self.tasks.as_ref().is_some_and(|board| {
+                    board
+                        .tasks()
+                        .iter()
+                        .any(|t| t.id == *id && t.worktree.is_some())
+                });
+                if has {
+                    self.notice = Some(format!(
+                        "tasks: #{} already has a worktree; {path} was not recorded",
+                        id.0
+                    ));
+                    return Vec::new();
+                }
+                let mut effects = self.change(*id, move |task| {
+                    (task.branch, task.worktree, task.base) = (Some(b), Some(p), Some(base));
+                    task.extra.insert("start".to_owned(), Value::String(start));
+                    Ok(())
+                });
+                let lost = format!(
+                    "tasks: worktree {path} (branch {branch}) was created but not recorded; press s on the task to record it"
+                );
+                if effects.is_empty() {
+                    self.notice = Some(lost);
+                } else {
+                    self.notice = Some(format!("tasks: created {branch}"));
+                    if let Some(board) = self.tasks.as_mut() {
+                        board.recording = Some(lost);
+                    }
+                    effects.extend(self.measure(Some(path.clone())));
+                }
+                effects
+            }
+        }
     }
 
     /// Shows `store` on the open board, with `focus` selected when it is there.
@@ -308,6 +477,7 @@ impl App {
             Mode::Field(edit, field, fresh) => self.on_field_key((edit, field, fresh), key, held),
             Mode::Move(id) => self.on_move_key(id, key, held),
             Mode::Delete(id) => self.on_delete_key(id, key, held),
+            Mode::Start(id) => self.on_start_key(id, key, held),
         }
     }
 
@@ -322,13 +492,13 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd')) if plain && !held => self.begin(c),
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's')) if plain && !held => self.begin(c),
             _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
             _ => {}
         }
         Vec::new()
     }
-    /// `n`, `r`, `m` or `d`: opens the field, chooser or confirmation, or says
+    /// `n`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) {
         let Some(board) = self.tasks.as_ref() else {
@@ -336,17 +506,20 @@ impl App {
         };
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
+            _ if board.creating.is_some() => Some(CREATING),
             _ if board.saving => Some(SAVING),
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
             (_, None) if key != 'n' => Some(NONE_SELECTED),
             (_, Some(t)) if key == 'd' && t.worktree.is_some() => Some(HAS_WORKTREE),
+            (_, Some(t)) if key == 's' && t.worktree.is_some() => Some(HAS_ONE),
             _ => None,
         };
         let mode = match (key, task) {
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
             ('d', Some(t)) => Mode::Delete(t.id),
+            ('s', Some(t)) => Mode::Start(t.id),
             _ => Mode::Field(Edit::Create, Field::new(""), true),
         };
         match (refusal, self.tasks.as_mut()) {
@@ -463,6 +636,50 @@ impl App {
         })
     }
 
+    /// Only an unmodified `y` that is not a held key asks git for the worktree.
+    fn on_start_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Start(id));
+        }
+        let task = self.tasks.as_ref().and_then(|b| {
+            let task = b.store()?.tasks.iter().find(|t| t.id == id)?;
+            Some((
+                b.seq,
+                b.cwd.clone(),
+                task.title.clone(),
+                task.worktree.is_some(),
+            ))
+        });
+        let (seq, cwd, title, has) = match task {
+            Some(found)
+                if (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE) =>
+            {
+                found
+            }
+            Some(_) => {
+                self.notice = Some(NOT_CREATED.to_owned());
+                return Vec::new();
+            }
+            None => {
+                self.notice = Some(GONE.to_owned());
+                return Vec::new();
+            }
+        };
+        if has {
+            self.notice = Some(HAS_ONE.to_owned());
+            return Vec::new();
+        }
+        if let Some(board) = self.tasks.as_mut() {
+            board.creating = Some(id);
+        }
+        vec![Effect::TaskGit(TaskGitCmd::Add {
+            seq,
+            cwd,
+            id,
+            title,
+        })]
+    }
+
     /// Edits the task `id` and saves.
     fn change(
         &mut self,
@@ -557,11 +774,5 @@ impl App {
             let end = ["first", "last"][usize::from(forward)];
             self.notice = Some(format!("tasks: this is the {end} page"));
         }
-    }
-}
-
-impl App {
-    pub(super) fn on_task_git(&mut self, _reply: &TaskGitReply) -> Vec<Effect> {
-        Vec::new()
     }
 }
