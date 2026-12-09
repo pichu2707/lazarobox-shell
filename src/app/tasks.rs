@@ -17,9 +17,10 @@ use crate::core::tasks::{
 };
 use std::cell::RefCell;
 
+mod launch;
+
 /// What a refused or unbound key says.
-const KEYS_LINE: &str =
-    "tasks: n new, r rename, m move, d delete, s worktree, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, Enter jumps, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -65,6 +66,8 @@ enum Mode {
     Delete(TaskId),
     /// The confirmation of a worktree for this task, with the disk it adds to.
     Start(TaskId),
+    /// The picker of the agent to launch for this task, and the row it is on.
+    Pick(TaskId, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +102,14 @@ pub struct Board {
     recording: Option<String>,
     /// The tails of the chat tiles, apart from every chat's own line cache.
     tails: RefCell<TailCache>,
+    /// The terminal agents the picker lists as found.
+    detected: Vec<String>,
+    /// The task a chat is being opened for once its worktree exists.
+    after: Option<TaskId>,
+    /// The task whose chat is opening: nothing else is edited meanwhile.
+    launching: Option<TaskId>,
+    /// The chat to show when the save that marks its task comes back.
+    landing: Option<PaneId>,
 }
 
 impl Board {
@@ -117,6 +128,10 @@ impl Board {
             measured: 0,
             recording: None,
             tails: RefCell::default(),
+            detected: Vec::new(),
+            after: None,
+            launching: None,
+            landing: None,
         }
     }
 
@@ -183,6 +198,12 @@ impl Board {
                     self.disk()
                 );
                 return Some((line, None));
+            }
+            Mode::Pick(id, at) => {
+                return Some((
+                    crate::core::tasks::launch::pick_line(*id, *at, &self.detected),
+                    None,
+                ));
             }
         };
         let room = width.saturating_sub(label.chars().count());
@@ -286,14 +307,13 @@ impl App {
         self.tasks.as_ref()
     }
 
-    /// The tiles of the grid: one per agent the overview lists, waiting first.
-    /// Seam for S3a: once agents are linked to tasks, the rows are filtered
-    /// here to the linked ones.
+    /// The tiles of the grid: one per agent launched for a task, waiting first.
     pub fn board_tiles(&self) -> Vec<Tile> {
         let now = self.now();
         let mut tiles: Vec<Tile> = self
             .agent_rows()
             .iter()
+            .filter(|row| row.task.is_some())
             .map(|row| tiles::tile_of(row, now))
             .collect();
         tiles::order(&mut tiles);
@@ -309,7 +329,9 @@ impl App {
         };
         self.board_seq += 1;
         let cwd = cwd.to_string_lossy().into_owned();
-        self.tasks = Some(Board::loading(self.board_seq, cwd.clone()));
+        let mut board = Board::loading(self.board_seq, cwd.clone());
+        board.detected.clone_from(&self.terminal_agents);
+        self.tasks = Some(board);
         self.input = InputMode::Tasks;
         self.dirty = true;
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
@@ -356,6 +378,12 @@ impl App {
                 (board.focus.take(), board.recording.take())
             })
             .unwrap_or_default();
+        let landed = (!matches!(reply, TasksReply::Loaded(_)))
+            .then(|| self.tasks.as_mut().and_then(Board::land))
+            .flatten();
+        let after = (!matches!(reply, TasksReply::Loaded(_)))
+            .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
+            .flatten();
         // A load answers the board that asked; a late one changes nothing.
         let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
@@ -391,6 +419,7 @@ impl App {
             }
             TasksReply::Saved { store, gitignore } => {
                 self.reload(store, focus);
+                effects = after.map_or_else(Vec::new, |id| self.launch_after_save(id));
                 gitignore.as_ref().and_then(|g| g.line())
             }
             TasksReply::Failed(failure) => {
@@ -406,6 +435,9 @@ impl App {
         let line = if lost { unrecorded.or(line) } else { line };
         if line.is_some() {
             self.notice = line;
+        }
+        if let Some(pane) = landed {
+            self.show_pane(pane);
         }
         effects
     }
@@ -448,6 +480,7 @@ impl App {
                 // Only the failure of the creation this board waits for ends it.
                 if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
                     board.creating = None;
+                    board.after = None;
                 }
                 self.notice = Some(reason.clone());
                 Vec::new()
@@ -522,6 +555,7 @@ impl App {
             Mode::Move(id) => self.on_move_key(id, key, held),
             Mode::Delete(id) => self.on_delete_key(id, key, held),
             Mode::Start(id) => self.on_start_key(id, key, held),
+            Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
         }
     }
 
@@ -536,7 +570,11 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's')) if plain && !held => self.begin(c),
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a')) if plain && !held => {
+                self.begin(c)
+            }
+            KeyCode::Enter if plain && !held => self.jump_to_task(),
+            KeyCode::Enter if plain => {}
             _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
             _ => {}
         }
@@ -551,6 +589,7 @@ impl App {
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
             _ if board.creating.is_some() => Some(CREATING),
+            _ if board.launching.is_some() => Some(launch::LAUNCHING),
             _ if board.saving => Some(SAVING),
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
@@ -564,6 +603,7 @@ impl App {
             ('m', Some(t)) => Mode::Move(t.id),
             ('d', Some(t)) => Mode::Delete(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
+            ('a', Some(t)) => Mode::Pick(t.id, 0),
             _ => Mode::Field(Edit::Create, Field::new(""), true),
         };
         match (refusal, self.tasks.as_mut()) {
@@ -685,6 +725,7 @@ impl App {
         if held {
             return self.keep(Mode::Start(id));
         }
+        let launch = self.tasks.as_mut().and_then(|b| b.after.take());
         let task = self.tasks.as_ref().and_then(|b| {
             let task = b.store()?.tasks.iter().find(|t| t.id == id)?;
             Some((
@@ -715,6 +756,7 @@ impl App {
         }
         if let Some(board) = self.tasks.as_mut() {
             board.creating = Some(id);
+            board.after = launch;
         }
         vec![Effect::TaskGit(TaskGitCmd::Add {
             seq,

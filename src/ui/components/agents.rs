@@ -166,6 +166,7 @@ mod tests {
                 folder: Some(FOLDER.to_owned()),
                 since: Some(since),
                 summary: None,
+                task: None,
             })
             .collect()
     }
@@ -286,6 +287,7 @@ mod tests {
                 folder: None,
                 since: None,
                 summary: None,
+                task: None,
             })
             .collect();
         let shown = drawn(&many, Some(19), (80, 6));

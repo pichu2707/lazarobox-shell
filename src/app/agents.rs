@@ -120,6 +120,7 @@ impl App {
                         snap,
                         tab,
                         folder: folder.clone(),
+                        task: self.task_of(pane),
                     });
                 }
             }
@@ -486,6 +487,7 @@ mod tests {
             folder: None,
             since: None,
             summary: None,
+            task: None,
         }
     }
 

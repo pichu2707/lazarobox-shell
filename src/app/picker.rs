@@ -310,10 +310,21 @@ impl App {
         if !self.opening.contains(&id) || self.picker_open(id) {
             return Vec::new();
         }
+        let task = self.task_opening.remove(&id);
+        // A task's chat never falls back to a folder the user picks.
+        if let Some(task) = task
+            && !matches!(&result, Ok(p) if p.verdict == Verdict::Concrete)
+        {
+            return self.task_chat_refused(id, task);
+        }
         match result {
             Ok(probed) if probed.verdict == Verdict::Concrete => {
-                let effects = self.finish_open(id);
+                let mut effects = self.finish_open(id);
                 self.offer_drive_grant(id, &probed);
+                effects.extend(
+                    task.map(|task| self.task_launched(task, id))
+                        .unwrap_or_default(),
+                );
                 effects
             }
             result => {

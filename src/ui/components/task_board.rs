@@ -24,7 +24,7 @@ use crate::{
             },
         },
         tasks::{
-            TaskState,
+            TaskId, TaskState,
             tail::TailLine,
             tiles::{self, Chip, Pager, Tile, Totals},
         },
@@ -306,7 +306,7 @@ impl<'a> TaskBoard<'a> {
     }
 
     /// The task rows, two lines each, with the selected one in view.
-    fn column(&self, area: Rect, buf: &mut Buffer, base: Style) {
+    fn column(&self, area: Rect, buf: &mut Buffer, base: Style, tiles: &[Tile]) {
         let width = usize::from(area.width);
         let tasks = self.board.tasks();
         let Some(selected) = self.board.selected() else {
@@ -335,7 +335,8 @@ impl<'a> TaskBoard<'a> {
             buf.set_stringn(area.x, area.y + y, &head, width, tint);
             if y + 1 < area.height {
                 let muted = base.fg(self.theme.text_muted);
-                buf.set_stringn(area.x, area.y + y + 1, NO_AGENT, width, muted);
+                let line = agents_line(task.id, tiles);
+                buf.set_stringn(area.x, area.y + y + 1, line, width, muted);
             }
         }
     }
@@ -382,7 +383,7 @@ impl<'a> TaskBoard<'a> {
             parts.grid.into(),
             parts.footer.into(),
         );
-        self.column(column, buf, base);
+        self.column(column, buf, base, tiles);
         let per_page = parts.per_page();
         let pages = Pager::pages(tiles.len(), per_page);
         let page = self.board.page(pages);
@@ -408,6 +409,22 @@ impl<'a> TaskBoard<'a> {
         self.header(header, buf, base, &tabs, (page, Totals::of(tiles)));
         self.footer(footer, buf, base, Totals::of(tiles));
     }
+}
+
+/// The task column's second line: its first agent and how many more, or that
+/// nothing runs for it.
+fn agents_line(id: TaskId, tiles: &[Tile]) -> String {
+    let mut mine = tiles.iter().filter(|t| t.task == Some(id));
+    let Some(first) = mine.next() else {
+        return NO_AGENT.to_owned();
+    };
+    let more = mine.count();
+    let more = if more > 0 {
+        format!(" +{more}")
+    } else {
+        String::new()
+    };
+    format!("  chat {}{more}", first.status)
 }
 
 /// The footer: the counts, then the keys, then the screen's name at the right.
@@ -734,6 +751,7 @@ mod tests {
             title: format!("t1 p{n}"),
             meta: "claude · opus".into(),
             status: status.into(),
+            task: None,
         }
     }
 
