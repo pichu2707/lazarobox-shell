@@ -1204,7 +1204,8 @@ async fn a_worker_session_offers_its_toolset_and_refuses_orchestration() {
             "read_file",
             "git_status",
             "git_diff",
-            "git_log"
+            "git_log",
+            "git_branch_delete"
         ]
     );
     for (id, name, args) in [
@@ -1392,7 +1393,8 @@ async fn a_worker_session_ignores_a_populated_external_slot() {
             "read_file",
             "git_status",
             "git_diff",
-            "git_log"
+            "git_log",
+            "git_branch_delete"
         ]
     );
     send(

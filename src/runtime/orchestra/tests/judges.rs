@@ -247,7 +247,10 @@ async fn level_one_runs_one_read_only_judge_and_says_what_it_did() {
     // A judge has a proposer: no git (#973).
     assert_eq!(
         judges[0].families,
-        Toolset::ReadOnly.families().without(Family::Git)
+        Toolset::ReadOnly
+            .families()
+            .without(Family::Git)
+            .without(Family::GitBranch)
     );
     assert_eq!(judges[0].system, judge_builtin(Profile::Programmer));
     assert!(user_of(&judges[0]).contains("<untrusted"), "wrapped");

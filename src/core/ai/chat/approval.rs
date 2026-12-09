@@ -237,6 +237,17 @@ pub enum ApprovalAsk {
         from: String,
         to: String,
     },
+    /// Delete the local branch `branch` with `git branch -d` (#979), which
+    /// git refuses unless it is merged. The host builds it after its checks:
+    /// `branch` is the validated name and `commit` the full id of its tip (the
+    /// run compares it; the prompt shows seven characters); `worker` is the worker that asks and its label,
+    /// as for [`ApprovalAsk::Exec`] (`None` for a chat). Never routed by the
+    /// approval mode: every mode asks, and a held key never approves.
+    GitBranchDelete {
+        branch: String,
+        commit: String,
+        worker: Option<(WorkerKey, String)>,
+    },
     /// Record the index as a commit. The user reads the message, the signing
     /// notice and the whole staged diff in the review view; it is never routed
     /// by the approval mode, so no mode approves it.
@@ -352,7 +363,7 @@ impl ApprovalAsk {
             | Self::Consent { .. }
             | Self::JudgeConsent { .. }
             | Self::Limit { .. } => true,
-            Self::Exec { worker, .. } => worker.is_some(),
+            Self::Exec { worker, .. } | Self::GitBranchDelete { worker, .. } => worker.is_some(),
             Self::Batch(review) => review.label().is_some(),
             _ => false,
         }
@@ -383,7 +394,9 @@ impl ApprovalAsk {
             | Self::Consent { worker, .. }
             | Self::JudgeConsent { worker, .. }
             | Self::Limit { worker, .. } => Some(*worker),
-            Self::Exec { worker, .. } => worker.as_ref().map(|(key, _)| *key),
+            Self::Exec { worker, .. } | Self::GitBranchDelete { worker, .. } => {
+                worker.as_ref().map(|(key, _)| *key)
+            }
             Self::Batch(review) => review.worker(),
             _ => None,
         }
@@ -522,6 +535,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         // reads HEAD and builds the re-author ask the same way.
         | Call::GitCommit { .. }
         | Call::GitCommitReauthor
+        // The host reads the branch and builds the delete ask itself.
+        | Call::GitBranchDelete { .. }
         | Call::Github(_)
         // The app saves it on its own: no prompt, only the screening.
         | Call::MemoryNote(_)

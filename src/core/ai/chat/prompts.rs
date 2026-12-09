@@ -278,6 +278,10 @@ pub fn read_only_worker_system(system: &str) -> String {
 /// and that git write and GitHub are chat-only. ASCII.
 const WORKER_GIT_READ: &str = "Git: you may read the repository with git_status, git_diff and git_log. Adding, committing and the GitHub tools are chat-only: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
 
+/// What a worker with `git_branch_delete` is told on top of
+/// [`WORKER_GIT_READ`] (#979). ASCII.
+const WORKER_GIT_BRANCH: &str = "Branches: git_branch_delete deletes one local branch with git branch -d, and the user is asked every time. Never delete the current or the base branch. If git refuses because the branch is not merged, say so in your answer and keep the branch: do not try another way.";
+
 /// What a worker without the git reads (the menu's Git switch is off) is told
 /// instead of [`WORKER_GIT_READ`]: the reads are the menu's, git write and
 /// GitHub are chat-only. ASCII.
@@ -292,7 +296,12 @@ pub fn worker_git_note(system: &str, families: FamilySet) -> String {
     } else {
         WORKER_GIT_NONE
     };
-    format!("{}\n\n{note}", system.trim_end())
+    let branch = if families.contains(Family::GitBranch) && families.contains(Family::Git) {
+        format!("\n\n{WORKER_GIT_BRANCH}")
+    } else {
+        String::new()
+    };
+    format!("{}\n\n{note}{branch}", system.trim_end())
 }
 
 /// The system line for a skipped override file.

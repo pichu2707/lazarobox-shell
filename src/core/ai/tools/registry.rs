@@ -16,6 +16,10 @@ pub enum Family {
     Exec,
     Git,
     GitWrite,
+    /// `git_branch_delete` (#979): the one git write a worker may have, under
+    /// the menu's Git and Git write rows. A chat gets it with `GitWrite`: see
+    /// [`FamilySet::with`].
+    GitBranch,
     /// `run_in_pane`: types into the user's shell, so only a chat gets it.
     Pane,
     /// `list_panes` and `read_pane`: the pane reads, which the coordinator
@@ -63,13 +67,25 @@ impl FamilySet {
         .with(Family::IssueDraft);
 
     /// This set minus `family`.
+    /// Taking `GitWrite` away takes `GitBranch` with it, as [`Self::with`]
+    /// brought it.
     pub const fn without(self, family: Family) -> FamilySet {
-        FamilySet(self.0 & !(1 << family as u16))
+        let extra = match family {
+            Family::GitWrite => 1 << Family::GitBranch as u16,
+            _ => 0,
+        };
+        FamilySet(self.0 & !(1 << family as u16) & !extra)
     }
 
-    /// This set plus `family`.
+    /// This set plus `family`. `GitWrite` brings `GitBranch` with it (#979):
+    /// a chat that may add and commit may delete a merged branch too, and a
+    /// worker never holds `GitWrite`, only `GitBranch` by itself.
     pub const fn with(self, family: Family) -> FamilySet {
-        FamilySet(self.0 | 1 << family as u16)
+        let extra = match family {
+            Family::GitWrite => 1 << Family::GitBranch as u16,
+            _ => 0,
+        };
+        FamilySet(self.0 | 1 << family as u16 | extra)
     }
 
     pub const fn contains(self, family: Family) -> bool {
@@ -449,13 +465,14 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 13] = [
+    const EVERY_FAMILY: [Family; 14] = [
         Family::Read,
         Family::Search,
         Family::Write,
         Family::Exec,
         Family::Git,
         Family::GitWrite,
+        Family::GitBranch,
         Family::Pane,
         Family::PaneRead,
         Family::Orchestra,
@@ -472,9 +489,11 @@ mod tests {
         for family in EVERY_FAMILY {
             let only = FamilySet::EMPTY.with(family);
             for other in EVERY_FAMILY {
+                // The one link: `GitWrite` brings `GitBranch` (#979).
+                let linked = family == Family::GitWrite && other == Family::GitBranch;
                 assert_eq!(
                     only.contains(other),
-                    other == family,
+                    other == family || linked,
                     "{family:?}/{other:?}"
                 );
             }
@@ -491,6 +510,21 @@ mod tests {
             let want = matches!(family, Family::Read | Family::Pane | Family::PaneRead);
             assert_eq!(FamilySet::LEGACY.contains(family), want, "{family:?}");
         }
+    }
+
+    // #979: a chat with Git write may delete a merged branch; a worker holds
+    // `GitBranch` alone, and the branch family never brings the writes.
+    #[test]
+    fn git_write_brings_the_branch_family_and_not_the_other_way() {
+        let write = FamilySet::EMPTY.with(Family::GitWrite);
+        assert!(write.contains(Family::GitBranch));
+        assert!(FamilySet::ALL.contains(Family::GitBranch));
+        // Taking Git write away takes the branch family with it.
+        let off = FamilySet::ALL.without(Family::GitWrite);
+        assert!(!off.contains(Family::GitWrite) && !off.contains(Family::GitBranch));
+        let branch = FamilySet::EMPTY.with(Family::GitBranch);
+        assert!(!branch.contains(Family::GitWrite));
+        assert!(!FamilySet::LEGACY.contains(Family::GitBranch));
     }
 
     #[test]

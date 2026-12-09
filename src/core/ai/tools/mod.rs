@@ -205,6 +205,11 @@ pub enum Call {
     /// Rewrites the author of HEAD with the repo identity (`commit --amend
     /// --reset-author --no-edit`). It names no revision: only HEAD.
     GitCommitReauthor,
+    /// Deletes one local branch with `git branch -d` (#979). `branch` is the
+    /// model's text; the host validates it before it asks.
+    GitBranchDelete {
+        branch: String,
+    },
     /// A tool of a user MCP server. It is always a write tool: every call
     /// needs the user's `y`. `name` is the qualified name the model used;
     /// `server` and `tool` come from the lookup (`servers::Qualified`), never
@@ -310,6 +315,10 @@ impl std::fmt::Debug for Call {
                 .field("email_len", &email.len())
                 .finish(),
             Call::GitCommitReauthor => f.write_str("GitCommitReauthor"),
+            Call::GitBranchDelete { branch } => f
+                .debug_struct("GitBranchDelete")
+                .field("branch_len", &branch.len())
+                .finish(),
             Call::External {
                 name,
                 server,
@@ -412,6 +421,7 @@ impl Call {
                 name: f(name),
                 email: f(email),
             },
+            Call::GitBranchDelete { branch } => Call::GitBranchDelete { branch: f(branch) },
             Call::External {
                 name,
                 server,
@@ -468,6 +478,7 @@ impl Call {
             Call::GitCommit { .. } => "git_commit",
             Call::GitIdentitySet { .. } => "git_identity_set",
             Call::GitCommitReauthor => "git_commit_reauthor",
+            Call::GitBranchDelete { .. } => "git_branch_delete",
         }
     }
 
@@ -486,7 +497,13 @@ impl Call {
 
     /// Whether the call is any of the git verbs.
     pub fn uses_git(&self) -> bool {
-        self.is_git() || self.is_git_write()
+        self.is_git() || self.is_git_write() || self.is_git_branch()
+    }
+
+    /// Whether the call belongs to the GitBranch family: the delete of a
+    /// merged local branch (#979), the one git write a worker may have.
+    pub fn is_git_branch(&self) -> bool {
+        matches!(self, Call::GitBranchDelete { .. })
     }
 
     /// Whether the call belongs to the GitWrite family (add, commit, the
@@ -552,6 +569,7 @@ impl Call {
             Call::GitCommit { message } => Cow::Borrowed(message),
             Call::GitIdentitySet { name, email } => Cow::Owned(format!("{name} <{email}>")),
             Call::GitCommitReauthor => Cow::Borrowed("HEAD"),
+            Call::GitBranchDelete { branch } => Cow::Borrowed(branch),
             Call::NeedsSpecification { what } => Cow::Borrowed(what),
             Call::Glob { pattern, dir } | Call::Grep { pattern, dir } => match dir {
                 Some(dir) => Cow::Owned(format!("{pattern} in {dir}")),
@@ -698,7 +716,7 @@ const fn id(name: &'static str, required: bool) -> ArgDef {
 
 /// The built-ins in offer order. `Access::Read` is only a classification,
 /// not an approval rule: see [`Access`].
-const BUILT_INS: [ToolDef; 33] = [
+const BUILT_INS: [ToolDef; 34] = [
     ToolDef {
         name: "find_dir",
         description: "Find directories under the user's home whose name contains the query. Names that look like secrets are left out and the result says so.",
@@ -969,6 +987,20 @@ const BUILT_INS: [ToolDef; 33] = [
         access: Access::Write,
         family: Family::GitWrite,
         args: &[],
+    },
+    ToolDef {
+        name: "git_branch_delete",
+        description: "Delete one local branch of the repository at the root, with git branch -d (never -D, never a remote). `branch` is the plain branch name. Refused for the current branch, a base branch (origin/HEAD, init.defaultBranch, the main checkout's, main, master, develop, trunk), a branch checked out in any worktree and a name that does not exist; git itself refuses a branch that is not merged into its upstream, or into HEAD when it has none (a squash-merged one is not), and it is then kept and its reason comes back. The user approves every delete and sees the branch and its commit.",
+        access: Access::Write,
+        family: Family::GitBranch,
+        args: &[ArgDef {
+            name: "branch",
+            kind: ArgKind::Str {
+                max: git::MAX_BRANCH_BYTES,
+            },
+            required: true,
+            gate: None,
+        }],
     },
     // The GitHub reads: `gh` on the host, the repository is always `origin`.
     ToolDef {
@@ -1367,6 +1399,7 @@ fn parse_built_in(name: &str, args: &Value, set: FamilySet) -> Result<Call, Tool
         }),
         "git_commit" => Ok(Call::GitCommit { message: text }),
         "git_commit_reauthor" => Ok(Call::GitCommitReauthor),
+        "git_branch_delete" => Ok(Call::GitBranchDelete { branch: text }),
         "git_identity_set" => Ok(Call::GitIdentitySet {
             name: text,
             email: field("email"),
@@ -2699,6 +2732,59 @@ mod tests {
         }
     }
 
+    // #979: the branch delete has its own family, which `GitWrite` brings and a
+    // worker holds alone: it takes one plain name and no flag.
+    #[test]
+    fn branch_delete_is_offered_with_git_write_or_its_own_family() {
+        let own = FamilySet::LEGACY.with(Family::GitBranch);
+        for set in [git_write_set(), own] {
+            let listed = registry_with(&[], set);
+            let tool = listed
+                .iter()
+                .find(|t| t.name == "git_branch_delete")
+                .unwrap();
+            assert_eq!(tool.access, Access::Write);
+        }
+        for set in [FamilySet::LEGACY, git_set(), exec_set()] {
+            assert!(!names(&registry_with(&[], set)).contains(&"git_branch_delete"));
+        }
+        // The family alone brings no other git write.
+        let listed = registry_with(&[], own);
+        for name in [
+            "git_add",
+            "git_commit",
+            "git_identity_set",
+            "git_commit_reauthor",
+        ] {
+            assert!(!names(&listed).contains(&name), "{name}");
+        }
+        let parse = |args| parse_write("git_branch_delete", args, own);
+        let call = parse(json!({"branch": "feat/x"})).unwrap();
+        assert_eq!(
+            call,
+            Call::GitBranchDelete {
+                branch: "feat/x".into()
+            }
+        );
+        assert!(call.is_git_branch() && call.uses_git());
+        assert!(!call.is_git_write() && !call.is_git() && !call.is_write());
+        assert_eq!(
+            (call.name(), &*call.argument()),
+            ("git_branch_delete", "feat/x")
+        );
+        assert_eq!(parse(json!({})), Err(ToolError::MissingArgument));
+        for extra in [
+            json!({"branch": "a", "force": true}),
+            json!({"branch": "a", "remote": "origin"}),
+        ] {
+            assert_eq!(parse(extra), Err(ToolError::ExtraArgument));
+        }
+        assert_eq!(
+            parse_write("git_branch_delete", json!({"branch": "a"}), git_set()),
+            Err(ToolError::UnknownTool)
+        );
+    }
+
     // Spec (git-tools, Verb boundary): no other verb exists, even with every
     // family on.
     #[test]
@@ -2816,7 +2902,7 @@ mod tests {
     #[test]
     fn a_worker_is_offered_the_read_tools_and_a_code_worker_the_write_tools() {
         let read = ["find_dir", "list_dir", "read_file"];
-        let git = ["git_status", "git_diff", "git_log"];
+        let git = ["git_status", "git_diff", "git_log", "git_branch_delete"];
         let reader: Vec<_> = read.iter().chain(&git).copied().collect();
         assert_eq!(names(&registry_for(Toolset::ReadOnly)), reader);
         let write = [

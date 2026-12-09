@@ -14,13 +14,14 @@ use crate::core::ai::config::Task;
 use crate::core::ai::tools::registry::{Family, FamilySet};
 use crate::core::ai::tools::registry_with;
 
-const EVERY_FAMILY: [Family; 10] = [
+const EVERY_FAMILY: [Family; 11] = [
     Family::Read,
     Family::Search,
     Family::Write,
     Family::Exec,
     Family::Git,
     Family::GitWrite,
+    Family::GitBranch,
     Family::Pane,
     Family::PaneRead,
     Family::Orchestra,
@@ -93,7 +94,8 @@ fn the_cap_never_widens_a_toolset() {
 }
 
 // Spec ("Ceiling limits a writer"): Write, Exec and Git go when the menu
-// lacks them (#973), and nothing else goes.
+// lacks them (#973), the branch delete goes unless the menu has Git and Git
+// write (#979), and nothing else goes.
 #[test]
 fn the_cap_removes_write_exec_and_git_and_nothing_else() {
     for toolset in EVERY_TOOLSET {
@@ -102,10 +104,13 @@ fn the_cap_removes_write_exec_and_git_and_nothing_else() {
             .flat_map(|menu| [menu, menu.without(Family::Git)])
         {
             let capped = toolset.capped(menu);
+            // #979: the branch delete needs both git rows.
+            let branch = menu.contains(Family::Git) && menu.contains(Family::GitWrite);
             for family in EVERY_FAMILY {
                 let held = toolset.families().contains(family);
-                let gone = matches!(family, Family::Write | Family::Exec | Family::Git)
-                    && !menu.contains(family);
+                let gone = (matches!(family, Family::Write | Family::Exec | Family::Git)
+                    && !menu.contains(family))
+                    || (family == Family::GitBranch && !branch);
                 assert_eq!(
                     capped.contains(family),
                     held && !gone,
@@ -166,6 +171,43 @@ fn a_worker_reads_git_only_under_the_git_switch_and_never_writes_it() {
             .capped(FamilySet::ALL)
             .contains(Family::Git)
     );
+}
+
+// #979: a worker may delete a merged local branch only when the menu has both
+// the Git and the Git write rows on, and it gets no other git write with it.
+#[test]
+fn a_worker_deletes_branches_only_under_both_git_rows_and_nothing_else_writes() {
+    for toolset in [Toolset::ReadOnly, Toolset::Code, Toolset::Simple] {
+        let on = toolset.capped(FamilySet::ALL);
+        assert!(on.contains(Family::GitBranch), "{toolset:?}");
+        assert!(!on.contains(Family::GitWrite), "{toolset:?}");
+        let names = tool_names(on);
+        assert!(
+            names.contains(&"git_branch_delete".to_owned()),
+            "{toolset:?}"
+        );
+        for tool in [
+            "git_add",
+            "git_commit",
+            "git_identity_set",
+            "git_commit_reauthor",
+        ] {
+            assert!(!names.contains(&tool.to_owned()), "{toolset:?} {tool}");
+        }
+        for menu in [
+            FamilySet::ALL.without(Family::GitWrite),
+            FamilySet::ALL.without(Family::Git),
+            FamilySet::ALL
+                .without(Family::Git)
+                .without(Family::GitWrite),
+        ] {
+            let off = toolset.capped(menu);
+            assert!(!off.contains(Family::GitBranch), "{toolset:?}");
+            assert!(!tool_names(off).contains(&"git_branch_delete".to_owned()));
+        }
+    }
+    let coordinator = Toolset::Orchestrator.capped(FamilySet::ALL);
+    assert!(!coordinator.contains(Family::GitBranch));
 }
 
 // #973 (S1): a spawned worker carries Git under the switch, and a read-only
@@ -423,7 +465,7 @@ fn the_code_role_holds_read_write_exec_and_git() {
             code.contains(family),
             matches!(
                 family,
-                Family::Read | Family::Write | Family::Exec | Family::Git
+                Family::Read | Family::Write | Family::Exec | Family::Git | Family::GitBranch
             ),
             "{family:?}"
         );
@@ -452,7 +494,10 @@ fn exec_on_reaches_a_code_spawn_and_never_a_review_one() {
     assert!(run.spec(code).unwrap().families.contains(Family::Exec));
     assert_eq!(
         run.spec(review).unwrap().families,
-        FamilySet::EMPTY.with(Family::Read).with(Family::Git)
+        FamilySet::EMPTY
+            .with(Family::Read)
+            .with(Family::Git)
+            .with(Family::GitBranch)
     );
 }
 

@@ -1650,3 +1650,279 @@ async fn a_hook_that_changes_the_tree_of_a_reauthor_is_reported() {
     assert!(author.starts_with("Ana Pérez <ana@example.com>"));
     assert_ne!(after_tree, tree);
 }
+
+// ---- #979: git_branch_delete ----
+
+/// What `git` prints for `args` in `cwd`, trimmed.
+fn out_of(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn has_branch(cwd: &Path, name: &str) -> bool {
+    !out_of(cwd, &["branch", "--list", name]).is_empty()
+}
+
+/// A repo on `work`, with `main` as its base (origin/HEAD), a merged branch
+/// `feat/merged` and an unmerged one, `feat/unmerged`, with one extra commit.
+fn branch_world() -> Option<World> {
+    let w = repo_world()?;
+    let base = out_of(&w.proj, &["branch", "--show-current"]);
+    sh(&w.proj, &["branch", "-m", "main"]);
+    let _ = base;
+    sh(&w.proj, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    sh(
+        &w.proj,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    sh(&w.proj, &["branch", "feat/merged"]);
+    sh(&w.proj, &["checkout", "-q", "-b", "feat/unmerged"]);
+    std::fs::write(w.proj.join("b.txt"), "b\n").unwrap();
+    sh(&w.proj, &["add", "b.txt"]);
+    sh(&w.proj, &["commit", "-q", "-m", "only here"]);
+    sh(&w.proj, &["checkout", "-q", "-b", "work", "main"]);
+    Some(w)
+}
+
+fn delete(branch: &str) -> Call {
+    Call::GitBranchDelete {
+        branch: branch.to_owned(),
+    }
+}
+
+/// A worker's turn with the git reads and the branch delete (#979).
+fn branch_worker(
+    w: &World,
+    asks: Arc<Asks>,
+    families: FamilySet,
+) -> Arc<dyn crate::runtime::mcp::Dispatch> {
+    use crate::core::ai::{
+        config::Task,
+        orchestra::{RunId, WorkerId},
+    };
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = asks;
+    scope.families = families;
+    scope.git_key = Some(key());
+    scope.read_scope = Some(crate::runtime::tools::WorkerScope {
+        handle: Arc::new(ThreeWorkers),
+        run: RunId(1),
+        worker: WorkerId(2),
+        label: crate::core::ai::chat::approval::worker_label(Task::Review, "ollama", "llama3:8b"),
+    });
+    w.host.dispatch(scope)
+}
+
+fn worker_set() -> FamilySet {
+    FamilySet::EMPTY
+        .with(Family::Read)
+        .with(Family::Git)
+        .with(Family::GitBranch)
+}
+
+// #979: a delete asks with the branch and its short commit, `n` keeps the
+// branch, `y` runs `git branch -d` and the result says it.
+#[tokio::test]
+async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
+    let Some(w) = branch_world() else { return };
+    let tip = out_of(&w.proj, &["rev-parse", "feat/merged"]);
+    assert_eq!(tip.len(), 40);
+    let no = Asks::new(Decision::Denied("the user declined"));
+    let out = turn(&w, Locality::Local, no.clone(), write_set())
+        .call(delete("feat/merged"))
+        .await;
+    assert!(out.is_error, "{out:?}");
+    assert_eq!(
+        no.asked(),
+        vec![ApprovalAsk::GitBranchDelete {
+            branch: "feat/merged".into(),
+            commit: tip,
+            worker: None,
+        }]
+    );
+    assert!(has_branch(&w.proj, "feat/merged"));
+
+    let yes = Asks::new(Decision::Sent);
+    let out = turn(&w, Locality::Local, yes.clone(), write_set())
+        .call(delete("feat/merged"))
+        .await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains("Deleted branch feat/merged"), "{out:?}");
+    assert!(!has_branch(&w.proj, "feat/merged"));
+    assert!(has_branch(&w.proj, "feat/unmerged"));
+}
+
+// #979: the approval mode and a held key never approve: only a `y`.
+#[tokio::test]
+async fn an_unprompted_reply_never_deletes_a_branch() {
+    let Some(w) = branch_world() else { return };
+    let asks = Asks::new(Decision::Unprompted);
+    let out = turn(&w, Locality::Local, asks, write_set())
+        .call(delete("feat/merged"))
+        .await;
+    assert!(out.is_error, "{out:?}");
+    assert!(has_branch(&w.proj, "feat/merged"));
+}
+
+// #979: each case is refused before any question, with a reason the worker
+// can relay, and nothing is deleted.
+#[tokio::test]
+async fn a_branch_delete_is_refused_before_the_prompt() {
+    let Some(w) = branch_world() else { return };
+    // A branch checked out in another worktree.
+    let other = w.proj.parent().unwrap().join("other-checkout");
+    sh(
+        &w.proj,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            other.to_str().unwrap(),
+            "-b",
+            "feat/elsewhere",
+        ],
+    );
+    let cases = [
+        ("work", "current branch"),
+        ("main", "base branch"),
+        ("feat/elsewhere", "checked out in a worktree"),
+        ("-D", "not a plain branch name"),
+        ("--force", "not a plain branch name"),
+        ("a b", "not a plain branch name"),
+        ("feat/nope", "does not exist"),
+    ];
+    for (name, why) in cases {
+        let asks = Asks::new(Decision::Sent);
+        let out = turn(&w, Locality::Local, asks.clone(), write_set())
+            .call(delete(name))
+            .await;
+        assert!(out.is_error && out.text.contains(why), "{name}: {out:?}");
+        assert!(asks.asked().is_empty(), "{name}");
+    }
+    for name in ["work", "main", "feat/elsewhere"] {
+        assert!(has_branch(&w.proj, name), "{name}");
+    }
+}
+
+// #979: git refuses an unmerged branch under `-d`: git's reason comes back,
+// the branch is kept, nothing is retried and the reply does not offer force.
+#[tokio::test]
+async fn an_unmerged_branch_is_kept_with_gits_reason_and_never_retried() {
+    let Some(w) = branch_world() else { return };
+    let asks = Asks::new(Decision::Sent);
+    let out = turn(&w, Locality::Local, asks.clone(), write_set())
+        .call(delete("feat/unmerged"))
+        .await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("not fully merged"), "{out:?}");
+    assert!(out.text.contains("<untrusted-tool-output"), "{out:?}");
+    // Our own words (before git's, wrapped as data) never offer force.
+    let ours = out.text.split("<untrusted").next().unwrap();
+    assert!(!ours.contains("force"), "{ours}");
+    assert!(has_branch(&w.proj, "feat/unmerged"));
+    assert_eq!(asks.asked().len(), 1);
+}
+
+// #979: a worker with the branch family asks as a worker (its label), and
+// without the family, or without the Git key, the tool is unknown.
+#[tokio::test]
+async fn a_worker_deletes_a_branch_asking_with_its_label_and_otherwise_has_no_tool() {
+    let Some(w) = branch_world() else { return };
+    let asks = Asks::new(Decision::Sent);
+    let out = branch_worker(&w, asks.clone(), worker_set())
+        .call(delete("feat/merged"))
+        .await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(!has_branch(&w.proj, "feat/merged"));
+    let [
+        ApprovalAsk::GitBranchDelete {
+            worker: Some((_, label)),
+            ..
+        },
+    ] = &asks.asked()[..]
+    else {
+        panic!("{:?}", asks.asked());
+    };
+    assert!(label.contains("review"), "{label}");
+
+    let unknown =
+        crate::core::ai::tools::mcp::refusal_text(crate::core::ai::tools::ToolError::UnknownTool);
+    let none = Asks::new(Decision::Sent);
+    let reads = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
+    let out = branch_worker(&w, none.clone(), reads)
+        .call(delete("feat/unmerged"))
+        .await;
+    assert!(out.is_error && out.text == unknown, "{out:?}");
+    assert!(none.asked().is_empty() && has_branch(&w.proj, "feat/unmerged"));
+}
+
+/// The world without `origin/HEAD`, as a repo that never had a remote.
+fn no_origin(w: &World) {
+    sh(
+        &w.proj,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
+    sh(&w.proj, &["update-ref", "-d", "refs/remotes/origin/main"]);
+}
+
+/// Asserts `name` is refused as the base branch, before any question.
+async fn refused_as_base(w: &World, name: &str) {
+    let asks = Asks::new(Decision::Sent);
+    let out = turn(w, Locality::Local, asks.clone(), write_set())
+        .call(delete(name))
+        .await;
+    assert!(
+        out.is_error && out.text.contains("base branch"),
+        "{name}: {out:?}"
+    );
+    assert!(asks.asked().is_empty(), "{name}");
+    assert!(has_branch(&w.proj, name), "{name}");
+}
+
+// #979: with no origin/HEAD and the main checkout detached, `main` is still
+// the base branch: it is never deleted.
+#[tokio::test]
+async fn the_base_branch_is_protected_with_no_origin_head_and_a_detached_checkout() {
+    let Some(w) = branch_world() else { return };
+    no_origin(&w);
+    sh(&w.proj, &["checkout", "-q", "--detach"]);
+    refused_as_base(&w, "main").await;
+}
+
+// #979: with no origin/HEAD and the main checkout on a feature branch, the
+// fixed base names and `init.defaultBranch` are protected; others still go.
+#[tokio::test]
+async fn the_fixed_base_names_and_the_default_branch_are_protected_without_origin_head() {
+    let Some(w) = branch_world() else { return };
+    no_origin(&w);
+    sh(&w.proj, &["config", "init.defaultBranch", "release"]);
+    for name in ["master", "develop", "trunk", "release"] {
+        sh(&w.proj, &["branch", name]);
+    }
+    for name in ["main", "master", "develop", "trunk", "release"] {
+        refused_as_base(&w, name).await;
+    }
+    let out = turn(&w, Locality::Local, Asks::new(Decision::Sent), write_set())
+        .call(delete("feat/merged"))
+        .await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(!has_branch(&w.proj, "feat/merged"));
+}
