@@ -16,19 +16,21 @@ use crate::core::tasks::{
     tail::{self, TailCache, TailLine, first_user_title},
     tiles::{self, Chip, Pager, Tile},
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::VecDeque};
 
+mod cleanup;
 mod launch;
 mod merge;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
 const NONE_SELECTED: &str = "tasks: no task selected; n creates one";
-const HAS_WORKTREE: &str = "tasks: this task still has a worktree; clean it up first";
+const HAS_WORKTREE: &str =
+    "tasks: this task still has a worktree; clean it up first (press c on it when it is done)";
 const CREATING: &str = "tasks: a worktree is being created; wait for it";
 const KEEPS_CREATING: &str =
     "tasks: git keeps creating the worktree; it is recorded if the board is open when it ends";
@@ -96,6 +98,8 @@ enum Mode {
     Stop(TaskId, &'static str, PaneId),
     /// A line being typed to the agent of a tile; `fresh` as in `Field`.
     Input(Aim, Field, bool),
+    /// The confirmation of removing the worktree of this done task.
+    Clean(TaskId),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -153,6 +157,13 @@ pub struct Board {
     drawn: DrawnAsk,
     /// The merge check that runs: its request, and whether `R` asked for it.
     checking: Option<(u64, bool)>,
+    /// The cleanup that runs: its request, its task, and whether it removes
+    /// (`false` is the look that fills the confirmation).
+    cleaning: Option<(u64, TaskId, bool)>,
+    /// What the last look found, for the task it was about.
+    inspected: Option<(TaskId, crate::core::tasks::cleanup::Verdict)>,
+    /// The done tasks whose cleanup is still to be offered.
+    offers: VecDeque<TaskId>,
 }
 
 impl Board {
@@ -179,6 +190,9 @@ impl Board {
             tile: None,
             drawn: DrawnAsk::default(),
             checking: None,
+            cleaning: None,
+            inspected: None,
+            offers: VecDeque::new(),
         }
     }
 
@@ -282,6 +296,7 @@ impl Board {
                 let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));
             }
+            Mode::Clean(id) => return Some((self.clean_prompt(*id), None)),
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -536,6 +551,7 @@ impl App {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
+                effects.extend(self.offer_next());
                 gitignore.as_ref().and_then(|g| g.line())
             }
             TasksReply::Failed(failure) => {
@@ -639,11 +655,12 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
-            // Nothing asks for a cleanup yet (S7b): an answer is still said.
-            TaskGitReply::Cleaned { id, verdict, .. } => {
-                self.notice = Some(format!("tasks: #{}: {}", id.0, verdict.state()));
-                Vec::new()
-            }
+            TaskGitReply::Cleaned {
+                seq,
+                id,
+                verdict,
+                done,
+            } => self.on_cleaned(*seq, *id, verdict, done),
             TaskGitReply::Failed { seq, reason } => {
                 // Only the failure of the creation this board waits for ends it.
                 if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
@@ -654,8 +671,12 @@ impl App {
                 if let Some(board) = self.tasks.as_mut().filter(checking) {
                     board.checking = None;
                 }
+                let cleaning = |b: &&mut Board| b.cleaning.map(|c| c.0) == Some(*seq);
+                if let Some(board) = self.tasks.as_mut().filter(cleaning) {
+                    board.cleaning = None;
+                }
                 self.notice = Some(reason.clone());
-                Vec::new()
+                self.offer_next()
             }
             TaskGitReply::Added {
                 seq,
@@ -725,7 +746,7 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
-        match std::mem::replace(&mut board.mode, Mode::Nav) {
+        let mut effects = match std::mem::replace(&mut board.mode, Mode::Nav) {
             Mode::Nav => self.on_nav_key(key, held),
             Mode::Field(edit, field, fresh) => self.on_field_key((edit, field, fresh), key, held),
             Mode::Move(id) => self.on_move_key(id, key, held),
@@ -736,7 +757,10 @@ impl App {
             Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
-        }
+            Mode::Clean(id) => self.on_clean_key(id, key, held),
+        };
+        effects.extend(self.offer_next());
+        effects
     }
 
     fn on_nav_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
@@ -761,7 +785,9 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x')) if plain && !held => {
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x' | 'c'))
+                if plain && !held =>
+            {
                 return self.begin(c);
             }
             KeyCode::Enter if plain && !held && self.tiles_focused() => self.jump_to_tile(),
@@ -786,6 +812,7 @@ impl App {
         let task = board.selected().map(|n| board.tasks()[n]);
         let refusal = match (board.store(), task) {
             _ if board.creating.is_some() => Some(CREATING),
+            _ if board.cleaning.is_some_and(|c| c.2) => Some(cleanup::CLEANING),
             _ if board.launching.is_some() && key != 'x' => Some(launch::LAUNCHING),
             _ if board.saving => Some(SAVING),
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
@@ -802,6 +829,10 @@ impl App {
             }
             _ => None,
         };
+        if key == 'c' && refusal.is_none() {
+            let id = task.map(|t| t.id);
+            return id.map_or_else(Vec::new, |id| self.begin_clean(id));
+        }
         let mode = match (key, task) {
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
@@ -903,13 +934,18 @@ impl App {
             _ => None,
         };
         match (state, key.code) {
-            (Some(&state), _) if !held => self.change(id, move |task| {
-                if task.state == state {
-                    return Err(SAME_STATE);
+            (Some(&state), _) if !held => {
+                if state == TaskState::Done {
+                    self.offer(id);
                 }
-                task.state = state;
-                Ok(())
-            }),
+                self.change(id, move |task| {
+                    if task.state == state {
+                        return Err(SAME_STATE);
+                    }
+                    task.state = state;
+                    Ok(())
+                })
+            }
             (None, KeyCode::Esc) if plain => Vec::new(),
             _ if ctrl_c => Vec::new(),
             _ => {
