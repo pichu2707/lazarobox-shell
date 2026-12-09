@@ -1022,6 +1022,8 @@ enum NewPane {
     /// A terminal agent of a task, run directly in the task's worktree.
     Agent {
         program: &'static str,
+        /// The main checkout the worktree belongs to.
+        repo: PathBuf,
         cwd: PathBuf,
     },
     /// A shell tab in `$HOME` for the install or login of a connector. What
@@ -1332,7 +1334,7 @@ pub struct App {
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The task whose launch is being marked `doing` by a save in flight.
-    marking: Option<TaskId>,
+    marking: Option<tasks::Mark>,
     /// Worktree folders a launch found missing, until they are used again.
     gone_trees: HashSet<String>,
     /// Where the left button went down, until it comes up.
@@ -2315,12 +2317,12 @@ impl App {
         {
             self.update_ended(id, UpdateEnded::NoStatus);
         }
+        let last = self.tabs.len() == 1 && self.tabs[0].tree.leaves().len() == 1;
         let keep = match self.update_run(id).map(|run| run.state) {
             Some(RunState::Failed) => true,
-            Some(RunState::Installed) => {
-                self.tabs.len() == 1 && self.tabs[0].tree.leaves().len() == 1
-            }
-            Some(RunState::Running) | None => false,
+            Some(RunState::Installed) => last,
+            // The last pane of the app is not closed by an agent that ended.
+            Some(RunState::Running) | None => last && self.task_of(id).is_some(),
         };
         if keep {
             self.dirty = true;
@@ -2447,8 +2449,8 @@ impl App {
                 self.update_ended(id, UpdateEnded::NotStarted);
                 Vec::new()
             }
-            AppEvent::SpawnFailed(id, _) if self.task_of(id).is_some() => {
-                self.task_spawn_failed(id)
+            AppEvent::SpawnFailed(id, error) if self.task_of(id).is_some() => {
+                self.task_spawn_failed(id, &error)
             }
             AppEvent::SpawnFailed(id, error) if self.is_shell(id) => {
                 let effects = self.remove_pane(id);
@@ -3534,8 +3536,8 @@ impl App {
                 let home = self.home.as_deref().filter(|h| (self.dir_exists)(h));
                 self.spawn_spec(Some(home.unwrap_or(Path::new("/")).to_path_buf()), size)
             }
-            NewPane::Agent { program, cwd } => {
-                crate::core::tasks::launch::terminal_spec(program, cwd.clone(), size)
+            NewPane::Agent { program, repo, cwd } => {
+                crate::core::tasks::launch::terminal_spec(program, repo.clone(), cwd.clone(), size)
             }
             NewPane::Shell | NewPane::Chat(_) => self.spawn_spec(cwd, size),
         }
@@ -3545,7 +3547,9 @@ impl App {
     /// active (the last one if it was last); closing a tab before the active
     /// one keeps the active tab. The bar may disappear, which resizes every tab.
     fn drop_tab(&mut self, index: usize) -> Vec<Effect> {
-        let leaves = self.tabs.remove(index).tree.leaves();
+        let leaves = self.tabs[index].tree.leaves();
+        self.end_closing(&leaves);
+        self.tabs.remove(index);
         let mut effects = self.end_effects(&leaves);
         effects.extend(self.close_run_effects(&leaves));
         effects.extend(self.deny_closing_runs(&leaves));
@@ -3880,7 +3884,12 @@ impl App {
             return Vec::new();
         };
         let number = self.tabs[t].tree.leaves().iter().position(|p| *p == id);
-        let effects = match self.tabs[t].tree.remove(id) {
+        let removal = self.tabs[t].tree.remove(id);
+        // A pane the tree did not hold is not closing: nothing is cancelled.
+        if !matches!(removal, Removal::NotFound) {
+            self.end_closing(&[id]);
+        }
+        let effects = match removal {
             Removal::NotFound => return Vec::new(),
             Removal::WasLast if self.tabs.len() == 1 => return self.quit_effects(),
             Removal::WasLast => self.drop_tab(t),

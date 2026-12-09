@@ -164,7 +164,9 @@ impl App {
     /// `MemoryTick` armed exactly while this holds (a grouped worker
     /// notice that is still due also holds it).
     pub fn memory_waiting(&self) -> bool {
+        // The same timer bounds the wait of a task's agent launch.
         self.alerts.open()
+            || self.launch_waiting()
             || self.run_store_waiting()
             || self
                 .panes
@@ -180,6 +182,7 @@ impl App {
     /// text). A reply that comes later finds nobody waiting.
     pub(super) fn on_memory_tick(&mut self) -> Vec<Effect> {
         let now = (self.clock)();
+        self.expire_launch(now);
         let mut ids: Vec<PaneId> = self.panes.keys().copied().collect();
         ids.sort();
         let mut lost = Vec::new();

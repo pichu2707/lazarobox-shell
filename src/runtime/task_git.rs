@@ -3,7 +3,7 @@
 //! once; the UI thread never waits for git or the disk.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::Read,
     os::unix::fs::MetadataExt,
@@ -14,11 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ai_detect::find_on_path, workspace};
-use crate::core::tasks::{
-    TaskId,
-    launch::{
-        self, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, validate, worktree_path,
+use super::{ai_detect::find_on_path, folder, tools::ToolEnv, workspace};
+use crate::core::{
+    ai::chat::folder::Verdict,
+    pty::SpawnSpec,
+    tasks::{
+        TaskId,
+        launch::{
+            self, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, validate, worktree_path,
+        },
     },
 };
 
@@ -78,6 +82,55 @@ impl TaskGit {
                 .try_send(failed(seq, "git could not be started"));
         }
     }
+}
+
+/// The program a task's terminal agent starts as, or why it must not start.
+/// The worktree (`spec.cwd`) must be an existing folder, the one recorded (no
+/// link in it) and one the chat's jail accepts: a missing one would make the
+/// child start in `$HOME`. The program is the absolute path `find_on_path`
+/// found (it skips empty and relative `PATH` entries, which would resolve
+/// inside the worktree), a regular file that is not inside the worktree or the
+/// repo, links followed.
+pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBuf, String> {
+    let (Some(guard), tree) = (spec.guard.as_ref(), &spec.cwd) else {
+        return Err("no agent to start".to_owned());
+    };
+    let gone = || {
+        format!(
+            "the worktree {} is gone or not the recorded folder",
+            tree.display()
+        )
+    };
+    match fs::canonicalize(tree) {
+        Ok(real) if real == *tree => {}
+        Ok(_) => {
+            return Err(format!(
+                "the worktree {} is not the recorded folder (paths differ after resolving links)",
+                tree.display()
+            ));
+        }
+        Err(_) => return Err(gone()),
+    }
+    match folder::probe(env, tree) {
+        Ok(p) if p.verdict == Verdict::Concrete && p.path == *tree => {}
+        _ => return Err(gone()),
+    }
+    let missing = || format!("{} is not on the PATH", guard.name);
+    let bin = find_on_path(guard.name, path).ok_or_else(missing)?;
+    let real = fs::canonicalize(&bin).map_err(|_| missing())?;
+    // The board may be open on a subfolder or in a linked worktree: the repo
+    // is the main checkout it belongs to.
+    let repo = workspace::memory_root(&guard.repo, None).map(|(store, _)| store);
+    let repo = repo
+        .or_else(|| fs::canonicalize(&guard.repo).ok())
+        .unwrap_or_else(|| guard.repo.clone());
+    if !real.is_file() {
+        return Err(missing());
+    }
+    if real.starts_with(tree) || real.starts_with(&repo) {
+        return Err(format!("{} is inside the worktree or the repo", guard.name));
+    }
+    Ok(bin)
 }
 
 /// The answer for a command with no thread to run it.
@@ -381,7 +434,7 @@ fn add(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
@@ -722,5 +775,147 @@ mod tests {
             panic!("not the agents");
         };
         assert_eq!(found, ["codex", "opencode"]);
+    }
+
+    /// A home with the repo `app` and the worktree `app-task-1-a` beside it,
+    /// and a `bin` folder for the installed agents.
+    pub(crate) fn vet_rig() -> (tempfile::TempDir, ToolEnv, SpawnSpec, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for sub in ["home/app", "home/app-task-1-a", "bin", "srv/x"] {
+            fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        let env = ToolEnv {
+            drives: Default::default(),
+            drive_grant: None,
+            home: Some(root.join("home").into_os_string()),
+            xdg_config_home: None,
+            xdg_data_home: None,
+            origin: PathBuf::from("/"),
+        };
+        let size = crate::core::pane::PaneSize { rows: 24, cols: 80 };
+        let spec = launch::terminal_spec(
+            "claude",
+            root.join("home/app"),
+            root.join("home/app-task-1-a"),
+            size,
+        );
+        (dir, env, spec, root)
+    }
+
+    pub(crate) fn script(path: &Path) {
+        crate::runtime::test_script::write_executable(path, "#!/bin/sh\n");
+    }
+
+    #[test]
+    fn the_agent_is_the_absolute_installed_path_never_a_file_of_the_worktree() {
+        let (_dir, env, spec, root) = vet_rig();
+        script(&root.join("home/app-task-1-a/claude"));
+        script(&root.join("bin/claude"));
+        // Empty and relative entries would resolve inside the worktree.
+        let path = format!(":.::bin:{}:", root.join("bin").display());
+        let got = vet_agent(&env, OsStr::new(&path), &spec).unwrap();
+        assert_eq!(got, root.join("bin/claude"));
+        assert!(got.is_absolute());
+    }
+
+    #[test]
+    fn no_installed_agent_is_refused_even_if_the_worktree_has_one() {
+        let (_dir, env, spec, root) = vet_rig();
+        script(&root.join("home/app-task-1-a/claude"));
+        script(&root.join("home/app/claude"));
+        for path in ["::", ".", ":.:", "home/app-task-1-a"] {
+            let err = vet_agent(&env, OsStr::new(path), &spec).unwrap_err();
+            assert!(err.contains("not on the PATH"), "{path}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_agent_inside_the_worktree_or_the_repo_is_refused() {
+        let (_dir, env, spec, root) = vet_rig();
+        for inside in ["home/app-task-1-a", "home/app"] {
+            script(&root.join(inside).join("claude"));
+            let path = root.join(inside);
+            let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+            assert!(err.contains("inside"), "{inside}: {err}");
+        }
+        // A link outside that leads into the worktree is inside too.
+        let real = root.join("home/app-task-1-a/real");
+        script(&real);
+        std::os::unix::fs::symlink(&real, root.join("bin/claude")).unwrap();
+        let path = root.join("bin");
+        let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+        assert!(err.contains("inside"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_or_swapped_or_refused_worktree_is_refused() {
+        let (_dir, env, spec, root) = vet_rig();
+        script(&root.join("bin/claude"));
+        let path = root.join("bin");
+        let vet = |tree: &Path| {
+            let spec = SpawnSpec {
+                cwd: tree.to_path_buf(),
+                ..spec.clone()
+            };
+            vet_agent(&env, path.as_os_str(), &spec)
+        };
+        assert!(vet(&root.join("home/app-task-1-a")).is_ok());
+        let err = vet(&root.join("home/app-task-9-gone")).unwrap_err();
+        assert!(err.contains("worktree"), "{err}");
+        // Recorded as a link: not the folder the board recorded.
+        std::os::unix::fs::symlink(root.join("home/app"), root.join("home/app-task-2-b")).unwrap();
+        assert!(vet(&root.join("home/app-task-2-b")).is_err());
+        // Outside the home: the chat's jail refuses it.
+        assert!(vet(&root.join("srv/x")).is_err());
+        // A file, not a folder.
+        script(&root.join("home/app-task-3-c"));
+        assert!(vet(&root.join("home/app-task-3-c")).is_err());
+    }
+
+    // S1 (re-review): the repo the agent must not live in is the repo root
+    // the board's folder belongs to, not the folder the board opened on.
+    #[test]
+    fn an_agent_in_the_repo_is_refused_when_the_board_opened_on_a_subfolder() {
+        let (_dir, env, spec, root) = vet_rig();
+        fs::create_dir_all(root.join("home/app/.git")).unwrap();
+        fs::create_dir_all(root.join("home/app/sub")).unwrap();
+        fs::create_dir_all(root.join("home/app/bin-agent")).unwrap();
+        script(&root.join("home/app/bin-agent/claude"));
+        let spec = SpawnSpec {
+            guard: Some(launch::AgentGuard {
+                name: "claude",
+                repo: root.join("home/app/sub"),
+            }),
+            ..spec
+        };
+        let path = root.join("home/app/bin-agent");
+        let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+        assert!(err.contains("inside"), "{err}");
+    }
+
+    // S2 (re-review): a recorded folder that differs after resolving links
+    // says so, not that it is gone.
+    #[test]
+    fn a_linked_worktree_says_the_paths_differ_after_resolving_links() {
+        let (_dir, env, spec, root) = vet_rig();
+        script(&root.join("bin/claude"));
+        symlink(root.join("home/app"), root.join("home/app-task-2-b")).unwrap();
+        let spec = SpawnSpec {
+            cwd: root.join("home/app-task-2-b"),
+            ..spec
+        };
+        let path = root.join("bin");
+        let err = vet_agent(&env, path.as_os_str(), &spec).unwrap_err();
+        assert!(
+            err.contains("not the recorded folder (paths differ after resolving links)"),
+            "{err}"
+        );
+        let gone = SpawnSpec {
+            cwd: root.join("home/app-task-9-gone"),
+            ..spec
+        };
+        let err = vet_agent(&env, path.as_os_str(), &gone).unwrap_err();
+        assert!(err.contains("is gone"), "{err}");
     }
 }

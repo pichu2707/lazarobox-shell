@@ -2027,6 +2027,18 @@ impl Panes {
 
     /// Starts the child of pane `id`, tagging everything it emits with `id`.
     fn spawn_pane(&mut self, id: PaneId, spec: &SpawnSpec) -> io::Result<()> {
+        let vetted;
+        let spec = if spec.guard.is_some() {
+            let prober = self.folder_probes.as_ref();
+            let program = prober.map_or(Err("no folder check".to_owned()), |p| p.vet_agent(spec));
+            vetted = SpawnSpec {
+                program: program.map_err(io::Error::other)?,
+                ..spec.clone()
+            };
+            &vetted
+        } else {
+            spec
+        };
         let handle = (self.spawn)(spec, tagged_sink(id, self.tx.clone()))?;
         // The shell leads its own session; its start time tells it from a
         // later process given the same pid.
@@ -4259,6 +4271,34 @@ mod tests {
         assert_eq!(outcome, Outcome::Continue);
         assert_eq!(feedback, vec![AppEvent::SpawnFailed(id(2), "boom".into())]);
         assert!(panes.handles.is_empty());
+    }
+
+    // C1: a terminal agent starts as the absolute path the runtime vetted;
+    // with nothing to vet it with, it does not start at all.
+    #[tokio::test]
+    async fn a_task_agent_starts_as_the_vetted_absolute_path() {
+        let (_dir, env, spec, root) = task_git::tests::vet_rig();
+        task_git::tests::script(&root.join("bin/claude"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let spawn: SpawnFn = Box::new({
+            let seen = Arc::clone(&seen);
+            move |spec, _| {
+                seen.lock().unwrap().push(spec.program.clone());
+                Ok(Box::new(FakePty::default()))
+            }
+        });
+        let (tx, _rx) = mpsc::channel(PTY_CHANNEL);
+        let (answers, _answered) = mpsc::channel(4);
+        let path = format!("::{}", root.join("bin").display());
+        let prober = folder::Prober::new(env, answers).with_path(path.into());
+        let mut panes = Panes::new(tx, spawn);
+        let (_, feedback) = panes.apply(vec![Effect::SpawnPane(id(1), spec.clone())]);
+        assert_eq!(feedback.len(), 1, "nothing to vet with: {feedback:?}");
+        assert!(seen.lock().unwrap().is_empty());
+        let mut panes = panes.with_folder_probes(prober);
+        let (_, feedback) = panes.apply(vec![Effect::SpawnPane(id(1), spec)]);
+        assert!(feedback.is_empty(), "{feedback:?}");
+        assert_eq!(*seen.lock().unwrap(), [root.join("bin/claude")]);
     }
 
     fn statusline_top() -> Effect {

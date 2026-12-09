@@ -118,6 +118,12 @@ impl Prober {
         }
     }
 
+    /// The program of the terminal agent `spec` starts, as an absolute path,
+    /// once its worktree and the program have been vetted.
+    pub fn vet_agent(&self, spec: &crate::core::pty::SpawnSpec) -> Result<PathBuf, String> {
+        super::task_git::vet_agent(&self.env, &self.path, spec)
+    }
+
     /// Probes `path` and sends exactly one answer. Returns at once; needs a
     /// tokio runtime.
     pub fn start(&self, pane: PaneId, path: PathBuf, purpose: Purpose) {

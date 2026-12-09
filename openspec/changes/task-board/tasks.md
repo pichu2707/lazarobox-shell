@@ -117,6 +117,7 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 - [x] 7.1 RED `launch.rs`: `detects_claude_codex_gemini_opencode`, `missing_program_unavailable_in_picker`, `spawn_spec_cwd_worktree_args_empty_report_status`.
 - [x] 7.2 RED app: `masking_notice_not_masked`, `second_agent_needs_confirm`, `second_agent_declined_noop`, `exit0_done`, `exit_nonzero_failed`, `stopped_is_cancelled`, `exit_copies_tail_once_bounded`, `status_hook_before_remove_pane`, `pty_size_unchanged_by_board`.
 - [x] 7.3 GREEN: spawn, notice, confirm, Status/Exited hooks, stop. Render insta `term_tiles_cells_clipped`, `term_tile_ended_copy`. Docs. Manual check (`run-lazarobox`, stub terminal program).
+- [x] 7.4 Review fixes shipped as S4b
 
 ## S5: Tile input and answering (PR 8, needs layer 1 S2)
 

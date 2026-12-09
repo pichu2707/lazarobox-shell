@@ -261,12 +261,31 @@ impl Link {
     }
 }
 
-/// How to start a terminal agent: its program as found on the PATH, no
-/// arguments (the task text never reaches it), the worktree as folder, and
-/// its exit code reported.
-pub fn terminal_spec(program: &str, cwd: PathBuf, size: PaneSize) -> SpawnSpec {
+/// What the runtime checks before a terminal agent starts: the worktree
+/// (`SpawnSpec::cwd`) is the folder recorded, and `name` resolves to a regular
+/// executable on the PATH that is outside it and outside the `repo`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AgentGuard {
+    pub name: &'static str,
+    pub repo: PathBuf,
+}
+
+/// How to start a terminal agent: no arguments (the task text never reaches
+/// it), the worktree as folder, and its exit code reported. `program` is only
+/// the name: the runtime replaces it with the absolute path it vets, so a bare
+/// name is never searched for from the worktree.
+pub fn terminal_spec(
+    program: &'static str,
+    repo: PathBuf,
+    cwd: PathBuf,
+    size: PaneSize,
+) -> SpawnSpec {
     let mut spec = SpawnSpec::new(Some(program), cwd, size);
     spec.report_status = true;
+    spec.guard = Some(AgentGuard {
+        name: program,
+        repo,
+    });
     spec
 }
 
@@ -479,8 +498,19 @@ mod tests {
     #[test]
     fn spawn_spec_cwd_worktree_args_empty_report_status() {
         let size = crate::core::pane::PaneSize { rows: 24, cols: 80 };
-        let spec = terminal_spec("claude", PathBuf::from("/w/app-task-1-a"), size);
+        let repo = PathBuf::from("/w/app");
+        let spec = terminal_spec(
+            "claude",
+            repo.clone(),
+            PathBuf::from("/w/app-task-1-a"),
+            size,
+        );
         assert_eq!(spec.program, PathBuf::from("claude"));
+        let guard = AgentGuard {
+            name: "claude",
+            repo,
+        };
+        assert_eq!(spec.guard, Some(guard), "the runtime must vet it");
         assert!(spec.args.is_empty());
         assert_eq!(spec.cwd, PathBuf::from("/w/app-task-1-a"));
         assert!(spec.report_status);

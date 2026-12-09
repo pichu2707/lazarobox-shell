@@ -96,7 +96,18 @@ impl Widget for TerminalView<'_> {
                 if cell.wide_cont {
                     continue;
                 }
-                let symbol = if cell.text.is_empty() { " " } else { cell.text };
+                // A wide char whose right half is outside the area would
+                // spill over the border or the neighbour: blank it.
+                let clipped = col + 1 == area.width
+                    && self
+                        .pane
+                        .cell(self.top + row, col + 1)
+                        .is_some_and(|c| c.wide_cont);
+                let symbol = if cell.text.is_empty() || clipped {
+                    " "
+                } else {
+                    cell.text
+                };
                 let mut style = self.style(&cell);
                 if self.selected(row, col) {
                     style.add_modifier ^= Modifier::REVERSED;
@@ -170,6 +181,20 @@ mod tests {
             b"plain\r\n\x1b[1;31mbold red\x1b[0m\r\n\x1b[38;2;1;2;3mrgb\x1b[0m \x1b[7minv\x1b[0m\r\n\x1b[4munder\x1b[0m \x1b[3mital\x1b[0m",
         );
         insta::assert_snapshot!(text(&render(&pane, 40, 10)));
+    }
+
+    #[test]
+    fn a_wide_leader_whose_right_half_is_clipped_is_blanked() {
+        let pane = pane_with(2, 10, "abc\u{4e2d}d".as_bytes());
+        let theme = LazaroboxTheme::default();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 2));
+        buf.set_string(4, 0, "N", ratatui::style::Style::new());
+        // The area ends after the leader: its right half would fall on `N`.
+        TerminalView::new(&pane, &theme).render(Rect::new(0, 0, 4, 2), &mut buf);
+        assert_eq!(buf[(3, 0)].symbol(), " ");
+        assert_eq!(buf[(4, 0)].symbol(), "N");
+        let whole = render(&pane, 10, 2);
+        assert_eq!(whole[(3, 0)].symbol(), "\u{4e2d}", "unclipped stays");
     }
 
     #[test]
