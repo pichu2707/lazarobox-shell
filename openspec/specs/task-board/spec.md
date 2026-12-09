@@ -1,0 +1,400 @@
+# Task Board Specification
+
+## Purpose
+
+A per-repo board of tasks, drawn as a supervise screen: a left column of tasks with their agents and live states, and a grid of live agent tiles. The owner creates, renames, moves and deletes tasks there and manages agents from it (jump, answer, stop, mark done, launch). Worktrees, launch and cleanup live in `task-worktrees` and `agent-launch`. Slices: S1 model, store use, screen, `/tasks`, key, create/rename/move/delete, notices; S3 agent link in the column and tiles; S5 tile input and answers; S6 refresh key. Tags: [auto] = `cargo test` (pure model, `TestBackend`); [manual] = real machine.
+
+Terms: "task" = one unit of work that owns at most one worktree and branch. "Board" = the supervise screen. "Task column" = the left list. "Tile" = one agent in the grid. "Page" = the tiles that fit at once. "Navigation mode" = keys act on the board. "Input mode" = keys go to the selected tile's input line. "Agent" here = a built-in chat pane (layer 1 agent) or a terminal agent launched from the board. "Shown whole" = the approval text is fully visible, uncut, in the place where the user answers (layer 1 rule).
+
+## Requirements
+
+### Requirement: Task model and states (S1)
+A task MUST have: a stable `id` (not a `PaneId`, never reused inside a repo), `title` (1-80 characters after trim), optional `note` (at most 1,000 characters), `state`, optional `branch`, `worktree`, `base` and `pr`, and `created` and `updated` instants. The state MUST be one of `todo`, `doing`, `review`, `done`. A new task MUST start in `todo`. `doing` MUST be set when the first agent launches successfully (see agent-launch), `review` when an open PR for the branch is found and `done` when its PR merges (see task-worktrees) or by a manual move. Every manual move between any two states MUST be allowed. A manual move MUST NOT delete, create or change a worktree by itself. The model and its transitions are pure and need no IO. Empty titles and titles over 80 characters MUST be refused with a notice; the task is not created.
+
+#### Scenario: New task starts in todo [auto]
+- GIVEN an empty board
+- WHEN a task titled `Fix login` is created
+- THEN it has a new id, state `todo`, no branch, no worktree and equal `created` and `updated`
+
+#### Scenario: Ids are stable and not reused [auto]
+- GIVEN tasks with ids 1, 2 and 3 and task 3 deleted
+- WHEN a new task is created
+- THEN its id is not 3
+
+#### Scenario: Any manual move is allowed [auto]
+- GIVEN a task in `done`
+- WHEN it is moved to `todo`, then `review`, then `doing`
+- THEN each move succeeds and `updated` changes each time
+
+#### Scenario: Title limits [auto]
+- GIVEN a title of 81 characters and a title of only spaces
+- WHEN each is submitted to create a task
+- THEN each is refused with a notice and no task is added
+
+#### Scenario: Manual move touches no worktree [auto]
+- GIVEN a task with a worktree
+- WHEN it is moved to `done` by hand
+- THEN the worktree and the branch are untouched (the cleanup offer is a separate step, see task-worktrees)
+
+### Requirement: Opening the board (S1)
+The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. `Esc` and `Ctrl+C` in navigation mode MUST close the board and return to TERMINAL with the previous focus unchanged. No key reaches a PTY or a composer while the board is open, except the text typed in input mode, which goes only to the selected tile's agent.
+
+#### Scenario: Open from the composer [auto]
+- GIVEN an idle chat with the composer holding `/tasks`
+- WHEN send is requested
+- THEN the board opens, the composer is empty, no user message is added and no ChatSend is emitted
+
+#### Scenario: Open from the prefix [auto]
+- GIVEN TERMINAL on a shell pane
+- WHEN `Ctrl+Space` then the board key are pressed
+- THEN the board opens and no WritePty is emitted
+
+#### Scenario: Close restores focus [auto]
+- GIVEN the board open over pane 2 of tab 1
+- WHEN `Esc` is pressed in navigation mode
+- THEN the mode is TERMINAL and pane 2 of tab 1 is still focused
+
+#### Scenario: Board from a linked worktree [auto]
+- GIVEN a task created in the main checkout and a lazarobox opened in that task's worktree
+- WHEN the board is opened there
+- THEN the same task shows (see project-memory-store)
+
+#### Scenario: Empty board [auto, TestBackend + insta]
+- GIVEN a repo with no tasks
+- WHEN the board is opened
+- THEN one line says there are no tasks and names the key that creates one, the grid area says no agents, and `Esc` closes it
+
+#### Scenario: Not a git repo [auto]
+- GIVEN a folder that is not in a git repo
+- WHEN the board is opened
+- THEN a notice says tasks need a git repo and the board does not open
+
+### Requirement: Task column (S1, S3)
+The left column MUST list the tasks, each with its id, title and state, and under each task the agents linked to it (S3), each with its kind, its live state and its elapsed time in that state, plus a `new agent` action row for the task. Tasks MUST be ordered by state (`doing`, `review`, `todo`, `done`), then by `updated` descending, then by id, so the order never depends on redraw timing. A task with a worktree MUST show a worktree mark; a task whose worktree is not yet created MUST NOT show it. A task with no live agent MUST say so (`no live agent`). Column text MUST be sanitized text. When the column does not fit, the title MUST be cut first with `…`, then the agent rows; the id, the state and the `new agent` action MUST stay. `Up` and `Down` MUST move the selection over tasks, agent rows and the `new agent` rows, stop at both ends (no wrap), and `j`/`k` MAY act the same. Selecting an agent row MUST select its tile in the grid, and selecting a tile MUST select its row.
+
+#### Scenario: Order by state [auto]
+- GIVEN tasks in `todo`, `done`, `doing` and `review`
+- WHEN the column is built
+- THEN the order is `doing`, `review`, `todo`, `done`
+
+#### Scenario: Stable order [auto]
+- GIVEN two `doing` tasks
+- WHEN the column is built twice with different clocks
+- THEN the order is the same both times
+
+#### Scenario: Agents under their task [auto, TestBackend + insta]
+- GIVEN a task with two linked agents, one running and one waiting
+- WHEN the column is rendered
+- THEN both agents show under the task with kind, live state and elapsed time, followed by the `new agent` row
+
+#### Scenario: No live agent after restart [auto]
+- GIVEN a task whose store holds an agent kind and launch time and a fresh process with no layer 1 agents
+- WHEN the column is built
+- THEN the task shows `no live agent` and no agent row
+
+#### Scenario: Selection clamps [auto]
+- GIVEN three selectable rows with the first selected
+- WHEN `Up`, then `Down` four times are pressed
+- THEN the selection is on the first row, then on the last row and stays there
+
+#### Scenario: Column and tile stay in step [auto]
+- GIVEN a column agent row selected
+- WHEN the board is rendered
+- THEN the tile of that agent is the highlighted one, on the page that holds it
+
+### Requirement: Agent tiles (S1, S3)
+The grid MUST hold one tile per agent linked to a task that is live or has ended since the board opened, and nothing else. Agents not linked to a task MUST NOT have a tile. A tile MUST show: the agent title and its task (id and title), a state chip, the live tail of its output and an input line. The chip MUST be one of `running`, `waiting`, `done`, `failed`, `cancelled`. Chat agents map from layer 1 (`working` is `running`, `waiting` is `waiting`, `idle` after a finished turn is `done`, `failed`, `cancelled` as is); a terminal agent that is alive is `running` and one that exited is `done` (exit code 0) or `failed` (any other code). The tail MUST be the last lines of the text the agent's own pane already shows, sanitized (control characters and escape sequences removed), capped in lines and in width, wrapped or cut with `…`. For a chat agent that text is the already masked transcript text; for a terminal agent it is the screen text, which lazarobox cannot mask (see agent-launch). The grid shows tails of every chat in every tab, the same content the chat view shows: nothing masked in the chat is unmasked in a tile. A worker tile has no transcript tail and shows its status line (state and elapsed or ended time, as the agents panel does). Tiles MUST share the whole grid area evenly, with the columns and rows chosen for the number of tiles on the page and never below the minimum tile size. The tail MUST NOT be stored, MUST NOT be logged and MUST NOT appear in any notice or alert. Tail refresh MUST NOT start a request, steal focus or touch chat state. Tiles MUST be ordered `waiting` first, then `running`, then the rest, stable inside a group (task id, then launch time).
+
+#### Scenario: One tile per task agent [auto, TestBackend + insta]
+- GIVEN two agents linked to tasks and a chat pane linked to none
+- WHEN the board is rendered
+- THEN two tiles show, each with title, task, chip, tail and input line, and the unlinked chat has none
+
+#### Scenario: Chip for each state [auto]
+- GIVEN agents in running, waiting, done, failed and cancelled states
+- WHEN the tiles are built
+- THEN each chip shows its own label
+
+#### Scenario: Terminal agent exit [auto]
+- GIVEN a terminal agent that exited with code 0 and another with code 2
+- WHEN the tiles are built
+- THEN the chips read `done` and `failed`
+
+#### Scenario: Tail is sanitized [auto]
+- GIVEN agent output holding an escape sequence that moves the cursor and a bell character
+- WHEN the tail is built
+- THEN no control character reaches the rendered cells
+
+#### Scenario: Tail is not leaked [auto]
+- GIVEN a tail holding `secret-token`
+- WHEN any notice, alert or stored task is produced
+- THEN none contains `secret-token`
+
+#### Scenario: Waiting tiles first [auto]
+- GIVEN an idle task agent, a running one and a waiting one
+- WHEN the tiles are ordered
+- THEN the order is waiting, running, then idle
+
+### Requirement: Paging and small terminals (S1)
+The number of tiles per page MUST derive from the grid area size, with a minimum tile size below which fewer columns or rows are used; when not even one tile fits, the grid MUST show one line saying the terminal is too small and the footer MUST stay. When there are more tiles than fit, tiles MUST page in groups: `PageDown`/`PageUp` (and `]`/`[`) change the page, stop at both ends (no wrap), and moving the selection past the last tile of a page MUST move to the next page. The page indicator (`page 2/3`) MUST show in the footer whenever there is more than one page. A resize MUST keep the selected tile on screen by changing the page. The board MUST be readable at 80 columns. Rendering MUST NOT panic at any size down to 1x1, with any number of tasks and tiles, including none.
+
+#### Scenario: Page split [auto]
+- GIVEN 7 tiles and a grid that fits 4
+- WHEN the board is rendered
+- THEN page 1 shows 4 tiles, page 2 shows 3 and the footer reads `page 1/2`
+
+#### Scenario: Page keys clamp [auto]
+- GIVEN page 2 of 2
+- WHEN `PageDown` is pressed
+- THEN the page stays 2 and a notice says it is the last page
+
+#### Scenario: Selection crosses pages [auto]
+- GIVEN the last tile of page 1 selected
+- WHEN `Down` moves the selection to the next tile
+- THEN page 2 shows and the selected tile is on it
+
+#### Scenario: Resize keeps the selection visible [auto]
+- GIVEN tile 6 selected on page 2 of a large terminal
+- WHEN the terminal shrinks so only 2 tiles fit
+- THEN the page changes so tile 6 is shown
+
+#### Scenario: 80 columns [auto, TestBackend + insta]
+- GIVEN tasks and tiles with long titles in an 80x24 terminal
+- WHEN rendered
+- THEN no line is wider than 80 columns and the state chips, ids and the footer are intact
+
+#### Scenario: Tiny terminal [auto]
+- GIVEN a terminal from 1x1 to 10x2
+- WHEN the board is rendered with and without tasks and tiles
+- THEN nothing panics
+
+#### Scenario: Too small for one tile [auto]
+- GIVEN a grid area smaller than the minimum tile
+- WHEN rendered with tiles
+- THEN one `terminal too small` line shows in the grid area and the footer still shows
+
+### Requirement: Footer totals (S1, S3)
+The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. At narrow widths the keys MUST be cut before the totals. Totals MUST be recomputed on every redraw.
+
+#### Scenario: Totals [auto]
+- GIVEN three tasks, five agents of which two are live
+- WHEN the footer is built
+- THEN it reads three tasks, five agents and two live
+
+#### Scenario: Totals follow a closed pane [auto]
+- GIVEN the board open with a live agent
+- WHEN its pane closes and the screen is redrawn
+- THEN the live count drops and the tile shows the agent as ended or is gone, with a valid selection
+
+#### Scenario: Footer at 80 columns [auto, TestBackend + insta]
+- GIVEN totals and the keys of navigation mode
+- WHEN rendered at 80 columns
+- THEN the line is at most 80 columns and the totals are intact
+
+### Requirement: Create, rename, move and delete (S1)
+From the board, the keys MUST create a task (prompting for a title), rename the selected task, move it to a state (a small chooser of the four states) and delete it. Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.
+
+#### Scenario: Create [auto]
+- GIVEN the board in navigation mode
+- WHEN the create key is pressed, `Fix login` typed and Enter pressed
+- THEN a `todo` task titled `Fix login` shows in the column and is saved
+
+#### Scenario: Rename [auto]
+- GIVEN a selected task
+- WHEN the rename key is pressed, a new title typed and Enter pressed
+- THEN the title changes, `updated` changes and the id does not
+
+#### Scenario: Move by chooser [auto]
+- GIVEN a selected `todo` task
+- WHEN the move key is pressed and `review` is chosen
+- THEN the state is `review`
+
+#### Scenario: Delete without worktree [auto]
+- GIVEN a selected task with no worktree
+- WHEN delete is pressed and confirmed
+- THEN the task is gone from the column and the store
+
+#### Scenario: Delete refused with a worktree [auto]
+- GIVEN a selected task whose worktree exists
+- WHEN delete is pressed
+- THEN a notice says the task still has a worktree and to clean it up first, and the task stays
+
+#### Scenario: Delete cancelled [auto]
+- GIVEN the delete confirmation shown
+- WHEN any key other than `y` is pressed
+- THEN the task stays
+
+#### Scenario: Delete a task with live agents [auto]
+- GIVEN a task with a live chat agent and no worktree
+- WHEN delete is confirmed
+- THEN the confirmation said an agent is live, the task is gone and the chat pane is still open
+
+### Requirement: Supervise screen look (S3c)
+
+The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting` (the waiting count in the warning colour, bold, and the last thing dropped when narrow) and, with more than one page of tiles, list the pages (`1–6 · 7–12`) with the current one highlighted and a `●` in the warning colour on each page that holds a waiting tile. When the pages do not fit it SHALL show `page i/n · [ ]`, then `page i/n`, then a bare `●` while a waiting tile is on another page. The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running), the chat title (the first line of its first user message, else where it is) and `engine · model` on the right; its border SHALL follow the state (waiting heavy and in the warning colour, failed in the error colour, idle and ended dim). The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile, `waiting 1m05s · answer in the chat` in bold in the warning colour, never more of the ask than the agents panel shows. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
+
+#### Scenario: Header and page dot [auto]
+
+- GIVEN four tiles at 80x24 (three a page) and the waiting one on page 2
+- THEN the header lists `1–3 · 4●`, the first tab bold in the accent and the dot in the warning colour
+
+#### Scenario: Ended tile [auto, TestBackend + insta]
+
+- GIVEN a failed tile with no tail
+- THEN `failed · 23m` is centred in its body, in the error colour
+
+#### Scenario: Narrow footer [auto]
+
+- THEN `supervise` goes first, then the keys, then `waiting`, `live`, `agents`
+
+### Requirement: Managing agents from tiles and the column (S3)
+On a selected agent (tile or column row) the board MUST offer: jump to its pane, answer its pending approval, stop it, mark its task done and launch a new agent for its task. `Enter` in navigation mode on an agent MUST jump (activate the tab, focus the pane, close the board, as in agent-overview); on a task row it MUST do nothing destructive and show a notice naming the keys; on a `new agent` row it MUST open the launch picker (see agent-launch). A held `Enter` MUST act once. Stop MUST ask for a confirmation, MUST cancel a running chat stream or end a terminal agent's process as a user closing its pane would, and MUST be refused with a notice on an agent already ended. Mark done MUST move the task to `done` (a manual move) and, if it has a worktree, offer the cleanup (see task-worktrees). A jump to a target that no longer exists MUST NOT panic: it shows a notice and leaves the board open.
+
+#### Scenario: Jump [auto]
+- GIVEN a tile for a chat in pane 2 of tab 2 and the active tab is 1
+- WHEN `Enter` is pressed on it
+- THEN tab 2 is active, pane 2 is focused and the board is closed
+
+#### Scenario: Jump to a vanished pane [auto]
+- GIVEN a selected tile whose pane closed after the last redraw
+- WHEN `Enter` is pressed
+- THEN a notice says the agent is gone, the board stays open and nothing panics
+
+#### Scenario: Held Enter jumps once [auto]
+- GIVEN `Enter` held as Presses every 50 ms
+- WHEN the first Press jumped
+- THEN the following Presses of the hold do nothing
+
+#### Scenario: Stop a running chat [auto]
+- GIVEN a running chat tile
+- WHEN stop is pressed and confirmed
+- THEN the stream is cancelled as the chat's own cancel does and the chip becomes `cancelled`
+
+#### Scenario: Stop an ended agent [auto]
+- GIVEN a `done` tile
+- WHEN stop is pressed
+- THEN a notice says the agent already ended and nothing changes
+
+#### Scenario: Mark done from an agent [auto]
+- GIVEN a tile of a task in `doing`
+- WHEN mark done is pressed
+- THEN the task is `done` and, if it has a worktree, the cleanup confirmation opens
+
+#### Scenario: Enter on a task row [auto]
+- GIVEN a task row selected
+- WHEN `Enter` is pressed
+- THEN a notice lists the keys for that task and nothing is changed
+
+### Requirement: The tile input line and answering (S5)
+Each tile MUST have an input line. `i` (or `Enter` on a tile whose agent can take text) MUST enter input mode on the selected tile; `Esc` MUST leave input mode and keep the board open. In input mode, typed text MUST go only to the selected tile's agent and nothing else: for a chat agent it MUST behave as typing in that chat's composer and Enter as its send, under the same rules and refusals as the composer (for example, sending while a stream runs follows the chat's wait-or-cancel line; the refusal shows as a notice); for a terminal agent it MUST be written to its PTY as typing in its pane. Free text MUST NOT be interpreted as an answer to an approval, and a chat's slash commands typed there MUST follow the composer's rules. The input line MUST NOT hold text across a close of the board for another agent, and unsent text MUST NOT be stored.
+
+Answering approvals from a tile MUST follow layer 1's "approve only what was shown whole" rule. In navigation mode on a `waiting` chat tile, `y` approves and `n` denies that agent's pending approval through the same path as the chat's own approval keys, so the arming delay and the held-key rule apply; only an unmodified lowercase `y` approves. The tile MUST show the pending ask (tool and argument summary, sanitized and literal) and `y` MUST approve only when that ask is shown whole in the tile, uncut. An ask that does not fit whole, or that is flagged as needing full view, MUST stay pending when `y` or `n` is pressed, nothing is written, and a notice says it needs the full view and that `Enter` jumps to the chat. `y`/`n` on a tile that is not waiting, on a terminal agent tile (it has no approvals the board can answer) and in input mode (where they are text) MUST NOT answer, and outside input mode MUST show a notice.
+
+#### Scenario: Enter input mode [auto]
+- GIVEN a selected running tile
+- WHEN `i` is pressed
+- THEN the mode is input mode on that tile and the footer shows its keys
+
+#### Scenario: Text to a chat agent [auto]
+- GIVEN input mode on an idle chat tile
+- WHEN `fix the test` is typed and Enter is pressed
+- THEN the chat receives the message as if sent from its composer, and no WritePty is emitted
+
+#### Scenario: Text to a terminal agent [auto]
+- GIVEN input mode on a terminal agent tile
+- WHEN `yes` is typed and Enter is pressed
+- THEN the bytes are written to that pane's PTY only, as typing in the pane would
+
+#### Scenario: Send refused while streaming [auto]
+- GIVEN input mode on a chat tile whose stream is running
+- WHEN text is typed and Enter is pressed
+- THEN the composer's refusal applies, a notice shows and the text is kept in the line
+
+#### Scenario: Free text is not an approval answer [auto]
+- GIVEN a waiting chat tile in input mode
+- WHEN `y` is typed and Enter pressed
+- THEN the text goes through the chat's send rules and no approval is answered
+
+#### Scenario: y approves an ordinary ask shown whole [auto]
+- GIVEN a waiting tile whose ask `run_command cargo test` is shown whole and armed
+- WHEN `y` is pressed in navigation mode
+- THEN the chat's approval is answered as approved exactly as `y` in the chat would and no WritePty is emitted
+
+#### Scenario: n denies [auto]
+- GIVEN the same state
+- WHEN `n` is pressed
+- THEN the result is `denied` and the stream goes on as after a chat denial
+
+#### Scenario: Ask too long for the tile [auto, TestBackend + insta]
+- GIVEN a waiting tile whose ask is longer than the tile can show
+- WHEN `y` is pressed
+- THEN the ask stays pending, nothing is written and a notice says it needs the full view and `Enter` jumps to the chat
+
+#### Scenario: Full-view flag refuses y and n [auto]
+- GIVEN a waiting tile whose ask is flagged as needing full view
+- WHEN `y`, then `n` are pressed
+- THEN the ask stays pending both times and the notice shows
+
+#### Scenario: Not armed yet [auto]
+- GIVEN a model-opened ask less than 400 ms old
+- WHEN `y` is pressed
+- THEN the ask stays pending and a notice says the prompt is not ready yet
+
+#### Scenario: Held y answers once [auto]
+- GIVEN `y` held as Presses every 50 ms on an armed ordinary ask shown whole
+- WHEN the first Press answered it
+- THEN the next Presses of the hold answer nothing
+
+#### Scenario: y on a tile that is not waiting [auto]
+- GIVEN a selected `running` tile
+- WHEN `y` is pressed in navigation mode
+- THEN a notice says that agent is not waiting for you and no approval changes
+
+#### Scenario: y on a terminal agent tile [auto]
+- GIVEN a selected terminal agent tile
+- WHEN `y` is pressed in navigation mode
+- THEN a notice says terminal agents have no approvals here and to type into the input line, and no WritePty is emitted
+
+#### Scenario: Unsent text is not stored [auto]
+- GIVEN text typed in a tile input line and not sent
+- WHEN the board is closed and the store is read
+- THEN the text is in no file
+
+### Requirement: Refused keys and actions never fail silently (S1-S7)
+Every key pressed while the board is open MUST either act or show a visible notice through the existing notice slot. This includes: keys with no binding in the current mode, selection keys on an empty board, `y`/`n` with nothing to answer, `Enter` on a vanished target, page keys at an end, an action on a row it does not apply to, a refused delete, a refused launch, and every refused worktree, cleanup or merge-check step. A notice MUST be a fixed text that never includes task titles or notes, message content, output tails, paths with user data beyond the repo-relative worktree name, or secrets. Alerts MUST NOT include task content. Repeat and Release follow modal-input.
+
+#### Scenario: Unbound key [auto]
+- GIVEN the board in navigation mode
+- WHEN `x` is pressed
+- THEN a notice says the key does nothing here and lists the board keys, and the board stays open
+
+#### Scenario: Keys on the empty board [auto]
+- GIVEN the empty board
+- WHEN `Down`, `Enter`, `y` and delete are pressed
+- THEN each shows a notice and nothing changes
+
+#### Scenario: Notices hold no content [auto]
+- GIVEN a task titled `secret-token` and a tile whose tail holds `secret-token`
+- WHEN every notice of the board is produced
+- THEN no notice contains `secret-token`
+
+#### Scenario: Alerts hold no task content [auto]
+- GIVEN a waiting agent of the task titled `secret-token`
+- WHEN the alert is built (see chat-notify)
+- THEN the alert text does not contain `secret-token`
+
+### Requirement: GitHub stays read-only (S1-S7)
+The board MUST NOT write to GitHub: no issue, project or PR is created, edited or commented, and no `git push` happens. The only GitHub access MUST be the read-only PR lookup defined in task-worktrees. Importing a task from an issue is out of this change.
+
+#### Scenario: No write commands [auto]
+- GIVEN every command the board can run
+- WHEN the command list is inspected
+- THEN no `git push`, `gh pr create`, `gh issue` write or `gh api` with a write method is among them
+
+### Requirement: No new config
+The board MUST add no config key. The task store is the only new stored data (see project-memory-store).
+
+#### Scenario: Config unchanged [auto]
+- GIVEN the board opened, used and closed
+- WHEN the config file is compared with its state before
+- THEN it is unchanged

@@ -9,7 +9,7 @@ Terms: "agent" = a built-in chat pane or an orchestra worker of lazarobox. "Row"
 ## Requirements
 
 ### Requirement: Agent rows (S1)
-The overview MUST list one row per built-in chat pane and one per orchestra worker, across every tab and pane of the app, and nothing else. Agents outside lazarobox (CLI agents in terminal panes, other processes) MUST NOT appear. A row MUST show: the state, the engine and model, the tab and pane, the folder and the elapsed time in that state, and a mark when the agent is waiting for the user. The state MUST be one of: `waiting` (approval pending), `working`, `idle`, `done`, `failed`, `cancelled`, `timed out`. A row MUST NOT hold message content: no transcript text, no prompt, no tool argument other than the ask summary of S2, no model output. Row text MUST be sanitized text. The row model and its ordering are pure and need no IO.
+The overview MUST list one row per built-in chat pane and one per orchestra worker, across every tab and pane of the app, and nothing else. Agents outside lazarobox (CLI agents in terminal panes, other processes) MUST NOT appear. A row MUST show: the state, the engine and model, the tab and pane, the folder and the elapsed time in that state, and a mark when the agent is waiting for the user. The state MUST be one of: `waiting` (approval pending), `working`, `idle`, `done`, `failed`, `cancelled`, `timed out`. A row MUST NOT hold message content: no transcript text, no prompt, no tool argument other than the ask summary of S2, no model output. Row text MUST be sanitized text. A row MUST also show the task it belongs to, when its agent is linked to a task (see agent-launch): the task id, and the task title cut with `…`. An agent with no task MUST show no task field. The task id and title are user-authored text, MUST be sanitized, and are NOT message content; the rule that a row holds no transcript, prompt, tool argument (other than the ask summary of S2) or model output is unchanged. Terminal agents launched from the task board (`claude`, `codex`, `gemini`, `opencode`) are processes in terminal panes, MUST NOT have a row here and appear only on the task board. The row model and its ordering are pure and need no IO.
 
 #### Scenario: Chats and workers across tabs [auto]
 - GIVEN two chat panes on two tabs and an orchestra run of three workers
@@ -35,6 +35,26 @@ The overview MUST list one row per built-in chat pane and one per orchestra work
 - GIVEN no chat pane and no worker
 - WHEN the overview is opened
 - THEN the overlay shows one line saying there are no agents and `Esc` closes it
+
+#### Scenario: Row shows its task [auto]
+- GIVEN a chat linked to task 7 titled `Fix login`
+- WHEN the overview is built and rendered
+- THEN the row shows `#7` and the title
+
+#### Scenario: Unlinked chat has no task field [auto]
+- GIVEN a chat linked to no task
+- WHEN the row is rendered
+- THEN no task field shows
+
+#### Scenario: Task title cut first [auto, TestBackend + insta]
+- GIVEN rows with long task titles, folders and models in an 80x24 terminal
+- WHEN rendered
+- THEN no row is wider than 80 columns, the title is cut before the folder, and the task id, state, mark, tab and pane and elapsed time are intact
+
+#### Scenario: Terminal agents stay off the overview [auto]
+- GIVEN a `claude` terminal agent launched from the board and a linked chat
+- WHEN the overview is opened
+- THEN only the chat has a row
 
 ### Requirement: Row order (S1)
 Rows MUST be ordered: waiting first, then working, then all other states. Within a group the order MUST be stable and not depend on redraw timing (tab, then pane, then worker index). Elapsed time MUST count from the instant the agent entered its current state and MUST be derived from an injected clock in tests.
@@ -111,7 +131,7 @@ The overview MUST open as an overlay panel, read-only by default, from two entri
 - THEN the following Presses of the hold do nothing
 
 ### Requirement: Overlay layout at 80 columns (S1)
-The overlay MUST be readable at 80 columns. When a row does not fit, columns MUST be cut in this fixed order: the folder first, then the model, then the engine; the state, the waiting mark, the tab and pane and the elapsed time MUST always stay. Cut text MUST end with `…`. Rendering MUST NOT panic at any size down to 1x1.
+The overlay MUST be readable at 80 columns. When a row does not fit, columns MUST be cut in this fixed order: the task title first (when the row has one, see Agent rows), then the folder, then the model, then the engine; the task id, the state, the waiting mark, the tab and pane and the elapsed time MUST always stay. Cut text MUST end with `…`. Rendering MUST NOT panic at any size down to 1x1.
 
 #### Scenario: 80 columns [auto, TestBackend + insta]
 - GIVEN rows with long folders and long model names in an 80x24 terminal
@@ -129,7 +149,7 @@ The overlay MUST be readable at 80 columns. When a row does not fit, columns MUS
 - THEN nothing panics
 
 ### Requirement: Approve and deny from the panel (S2)
-On a selected row that is `waiting`, the row MUST show the pending ask first: the tool and its argument summary, as the chat shows it (sanitized, capped, literal). `y` MUST approve and `n` MUST deny that agent's pending approval through the same path as the chat's own approval keys, so the same rules apply (including the arming delay of a prompt the model opened, and the held-key rule). Only an unmodified lowercase `y` approves; `Y`, `n` and Esc never approve. After the answer the row MUST leave `waiting` on the next rebuild. `y`/`n` on a row that is not waiting MUST show a notice and change nothing.
+On a selected row that is `waiting`, the row MUST show the pending ask first: the tool and its argument summary, as the chat shows it (sanitized, capped, literal). `y` MUST approve and `n` MUST deny that agent's pending approval through the same path as the chat's own approval keys, so the same rules apply (including the arming delay of a prompt the model opened, and the held-key rule). Only an unmodified lowercase `y` approves; `Y`, `n` and Esc never approve. After the answer the row MUST leave `waiting` on the next rebuild. `y`/`n` on a row that is not waiting MUST show a notice and change nothing. The panel and the task board's tiles MUST apply the same rule: an approval is answered from a place only when its ask is shown whole there, uncut, and not flagged as needing full view, through the one answering path of the chat, so the arming delay, the held-key rule and the lowercase-`y`-only rule are identical in both places.
 
 #### Scenario: Ask shown before the answer [auto, TestBackend + insta]
 - GIVEN a selected waiting row whose ask is `run_command cargo test`
@@ -155,6 +175,16 @@ On a selected row that is `waiting`, the row MUST show the pending ask first: th
 - GIVEN a selected `working` row
 - WHEN `y` is pressed
 - THEN a notice says that agent is not waiting for you and no approval changes
+
+#### Scenario: Same rule in the panel and a tile [auto]
+- GIVEN the same flagged ask visible in the panel and on a tile
+- WHEN `y` is pressed in each
+- THEN both refuse, leave the ask pending and show the full-view notice
+
+#### Scenario: Same arming in both places [auto]
+- GIVEN a model-opened ask less than 400 ms old
+- WHEN `y` is pressed in the panel and on a tile
+- THEN both leave it pending with the not-ready notice
 
 ### Requirement: Full-view asks are answered in the chat only (S2)
 An approval whose kind needs the full view MUST NOT be answerable from the panel. `y` or `n` on its row MUST leave the ask pending, MUST NOT write anything, and MUST show a notice saying it needs the full view and naming how to get there (`Enter` jumps to the chat). The row MUST show the waiting mark and MAY show the ask summary, but the panel MUST NOT offer `y`/`n` for it. The rule is derived from the ask kind, not from a settable flag.
