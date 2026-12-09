@@ -547,11 +547,8 @@ fn running_in(proc: &Path, dir: &Path) -> Running {
             }
         });
         // A process of another user cannot be read: said, not refused.
-        return match (hit, unread) {
-            (true, _) => Running::Yes,
-            (false, true) => Running::NoUnread,
-            (false, false) => Running::No,
-        };
+        let none = [Running::No, Running::NoUnread][usize::from(unread)];
+        return if hit { Running::Yes } else { none };
     }
     if cfg!(target_os = "macos")
         && let Ok(out) = Command::new("ps").args(["-axo", "comm="]).output()
@@ -629,7 +626,6 @@ fn inspect(
     let derived = derived_base(git, repo);
     let base = derived.as_deref();
     let recorded = task.base.as_deref();
-    facts.in_base = false;
     facts.base_ok = recorded == base
         && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != task.branch.as_deref());
     let local = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
