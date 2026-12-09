@@ -538,11 +538,20 @@ fn running_in(proc: &Path, dir: &Path) -> Running {
         };
         let pid = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
         let mut exes = entries.flatten().filter(|e| pid(&e.file_name()));
-        let hit = exes.any(|e| {
-            let exe = fs::read_link(e.path().join("exe")).ok();
-            exe.is_some_and(|exe| under(&exe.to_string_lossy()))
+        let mut unread = false;
+        let hit = exes.any(|e| match fs::read_link(e.path().join("exe")) {
+            Ok(exe) => under(&exe.to_string_lossy()),
+            Err(why) => {
+                unread |= why.kind() == std::io::ErrorKind::PermissionDenied;
+                false
+            }
         });
-        return yes(hit);
+        // A process of another user cannot be read: said, not refused.
+        return match (hit, unread) {
+            (true, _) => Running::Yes,
+            (false, true) => Running::NoUnread,
+            (false, false) => Running::No,
+        };
     }
     if cfg!(target_os = "macos")
         && let Ok(out) = Command::new("ps").args(["-axo", "comm="]).output()
@@ -552,6 +561,17 @@ fn running_in(proc: &Path, dir: &Path) -> Running {
         return yes(text.lines().any(|l| under(l.trim())));
     }
     Running::Unknown
+}
+
+/// The ref a task starts from, as `add` derives it: the target of
+/// `origin/HEAD`, else the branch of the main checkout.
+fn derived_base(git: &Git, repo: &Path) -> Option<String> {
+    let origin = git.run(
+        repo,
+        &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+    );
+    let main = git.run(repo, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    base_ref(origin.ok().as_deref(), main.ok().as_deref()).ok()
 }
 
 /// The unsafe facts about a task worktree, read without changing anything.
@@ -565,16 +585,21 @@ fn inspect(
     live: bool,
 ) -> (Facts, Option<String>) {
     let path = Path::new(&task.path);
-    let canon = fs::canonicalize(path).ok();
+    // Only "not found" is a folder that is gone; any other error is no answer.
+    let meta = path.symlink_metadata();
+    let gone = matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let canon = meta.ok().and_then(|_| fs::canonicalize(path).ok());
     let mut facts = Facts {
         in_pattern: cleanup::in_pattern(repo, task.id, path),
         main: false,
         own: false,
         locked: false,
         base_branch: false,
-        exists: canon.is_some(),
+        // Until read, nothing but "could not read" is claimed against it.
+        base_ok: true,
+        exists: !gone,
         tree: Tree::Unread,
-        in_base: false,
+        in_base: true,
         head: String::new(),
         merged_heads: Vec::new(),
         running: Running::No,
@@ -600,12 +625,16 @@ fn inspect(
     let branch = entry.and_then(|b| field(b, "branch "));
     let inside = |dir: &Path| fs::canonicalize(dir).is_ok_and(|d| d.starts_with(&canon));
     facts.own = inside(cwd) || std::env::current_dir().is_ok_and(|d| inside(&d));
-    let base = task.base.as_deref().filter(|b| refname_ok(b));
-    let base_ref = base.and_then(|b| {
-        git.run(repo, &["rev-parse", "--symbolic-full-name", b])
-            .ok()
-    });
-    facts.base_branch = branch.is_some() && branch == base_ref;
+    // The recorded base is a file anyone can edit: the repo's own is used.
+    let derived = derived_base(git, repo);
+    let base = derived.as_deref();
+    let recorded = task.base.as_deref();
+    facts.in_base = false;
+    facts.base_ok = recorded == base
+        && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != task.branch.as_deref());
+    let local = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
+    let held = local.map(|l| format!("refs/heads/{l}"));
+    facts.base_branch = branch.is_some() && branch == held;
     let link = path
         .symlink_metadata()
         .is_ok_and(|m| m.file_type().is_symlink());
@@ -620,13 +649,16 @@ fn inspect(
     let in_base = base.map(|b| git.run(repo, &[&ancestor[..], &[b]].concat()));
     facts.in_base = !facts.head.is_empty() && in_base.is_some_and(|r| r.is_ok());
     if !facts.in_base
-        && let (Some(gh), Some(args)) = (
+        && let (Some(gh), Some(args), Some(base)) = (
             find_on_path("gh", &git.path),
             task.branch.as_deref().and_then(merge::gh_args),
+            base,
         )
     {
         let text = gh_text(&gh, repo, &args);
-        facts.merged_heads = text.map(|t| merge::merged_heads(&t)).unwrap_or_default();
+        facts.merged_heads = text
+            .map(|t| merge::merged_heads(&t, base))
+            .unwrap_or_default();
     }
     facts.running = running_in(&git.proc, path);
     (facts, branch)
@@ -646,7 +678,7 @@ fn cleanup(
     let (facts, checked_out) = inspect(git, dirs, task, live);
     let verdict = cleanup::verdict(&facts);
     let mut done = None;
-    if remove && verdict == cleanup::Verdict::Remove {
+    if remove && matches!(verdict, cleanup::Verdict::Remove { .. }) {
         let args = ["worktree", "remove", task.path.as_str()];
         if let Err(reason) = git.ask(dirs.0, &args, "git could not remove the worktree") {
             return failed(seq, &reason);
@@ -672,7 +704,10 @@ fn drop_branch(git: &Git, repo: &Path, task: &Clean, checked_out: Option<&str>) 
     };
     match git.run(repo, &["branch", "-d", branch]) {
         Ok(_) => Done::Removed,
-        Err(_) => Done::BranchKept("git branch -d refused it, not fully merged".to_owned()),
+        Err(Fail::Git(line)) if !line.is_empty() => {
+            Done::BranchKept(format!("git branch -d refused it: {line}"))
+        }
+        Err(_) => Done::BranchKept("git branch -d did not finish".to_owned()),
     }
 }
 
@@ -1370,6 +1405,12 @@ pub(crate) mod tests {
         cleanup_at(git, repo, task, remove)
     }
 
+    /// Whether the verdict lets the worktree go; the real `/proc` may hold
+    /// processes this user cannot read, which is noted and never refuses.
+    fn removes(verdict: &Verdict) -> bool {
+        matches!(verdict, Verdict::Remove { .. })
+    }
+
     fn branches(repo: &Path) -> String {
         run(repo, &["branch", "--list", "task/*"])
     }
@@ -1396,10 +1437,10 @@ pub(crate) mod tests {
         let (_dir, repo, tree) = tree_rig();
         // A look removes nothing.
         let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&tree), false);
-        assert_eq!((verdict, done), (Verdict::Remove, None));
+        assert!(removes(&verdict) && done.is_none());
         assert!(tree.exists());
         let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&tree), true);
-        assert_eq!((verdict, done), (Verdict::Remove, Some(Done::Removed)));
+        assert!(removes(&verdict) && done == Some(Done::Removed));
         assert!(!tree.exists());
         assert_eq!(branches(&repo), "");
         assert_eq!(
@@ -1420,12 +1461,20 @@ pub(crate) mod tests {
         );
         let head = run(&tree, &["rev-parse", "HEAD"]);
         // Not in main, but the pull request of exactly this head was merged.
-        let json = format!(r#"[{{"number":3,"state":"MERGED","headRefOid":"{head}"}}]"#);
+        let json = format!(
+            r#"[{{"number":3,"state":"MERGED","headRefOid":"{head}","baseRefName":"main"}}]"#
+        );
         let gh = fake_gh(dir.path(), &json, 0);
         let git = logging_git(dir.path(), Path::new(&gh.path));
         let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
-        assert_eq!(verdict, Verdict::Remove);
-        assert!(matches!(done, Some(Done::BranchKept(_))), "{done:?}");
+        assert!(removes(&verdict), "{verdict:?}");
+        let Some(Done::BranchKept(why)) = done else {
+            panic!("{done:?}");
+        };
+        assert!(
+            why.contains("task/7-x"),
+            "git's own line, not a guess: {why}"
+        );
         assert!(!tree.exists(), "the worktree went");
         assert_eq!(branches(&repo), "task/7-x", "the branch stays");
         let log = fs::read_to_string(dir.path().join("git.log")).unwrap();
@@ -1441,7 +1490,8 @@ pub(crate) mod tests {
             &tree,
             &[&work[..], &["--allow-empty", "-m", "work"]].concat(),
         );
-        let json = r#"[{"number":3,"state":"MERGED","headRefOid":"0000000000"}]"#;
+        let json =
+            r#"[{"number":3,"state":"MERGED","headRefOid":"0000000000","baseRefName":"main"}]"#;
         let git = fake_gh(dir.path(), json, 0);
         let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
         assert_eq!(verdict, Verdict::Refuse(vec![Reason::NotMerged]));
@@ -1522,13 +1572,107 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_tree_that_holds_the_base_branch_is_refused() {
+    fn a_recorded_base_the_repo_does_not_give_is_refused() {
         let (_dir, repo, tree) = tree_rig();
+        for base in ["task/7-x", "HEAD", "dev", "origin/main"] {
+            let mut task = clean_of(&tree);
+            task.base = Some(base.to_owned());
+            let (verdict, done) = cleanup(&Git::default(), &repo, task, true);
+            assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]), "{base}");
+            assert_eq!(done, None);
+            assert!(tree.exists());
+        }
+        let mut none = clean_of(&tree);
+        none.base = None;
+        let (verdict, _) = cleanup(&Git::default(), &repo, none, true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]));
+    }
+
+    #[test]
+    fn a_tree_on_the_local_branch_of_the_base_is_refused() {
+        let (_dir, repo) = rig();
+        run(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        run(&repo, &["checkout", "-q", "-b", "dev"]);
+        let tree = repo.parent().unwrap().join("app-task-7-x");
+        run(
+            &repo,
+            &["worktree", "add", "-q", tree.to_str().unwrap(), "main"],
+        );
         let mut task = clean_of(&tree);
-        task.base = Some("task/7-x".to_owned());
-        let (verdict, _) = cleanup(&Git::default(), &repo, task, true);
-        assert_eq!(verdict, Verdict::Refuse(vec![Reason::BaseBranch]));
+        task.base = Some("origin/main".to_owned());
+        let (verdict, done) = cleanup(&Git::default(), &repo, task, true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::BaseBranch]), None)
+        );
         assert!(tree.exists());
+    }
+
+    #[test]
+    fn a_pr_merged_into_another_branch_does_not_count() {
+        let (dir, repo, tree) = tree_rig();
+        let work = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&work[..], &["--allow-empty", "-m", "work"]].concat(),
+        );
+        let head = run(&tree, &["rev-parse", "HEAD"]);
+        let json = format!(
+            r#"[{{"number":3,"state":"MERGED","headRefOid":"{head}","baseRefName":"dev"}}]"#
+        );
+        let git = fake_gh(dir.path(), &json, 0);
+        let (verdict, done) = cleanup(&git, &repo, clean_of(&tree), true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::NotMerged]), None)
+        );
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn only_not_found_is_a_folder_that_is_gone() {
+        let (_dir, repo) = rig();
+        // A name too long for the filesystem: the lookup fails, not "not found".
+        let name = format!("app-task-7-{}", "x".repeat(250));
+        let path = repo.parent().unwrap().join(name);
+        let (verdict, done) = cleanup(&Git::default(), &repo, clean_of(&path), true);
+        assert_eq!(
+            (verdict, done),
+            (Verdict::Refuse(vec![Reason::Unread]), None)
+        );
+    }
+
+    #[test]
+    fn unreadable_processes_are_noted_and_do_not_refuse() {
+        let (dir, repo, tree) = tree_rig();
+        let proc = dir.path().join("proc");
+        fs::create_dir_all(proc.join("self")).unwrap();
+        symlink("/usr/bin/this", proc.join("self/exe")).unwrap();
+        fs::create_dir_all(proc.join("50")).unwrap();
+        symlink("/usr/bin/other", proc.join("50/exe")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(proc.join("50"), fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_link(proc.join("50/exe")).is_ok();
+        let git = Git {
+            proc: proc.clone(),
+            ..Git::default()
+        };
+        let found = running_in(&proc, &tree);
+        let (verdict, _) = cleanup(&git, &repo, clean_of(&tree), false);
+        fs::set_permissions(proc.join("50"), fs::Permissions::from_mode(0o755)).unwrap();
+        if readable {
+            return; // root reads everything: nothing to note
+        }
+        assert_eq!(found, Running::NoUnread);
+        assert_eq!(verdict, Verdict::Remove { unread: true });
     }
 
     #[test]

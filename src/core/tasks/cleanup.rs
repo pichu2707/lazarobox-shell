@@ -18,6 +18,9 @@ pub struct Facts {
     pub locked: bool,
     /// The worktree holds the base branch.
     pub base_branch: bool,
+    /// The base the task records is the one the repo gives, and is neither
+    /// the task's own branch nor `HEAD`. The record is a file anyone can edit.
+    pub base_ok: bool,
     pub exists: bool,
     pub tree: Tree,
     /// Its commits are in the base ref.
@@ -48,6 +51,8 @@ pub enum Tree {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Running {
     No,
+    /// None found, but some processes could not be read.
+    NoUnread,
     Yes,
     /// This system cannot list running programs.
     Unknown,
@@ -61,6 +66,7 @@ pub enum Reason {
     Own,
     Locked,
     BaseBranch,
+    BadBase,
     Dirty,
     Untracked,
     Unread,
@@ -73,8 +79,11 @@ pub enum Reason {
 /// What may be done with a worktree.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Verdict {
-    /// Every rule holds: `git worktree remove` and `git branch -d`.
-    Remove,
+    /// Every rule holds: `git worktree remove` and `git branch -d`. `unread`:
+    /// some processes could not be read, so a running program may be missed.
+    Remove {
+        unread: bool,
+    },
     /// The folder is gone: only the record is cleared.
     Gone,
     Refuse(Vec<Reason>),
@@ -105,6 +114,7 @@ impl Reason {
             Self::Own => "lazarobox runs from there",
             Self::Locked => "locked",
             Self::BaseBranch => "it holds the base branch",
+            Self::BadBase => "its recorded base is not the repo's base",
             Self::Dirty => "uncommitted changes",
             Self::Untracked => "untracked files",
             Self::Unread => "its state could not be read",
@@ -120,7 +130,13 @@ impl Verdict {
     /// What the confirmation says of the check.
     pub fn state(&self) -> String {
         match self {
-            Self::Remove => "clean · merged · not locked · nothing running".to_owned(),
+            Self::Remove { unread: false } => {
+                "clean · merged · not locked · nothing running".to_owned()
+            }
+            Self::Remove { unread: true } => {
+                "clean · merged · not locked · nothing running · some processes could not be read"
+                    .to_owned()
+            }
             Self::Gone => "the folder is already gone".to_owned(),
             Self::Refuse(why) => format!("not removable: {}", join(why)),
         }
@@ -197,6 +213,7 @@ pub fn verdict(facts: &Facts) -> Verdict {
         (facts.own, Reason::Own),
         (facts.locked, Reason::Locked),
         (facts.base_branch, Reason::BaseBranch),
+        (!facts.base_ok, Reason::BadBase),
         (tracked, Reason::Dirty),
         (untracked, Reason::Untracked),
         (facts.tree == Tree::Unread, Reason::Unread),
@@ -207,7 +224,9 @@ pub fn verdict(facts: &Facts) -> Verdict {
     ];
     let why: Vec<Reason> = checks.into_iter().filter(|c| c.0).map(|c| c.1).collect();
     if why.is_empty() {
-        Verdict::Remove
+        Verdict::Remove {
+            unread: facts.running == Running::NoUnread,
+        }
     } else {
         Verdict::Refuse(why)
     }
@@ -225,6 +244,7 @@ mod tests {
             own: false,
             locked: false,
             base_branch: false,
+            base_ok: true,
             exists: true,
             tree: Tree::Clean,
             in_base: true,
@@ -241,7 +261,7 @@ mod tests {
 
     #[test]
     fn allow_head_in_base() {
-        assert_eq!(verdict(&ok()), Verdict::Remove);
+        assert_eq!(verdict(&ok()), Verdict::Remove { unread: false });
     }
 
     #[test]
@@ -298,6 +318,24 @@ mod tests {
     }
 
     #[test]
+    fn refuse_a_base_the_repo_does_not_give() {
+        let facts = Facts {
+            base_ok: false,
+            ..ok()
+        };
+        refused(&facts, &[Reason::BadBase]);
+    }
+
+    #[test]
+    fn unread_processes_do_not_refuse_but_say_so() {
+        let running = Running::NoUnread;
+        let v = verdict(&Facts { running, ..ok() });
+        assert_eq!(v, Verdict::Remove { unread: true });
+        assert!(v.state().contains("some processes could not be read"));
+        assert!(!verdict(&ok()).state().contains("could not be read"));
+    }
+
+    #[test]
     fn refuse_dirty() {
         let tree = Tree::Changed {
             tracked: true,
@@ -328,7 +366,7 @@ mod tests {
             merged_heads: vec!["old".to_owned(), "abc".to_owned()],
             ..ok()
         };
-        assert_eq!(verdict(&squashed), Verdict::Remove);
+        assert_eq!(verdict(&squashed), Verdict::Remove { unread: false });
     }
 
     #[test]
@@ -383,7 +421,7 @@ mod tests {
             "tasks: not removed: locked, uncommitted changes, untracked files, \
              commits not in the base branch"
         );
-        assert_eq!(Verdict::Remove.refusal(), None);
+        assert_eq!(Verdict::Remove { unread: false }.refusal(), None);
     }
 
     #[test]

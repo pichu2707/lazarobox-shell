@@ -9,7 +9,7 @@ use super::{Task, TaskState, launch::refname_ok};
 /// The key of `Task::extra` that holds the PR state the last check saw.
 const SEEN_KEY: &str = "pr_seen";
 /// The commands the check may run end with these `gh` arguments: read-only.
-const GH_FIELDS: &str = "number,state,mergedAt,headRefOid";
+const GH_FIELDS: &str = "number,state,mergedAt,headRefOid,baseRefName";
 
 /// What a pull request is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -174,17 +174,21 @@ pub fn parse_gh(json: &str) -> Option<Option<Pr>> {
     Some(best)
 }
 
-/// The head commits of the merged pull requests in `gh`'s JSON: a branch
-/// whose HEAD is one of them was squashed or rebased into the base.
-pub fn merged_heads(json: &str) -> Vec<String> {
+/// The head commits of the pull requests merged into `base` in `gh`'s JSON
+/// (`origin/` is not part of a pull request's base name): a branch whose HEAD
+/// is one of them was squashed or rebased into the base. One merged into
+/// another branch, as a stacked one is, does not count.
+pub fn merged_heads(json: &str, base: &str) -> Vec<String> {
     let Ok(Value::Array(list)) = serde_json::from_str(json) else {
         return Vec::new();
     };
-    let merged = list
-        .iter()
-        .filter(|p| p.get("state").and_then(Value::as_str) == Some("MERGED"));
-    let head = |p: &Value| Some(p.get("headRefOid")?.as_str()?.to_owned());
-    merged.filter_map(head).collect()
+    let base = base.strip_prefix("origin/").unwrap_or(base);
+    let text = |p: &Value, key: &str| p.get(key).and_then(Value::as_str).map(str::to_owned);
+    let merged = list.iter().filter(|p| {
+        text(p, "state").as_deref() == Some("MERGED")
+            && text(p, "baseRefName").as_deref() == Some(base)
+    });
+    merged.filter_map(|p| text(p, "headRefOid")).collect()
 }
 
 #[cfg(test)]
@@ -193,14 +197,18 @@ mod tests {
     use crate::core::tasks::TaskId;
 
     #[test]
-    fn merged_heads_are_only_those_of_merged_prs() {
-        let json = r#"[{"number":1,"state":"MERGED","headRefOid":"aaa"},
-            {"number":2,"state":"OPEN","headRefOid":"bbb"},
-            {"number":3,"state":"CLOSED","headRefOid":"ccc"},
-            {"number":4,"state":"MERGED"}]"#;
-        assert_eq!(merged_heads(json), ["aaa"]);
-        assert!(merged_heads("not json").is_empty());
-        assert!(merged_heads(r#"{"state":"MERGED"}"#).is_empty());
+    fn merged_heads_are_only_those_merged_into_the_base() {
+        let json = r#"[{"number":1,"state":"MERGED","headRefOid":"aaa","baseRefName":"main"},
+            {"number":2,"state":"OPEN","headRefOid":"bbb","baseRefName":"main"},
+            {"number":3,"state":"CLOSED","headRefOid":"ccc","baseRefName":"main"},
+            {"number":4,"state":"MERGED","headRefOid":"ddd","baseRefName":"dev"},
+            {"number":5,"state":"MERGED","headRefOid":"eee"},
+            {"number":6,"state":"MERGED","baseRefName":"main"}]"#;
+        assert_eq!(merged_heads(json, "main"), ["aaa"]);
+        assert_eq!(merged_heads(json, "origin/main"), ["aaa"]);
+        assert_eq!(merged_heads(json, "dev"), ["ddd"]);
+        assert!(merged_heads("not json", "main").is_empty());
+        assert!(merged_heads(r#"{"state":"MERGED"}"#, "main").is_empty());
     }
 
     fn task(state: TaskState) -> Task {
