@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.55.0] - 2026-12-09
+
 ### Added
 
 - **A task board.** `/tasks` in the chat composer, or `Ctrl+Space` then `B`, opens a screen over the tab with the tasks of the repository (id, state, title), a footer with the totals and the keys, and `Esc` to close it. The tasks are read from `.lzr/tasks.json`; a missing repository, an unreadable file or one from a newer lazarobox is said in a notice and the file is never written. The board also shows a grid of live agent tiles, one per chat of every tab, each with its state chip (waiting, running, idle, failed), the tail of the chat and footer totals, paged with `PageUp`/`PageDown`. The supervise screen has its own look: a header bar with the pages of tiles and a `●` on a page that holds a waiting tile, tiles whose border and chip follow their state, styled tails like the chat and a status line per tile. Worktrees and launching agents from a task come in later releases.
@@ -3446,7 +3448,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...HEAD
+[1.55.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.53.0...v1.54.0
 [1.53.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.51.0...v1.52.0
