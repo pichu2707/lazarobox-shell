@@ -1063,3 +1063,35 @@ fn the_tools_block_says_call_the_tool_password_and_thirty_seconds() {
         assert!(TOOLS.contains(needle), "{needle}");
     }
 }
+
+// #973 (S2): a worker hears which git reads it has, and that git write and
+// GitHub are chat-only, so it says so instead of trying another way.
+#[test]
+fn a_worker_hears_that_git_write_and_github_are_chat_only() {
+    use crate::core::ai::tools::registry::{Family, FamilySet};
+    let with_git = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
+    let got = worker_git_note("be brief", with_git);
+    assert!(got.starts_with("be brief\n\n"), "{got}");
+    for tool in ["git_status", "git_diff", "git_log"] {
+        assert!(got.contains(tool), "{got}");
+    }
+    let without = worker_git_note("be brief", FamilySet::EMPTY.with(Family::Read));
+    assert!(!without.contains("git_status"), "{without}");
+    for text in [&got, &without] {
+        assert!(text.contains("chat-only"), "{text}");
+        assert!(text.contains("GitHub"), "{text}");
+        assert!(text.contains("say so in your answer"), "{text}");
+        assert!(text.is_ascii(), "{text}");
+    }
+}
+
+// #973 (S2): the coordinator never starts a worker for git write or GitHub;
+// it tells the user they run in a chat without ORCH.
+#[test]
+fn the_coordinator_never_delegates_git_write_or_github() {
+    use crate::core::ai::orchestra::Toolset;
+    let got = with_tools("", Toolset::Orchestrator.families());
+    assert!(got.contains("chat-only"), "{got}");
+    assert!(got.contains("never start a worker for them"), "{got}");
+    assert!(got.contains("Ctrl+O"), "{got}");
+}

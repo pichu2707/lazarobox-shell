@@ -47,7 +47,7 @@ use super::{
         WorkerScope, fs::load_roots, pending,
     },
 };
-use crate::core::ai::chat::prompts::{read_only_worker_system, worker_system};
+use crate::core::ai::chat::prompts::{read_only_worker_system, worker_git_note, worker_system};
 use crate::core::ai::guard::{self, Ingress, SessionGuard};
 use crate::core::ai::sanitize::{clean, redact_tokens};
 use crate::core::{
@@ -2012,6 +2012,13 @@ impl RunManager {
             // for the write tools, so say they are not there.
             request.system = read_only_worker_system(&request.system);
         }
+        // A worker with tools hears what git it has and that git write and
+        // GitHub are chat-only (#973), so it says so instead of trying. Not a
+        // review lens or judge (their answer has a fixed shape) and not the
+        // correction.
+        if session.is_some() && live.review.system(id).is_none() && !live.review.corrects(id) {
+            request.system = worker_git_note(&request.system, spec.families);
+        }
         // The one message goes whole and Ollama cuts what passes its window
         // without saying so: the trace says it (#557). The runner stamps the
         // same window again, from the same state.
@@ -2088,6 +2095,11 @@ impl RunManager {
             // worker with Exec has one too: its command is judged by it (D19).
             stage_key: (spec.keys_a_batch() || proposer.is_some())
                 .then(|| review::batch_of(pane, key.run, proposer.unwrap_or(key.worker))),
+            // A worker that reads git and stages nothing runs git under its
+            // own key, which never makes its reads see a stage (#973).
+            git_key: families
+                .contains(Family::Git)
+                .then(|| review::batch_of(pane, key.run, key.worker)),
             // A worker never writes on a Windows drive: the grant is the
             // chat's, for its own turns (openspec `wsl-drive-access`).
             drive_grant: None,

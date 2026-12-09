@@ -1196,7 +1196,17 @@ async fn a_worker_session_offers_its_toolset_and_refuses_orchestration() {
         )
         .unwrap();
     let mut c = ready(&s).await;
-    assert_eq!(listed(&mut c).await, ["find_dir", "list_dir", "read_file"]);
+    assert_eq!(
+        listed(&mut c).await,
+        [
+            "find_dir",
+            "list_dir",
+            "read_file",
+            "git_status",
+            "git_diff",
+            "git_log"
+        ]
+    );
     for (id, name, args) in [
         (5, "spawn_agent", r#"{"kind":"code","prompt":"p"}"#),
         (6, "run_in_pane", r#"{"command":"ls"}"#),
@@ -1374,7 +1384,17 @@ async fn a_worker_session_ignores_a_populated_external_slot() {
         )
         .unwrap();
     let mut c = ready(&s).await;
-    assert_eq!(listed(&mut c).await, ["find_dir", "list_dir", "read_file"]);
+    assert_eq!(
+        listed(&mut c).await,
+        [
+            "find_dir",
+            "list_dir",
+            "read_file",
+            "git_status",
+            "git_diff",
+            "git_log"
+        ]
+    );
     send(
         &mut c,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fs__search","arguments":{}}}"#,

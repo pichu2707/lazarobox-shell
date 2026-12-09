@@ -1788,7 +1788,7 @@ mod tests {
         assert!(inner.is_ascii(), "{row:?}");
         assert!(inner.trim_end().ends_with("off"), "{row:?}");
         assert_eq!(rows.iter().filter(|l| l.contains("Can change")).count(), 0);
-        let hint = "Reads issues and PRs; locks auto-run in that chat";
+        let hint = "Reads issues and PRs in chat only; locks auto-run";
         assert_eq!(rows.iter().filter(|l| l.contains(hint)).count(), 1);
     }
 
@@ -1807,14 +1807,22 @@ mod tests {
     #[test]
     fn the_caution_shows_only_on_the_risky_family_rows_and_keeps_the_size() {
         let caution = "Can change files or run code";
-        let hint = "Reads issues and PRs; locks auto-run in that chat";
+        // #973: the git rows and the GitHub row carry a line of their own.
+        let own = [
+            ("Git", "Reads status, diff, log; workers get it too"),
+            ("Git write", "Can change files; chat only, never workers"),
+            (
+                "GitHub",
+                "Reads issues and PRs in chat only; locks auto-run",
+            ),
+        ];
         let mut sizes = Vec::new();
         for (label, shown) in [
             ("Search", false),
             ("Write", true),
             ("Exec", true),
             ("Git", false),
-            ("Git write", true),
+            ("Git write", false),
             ("GitHub", false),
             ("Tools", false),
         ] {
@@ -1822,11 +1830,13 @@ mod tests {
             goto(&mut menu, label);
             let l = lines(&draw(62, POPUP_H, &menu));
             assert_eq!(l.iter().any(|row| row.contains(caution)), shown, "{label}");
-            assert_eq!(
-                l.iter().any(|row| row.contains(hint)),
-                label == "GitHub",
-                "{label}"
-            );
+            for (row_label, line) in own {
+                assert_eq!(
+                    l.iter().any(|row| row.contains(line)),
+                    label == row_label,
+                    "{label}: {line}"
+                );
+            }
             sizes.push(l.len());
         }
         sizes.dedup();

@@ -9,7 +9,7 @@ use std::process::Command;
 
 use super::{
     exec::Exec,
-    exec_tests::{Asks, LANDLOCK, World, key, world_with},
+    exec_tests::{Asks, LANDLOCK, ThreeWorkers, World, key, world_with},
     git::{NO_GIT, REPO_REFUSED, fault_text, find_git},
     *,
 };
@@ -183,6 +183,60 @@ async fn status_and_log_run_without_asking_on_a_local_and_a_cloud_engine() {
         assert!(!log.is_error && log.text.contains("first"), "{log:?}");
         assert!(asks.asked().is_empty(), "{locality:?}");
     }
+}
+
+/// A read-only worker's turn (#973): the reads and git, no stage key, and its
+/// git under `git_key`.
+fn worker_turn(
+    w: &World,
+    asks: Arc<Asks>,
+    git_key: Option<StageKey>,
+) -> Arc<dyn crate::runtime::mcp::Dispatch> {
+    use crate::core::ai::{
+        config::Task,
+        orchestra::{RunId, WorkerId},
+    };
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = asks;
+    scope.families = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
+    scope.git_key = git_key;
+    scope.read_scope = Some(crate::runtime::tools::WorkerScope {
+        handle: Arc::new(ThreeWorkers),
+        run: RunId(1),
+        worker: WorkerId(2),
+        label: crate::core::ai::chat::approval::worker_label(Task::Review, "ollama", "llama3:8b"),
+    });
+    w.host.dispatch(scope)
+}
+
+// #973 (S1): a read-only worker with the Git family runs status and log in
+// the run's repository under its own key, without asking, and without that
+// key git stays an unknown tool.
+#[tokio::test]
+async fn a_read_only_worker_runs_the_git_reads_under_its_own_key() {
+    let Some(w) = repo_world() else { return };
+    std::fs::write(w.proj.join("a.txt"), "two\n").unwrap();
+    let asks = Asks::new(Decision::Denied("the user declined"));
+    let d = worker_turn(&w, asks.clone(), Some(key()));
+    let status = d.call(Call::GitStatus).await;
+    assert!(!status.is_error, "{status:?}");
+    assert!(status.text.contains("a.txt"), "{status:?}");
+    let log = d.call(log()).await;
+    assert!(!log.is_error && log.text.contains("first"), "{log:?}");
+    assert!(asks.asked().is_empty());
+    let none = worker_turn(&w, asks.clone(), None)
+        .call(Call::GitStatus)
+        .await;
+    assert!(none.is_error, "{none:?}");
+    assert_eq!(
+        none.text,
+        crate::core::ai::tools::mcp::refusal_text(crate::core::ai::tools::ToolError::UnknownTool)
+    );
 }
 
 // Scenario "Cloud asks": nothing runs until `y`; a local engine is not asked.

@@ -178,16 +178,24 @@ fn only_the_rows_that_change_files_or_run_code_carry_a_caution() {
             toggle,
             ToolToggle::Write | ToolToggle::Exec | ToolToggle::GitWrite
         );
-        // The GitHub row has a line of its own (below); the other rows carry
-        // the caution only when risky.
-        let has_line = risky || matches!(toggle, ToolToggle::Github);
+        // The Git and GitHub rows have a line of their own (below); the
+        // other rows carry the caution only when risky.
+        let has_line = risky || matches!(toggle, ToolToggle::Git | ToolToggle::Github);
         assert_eq!(m.caution().is_some(), has_line, "{label}");
     }
     // Its own hint: GitHub only reads, so the "change files" caution is untrue.
     let hint = on("GitHub").caution().unwrap();
     assert_ne!(Some(hint), on("Write").caution());
-    assert_eq!(hint, "Reads issues and PRs; locks auto-run in that chat");
+    assert_eq!(hint, "Reads issues and PRs in chat only; locks auto-run");
     assert!(hint.is_ascii() && hint.len() <= 44 + 8, "{hint}");
+    // #973 (S3): the git rows say what reaches the workers.
+    let git = on("Git").caution().unwrap();
+    assert_eq!(git, "Reads status, diff, log; workers get it too");
+    let git_write = on("Git write").caution().unwrap();
+    assert_eq!(git_write, "Can change files; chat only, never workers");
+    for line in [git, git_write] {
+        assert!(line.is_ascii() && line.len() <= 44 + 8, "{line}");
+    }
     assert_eq!(on("Tools").caution(), None);
     // The Approval row says what `y` does in each mode.
     let approval = on("Approval").caution().unwrap();

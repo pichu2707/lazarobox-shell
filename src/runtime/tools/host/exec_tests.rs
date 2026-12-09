@@ -537,7 +537,7 @@ async fn a_valid_command_asks_and_a_no_starts_nothing() {
 }
 
 /// A run manager of three workers that answers nothing else.
-struct ThreeWorkers;
+pub(super) struct ThreeWorkers;
 
 impl crate::runtime::tools::Orchestra for ThreeWorkers {
     fn call(&self, _: crate::core::ai::orchestra::tools::OrchCall) -> BoxFuture<'static, Outcome> {

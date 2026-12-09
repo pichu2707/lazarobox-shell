@@ -274,6 +274,26 @@ pub fn read_only_worker_system(system: &str) -> String {
     format!("{}\n\n{NO_WRITE_TOOLS}", system.trim_end())
 }
 
+/// What a worker with the git reads is told about git (#973): what it has,
+/// and that git write and GitHub are chat-only. ASCII.
+const WORKER_GIT_READ: &str = "Git: you may read the repository with git_status, git_diff and git_log. Adding, committing and the GitHub tools are chat-only: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
+
+/// What a worker without the git reads (the menu's Git switch is off) is told
+/// instead of [`WORKER_GIT_READ`]. ASCII.
+const WORKER_GIT_NONE: &str = "Git and the GitHub tools are chat-only here: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
+
+/// `system` for a worker whose session has tools, with its git line: the git
+/// reads it has, and that git write and GitHub are chat-only (#973). Only
+/// `launch` calls this; the user's override still comes first.
+pub fn worker_git_note(system: &str, families: FamilySet) -> String {
+    let note = if families.contains(Family::Git) {
+        WORKER_GIT_READ
+    } else {
+        WORKER_GIT_NONE
+    };
+    format!("{}\n\n{note}", system.trim_end())
+}
+
 /// The system line for a skipped override file.
 fn notice(profile: Profile, task: Task, reason: Reason) -> String {
     let why = match reason {

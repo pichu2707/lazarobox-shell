@@ -2808,14 +2808,17 @@ mod tests {
         assert!(tools.iter().all(|t| t.access == Access::Read));
     }
 
-    // A worker gets the three read tools: no pane, no orchestration. A
-    // `code` worker gets the coding-tools write tools too (S7) and
-    // `run_command` (W6, under the menu's ceiling), and still no pane, git or
-    // orchestration tool.
+    // A worker gets the three read tools and the git reads (#973, under the
+    // menu's ceiling): no pane, no orchestration. A `code` worker gets the
+    // coding-tools write tools too (S7) and `run_command` (W6, under the
+    // menu's ceiling), and still no pane, git write, GitHub or orchestration
+    // tool.
     #[test]
     fn a_worker_is_offered_the_read_tools_and_a_code_worker_the_write_tools() {
         let read = ["find_dir", "list_dir", "read_file"];
-        assert_eq!(names(&registry_for(Toolset::ReadOnly)), read);
+        let git = ["git_status", "git_diff", "git_log"];
+        let reader: Vec<_> = read.iter().chain(&git).copied().collect();
+        assert_eq!(names(&registry_for(Toolset::ReadOnly)), reader);
         let write = [
             "create_dir",
             "write_file",
@@ -2823,7 +2826,7 @@ mod tests {
             "propose_batch",
             "run_command",
         ];
-        let code: Vec<_> = read.iter().chain(&write).copied().collect();
+        let code: Vec<_> = read.iter().chain(&write).chain(&git).copied().collect();
         assert_eq!(names(&registry_for(Toolset::Code)), code);
     }
 
