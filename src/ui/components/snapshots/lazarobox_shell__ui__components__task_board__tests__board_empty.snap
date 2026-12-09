@@ -2,6 +2,7 @@
 source: src/ui/components/task_board.rs
 expression: "screen((80, 24), Some(store(&[]))).join(\"\\n\")"
 ---
+Supervise · 0 tasks · 0 agents · 0 live
 no tasks · n creates one   no agents
 
 
@@ -23,6 +24,5 @@ no tasks · n creates one   no agents
 
 
 
-
-0 tasks · 0 agents · 0 live   n new · r ren · m move · d del · s wt · Esc close
+0 tasks · 0 agents · 0 live  n new r ren m mv d del s wt Esc close     supervise
  ◐ TASKS  /srv/app                                                       zsh

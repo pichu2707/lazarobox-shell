@@ -11,7 +11,8 @@ use crate::core::{
     ai::{
         chat::{
             ChatState, Entry, Msg,
-            transcript::{entry_lines, is_fence},
+            engine::Role,
+            transcript::{LineKind, entry_lines, is_fence},
         },
         sanitize,
     },
@@ -48,9 +49,16 @@ fn clip(text: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{fence}…{}", &text[at..]))
 }
 
+/// One row of a tail: what it is, which decides its style, and its text.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct TailLine {
+    pub kind: LineKind,
+    pub text: String,
+}
+
 /// The last `rows` rows of the chat at `width` columns, oldest first. Only
 /// messages, system lines and tool calls count; no control character stays.
-pub fn tail(chat: &ChatState, width: usize, rows: usize) -> Vec<String> {
+pub fn tail(chat: &ChatState, width: usize, rows: usize) -> Vec<TailLine> {
     walk(chat.entries().iter().rev(), width, rows).0
 }
 
@@ -59,8 +67,8 @@ fn walk<'a>(
     entries: impl Iterator<Item = &'a Entry>,
     width: usize,
     rows: usize,
-) -> (Vec<String>, usize) {
-    let mut out: Vec<String> = Vec::new();
+) -> (Vec<TailLine>, usize) {
+    let mut out: Vec<TailLine> = Vec::new();
     let mut visited = 0;
     for entry in entries {
         if out.len() >= rows {
@@ -83,11 +91,27 @@ fn walk<'a>(
             Entry::Tool(_) => entry_lines(entry, width),
             _ => continue,
         };
-        out.extend(lines.iter().rev().map(|line| plain(&line.text)));
+        out.extend(lines.iter().rev().map(|line| TailLine {
+            kind: line.kind,
+            text: plain(&line.text),
+        }));
     }
     out.truncate(rows);
     out.reverse();
     (out, visited)
+}
+
+/// The first line of what the user first said to the chat: the title of its
+/// tile. Reads at most 200 characters of it, none of them a control.
+pub fn first_user_title(entries: &[Entry]) -> Option<String> {
+    entries.iter().find_map(|entry| match entry {
+        Entry::Message(msg) if msg.role == Role::User => {
+            let head: String = msg.text.trim_start().chars().take(200).collect();
+            let line = plain(head.lines().next().unwrap_or_default());
+            (!line.trim().is_empty()).then(|| line.trim().to_owned())
+        }
+        _ => None,
+    })
 }
 
 /// One row with its escape sequences gone and its controls turned to spaces.
@@ -104,7 +128,7 @@ struct Slot {
     generation: u64,
     width: usize,
     rows: usize,
-    lines: Vec<String>,
+    lines: Vec<TailLine>,
 }
 
 /// The tails built, one per pane, kept until the chat changes or the tile
@@ -119,8 +143,8 @@ impl TailCache {
         &mut self,
         (pane, generation, width): (PaneId, u64, usize),
         rows: usize,
-        build: impl FnOnce() -> Vec<String>,
-    ) -> Vec<String> {
+        build: impl FnOnce() -> Vec<TailLine>,
+    ) -> Vec<TailLine> {
         let fresh = |slot: &Slot| slot.generation == generation && slot.width == width;
         let slot = match self.0.get(&pane) {
             Some(slot) if fresh(slot) && slot.rows >= rows => slot,
@@ -166,26 +190,47 @@ mod tests {
         chat
     }
 
+    fn texts(rows: &[TailLine]) -> Vec<&str> {
+        rows.iter().map(|r| r.text.as_str()).collect()
+    }
+
     fn numbered(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("line {i}")).collect()
     }
 
     #[test]
+    fn title_is_the_first_user_line() {
+        let say = |role, text: &str| {
+            Entry::Message(Msg {
+                role,
+                text: text.into(),
+                status: crate::core::ai::chat::MsgStatus::Complete,
+            })
+        };
+        let mut entries = vec![Entry::System("hello".into()), say(Role::Assistant, "hi")];
+        assert_eq!(first_user_title(&entries), None);
+        entries.push(say(Role::User, "  fix the\u{1b}[2J loop\nsecond line"));
+        entries.push(say(Role::User, "later"));
+        assert_eq!(first_user_title(&entries).as_deref(), Some("fix the loop"));
+    }
+
+    #[test]
     fn tail_only_last_entries() {
         let rows = tail(&chat_of(&numbered(50)), 40, 3);
-        assert_eq!(rows, ["• line 47", "• line 48", "• line 49"]);
+        assert_eq!(texts(&rows), ["• line 47", "• line 48", "• line 49"]);
+        assert!(rows.iter().all(|r| r.kind == LineKind::System));
     }
 
     #[test]
     fn tail_4kib_per_entry() {
         let long = "0123456789\n".repeat(10_000);
         let rows = tail(&chat_of(&[long]), 80, 10_000);
-        let bytes: usize = rows.iter().map(String::len).sum();
+        let bytes: usize = rows.iter().map(|r| r.text.len()).sum();
         assert!(
             !rows.is_empty() && bytes <= ENTRY_CAP + 2 * rows.len(),
             "{bytes}"
         );
-        assert!(rows[0].contains('…'), "{:?}", rows[0]);
+        assert!(rows[0].text.contains('…'), "{:?}", rows[0]);
     }
 
     #[test]
@@ -193,7 +238,7 @@ mod tests {
         let mut entries: Vec<Entry> = (0..5000).map(|_| Entry::Usage("u".into())).collect();
         entries.push(Entry::System("last".into()));
         let (rows, visited) = walk(entries.iter().rev(), 40, 4);
-        assert_eq!(rows, ["• last"]);
+        assert_eq!(texts(&rows), ["• last"]);
         assert!(visited <= 4 * VISIT_FACTOR, "{visited}");
     }
 
@@ -201,7 +246,7 @@ mod tests {
     fn walk_normal_chat_shows_last_rows() {
         let entries: Vec<Entry> = (0..50).map(|i| Entry::System(format!("n{i}"))).collect();
         let (rows, _) = walk(entries.iter().rev(), 40, 3);
-        assert_eq!(rows, ["• n47", "• n48", "• n49"]);
+        assert_eq!(texts(&rows), ["• n47", "• n48", "• n49"]);
     }
 
     #[test]
@@ -232,10 +277,10 @@ mod tests {
         let dirty = "ok\u{7}\u{1b}[2Jgone\ttab".to_owned();
         let rows = tail(&chat_of(&[dirty]), 40, 4);
         assert!(
-            rows.iter().all(|r| !r.chars().any(char::is_control)),
+            rows.iter().all(|r| !r.text.chars().any(char::is_control)),
             "{rows:?}"
         );
-        assert!(rows.concat().contains("okgone"), "{rows:?}");
+        assert!(texts(&rows).concat().contains("okgone"), "{rows:?}");
     }
 
     #[test]
@@ -245,10 +290,15 @@ mod tests {
         let mut ask = |pane: u32, generation, width| {
             cache.get((PaneId::for_test(pane), generation, width), 2, || {
                 calls.set(calls.get() + 1);
-                vec!["a".into(), "b".into(), "c".into()]
+                ["a", "b", "c"]
+                    .map(|t| TailLine {
+                        kind: LineKind::System,
+                        text: t.into(),
+                    })
+                    .to_vec()
             })
         };
-        assert_eq!(ask(1, 1, 40), ["b", "c"]);
+        assert_eq!(texts(&ask(1, 1, 40)), ["b", "c"]);
         ask(1, 1, 40);
         assert_eq!(calls.get(), 1, "same key");
         ask(1, 2, 40);

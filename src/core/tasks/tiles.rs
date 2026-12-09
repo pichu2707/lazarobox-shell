@@ -1,7 +1,10 @@
 //! The board's geometry, paging and order. Pure: the screen asks, the app and
 //! the widget answer from it.
 
-use std::{cmp::Reverse, time::Instant};
+use std::{
+    cmp::Reverse,
+    time::{Duration, Instant},
+};
 
 use super::{Task, TaskState};
 use crate::core::{
@@ -22,15 +25,18 @@ const TILE_H: u16 = 6;
 /// Where the parts of the board go inside the tab body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Areas {
+    pub header: Rect,
     pub column: Rect,
     pub grid: Rect,
     pub footer: Rect,
 }
 
-/// Splits `body`: the footer is its last row, the column its left third.
+/// Splits `body`: the header is its first row, the footer its last, the
+/// column its left third.
 pub fn areas(body: Rect) -> Areas {
     let footer = body.height.min(1);
-    let height = body.height - footer;
+    let header = (body.height - footer).min(1);
+    let height = body.height - footer - header;
     let column = match body.width < 2 * COLUMN_MIN {
         true => body.width,
         false => (body.width / 3).clamp(COLUMN_MIN, COLUMN_MAX),
@@ -42,9 +48,10 @@ pub fn areas(body: Rect) -> Areas {
         height,
     };
     Areas {
-        column: part(0, column, 0, height),
-        grid: part(column, body.width - column, 0, height),
-        footer: part(0, body.width, height, footer),
+        header: part(0, body.width, 0, header),
+        column: part(0, column, header, height),
+        grid: part(column, body.width - column, header, height),
+        footer: part(0, body.width, header + height, footer),
     }
 }
 
@@ -152,9 +159,11 @@ impl Chip {
 pub struct Tile {
     pub key: AgentKey,
     pub chip: Chip,
+    /// Where the agent is: `t1 p2`, `t1 p2 w3`.
     pub title: String,
-    /// A worker has no transcript to tail: its state and time, as the agents
-    /// panel says them. Empty for a chat.
+    /// `engine · model`, as the agents panel has them.
+    pub meta: String,
+    /// The state and its time: `running 1m12s`, `idle · 3m ago`, `failed · 2m`.
     pub status: String,
 }
 
@@ -166,21 +175,66 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         AgentKey::Worker(_, key) => format!("t{} p{pane} w{}", row.tab + 1, key.worker.0),
     };
     let engine = sanitize::clean(&row.snap.engine);
-    let title = format!("{place} {engine}").replace(|c: char| c.is_control(), " ");
-    let status = match row.snap.key {
-        AgentKey::Chat(_) => String::new(),
-        AgentKey::Worker(..) => format!(
-            "{} {}",
-            row.snap.state.label(),
-            elapsed_text(row.elapsed(now))
-        ),
-    };
+    let model = sanitize::clean(row.snap.model.as_deref().unwrap_or_default());
+    let meta = [engine, model]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let chip = Chip::of(row.snap.state);
     Tile {
         key: row.snap.key,
-        chip: Chip::of(row.snap.state),
-        title: title.trim().to_owned(),
-        status,
+        chip,
+        title: place,
+        meta: meta.replace(|c: char| c.is_control(), " "),
+        status: status_text(chip, row.elapsed(now)),
     }
+}
+
+/// The time of a status line: `5s`, `3m`, `2h`.
+fn ago_text(elapsed: Duration) -> String {
+    match elapsed.as_secs() {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s => format!("{}h", s / 3600),
+    }
+}
+
+/// What the bottom row of a tile says of its state.
+fn status_text(chip: Chip, elapsed: Duration) -> String {
+    let label = chip.label();
+    match chip {
+        Chip::Running | Chip::Waiting => format!("{label} {}", elapsed_text(elapsed)),
+        Chip::Idle => format!("{label} · {} ago", ago_text(elapsed)),
+        Chip::Failed | Chip::Done | Chip::Cancelled => {
+            format!("{label} · {}", ago_text(elapsed))
+        }
+    }
+}
+
+/// The label of each page of `count` tiles at `per_page` a page: `1–6`, `7`.
+pub fn page_labels(count: usize, per_page: usize) -> Vec<String> {
+    if per_page == 0 {
+        return Vec::new();
+    }
+    (0..count.div_ceil(per_page))
+        .map(|p| {
+            let (first, last) = (p * per_page + 1, ((p + 1) * per_page).min(count));
+            match first == last {
+                true => first.to_string(),
+                false => format!("{first}–{last}"),
+            }
+        })
+        .collect()
+}
+
+/// For each page, whether a tile of it waits for the user.
+pub fn waiting_pages(tiles: &[Tile], per_page: usize) -> Vec<bool> {
+    if per_page == 0 {
+        return Vec::new();
+    }
+    let waits = |page: &[Tile]| page.iter().any(|t| t.chip == Chip::Waiting);
+    tiles.chunks(per_page).map(waits).collect()
 }
 
 /// Waiting first, then running, idle and ended; each group keeps the order
@@ -286,8 +340,10 @@ mod tests {
         assert_eq!((a.column.width, a.grid.width), (26, 54));
         assert_eq!(
             (a.column.height, a.grid.height, a.footer.height),
-            (23, 23, 1)
+            (22, 22, 1)
         );
+        assert_eq!((a.header.y, a.header.height, a.header.width), (0, 1, 80));
+        assert_eq!((a.column.y, a.grid.y), (1, 1));
         assert_eq!(a.footer.y, 23);
         assert_eq!(a.per_page(), 3);
     }
@@ -388,11 +444,58 @@ mod tests {
         let now = Instant::now();
         worker.since = Some(now);
         let tile = tile_of(&worker, now + Duration::from_secs(75));
-        assert_eq!(tile.status, "working 1m15s");
+        assert_eq!(tile.status, "running 1m15s");
         worker.snap.state = AgentState::Done;
         worker.snap.ended_after = Some(Duration::from_secs(9));
-        assert_eq!(tile_of(&worker, now).status, "done 9s");
-        assert_eq!(tile_of(&row(1, AgentState::Working), now).status, "");
+        assert_eq!(tile_of(&worker, now).status, "done · 9s");
+    }
+
+    #[test]
+    fn status_line_per_chip() {
+        use std::time::Duration;
+        let now = Instant::now();
+        let at = |state, secs| {
+            let mut r = row(1, state);
+            r.since = Some(now);
+            tile_of(&r, now + Duration::from_secs(secs)).status
+        };
+        assert_eq!(at(AgentState::Working, 72), "running 1m12s");
+        assert_eq!(at(AgentState::Idle, 190), "idle · 3m ago");
+        assert_eq!(at(AgentState::Failed, 125), "failed · 2m");
+        assert_eq!(at(AgentState::Done, 23 * 60), "done · 23m");
+        assert_eq!(at(AgentState::Cancelled, 7200), "cancelled · 2h");
+        assert_eq!(at(AgentState::Idle, 5), "idle · 5s ago");
+    }
+
+    #[test]
+    fn tile_names_engine_and_model() {
+        let mut r = row(1, AgentState::Idle);
+        r.snap.model = Some("opus".into());
+        let tile = tile_of(&r, Instant::now());
+        assert_eq!(
+            (tile.title.as_str(), tile.meta.as_str()),
+            ("t1 p1", "claude · opus")
+        );
+        assert_eq!(
+            tile_of(&row(1, AgentState::Idle), Instant::now()).meta,
+            "claude"
+        );
+    }
+
+    #[test]
+    fn page_labels_and_waiting_pages() {
+        assert_eq!(page_labels(0, 6), Vec::<String>::new());
+        assert_eq!(page_labels(5, 6), ["1–5"]);
+        assert_eq!(page_labels(13, 6), ["1–6", "7–12", "13"]);
+        assert!(page_labels(4, 0).is_empty());
+        let states = [AgentState::Idle; 4];
+        let mut tiles: Vec<Tile> = (1..)
+            .zip(states)
+            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
+            .collect();
+        tiles[3].chip = Chip::Waiting;
+        assert_eq!(waiting_pages(&tiles, 3), [false, true]);
+        assert!(waiting_pages(&tiles, 0).is_empty());
     }
 
     #[test]
@@ -402,6 +505,7 @@ mod tests {
         dirty.folder = Some("/srv/secret-token".into());
         let tile = tile_of(&dirty, Instant::now());
         assert!(!tile.title.chars().any(char::is_control), "{tile:?}");
+        assert!(!tile.meta.chars().any(char::is_control), "{tile:?}");
         assert!(!format!("{tile:?}").contains("secret-token"));
     }
 
@@ -410,7 +514,7 @@ mod tests {
         for (w, h, shown, count) in [
             (80, 24, 9, 3),
             (140, 30, 99, 12),
-            (80, 7, 5, 1),
+            (80, 8, 5, 1),
             (27, 24, 4, 0),
             (10, 2, 4, 0),
         ] {

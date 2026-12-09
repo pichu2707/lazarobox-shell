@@ -1,0 +1,34 @@
+---
+source: src/ui/components/task_board.rs
+expression: "rows.join(\"\\n\")"
+---
+Supervise · 4 tasks · 3 agents · 2 live
+#2 doing ⎇ Move the cache behind a trait┌ ⠋ running  Fix login redirect …  claude · opus ┐┏ ! waiting  Add retry to the sy…  claude · opus ┓
+  no live agent                         │› fix the redirect loop in auth                 │┃› add a retry with backoff                      ┃
+#4 review ⎇ Review the parser change    │I will read auth.rs first.                      │┃⎿ run_shell cargo test                          ┃
+  no live agent                         │⎿ read_file src/auth.rs                         │┃                                                ┃
+#1 todo Fix login redirect loop on the …│  ok: 212 lines                                 │┃                                                ┃
+  no live agent                         │Found it: the cookie is set twice.              │┃                                                ┃
+#3 done Write the release notes         │                                                │┃                                                ┃
+  no live agent                         │                                                │┃                                                ┃
+                                        │                                                │┃                                                ┃
+                                        │                                                │┃                                                ┃
+                                        │                                                │┃                                                ┃
+                                        │                                                │┃                                                ┃
+                                        │running 1m12s                                   │┃waiting · y/n in chat                           ┃
+                                        └────────────────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                                        ┌ ✗ failed  t1 p3 ────────────────────────────────────────────────────────────────── claude · opus ┐
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                           failed · 23m                                           │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        │                                                                                                  │
+                                        └──────────────────────────────────────────────────────────────────────────────────────────────────┘
+4 tasks · 3 agents · 2 live · 1 waiting  n new r ren m mv d del s wt Esc close                                                     supervise

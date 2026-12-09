@@ -96,7 +96,7 @@ fn the_footer_counts_the_chips_and_the_page() {
     let rows = screen(&a, (80, 25));
     let footer = rows.iter().find(|r| r.contains("agents")).unwrap();
     assert!(footer.contains("4 agents · 4 live"), "{footer:?}");
-    assert!(footer.contains("page 1/2"), "{footer:?}");
+    assert!(rows[1].contains("1–3 · 4"), "{:?}", rows[1]);
 }
 
 #[test]
@@ -109,7 +109,11 @@ fn page_keys_turn_the_grid_and_stop_at_both_ends() {
     )));
     assert!(a.notice().is_none(), "{:?}", a.notice());
     let second = screen(&a, (80, 25));
-    assert!(second.iter().any(|r| r.contains("page 2/2")));
+    assert!(
+        second.iter().any(|r| r.contains("t4 p")),
+        "page 2 shows tile 4"
+    );
+    assert!(!second.iter().any(|r| r.contains("t1 p")), "and not tile 1");
     assert_ne!(second.join("\n"), first);
     a.update_settled(AppEvent::Key(KeyEvent::new(
         KeyCode::PageDown,
