@@ -67,8 +67,14 @@ impl FamilySet {
         .with(Family::IssueDraft);
 
     /// This set minus `family`.
+    /// Taking `GitWrite` away takes `GitBranch` with it, as [`Self::with`]
+    /// brought it.
     pub const fn without(self, family: Family) -> FamilySet {
-        FamilySet(self.0 & !(1 << family as u16))
+        let extra = match family {
+            Family::GitWrite => 1 << Family::GitBranch as u16,
+            _ => 0,
+        };
+        FamilySet(self.0 & !(1 << family as u16) & !extra)
     }
 
     /// This set plus `family`. `GitWrite` brings `GitBranch` with it (#979):
@@ -513,6 +519,9 @@ mod tests {
         let write = FamilySet::EMPTY.with(Family::GitWrite);
         assert!(write.contains(Family::GitBranch));
         assert!(FamilySet::ALL.contains(Family::GitBranch));
+        // Taking Git write away takes the branch family with it.
+        let off = FamilySet::ALL.without(Family::GitWrite);
+        assert!(!off.contains(Family::GitWrite) && !off.contains(Family::GitBranch));
         let branch = FamilySet::EMPTY.with(Family::GitBranch);
         assert!(!branch.contains(Family::GitWrite));
         assert!(!FamilySet::LEGACY.contains(Family::GitBranch));

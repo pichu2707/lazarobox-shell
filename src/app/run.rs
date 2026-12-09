@@ -782,7 +782,7 @@ impl App {
                     worker.as_ref().map(|(_, label)| label.as_str()),
                     "delete a local branch (git branch -d; git keeps it unless it is merged)",
                 ),
-                command: format!("{branch} ({commit})"),
+                command: format!("{branch} ({})", commit.get(..7).unwrap_or(commit)),
                 keys: EXTERNAL_KEYS,
                 armed,
                 why: None,

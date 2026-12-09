@@ -105,6 +105,41 @@ pub fn branch_delete_argv(dir: &GitDir, name: &str) -> Result<Vec<String>, GitEr
     Ok(with(dir, &["branch", "-d", "--", name]))
 }
 
+/// The branches git itself names as the default one, besides `origin/HEAD`.
+pub const FIXED_BASES: [&str; 4] = ["main", "master", "develop", "trunk"];
+
+/// `init.defaultBranch` of the repository's own config (the global one is not
+/// read in the jail); exit 1 when it is not set.
+pub fn default_branch_argv(dir: &GitDir) -> Vec<String> {
+    with(dir, &["config", "--get", "init.defaultBranch"])
+}
+
+/// Whether `name` is a base branch that is never deleted: one of
+/// [`FIXED_BASES`] or one of `known` (the `origin/HEAD` target, the
+/// `init.defaultBranch` and the main checkout's branch, when they exist).
+pub fn is_protected(name: &str, known: &[&str]) -> bool {
+    FIXED_BASES.contains(&name) || known.contains(&name)
+}
+
+/// What `symbolic-ref HEAD` said about the branch HEAD is on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Current {
+    Branch(String),
+    /// HEAD is detached: git's exit 1.
+    Detached,
+    /// Any other end: it is not known, so the delete is refused.
+    Unknown,
+}
+
+/// Reads the end of [`current_branch_argv`]: only exit 1 means detached.
+pub fn parse_current(exit: Option<i32>, timed_out: bool, text: &str) -> Current {
+    match (exit, timed_out, text.trim()) {
+        (Some(0), false, name) if !name.is_empty() => Current::Branch(name.to_owned()),
+        (Some(1), false, _) => Current::Detached,
+        _ => Current::Unknown,
+    }
+}
+
 /// The seven first characters of an object name, for the question.
 pub fn short_id(id: &str) -> String {
     id.chars().take(SHORT_ID).collect()
@@ -249,6 +284,46 @@ mod tests {
         );
         assert_eq!(parse_base(""), None);
         assert_eq!(parse_base("upstream/main\n"), None);
+    }
+
+    // #979: the protected set is the fixed names plus what the repo says.
+    #[test]
+    fn a_base_branch_is_protected_by_its_name_or_by_what_the_repo_says() {
+        for name in FIXED_BASES {
+            assert!(is_protected(name, &[]), "{name}");
+        }
+        assert!(is_protected("release", &["main", "release"]));
+        assert!(!is_protected("release", &["main"]));
+        assert!(!is_protected("feat/x", &[]));
+        assert!(!is_protected("mainline", &[]));
+        assert_eq!(
+            tail(&default_branch_argv(&gd()), 3),
+            ["config", "--get", "init.defaultBranch"]
+        );
+    }
+
+    // #979: the current branch check fails closed: only exit 1 is detached.
+    #[test]
+    fn only_exit_one_of_symbolic_ref_means_detached() {
+        assert_eq!(
+            parse_current(Some(0), false, "work\n"),
+            Current::Branch("work".into())
+        );
+        assert_eq!(parse_current(Some(1), false, ""), Current::Detached);
+        for (exit, timed_out) in [
+            (Some(128), false),
+            (Some(2), false),
+            (None, false),
+            (Some(0), true),
+            (Some(1), true),
+        ] {
+            assert_eq!(
+                parse_current(exit, timed_out, "work\n"),
+                Current::Unknown,
+                "{exit:?} {timed_out}"
+            );
+        }
+        assert_eq!(parse_current(Some(0), false, "\n"), Current::Unknown);
     }
 
     #[test]

@@ -1743,7 +1743,8 @@ fn worker_set() -> FamilySet {
 #[tokio::test]
 async fn a_branch_delete_asks_with_the_commit_and_runs_only_after_y() {
     let Some(w) = branch_world() else { return };
-    let tip = out_of(&w.proj, &["rev-parse", "--short=7", "feat/merged"]);
+    let tip = out_of(&w.proj, &["rev-parse", "feat/merged"]);
+    assert_eq!(tip.len(), 40);
     let no = Asks::new(Decision::Denied("the user declined"));
     let out = turn(&w, Locality::Local, no.clone(), write_set())
         .call(delete("feat/merged"))
@@ -1871,4 +1872,57 @@ async fn a_worker_deletes_a_branch_asking_with_its_label_and_otherwise_has_no_to
         .await;
     assert!(out.is_error && out.text == unknown, "{out:?}");
     assert!(none.asked().is_empty() && has_branch(&w.proj, "feat/unmerged"));
+}
+
+/// The world without `origin/HEAD`, as a repo that never had a remote.
+fn no_origin(w: &World) {
+    sh(
+        &w.proj,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+    );
+    sh(&w.proj, &["update-ref", "-d", "refs/remotes/origin/main"]);
+}
+
+/// Asserts `name` is refused as the base branch, before any question.
+async fn refused_as_base(w: &World, name: &str) {
+    let asks = Asks::new(Decision::Sent);
+    let out = turn(w, Locality::Local, asks.clone(), write_set())
+        .call(delete(name))
+        .await;
+    assert!(
+        out.is_error && out.text.contains("base branch"),
+        "{name}: {out:?}"
+    );
+    assert!(asks.asked().is_empty(), "{name}");
+    assert!(has_branch(&w.proj, name), "{name}");
+}
+
+// #979: with no origin/HEAD and the main checkout detached, `main` is still
+// the base branch: it is never deleted.
+#[tokio::test]
+async fn the_base_branch_is_protected_with_no_origin_head_and_a_detached_checkout() {
+    let Some(w) = branch_world() else { return };
+    no_origin(&w);
+    sh(&w.proj, &["checkout", "-q", "--detach"]);
+    refused_as_base(&w, "main").await;
+}
+
+// #979: with no origin/HEAD and the main checkout on a feature branch, the
+// fixed base names and `init.defaultBranch` are protected; others still go.
+#[tokio::test]
+async fn the_fixed_base_names_and_the_default_branch_are_protected_without_origin_head() {
+    let Some(w) = branch_world() else { return };
+    no_origin(&w);
+    sh(&w.proj, &["config", "init.defaultBranch", "release"]);
+    for name in ["master", "develop", "trunk", "release"] {
+        sh(&w.proj, &["branch", name]);
+    }
+    for name in ["main", "master", "develop", "trunk", "release"] {
+        refused_as_base(&w, name).await;
+    }
+    let out = turn(&w, Locality::Local, Asks::new(Decision::Sent), write_set())
+        .call(delete("feat/merged"))
+        .await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(!has_branch(&w.proj, "feat/merged"));
 }

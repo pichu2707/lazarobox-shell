@@ -239,8 +239,8 @@ pub enum ApprovalAsk {
     },
     /// Delete the local branch `branch` with `git branch -d` (#979), which
     /// git refuses unless it is merged. The host builds it after its checks:
-    /// `branch` is the validated name and `commit` the short id of its tip,
-    /// both one clean line; `worker` is the worker that asks and its label,
+    /// `branch` is the validated name and `commit` the full id of its tip (the
+    /// run compares it; the prompt shows seven characters); `worker` is the worker that asks and its label,
     /// as for [`ApprovalAsk::Exec`] (`None` for a chat). Never routed by the
     /// approval mode: every mode asks, and a held key never approves.
     GitBranchDelete {

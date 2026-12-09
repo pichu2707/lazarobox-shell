@@ -990,7 +990,7 @@ const BUILT_INS: [ToolDef; 34] = [
     },
     ToolDef {
         name: "git_branch_delete",
-        description: "Delete one merged local branch of the repository at the root, with git branch -d (never -D, never a remote). `branch` is the plain branch name. Refused for the current branch, the base branch, a branch checked out in any worktree and a name that does not exist; git itself refuses a branch that is not merged (a squash-merged one is not), and it is then kept and its reason comes back. The user approves every delete and sees the branch and its commit.",
+        description: "Delete one local branch of the repository at the root, with git branch -d (never -D, never a remote). `branch` is the plain branch name. Refused for the current branch, a base branch (origin/HEAD, init.defaultBranch, the main checkout's, main, master, develop, trunk), a branch checked out in any worktree and a name that does not exist; git itself refuses a branch that is not merged into its upstream, or into HEAD when it has none (a squash-merged one is not), and it is then kept and its reason comes back. The user approves every delete and sees the branch and its commit.",
         access: Access::Write,
         family: Family::GitBranch,
         args: &[ArgDef {

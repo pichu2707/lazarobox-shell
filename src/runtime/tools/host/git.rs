@@ -379,20 +379,29 @@ async fn branch_checks(opened: &Opened, name: &str) -> Result<String, &'static s
         (Some(1), false) => return Err(NO_BRANCH),
         _ => return Err(FAILED),
     };
-    if text_of(opened, pure::current_branch_argv(dir), true)
-        .await
-        .is_some_and(|current| current.trim() == name)
-    {
-        return Err(IS_CURRENT);
+    // Only git's exit 1 is a detached HEAD: any other end is not known, and
+    // the delete is refused rather than guessed.
+    let head = exec(opened, pure::current_branch_argv(dir), true).await?;
+    let text = head.done.capture.text();
+    let (exit, timed_out) = (head.done.ended.exit, head.done.ended.timed_out);
+    match pure::parse_current(exit, timed_out, &text) {
+        pure::Current::Branch(current) if current == name => return Err(IS_CURRENT),
+        pure::Current::Unknown => return Err(FAILED),
+        _ => {}
     }
     let listing = text_of(opened, pure::worktrees_argv(dir), true).await;
     let trees = pure::parse_worktrees(&listing.ok_or(FAILED)?);
+    // The base branch is never deleted: what origin/HEAD says, the repo's
+    // default branch and the main checkout's branch, and the usual names.
     let origin = text_of(opened, pure::base_branch_argv(dir), true).await;
-    let base = origin
-        .as_deref()
-        .and_then(pure::parse_base)
-        .or_else(|| trees.main.clone());
-    if base.as_deref() == Some(name) {
+    let default = text_of(opened, pure::default_branch_argv(dir), true).await;
+    let known = [
+        origin.as_deref().and_then(pure::parse_base),
+        default.map(|d| d.trim().to_owned()),
+        trees.main.clone(),
+    ];
+    let known: Vec<&str> = known.iter().flatten().map(String::as_str).collect();
+    if pure::is_protected(name, &known) {
         return Err(IS_BASE);
     }
     if trees.all.iter().any(|checked| checked == name) {
@@ -412,7 +421,7 @@ async fn plan_branch(
     let tip = branch_checks(&opened, name).await?;
     Ok(ApprovalAsk::GitBranchDelete {
         branch: name.to_owned(),
-        commit: pure::short_id(&tip),
+        commit: tip,
         worker: None,
     })
 }
@@ -432,7 +441,7 @@ async fn branch_delete(
     };
     let opened = open(host, scope).await?;
     let tip = branch_checks(&opened, name).await?;
-    if branch != name || commit != pure::short_id(&tip) {
+    if branch != name || commit != tip {
         return Err(BRANCH_MOVED);
     }
     let argv = pure::branch_delete_argv(&opened.repo.dir, name).map_err(GitError::reason)?;
