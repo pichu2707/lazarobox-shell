@@ -1337,6 +1337,9 @@ pub struct App {
     marking: Option<tasks::Mark>,
     /// Worktree folders a launch found missing, until they are used again.
     gone_trees: HashSet<String>,
+    /// The cleanups that remove, by request: their task, repo and worktree,
+    /// so an answer that comes after the board was closed is still told.
+    removals: HashMap<u64, (TaskId, String, String)>,
     /// Where the left button went down, until it comes up.
     link_press: Option<(u16, u16)>,
     /// The link whose URL the last click showed: the next click on it
@@ -1443,6 +1446,7 @@ impl App {
             task_opening: HashMap::new(),
             marking: None,
             gone_trees: HashSet::new(),
+            removals: HashMap::new(),
             installed: None,
             dirty: true,
             screen,

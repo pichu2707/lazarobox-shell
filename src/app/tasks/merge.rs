@@ -83,6 +83,12 @@ impl App {
         let unread = found.iter().filter(|(_, f)| *f == Found::Unread).count();
         let line = summary(&verdicts, unread, manual);
         let changes: Vec<_> = verdicts.into_iter().filter(|(_, v)| v.changes()).collect();
+        for (id, _) in changes
+            .iter()
+            .filter(|(_, v)| v.state == Some(TaskState::Done))
+        {
+            self.offer(*id);
+        }
         let effects = if changes.is_empty() {
             Vec::new()
         } else {

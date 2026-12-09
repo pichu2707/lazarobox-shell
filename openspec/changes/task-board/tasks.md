@@ -134,7 +134,7 @@ Shipped as two PRs: S2a (4.1-4.3, 4.5: rules and git thread, no key) and S2b (4.
 
 ## S7: Cleanup (PR 10)
 
-- [ ] 10.1 RED `core/tasks/cleanup.rs` `verdict(Facts)`: `refuse_main_checkout`, `refuse_own_checkout`, `refuse_locked`, `refuse_base_branch`, `refuse_missing`, `refuse_dirty`, `refuse_untracked`, `refuse_status_failed`, `allow_head_in_base`, `allow_gh_merged_same_head`, `refuse_gh_merged_other_head`, `refuse_running_exe`, `refuse_unknown_os`, `refuse_live_pane_or_link`.
-- [ ] 10.2 RED `task_git.rs`: `remove_worktree_and_branch_d`, `squash_keeps_branch_with_notice`, `never_force`, `running_exe_proc_scan`.
-- [ ] 10.3 RED app: `done_offers_cleanup`, `confirm_shows_size_and_state`, `declined_noop`, `delete_task_with_worktree_asks_cleanup`.
-- [ ] 10.4 GREEN: `cleanup.rs`, `src/app/tasks/cleanup.rs`, git effects. Docs. Manual live check on a throwaway repo.
+- [x] 10.1 RED `core/tasks/cleanup.rs` `verdict(Facts)`: `refuse_main_checkout`, `refuse_own_checkout`, `refuse_locked`, `refuse_base_branch`, `refuse_missing`, `refuse_dirty`, `refuse_untracked`, `refuse_status_failed`, `allow_head_in_base`, `allow_gh_merged_same_head`, `refuse_gh_merged_other_head`, `refuse_running_exe`, `refuse_unknown_os`, `refuse_live_pane_or_link`.
+- [x] 10.2 RED `task_git.rs`: `remove_worktree_and_branch_d`, `squash_keeps_branch_with_notice`, `never_force`, `running_exe_proc_scan`.
+- [x] 10.3 RED app: `done_offers_cleanup`, `confirm_shows_size_and_state`, `declined_noop`, `delete_task_with_worktree_asks_cleanup`.
+- [x] 10.4 GREEN: `cleanup.rs`, `src/app/tasks/cleanup.rs`, git effects. Docs. Manual live check on a throwaway repo.
