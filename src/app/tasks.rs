@@ -101,6 +101,8 @@ enum Mode {
 struct Aim {
     key: AgentKey,
     label: String,
+    /// Where the tile is, as its header shows it (`t1 p2`): works in any tab.
+    title: String,
 }
 
 #[derive(Clone, Copy)]
@@ -1200,6 +1202,7 @@ impl App {
                 let aim = Aim {
                     key: tile.key,
                     label: format!("to {}: ", tile.title),
+                    title: tile.title.clone(),
                 };
                 board.mode = Mode::Input(aim, Field::new(""), true);
             }
@@ -1242,7 +1245,9 @@ impl App {
         let sent = match self.panes.get(&pane) {
             _ if text.trim().is_empty() => Err(NOTHING),
             _ if text.trim_start().starts_with('/') => Err(NO_SLASH),
-            Some(state) if state.chat_state().is_some() => self.send_to_chat(pane, text),
+            Some(state) if state.chat_state().is_some() => {
+                self.send_to_chat(pane, &aim.title, text)
+            }
             Some(_) => self.send_to_term(pane, text),
             None => Err(ENDED),
         };
@@ -1251,7 +1256,12 @@ impl App {
 
     /// The chat takes the text through its composer and its send, and only
     /// when the composer holds nothing of the user's own.
-    fn send_to_chat(&mut self, pane: PaneId, text: &str) -> Result<Vec<Effect>, &'static str> {
+    fn send_to_chat(
+        &mut self,
+        pane: PaneId,
+        place: &str,
+        text: &str,
+    ) -> Result<Vec<Effect>, &'static str> {
         if self.chat_enter_taken(pane) {
             return Err(CHAT_BUSY);
         }
@@ -1269,9 +1279,8 @@ impl App {
         let queued = (self.panes.get(&pane).and_then(PaneState::chat_state))
             .is_some_and(|chat| chat.queued().len() > waiting);
         if queued {
-            let number = self.pane_number(pane).unwrap_or(0);
             self.notice = Some(format!(
-                "tasks: queued for pane {number}; it is sent when the turn ends"
+                "tasks: queued for {place}; it is sent when the turn ends"
             ));
         }
         // What the send left in the composer is ours: it goes, and a send

@@ -338,6 +338,39 @@ fn a_chat_with_a_run_view_open_is_not_sent_to() {
 }
 
 #[test]
+fn a_chat_with_the_failure_picker_open_is_not_sent_to() {
+    let (mut a, _) = super::orchestra_run::alerted();
+    a.update(key('p'));
+    assert!(chat_mut(&mut a).orch_picker().is_some());
+    let mut a = on_chat(a);
+    let effects = send_line(&mut a, "go");
+    refused_and_kept(&a, &effects, "go");
+    assert!(chat_mut(&mut a).orch_picker().is_some());
+}
+
+#[test]
+fn a_queued_line_names_the_tile_as_its_header_does() {
+    let (a, _) = live();
+    let mut a = on_chat(a);
+    send_line(&mut a, "next");
+    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
+    assert!(!notice(&a).contains("p0"), "{}", notice(&a));
+}
+
+#[test]
+fn a_queued_line_for_a_tile_in_another_tab_never_says_pane_0() {
+    let (a, _) = live();
+    let mut a = on_chat(a);
+    a.new_tab();
+    assert_eq!(a.pane_number(chat_id()), None, "the chat is in tab 1");
+    // The board is still on the chat's tile: send from it.
+    let effects = send_line(&mut a, "next");
+    let _ = effects;
+    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
+    assert!(!notice(&a).contains("pane 0"), "{}", notice(&a));
+}
+
+#[test]
 fn a_chat_waiting_for_its_folder_is_not_sent_to() {
     let mut a = on_chat(ready_app());
     a.opening.insert(chat_id());
@@ -351,7 +384,7 @@ fn a_queued_line_says_it_waits_for_the_turn_to_end() {
     let mut a = on_chat(a);
     let effects = send_line(&mut a, "next");
     assert_eq!(sends(&effects), 0);
-    assert!(notice(&a).contains("queued for pane"), "{}", notice(&a));
+    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
     assert!(
         notice(&a).contains("sent when the turn ends"),
         "{}",

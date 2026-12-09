@@ -289,6 +289,8 @@ impl App {
             || self.picker_open(id)
             || self.folder_pending(id)
             || self.run_view_open(id)
+            || (self.panes.get(&id).and_then(PaneState::chat_state))
+                .is_some_and(|chat| chat.orch_picker().is_some())
     }
 
     /// A key in TERMINAL with a chat pane focused. Nothing here reaches a
