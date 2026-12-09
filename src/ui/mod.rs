@@ -621,6 +621,33 @@ mod tests {
         assert!(!line.contains("window"), "{line:?}");
     }
 
+    // The numbers of a refused split stay visible in a narrow statusline and
+    // beside a narrow pane in a wide terminal.
+    #[test]
+    fn a_too_narrow_notice_keeps_its_numbers_in_a_small_terminal() {
+        let mut app = App::new(52, 5);
+        for _ in 0..3 {
+            press(&mut app, ' ', KeyModifiers::CONTROL);
+            keys(&mut app, "wv");
+        }
+        let line = status(&app);
+        assert!(line.contains("pane too narrow (1"), "{line:?}");
+    }
+
+    #[test]
+    fn a_too_narrow_notice_shows_whole_in_a_wide_terminal_with_a_narrow_pane() {
+        let mut app = App::new(100, 5);
+        for _ in 0..4 {
+            press(&mut app, ' ', KeyModifiers::CONTROL);
+            keys(&mut app, "wv");
+        }
+        let line = status(&app);
+        assert!(
+            line.contains("split: pane too narrow (12 cols, needs 21)"),
+            "{line:?}"
+        );
+    }
+
     // Spec: Close pane prompt.
     #[test]
     fn the_close_prompt_is_in_the_mode_block_and_the_cwd_stays() {
