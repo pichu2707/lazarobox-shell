@@ -99,7 +99,8 @@ enum Mode {
     /// A line being typed to the agent of a tile; `fresh` as in `Field`.
     Input(Aim, Field, bool),
     /// The confirmation of removing the worktree of this done task.
-    Clean(TaskId),
+    /// With the time before which it takes no key, for one the board opened.
+    Clean(TaskId, Option<Instant>),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -296,7 +297,7 @@ impl Board {
                 let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
                 return Some((line, None));
             }
-            Mode::Clean(id) => return Some((self.clean_prompt(*id), None)),
+            Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -672,11 +673,16 @@ impl App {
                     board.checking = None;
                 }
                 let cleaning = |b: &&mut Board| b.cleaning.map(|c| c.0) == Some(*seq);
+                self.removals.remove(seq);
                 if let Some(board) = self.tasks.as_mut().filter(cleaning) {
+                    // A look that failed leaves no question to answer.
+                    if matches!(board.mode, Mode::Clean(..)) {
+                        board.mode = Mode::Nav;
+                    }
                     board.cleaning = None;
                 }
                 self.notice = Some(reason.clone());
-                self.offer_next()
+                Vec::new()
             }
             TaskGitReply::Added {
                 seq,
@@ -757,7 +763,7 @@ impl App {
             Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
-            Mode::Clean(id) => self.on_clean_key(id, key, held),
+            Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
         };
         effects.extend(self.offer_next());
         effects

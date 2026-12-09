@@ -4,11 +4,16 @@
 //! holds. Nothing is removed on a key other than an unmodified `y`.
 
 use super::*;
-use crate::core::tasks::cleanup::{Clean, Done, Verdict};
+use crate::core::{
+    ai::chat::approval::ASK_ARM_DELAY,
+    tasks::cleanup::{Clean, Done, Verdict},
+};
 
 const NOT_DONE: &str = "tasks: cleanup is only for done tasks";
 const NO_TREE: &str = "tasks: that task has no worktree";
 const DECLINED: &str = "tasks: cleanup cancelled; the worktree and branch stay";
+const STILL_CHECKING: &str = "tasks: still checking; press y again when the state shows";
+const NO_RESULT: &str = "tasks: the cleanup ended without removing anything";
 pub(super) const CLEANING: &str = "tasks: a cleanup is running; wait for it";
 
 impl Board {
@@ -69,7 +74,7 @@ impl App {
                 break id;
             }
         };
-        self.open_clean(next)
+        self.open_clean(next, true)
     }
 
     /// `c` on the selected task: the confirmation, or why there is none.
@@ -88,15 +93,18 @@ impl App {
                 self.notice = Some(line.to_owned());
                 Vec::new()
             }
-            None => self.open_clean(id),
+            None => self.open_clean(id, false),
         }
     }
 
-    /// Shows the confirmation of `id` and asks the git thread to look.
-    fn open_clean(&mut self, id: TaskId) -> Vec<Effect> {
+    /// Shows the confirmation of `id` and asks the git thread to look. An
+    /// `offer` the board opened itself takes no key for a moment: the key may
+    /// have been typed for something else.
+    fn open_clean(&mut self, id: TaskId, offer: bool) -> Vec<Effect> {
         let effects = self.clean_cmd(id, false);
+        let armed = offer.then(|| self.now() + ASK_ARM_DELAY);
         if let Some(board) = self.tasks.as_mut() {
-            board.mode = Mode::Clean(id);
+            board.mode = Mode::Clean(id, armed);
             board.inspected = None;
         }
         effects
@@ -116,13 +124,16 @@ impl App {
         let task = Clean {
             id,
             branch: task.branch.clone(),
-            path,
+            path: path.clone(),
             base: task.base.clone(),
         };
         self.board_seq += 1;
         let seq = self.board_seq;
         if let Some(board) = self.tasks.as_mut() {
             board.cleaning = Some((seq, id, remove));
+        }
+        if remove {
+            self.removals.insert(seq, (id, cwd.clone(), path));
         }
         vec![Effect::TaskGit(TaskGitCmd::Cleanup {
             seq,
@@ -139,13 +150,27 @@ impl App {
         self.live_pane(id).is_some() || self.panes.values().any(inside)
     }
 
-    /// Only an unmodified `y` that is not a held key removes; any other key
-    /// cancels. The git thread checks every rule again before it removes.
-    pub(super) fn on_clean_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
-        if held {
-            return self.keep(Mode::Clean(id));
+    /// Only an unmodified `y` that is not a held key removes, and only once
+    /// the look is back; any other key cancels. The git thread checks every
+    /// rule again before it removes.
+    pub(super) fn on_clean_key(
+        &mut self,
+        (id, armed): (TaskId, Option<Instant>),
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
+        if held || (armed.is_some_and(|at| self.now() < at) && !ctrl_c) {
+            self.notice = (!held).then(|| crate::app::run::JUST_OPENED.to_owned());
+            return self.keep(Mode::Clean(id, armed));
         }
         if (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE) {
+            let looked = (self.tasks.as_ref())
+                .is_some_and(|b| b.inspected.as_ref().is_some_and(|i| i.0 == id));
+            if !looked {
+                self.notice = Some(STILL_CHECKING.to_owned());
+                return self.keep(Mode::Clean(id, armed));
+            }
             return self.clean_cmd(id, true);
         }
         if let Some(board) = self.tasks.as_mut() {
@@ -155,8 +180,9 @@ impl App {
         Vec::new()
     }
 
-    /// The answer of a look or of a removal. A look fills the confirmation; a
-    /// removal clears the record of what is gone, or says why nothing was.
+    /// The answer of a look or of a removal. A look fills the confirmation
+    /// that asked for it and says nothing else. A removal is told wherever the
+    /// board is by now: the record is cleared when this board still has it.
     pub(super) fn on_cleaned(
         &mut self,
         seq: u64,
@@ -164,50 +190,51 @@ impl App {
         verdict: &Verdict,
         done: &Option<Done>,
     ) -> Vec<Effect> {
-        let Some(board) = self.tasks.as_mut() else {
-            let gone = format!(
-                "tasks: #{}'s worktree is gone; open /tasks to clear its record",
-                id.0
-            );
-            let removed = done.is_some() || *verdict == Verdict::Gone;
-            self.notice = verdict.refusal().or(removed.then_some(gone));
+        let Some((_, cwd, path)) = self.removals.remove(&seq) else {
+            let asked = |b: &&mut Board| b.cleaning == Some((seq, id, false));
+            if let Some(board) = self.tasks.as_mut().filter(asked) {
+                board.inspected = Some((id, verdict.clone()));
+            }
             return Vec::new();
         };
-        let Some((_, _, removing)) = board.cleaning.filter(|c| c.0 == seq && c.1 == id) else {
-            return Vec::new();
-        };
-        if !removing {
-            board.inspected = Some((id, verdict.clone()));
-            return Vec::new();
+        if let Some(board) =
+            (self.tasks.as_mut()).filter(|b| b.cleaning.is_some_and(|c| c.0 == seq))
+        {
+            board.cleaning = None;
         }
-        board.cleaning = None;
-        let branch = (board.store())
-            .and_then(|s| s.tasks.iter().find(|t| t.id == id))
-            .and_then(|t| t.branch.clone())
+        let record = self.tasks.as_ref().and_then(|b| {
+            let task = b.store()?.tasks.iter().find(|t| t.id == id)?;
+            let same = b.cwd == cwd && task.worktree.as_deref() == Some(path.as_str());
+            same.then(|| task.branch.clone().unwrap_or_default())
+        });
+        let branch = record
+            .as_deref()
+            .map(|b| format!(" {b}"))
             .unwrap_or_default();
         let (line, keep_branch) = match (verdict, done) {
             (Verdict::Remove { .. }, Some(Done::Removed)) => (
-                format!("tasks: removed #{}'s worktree and branch {branch}", id.0),
+                format!("tasks: removed #{}'s worktree and branch{branch}", id.0),
                 false,
             ),
             (Verdict::Remove { .. }, Some(Done::BranchKept(why))) => (
                 format!(
-                    "tasks: removed #{}'s worktree; branch {branch} kept: {why}",
+                    "tasks: removed #{}'s worktree; branch{branch} kept: {why}",
                     id.0
                 ),
                 true,
             ),
             (Verdict::Gone, _) => (
-                format!(
-                    "tasks: #{}'s worktree was already gone; record cleared",
-                    id.0
-                ),
+                format!("tasks: #{}'s worktree was already gone", id.0),
                 false,
             ),
             _ => {
-                self.notice = verdict.refusal();
-                return self.offer_next();
+                self.notice = Some(verdict.refusal().unwrap_or_else(|| NO_RESULT.to_owned()));
+                return Vec::new();
             }
+        };
+        let Some(board) = self.tasks.as_mut().filter(|_| record.is_some()) else {
+            self.notice = Some(format!("{line}; open /tasks to clear its record"));
+            return Vec::new();
         };
         board.recording = Some(format!(
             "tasks: #{}'s worktree is gone but its record stays; press c on it",

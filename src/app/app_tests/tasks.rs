@@ -2985,11 +2985,23 @@ fn done_store() -> Store {
 }
 
 /// The board of [`done_store`] with `c` pressed on #1: the look is out.
-fn asking() -> (App, u64) {
+fn asking_open() -> (App, u64) {
     let mut a = launchable_with(done_store());
     let effects = a.update_settled(key('c'));
     let (seq, ..) = cleanups(&effects).remove(0);
     (a, seq)
+}
+
+/// [`asking_open`] after the look came back: everything is allowed.
+fn asking() -> (App, u64) {
+    let (mut a, seq) = asking_open();
+    a.update(cleaned(seq, 1, Clearance::Remove { unread: false }, None));
+    (a, seq)
+}
+
+/// Time passes: a prompt that just opened is armed.
+fn arm() {
+    NOW_MS.with(|n| n.set(n.get() + 900));
 }
 
 #[test]
@@ -3035,7 +3047,7 @@ fn moving_to_done_by_hand_offers_cleanup() {
 
 #[test]
 fn confirm_shows_size_and_state() {
-    let (mut a, seq) = asking();
+    let (mut a, seq) = asking_open();
     let line = prompt(&a).unwrap();
     assert!(
         line.contains("calculating…") && line.contains("checking…") && line.contains("task/1-x"),
@@ -3054,7 +3066,7 @@ fn confirm_shows_size_and_state() {
 
 #[test]
 fn a_refused_look_names_why_in_the_confirmation() {
-    let (mut a, seq) = asking();
+    let (mut a, seq) = asking_open();
     let why = vec![Reason::Locked, Reason::Untracked];
     a.update(cleaned(seq, 1, Clearance::Refuse(why), None));
     let line = prompt(&a).unwrap();
@@ -3070,7 +3082,7 @@ fn declined_noop() {
     assert_eq!(prompt(&a), None);
     assert_eq!(a.board().unwrap().tasks().len(), 2);
     // The answer of the look that was out changes nothing.
-    let (mut a, seq) = asking();
+    let (mut a, seq) = asking_open();
     a.update_settled(key('x'));
     a.update(cleaned(seq, 1, Clearance::Remove { unread: false }, None));
     assert_eq!(prompt(&a), None);
@@ -3267,6 +3279,7 @@ fn several_done_at_once_are_asked_one_at_a_time() {
     let asks = cleanups(&settled(&mut a, sent));
     assert_eq!(asks.len(), 1, "only the first: {asks:?}");
     assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #1?")));
+    arm();
     let effects = a.update_settled(key('n'));
     assert_eq!(cleanups(&effects).len(), 1, "{effects:?}");
     assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #2?")));
@@ -3283,7 +3296,9 @@ fn delete_task_with_worktree_asks_cleanup() {
         "{line}"
     );
     // After the cleanup the delete works.
-    a.update_settled(key('c'));
+    let looked = a.update_settled(key('c'));
+    let (look, ..) = cleanups(&looked).remove(0);
+    a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
     let effects = a.update_settled(key('y'));
     let (seq, ..) = cleanups(&effects).remove(0);
     let sent = the_save(&a.update(cleaned(
@@ -3314,4 +3329,194 @@ fn moving_a_done_task_to_done_again_offers_nothing() {
     let effects = a.update_settled(key('x'));
     assert!(cleanups(&effects).is_empty(), "{effects:?}");
     assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn y_does_not_remove_while_the_look_is_out() {
+    let (mut a, seq) = asking_open();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("still checking")));
+    assert!(prompt(&a).is_some(), "the question stays");
+    a.update(cleaned(seq, 1, Clearance::Remove { unread: false }, None));
+    let_go();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects)[0].3, "{effects:?}");
+}
+
+#[test]
+fn a_look_that_failed_closes_the_question() {
+    let (mut a, seq) = asking_open();
+    let failed = TaskGitReply::Failed {
+        seq,
+        reason: "tasks: git did not finish in 10 s".to_owned(),
+    };
+    a.update(AppEvent::TaskGit(failed));
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.notice(), Some("tasks: git did not finish in 10 s"));
+}
+
+#[test]
+fn an_offer_takes_no_key_until_it_is_armed() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    let asks = cleanups(&settled(&mut a, sent));
+    let (look, ..) = asks[0];
+    a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
+    // A key meant for something else: the question stays, and it says why.
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects).is_empty(), "{effects:?}");
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #1?")));
+    assert!(a.notice().is_some_and(|n| n.contains("just opened")));
+    arm();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects)[0].3, "armed: y removes");
+}
+
+#[test]
+fn a_removal_answer_after_reopening_still_clears_the_record() {
+    let (mut a, _) = asking();
+    let effects = a.update_settled(key('y'));
+    let (seq, ..) = cleanups(&effects).remove(0);
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    let opened = press(&mut a, "B");
+    let load = loads(&opened).remove(0);
+    let LocalCmd::TasksLoad { seq: board, .. } = load else {
+        panic!("not a load");
+    };
+    a.update(answer(
+        board,
+        PaneId::FIRST,
+        TasksReply::Loaded(done_store()),
+    ));
+    let done = Some(Done::Removed);
+    let effects = a.update(cleaned(seq, 1, Clearance::Remove { unread: false }, done));
+    let sent = the_save(&effects);
+    assert_eq!(task_one(&sent).worktree, None);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("removed #1")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_late_removal_answer_for_a_task_that_records_another_worktree_clears_nothing() {
+    let (mut a, _) = asking();
+    let effects = a.update_settled(key('y'));
+    let (seq, ..) = cleanups(&effects).remove(0);
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    let opened = press(&mut a, "B");
+    let LocalCmd::TasksLoad { seq: board, .. } = loads(&opened).remove(0) else {
+        panic!("not a load");
+    };
+    let mut other = done_store();
+    other.tasks[0].worktree = Some("/w/app-task-1-new".to_owned());
+    a.update(answer(board, PaneId::FIRST, TasksReply::Loaded(other)));
+    let done = Some(Done::Removed);
+    let effects = a.update(cleaned(seq, 1, Clearance::Remove { unread: false }, done));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(
+        a.notice().is_some_and(|n| n.contains("removed")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_late_refusal_of_a_removal_is_still_said() {
+    let (mut a, _) = asking();
+    let effects = a.update_settled(key('y'));
+    let (seq, ..) = cleanups(&effects).remove(0);
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    a.update(cleaned(
+        seq,
+        1,
+        Clearance::Refuse(vec![Reason::Locked]),
+        None,
+    ));
+    assert_eq!(a.notice(), Some("tasks: not removed: locked"));
+}
+
+#[test]
+fn a_look_answer_with_no_board_says_nothing() {
+    let (mut a, seq) = asking_open();
+    // The first Esc cancels the question, the second closes the board.
+    for _ in 0..2 {
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        a.update_settled(AppEvent::Key(esc));
+        let_go();
+    }
+    assert!(a.board().is_none());
+    let before = a.notice().map(str::to_owned);
+    a.update(cleaned(
+        seq,
+        1,
+        Clearance::Refuse(vec![Reason::Locked]),
+        None,
+    ));
+    assert_eq!(a.notice().map(str::to_owned), before);
+}
+
+#[test]
+fn a_removal_that_ends_with_nothing_says_so_and_keeps_the_record() {
+    let (mut a, _) = asking();
+    let effects = a.update_settled(key('y'));
+    let (seq, ..) = cleanups(&effects).remove(0);
+    let effects = a.update(cleaned(seq, 1, Clearance::Remove { unread: false }, None));
+    assert!(saves(&effects).is_empty());
+    assert!(
+        a.notice().is_some_and(|n| n.contains("ended without")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_refusal_stays_on_screen_until_the_next_key_opens_the_next_offer() {
+    let mut store = merge_store();
+    let mut second = store.tasks[0].clone();
+    second.id = TaskId(2);
+    second.branch = Some("task/2-b".to_owned());
+    second.worktree = Some("/srv/app-task-2-b".to_owned());
+    store.tasks[1] = second;
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let found = vec![
+        (TaskId(1), pr(4, PrState::Merged)),
+        (TaskId(2), pr(5, PrState::Merged)),
+    ];
+    let sent = the_save(&a.update(AppEvent::TaskGit(TaskGitReply::Merged { seq, found })));
+    let asks = cleanups(&settled(&mut a, sent));
+    a.update(cleaned(
+        asks[0].0,
+        1,
+        Clearance::Remove { unread: false },
+        None,
+    ));
+    arm();
+    let effects = a.update_settled(key('y'));
+    let (seq, ..) = cleanups(&effects).remove(0);
+    let why = vec![Reason::Untracked];
+    let effects = a.update(cleaned(seq, 1, Clearance::Refuse(why), None));
+    assert!(
+        cleanups(&effects).is_empty() && prompt(&a).is_none(),
+        "{effects:?}"
+    );
+    assert_eq!(a.notice(), Some("tasks: not removed: untracked files"));
+    let effects = a.update_settled(key('j'));
+    assert_eq!(cleanups(&effects).len(), 1, "{effects:?}");
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #2?")));
 }
