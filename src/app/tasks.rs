@@ -19,10 +19,11 @@ use crate::core::tasks::{
 use std::cell::RefCell;
 
 mod launch;
+mod merge;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -150,6 +151,8 @@ pub struct Board {
     tile: Option<AgentKey>,
     /// The ask the last frame showed whole under the picked tile.
     drawn: DrawnAsk,
+    /// The merge check that runs: its request, and whether `R` asked for it.
+    checking: Option<(u64, bool)>,
 }
 
 impl Board {
@@ -175,6 +178,7 @@ impl Board {
             tiles_focus: false,
             tile: None,
             drawn: DrawnAsk::default(),
+            checking: None,
         }
     }
 
@@ -507,6 +511,7 @@ impl App {
                 };
                 board.view = View::Ready(store.clone());
                 effects = self.measure(None);
+                effects.extend(self.check_merge(false));
                 let skipped = store.skipped();
                 (skipped > 0)
                     .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"))
@@ -633,11 +638,16 @@ impl App {
                 }
                 Vec::new()
             }
+            TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
             TaskGitReply::Failed { seq, reason } => {
                 // Only the failure of the creation this board waits for ends it.
                 if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
                     board.creating = None;
                     board.after = None;
+                }
+                let checking = |b: &&mut Board| b.checking.map(|c| c.0) == Some(*seq);
+                if let Some(board) = self.tasks.as_mut().filter(checking) {
+                    board.checking = None;
                 }
                 self.notice = Some(reason.clone());
                 Vec::new()
@@ -742,6 +752,7 @@ impl App {
             {
                 return self.answer_from_tile(c == 'y');
             }
+            KeyCode::Char('R') if plain && !held => return self.check_merge(true),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
