@@ -59,6 +59,7 @@ const NO_SLASH: &str = "tasks: a line starting with / is not sent from here";
 const DRAFT: &str = "tasks: that chat has a draft in its composer; clear it first";
 const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter goes there";
 const NOT_SENT: &str = "tasks: not sent; the chat could not take it now";
+const CHAT_BUSY: &str = "tasks: that chat is waiting for an answer or a folder; Enter goes there";
 const TERM_NO_ASK: &str =
     "tasks: terminal agents have no approvals here; type into the input line with i";
 
@@ -1251,6 +1252,9 @@ impl App {
     /// The chat takes the text through its composer and its send, and only
     /// when the composer holds nothing of the user's own.
     fn send_to_chat(&mut self, pane: PaneId, text: &str) -> Result<Vec<Effect>, &'static str> {
+        if self.chat_enter_taken(pane) {
+            return Err(CHAT_BUSY);
+        }
         let chat = self.panes.get_mut(&pane).and_then(PaneState::chat_mut);
         let chat = chat.ok_or(ENDED)?;
         if !chat.composer().is_empty() {
@@ -1259,8 +1263,17 @@ impl App {
         if !chat.conversation_shown() {
             return Err(NOT_SHOWN);
         }
+        let waiting = chat.queued().len();
         chat.composer_mut().paste(text);
         let effects = self.chat_submit(pane);
+        let queued = (self.panes.get(&pane).and_then(PaneState::chat_state))
+            .is_some_and(|chat| chat.queued().len() > waiting);
+        if queued {
+            let number = self.pane_number(pane).unwrap_or(0);
+            self.notice = Some(format!(
+                "tasks: queued for pane {number}; it is sent when the turn ends"
+            ));
+        }
         // What the send left in the composer is ours: it goes, and a send
         // that did not happen is said.
         let chat = self.panes.get_mut(&pane).and_then(PaneState::chat_mut);
@@ -1282,10 +1295,14 @@ impl App {
             .any(|l| matches!(l, Link::Term(t) if t.pane == pane && t.end.is_none()));
         let pty = self.panes.get_mut(&pane).and_then(PaneState::pty_mut);
         let pty = pty.filter(|_| live).ok_or(ENDED)?;
-        let mut bytes = encode_paste(text, pty.emu.modes());
-        bytes.push(b'\r');
+        let bytes = encode_paste(text, pty.emu.modes());
         pty.emu.set_scrollback(0);
-        Ok(vec![Effect::WritePty(pane, bytes)])
+        // The Return is its own write, so a program that reads the paste and
+        // the key apart sees a key, not the last byte of the paste.
+        Ok(vec![
+            Effect::WritePty(pane, bytes),
+            Effect::WritePty(pane, b"\r".to_vec()),
+        ])
     }
 
     /// `y` and `n` on the picked tile: the chat's own approval key, after the

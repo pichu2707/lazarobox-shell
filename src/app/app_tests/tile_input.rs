@@ -5,9 +5,11 @@
 use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 
 use super::chat_live::{chat_id, chat_of, composer, detection, ollama, ready_app, repeat};
+use super::github_grant::tools_app;
 use super::tiles::{screen, term_app};
 use super::tool_approval::{announce, announce_now, decision, live, pending, read};
 use super::*;
+use crate::core::ai::orchestra::WorkerId;
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentState},
@@ -300,6 +302,63 @@ fn text_waits_in_the_queue_of_a_chat_that_streams() {
     assert_eq!(prompt(&a), None);
 }
 
+/// The line typed and sent from the board: the effects and the board.
+fn send_line(a: &mut App, text: &str) -> Vec<Effect> {
+    tap_char(a, 'i');
+    type_in(a, text);
+    tap(a, KeyCode::Enter)
+}
+
+fn refused_and_kept(a: &App, effects: &[Effect], text: &str) {
+    assert_eq!(effects, vec![], "nothing sent");
+    assert_eq!(composer(a), "", "the composer is untouched");
+    assert!(!notice(a).is_empty(), "never silent");
+    assert!(prompt(a).is_some_and(|p| p.ends_with(text)), "kept");
+}
+
+#[test]
+fn a_chat_with_a_pending_grant_dialog_is_not_sent_to() {
+    let mut a = tools_app();
+    press(&mut a, "x");
+    assert!(pending(&a).is_some(), "the dialog is open");
+    let mut a = on_chat(a);
+    let effects = send_line(&mut a, "go");
+    refused_and_kept(&a, &effects, "go");
+    assert!(pending(&a).is_some(), "the dialog is still there");
+}
+
+#[test]
+fn a_chat_with_a_run_view_open_is_not_sent_to() {
+    let mut a = on_chat(ready_app());
+    let chat = chat_mut(&mut a);
+    chat.set_orch_run(Some(RunId(1)));
+    assert!(chat.open_run_view(WorkerId(1)));
+    let effects = send_line(&mut a, "go");
+    refused_and_kept(&a, &effects, "go");
+}
+
+#[test]
+fn a_chat_waiting_for_its_folder_is_not_sent_to() {
+    let mut a = on_chat(ready_app());
+    a.opening.insert(chat_id());
+    let effects = send_line(&mut a, "go");
+    refused_and_kept(&a, &effects, "go");
+}
+
+#[test]
+fn a_queued_line_says_it_waits_for_the_turn_to_end() {
+    let (a, _) = live();
+    let mut a = on_chat(a);
+    let effects = send_line(&mut a, "next");
+    assert_eq!(sends(&effects), 0);
+    assert!(notice(&a).contains("queued for pane"), "{}", notice(&a));
+    assert!(
+        notice(&a).contains("sent when the turn ends"),
+        "{}",
+        notice(&a)
+    );
+}
+
 #[test]
 fn enter_terminal_writes_text_cr() {
     let (mut a, pane) = term_app("$ ");
@@ -307,7 +366,13 @@ fn enter_terminal_writes_text_cr() {
     tap_char(&mut a, 'i');
     type_in(&mut a, "yes");
     let effects = tap(&mut a, KeyCode::Enter);
-    assert_eq!(effects, vec![Effect::WritePty(pane, b"yes\r".to_vec())]);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::WritePty(pane, b"yes".to_vec()),
+            Effect::WritePty(pane, b"\r".to_vec()),
+        ]
+    );
     assert_eq!(prompt(&a), None);
 }
 
@@ -324,7 +389,10 @@ fn enter_terminal_bracketed_paste() {
     let effects = tap(&mut a, KeyCode::Enter);
     assert_eq!(
         effects,
-        vec![Effect::WritePty(pane, b"\x1b[200~yes\x1b[201~\r".to_vec())]
+        vec![
+            Effect::WritePty(pane, b"\x1b[200~yes\x1b[201~".to_vec()),
+            Effect::WritePty(pane, b"\r".to_vec()),
+        ]
     );
 }
 
@@ -406,7 +474,13 @@ fn no_raw_passthrough() {
         assert_eq!(writes(&tap(&mut a, code)), 0, "{code:?}");
     }
     let effects = tap(&mut a, KeyCode::Enter);
-    assert_eq!(effects, vec![Effect::WritePty(pane, b"ls -l\r".to_vec())]);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::WritePty(pane, b"ls -l".to_vec()),
+            Effect::WritePty(pane, b"\r".to_vec()),
+        ]
+    );
 }
 
 #[test]
