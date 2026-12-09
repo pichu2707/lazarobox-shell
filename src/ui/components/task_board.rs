@@ -37,7 +37,21 @@ use crate::{
     },
 };
 
-const KEYS: &str = "n new r ren m mv d del s wt Esc close";
+/// The footer's keys while the task column has the focus, `Esc close` apart.
+const KEYS_COLUMN: [&str; 8] = [
+    "a agent",
+    "Tab tiles",
+    "n new",
+    "r rename",
+    "m move",
+    "d delete",
+    "s worktree",
+    "x stop",
+];
+/// The same while the tiles have it.
+const KEYS_TILES: [&str; 4] = ["i type", "y approve", "n deny", "Enter go"];
+const KEY_TAB_TASKS: &str = "Tab tasks";
+const KEY_CLOSE: &str = "Esc close";
 /// The screen's name, last on the footer and the first piece to go.
 const MODE: &str = "supervise";
 const NO_TASKS: &str = "no tasks · n creates one";
@@ -384,7 +398,12 @@ impl<'a> TaskBoard<'a> {
             }
             return;
         }
-        let text = footer_text(totals, self.board.tasks().len(), width);
+        let text = footer_text(
+            totals,
+            self.board.tasks().len(),
+            self.board.tiles_focused(),
+            width,
+        );
         buf.set_stringn(area.x, area.y, text, width, base.fg(self.theme.text_muted));
     }
 
@@ -452,10 +471,10 @@ fn agents_line(id: TaskId, tiles: &[Tile]) -> String {
     format!("  {} {}{more}", first.term.unwrap_or("chat"), first.status)
 }
 
-/// The footer: the counts, then the keys, then the screen's name at the right.
-/// What does not fit goes from the right: the name, the keys, then the counts
-/// one by one.
-fn footer_text(totals: Totals, tasks: usize, width: usize) -> String {
+/// The footer: the counts, then the keys the focus answers to, then the
+/// screen's name at the right. What does not fit goes from the right: the name,
+/// the keys but `Esc close` (last to go among them), then the counts one by one.
+fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
     let mut parts = vec![
         ("", format!("{tasks} task{s}")),
@@ -465,20 +484,35 @@ fn footer_text(totals: Totals, tasks: usize, width: usize) -> String {
     if totals.waiting > 0 {
         parts.push((" · ", format!("{} waiting", totals.waiting)));
     }
-    parts.push(("  ", KEYS.to_owned()));
-    let total = parts.len();
+    let counts = parts.len();
     let waits = totals.waiting > 0;
-    let wait_w = text_width(parts[3].0) + text_width(&parts[3].1);
+    let wait_w = parts
+        .get(3)
+        .map_or(0, |(sep, part)| text_width(sep) + text_width(part));
+    let hints: Vec<&str> = match tiles {
+        true => KEYS_TILES.into_iter().chain([KEY_TAB_TASKS]).collect(),
+        false => KEYS_COLUMN.to_vec(),
+    };
+    parts.extend(hints.into_iter().map(|h| (" · ", h.to_owned())));
+    parts.push((" · ", KEY_CLOSE.to_owned()));
+    let total = parts.len();
+    let close_w = text_width(" · ") + text_width(KEY_CLOSE);
     let mut text = String::new();
     let mut kept = 0;
     let mut cut_off = false;
     for (n, (sep, part)) in parts.iter().enumerate() {
         let is_wait = waits && n == 3;
-        // Until the waiting count is in, its room is not for sale.
-        let reserve = if waits && n < 3 { wait_w } else { 0 };
+        let is_close = n == total - 1;
+        // Until the waiting count is in, its room is not for sale; nor is
+        // the room of `Esc close` for the hints before it.
+        let reserve = match () {
+            () if waits && n < 3 => wait_w,
+            () if n >= counts && !is_close => close_w,
+            () => 0,
+        };
         let need = text_width(&text) + text_width(sep) + text_width(part) + reserve;
-        if cut_off && !is_wait || need > width {
-            cut_off = true;
+        if cut_off && !is_wait && !(is_close && n > counts) || need > width {
+            cut_off = !is_close;
             continue;
         }
         text.push_str(sep);
@@ -749,8 +783,8 @@ mod tests {
     fn footer_keys_name_the_edit_keys() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].contains("n new")
-                && rows[22].contains("s wt")
+            rows[22].contains("a agent")
+                && rows[22].contains("Tab tiles")
                 && rows[22].contains("Esc close"),
             "{:?}",
             rows[22]
@@ -1126,16 +1160,16 @@ mod tests {
             idle: 1,
             ended: 1,
         };
-        let full = footer_text(totals, 4, 140);
+        let full = footer_text(totals, 4, false, 150);
         assert!(
-            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting  n new"),
+            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · a agent"),
             "{full:?}"
         );
         assert!(full.ends_with("supervise"), "{full:?}");
         let marks = ["waiting", "tasks", "agents", "live", "Esc", "supervise"];
         let mut gone = 0;
         for width in (10..=140).rev() {
-            let text = footer_text(totals, 4, width);
+            let text = footer_text(totals, 4, false, width);
             assert!(text.chars().count() <= width, "{width}: {text:?}");
             let kept = marks.iter().take_while(|m| text.contains(**m)).count();
             assert!(marks.len() - kept >= gone, "{width}: pieces came back");
@@ -1146,15 +1180,51 @@ mod tests {
             );
             gone = marks.len() - kept;
         }
-        let at80 = footer_text(totals, 4, 80);
+        let at80 = footer_text(totals, 4, false, 80);
         assert!(
             at80.contains("Esc") && !at80.contains("supervise"),
             "{at80:?}"
         );
-        let at60 = footer_text(totals, 4, 60);
-        assert!(at60.ends_with("1 waiting"), "{at60:?}");
-        assert_eq!(footer_text(totals, 4, 30), "4 tasks · 4 agents · 1 waiting");
-        assert_eq!(footer_text(totals, 4, 12), "1 waiting");
+        let at60 = footer_text(totals, 4, false, 60);
+        assert!(at60.ends_with("1 waiting · Esc close"), "{at60:?}");
+        assert_eq!(
+            footer_text(totals, 4, false, 30),
+            "4 tasks · 4 agents · 1 waiting"
+        );
+        assert_eq!(footer_text(totals, 4, false, 12), "1 waiting");
+    }
+
+    #[test]
+    fn footer_hints_follow_the_focus_and_drop_from_the_end() {
+        let none = Totals {
+            waiting: 0,
+            running: 0,
+            idle: 0,
+            ended: 0,
+        };
+        for (name, tiles, width) in [
+            ("footer_column_140", false, 140),
+            ("footer_tiles_140", true, 140),
+            ("footer_column_80", false, 80),
+            ("footer_tiles_80", true, 80),
+            ("footer_column_60", false, 60),
+        ] {
+            let text = footer_text(none, 9, tiles, width);
+            assert!(text_width(&text) <= width, "{width}: {text:?}");
+            assert!(text.contains("Esc close"), "{width}: {text:?}");
+            insta::assert_snapshot!(name, text);
+        }
+        for tiles in [false, true] {
+            for width in 20..=140 {
+                let text = footer_text(none, 9, tiles, width);
+                assert!(text_width(&text) <= width, "{width}: {text:?}");
+                assert!(!text.contains('…'), "{width}: {text:?}");
+                assert!(
+                    !text.contains("Esc cl ") && !text.ends_with("Esc c"),
+                    "{text:?}"
+                );
+            }
+        }
     }
 
     #[test]
