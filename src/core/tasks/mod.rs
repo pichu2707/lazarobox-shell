@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value};
 
+pub mod field;
 pub mod store;
 pub mod tiles;
 
