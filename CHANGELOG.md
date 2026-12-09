@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **Workers can delete local branches (#979).** With the AI menu's **Git** and **Git write** rows both on, a worker (and a chat with **Git write**) gets `git_branch_delete`: `git branch -d` on one local branch. Every delete asks first with the branch name and the short commit it points at, and a held key never approves. It is refused before asking for the current branch, the base branch, a branch checked out in any worktree and a missing or invalid name. If git refuses an unmerged branch (a squash-merged one), the branch is kept and git's reason is shown in the pane. Nothing is retried on its own; there is no `git branch -D`, remote delete, `push` or `fetch`. A review lens, judge or correction gets none, and add, commit and GitHub stay chat-only.
+- **Workers can delete local branches (#979).** With the AI menu's **Git** and **Git write** rows both on, a worker (and a chat with **Git write**) gets `git_branch_delete`: `git branch -d` on one local branch. Every delete asks first with the branch name and the short commit it points at, and a held key never approves. It is refused before asking for the current branch, a base branch (`origin/HEAD`, `init.defaultBranch`, the main checkout's branch, `main`, `master`, `develop`, `trunk`), a branch checked out in any worktree and a missing or invalid name. If git refuses an unmerged branch (a squash-merged one), the branch is kept and git's reason is shown in the pane. Nothing is retried on its own; there is no `git branch -D`, remote delete, `push` or `fetch`. A review lens, judge or correction gets none, and add, commit and GitHub stay chat-only.
 
 ### Fixed
 
