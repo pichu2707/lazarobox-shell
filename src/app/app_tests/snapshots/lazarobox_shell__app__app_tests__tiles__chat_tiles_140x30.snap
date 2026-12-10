@@ -1,10 +1,11 @@
 ---
 source: src/app/app_tests/tiles.rs
+assertion_line: 135
 expression: "screen(&sized(5, (140, 30)), (140, 30)).join(\"\\n\")"
 ---
  1 launch  2  3  4  5
 Supervise · 0 tasks · 5 agents · 5 live
-no tasks · n creates one                ┌ · idle  t1 p2 ────────────────┐┌ · idle  t2 p4 ────────────────┐┌ · idle  t3 p6 ─────────────────┐
+no tasks · n creates one                ┌ · idle · …  t1 p2 ────────────┐┌ · idle · …  t2 p4 ────────────┐┌ · idle · …  t3 p6 ─────────────┐
                                         │• working on pane 2            ││• memory: no git repository    ││• memory: no git repository     │
                                         │• tests are green              ││  here; nothing is remembered  ││  here; nothing is remembered   │
                                         │                               ││  for this folder              ││  for this folder               │

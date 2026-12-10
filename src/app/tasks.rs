@@ -1092,7 +1092,7 @@ impl App {
             ('d', Some(t)) => Mode::Delete(t.id),
             ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
-            ('a', Some(t)) => Mode::Pick(t.id, Choice::first(t.loadout.is_some())),
+            ('a', Some(t)) => Mode::Pick(t.id, Choice::first(Some(t))),
             ('x', Some(t)) => {
                 let (pane, program) = self.live_term(t.id).unwrap_or((PaneId::FIRST, "agent"));
                 Mode::Stop(t.id, program, pane)

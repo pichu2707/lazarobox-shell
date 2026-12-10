@@ -7,7 +7,7 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 /// What the picker says while a terminal agent is highlighted.
 pub const NOT_APPLIED: &str = "loadout not applied to terminal agents";
 /// What a terminal agent's tile says.
-pub const TILE_NOT_APPLIED: &str = "loadout not applied";
+pub const TILE_NOT_APPLIED: &str = "n/a";
 
 /// `read, search · 1 connector · 2 files`: the caps of `loadout`.
 pub fn summary(loadout: &Loadout) -> String {
@@ -35,23 +35,42 @@ pub fn summary(loadout: &Loadout) -> String {
 }
 
 /// The chip of a task chat's tile: `ro` or `rw` from the families the next
-/// turn offers, then `+N mcp` and `ctx N`; `no loadout` when it holds none.
-pub fn chip(offered: FamilySet, loadout: Option<&Loadout>) -> String {
+/// turn offers (`+pane` when it may drive the other panes), then `+N mcp` for
+/// the connectors the loadout names, or `+mcp` when it names none and a user
+/// server is active, then `ctx N`; `no loadout` when it holds none.
+pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, mcp_active: bool) -> String {
     let Some(loadout) = loadout else {
         return "no loadout".to_owned();
     };
     let writes = [Family::Write, Family::Exec, Family::GitWrite];
-    let mut parts = vec![if writes.iter().any(|f| offered.contains(*f)) {
-        "rw".to_owned()
+    let mode = if writes.iter().any(|f| offered.contains(*f)) {
+        "rw"
     } else {
-        "ro".to_owned()
-    }];
-    let servers = loadout.connectors.as_ref().map_or(0, Vec::len);
-    if servers > 0 {
-        parts.push(format!("+{servers} mcp"));
+        "ro"
+    };
+    let pane = if offered.contains(Family::Pane) {
+        "+pane"
+    } else {
+        ""
+    };
+    let mut parts = vec![format!("{mode}{pane}")];
+    match &loadout.connectors {
+        Some(names) if !names.is_empty() => parts.push(format!("+{} mcp", names.len())),
+        None if mcp_active => parts.push("+mcp".to_owned()),
+        _ => {}
     }
     if !loadout.context.is_empty() {
         parts.push(format!("ctx {}", loadout.context.len()));
     }
     parts.join(" ")
+}
+
+/// `text` cut to `max` columns, the last one `…` when it was cut. Nothing is
+/// shown only when there is no room at all.
+pub fn fit(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept = text.chars().take(max.saturating_sub(1));
+    kept.chain(max.checked_sub(1).map(|_| '\u{2026}')).collect()
 }

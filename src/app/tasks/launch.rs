@@ -14,7 +14,7 @@ use crate::core::{
     tasks::{
         Launch,
         launch::{
-            Choice, EXIT_COLS, EXIT_ROWS, Link, TERMINAL_AGENTS, Term, beside, end_of,
+            Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, TERMINAL_AGENTS, Term, beside, end_of,
             launch_notice,
         },
         tail,
@@ -202,6 +202,11 @@ impl App {
         let next = choice.cycled(has_saved);
         if !has_saved {
             self.notice = Some(format!("tasks: #{} has no other loadout to pick", id.0));
+        } else if next.kit == Kit::NoneChosen {
+            self.notice = Some(format!(
+                "tasks: #{} will launch with the full menu; the task keeps its loadout",
+                id.0
+            ));
         }
         self.keep(Mode::Pick(id, next))
     }
@@ -371,7 +376,7 @@ impl App {
         // A chat takes the task's saved loadout; one that cannot be applied
         // refuses the launch before anything opens.
         let loadout = match at {
-            0 => match self.launch_loadout(&store, id, choice.kit) {
+            0 => match self.launch_loadout(&store, id, choice) {
                 Ok(loadout) => loadout,
                 Err(line) => {
                     self.notice = Some(line);

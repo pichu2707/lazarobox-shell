@@ -519,16 +519,59 @@ fn chip_follows_the_offered_families() {
     let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
     let rw = ro.with(Family::Write);
     let l = inline(json!({"families": ["read", "write"]}));
-    assert_eq!(chip(ro, Some(&l)), "ro");
-    assert_eq!(chip(rw, Some(&l)), "rw");
-    assert_eq!(chip(ro.with(Family::Exec), Some(&l)), "rw");
-    assert_eq!(chip(ro.with(Family::GitWrite), Some(&l)), "rw");
-    assert_eq!(chip(rw, None), "no loadout");
+    assert_eq!(chip(ro, Some(&l), false), "ro");
+    assert_eq!(chip(rw, Some(&l), false), "rw");
+    assert_eq!(chip(ro.with(Family::Exec), Some(&l), false), "rw");
+    assert_eq!(chip(ro.with(Family::GitWrite), Some(&l), false), "rw");
+    assert_eq!(chip(rw, None, false), "no loadout");
     let combined = inline(json!({"connectors": ["a", "b"], "context": ["x", "y", "z"]}));
-    assert_eq!(chip(rw, Some(&combined)), "rw +2 mcp ctx 3");
-    assert_eq!(chip(ro, Some(&combined)), "ro +2 mcp ctx 3");
+    assert_eq!(chip(rw, Some(&combined), false), "rw +2 mcp ctx 3");
+    assert_eq!(chip(ro, Some(&combined), false), "ro +2 mcp ctx 3");
     // No text, path or name of the loadout is in the chip.
     let named = inline(json!({"connectors": ["secret-server"], "context": ["secret/path.md"]}));
-    let text = chip(ro, Some(&named));
+    let text = chip(ro, Some(&named), false);
     assert!(!text.contains("secret"), "{text}");
+}
+
+// Review S2: a chat that may drive the other panes is not plain `ro`.
+#[test]
+fn chip_says_when_the_pane_family_is_offered() {
+    use super::view::chip;
+    let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
+    let l = inline(json!({"families": ["read", "pane"]}));
+    assert_eq!(chip(ro.with(Family::Pane), Some(&l), false), "ro+pane");
+    assert_eq!(
+        chip(ro.with(Family::Pane).with(Family::Write), Some(&l), false),
+        "rw+pane"
+    );
+    // Reading a pane is not driving it.
+    assert_eq!(chip(ro.with(Family::PaneRead), Some(&l), false), "ro");
+}
+
+// Review S2: a loadout that names no connectors leaves the user's active MCP
+// servers on: the chip says so. One that names connectors counts them.
+#[test]
+fn chip_says_mcp_when_a_user_server_is_active_and_none_is_named() {
+    use super::view::chip;
+    let ro = FamilySet::EMPTY.with(Family::Read);
+    let none_named = inline(json!({"families": ["read"]}));
+    assert_eq!(chip(ro, Some(&none_named), true), "ro +mcp");
+    assert_eq!(chip(ro, Some(&none_named), false), "ro");
+    let named = inline(json!({"connectors": ["a"]}));
+    assert_eq!(chip(ro, Some(&named), true), "ro +1 mcp");
+    // An empty list names none: no server starts.
+    let empty = inline(json!({"connectors": []}));
+    assert_eq!(chip(ro, Some(&empty), true), "ro");
+    assert_eq!(chip(ro, None, true), "no loadout");
+}
+
+// Review S3: a chip that does not fit is cut with `…`, never dropped.
+#[test]
+fn fit_cuts_with_an_ellipsis_and_never_drops() {
+    use super::view::fit;
+    assert_eq!(fit("rw +2 mcp", 20), "rw +2 mcp");
+    assert_eq!(fit("rw +2 mcp", 9), "rw +2 mcp");
+    assert_eq!(fit("rw +2 mcp", 5), "rw +\u{2026}");
+    assert_eq!(fit("rw +2 mcp", 1), "\u{2026}");
+    assert_eq!(fit("rw +2 mcp", 0), "");
 }

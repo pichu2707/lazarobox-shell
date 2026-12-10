@@ -22,6 +22,7 @@ use crate::{
                 transcript::{LineKind, TOOL_PREFIX},
                 wrap::text_width,
             },
+            loadout::view::fit,
         },
         tasks::{
             TaskState,
@@ -102,6 +103,9 @@ fn glyph(chip: Chip, frame: usize) -> char {
     }
 }
 
+/// The columns the title keeps before the loadout chip is cut.
+const MIN_TITLE: usize = 24;
+
 impl<'a> TaskBoard<'a> {
     pub fn new(app: &'a App, board: &'a Board, theme: &'a LazaroboxTheme) -> Self {
         Self { app, board, theme }
@@ -144,11 +148,15 @@ impl<'a> TaskBoard<'a> {
         }
         let frame = self.app.anim_frame();
         let mut label = format!(" {} {}", glyph(tile.chip, frame), tile.chip.label());
-        // The loadout follows the state when there is room for it and a title.
-        if let Some(loadout) = tile.loadout.as_deref()
-            && room >= text_width(&label) + text_width(loadout) + 3 + 24
-        {
-            label.push_str(&format!(" \u{b7} {loadout}"));
+        // The loadout follows the state. It gives way to the title first, and is
+        // cut with `…` rather than dropped: only a tile with no room for even
+        // the `…` shows nothing.
+        if let Some(loadout) = tile.loadout.as_deref() {
+            let used = text_width(&label) + 3;
+            let spare = room.saturating_sub(used + MIN_TITLE).max(1);
+            if room > used {
+                label.push_str(&format!(" \u{b7} {}", fit(loadout, spare)));
+            }
         }
         let chip_w = text_width(&label).min(room);
         buf.set_stringn(x, y, &label, room, chip);
@@ -1131,6 +1139,46 @@ mod tests {
         assert!(narrow[1].chars().count() <= 80);
         let tiny = rows_of(&paint((80, 10), std::slice::from_ref(&tile)));
         assert!(tiny.iter().all(|r| r.chars().count() <= 80));
+    }
+
+    // Review S3: a chip that does not fit is cut with an ellipsis, never
+    // dropped; the terminal chip is `n/a`.
+    #[test]
+    fn a_loadout_chip_that_does_not_fit_is_cut_not_dropped() {
+        let long = "rw+pane +2 mcp ctx 3";
+        for size in [(140, 30), (100, 30), (80, 24), (60, 24)] {
+            let mut tile = mk(1, Chip::Running, "running 1m12s");
+            tile.loadout = Some(long.to_owned());
+            let rows = rows_of(&paint(size, std::slice::from_ref(&tile)));
+            let head = rows
+                .iter()
+                .find(|r| r.contains("running"))
+                .unwrap_or_else(|| panic!("{size:?}: {rows:?}"));
+            let after = head.split("running").nth(1).unwrap_or_default();
+            // Right after the state: the chip whole, or cut with an ellipsis.
+            let chip = after
+                .trim_start()
+                .strip_prefix('\u{b7}')
+                .map(str::trim_start);
+            let chip = chip.and_then(|c| c.split("  ").next());
+            assert!(
+                chip.is_some_and(|c| c == long
+                    || (c.ends_with('\u{2026}')
+                        && long.starts_with(&c[..c.len() - '\u{2026}'.len_utf8()]))),
+                "{size:?}: {head:?}"
+            );
+            assert!(
+                rows.iter()
+                    .all(|r| r.chars().count() <= usize::from(size.0))
+            );
+        }
+        let mut tile = mk(1, Chip::Running, "running 1m12s");
+        tile.loadout = Some("n/a".to_owned());
+        let rows = rows_of(&paint((80, 24), std::slice::from_ref(&tile)));
+        assert!(
+            rows.iter().any(|r| r.contains("running \u{b7} n/a")),
+            "{rows:?}"
+        );
     }
 
     #[test]

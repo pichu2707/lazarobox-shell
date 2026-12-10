@@ -1992,7 +1992,7 @@ use crate::core::{
     tasks::launch::{EXIT_COLS, EXIT_ROWS, End, Link},
 };
 
-fn spawns(effects: &[Effect]) -> Vec<(PaneId, SpawnSpec)> {
+pub(super) fn spawns(effects: &[Effect]) -> Vec<(PaneId, SpawnSpec)> {
     effects
         .iter()
         .filter_map(|e| match e {

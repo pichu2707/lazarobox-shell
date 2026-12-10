@@ -1,9 +1,10 @@
 ---
 source: src/app/app_tests/tiles.rs
+assertion_line: 402
 expression: text
 ---
 Supervise · 0 tasks · 1 agents · 1 live
-no tasks · n creates one  ┌ ⠋ running  t1 p1 · claude ───────── terminal agent ┐
+no tasks · n creates one  ┌ ⠋ running · n/a  t1 p1 · claude ─── terminal agent ┐
                           │first                                               │
                           │red line                                            │
                           │wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww│

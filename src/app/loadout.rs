@@ -6,9 +6,16 @@ use super::*;
 use crate::core::ai::{
     chat::ChatState,
     loadout::{Loadout, LoadoutRef, Menu, Saved, effective, view::chip},
-    tools::registry::{Family, FamilySet},
+    tools::{
+        registry::{Family, FamilySet},
+        servers::resolve,
+    },
 };
-use crate::core::tasks::{TaskId, launch::Kit, store::Store};
+use crate::core::tasks::{
+    TaskId,
+    launch::{Choice, Kit, fingerprint},
+    store::Store,
+};
 
 /// Why a grant command does not apply: the loadout of the chat leaves it out.
 pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
@@ -74,9 +81,26 @@ impl App {
     /// The chip of chat `id`'s tile: what its next turn is offered.
     pub(super) fn loadout_chip(&self, id: PaneId) -> String {
         match self.chat_loadout(id) {
-            Ok(held) => chip(self.offered_families(id), held.as_ref()),
+            Ok(held) => chip(
+                self.offered_families(id),
+                held.as_ref(),
+                self.user_mcp_active(id),
+            ),
             Err(_) => "loadout missing".to_owned(),
         }
+    }
+
+    /// Whether a server of the user's `[[ai.mcp.servers]]` is active for chat
+    /// `id`: enabled for its folder and, in local-only mode, declared local.
+    /// The folder is the chat's own; a project entry matches only that exact
+    /// path.
+    fn user_mcp_active(&self, id: PaneId) -> bool {
+        let chat = self.panes.get(&id).and_then(PaneState::chat_state);
+        let origin = chat.and_then(ChatState::origin_cwd);
+        let active = resolve(self.ai.mcp_servers(), origin);
+        active
+            .iter()
+            .any(|server| !self.ai.local_only() || server.local)
     }
 
     /// Says why a request of chat `id` to its engine does not go (a named
@@ -98,12 +122,17 @@ impl App {
         &self,
         store: &Store,
         id: TaskId,
-        kit: Kit,
+        choice: Choice,
     ) -> Result<Option<LoadoutRef>, String> {
-        if kit == Kit::None {
+        if choice.kit == Kit::NoneChosen {
             return Ok(None);
         }
         let saved = store.tasks.iter().find(|t| t.id == id);
+        // What the picker showed is what the launch takes: a loadout that
+        // appeared, changed or went since is for the user to see again.
+        if fingerprint(saved) != choice.seen {
+            return Err(format!("tasks: task #{} changed; reopen the picker", id.0));
+        }
         match saved.and_then(|t| t.loadout.as_ref()) {
             None => Ok(None),
             Some(Saved::Unreadable(_)) => Err(format!(
