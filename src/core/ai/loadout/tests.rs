@@ -5,13 +5,13 @@ use super::*;
 
 fn inline(value: Value) -> Loadout {
     match decode(&value) {
-        Some(Saved::Ref(LoadoutRef::Inline(l))) => l,
+        Saved::Ref(LoadoutRef::Inline(l)) => l,
         other => panic!("not an inline loadout: {other:?}"),
     }
 }
 
 fn unreadable(value: Value) -> bool {
-    matches!(decode(&value), Some(Saved::Unreadable(raw)) if raw == value)
+    matches!(decode(&value), Saved::Unreadable(raw) if raw == value)
 }
 
 fn server(name: &str, enabled: bool, local: bool) -> ServerFact {
@@ -128,7 +128,7 @@ fn engine_model_keys_kept_ignored() {
     let m = menu(FamilySet::ALL, false);
     let plain = inline(json!({"families": ["read"]}));
     assert_eq!(effective(&m, Some(&l)), effective(&m, Some(&plain)));
-    assert_eq!(encode(&decode(&value).unwrap()), value);
+    assert_eq!(encode(&decode(&value)), value);
 }
 
 // Spec: names only in storage.
@@ -146,8 +146,7 @@ fn no_secret_or_content_in_encoding() {
     // A named loadout is its name and nothing else.
     let named = Saved::Ref(LoadoutRef::Named("reviewer".to_owned()));
     assert_eq!(encode(&named), json!("reviewer"));
-    assert_eq!(decode(&json!("reviewer")), Some(named));
-    assert_eq!(decode(&Value::Null), None);
+    assert_eq!(decode(&json!("reviewer")), named);
 }
 
 // Spec: a loadout that names an off family does not turn it on.
@@ -286,4 +285,207 @@ fn context_text_never_changes_effective() {
     let got = effective(&m, Some(&with_context));
     assert!(!got.families.contains(Family::Write));
     assert_eq!(got.connectors, ["fs"]);
+}
+
+// W1: a typo in a key must be visible, not narrow nothing: only `engine` and
+// `model` are tolerated unknown keys.
+#[test]
+fn unknown_key_is_unreadable() {
+    for bad in [
+        json!({"family": ["read"]}),
+        json!({"Families": ["read"]}),
+        json!({"connector": ["gsc"]}),
+        json!({"tools": ["read"]}),
+        json!({"families": ["read"], "extra": 1}),
+        json!({"engine": "x", "tools": []}),
+    ] {
+        assert!(unreadable(bad.clone()), "{bad}");
+    }
+    assert!(!unreadable(json!({"engine": "x", "model": "y"})));
+}
+
+#[test]
+fn empty_object_is_valid_and_narrows_nothing() {
+    let l = inline(json!({}));
+    assert_eq!(l, Loadout::default());
+    let m = menu(FamilySet::ALL, false);
+    assert_eq!(effective(&m, Some(&l)), effective(&m, None));
+    assert_eq!(encode(&Saved::Ref(LoadoutRef::Inline(l))), json!({}));
+}
+
+// W2: null is fail-closed.
+#[test]
+fn null_is_unreadable() {
+    assert_eq!(decode(&Value::Null), Saved::Unreadable(Value::Null));
+    assert_eq!(encode(&decode(&Value::Null)), Value::Null);
+}
+
+// W3: a repeated entry is a typo.
+#[test]
+fn duplicate_entries_are_unreadable() {
+    assert!(unreadable(json!({"families": ["read", "read"]})));
+    assert!(unreadable(json!({"connectors": ["gsc", "gsc"]})));
+    assert!(unreadable(json!({"context": ["a.md", "a.md"]})));
+    assert!(!unreadable(
+        json!({"families": ["read", "search"], "connectors": ["a", "b"]})
+    ));
+}
+
+// W4: decode, encode, decode is stable; `pane` stands for both pane families,
+// and a set holding only one of them encodes as narrower, never wider.
+#[test]
+fn decode_encode_decode_is_idempotent() {
+    for value in [
+        json!({"families": ["search", "pane", "git_write"], "connectors": ["b", "a"],
+               "context": ["x/y.md"], "note": true, "engine": "e"}),
+        json!({"families": []}),
+        json!({}),
+        json!("reviewer"),
+        json!(null),
+        json!({"families": ["nope"]}),
+    ] {
+        let once = decode(&value);
+        let twice = decode(&encode(&once));
+        assert_eq!(once, twice, "{value}");
+        assert_eq!(encode(&twice), encode(&once), "{value}");
+    }
+    let pane = inline(json!({"families": ["pane"]}));
+    let set = pane.families.unwrap();
+    assert!(set.contains(Family::Pane) && set.contains(Family::PaneRead));
+    let only_pane = Loadout {
+        families: Some(FamilySet::EMPTY.with(Family::Pane)),
+        ..Loadout::default()
+    };
+    let back = inline(encode(&Saved::Ref(LoadoutRef::Inline(only_pane))));
+    assert_eq!(back.families, Some(FamilySet::EMPTY));
+}
+
+// S1: reserved names.
+#[test]
+fn reserved_and_odd_names_are_unreadable() {
+    for bad in [
+        "none",
+        "saved",
+        "-a",
+        "_a",
+        "Reviewer",
+        "caf\u{e9}",
+        "a b",
+        "",
+    ] {
+        assert!(unreadable(json!(bad)), "{bad:?}");
+    }
+    assert!(unreadable(json!("a".repeat(33))));
+    assert!(!unreadable(json!("a".repeat(32))));
+    for good in ["reviewer", "a-b_c", "r2"] {
+        assert!(!unreadable(json!(good)), "{good}");
+    }
+    assert!(unreadable(json!({"connectors": ["caf\u{e9}"]})));
+    assert!(unreadable(json!({"connectors": ["a".repeat(25)]})));
+}
+
+// S2: one reason each; the loadout is checked before the server's own state.
+#[test]
+fn server_reasons_follow_the_loadout_first() {
+    let mut rules = server("rules", true, true);
+    rules.active = false;
+    let servers = [rules, server("off", false, true), server("on", true, true)];
+    let m = Menu {
+        families: FamilySet::ALL,
+        local_only: false,
+        servers: &servers,
+    };
+    let named = inline(json!({"connectors": ["rules", "off"]}));
+    let got = effective(&m, Some(&named));
+    assert!(
+        got.rows
+            .contains(&(Item::Connector("rules".into()), Out::Rules))
+    );
+    assert!(
+        got.rows
+            .contains(&(Item::Connector("off".into()), Out::Disabled))
+    );
+    assert!(
+        got.rows
+            .contains(&(Item::Connector("on".into()), Out::Loadout))
+    );
+    // Unnamed: the loadout is the reason, not the server's state.
+    let none_named = inline(json!({"connectors": []}));
+    let got = effective(&m, Some(&none_named));
+    assert!(got.connectors.is_empty());
+    for name in ["rules", "off", "on"] {
+        let why: Vec<_> = got
+            .rows
+            .iter()
+            .filter(|(i, _)| *i == Item::Connector(name.into()))
+            .collect();
+        assert_eq!(
+            why,
+            [&(Item::Connector(name.into()), Out::Loadout)],
+            "{name}"
+        );
+    }
+}
+
+// S3: connectors are never wider than the servers' facts or the loadout.
+#[test]
+fn effective_connectors_subset_property() {
+    let mut facts = Vec::new();
+    for n in 0..16u8 {
+        facts.push(ServerFact {
+            name: format!("s{n}"),
+            enabled: n & 1 != 0,
+            active: n & 2 != 0,
+            local: n & 4 != 0,
+        });
+    }
+    for mask in 0..1u32 << 16 {
+        let named: Vec<String> = (0..16)
+            .filter(|i| mask & (1 << i) != 0)
+            .map(|i| format!("s{i}"))
+            .collect();
+        for local_only in [false, true] {
+            for loadout in [
+                Some(Loadout {
+                    connectors: Some(named.clone()),
+                    ..Loadout::default()
+                }),
+                None,
+            ] {
+                let m = Menu {
+                    families: FamilySet::ALL,
+                    local_only,
+                    servers: &facts,
+                };
+                let got = effective(&m, loadout.as_ref());
+                for f in &facts {
+                    let allowed = f.enabled
+                        && f.active
+                        && (f.local || !local_only)
+                        && loadout
+                            .as_ref()
+                            .and_then(|l| l.connectors.as_ref())
+                            .is_none_or(|n| n.contains(&f.name));
+                    assert_eq!(got.connectors.contains(&f.name), allowed, "{f:?} {mask}");
+                    let rows = got
+                        .rows
+                        .iter()
+                        .filter(|(i, _)| *i == Item::Connector(f.name.clone()))
+                        .count();
+                    assert_eq!(rows, usize::from(!allowed), "{f:?}");
+                }
+            }
+        }
+    }
+    // `Some([])` names nothing.
+    let m = Menu {
+        families: FamilySet::ALL,
+        local_only: false,
+        servers: &facts,
+    };
+    let empty = Loadout {
+        connectors: Some(Vec::new()),
+        ..Loadout::default()
+    };
+    assert!(effective(&m, Some(&empty)).connectors.is_empty());
 }

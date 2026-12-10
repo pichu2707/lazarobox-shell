@@ -9,19 +9,26 @@ use crate::core::ai::{config::valid_mcp_name, tools::registry::FamilySet};
 
 /// The keys of an inline loadout; any other key is kept as it is.
 const KEYS: [&str; 4] = ["families", "connectors", "context", "note"];
+/// Unknown keys that are kept and ignored. Any other unknown key is a typo
+/// (`family`, `tools`...) and makes the loadout unreadable: narrowing nothing
+/// by accident would be a fail-open.
+const TOLERATED: [&str; 2] = ["engine", "model"];
+/// Names a task may not give a loadout: they stand for "no loadout" and "the
+/// task's own" in the picker.
+const RESERVED: [&str; 2] = ["none", "saved"];
 /// The longest name of a named loadout, in characters.
 const NAME_MAX: usize = 32;
 
-/// The loadout in `value`; `None` for `null`. A value this version cannot
-/// read is [`Saved::Unreadable`], never dropped.
-pub fn decode(value: &Value) -> Option<Saved> {
+/// The loadout in `value`. A value this version cannot read (`null`
+/// included) is [`Saved::Unreadable`], never dropped.
+pub fn decode(value: &Value) -> Saved {
     let read = match value {
-        Value::Null => return None,
+        Value::Null => None,
         Value::String(name) => valid_name(name).then(|| LoadoutRef::Named(name.clone())),
         Value::Object(obj) => inline(obj).map(LoadoutRef::Inline),
         _ => None,
     };
-    Some(read.map_or_else(|| Saved::Unreadable(value.clone()), Saved::Ref))
+    read.map_or_else(|| Saved::Unreadable(value.clone()), Saved::Ref)
 }
 
 /// The value written for `saved`.
@@ -33,7 +40,10 @@ pub fn encode(saved: &Saved) -> Value {
     }
 }
 
-/// The value of an inline loadout: names and caps only, then the unknown keys.
+/// The value of an inline loadout: names and caps only, then the tolerated
+/// unknown keys. Normalised: families in table order, and only a family whose
+/// every member is in the set is named (a set holding just `Pane` encodes
+/// narrower, never wider).
 pub fn encode_loadout(loadout: &Loadout) -> Value {
     let mut obj = loadout.extra.clone();
     if let Some(set) = loadout.families {
@@ -72,28 +82,37 @@ fn inline(obj: &Map<String, Value>) -> Option<Loadout> {
         let parts = names.iter().filter_map(|n| family(n));
         parts.fold(FamilySet::EMPTY, FamilySet::union)
     });
-    let extra = obj.iter().filter(|(k, _)| !KEYS.contains(&k.as_str()));
+    let unknown = || obj.iter().filter(|(k, _)| !KEYS.contains(&k.as_str()));
+    if unknown().any(|(k, _)| !TOLERATED.contains(&k.as_str())) {
+        return None;
+    }
     Some(Loadout {
         families: set,
         connectors,
         context,
         note,
-        extra: extra.map(|(k, v)| (k.clone(), v.clone())).collect(),
+        extra: unknown().map(|(k, v)| (k.clone(), v.clone())).collect(),
     })
 }
 
-/// An array of at most `max` strings, all accepted by `keep`.
+/// An array of at most `max` distinct strings, all accepted by `keep`.
 fn strings(value: &Value, max: usize, keep: fn(&str) -> bool) -> Option<Vec<String>> {
     let items = value.as_array().filter(|a| a.len() <= max)?;
     let all = items.iter();
-    all.map(|v| v.as_str().filter(|s| keep(s)).map(str::to_owned))
-        .collect()
+    let list: Option<Vec<String>> = (all)
+        .map(|v| v.as_str().filter(|s| keep(s)).map(str::to_owned))
+        .collect();
+    list.filter(|l| l.iter().enumerate().all(|(i, a)| !l[..i].contains(a)))
 }
 
-/// A name of a named loadout: 1 to [`NAME_MAX`] of `[a-z0-9_-]`.
+/// A name of a named loadout: 1 to [`NAME_MAX`] of `[a-z0-9_-]`, starting
+/// with a letter or a digit, and not a [`RESERVED`] one.
 fn valid_name(name: &str) -> bool {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
-    (1..=NAME_MAX).contains(&name.chars().count()) && name.chars().all(ok)
+    (1..=NAME_MAX).contains(&name.chars().count())
+        && name.chars().all(ok)
+        && !name.starts_with(['-', '_'])
+        && !RESERVED.contains(&name)
 }
 
 /// A context path: repo-relative, no `..` part, no `~` or `/` first, no

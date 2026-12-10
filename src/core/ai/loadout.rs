@@ -45,9 +45,9 @@ pub fn family(name: &str) -> Option<FamilySet> {
     FAMILIES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
-/// The names of the families in `set`, in table order.
+/// The names of the families whose every member is in `set`, in table order.
 pub fn family_names(set: FamilySet) -> Vec<&'static str> {
-    let named = FAMILIES.iter().filter(|(_, s)| has(set, *s));
+    let named = FAMILIES.iter().filter(|(_, s)| set.intersect(*s) == *s);
     named.map(|(name, _)| *name).collect()
 }
 
@@ -123,6 +123,8 @@ pub enum Out {
     Menu,
     Loadout,
     LocalOnly,
+    /// The connector's own rules or the jail refuse it here.
+    Rules,
     Missing,
     Disabled,
 }
@@ -149,8 +151,8 @@ pub fn effective(menu: &Menu, loadout: Option<&Loadout>) -> EffectiveSet {
             Some(out) => rows.push((Item::Connector(server.name.clone()), out)),
         }
     }
-    let missing = named.unwrap_or_default().iter();
-    for name in missing.filter(|n| !menu.servers.iter().any(|s| s.name == **n)) {
+    let wanted = named.unwrap_or_default().iter();
+    for name in wanted.filter(|n| !menu.servers.iter().any(|s| s.name == **n)) {
         rows.push((Item::Connector(name.clone()), Out::Missing));
     }
     EffectiveSet {
@@ -185,14 +187,14 @@ fn family_rows(menu: &Menu, cap: Option<FamilySet>) -> (FamilySet, Vec<(Item, Ou
 
 /// Why `server` is out of the effective set, if it is.
 fn server_out(menu: &Menu, server: &ServerFact, named: Option<&[String]>) -> Option<Out> {
-    if !server.enabled {
+    if named.is_some_and(|names| !names.contains(&server.name)) {
+        Some(Out::Loadout)
+    } else if !server.enabled {
         Some(Out::Disabled)
     } else if !server.active {
-        Some(Out::Menu)
+        Some(Out::Rules)
     } else if menu.local_only && !server.local {
         Some(Out::LocalOnly)
-    } else if named.is_some_and(|names| !names.contains(&server.name)) {
-        Some(Out::Loadout)
     } else {
         None
     }
