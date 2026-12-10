@@ -614,6 +614,32 @@ mod tests {
         assert_eq!(decode(encode(&store).as_bytes()), Ok(store));
     }
 
+    // Task 1.7: `blocked_by` (task-deps) and `loadout` are both known keys of a
+    // task: neither is kept twice, and a record holding both round-trips.
+    #[test]
+    fn blocked_by_and_loadout_are_both_known_keys() {
+        for key in ["blocked_by", "loadout"] {
+            assert!(TASK_KEYS.contains(&key), "{key}");
+        }
+        let text = r#"{"version":1,"rev":0,"next_id":3,"tasks":[
+            {"id":1,"title":"a","note":"","state":"todo","created":1,"updated":1},
+            {"id":2,"title":"b","note":"","state":"todo","created":1,"updated":1,
+             "blocked_by":[1],"loadout":{"families":["read"]},"x":1}]}"#;
+        let store = decode(text.as_bytes()).unwrap();
+        let task = &store.tasks[1];
+        assert_eq!(task.blocked_by, vec![TaskId(1)]);
+        assert!(matches!(task.loadout, Some(Saved::Ref(_))));
+        assert_eq!(
+            task.extra.keys().collect::<Vec<_>>(),
+            ["x"],
+            "only the unknown key is kept"
+        );
+        let back: Value = serde_json::from_str(&encode(&store)).unwrap();
+        assert_eq!(back["tasks"][1]["blocked_by"], json!([1]));
+        assert_eq!(back["tasks"][1]["loadout"], json!({"families": ["read"]}));
+        assert_eq!(decode(encode(&store).as_bytes()), Ok(store));
+    }
+
     #[test]
     fn no_loadout_byte_identical() {
         let store = sample();
@@ -761,9 +787,20 @@ mod tests {
     // may never change: a rename would hide the loadout from that build.
     #[test]
     fn pre_p1_task_keys_fixture_keeps_loadout() {
-        const PRE_P1: [&str; 11] = [
-            "id", "title", "note", "state", "branch", "worktree", "base", "pr", "created",
-            "updated", "launches",
+        // The keys of a build with task-deps D1 and no loadout.
+        const PRE_P1: [&str; 12] = [
+            "id",
+            "title",
+            "note",
+            "state",
+            "branch",
+            "worktree",
+            "base",
+            "pr",
+            "created",
+            "updated",
+            "launches",
+            "blocked_by",
         ];
         assert!(PRE_P1.iter().all(|k| TASK_KEYS.contains(k)));
         assert_eq!(TASK_KEYS.iter().filter(|k| !PRE_P1.contains(k)).count(), 1);

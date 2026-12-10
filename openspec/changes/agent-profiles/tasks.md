@@ -48,7 +48,7 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [x] 1.4 GREEN: `Loadout`, `LoadoutRef`, `Saved`, `EffectiveSet`, `Out`, `effective`; `FamilySet::intersect` in `src/core/ai/tools/registry.rs` (test `intersect_is_subset`).
 - [x] 1.5 RED `core/tasks/store.rs`: `loadout_roundtrip`, `no_loadout_byte_identical`, `unknown_keys_in_loadout_kept`, `unreadable_kept_raw_and_refuses`, `launch_record_loadout_roundtrip`, `pre_p1_task_keys_fixture_keeps_loadout`, `loadout_survives_move_and_rename`.
 - [x] 1.6 GREEN: `Task.loadout`, `Launch.loadout`, typed key in `TASK_KEYS` (`src/core/tasks/{mod,store}.rs`); `VERSION` stays 1.
-- [ ] 1.7 Rebase step: task-deps also adds `blocked_by` to `TASK_KEYS`; whichever lands second merges both keys (trivial) and re-runs 1.5. PENDING: P1 added only `loadout` (`TASK_KEYS` is `[&str; 12]`); run this step when the second of P1 and task-deps D1 lands.
+- [x] 1.7 Rebase step: task-deps also adds `blocked_by` to `TASK_KEYS`; whichever lands second merges both keys (trivial) and re-runs 1.5. Done when P1 was rebased onto main with task-deps D1: `TASK_KEYS` is `[&str; 13]` and holds both keys; test `blocked_by_and_loadout_are_both_known_keys`.
 - [x] 1.8 Docs: CHANGELOG `[Unreleased]` and a README.md + README.es.md line on the `loadout` task key; state plainly that older versions ignore the loadout and use the full menu.
 - [x] 1.9 Live check (stub engine): a hand-edited `loadout` survives a board edit and restart. (Done on the real binary with an isolated home and a throwaway repo; no engine or agent was needed, the board edits are enough.)
 
