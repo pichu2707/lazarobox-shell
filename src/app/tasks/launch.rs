@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
-use crate::core::ai::sanitize;
+use crate::core::ai::{loadout::LoadoutRef, sanitize};
 use crate::core::{
     pty::PtyEvent,
     tasks::{
@@ -38,6 +38,8 @@ pub(crate) struct Opening {
     store: Store,
     /// What the task records: `chat` or the program.
     kind: &'static str,
+    /// The loadout a chat launched with; none for a terminal agent.
+    loadout: Option<LoadoutRef>,
 }
 
 /// The task a launch marks `doing`, and what it needs to try again: the mark
@@ -46,6 +48,7 @@ pub(crate) struct Opening {
 pub(crate) struct Mark {
     pub(super) id: TaskId,
     pub(super) kind: &'static str,
+    pub(super) loadout: Option<LoadoutRef>,
     pub(super) at: i64,
     pub(super) cwd: String,
     pub(super) retried: bool,
@@ -284,6 +287,18 @@ impl App {
             self.notice = Some(not_beside(id, &path));
             return Vec::new();
         }
+        // A chat takes the task's saved loadout; one that cannot be applied
+        // refuses the launch before anything opens.
+        let loadout = match at {
+            0 => match self.launch_loadout(&store, id) {
+                Ok(loadout) => loadout,
+                Err(line) => {
+                    self.notice = Some(line);
+                    return Vec::new();
+                }
+            },
+            _ => None,
+        };
         let before = self.panes.len();
         let live = self.live_pane(id);
         if let Some(pane) = live {
@@ -310,6 +325,9 @@ impl App {
             return effects;
         }
         let pane = self.tab().focus;
+        if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+            chat.set_loadout(loadout.clone());
+        }
         let link = match program {
             None => Link::Chat(pane),
             Some(program) => {
@@ -333,6 +351,7 @@ impl App {
             cwd,
             store,
             kind,
+            loadout,
         };
         self.task_opening.insert(pane, open);
         let now = self.now();
@@ -349,6 +368,7 @@ impl App {
         let mark = Mark {
             id: open.task,
             kind: open.kind,
+            loadout: open.loadout,
             at: (self.wall)(),
             cwd: open.cwd,
             retried: false,
@@ -373,6 +393,7 @@ impl App {
     /// recorded.
     pub(super) fn mark_doing(&mut self, mark: Mark, store: Store) -> Vec<Effect> {
         let (id, kind, at) = (mark.id, mark.kind, mark.at);
+        let loadout = mark.loadout.clone();
         let edit = Self::task_edit(id, move |task| {
             if task.state == TaskState::Todo {
                 task.state = TaskState::Doing;
@@ -380,7 +401,7 @@ impl App {
             task.launches.push(Launch {
                 kind: kind.to_owned(),
                 launched: at,
-                loadout: None,
+                loadout: loadout.clone(),
                 extra: serde_json::Map::new(),
             });
             Ok(())

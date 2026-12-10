@@ -69,6 +69,7 @@ use crate::core::{
     ai::{
         agents::{AgentKey, AgentSnap, AgentState, AskRef},
         config::{ApprovalMode, Assignment, Profile, Task},
+        loadout::LoadoutRef,
         orchestra::{
             RunId, WorkerId, WorkerKey,
             event::{Continuation, WorkerRow},
@@ -587,6 +588,10 @@ pub struct ChatState {
     /// The user granted the GitHub tools to this chat with `/github`. Never
     /// stored: it ends with the pane, a resume and the events of the spec.
     github_granted: bool,
+    /// The loadout this chat was launched with: a task's caps on its tools.
+    /// A reference, resolved at each turn. Kept across a resume and a folder
+    /// change, never widened by a menu change.
+    loadout: Option<LoadoutRef>,
     /// The toggles the user turned on for this chat with `/write` and
     /// `/exec`. Never stored or saved to the config: each ends with the pane,
     /// a resume, a folder change and the tools going off.
@@ -759,6 +764,7 @@ impl ChatState {
             block_why: BlockWhy::Marker,
             github_unmarked: false,
             github_granted: false,
+            loadout: None,
             tool_grants: Vec::new(),
             drive_grant: None,
             issue_draft: None,
@@ -1447,6 +1453,14 @@ impl ChatState {
 
     pub fn set_github_granted(&mut self, granted: bool) {
         self.github_granted = granted;
+    }
+
+    pub fn loadout(&self) -> Option<&LoadoutRef> {
+        self.loadout.as_ref()
+    }
+
+    pub fn set_loadout(&mut self, loadout: Option<LoadoutRef>) {
+        self.loadout = loadout;
     }
 
     /// Whether the user turned `toggle` on for this chat with `/write` or

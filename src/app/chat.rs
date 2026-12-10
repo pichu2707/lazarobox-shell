@@ -705,6 +705,15 @@ impl App {
         if self.orch_refusal(id).is_some() {
             return Vec::new();
         }
+        // A named loadout that is gone: the turn does not go, and the pane
+        // says why.
+        if let Some(line) = self.loadout_refusal(id) {
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                chat.push_system_line(line);
+            }
+            self.dirty = true;
+            return Vec::new();
+        }
         // Memory off means no engram text leaves, whatever the chat holds.
         if !self.ai.memory.active() {
             self.forget_memory(id);
