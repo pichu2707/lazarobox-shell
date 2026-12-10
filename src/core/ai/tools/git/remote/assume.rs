@@ -45,6 +45,7 @@ impl Sandbox {
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0");
         cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        cmd.env("GIT_CEILING_DIRECTORIES", self.dir.path());
         for (name, value) in env {
             match value {
                 Some(v) => cmd.env(name, v),
@@ -97,6 +98,22 @@ impl Sandbox {
     }
 }
 
+// Review: a test never finds a repo above its sandbox (the owner's, say).
+#[test]
+fn sandbox_stops_repo_discovery_at_its_root() {
+    let sb = Sandbox::new();
+    sb.git(sb.dir.path(), &["init", "-q", "-b", "main"]);
+    let below = sb.path("below");
+    std::fs::create_dir(&below).unwrap();
+    let found = sb.run(&below, &["rev-parse", "--git-dir"], &[]);
+    assert!(!found.status.success(), "found a repo above the sandbox");
+    assert!(
+        text(&found).contains("not a git repository"),
+        "{}",
+        text(&found)
+    );
+}
+
 fn ran(marker: &Path) -> bool {
     marker.exists()
 }
@@ -122,6 +139,7 @@ fn a1_empty_git_askpass_disables_core_askpass_and_ssh_askpass() {
             .args(["credential", "fill"]);
         cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         cmd.env("HOME", sb.home()).env("GIT_CONFIG_NOSYSTEM", "1");
+        cmd.env("GIT_CEILING_DIRECTORIES", sb.dir.path());
         cmd.env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_GLOBAL", &global);
         cmd.env("SSH_ASKPASS", &ssh);
@@ -306,16 +324,25 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     sb.git(&other, &["push", "-q", remote.to_str().unwrap(), "main"]);
 
     let scratch = sb.path("scratch");
-    let url = check_url("https://example.com/o/r.git").unwrap();
+    let url = check_url("https://scratch.invalid/o/r.git").unwrap();
     let objects = work.join(".git/objects");
+    let mut rewritten = false;
     for (name, body) in scratch_files(&url, None, &objects, false, &[]).unwrap() {
         // `url` is multi-valued: an extra `-c` value would be tried next to
         // this one, so the local path replaces it in the file itself.
+        let had_url = body.contains(url.as_str());
         let body = body.replace(url.as_str(), remote.to_str().unwrap());
+        // No URL that could reach a network may survive in any scratch file.
+        assert!(
+            !body.contains("scratch.invalid"),
+            "{name:?} still names the URL"
+        );
+        rewritten |= had_url;
         let at = scratch.join(name);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, body).unwrap();
     }
+    assert!(rewritten, "the scratch config held no URL to rewrite");
     std::fs::create_dir_all(scratch.join("refs/heads")).unwrap();
     let local = |argv: Vec<String>| -> Vec<String> {
         let mut with = vec!["-c".to_owned(), "protocol.file.allow=always".to_owned()];
