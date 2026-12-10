@@ -6965,13 +6965,11 @@ async fn a_simple_worker_on_a_read_only_goal_launches_with_read_tools_and_a_note
         fine("worker 1: running")
     );
     let request = lab.seen.first().await;
-    // Read, the git reads (#973) and `needs_specification` (W8c): a
+    // Read, the git reads (#973, no git write: #986) and `needs_specification` (W8c): a
     // stripped worker may still ask.
     let reads = FamilySet::EMPTY
         .with(Family::Read)
         .with(Family::Git)
-        .with(Family::GitBranch)
-        .with(Family::GitStage)
         .with(Family::Clarify);
     assert_eq!(request.families, reads);
     assert!(

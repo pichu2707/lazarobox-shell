@@ -560,3 +560,37 @@ fn a_spec_with_exec_or_write_has_a_batch_key_and_a_reader_has_none() {
     assert!(spec(read.with(Family::Write)).keys_a_batch());
     assert!(!spec(read).keys_a_batch());
 }
+
+// #986: under a read-only grant no worker may stage, commit or delete a
+// branch, whatever the menu holds; the git reads stay.
+#[test]
+fn a_read_only_goal_takes_the_git_writes_from_every_worker() {
+    let mut run = run_with(FamilySet::ALL);
+    let now = Instant::now();
+    let before = run.spawn(now, Task::Review, "look").unwrap();
+    assert!(
+        run.spec(before)
+            .unwrap()
+            .families
+            .contains(Family::GitStage)
+    );
+    run.read_only_for_tests();
+    let review = run.spawn(now, Task::Review, "look again").unwrap();
+    let families = run.spec(review).unwrap().families;
+    assert!(families.contains(Family::Git), "{families:?}");
+    assert!(!families.contains(Family::GitStage), "{families:?}");
+    assert!(!families.contains(Family::GitBranch), "{families:?}");
+}
+
+// #986: a worker that loses Write (a `simple` worker on a read-only brief)
+// loses the git writes with it.
+#[test]
+fn a_stripped_simple_worker_has_no_git_writes() {
+    let mut run = run_with(FamilySet::ALL);
+    run.read_only_for_tests();
+    let simple = run.spawn(Instant::now(), Task::Simple, "explain").unwrap();
+    let families = run.spec(simple).unwrap().families;
+    assert!(!families.contains(Family::Write), "{families:?}");
+    assert!(!families.contains(Family::GitStage), "{families:?}");
+    assert!(!families.contains(Family::GitBranch), "{families:?}");
+}
