@@ -3520,3 +3520,284 @@ fn a_refusal_stays_on_screen_until_the_next_key_opens_the_next_offer() {
     assert_eq!(cleanups(&effects).len(), 1, "{effects:?}");
     assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #2?")));
 }
+
+// Dependencies (task-deps D2): the picker.
+
+/// A board of `titles` where each `(task, blocker)` is an edge.
+fn linked(titles: &[&str], edges: &[(u32, u32)]) -> Store {
+    let mut store = store(titles);
+    for (task, blocker) in edges {
+        let at = store.tasks.iter().position(|t| t.id.0 == *task).unwrap();
+        store.tasks[at].blocked_by.push(TaskId(*blocker));
+    }
+    store
+}
+
+fn open_with(store: Store) -> App {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    a.take_dirty();
+    a
+}
+
+fn space() -> AppEvent {
+    key(' ')
+}
+
+fn picker_open(titles: &[&str], edges: &[(u32, u32)]) -> App {
+    let mut a = open_with(linked(titles, edges));
+    a.update_settled(key('b'));
+    a
+}
+
+fn kinded_key(code: KeyCode, kind: KeyEventKind) -> AppEvent {
+    AppEvent::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind))
+}
+
+#[test]
+fn b_opens_picker() {
+    let mut a = open(&["a", "b"]);
+    let effects = a.update_settled(key('b'));
+    assert!(effects.is_empty(), "{effects:?}");
+    let line = prompt(&a).unwrap();
+    assert!(line.starts_with("#1 waits on: "), "{line}");
+    assert!(
+        line.contains("[#2 todo]"),
+        "the cursor starts on another task: {line}"
+    );
+}
+
+#[test]
+fn b_refused_saving_readonly_none_selected() {
+    let mut a = open(&[]);
+    a.update_settled(key('b'));
+    assert!(a.notice().is_some_and(|n| n.contains("no task selected")));
+    assert_eq!(prompt(&a), None);
+
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::ReadOnly(ReadOnly::Newer)));
+    a.update_settled(key('b'));
+    assert!(a.notice().is_some_and(|n| n.contains("read-only")));
+    assert_eq!(prompt(&a), None);
+
+    let mut a = open(&["a", "b"]);
+    a.update_settled(key('d'));
+    a.update_settled(key('y'));
+    a.update_settled(key('b'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("saving")),
+        "{:?}",
+        a.notice()
+    );
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn picker_space_toggles() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    assert!(
+        at(&mut a, 1_000, space()).is_empty(),
+        "a toggle saves nothing"
+    );
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("[x #2 todo]"), "{line}");
+    at(&mut a, 2_000, key('j'));
+    at(&mut a, 3_000, space());
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("x #2 todo") && line.contains("[x #3 todo]"),
+        "{line}"
+    );
+    at(&mut a, 5_000, space());
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("[#3 todo]") && line.contains("x #2 todo"),
+        "{line}"
+    );
+}
+
+#[test]
+fn picker_enter_saves_once() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    a.update_settled(space());
+    a.update_settled(key('j'));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(2), TaskId(3)]);
+    assert_ne!(sent.tasks[0].updated, 10, "an edge change bumps updated");
+    assert_eq!(sent.tasks[1].updated, 10);
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.notice(), Some("tasks: #1 now waits on #2, #3"));
+    assert!(
+        a.update_settled(enter())
+            .iter()
+            .all(|e| !matches!(e, Effect::LocalMemory(_)))
+    );
+    settle(&mut a, sent);
+    assert_eq!(selected(&a), Some(TaskId(1)));
+}
+
+#[test]
+fn picker_enter_removes_the_last_edge() {
+    let mut a = picker_open(&["a", "b"], &[(1, 2)]);
+    assert!(prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+    assert_eq!(a.notice(), Some("tasks: #1 now waits on no task"));
+}
+
+#[test]
+fn picker_esc_ctrl_c_cancel() {
+    for close in [
+        esc(),
+        AppEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+    ] {
+        let mut a = picker_open(&["a", "b"], &[]);
+        a.update_settled(space());
+        let effects = a.update_settled(close);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(prompt(&a), None);
+        assert_eq!(a.input(), InputMode::Tasks, "the board stays open");
+        assert!(a.board().unwrap().tasks()[0].blocked_by.is_empty());
+    }
+}
+
+#[test]
+fn picker_held_space_enter_ignored() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    at(&mut a, 1_000, space());
+    at(&mut a, 1_030, space());
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")),
+        "the hold is one press"
+    );
+    at(
+        &mut a,
+        1_040,
+        kinded_key(KeyCode::Char(' '), KeyEventKind::Repeat),
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")));
+    let held = kinded_key(KeyCode::Enter, KeyEventKind::Repeat);
+    assert!(at(&mut a, 2_000, held).is_empty());
+    assert!(prompt(&a).is_some(), "a held Enter never saves");
+    let sent = the_save(&at(&mut a, 3_000, enter()));
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(2)]);
+}
+
+#[test]
+fn picker_unbound_key_notice_not_held() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    at(&mut a, 1_000, key('x'));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: Space toggles, Enter saves, Esc cancels")
+    );
+    assert!(prompt(&a).is_some());
+    at(&mut a, 1_010, key('x'));
+    assert_eq!(a.notice(), None, "the hold says it once");
+}
+
+#[test]
+fn picker_no_other_task_notice() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('b'));
+    assert_eq!(a.notice(), Some("tasks: no other task to wait on"));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn picker_cap_32_notice() {
+    let titles: Vec<String> = (1..=34).map(|n| format!("t{n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let edges: Vec<(u32, u32)> = (2..=33).map(|n| (1, n)).collect();
+    let mut a = picker_open(&titles, &edges);
+    for _ in 0..40 {
+        a.update_settled(key('j'));
+    }
+    a.update_settled(space());
+    assert_eq!(a.notice(), Some("tasks: a task waits on at most 32 tasks"));
+    assert!(prompt(&a).is_some_and(|p| !p.contains("x #34")));
+}
+
+#[test]
+fn picker_cycle_refused_notice() {
+    let mut a = picker_open(&["a", "b"], &[(2, 1)]);
+    a.update_settled(space());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 already waits on #1; that would be a cycle")
+    );
+    assert!(prompt(&a).is_some_and(|p| !p.contains("x #2")));
+}
+
+#[test]
+fn picker_self_edge_notice() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    a.update_settled(key('k'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[#1 (this task)]")));
+    a.update_settled(space());
+    assert_eq!(a.notice(), Some("tasks: a task cannot wait on itself"));
+    assert!(prompt(&a).is_some_and(|p| !p.contains("x #1")));
+}
+
+#[test]
+fn picker_cycle_rechecked_on_changed_store() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    a.update_settled(space());
+    let mut disk = linked(&["a", "b"], &[(2, 1)]);
+    disk.rev = 8;
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(disk)));
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 already waits on #1; that would be a cycle")
+    );
+    assert!(prompt(&a).is_some(), "the picker stays open");
+}
+
+#[test]
+fn picker_lists_deleted_edge_for_removal() {
+    let mut a = picker_open(&["a"], &[(1, 9)]);
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("[x #9 (deleted)]"), "{line}");
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+}
+
+#[test]
+fn picker_diamond_is_accepted() {
+    let mut a = open_with(linked(&["a", "b", "c", "d"], &[(2, 1), (3, 1)]));
+    for _ in 0..3 {
+        a.update_settled(key('j'));
+    }
+    a.update_settled(key('b'));
+    a.update_settled(key('j'));
+    a.update_settled(space());
+    a.update_settled(key('j'));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    let task = sent.tasks.iter().find(|t| t.id == TaskId(4)).unwrap();
+    assert_eq!(task.blocked_by, [TaskId(2), TaskId(3)]);
+}
+
+#[test]
+fn picker_save_meeting_a_changed_file_says_so_and_applies_nothing() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    a.update_settled(space());
+    the_save(&a.update_settled(enter()));
+    let mut disk = linked(&["a", "b", "c"], &[(1, 3)]);
+    disk.rev = 9;
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(a.notice().is_some_and(|n| n.contains("changed on disk")));
+    let board = a.board().unwrap();
+    assert_eq!(
+        board.tasks()[0].blocked_by,
+        [TaskId(3)],
+        "the file as it is"
+    );
+}

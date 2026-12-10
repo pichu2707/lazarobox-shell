@@ -9,7 +9,7 @@ use super::{agents::DrawnAsk, *};
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
-    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
+    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
     launch::{Link, Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
@@ -19,12 +19,13 @@ use crate::core::tasks::{
 use std::{cell::RefCell, collections::VecDeque};
 
 mod cleanup;
+mod deps;
 mod launch;
 mod merge;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -101,6 +102,8 @@ enum Mode {
     /// The confirmation of removing the worktree of this done task.
     /// With the time before which it takes no key, for one the board opened.
     Clean(TaskId, Option<Instant>),
+    /// The picker of what this task waits on: its row, and the blockers chosen.
+    Deps(TaskId, usize, Vec<TaskId>),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -298,6 +301,11 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Deps(id, at, chosen) => {
+                let rows = self.store().map(|store| graph::items(store, *id));
+                let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
+                return Some((line, None));
+            }
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -770,6 +778,7 @@ impl App {
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
+            Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -797,7 +806,7 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x' | 'c'))
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
                 if plain && !held =>
             {
                 return self.begin(c);
@@ -830,6 +839,9 @@ impl App {
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
             (_, None) if key != 'n' => Some(NONE_SELECTED),
+            (Some(store), Some(t)) if key == 'b' && graph::items(store, t.id).len() < 2 => {
+                Some(deps::NO_OTHER)
+            }
             (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
@@ -846,6 +858,9 @@ impl App {
             return id.map_or_else(Vec::new, |id| self.begin_clean(id));
         }
         let mode = match (key, task) {
+            ('b', Some(t)) => board
+                .store()
+                .map_or(Mode::Nav, |store| deps::open(store, t)),
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
             ('d', Some(t)) => Mode::Delete(t.id),
