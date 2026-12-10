@@ -1069,6 +1069,10 @@ impl App {
             self.notice = Some(KEPT.to_owned());
             return Vec::new();
         }
+        if self.tasks.as_ref().is_some_and(|b| b.saving) {
+            self.notice = Some(SAVING.to_owned());
+            return self.keep(Mode::Delete(id));
+        }
         let gone = self.gone_trees.clone();
         self.delete_notice(id);
         self.save_with(move |store, now| {
