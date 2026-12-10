@@ -54,12 +54,12 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## P2: Enforcement per turn (PR 2)
 
-- [ ] 2.1 RED `src/app/app_tests/loadout.rs`: `workers_capped_by_loadout`, `write_refused_r_loadout`, `exec_github_grants_refused`, `menu_off_after_launch_wins`, `menu_on_after_launch_does_not_widen`, `missing_kit_refuses_turn`, `refusal_notice_holds_no_task_text`, `saved_loadout_applied_at_launch`, `inline_saved_never_overwritten`, `loadout_survives_resume_and_folder_change`.
-- [ ] 2.2 GREEN: `ChatState.loadout: Option<ChatLoadout>` (`src/core/ai/chat/mod.rs`); `App::chat_loadout`.
-- [ ] 2.3 GREEN: `orch_ceiling` (`src/app/write.rs`) and `offered_families` (`src/app/github.rs`) call `effective`; `loadout_refusal` in `send_with`; `R_LOADOUT` on `/write`, `/exec`, `/github`.
-- [ ] 2.4 GREEN: launch applies the saved loadout and writes the launch record (`src/app/tasks/launch.rs`).
-- [ ] 2.5 Docs (README x2, CHANGELOG; repeat the "older versions ignore the loadout" line).
-- [ ] 2.6 Live check (stub engine, `ro` loadout hand-edited): write tool not offered, `/write` refused.
+- [x] 2.1 RED `src/app/app_tests/loadout.rs`: `workers_capped_by_loadout`, `write_refused_r_loadout`, `exec_github_grants_refused`, `menu_off_after_launch_wins`, `menu_on_after_launch_does_not_widen`, `missing_kit_refuses_turn`, `refusal_notice_holds_no_task_text`, `saved_loadout_applied_at_launch`, `inline_saved_never_overwritten`, `loadout_survives_resume_and_folder_change`.
+- [x] 2.2 GREEN: `ChatState.loadout: Option<ChatLoadout>` (`src/core/ai/chat/mod.rs`); `App::chat_loadout`.
+- [x] 2.3 GREEN: `orch_ceiling` (`src/app/write.rs`) and `offered_families` (`src/app/github.rs`) call `effective`; `loadout_refusal` in `send_with`; `R_LOADOUT` on `/write`, `/exec`, `/github`.
+- [x] 2.4 GREEN: launch applies the saved loadout and writes the launch record (`src/app/tasks/launch.rs`).
+- [x] 2.5 Docs (README x2, CHANGELOG; repeat the "older versions ignore the loadout" line).
+- [x] 2.6 Live check (stub engine, `ro` loadout hand-edited): write tool not offered, `/write` refused. (There is no stub engine: done on the real binary with an isolated home and the local ollama assigned in that home only; no message was sent. `/write`, `/exec` and `/github` were refused with the loadout line. A turn's tool list is covered by the app tests.)
 
 ## P4: Picker, chip, view (PR 3)
 
