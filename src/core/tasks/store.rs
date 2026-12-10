@@ -227,7 +227,9 @@ fn task_of(record: &Value) -> Option<Task> {
 }
 
 /// The ids of a `blocked_by` value: duplicates dropped, order kept. `None`
-/// when it is not an array of ids or holds more than [`BLOCKERS_MAX`].
+/// (the record is skipped) when it is not an array of ids, `null` included,
+/// or holds more than [`BLOCKERS_MAX`]; the cap is checked as the ids come, so
+/// a huge hand-edited list costs a few steps and not a quadratic walk.
 fn blockers_of(value: Option<&Value>) -> Option<Vec<TaskId>> {
     let Some(value) = value else {
         return Some(Vec::new());
@@ -237,9 +239,12 @@ fn blockers_of(value: Option<&Value>) -> Option<Vec<TaskId>> {
         let id = TaskId(u32::try_from(item.as_u64()?).ok()?);
         if !ids.contains(&id) {
             ids.push(id);
+            if ids.len() > BLOCKERS_MAX {
+                return None;
+            }
         }
     }
-    (ids.len() <= BLOCKERS_MAX).then_some(ids)
+    Some(ids)
 }
 
 /// The fields of `obj` that are not in `known`.
@@ -681,10 +686,18 @@ mod tests {
     fn older_build_keeps_key_in_extra() {
         let store = decode(with_blockers("[2]").as_bytes()).unwrap();
         let record = record_of(&store.tasks[0]);
-        // An older build knows the first 11 keys only.
-        let older = kept(record.as_object().unwrap(), &TASK_KEYS[..11]);
-        assert_eq!(older["blocked_by"], serde_json::json!([2]));
-        assert_eq!(TASK_KEYS.len(), 12);
+        let record = record.as_object().unwrap();
+        // An older build knows the first 11 keys: it keeps the rest in
+        // `extra` and writes them back over the keys it knows.
+        let old_keys = &TASK_KEYS[..11];
+        let mut rewritten = kept(record, old_keys);
+        assert_eq!(rewritten["blocked_by"], serde_json::json!([2]));
+        for key in old_keys {
+            if let Some(v) = record.get(*key) {
+                rewritten.insert((*key).to_owned(), v.clone());
+            }
+        }
+        assert_eq!(&rewritten, record);
     }
 
     #[test]
@@ -697,5 +710,41 @@ mod tests {
         assert!(refused(&disk, mine.clone()).contains("blocked_by"));
         mine.tasks[0].blocked_by = (1..=32).map(TaskId).collect();
         assert!(matches!(commit(disk, mine), Commit::Saved(_)));
+    }
+    #[test]
+    fn a_hand_edited_huge_blocked_by_is_skipped_fast() {
+        let list: Vec<String> = (1..=100_000).map(|n| n.to_string()).collect();
+        let text = with_blockers(&format!("[{}]", list.join(",")));
+        let store = decode(text.as_bytes()).unwrap();
+        assert_eq!((store.tasks.len(), store.skipped()), (0, 1));
+    }
+
+    #[test]
+    fn a_dangling_edge_survives_read_and_write() {
+        let store = decode(with_blockers("[5,2]").as_bytes()).unwrap();
+        assert!(store.tasks.iter().all(|t| t.id != TaskId(5)));
+        let back = decode(encode(&store).as_bytes()).unwrap();
+        assert_eq!(back.tasks[0].blocked_by, [TaskId(5), TaskId(2)]);
+    }
+
+    #[test]
+    fn an_id_is_not_reused_while_an_edge_dangles() {
+        let text = r#"{"version":1,"rev":0,"next_id":1,"tasks":[
+            {"id":7,"title":"A","note":"","state":"todo","created":1,"updated":1,"blocked_by":[5]}]}"#;
+        let mut store = decode(text.as_bytes()).unwrap();
+        assert_eq!(store.next_id, 8);
+        let id = TaskId::take(&mut store.next_id).unwrap();
+        assert_eq!(id, TaskId(8));
+        assert_eq!(store.tasks[0].blocked_by, [TaskId(5)]);
+    }
+
+    #[test]
+    fn a_new_task_has_no_blockers_and_no_blocked_field_is_stored() {
+        assert!(Task::new(TaskId(1), "A", 1).unwrap().blocked_by.is_empty());
+        let mut store = decode(with_blockers("[2]").as_bytes()).unwrap();
+        store.tasks.push(Task::new(TaskId(2), "B", 1).unwrap());
+        let text = encode(&store);
+        assert!(text.contains("\"blocked_by\""));
+        assert!(!text.contains("\"blocked\""), "{text}");
     }
 }
