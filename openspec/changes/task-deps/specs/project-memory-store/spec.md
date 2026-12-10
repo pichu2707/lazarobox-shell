@@ -53,10 +53,10 @@ The task board's data MUST live in one file, `.lzr/tasks.json`, in the same `.lz
 - WHEN the file is read as text
 - THEN it has subjects and paths only and no `secret-token`
 
-#### Scenario: Concurrent edits to edges [D1 · auto, unit]
-- GIVEN two processes that each add a different edge to the same task, with different `updated`
-- WHEN both write
-- THEN the record with the newer `updated` is kept whole, including its edges, and the file stays valid
+#### Scenario: Concurrent edits to edges [D2 · auto, app test]
+- GIVEN the picker open for a task and another process saved the file with a different edge for it
+- WHEN Enter saves the picker's choice
+- THEN the save meets a newer `rev` and writes nothing, the board shows the file as it is now with the notice `tasks: the file changed on disk; showing it again`, and the user repeats the edit (the edge is not re-applied for them)
 
 ## ADDED Requirements
 

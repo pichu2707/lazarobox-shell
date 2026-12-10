@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The tasks file can hold dependencies (#975).** A task record may carry `blocked_by`, the ids of the tasks it waits on (at most 32, duplicates read once); a record without it is written exactly as before, and an older lazarobox keeps the key. A hand-edited cycle never crashes the board. Nothing in the board shows or edits dependencies yet.
+
 ### Changed
 
 - **The task board's column shows each agent's tile (#976).** Under each task there is now one row per agent, `t2 p4 chat running 1m12s` (where its tile is, its kind and its state), in place of the first agent and `+N`; ended agents keep their row after the live ones, as their tiles do, and `↑N` and `+N` stand for the rows hidden above and below when they do not fit (the picked agent stays in the middle). While the tiles have the focus, the task of the picked tile and its agent row are reversed, like the picked tile, and the column scrolls to show them. A tile's border now leads with the same `t2 p4`, then the chat's title.
