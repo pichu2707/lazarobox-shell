@@ -222,7 +222,11 @@ pub enum ApprovalAsk {
     /// `files` is how many files a dry run says would be staged; the host
     /// fills it in, [`ask_for`] leaves it `None`. Never routed by the
     /// approval mode: every mode asks.
-    GitAdd { paths: String, files: Option<usize> },
+    GitAdd {
+        paths: String,
+        files: Option<usize>,
+        worker: Option<(WorkerKey, String)>,
+    },
     /// Write `name` and `email` as the repository's own `user.name` and
     /// `user.email`. Both passed `Identity::new` (one clean line each) before
     /// the ask. Never routed by the approval mode: every mode asks.
@@ -491,6 +495,7 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         Call::GitAdd { paths } => Some(ApprovalAsk::GitAdd {
             paths: flat(&joined_paths(paths), GIT_ADD_SHOWN).0,
             files: None,
+            worker: None,
         }),
         // The identity changes the repo's config: it always asks. The host
         // refused a name or email that is not one clean line before this.
@@ -3140,7 +3145,8 @@ mod tests {
                 ask_for(&add, locality),
                 Some(ApprovalAsk::GitAdd {
                     paths: "src/a.rs 'my notes.md'".into(),
-                    files: None
+                    files: None,
+                    worker: None,
                 })
             );
         }

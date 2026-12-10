@@ -86,8 +86,8 @@ impl From<PaneId> for SessionKey {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toolset {
     /// `find_dir`, `list_dir` and `read_file`, the git reads (`git_status`,
-    /// `git_diff`, `git_log`, #973) and `git_branch_delete` (#979): what every
-    /// worker but a `code` one gets.
+    /// `git_diff`, `git_log`, #973), `git_branch_delete` (#979) and `git_add`
+    /// and `git_commit` (#986): what every worker but a `code` one gets.
     ReadOnly,
     /// The read tools, the coding-tools write tools (S7): `create_dir`,
     /// `write_file`, `edit_file` and `propose_batch`, and `run_command` (W6).
@@ -109,11 +109,15 @@ impl Toolset {
     /// gate for both the list and the parse. No toolset gets `Pane`: only a
     /// chat pane may type into the user's session. The coordinator gets
     /// `PaneRead`, asked as in a chat (W11); a worker gets no pane tool.
-    /// Every worker reads git (#973) and may delete a merged local branch
-    /// (#979, see [`Self::capped`]); add, commit and GitHub stay chat-only.
+    /// Every worker reads git (#973), may delete a merged local branch (#979)
+    /// and may add and commit (#986, see [`Self::capped`]); the identity, the
+    /// re-author and GitHub stay chat-only.
     pub fn families(self) -> FamilySet {
         let read = FamilySet::EMPTY.with(Family::Read);
-        let worker = read.with(Family::Git).with(Family::GitBranch);
+        let worker = read
+            .with(Family::Git)
+            .with(Family::GitBranch)
+            .with(Family::GitStage);
         match self {
             Self::ReadOnly => worker,
             Self::Code => worker.with(Family::Write).with(Family::Exec),
@@ -127,9 +131,9 @@ impl Toolset {
     }
 
     /// [`Self::families`] under the menu's ceiling: Write, Exec and Git go
-    /// when `menu` lacks them, the branch delete goes unless `menu` has both
-    /// Git and Git write (#979), and nothing else changes, so the result is
-    /// never wider than the role's own set.
+    /// when `menu` lacks them, the branch delete, add and commit go unless
+    /// `menu` has both Git and Git write (#979, #986), and nothing else
+    /// changes, so the result is never wider than the role's own set.
     pub fn capped(self, menu: FamilySet) -> FamilySet {
         let capped = [Family::Write, Family::Exec, Family::Git]
             .into_iter()
@@ -138,7 +142,7 @@ impl Toolset {
         if menu.contains(Family::Git) && menu.contains(Family::GitWrite) {
             capped
         } else {
-            capped.without(Family::GitBranch)
+            capped.without(Family::GitBranch).without(Family::GitStage)
         }
     }
 

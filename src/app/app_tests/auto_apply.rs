@@ -282,6 +282,7 @@ fn no_other_tool_is_covered() {
         ApprovalAsk::GitAdd {
             paths: "a.txt".into(),
             files: Some(1),
+            worker: None,
         },
         ApprovalAsk::External {
             server: "fs".into(),

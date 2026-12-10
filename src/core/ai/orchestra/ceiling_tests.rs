@@ -14,7 +14,7 @@ use crate::core::ai::config::Task;
 use crate::core::ai::tools::registry::{Family, FamilySet};
 use crate::core::ai::tools::registry_with;
 
-const EVERY_FAMILY: [Family; 11] = [
+const EVERY_FAMILY: [Family; 12] = [
     Family::Read,
     Family::Search,
     Family::Write,
@@ -22,6 +22,7 @@ const EVERY_FAMILY: [Family; 11] = [
     Family::Git,
     Family::GitWrite,
     Family::GitBranch,
+    Family::GitStage,
     Family::Pane,
     Family::PaneRead,
     Family::Orchestra,
@@ -104,13 +105,13 @@ fn the_cap_removes_write_exec_and_git_and_nothing_else() {
             .flat_map(|menu| [menu, menu.without(Family::Git)])
         {
             let capped = toolset.capped(menu);
-            // #979: the branch delete needs both git rows.
+            // #979, #986: the branch delete, add and commit need both git rows.
             let branch = menu.contains(Family::Git) && menu.contains(Family::GitWrite);
             for family in EVERY_FAMILY {
                 let held = toolset.families().contains(family);
                 let gone = (matches!(family, Family::Write | Family::Exec | Family::Git)
                     && !menu.contains(family))
-                    || (family == Family::GitBranch && !branch);
+                    || (matches!(family, Family::GitBranch | Family::GitStage) && !branch);
                 assert_eq!(
                     capped.contains(family),
                     held && !gone,
@@ -159,7 +160,7 @@ fn a_worker_reads_git_only_under_the_git_switch_and_never_writes_it() {
         for tool in ["git_status", "git_diff", "git_log"] {
             assert!(names.contains(&tool.to_owned()), "{toolset:?} {tool}");
         }
-        for tool in ["git_add", "git_commit", "gh_issue_list", "gh_pr_view"] {
+        for tool in ["gh_issue_list", "gh_pr_view"] {
             assert!(!names.contains(&tool.to_owned()), "{toolset:?} {tool}");
         }
         let off = toolset.capped(FamilySet::ALL.without(Family::Git));
@@ -186,12 +187,7 @@ fn a_worker_deletes_branches_only_under_both_git_rows_and_nothing_else_writes() 
             names.contains(&"git_branch_delete".to_owned()),
             "{toolset:?}"
         );
-        for tool in [
-            "git_add",
-            "git_commit",
-            "git_identity_set",
-            "git_commit_reauthor",
-        ] {
+        for tool in ["git_identity_set", "git_commit_reauthor"] {
             assert!(!names.contains(&tool.to_owned()), "{toolset:?} {tool}");
         }
         for menu in [
@@ -208,6 +204,41 @@ fn a_worker_deletes_branches_only_under_both_git_rows_and_nothing_else_writes() 
     }
     let coordinator = Toolset::Orchestrator.capped(FamilySet::ALL);
     assert!(!coordinator.contains(Family::GitBranch));
+}
+
+// #986: a worker may add and commit only under both git rows, with nothing
+// else that writes git (no identity, no re-author, no GitHub), and the
+// coordinator never.
+#[test]
+fn a_worker_stages_and_commits_only_under_both_git_rows() {
+    for toolset in [Toolset::ReadOnly, Toolset::Code, Toolset::Simple] {
+        let on = toolset.capped(FamilySet::ALL);
+        assert!(on.contains(Family::GitStage), "{toolset:?}");
+        assert!(!on.contains(Family::GitWrite), "{toolset:?}");
+        let names = tool_names(on);
+        for tool in ["git_add", "git_commit"] {
+            assert!(names.contains(&tool.to_owned()), "{toolset:?} {tool}");
+        }
+        for tool in ["git_identity_set", "git_commit_reauthor", "gh_issue_list"] {
+            assert!(!names.contains(&tool.to_owned()), "{toolset:?} {tool}");
+        }
+        for menu in [
+            FamilySet::ALL.without(Family::GitWrite),
+            FamilySet::ALL.without(Family::Git),
+        ] {
+            let off = toolset.capped(menu);
+            assert!(!off.contains(Family::GitStage), "{toolset:?}");
+            let names = tool_names(off);
+            for tool in ["git_add", "git_commit"] {
+                assert!(!names.contains(&tool.to_owned()), "{toolset:?} {tool}");
+            }
+        }
+    }
+    assert!(
+        !Toolset::Orchestrator
+            .capped(FamilySet::ALL)
+            .contains(Family::GitStage)
+    );
 }
 
 // #973 (S1): a spawned worker carries Git under the switch, and a read-only
@@ -465,7 +496,12 @@ fn the_code_role_holds_read_write_exec_and_git() {
             code.contains(family),
             matches!(
                 family,
-                Family::Read | Family::Write | Family::Exec | Family::Git | Family::GitBranch
+                Family::Read
+                    | Family::Write
+                    | Family::Exec
+                    | Family::Git
+                    | Family::GitBranch
+                    | Family::GitStage
             ),
             "{family:?}"
         );
@@ -498,6 +534,7 @@ fn exec_on_reaches_a_code_spawn_and_never_a_review_one() {
             .with(Family::Read)
             .with(Family::Git)
             .with(Family::GitBranch)
+            .with(Family::GitStage)
     );
 }
 

@@ -582,7 +582,8 @@ async fn an_add_asks_with_the_paths_and_stages_only_after_y() {
             no.asked(),
             vec![ApprovalAsk::GitAdd {
                 paths: "b.txt".into(),
-                files: Some(1)
+                files: Some(1),
+                worker: None,
             }]
         );
         assert_eq!(indexed(&w.proj), "", "{locality:?}");

@@ -503,7 +503,7 @@ impl Call {
 
     /// Whether the call is any of the git verbs.
     pub fn uses_git(&self) -> bool {
-        self.is_git() || self.is_git_write() || self.is_git_branch()
+        self.is_git() || self.is_git_write() || self.is_git_stage() || self.is_git_branch()
     }
 
     /// Whether the call belongs to the GitBranch family: the delete of a
@@ -512,16 +512,16 @@ impl Call {
         matches!(self, Call::GitBranchDelete { .. })
     }
 
-    /// Whether the call belongs to the GitWrite family (add, commit, the
-    /// identity write and the re-author of HEAD).
+    /// Whether the call is an add or a commit (#986): the git writes a
+    /// worker may have, under the Git and Git write rows, asking every time.
+    pub fn is_git_stage(&self) -> bool {
+        matches!(self, Call::GitAdd { .. } | Call::GitCommit { .. })
+    }
+
+    /// Whether the call belongs to the GitWrite family itself (the identity
+    /// write and the re-author of HEAD): chat-only, no worker has them.
     pub fn is_git_write(&self) -> bool {
-        matches!(
-            self,
-            Call::GitAdd { .. }
-                | Call::GitCommit { .. }
-                | Call::GitIdentitySet { .. }
-                | Call::GitCommitReauthor
-        )
+        matches!(self, Call::GitIdentitySet { .. } | Call::GitCommitReauthor)
     }
 
     /// Whether the call belongs to the Exec family.
@@ -940,7 +940,7 @@ const BUILT_INS: [ToolDef; 34] = [
         name: "git_add",
         description: "Stage files of the repository at the chat's root for a commit. `paths` are root-relative files or folders (at most 64); a folder or `.` never stages files that look like secrets, and a secret name or a path inside `.git` is refused. The user approves every add. Refused while a batch is staged: propose_batch first.",
         access: Access::Write,
-        family: Family::GitWrite,
+        family: Family::GitStage,
         args: &[ArgDef {
             name: "paths",
             kind: ArgKind::StrList {
@@ -955,7 +955,7 @@ const BUILT_INS: [ToolDef; 34] = [
         name: "git_commit",
         description: "Commit what is staged, with `message`. The user reads the message and the whole staged diff and must approve it. Signing is disabled for the commit and no trailer is added. A commit with nothing staged, or with a file that looks like a secret staged, is refused. Refused while a batch is staged: propose_batch first.",
         access: Access::Write,
-        family: Family::GitWrite,
+        family: Family::GitStage,
         args: &[ArgDef {
             name: "message",
             kind: ArgKind::Str {
@@ -2656,7 +2656,7 @@ mod tests {
                 paths: vec!["src/a.rs".into(), "b.rs".into()]
             }
         );
-        assert!(add.is_git_write() && !add.is_git() && !add.is_write());
+        assert!(add.is_git_stage() && !add.is_git_write() && !add.is_git() && !add.is_write());
         assert_eq!((add.name(), &*add.argument()), ("git_add", "src/a.rs b.rs"));
         let commit = parse("git_commit", json!({"message": "fix: x\n\nbody"})).unwrap();
         assert_eq!(
@@ -2665,7 +2665,7 @@ mod tests {
                 message: "fix: x\n\nbody".into()
             }
         );
-        assert!(commit.is_git_write());
+        assert!(commit.is_git_stage() && !commit.is_git_write());
         assert_eq!(commit.name(), "git_commit");
         assert_eq!(parse("git_add", json!({})), Err(ToolError::MissingArgument));
         assert_eq!(
@@ -2749,6 +2749,36 @@ mod tests {
         for extra in [json!({"rev": "HEAD~2"}), json!({"amend": true})] {
             assert_eq!(parse(extra), Err(ToolError::ExtraArgument));
         }
+    }
+
+    // #986: add and commit have their own family, which `GitWrite` brings and a
+    // worker holds alone; the identity and the re-author never come with it.
+    #[test]
+    fn add_and_commit_are_offered_with_git_write_or_their_own_family() {
+        let own = FamilySet::LEGACY.with(Family::GitStage);
+        for set in [git_write_set(), own] {
+            let listed = registry_with(&[], set);
+            for name in ["git_add", "git_commit"] {
+                assert!(names(&listed).contains(&name), "{name}");
+            }
+            let add = parse_write("git_add", json!({"paths": ["a.rs"]}), set).unwrap();
+            assert!(add.is_git_stage() && add.uses_git());
+        }
+        let listed = registry_with(&[], own);
+        for name in ["git_identity_set", "git_commit_reauthor", "git_branch_delete"] {
+            assert!(!names(&listed).contains(&name), "{name}");
+        }
+        for (name, args) in [
+            ("git_identity_set", json!({"name": "a", "email": "a@b.c"})),
+            ("git_commit_reauthor", json!({})),
+        ] {
+            assert_eq!(parse_write(name, args, own), Err(ToolError::UnknownTool));
+        }
+        let identity = Call::GitIdentitySet {
+            name: "a".into(),
+            email: "a@b.c".into(),
+        };
+        assert!(identity.is_git_write() && !identity.is_git_stage());
     }
 
     // #979: the branch delete has its own family, which `GitWrite` brings and a
@@ -2930,7 +2960,14 @@ mod tests {
     #[test]
     fn a_worker_is_offered_the_read_tools_and_a_code_worker_the_write_tools() {
         let read = ["find_dir", "list_dir", "read_file"];
-        let git = ["git_status", "git_diff", "git_log", "git_branch_delete"];
+        let git = [
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_add",
+            "git_commit",
+            "git_branch_delete",
+        ];
         let reader: Vec<_> = read.iter().chain(&git).copied().collect();
         assert_eq!(names(&registry_for(Toolset::ReadOnly)), reader);
         let write = [

@@ -180,6 +180,7 @@ async fn plan_add(
     Ok(ApprovalAsk::GitAdd {
         paths: shown,
         files: Some(files),
+        worker: None,
     })
 }
 

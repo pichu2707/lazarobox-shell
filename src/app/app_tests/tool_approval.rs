@@ -2305,6 +2305,7 @@ fn a_git_add_prompts_in_every_approval_mode_with_the_paths_and_the_count() {
         let ask = ApprovalAsk::GitAdd {
             paths: "src/a.rs b.rs".into(),
             files: Some(2),
+            worker: None,
         };
         assert_eq!(announce(&mut a, turn, 1, ask.clone()), Vec::new());
         assert_eq!(pending(&a).map(|(ask, _)| ask), Some(ask));
