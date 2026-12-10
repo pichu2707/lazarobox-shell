@@ -105,6 +105,9 @@ enum Mode {
     Clean(TaskId, Option<Instant>),
     /// The picker of what this task waits on: its row, and the blockers chosen.
     Deps(TaskId, usize, Vec<TaskId>),
+    /// The confirmation of launching an agent on a task that still waits, for
+    /// picker row `usize`.
+    Early(TaskId, usize),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -284,7 +287,13 @@ impl Board {
                 ));
             }
             Mode::Delete(id) => {
-                let line = format!("delete #{}? y deletes, any other key cancels", id.0);
+                let waiting = (self.store()).map_or(0, |store| graph::dependents(store, *id).len());
+                let waits = match waiting {
+                    0 => String::new(),
+                    1 => " \u{b7} 1 task waits on it and stays blocked".to_owned(),
+                    n => format!(" \u{b7} {n} tasks wait on it and stay blocked"),
+                };
+                let line = format!("delete #{}? y deletes, any other key cancels{waits}", id.0);
                 return Some((line, None));
             }
             Mode::Start(id) => {
@@ -311,6 +320,7 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
             Mode::Deps(id, at, chosen) => {
                 let rows = self.store().map(|store| graph::items(store, *id));
                 let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
@@ -837,6 +847,7 @@ impl App {
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
+            Mode::Early(id, at) => self.on_early_key(id, at, key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -1058,15 +1069,67 @@ impl App {
             self.notice = Some(KEPT.to_owned());
             return Vec::new();
         }
+        if self.tasks.as_ref().is_some_and(|b| b.saving) {
+            self.notice = Some(SAVING.to_owned());
+            return self.keep(Mode::Delete(id));
+        }
         let gone = self.gone_trees.clone();
-        self.save_with(move |store, _| {
+        self.delete_notice(id);
+        self.save_with(move |store, now| {
             let at = store.tasks.iter().position(|t| t.id == id).ok_or(GONE)?;
             if (store.tasks[at].worktree.as_ref()).is_some_and(|w| !gone.contains(w)) {
                 return Err(HAS_WORKTREE);
             }
-            store.tasks.remove(at);
+            let done = store.tasks.remove(at).state == TaskState::Done;
+            // Nobody waits on a done task: its edges go. A task that is not
+            // done keeps them, so its dependents stay blocked.
+            for task in store
+                .tasks
+                .iter_mut()
+                .filter(|t| done && t.blocked_by.contains(&id))
+            {
+                task.blocked_by.retain(|b| *b != id);
+                task.updated = now;
+            }
             Ok(None)
         })
+    }
+
+    /// What a delete leaves behind for the tasks that wait on `id`.
+    fn delete_notice(&mut self, id: TaskId) {
+        let Some(store) = self.tasks.as_ref().and_then(Board::store) else {
+            return;
+        };
+        let ids = |list: Vec<TaskId>| {
+            let names: Vec<String> = list.iter().map(|t| format!("#{}", t.0)).collect();
+            (!list.is_empty()).then(|| (names.join(", "), list.len()))
+        };
+        let done = store
+            .tasks
+            .iter()
+            .any(|t| t.id == id && t.state == TaskState::Done);
+        let edges: Vec<TaskId> = (store.tasks.iter())
+            .filter(|t| t.blocked_by.contains(&id))
+            .map(|t| t.id)
+            .collect();
+        self.notice = if done {
+            ids(edges).map(|(names, n)| {
+                let s = if n == 1 { "" } else { "s" };
+                format!(
+                    "tasks: #{} removed from the waiting list{s} of {names}",
+                    id.0
+                )
+            })
+        } else {
+            let waiting = graph::dependents(store, id);
+            ids(waiting).map(|(names, n)| {
+                let stays = if n == 1 { "stays" } else { "stay" };
+                format!(
+                    "tasks: {names} {stays} blocked on #{} (deleted); b removes the edge",
+                    id.0
+                )
+            })
+        };
     }
 
     /// Only `y` forgets the record of a worktree whose folder is gone.

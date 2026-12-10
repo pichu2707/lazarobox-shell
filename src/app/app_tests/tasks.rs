@@ -4140,3 +4140,277 @@ fn the_merge_line_survives_a_gitignore_line_alone() {
         "{line}"
     );
 }
+
+// Dependencies (task-deps D2): the soft block on `a`.
+
+const EARLY_KEYS: &str = "launch anyway? y launches, other keys cancel";
+
+/// A board where #1 (with a worktree) waits on #2, `claude` on the PATH.
+fn blocked_launch(edges: &[(u32, u32)]) -> App {
+    let mut store = linked(&["a", "b"], edges);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    launchable_with(store)
+}
+
+#[test]
+fn blocked_a_opens_early() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    let effects = choose_chat(&mut a);
+    assert!(probe_effects(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.tab_count(), 1);
+    assert_eq!(prompt(&a), Some(format!("#1 waits on #2; {EARLY_KEYS}")));
+}
+
+#[test]
+fn early_names_a_deleted_blocker() {
+    let mut a = blocked_launch(&[(1, 2), (1, 9)]);
+    choose_chat(&mut a);
+    assert_eq!(
+        prompt(&a),
+        Some(format!("#1 waits on #2, #9 (deleted); {EARLY_KEYS}"))
+    );
+}
+
+#[test]
+fn early_y_launches() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let effects = at(&mut a, 3_000, key('y'));
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn early_other_key_cancels() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let effects = at(&mut a, 3_000, key('x'));
+    assert!(probe_effects(&effects).is_empty());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: launch cancelled; nothing was started")
+    );
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.tab_count(), 1);
+}
+
+#[test]
+fn early_held_y_noop() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let held = kinded_key(KeyCode::Char('y'), KeyEventKind::Repeat);
+    let effects = at(&mut a, 3_000, held);
+    assert!(probe_effects(&effects).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with(EARLY_KEYS)),
+        "the question waits"
+    );
+}
+
+#[test]
+fn early_cycle_text() {
+    let mut a = blocked_launch(&[(1, 2), (2, 1)]);
+    choose_chat(&mut a);
+    assert_eq!(
+        prompt(&a),
+        Some(format!("#1 is in a dependency cycle; {EARLY_KEYS}"))
+    );
+}
+
+#[test]
+fn early_then_shared_and_start_paths() {
+    // #2 has no worktree: after y comes the worktree confirmation.
+    let mut a = blocked_launch(&[(2, 1), (1, 2)]);
+    at(&mut a, 500, key('j'));
+    choose_chat_at(&mut a, 1_000);
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("#2 is in a dependency cycle")));
+    at(&mut a, 3_000, key('y'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")),
+        "{:?}",
+        prompt(&a)
+    );
+}
+
+#[test]
+fn free_task_skips_early() {
+    let mut a = blocked_launch(&[(2, 1)]);
+    let effects = choose_chat(&mut a);
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_terminal_agent_that_is_not_installed_is_said_before_the_early_question() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    at(&mut a, 1_000, key('a'));
+    at(&mut a, 1_100, key('j'));
+    at(&mut a, 1_500, key('j'));
+    at(&mut a, 2_000, enter());
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("agent for #1")));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("is not on PATH")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// Dependencies (task-deps D2): deleting a blocker.
+
+#[test]
+fn delete_prompt_counts_waiting_dependents() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1), (3, 1)]));
+    a.update_settled(key('d'));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.ends_with("\u{b7} 2 tasks wait on it and stay blocked"),
+        "{line}"
+    );
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1)]));
+    a.update_settled(key('d'));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.ends_with("\u{b7} 1 task waits on it and stays blocked"),
+        "{line}"
+    );
+    let mut a = open_with(linked(&["a", "b"], &[]));
+    a.update_settled(key('d'));
+    assert_eq!(
+        prompt(&a),
+        Some("delete #1? y deletes, any other key cancels".to_owned())
+    );
+}
+
+#[test]
+fn delete_prompt_counts_only_tasks_blocked_because_of_it() {
+    let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
+    store.tasks[1].state = TaskState::Doing;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    a.update_settled(key('d'));
+    // Selected is #1 (todo, after the doing #2 in column order).
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("1 task waits on it"), "{line}");
+}
+
+#[test]
+fn delete_keeps_edges_dependents_stay_blocked() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert_eq!(sent.tasks.len(), 1);
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(1)], "the edge stays");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 stays blocked on #1 (deleted); b removes the edge")
+    );
+    settle(&mut a, sent);
+    let board = a.board().unwrap();
+    let wait = board.graph().unwrap().wait_of(TaskId(2));
+    assert_eq!(
+        crate::core::tasks::deps::names(match &wait {
+            crate::core::tasks::deps::Wait::Waiting(list) => list,
+            other => panic!("{other:?}"),
+        }),
+        ["#1 (deleted)"]
+    );
+}
+
+#[test]
+fn deleting_a_done_blocker_removes_its_edges() {
+    let mut store = linked(&["a", "b"], &[(2, 1)]);
+    store.tasks[0].state = TaskState::Done;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+    assert_ne!(sent.tasks[0].updated, 10);
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 removed from the waiting list of #2")
+    );
+}
+
+// Dependencies (task-deps D2b): review fixes.
+
+#[test]
+fn a_terminal_agent_is_asked_about_early_then_launches() {
+    let mut store = linked(&["a", "b"], &[(1, 2)]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(store), &["claude", "codex"]);
+    let effects = choose_row(&mut a, 1, 1_000);
+    assert!(spawns(&effects).is_empty(), "{effects:?}");
+    assert_eq!(prompt(&a), Some(format!("#1 waits on #2; {EARLY_KEYS}")));
+    let yes = at(&mut a, 4_000, key('y'));
+    let [(_, spec)] = spawns(&yes).try_into().unwrap();
+    assert_eq!(spec.program, PathBuf::from("claude"));
+}
+
+#[test]
+fn early_comes_before_the_second_agent_confirmation() {
+    let mut store = linked(&["a", "b"], &[]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(store), &["claude", "codex"]);
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, pane);
+    land(&mut a, &effects);
+    // The task goes back to todo by hand, and waits on #2.
+    let mut again = launched_store();
+    again.tasks[0].state = TaskState::Todo;
+    again.tasks[0].blocked_by = vec![TaskId(2)];
+    press(&mut a, "B");
+    a.update(answer(3, PaneId::FIRST, TasksReply::Loaded(again)));
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        found: vec!["claude".to_owned(), "codex".to_owned()],
+    }));
+    let first = choose_row(&mut a, 2, 9_000);
+    assert!(spawns(&first).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("#1 waits on #2")),
+        "{:?}",
+        prompt(&a)
+    );
+    let second = at(&mut a, 12_000, key('y'));
+    assert!(
+        spawns(&second).is_empty(),
+        "the second-agent question comes next"
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("share") && p.contains("overwrite")));
+    let third = at(&mut a, 15_000, key('y'));
+    assert_eq!(spawns(&third).len(), 1);
+}
+
+#[test]
+fn a_held_enter_then_a_held_y_launch_nothing() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    at(&mut a, 1_000, key('a'));
+    at(&mut a, 1_500, enter());
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("#1 waits on")));
+    let held_enter = kinded_key(KeyCode::Enter, KeyEventKind::Repeat);
+    let held_y = kinded_key(KeyCode::Char('y'), KeyEventKind::Repeat);
+    assert!(at(&mut a, 1_530, held_enter).is_empty());
+    let effects = at(&mut a, 1_560, held_y);
+    assert!(probe_effects(&effects).is_empty() && spawns(&effects).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("#1 waits on")),
+        "the question waits"
+    );
+}
+
+#[test]
+fn a_delete_confirmed_while_a_save_runs_says_so_and_waits() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    at(&mut a, 1_000, key('j'));
+    at(&mut a, 1_300, key('d'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("delete #")));
+    the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    let sent = at(&mut a, 3_000, key('y'));
+    assert!(saves(&sent).is_empty(), "{sent:?}");
+    assert_eq!(a.notice(), Some("tasks: saving; try again in a moment"));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("delete #")),
+        "the question stays"
+    );
+}

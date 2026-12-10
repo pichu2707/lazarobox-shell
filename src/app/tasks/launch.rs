@@ -91,6 +91,24 @@ impl Board {
     }
 }
 
+impl Board {
+    /// The question of launching on a task that still waits.
+    pub(super) fn early_prompt(&self, id: TaskId) -> String {
+        let wait = self.graph().map(|g| g.wait_of(id));
+        let why = match wait {
+            Some(graph::Wait::Waiting(blockers)) => {
+                format!("waits on {}", graph::names(&blockers).join(", "))
+            }
+            Some(graph::Wait::Cycle) => "is in a dependency cycle".to_owned(),
+            _ => "no longer waits".to_owned(),
+        };
+        format!(
+            "#{} {why}; launch anyway? y launches, other keys cancel",
+            id.0
+        )
+    }
+}
+
 impl App {
     /// Whether a launch waits for its process to speak.
     pub(crate) fn launch_waiting(&self) -> bool {
@@ -169,6 +187,35 @@ impl App {
                 return self.keep(Mode::Pick(id, at));
             }
         }
+        let graph = self.tasks.as_ref().and_then(Board::graph);
+        if graph.is_some_and(|g| g.wait_of(id) != graph::Wait::Free) {
+            return self.keep(Mode::Early(id, at));
+        }
+        self.choose_ready(id, at)
+    }
+
+    /// Only `y` launches on a task that still waits; a held key keeps the
+    /// question. After it the launch goes on as for a free task.
+    pub(super) fn on_early_key(
+        &mut self,
+        id: TaskId,
+        at: usize,
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Early(id, at));
+        }
+        if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
+            self.notice = Some(CANCELLED.to_owned());
+            return Vec::new();
+        }
+        self.choose_ready(id, at)
+    }
+
+    /// The launch of picker row `at` once the questions about the task's
+    /// waiting are answered: the worktree and a second agent come next.
+    fn choose_ready(&mut self, id: TaskId, at: usize) -> Vec<Effect> {
         match self.worktree_of(id) {
             None => {
                 self.notice = Some(GONE.to_owned());
