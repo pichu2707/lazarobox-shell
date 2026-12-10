@@ -3,6 +3,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::core::ai::loadout::{LoadoutRef, Saved};
+
 pub mod cleanup;
 pub mod deps;
 pub mod field;
@@ -71,6 +73,8 @@ impl TaskState {
 pub struct Launch {
     pub kind: String,
     pub launched: i64,
+    /// The loadout the chat launched with; none for a terminal agent.
+    pub loadout: Option<LoadoutRef>,
     /// Fields this version does not know: kept when the file is rewritten.
     pub extra: Map<String, Value>,
 }
@@ -90,6 +94,8 @@ pub struct Task {
     pub launches: Vec<Launch>,
     /// The tasks this one waits on: no duplicates, at most [`BLOCKERS_MAX`].
     pub blocked_by: Vec<TaskId>,
+    /// Caps on the task's chat agent. Names and caps only, never a secret.
+    pub loadout: Option<Saved>,
     /// Fields this version does not know: kept when the file is rewritten.
     pub extra: Map<String, Value>,
 }
@@ -147,6 +153,7 @@ impl Task {
             updated: now,
             launches: Vec::new(),
             blocked_by: Vec::new(),
+            loadout: None,
             extra: Map::new(),
         })
     }

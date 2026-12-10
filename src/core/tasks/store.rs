@@ -8,6 +8,11 @@ use std::{
 
 use serde_json::{Map, Value};
 
+use crate::core::ai::loadout::{
+    Saved,
+    parse::{decode as decode_loadout, encode as encode_loadout},
+};
+
 use super::{
     BLOCKERS_MAX, Launch, NOTE_MAX, TITLE_MAX, Task, TaskId, TaskState, clean_line, clean_title,
 };
@@ -20,7 +25,7 @@ pub const FILE_CAP: u64 = 5 * 1024 * 1024;
 /// The keys of the file itself; any other top-level key is kept as it is.
 const FILE_KEYS: [&str; 4] = ["version", "rev", "next_id", "tasks"];
 /// The keys of a task record; any other key is kept as it is.
-const TASK_KEYS: [&str; 12] = [
+const TASK_KEYS: [&str; 13] = [
     "id",
     "title",
     "note",
@@ -33,6 +38,7 @@ const TASK_KEYS: [&str; 12] = [
     "updated",
     "launches",
     "blocked_by",
+    "loadout",
 ];
 
 /// The keys of a launch record; any other key is kept as it is.
@@ -191,17 +197,7 @@ fn task_of(record: &Value) -> Option<Task> {
     };
     let launches = match obj.get("launches") {
         None => Vec::new(),
-        Some(v) => v
-            .as_array()?
-            .iter()
-            .map(|l| {
-                Some(Launch {
-                    kind: clean_line(l.get("kind")?.as_str()?),
-                    launched: l.get("launched")?.as_i64()?,
-                    extra: kept(l.as_object()?, &LAUNCH_KEYS),
-                })
-            })
-            .collect::<Option<_>>()?,
+        Some(v) => v.as_array()?.iter().map(launch_of).collect::<Option<_>>()?,
     };
     let pr = match obj.get("pr") {
         None | Some(Value::Null) => None,
@@ -222,6 +218,7 @@ fn task_of(record: &Value) -> Option<Task> {
         updated: obj.get("updated")?.as_i64()?,
         launches,
         blocked_by,
+        loadout: obj.get("loadout").and_then(decode_loadout),
         extra: kept(obj, &TASK_KEYS),
     })
 }
@@ -247,6 +244,23 @@ fn blockers_of(value: Option<&Value>) -> Option<Vec<TaskId>> {
     Some(ids)
 }
 
+/// One launch record, or `None` when `kind` or `launched` is missing. A
+/// readable `loadout` is a field; a bad one stays in `extra`, as it was.
+fn launch_of(record: &Value) -> Option<Launch> {
+    let obj = record.as_object()?;
+    let mut extra = kept(obj, &LAUNCH_KEYS);
+    let loadout = match extra.get("loadout").and_then(decode_loadout) {
+        Some(Saved::Ref(r)) => extra.remove("loadout").map(|_| r),
+        _ => None,
+    };
+    Some(Launch {
+        kind: clean_line(obj.get("kind")?.as_str()?),
+        launched: obj.get("launched")?.as_i64()?,
+        loadout,
+        extra,
+    })
+}
+
 /// The fields of `obj` that are not in `known`.
 fn kept(obj: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
     let unknown = obj.iter().filter(|(key, _)| !known.contains(&key.as_str()));
@@ -264,6 +278,9 @@ fn record_of(task: &Task) -> Value {
             ];
             let mut obj = l.extra.clone();
             obj.extend(own.map(|(key, v)| (key.to_owned(), v)));
+            if let Some(r) = &l.loadout {
+                obj.insert("loadout".into(), encode_loadout(&Saved::Ref(r.clone())));
+            }
             Value::Object(obj)
         })
         .collect();
@@ -294,6 +311,10 @@ fn record_of(task: &Task) -> Value {
         let ids: Vec<u32> = task.blocked_by.iter().map(|id| id.0).collect();
         obj.insert("blocked_by".into(), ids.into());
     }
+    match &task.loadout {
+        Some(saved) => obj.insert("loadout".into(), encode_loadout(saved)),
+        None => obj.remove("loadout"),
+    };
     Value::Object(obj)
 }
 
@@ -361,7 +382,9 @@ pub fn commit(disk: Store, mut mine: Store) -> Commit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ai::loadout::LoadoutRef;
     use crate::core::tasks::{Launch, TaskId, TaskState};
+    use serde_json::json;
 
     fn sample() -> Store {
         let mut full = Task::new(TaskId(1), "Fix login", 10).unwrap();
@@ -375,6 +398,7 @@ mod tests {
         full.launches = vec![Launch {
             kind: "claude".to_owned(),
             launched: 15,
+            loadout: None,
             extra: Map::new(),
         }];
         let mut store = Store::empty();
@@ -562,6 +586,141 @@ mod tests {
         let back: Value = serde_json::from_str(&encode(&store)).unwrap();
         assert_eq!(back["tasks"][0]["launches"][0]["session"], "s-9");
         assert_eq!(decode(encode(&store).as_bytes()), Ok(store));
+    }
+
+    fn loadout_text(loadout: &str) -> String {
+        format!(
+            r#"{{"version":1,"rev":1,"next_id":2,"tasks":[
+            {{"id":1,"title":"A","note":"","state":"todo","created":1,"updated":1,
+             "loadout":{loadout}}}]}}"#
+        )
+    }
+
+    fn saved_of(text: &str) -> Option<Saved> {
+        decode(text.as_bytes()).unwrap().tasks[0].loadout.clone()
+    }
+
+    // Spec (agent-loadouts, names only in storage): the loadout is a typed key.
+    #[test]
+    fn loadout_roundtrip() {
+        let mut store = sample();
+        let inline = decode_loadout(&json!({"families": ["read"], "connectors": ["gsc"],
+            "context": ["docs/a.md"], "note": true}));
+        store.tasks[0].loadout = inline;
+        store.tasks[1].loadout = Some(Saved::Ref(LoadoutRef::Named("reviewer".into())));
+        let back: Value = serde_json::from_str(&encode(&store)).unwrap();
+        assert_eq!(back["tasks"][0]["loadout"]["connectors"], json!(["gsc"]));
+        assert_eq!(back["tasks"][1]["loadout"], "reviewer");
+        assert_eq!(decode(encode(&store).as_bytes()), Ok(store));
+    }
+
+    #[test]
+    fn no_loadout_byte_identical() {
+        let store = sample();
+        let text = encode(&store);
+        assert!(!text.contains("loadout"));
+        let again = encode(&decode(text.as_bytes()).unwrap());
+        assert_eq!(again, text);
+        // A `null` is no loadout either, and is not written back.
+        let nulled = loadout_text("null");
+        assert_eq!(saved_of(&nulled), None);
+        assert!(!encode(&decode(nulled.as_bytes()).unwrap()).contains("loadout"));
+    }
+
+    // Spec: `engine` and `model` stay as unknown fields.
+    #[test]
+    fn unknown_keys_in_loadout_kept() {
+        let text = loadout_text(r#"{"families":["read"],"engine":"gemini","future":{"a":1}}"#);
+        let store = decode(text.as_bytes()).unwrap();
+        let back: Value = serde_json::from_str(&encode(&store)).unwrap();
+        assert_eq!(back["tasks"][0]["loadout"]["engine"], "gemini");
+        assert_eq!(back["tasks"][0]["loadout"]["future"]["a"], 1);
+        assert_eq!(back["tasks"][0]["loadout"]["families"], json!(["read"]));
+    }
+
+    // Design 3: a bad value is written back unchanged and refuses the launch;
+    // the task is never skipped.
+    #[test]
+    fn unreadable_kept_raw_and_refuses() {
+        let text = loadout_text(r#"{"families":["wirte"],"x":[1,2]}"#);
+        let store = decode(text.as_bytes()).unwrap();
+        assert_eq!((store.tasks.len(), store.skipped()), (1, 0));
+        let saved = store.tasks[0].loadout.clone().unwrap();
+        assert!(saved.is_unreadable());
+        let back: Value = serde_json::from_str(&encode(&store)).unwrap();
+        assert_eq!(
+            back["tasks"][0]["loadout"],
+            json!({"families": ["wirte"], "x": [1, 2]})
+        );
+        let good = saved_of(&loadout_text(r#"{"families":["read"]}"#)).unwrap();
+        assert!(!good.is_unreadable());
+        assert!(saved_of(&loadout_text("7")).unwrap().is_unreadable());
+    }
+
+    #[test]
+    fn launch_record_loadout_roundtrip() {
+        let launches = r#""launches":[
+            {"kind":"lazarobox","launched":3,"loadout":"reviewer"},
+            {"kind":"lazarobox","launched":4,"loadout":{"families":["read"]}},
+            {"kind":"lazarobox","launched":5,"loadout":{"families":["nope"]}},
+            {"kind":"claude","launched":6}]"#;
+        let text = format!(
+            r#"{{"version":1,"rev":1,"next_id":2,"tasks":[{{"id":1,"title":"A","note":"",
+            "state":"todo","created":1,"updated":1,{launches}}}]}}"#
+        );
+        let store = decode(text.as_bytes()).unwrap();
+        let l = &store.tasks[0].launches;
+        assert_eq!(l[0].loadout, Some(LoadoutRef::Named("reviewer".into())));
+        assert!(matches!(l[1].loadout, Some(LoadoutRef::Inline(_))));
+        // A bad one stays in `extra`, raw, and is not a field.
+        assert_eq!(l[2].loadout, None);
+        assert_eq!(l[2].extra["loadout"], json!({"families": ["nope"]}));
+        assert_eq!((l[3].loadout.clone(), l[3].extra.len()), (None, 0));
+        let back: Value = serde_json::from_str(&encode(&store)).unwrap();
+        assert_eq!(back["tasks"][0]["launches"][0]["loadout"], "reviewer");
+        assert_eq!(
+            back["tasks"][0]["launches"][2]["loadout"],
+            json!({"families": ["nope"]})
+        );
+        assert!(back["tasks"][0]["launches"][3].get("loadout").is_none());
+        assert_eq!(decode(encode(&store).as_bytes()), Ok(store));
+    }
+
+    // Spec (reverted build keeps the field): the keys before this change.
+    // A build with them keeps `loadout` as an unknown field, so those keys
+    // may never change: a rename would hide the loadout from that build.
+    #[test]
+    fn pre_p1_task_keys_fixture_keeps_loadout() {
+        const PRE_P1: [&str; 11] = [
+            "id", "title", "note", "state", "branch", "worktree", "base", "pr", "created",
+            "updated", "launches",
+        ];
+        assert!(PRE_P1.iter().all(|k| TASK_KEYS.contains(k)));
+        assert_eq!(TASK_KEYS.iter().filter(|k| !PRE_P1.contains(k)).count(), 1);
+        assert!(TASK_KEYS.contains(&"loadout"));
+        let text = loadout_text(r#"{"families":["read"]}"#);
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let record = value["tasks"][0].as_object().unwrap();
+        // What that build keeps as it is, and writes back.
+        assert_eq!(
+            kept(record, &PRE_P1)["loadout"],
+            json!({"families": ["read"]})
+        );
+        // This build reads the same record into the field.
+        assert!(saved_of(&text).is_some());
+    }
+
+    #[test]
+    fn loadout_survives_move_and_rename() {
+        let mut store = sample();
+        let saved = decode_loadout(&json!({"families": ["read"]}));
+        store.tasks[0].loadout = saved.clone();
+        store.tasks[0].title = "Fix the login form".to_owned();
+        store.tasks[0].state = TaskState::Review;
+        store.tasks[0].updated = 99;
+        let back = decode(encode(&store).as_bytes()).unwrap();
+        assert_eq!(back.tasks[0].loadout, saved);
+        assert!(saved.is_some());
     }
 
     #[test]

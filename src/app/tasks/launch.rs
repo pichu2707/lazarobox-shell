@@ -333,6 +333,7 @@ impl App {
             task.launches.push(Launch {
                 kind: kind.to_owned(),
                 launched: at,
+                loadout: None,
                 extra: serde_json::Map::new(),
             });
             Ok(())
