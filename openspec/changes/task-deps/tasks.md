@@ -38,12 +38,12 @@ Every slice ends with `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, 
 
 ## D1: Model and graph (PR 1)
 
-- [ ] 1.1 RED `core/tasks/store.rs`: `blocked_by_roundtrip`, `blocked_by_absent_stays_absent` (byte-identical file), `blocked_by_dupes_dropped_order_kept`, `blocked_by_wrong_type_skips_record`, `blocked_by_over_32_skips_record`, `skipped_record_kept_in_file` (malformed record is not rewritten or lost on save), `older_build_keeps_key_in_extra`, `refusal_checks_cap`.
-- [ ] 1.2 GREEN `core/tasks/{mod,store}.rs`: `Task.blocked_by: Vec<TaskId>`, `TASK_KEYS` to 12, `BLOCKERS_MAX = 32`, codec, `refusal`.
-- [ ] 1.3 RED `core/tasks/deps.rs`: `would_cycle_self`, `would_cycle_two`, `would_cycle_long_chain`, `would_cycle_dangling_leaf`, `hand_edited_cycle_is_wait_cycle_no_panic`, `wait_free_when_blockers_done`, `wait_waiting_lists_blockers`, `wait_marks_deleted`, `wait_marks_closed`, `doing_task_not_blocked`, `unblocked_on_move_to_done`, `unblocked_on_edge_removed`, `deleted_blocker_does_not_unblock`.
-- [ ] 1.4 GREEN `deps.rs`: `Wait`, `Blocker`, `would_cycle`, `on_cycle`, `wait_of`, `unblocked`, `dependents`; `merge::pr_seen(&Task)` (RED `pr_seen_closed_reads_marker`).
-- [ ] 1.5 Check clippy shows no dead_code (items used by tests only: add the narrowest `cfg`/allow the repo already uses).
-- [ ] 1.6 Docs: CHANGELOG only (no user-visible change).
+- [x] 1.1 RED `core/tasks/store.rs`: `blocked_by_roundtrip`, `blocked_by_absent_stays_absent` (byte-identical file), `blocked_by_dupes_dropped_order_kept`, `blocked_by_wrong_type_skips_record`, `blocked_by_over_32_skips_record`, `skipped_record_kept_in_file` (malformed record is not rewritten or lost on save), `older_build_keeps_key_in_extra`, `refusal_checks_cap`.
+- [x] 1.2 GREEN `core/tasks/{mod,store}.rs`: `Task.blocked_by: Vec<TaskId>`, `TASK_KEYS` to 12, `BLOCKERS_MAX = 32`, codec, `refusal`.
+- [x] 1.3 RED `core/tasks/deps.rs`: `would_cycle_self`, `would_cycle_two`, `would_cycle_long_chain`, `would_cycle_dangling_leaf`, `hand_edited_cycle_is_wait_cycle_no_panic`, `wait_free_when_blockers_done`, `wait_waiting_lists_blockers`, `wait_marks_deleted`, `wait_marks_closed`, `doing_task_not_blocked`, `unblocked_on_move_to_done`, `unblocked_on_edge_removed`, `deleted_blocker_does_not_unblock`.
+- [x] 1.4 GREEN `deps.rs`: `Wait`, `Blocker`, `would_cycle`, `on_cycle`, `wait_of`, `unblocked`, `dependents`; `merge::pr_seen(&Task)` (RED `pr_seen_closed_reads_marker`).
+- [x] 1.5 Check clippy shows no dead_code (items used by tests only: add the narrowest `cfg`/allow the repo already uses).
+- [x] 1.6 Docs: CHANGELOG only (no user-visible change).
 
 ## D2: Picker, unblock, column, soft block (PR 2, after D1)
 
