@@ -4,6 +4,7 @@
 use serde_json::{Map, Value};
 
 pub mod cleanup;
+pub mod deps;
 pub mod field;
 pub mod launch;
 pub mod merge;
@@ -15,6 +16,8 @@ pub mod tiles;
 pub const TITLE_MAX: usize = 80;
 /// The longest note, in characters.
 pub const NOTE_MAX: usize = 1000;
+/// The most tasks one task waits on.
+pub const BLOCKERS_MAX: usize = 32;
 /// The longest slug, in characters.
 const SLUG_MAX: usize = 40;
 
@@ -85,6 +88,8 @@ pub struct Task {
     pub created: i64,
     pub updated: i64,
     pub launches: Vec<Launch>,
+    /// The tasks this one waits on: no duplicates, at most [`BLOCKERS_MAX`].
+    pub blocked_by: Vec<TaskId>,
     /// Fields this version does not know: kept when the file is rewritten.
     pub extra: Map<String, Value>,
 }
@@ -141,6 +146,7 @@ impl Task {
             created: now,
             updated: now,
             launches: Vec::new(),
+            blocked_by: Vec::new(),
             extra: Map::new(),
         })
     }

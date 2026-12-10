@@ -8,7 +8,9 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use super::{Launch, NOTE_MAX, TITLE_MAX, Task, TaskId, TaskState, clean_line, clean_title};
+use super::{
+    BLOCKERS_MAX, Launch, NOTE_MAX, TITLE_MAX, Task, TaskId, TaskState, clean_line, clean_title,
+};
 
 /// The file version this lazarobox reads and writes.
 pub const VERSION: u64 = 1;
@@ -18,9 +20,19 @@ pub const FILE_CAP: u64 = 5 * 1024 * 1024;
 /// The keys of the file itself; any other top-level key is kept as it is.
 const FILE_KEYS: [&str; 4] = ["version", "rev", "next_id", "tasks"];
 /// The keys of a task record; any other key is kept as it is.
-const TASK_KEYS: [&str; 11] = [
-    "id", "title", "note", "state", "branch", "worktree", "base", "pr", "created", "updated",
+const TASK_KEYS: [&str; 12] = [
+    "id",
+    "title",
+    "note",
+    "state",
+    "branch",
+    "worktree",
+    "base",
+    "pr",
+    "created",
+    "updated",
     "launches",
+    "blocked_by",
 ];
 
 /// The keys of a launch record; any other key is kept as it is.
@@ -195,6 +207,7 @@ fn task_of(record: &Value) -> Option<Task> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_u64()?),
     };
+    let blocked_by = blockers_of(obj.get("blocked_by"))?;
     (note.chars().count() <= NOTE_MAX).then_some(())?;
     Some(Task {
         id: TaskId(u32::try_from(obj.get("id")?.as_u64()?).ok()?),
@@ -208,8 +221,25 @@ fn task_of(record: &Value) -> Option<Task> {
         created: obj.get("created")?.as_i64()?,
         updated: obj.get("updated")?.as_i64()?,
         launches,
+        blocked_by,
         extra: kept(obj, &TASK_KEYS),
     })
+}
+
+/// The ids of a `blocked_by` value: duplicates dropped, order kept. `None`
+/// when it is not an array of ids or holds more than [`BLOCKERS_MAX`].
+fn blockers_of(value: Option<&Value>) -> Option<Vec<TaskId>> {
+    let Some(value) = value else {
+        return Some(Vec::new());
+    };
+    let mut ids: Vec<TaskId> = Vec::new();
+    for item in value.as_array()? {
+        let id = TaskId(u32::try_from(item.as_u64()?).ok()?);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    (ids.len() <= BLOCKERS_MAX).then_some(ids)
 }
 
 /// The fields of `obj` that are not in `known`.
@@ -253,6 +283,12 @@ fn record_of(task: &Task) -> Value {
     obj.insert("created".into(), task.created.into());
     obj.insert("updated".into(), task.updated.into());
     obj.insert("launches".into(), launches.into());
+    if task.blocked_by.is_empty() {
+        obj.remove("blocked_by");
+    } else {
+        let ids: Vec<u32> = task.blocked_by.iter().map(|id| id.0).collect();
+        obj.insert("blocked_by".into(), ids.into());
+    }
     Value::Object(obj)
 }
 
@@ -283,6 +319,14 @@ fn refusal(disk: &Store, mine: &Store) -> Option<String> {
         }
         if clean_line(&task.note).chars().count() > NOTE_MAX {
             return Some(format!("task {id}: the note is over {NOTE_MAX} characters"));
+        }
+        let mut ids = task.blocked_by.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != task.blocked_by.len() || ids.len() > BLOCKERS_MAX {
+            return Some(format!(
+                "task {id}: blocked_by repeats a task or holds over {BLOCKERS_MAX}"
+            ));
         }
         if mine.tasks.iter().filter(|t| t.id == task.id).count() > 1 {
             return Some(format!("duplicate task id {id}"));
@@ -554,5 +598,104 @@ mod tests {
         let absent = r#"{"version":1,"rev":0,"next_id":2,"tasks":[
             {"id":1,"title":"A","state":"todo","created":1,"updated":1}]}"#;
         assert_eq!(decode(absent.as_bytes()).unwrap().tasks[0].note, "");
+    }
+
+    fn with_blockers(value: &str) -> String {
+        format!(
+            r#"{{"version":1,"rev":0,"next_id":9,"tasks":[
+            {{"id":1,"title":"A","note":"","state":"todo","created":1,"updated":1,"blocked_by":{value}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn blocked_by_roundtrip() {
+        let mut store = sample();
+        store.tasks[1].blocked_by = vec![TaskId(1), TaskId(7)];
+        let text = encode(&store);
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["tasks"][1]["blocked_by"], serde_json::json!([1, 7]));
+        assert_eq!(decode(text.as_bytes()), Ok(store));
+    }
+
+    #[test]
+    fn blocked_by_absent_stays_absent() {
+        let text = encode(&sample());
+        assert!(!text.contains("blocked_by"));
+        let store = decode(text.as_bytes()).unwrap();
+        assert!(store.tasks.iter().all(|t| t.blocked_by.is_empty()));
+        assert_eq!(encode(&store), text);
+        let empty = decode(with_blockers("[]").as_bytes()).unwrap();
+        assert!(!encode(&empty).contains("blocked_by"));
+    }
+
+    #[test]
+    fn blocked_by_dupes_dropped_order_kept() {
+        let store = decode(with_blockers("[5,3,5,4,3]").as_bytes()).unwrap();
+        assert_eq!(store.tasks[0].blocked_by, [TaskId(5), TaskId(3), TaskId(4)]);
+    }
+
+    #[test]
+    fn blocked_by_wrong_type_skips_record() {
+        for bad in [
+            "5",
+            "null",
+            "\"x\"",
+            "[\"1\"]",
+            "[-1]",
+            "[1.5]",
+            "[4294967296]",
+        ] {
+            let store = decode(with_blockers(bad).as_bytes()).unwrap();
+            assert_eq!((store.tasks.len(), store.skipped()), (0, 1), "{bad}");
+        }
+        let ok = decode(with_blockers("[1]").as_bytes()).unwrap();
+        assert_eq!((ok.tasks.len(), ok.skipped()), (1, 0));
+    }
+
+    #[test]
+    fn blocked_by_over_32_skips_record() {
+        let ids = |n: u32| {
+            let list: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+            format!("[{}]", list.join(","))
+        };
+        let over = decode(with_blockers(&ids(33)).as_bytes()).unwrap();
+        assert_eq!((over.tasks.len(), over.skipped()), (0, 1));
+        let at_cap = decode(with_blockers(&ids(32)).as_bytes()).unwrap();
+        assert_eq!(at_cap.tasks[0].blocked_by.len(), 32);
+    }
+
+    #[test]
+    fn skipped_record_kept_in_file() {
+        let text = r#"{"version":1,"rev":0,"next_id":9,"tasks":[
+            {"id":1,"title":"A","note":"","state":"todo","created":1,"updated":1,"blocked_by":"x"},
+            {"id":2,"title":"B","note":"","state":"todo","created":1,"updated":1,"blocked_by":[1]}]}"#;
+        let store = decode(text.as_bytes()).unwrap();
+        assert_eq!((store.tasks.len(), store.skipped()), (1, 1));
+        let back: Value = serde_json::from_str(&encode(&store)).unwrap();
+        assert_eq!(back["tasks"][1]["id"], 1);
+        assert_eq!(back["tasks"][1]["blocked_by"], "x");
+        assert_eq!(back["tasks"][0]["blocked_by"], serde_json::json!([1]));
+    }
+
+    #[test]
+    fn older_build_keeps_key_in_extra() {
+        let store = decode(with_blockers("[2]").as_bytes()).unwrap();
+        let record = record_of(&store.tasks[0]);
+        // An older build knows the first 11 keys only.
+        let older = kept(record.as_object().unwrap(), &TASK_KEYS[..11]);
+        assert_eq!(older["blocked_by"], serde_json::json!([2]));
+        assert_eq!(TASK_KEYS.len(), 12);
+    }
+
+    #[test]
+    fn refusal_checks_cap() {
+        let disk = decode(BASE.as_bytes()).unwrap();
+        let mut mine = disk.clone();
+        mine.tasks[0].blocked_by = (1..=33).map(TaskId).collect();
+        assert!(refused(&disk, mine.clone()).contains("blocked_by"));
+        mine.tasks[0].blocked_by = vec![TaskId(2), TaskId(2)];
+        assert!(refused(&disk, mine.clone()).contains("blocked_by"));
+        mine.tasks[0].blocked_by = (1..=32).map(TaskId).collect();
+        assert!(matches!(commit(disk, mine), Commit::Saved(_)));
     }
 }
