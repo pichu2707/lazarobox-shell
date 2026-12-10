@@ -15,29 +15,29 @@ use super::{
 use crate::core::ai::tools::git::GitDir;
 
 /// A temp `HOME` and the helpers to run git with a cleared environment.
-struct Sandbox {
-    dir: tempfile::TempDir,
+pub(crate) struct Sandbox {
+    pub(crate) dir: tempfile::TempDir,
 }
 
 impl Sandbox {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         Self { dir }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
-    fn home(&self) -> PathBuf {
+    pub(crate) fn home(&self) -> PathBuf {
         self.path("home")
     }
 
     /// `git args` in `cwd`: a cleared environment, `HOME` in the sandbox, no
     /// system config, `GIT_CONFIG_GLOBAL=/dev/null` unless `env` sets another
     /// value (`None` removes it, as the design does for the real config).
-    fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
+    pub(crate) fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
         let mut cmd = Command::new("git");
         cmd.current_dir(cwd).env_clear().args(args);
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -55,7 +55,7 @@ impl Sandbox {
         cmd.output().unwrap()
     }
 
-    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(&self, cwd: &Path, args: &[&str]) -> String {
         let out = self.run(cwd, args, &[]);
         assert!(
             out.status.success(),
@@ -66,7 +66,7 @@ impl Sandbox {
     }
 
     /// A repo on `main` with one commit per name in `files`.
-    fn repo(&self, name: &str, files: &[&str]) -> PathBuf {
+    pub(crate) fn repo(&self, name: &str, files: &[&str]) -> PathBuf {
         let dir = self.path(name);
         std::fs::create_dir(&dir).unwrap();
         self.git(&dir, &["init", "-q", "-b", "main"]);
@@ -76,7 +76,7 @@ impl Sandbox {
         dir
     }
 
-    fn commit(&self, repo: &Path, file: &str) -> String {
+    pub(crate) fn commit(&self, repo: &Path, file: &str) -> String {
         std::fs::write(repo.join(file), file).unwrap();
         self.git(repo, &["add", file]);
         let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
@@ -88,7 +88,7 @@ impl Sandbox {
     }
 
     /// An executable script that appends its name to `marker`.
-    fn script(&self, name: &str, marker: &Path, tail: &str) -> PathBuf {
+    pub(crate) fn script(&self, name: &str, marker: &Path, tail: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = self.path(name);
         let body = format!("#!/bin/sh\necho {name} >> '{}'\n{tail}\n", marker.display());

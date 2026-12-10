@@ -8,7 +8,7 @@ use super::{FIXED_BASES, GitDir, base, check_branch};
 use url::RemoteUrl;
 
 #[cfg(test)]
-mod assume;
+pub(crate) mod assume;
 pub mod env;
 pub mod notice;
 pub mod url;

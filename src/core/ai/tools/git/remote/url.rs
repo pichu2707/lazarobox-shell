@@ -76,6 +76,18 @@ impl RemoteUrl {
         }
     }
 
+    pub fn port(&self) -> Option<&str> {
+        self.port.as_deref()
+    }
+
+    /// `user@host` or `host`, the destination argument of ssh.
+    pub fn ssh_target(&self) -> String {
+        match &self.user {
+            Some(user) => format!("{user}@{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// The command that makes ssh ask about this host once, by hand: with the
     /// user and the port the URL names.
     pub fn ssh_hint(&self) -> String {

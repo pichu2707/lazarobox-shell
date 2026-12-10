@@ -199,7 +199,7 @@ const NET_WRITE: &[&str] = &[
 
 /// The only `libc::` names `git/net.rs` may use: a signal 0 asks whether a
 /// pid is alive.
-const NET_LIBC_ALLOWED: &[&str] = &["kill", "ESRCH", "getpid"];
+const NET_LIBC_ALLOWED: &[&str] = &["kill", "ESRCH", "getpid", "pid_t"];
 
 /// What one file may do.
 pub struct Allow {
