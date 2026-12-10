@@ -1398,10 +1398,17 @@ async fn a_worker_session_lists_only_the_read_tools_and_refuses_the_rest() {
             "git_status",
             "git_diff",
             "git_log",
+            "git_add",
+            "git_commit",
             "git_branch_delete"
         ]
     );
-    for name in ["spawn_agent", "run_in_pane", "git_commit", "gh_issue_list"] {
+    for name in [
+        "spawn_agent",
+        "run_in_pane",
+        "git_identity_set",
+        "gh_issue_list",
+    ] {
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": name, "arguments": {"kind": "review", "prompt": "x", "command": "ls"}}});
         let refused = exchange(&mut client, call).await;
@@ -3081,6 +3088,8 @@ async fn a_code_worker_is_offered_the_write_tools_and_no_more() {
             "git_status",
             "git_diff",
             "git_log",
+            "git_add",
+            "git_commit",
             "git_branch_delete"
         ]
     );
@@ -4839,6 +4848,7 @@ async fn a_granted_review_runs_read_only_lens_workers_and_ends_clean() {
                 .families()
                 .without(Family::Git)
                 .without(Family::GitBranch)
+                .without(Family::GitStage)
         );
         assert!(user_of(lens).contains("<untrusted"), "wrapped");
         assert!(user_of(lens).contains("Cargo.lock"));
@@ -4905,6 +4915,7 @@ async fn a_blocker_gets_one_code_correction_and_a_cleared_one_is_corrected() {
             .families()
             .without(Family::Git)
             .without(Family::GitBranch)
+            .without(Family::GitStage)
     );
     assert!(user_of(fixes[0]).contains("pins a yanked crate"));
     assert_eq!(
@@ -6954,12 +6965,11 @@ async fn a_simple_worker_on_a_read_only_goal_launches_with_read_tools_and_a_note
         fine("worker 1: running")
     );
     let request = lab.seen.first().await;
-    // Read, the git reads (#973) and `needs_specification` (W8c): a
+    // Read, the git reads (#973, no git write: #986) and `needs_specification` (W8c): a
     // stripped worker may still ask.
     let reads = FamilySet::EMPTY
         .with(Family::Read)
         .with(Family::Git)
-        .with(Family::GitBranch)
         .with(Family::Clarify);
     assert_eq!(request.families, reads);
     assert!(

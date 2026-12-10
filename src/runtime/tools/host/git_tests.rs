@@ -10,7 +10,7 @@ use std::process::Command;
 use super::{
     exec::Exec,
     exec_tests::{Asks, LANDLOCK, ThreeWorkers, World, key, world_with},
-    git::{NO_GIT, REPO_REFUSED, fault_text, find_git},
+    git::{NO_GIT, REPO_REFUSED, fault_text, find_git, short_paths},
     *,
 };
 use crate::core::ai::{
@@ -582,7 +582,8 @@ async fn an_add_asks_with_the_paths_and_stages_only_after_y() {
             no.asked(),
             vec![ApprovalAsk::GitAdd {
                 paths: "b.txt".into(),
-                files: Some(1)
+                files: Some(1),
+                worker: None,
             }]
         );
         assert_eq!(indexed(&w.proj), "", "{locality:?}");
@@ -2083,4 +2084,350 @@ async fn a_forced_run_without_the_reviewed_count_deletes_nothing() {
         assert!(out.is_error, "{force} {unmerged:?}: {out:?}");
         assert!(has_branch(&w.proj, "feat/unmerged"), "{force} {unmerged:?}");
     }
+}
+
+/// What a worker with add and commit holds (#986): the reads, git and the
+/// stage family, as the menu's Git and Git write rows give it.
+fn stage_set() -> FamilySet {
+    worker_set().with(Family::GitStage)
+}
+
+/// A worker's turn under its own git key, the events kept for its notices.
+/// `staging` gives it a batch key too, as a `code` worker has.
+fn stage_worker(
+    w: &World,
+    approver: Arc<dyn Approver>,
+    families: FamilySet,
+    staging: bool,
+) -> (
+    Arc<dyn crate::runtime::mcp::Dispatch>,
+    mpsc::Receiver<StreamEvent>,
+) {
+    use crate::core::ai::{
+        config::Task,
+        orchestra::{RunId, WorkerId},
+    };
+    let (tx, rx) = mpsc::channel(64);
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.approver = approver;
+    scope.families = families;
+    scope.git_key = Some(key());
+    scope.stage_key = staging.then(key);
+    scope.read_scope = Some(crate::runtime::tools::WorkerScope {
+        handle: Arc::new(Writes),
+        run: RunId(1),
+        worker: WorkerId(2),
+        label: crate::core::ai::chat::approval::worker_label(Task::Review, "ollama", "llama3:8b"),
+    });
+    (w.host.dispatch(scope), rx)
+}
+
+/// A run manager that lets its worker stage a write anywhere in the project.
+struct Writes;
+
+impl crate::runtime::tools::Orchestra for Writes {
+    fn call(&self, _: crate::core::ai::orchestra::tools::OrchCall) -> BoxFuture<'static, Outcome> {
+        async {
+            Outcome {
+                text: String::new(),
+                is_error: false,
+            }
+        }
+        .boxed()
+    }
+
+    fn allows(
+        &self,
+        _: crate::core::ai::orchestra::RunId,
+        _: crate::core::ai::orchestra::WorkerId,
+        _: &crate::core::ai::tools::paths::SecretRoots,
+        _: &Path,
+        _: &str,
+    ) -> Option<PathBuf> {
+        None
+    }
+
+    fn workers(&self, _: crate::core::ai::orchestra::RunId) -> usize {
+        3
+    }
+
+    fn allows_write(
+        &self,
+        _: crate::core::ai::orchestra::RunId,
+        _: crate::core::ai::orchestra::WorkerId,
+        _: &Path,
+    ) -> bool {
+        true
+    }
+}
+
+/// The notices among what a worker's pane received.
+fn told(rx: &mut mpsc::Receiver<StreamEvent>) -> Vec<String> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|event| match event {
+            StreamEvent::Notice(line) => Some(line),
+            _ => None,
+        })
+        .collect()
+}
+
+// #986: a worker's add asks with its label and the files; `n` and a reply
+// that is not the user's stage nothing; `y` stages, and the pane is told.
+#[tokio::test]
+async fn a_worker_add_asks_with_its_label_and_stages_only_after_y() {
+    let Some(w) = repo_world() else { return };
+    std::fs::write(w.proj.join("b.txt"), "b\n").unwrap();
+    for answer in [Decision::Denied("the user declined"), Decision::Unprompted] {
+        let asks = Asks::new(answer);
+        let (d, _rx) = stage_worker(&w, asks.clone(), stage_set(), false);
+        let out = d.call(add(&["b.txt"])).await;
+        assert!(out.is_error, "{answer:?} {out:?}");
+        let [
+            ApprovalAsk::GitAdd {
+                paths,
+                files: Some(1),
+                worker: Some((_, label)),
+            },
+        ] = &asks.asked()[..]
+        else {
+            panic!("{:?}", asks.asked());
+        };
+        assert_eq!(paths, "b.txt");
+        assert!(label.contains("review"), "{label}");
+        assert_eq!(indexed(&w.proj), "", "{answer:?}");
+    }
+    let yes = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, yes, stage_set(), false);
+    let out = d.call(add(&["b.txt"])).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(indexed(&w.proj), "b.txt\n");
+    let told = told(&mut rx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("review ollama>llama3:8b"), "{told:?}");
+    assert!(told[0].contains("git_add b.txt"), "{told:?}");
+}
+
+// #986: a worker's commit asks with the review headed by its label, and the
+// review lists every file in the index, a file of another worker included.
+// `n` and a reply that is not the user's commit nothing; `y` commits.
+#[tokio::test]
+async fn a_worker_commit_asks_with_its_label_and_every_staged_file() {
+    use crate::core::ai::chat::review::LineKind;
+    let Some(w) = staged_world() else { return };
+    std::fs::write(w.proj.join("theirs.txt"), "t\n").unwrap();
+    sh(&w.proj, &["add", "theirs.txt"]);
+    for answer in [Decision::Denied("declined"), Decision::Unprompted] {
+        let asks = Asks::new(answer);
+        let (d, _rx) = stage_worker(&w, asks.clone(), stage_set(), false);
+        let out = d.call(commit("feat: two")).await;
+        assert!(out.is_error, "{answer:?} {out:?}");
+        let asked = asks.asked();
+        let [ask @ ApprovalAsk::Commit(review)] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert!(
+            review
+                .review()
+                .label()
+                .is_some_and(|l| l.contains("review"))
+        );
+        assert!(review.review().worker().is_some());
+        let rows = review_rows(ask);
+        let listed = rows
+            .iter()
+            .find(|(kind, text)| *kind == LineKind::Warning && text.contains("staged files"))
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        assert!(
+            listed.1.contains("a.txt") && listed.1.contains("theirs.txt"),
+            "{listed:?}"
+        );
+        assert!(!history(&w.proj).contains("feat: two"), "{answer:?}");
+    }
+    let yes = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, yes, stage_set(), false);
+    let out = d.call(commit("feat: two")).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(history(&w.proj).starts_with("feat: two"));
+    let told = told(&mut rx);
+    assert!(
+        told.len() == 1 && told[0].contains("git_commit feat: two"),
+        "{told:?}"
+    );
+}
+
+// #986: without the stage family a worker has neither tool, and with it the
+// identity and the re-author stay unknown: they are chat-only.
+#[tokio::test]
+async fn a_worker_has_add_and_commit_only_with_the_stage_family_and_nothing_else_writes() {
+    let Some(w) = staged_world() else { return };
+    let unknown =
+        crate::core::ai::tools::mcp::refusal_text(crate::core::ai::tools::ToolError::UnknownTool);
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = stage_worker(&w, asks.clone(), worker_set(), false);
+    for call in [add(&["a.txt"]), commit("m")] {
+        let out = d.call(call).await;
+        assert!(out.is_error && out.text == unknown, "{out:?}");
+    }
+    let (d, _rx) = stage_worker(&w, asks.clone(), stage_set(), false);
+    for call in [identity("A", "a@b.c"), Call::GitCommitReauthor] {
+        let out = d.call(call).await;
+        assert!(out.is_error && out.text == unknown, "{out:?}");
+    }
+    assert!(asks.asked().is_empty());
+    assert!(!history(&w.proj).starts_with("m"));
+}
+
+// #986: a worker whose own batch is still staging is told to propose it
+// first, no prompt opens, and the pane says so.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_worker_with_its_batch_staged_must_propose_it_before_add_or_commit() {
+    let Some(w) = repo_world() else { return };
+    let asks = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, asks.clone(), stage_set().with(Family::Write), true);
+    let staged = d
+        .call(Call::WriteFile {
+            path: "b.txt".into(),
+            content: "x".into(),
+        })
+        .await;
+    assert!(!staged.is_error, "{staged:?}");
+    told(&mut rx);
+    for call in [add(&["a.txt"]), commit("m")] {
+        let out = d.call(call).await;
+        assert!(
+            out.is_error && out.text.contains("propose them first"),
+            "{out:?}"
+        );
+    }
+    assert!(asks.asked().is_empty());
+    let told = told(&mut rx);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told.iter().all(|line| line.contains("refused")), "{told:?}");
+    assert!(told[0].contains("git_add") && told[1].contains("git_commit"));
+}
+
+// #986: a refusal before the question is told in the pane too, naming the
+// worker and the tool: a secret path, and a commit with nothing staged.
+#[tokio::test]
+async fn a_worker_refusal_before_the_question_is_told_in_its_pane() {
+    let Some(w) = repo_world() else { return };
+    std::fs::write(w.proj.join(".env"), "KEY=AAAAAAAAAAAAAAAA\n").unwrap();
+    let asks = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, asks.clone(), stage_set(), false);
+    for call in [add(&[".env"]), commit("m")] {
+        let out = d.call(call).await;
+        assert!(out.is_error, "{out:?}");
+    }
+    assert!(asks.asked().is_empty());
+    let told = told(&mut rx);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].contains("git_add refused"), "{told:?}");
+    assert!(told[1].contains("git_commit refused"), "{told:?}");
+    assert!(told[1].contains("nothing is staged"), "{told:?}");
+    assert!(told.iter().all(|l| l.contains("review ollama>llama3:8b")));
+}
+
+// #986 concurrency: git's own lock decides. An index.lock held by someone
+// else fails the add and the commit, git's reason reaches the model and the
+// pane, nothing is retried and the lock file is left alone.
+#[tokio::test]
+async fn an_index_lock_fails_the_worker_calls_with_gits_reason_and_is_not_retried() {
+    let Some(w) = staged_world() else { return };
+    std::fs::write(w.proj.join("b.txt"), "b\n").unwrap();
+    let lock = w.proj.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let asks = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, asks.clone(), stage_set(), false);
+    for call in [add(&["b.txt"]), commit("feat: two")] {
+        let out = d.call(call).await;
+        assert!(out.is_error && out.text.contains("index.lock"), "{out:?}");
+    }
+    assert!(lock.exists());
+    assert!(!history(&w.proj).contains("feat: two"));
+    let told = told(&mut rx);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told.iter().all(|l| l.contains("index.lock")), "{told:?}");
+}
+
+// #986 concurrency: another worker stages a file between the question and the
+// `y`: the commit is refused, because the user read another index.
+#[tokio::test]
+async fn a_worker_commit_is_refused_when_another_worker_staged_after_the_question() {
+    let Some(w) = staged_world() else { return };
+    let racy = Arc::new(Meddle {
+        proj: w.proj.clone(),
+        act: |proj| {
+            std::fs::write(proj.join("late.txt"), "late\n").unwrap();
+            sh(proj, &["add", "late.txt"]);
+        },
+    });
+    let (d, mut rx) = stage_worker(&w, racy, stage_set(), false);
+    let out = d.call(commit("feat: two")).await;
+    assert!(
+        out.is_error && out.text.contains("changed after the question"),
+        "{out:?}"
+    );
+    assert!(!history(&w.proj).contains("feat: two"));
+    let told = told(&mut rx);
+    assert!(
+        told.len() == 1 && told[0].contains("changed after"),
+        "{told:?}"
+    );
+}
+
+// #986: the reason of a git failure keeps its words and cuts every quoted
+// absolute path to its last name; a quote that never closes loses nothing.
+#[test]
+fn short_paths_cuts_quoted_paths_and_never_drops_or_repeats_text() {
+    assert_eq!(
+        short_paths("fatal: Unable to create '/a/b/.git/index.lock': File exists."),
+        "fatal: Unable to create '\u{2026}/index.lock': File exists."
+    );
+    assert_eq!(
+        short_paths("error: '/x/y' and '/z/w' differ"),
+        "error: '\u{2026}/y' and '\u{2026}/w' differ"
+    );
+    for plain in ["no paths here", "it's '/open and never closed", "'", ""] {
+        assert_eq!(short_paths(plain), plain);
+    }
+}
+
+// #986: git's words in a refusal can echo a path the worker chose: the pane's
+// notice is cleaned and redacted like the result notice.
+#[tokio::test]
+async fn a_refusal_notice_does_not_echo_a_secret_looking_pathspec() {
+    let Some(w) = repo_world() else { return };
+    let asks = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, asks, stage_set(), false);
+    let name = format!("ghp_{}.txt", "A".repeat(36));
+    let out = d.call(add(&[&name])).await;
+    assert!(out.is_error, "{out:?}");
+    let told = told(&mut rx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("git_add refused"), "{told:?}");
+    assert!(!told[0].contains(&"A".repeat(36)), "{told:?}");
+}
+
+// #986 concurrency: an approved add or commit runs only while it holds the
+// host's git write lock, so an add cannot land between a commit's recheck of
+// the index and its `git commit`. While the lock is held elsewhere, neither
+// runs; once it is free, both do.
+#[tokio::test]
+async fn an_approved_add_and_commit_wait_for_the_git_write_lock() {
+    let Some(w) = staged_world() else { return };
+    std::fs::write(w.proj.join("b.txt"), "b\n").unwrap();
+    let held = w.host.git_write.lock().await;
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = stage_worker(&w, asks, stage_set(), false);
+    let (adding, committing) = (d.clone(), d.clone());
+    let add_call = tokio::spawn(async move { adding.call(add(&["b.txt"])).await });
+    let commit_call = tokio::spawn(async move { committing.call(commit("feat: two")).await });
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(!add_call.is_finished() && !commit_call.is_finished());
+    assert_eq!(indexed(&w.proj), "a.txt\n");
+    assert!(!history(&w.proj).contains("feat: two"));
+    drop(held);
+    assert!(!add_call.await.unwrap().is_error);
+    commit_call.await.unwrap();
 }

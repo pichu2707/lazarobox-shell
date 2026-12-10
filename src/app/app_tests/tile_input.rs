@@ -770,3 +770,39 @@ fn tile_ask_line() {
     );
     insta::assert_snapshot!(text);
 }
+
+// #986: a worker's git ask is answered in its chat only: `y` and `n` on its
+// task tile leave it pending and say so.
+#[test]
+fn a_workers_git_asks_are_not_answered_from_a_tile() {
+    use super::orchestra_run::{RUN, event, row, running};
+    for ask in super::agents::worker_git_asks() {
+        let (mut a, turn) = running();
+        a.update(event(row(
+            RUN,
+            1,
+            crate::core::ai::orchestra::worker::WorkerStatus::Running,
+        )));
+        announce(&mut a, turn, 1, ask.clone());
+        let mut a = on_chat_sized(a, (240, 30));
+        for _ in 0..3 {
+            if matches!(
+                a.tasks.as_ref().and_then(|b| b.tile),
+                Some(AgentKey::Worker(..))
+            ) {
+                break;
+            }
+            tap(&mut a, KeyCode::Tab);
+            screen(&a, (240, 30));
+        }
+        assert!(matches!(
+            a.tasks.as_ref().and_then(|b| b.tile),
+            Some(AgentKey::Worker(..))
+        ));
+        for c in ['y', 'n'] {
+            assert_eq!(tap_char(&mut a, c), vec![], "{ask:?} {c}");
+            assert_eq!(notice(&a), IN_CHAT, "{ask:?} {c}");
+        }
+        assert_eq!(pending(&a).map(|p| p.0), Some(ask));
+    }
+}

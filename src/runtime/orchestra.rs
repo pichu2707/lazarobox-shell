@@ -2074,11 +2074,12 @@ impl RunManager {
         // A worker with a proposer (a reader or the correction) works on a
         // batch that is still staging, where every git read would answer
         // "propose them first": it is offered no git (#973), nor the branch
-        // delete (#979).
+        // delete (#979), nor add and commit (#986).
         let families = if proposer.is_some() {
             spec.families
                 .without(Family::Git)
                 .without(Family::GitBranch)
+                .without(Family::GitStage)
         } else {
             spec.families
         };

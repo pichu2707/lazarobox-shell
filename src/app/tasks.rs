@@ -153,7 +153,7 @@ pub struct Board {
     landing: Option<PaneId>,
     /// Whether the arrows pick tiles, and the tile picked.
     tiles_focus: bool,
-    tile: Option<AgentKey>,
+    pub(super) tile: Option<AgentKey>,
     /// The ask the last frame showed whole under the picked tile.
     drawn: DrawnAsk,
     /// The merge check that runs: its request, and whether `R` asked for it.

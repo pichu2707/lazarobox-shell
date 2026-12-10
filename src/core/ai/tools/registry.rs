@@ -16,10 +16,14 @@ pub enum Family {
     Exec,
     Git,
     GitWrite,
-    /// `git_branch_delete` (#979): the one git write a worker may have, under
-    /// the menu's Git and Git write rows. A chat gets it with `GitWrite`: see
+    /// `git_branch_delete` (#979): a git write a worker may have, under the
+    /// menu's Git and Git write rows. A chat gets it with `GitWrite`: see
     /// [`FamilySet::with`].
     GitBranch,
+    /// `git_add` and `git_commit` (#986): the git writes a worker may have
+    /// under the menu's Git and Git write rows, each asking the user. A chat
+    /// gets them with `GitWrite`: see [`FamilySet::with`].
+    GitStage,
     /// `run_in_pane`: types into the user's shell, so only a chat gets it.
     Pane,
     /// `list_panes` and `read_pane`: the pane reads, which the coordinator
@@ -40,6 +44,9 @@ pub enum Family {
     /// only, like `Pane`: never a worker, never the coordinator.
     Memory,
 }
+
+/// The bits `GitWrite` brings and takes away with it.
+const LINKED: u16 = 1 << Family::GitBranch as u16 | 1 << Family::GitStage as u16;
 
 /// Which families are on: a bitset, one bit per [`Family`]. The single gate
 /// for what is offered and what a call may name.
@@ -67,22 +74,23 @@ impl FamilySet {
         .with(Family::IssueDraft);
 
     /// This set minus `family`.
-    /// Taking `GitWrite` away takes `GitBranch` with it, as [`Self::with`]
-    /// brought it.
+    /// Taking `GitWrite` away takes `GitBranch` and `GitStage` with it, as
+    /// [`Self::with`] brought them.
     pub const fn without(self, family: Family) -> FamilySet {
         let extra = match family {
-            Family::GitWrite => 1 << Family::GitBranch as u16,
+            Family::GitWrite => LINKED,
             _ => 0,
         };
         FamilySet(self.0 & !(1 << family as u16) & !extra)
     }
 
-    /// This set plus `family`. `GitWrite` brings `GitBranch` with it (#979):
-    /// a chat that may add and commit may delete a merged branch too, and a
-    /// worker never holds `GitWrite`, only `GitBranch` by itself.
+    /// This set plus `family`. `GitWrite` brings `GitBranch` (#979) and
+    /// `GitStage` (#986) with it: a chat that may write git may add, commit
+    /// and delete a merged branch, and a worker never holds `GitWrite`, only
+    /// those two by themselves.
     pub const fn with(self, family: Family) -> FamilySet {
         let extra = match family {
-            Family::GitWrite => 1 << Family::GitBranch as u16,
+            Family::GitWrite => LINKED,
             _ => 0,
         };
         FamilySet(self.0 | 1 << family as u16 | extra)
@@ -465,7 +473,7 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 14] = [
+    const EVERY_FAMILY: [Family; 15] = [
         Family::Read,
         Family::Search,
         Family::Write,
@@ -473,6 +481,7 @@ mod tests {
         Family::Git,
         Family::GitWrite,
         Family::GitBranch,
+        Family::GitStage,
         Family::Pane,
         Family::PaneRead,
         Family::Orchestra,
@@ -489,8 +498,10 @@ mod tests {
         for family in EVERY_FAMILY {
             let only = FamilySet::EMPTY.with(family);
             for other in EVERY_FAMILY {
-                // The one link: `GitWrite` brings `GitBranch` (#979).
-                let linked = family == Family::GitWrite && other == Family::GitBranch;
+                // The one link: `GitWrite` brings `GitBranch` (#979) and
+                // `GitStage` (#986).
+                let linked = family == Family::GitWrite
+                    && matches!(other, Family::GitBranch | Family::GitStage);
                 assert_eq!(
                     only.contains(other),
                     other == family || linked,
@@ -525,6 +536,20 @@ mod tests {
         let branch = FamilySet::EMPTY.with(Family::GitBranch);
         assert!(!branch.contains(Family::GitWrite));
         assert!(!FamilySet::LEGACY.contains(Family::GitBranch));
+    }
+
+    // #986: a chat with Git write may add and commit; a worker holds
+    // `GitStage` alone, and it never brings the identity or the re-author.
+    #[test]
+    fn git_write_brings_the_stage_family_and_not_the_other_way() {
+        let write = FamilySet::EMPTY.with(Family::GitWrite);
+        assert!(write.contains(Family::GitStage));
+        assert!(FamilySet::ALL.contains(Family::GitStage));
+        let off = FamilySet::ALL.without(Family::GitWrite);
+        assert!(!off.contains(Family::GitWrite) && !off.contains(Family::GitStage));
+        let stage = FamilySet::EMPTY.with(Family::GitStage);
+        assert!(!stage.contains(Family::GitWrite) && !stage.contains(Family::GitBranch));
+        assert!(!FamilySet::LEGACY.contains(Family::GitStage));
     }
 
     #[test]

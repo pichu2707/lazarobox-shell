@@ -84,6 +84,7 @@ pub(super) fn world_with(exec: impl FnOnce(Exec) -> Exec) -> World {
         gh: Default::default(),
         drives: Default::default(),
         judge_ask: Default::default(),
+        git_write: Default::default(),
         local_only: Default::default(),
     });
     World {

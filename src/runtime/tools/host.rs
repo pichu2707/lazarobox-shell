@@ -279,6 +279,10 @@ pub struct ToolHost {
     /// Held while a judge consent is asked, so two workers' first batches
     /// of a run ask once.
     judge_ask: tokio::sync::Mutex<()>,
+    /// Held while an approved add or commit runs (#986): workers of a run
+    /// share one index, so a commit's recheck of it and its `git commit`
+    /// never interleave with an add.
+    git_write: tokio::sync::Mutex<()>,
     /// Local-only mode as saved now: a GitHub call is refused while it is on.
     local_only: AtomicBool,
 }
@@ -313,6 +317,7 @@ impl ToolHost {
             gh: github::Gh::default(),
             drives: std::sync::OnceLock::new(),
             judge_ask: Default::default(),
+            git_write: Default::default(),
             local_only: AtomicBool::new(false),
         })
     }
@@ -512,6 +517,28 @@ fn edit_asks(locality: Locality, path: &str) -> bool {
         || Path::new(path)
             .file_name()
             .is_some_and(|name| is_env_template(&name.to_string_lossy()))
+}
+
+/// Whether the call is a git write a worker may make (#979, #986): its
+/// refusal and its result are told in the worker's pane.
+fn worker_writes(call: &Call) -> bool {
+    call.is_git_branch() || call.is_git_stage()
+}
+
+/// The argument of a call told in a pane, as one clean line with no secret: a
+/// commit message is cut to its subject.
+fn told_argument(call: &Call) -> String {
+    let argument = call.argument();
+    told_text(argument.lines().next().unwrap_or_default())
+        .chars()
+        .take(80)
+        .collect()
+}
+
+/// Text told in a worker's pane: cleaned of control and escape characters and
+/// redacted, whatever git or the model put in it.
+fn told_text(text: &str) -> String {
+    crate::core::ai::memory::redact::redact(&crate::core::ai::sanitize::clean(text)).text
 }
 
 /// A result that is the end of the call: the text for the model, and the
@@ -1025,11 +1052,14 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         }
                     }
                     Err(why) => {
-                        // A worker's refusal is told in the pane too (#979).
-                        if let (true, Some(worker)) = (call.is_git_branch(), read_scope) {
+                        // A worker's refusal is told in the pane too (#979,
+                        // #986).
+                        if let (true, Some(worker)) = (worker_writes(call), read_scope) {
                             let line = format!(
-                                "worker {}: git_branch_delete refused: {why}",
-                                worker.ask_label()
+                                "worker {}: {} refused: {}",
+                                worker.ask_label(),
+                                call.name(),
+                                told_text(&why)
                             );
                             let _ = scope.events.send(StreamEvent::Notice(line)).await;
                         }
@@ -1462,14 +1492,15 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 // Only after `y` on a cloud engine, at once on a local one.
                 (Decision::Sent, call) if call.uses_git() => {
                     let result = git::run(&host, &scope, &call, reviewed.take()).await;
-                    // What a worker deleted, or why not, is told in the pane
-                    // too: no silent failure (#979).
-                    if let (true, Some(worker)) = (call.is_git_branch(), &scope.read_scope) {
+                    // What a worker deleted, staged or committed, or why not,
+                    // is told in the pane too: no silent failure (#979, #986).
+                    if let (true, Some(worker)) = (worker_writes(&call), &scope.read_scope) {
                         let line = format!(
-                            "worker {}: git_branch_delete {}: {}",
+                            "worker {}: {} {}: {}",
                             worker.ask_label(),
-                            call.argument(),
-                            result.2
+                            call.name(),
+                            told_argument(&call),
+                            told_text(&result.2)
                         );
                         let _ = scope.events.send(StreamEvent::Notice(line)).await;
                     }

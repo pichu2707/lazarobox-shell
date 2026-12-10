@@ -962,9 +962,10 @@ fn is_github_row(kind: Option<&ItemKind>) -> bool {
 const GITHUB_HINT: &str = "Reads issues and PRs in chat only; locks auto-run";
 /// The line of the Git row: what reaches the workers too (#973). ASCII.
 const GIT_HINT: &str = "Reads status, diff, log; workers get it too";
-/// The caution of the Git write row: it changes files, and only in a chat;
-/// a worker may only delete merged local branches (#973, #979). ASCII.
-const GIT_WRITE_HINT: &str = "Can change files; workers may delete branches";
+/// The caution of the Git write row: it changes the repository in a chat; a
+/// worker may also stage and commit, asking you each time, and delete merged
+/// local branches (#973, #979, #986). ASCII.
+const GIT_WRITE_HINT: &str = "Changes files; workers may commit, delete branches";
 /// The line of the Approval row: the mode is per chat and `run` runs only
 /// these verbs, those of `exec::SPECS` (a test keeps them equal). ASCII.
 pub(crate) const APPROVAL_HINT: &str = "ask: y runs; run: safe reads alone, rest y; per chat";

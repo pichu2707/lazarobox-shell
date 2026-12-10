@@ -1192,9 +1192,9 @@ impl Run {
             // Starting is a new process: the menu is read again now, and a
             // writer that lost Write meanwhile is refused, not run bare.
             let strip = self.strips(&self.slots[index(next)].spec);
-            let ceiling = self.ceiling;
+            let (ceiling, read_only) = (self.ceiling, self.steps.read_only());
             let spec = &mut self.slots[index(next)].spec;
-            spec.families = Self::capped_families(spec.toolset, ceiling, strip);
+            spec.families = Self::capped_families(spec.toolset, ceiling, (strip, read_only));
             if !strip && spec.toolset.families().contains(Family::Write) && !spec.writes() {
                 let error = (ErrorClass::Setup, WRITE_OFF.to_owned());
                 self.end(now, next, WorkerStatus::Refused, "", Some(error));
@@ -1221,14 +1221,22 @@ impl Run {
     }
 
     /// A toolset under the menu's ceiling, without Write and Exec when
-    /// `strip`.
-    fn capped_families(toolset: Toolset, ceiling: FamilySet, strip: bool) -> FamilySet {
-        let capped = toolset.capped(ceiling);
+    /// `strip`. Without the git writes (add, commit, branch delete) too when
+    /// `strip` or `read_only` (#986): a worker that may not write files gets
+    /// no way to change the repository.
+    fn capped_families(
+        toolset: Toolset,
+        ceiling: FamilySet,
+        (strip, read_only): (bool, bool),
+    ) -> FamilySet {
+        let mut capped = toolset.capped(ceiling);
         if strip {
-            capped.without(Family::Write).without(Family::Exec)
-        } else {
-            capped
+            capped = capped.without(Family::Write).without(Family::Exec);
         }
+        if strip || read_only {
+            capped = capped.without(Family::GitStage).without(Family::GitBranch);
+        }
+        capped
     }
 
     /// Whether a read-only goal refuses the worker: it writes and its tools
@@ -1261,7 +1269,11 @@ impl Run {
             engine,
             model,
             toolset: Toolset::for_kind(task),
-            families: Self::capped_families(Toolset::for_kind(task), self.ceiling, strip),
+            families: Self::capped_families(
+                Toolset::for_kind(task),
+                self.ceiling,
+                (strip, self.steps.read_only()),
+            ),
             deadline: self.deadline,
             brief,
         };
@@ -1938,9 +1950,9 @@ impl Run {
             // A retry is a new process: the spec is capped by the menu as it
             // is now, and a writer that lost Write is refused, not run bare.
             let strip = self.strips(&self.slots[index(worker)].spec);
-            let ceiling = self.ceiling;
+            let (ceiling, read_only) = (self.ceiling, self.steps.read_only());
             let spec = &mut self.slots[index(worker)].spec;
-            spec.families = Self::capped_families(spec.toolset, ceiling, strip);
+            spec.families = Self::capped_families(spec.toolset, ceiling, (strip, read_only));
             (!strip && spec.toolset.families().contains(Family::Write) && !spec.writes())
                 .then(|| WRITE_OFF.to_owned())
         };

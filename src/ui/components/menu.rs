@@ -1810,7 +1810,10 @@ mod tests {
         // #973: the git rows and the GitHub row carry a line of their own.
         let own = [
             ("Git", "Reads status, diff, log; workers get it too"),
-            ("Git write", "Can change files; workers may delete branches"),
+            (
+                "Git write",
+                "Changes files; workers may commit, delete branches",
+            ),
             (
                 "GitHub",
                 "Reads issues and PRs in chat only; locks auto-run",

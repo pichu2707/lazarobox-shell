@@ -728,8 +728,15 @@ impl App {
             ApprovalAsk::DriveGrant { folder } => Some(drive_grant_prompt(folder, armed)),
             // The paths were made one clean line when asked, and the host
             // refused an add whose paths would not show whole.
-            ApprovalAsk::GitAdd { paths, files } => Some(ApprovalPrompt {
-                target: "stage files in your repository's index".to_owned(),
+            ApprovalAsk::GitAdd {
+                paths,
+                files,
+                worker,
+            } => Some(ApprovalPrompt {
+                target: worker_target(
+                    worker.as_ref().map(|(_, label)| label.as_str()),
+                    "stage files in your repository's index",
+                ),
                 command: match files {
                     Some(n) => format!(
                         "git add {paths} ({n} file{})",

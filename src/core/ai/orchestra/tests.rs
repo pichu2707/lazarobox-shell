@@ -765,8 +765,12 @@ fn a_refused_retry_reports_zero_elapsed_time() {
 fn each_toolset_maps_to_its_families() {
     use crate::core::ai::tools::registry::{Family, FamilySet};
     let read = FamilySet::EMPTY.with(Family::Read);
-    // Every worker reads git (#973) and may delete a merged branch (#979).
-    let worker = read.with(Family::Git).with(Family::GitBranch);
+    // Every worker reads git (#973), may delete a merged branch (#979) and
+    // may add and commit (#986).
+    let worker = read
+        .with(Family::Git)
+        .with(Family::GitBranch)
+        .with(Family::GitStage);
     assert_eq!(Toolset::ReadOnly.families(), worker);
     // The reads, the write family (S7) and Exec (W6), nothing else.
     assert_eq!(

@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::{Arc, atomic::Ordering};
 
 use super::{BatchReview, DocLine, LineKind, NEXT_DOC, ReviewDoc, push};
-use crate::core::ai::tools::diff::escape;
+use crate::core::ai::{orchestra::WorkerKey, tools::diff::escape};
 
 /// Said in the review: the commit is made unsigned, whatever the repo asks.
 pub const SIGNING_NOTICE: &str = "signing disabled for this commit";
@@ -35,6 +35,27 @@ impl CommitReview {
     /// `hooks` is the notice about a `core.hooksPath` set elsewhere; `running`
     /// names the hooks the commit will run (none: the review says so).
     pub fn new(message: &str, hooks: Option<&str>, running: &[&str], diff: &[u8]) -> Self {
+        Self::build(message, hooks, running, diff, None)
+    }
+
+    /// The review of a commit a worker asks for (#986): headed by the
+    /// worker's `label`, and listing every file of the index (`files`), so the
+    /// user sees a file another worker staged.
+    pub fn by_worker(
+        (message, hooks, running, diff): (&str, Option<&str>, &[&str], &[u8]),
+        files: &[String],
+        (worker, label): (WorkerKey, String),
+    ) -> Self {
+        Self::build(message, hooks, running, diff, Some((files, label, worker)))
+    }
+
+    fn build(
+        message: &str,
+        hooks: Option<&str>,
+        running: &[&str],
+        diff: &[u8],
+        by: Option<(&[String], String, WorkerKey)>,
+    ) -> Self {
         let mut doc = ReviewDoc {
             id: NEXT_DOC.fetch_add(1, Ordering::Relaxed),
             files: 0,
@@ -55,6 +76,9 @@ impl CommitReview {
             let line = format!("hooks that will run: {}", running.join(", "));
             push(&mut body, LineKind::Warning, line);
         }
+        if let Some((files, ..)) = &by {
+            push(&mut body, LineKind::Warning, staged_line(files));
+        }
         push(&mut body, LineKind::File, "commit message".to_owned());
         for line in message.lines() {
             push(&mut body, LineKind::Context, format!(" {}", escape(line)));
@@ -64,8 +88,12 @@ impl CommitReview {
         let summary = format!("{} file{s}, +{} -{}", doc.files, doc.added, doc.removed);
         push(&mut doc.lines, LineKind::Summary, summary);
         doc.lines.append(&mut body);
+        let review = match by {
+            Some((_, label, worker)) => BatchReview::labelled(doc, label, worker),
+            None => BatchReview::new(doc),
+        };
         Self {
-            review: Arc::new(BatchReview::new(doc)),
+            review: Arc::new(review),
             staged: diff.to_vec(),
         }
     }
@@ -79,6 +107,14 @@ impl CommitReview {
     pub fn same_staged(&self, diff: &[u8]) -> bool {
         self.staged == diff
     }
+}
+
+/// The row that names every staged file, so a file another worker staged is
+/// never hidden in the diff. The listing is already bounded by the capture
+/// limit of the host, so no name is left out here.
+fn staged_line(files: &[String]) -> String {
+    let shown: Vec<_> = files.iter().map(|f| escape(f)).collect();
+    format!("staged files ({}): {}", files.len(), shown.join(", "))
 }
 
 impl ReviewDoc {
@@ -193,6 +229,46 @@ mod tests {
         }
         assert!(has(&rows(&review), LineKind::Added, "<U+001B>"));
         assert!(has(&rows(&review), LineKind::Context, "<U+001B>"));
+    }
+
+    // #986: a worker's commit is headed by the worker's label, answered to
+    // its session, and names every staged file in one row; a chat's does not.
+    #[test]
+    fn a_workers_review_has_its_label_and_lists_every_staged_file() {
+        let key = WorkerKey::for_test(1, 2);
+        let files = ["a.rs".to_owned(), "other worker.rs".to_owned()];
+        let facts = ("m", None, &[][..], DIFF.as_bytes());
+        let review = CommitReview::by_worker(facts, &files, (key, "code ollama>x".into()));
+        assert_eq!(review.review().label(), Some("code ollama>x"));
+        assert_eq!(review.review().worker(), Some(key));
+        let listed = rows(&review);
+        assert_eq!(listed[0].0, LineKind::Summary);
+        assert!(has(
+            &listed,
+            LineKind::Warning,
+            "staged files (2): a.rs, other worker.rs"
+        ));
+        assert!(review.same_staged(DIFF.as_bytes()));
+        let own = CommitReview::new("m", None, &[], DIFF.as_bytes());
+        assert_eq!((own.review().label(), own.review().worker()), (None, None));
+        assert!(!has(&rows(&own), LineKind::Warning, "staged files"));
+    }
+
+    // The list names every staged file, however many (the index listing is
+    // already bounded by the capture limit), and a control character in a
+    // name is escaped like any other row.
+    #[test]
+    fn the_list_of_staged_files_is_whole_and_escaped() {
+        let key = WorkerKey::for_test(1, 2);
+        let mut files: Vec<String> = (0..300).map(|n| format!("f{n}.rs")).collect();
+        files[0] = "bad\u{1b}[2J.rs".into();
+        let facts = ("m", None, &[][..], DIFF.as_bytes());
+        let review = CommitReview::by_worker(facts, &files, (key, "l".into()));
+        let rows = rows(&review);
+        assert!(has(&rows, LineKind::Warning, "staged files (300): "));
+        assert!(has(&rows, LineKind::Warning, "f299.rs"));
+        assert!(rows.iter().all(|(_, t)| !t.contains("more")));
+        assert!(rows.iter().all(|(_, t)| !t.chars().any(char::is_control)));
     }
 
     #[test]

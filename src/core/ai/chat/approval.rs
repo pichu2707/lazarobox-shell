@@ -220,9 +220,15 @@ pub enum ApprovalAsk {
     MemoryNote(MemoryNote),
     /// Stage `paths` in the index (one clean line, as the user will read it).
     /// `files` is how many files a dry run says would be staged; the host
-    /// fills it in, [`ask_for`] leaves it `None`. Never routed by the
-    /// approval mode: every mode asks.
-    GitAdd { paths: String, files: Option<usize> },
+    /// fills it in, [`ask_for`] leaves it `None`. `worker` is the worker that
+    /// asks and its label, as for [`ApprovalAsk::Exec`] (`None` for a chat).
+    /// Never routed by the approval mode: every mode asks, and a worker's add
+    /// is never answered by anything but the user's own `y` (#986).
+    GitAdd {
+        paths: String,
+        files: Option<usize>,
+        worker: Option<(WorkerKey, String)>,
+    },
     /// Write `name` and `email` as the repository's own `user.name` and
     /// `user.email`. Both passed `Identity::new` (one clean line each) before
     /// the ask. Never routed by the approval mode: every mode asks.
@@ -255,7 +261,9 @@ pub enum ApprovalAsk {
     },
     /// Record the index as a commit. The user reads the message, the signing
     /// notice and the whole staged diff in the review view; it is never routed
-    /// by the approval mode, so no mode approves it.
+    /// by the approval mode, so no mode approves it. A worker's (#986) is
+    /// headed by the worker's label and lists every staged file; the answer
+    /// goes to that worker's session.
     Commit(Arc<CommitReview>),
     /// Write a proposed batch of files. The user reads it in the review view;
     /// it is never routed by the approval mode, so no mode approves it.
@@ -368,18 +376,28 @@ impl ApprovalAsk {
             | Self::Consent { .. }
             | Self::JudgeConsent { .. }
             | Self::Limit { .. } => true,
-            Self::Exec { worker, .. } | Self::GitBranchDelete { worker, .. } => worker.is_some(),
+            Self::Exec { worker, .. }
+            | Self::GitBranchDelete { worker, .. }
+            | Self::GitAdd { worker, .. } => worker.is_some(),
             Self::Batch(review) => review.label().is_some(),
+            Self::Commit(commit) => commit.review().label().is_some(),
             _ => false,
         }
     }
 
     /// Whether the ask has its own view or facts the user must see: the
-    /// agent overview never answers it.
+    /// agent overview never answers it. A worker's git write (add, commit,
+    /// branch delete) is answered in its chat only (#986).
     pub fn needs_full_view(&self) -> bool {
         matches!(
             self,
-            Self::Batch(_)
+            Self::GitAdd {
+                worker: Some(_),
+                ..
+            } | Self::GitBranchDelete {
+                worker: Some(_),
+                ..
+            } | Self::Batch(_)
                 | Self::Commit(_)
                 | Self::Screen { .. }
                 | Self::Folder { .. }
@@ -399,10 +417,11 @@ impl ApprovalAsk {
             | Self::Consent { worker, .. }
             | Self::JudgeConsent { worker, .. }
             | Self::Limit { worker, .. } => Some(*worker),
-            Self::Exec { worker, .. } | Self::GitBranchDelete { worker, .. } => {
-                worker.as_ref().map(|(key, _)| *key)
-            }
+            Self::Exec { worker, .. }
+            | Self::GitBranchDelete { worker, .. }
+            | Self::GitAdd { worker, .. } => worker.as_ref().map(|(key, _)| *key),
             Self::Batch(review) => review.worker(),
+            Self::Commit(commit) => commit.review().worker(),
             _ => None,
         }
     }
@@ -491,6 +510,7 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         Call::GitAdd { paths } => Some(ApprovalAsk::GitAdd {
             paths: flat(&joined_paths(paths), GIT_ADD_SHOWN).0,
             files: None,
+            worker: None,
         }),
         // The identity changes the repo's config: it always asks. The host
         // refused a name or email that is not one clean line before this.
@@ -3140,7 +3160,8 @@ mod tests {
                 ask_for(&add, locality),
                 Some(ApprovalAsk::GitAdd {
                     paths: "src/a.rs 'my notes.md'".into(),
-                    files: None
+                    files: None,
+                    worker: None,
                 })
             );
         }
@@ -3181,6 +3202,69 @@ mod tests {
             message: "m".into(),
         };
         assert_eq!(ask_for(&commit, Locality::Cloud), None);
+    }
+
+    // #986: a worker's add and commit asks belong to the worker's session and
+    // queue as worker asks; no approval mode answers them, however the chat
+    // is set, so only the user's own `y` can. A chat's own ask names no worker.
+    #[test]
+    fn a_workers_add_and_commit_asks_are_answered_by_no_mode_and_go_to_its_session() {
+        use crate::core::ai::orchestra::WorkerKey;
+        let key = WorkerKey::for_test(1, 2);
+        let who = || Some((key, "review ollama>llama3:8b".to_owned()));
+        let add = ApprovalAsk::GitAdd {
+            paths: "a.txt".into(),
+            files: Some(1),
+            worker: who(),
+        };
+        let diff = b"diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-a\n+b\n";
+        let facts = ("m", None, &[][..], &diff[..]);
+        let by = CommitReview::by_worker(facts, &["a.txt".to_owned()], (key, who().unwrap().1));
+        let commit = ApprovalAsk::Commit(Arc::new(by));
+        for ask in [add, commit] {
+            assert_eq!(ask.worker(), Some(key), "{ask:?}");
+            assert!(ask.is_worker(), "{ask:?}");
+            for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
+                for blocked in [false, true] {
+                    assert_eq!(answers_itself(&ask, mode, blocked, &[]), None, "{ask:?}");
+                }
+                assert_eq!(
+                    route(&ask, Origin::Tool, mode, FREE),
+                    Route::Prompt(None),
+                    "{ask:?}"
+                );
+            }
+        }
+        let own = ApprovalAsk::GitAdd {
+            paths: "a.txt".into(),
+            files: Some(1),
+            worker: None,
+        };
+        let plain = ApprovalAsk::Commit(Arc::new(CommitReview::new("m", None, &[], diff)));
+        for ask in [own, plain] {
+            assert_eq!((ask.worker(), ask.is_worker()), (None, false), "{ask:?}");
+        }
+    }
+
+    // #986: a worker's git writes are answered in their chat, never from the
+    // agent overview or a tile; a chat's own add and delete keep their prompt.
+    #[test]
+    fn a_workers_git_writes_need_the_full_view_and_a_chats_do_not() {
+        use crate::core::ai::orchestra::WorkerKey;
+        let who = || Some((WorkerKey::for_test(1, 2), "l".to_owned()));
+        let add = |worker| ApprovalAsk::GitAdd {
+            paths: "a".into(),
+            files: Some(1),
+            worker,
+        };
+        let delete = |worker| ApprovalAsk::GitBranchDelete {
+            branch: "b".into(),
+            commit: "c".into(),
+            unmerged: None,
+            worker,
+        };
+        assert!(add(who()).needs_full_view() && delete(who()).needs_full_view());
+        assert!(!add(None).needs_full_view() && !delete(None).needs_full_view());
     }
 
     #[test]

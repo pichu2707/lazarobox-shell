@@ -251,6 +251,7 @@ async fn level_one_runs_one_read_only_judge_and_says_what_it_did() {
             .families()
             .without(Family::Git)
             .without(Family::GitBranch)
+            .without(Family::GitStage)
     );
     assert_eq!(judges[0].system, judge_builtin(Profile::Programmer));
     assert!(user_of(&judges[0]).contains("<untrusted"), "wrapped");

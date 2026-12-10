@@ -1205,6 +1205,8 @@ async fn a_worker_session_offers_its_toolset_and_refuses_orchestration() {
             "git_status",
             "git_diff",
             "git_log",
+            "git_add",
+            "git_commit",
             "git_branch_delete"
         ]
     );
@@ -1394,6 +1396,8 @@ async fn a_worker_session_ignores_a_populated_external_slot() {
             "git_status",
             "git_diff",
             "git_log",
+            "git_add",
+            "git_commit",
             "git_branch_delete"
         ]
     );

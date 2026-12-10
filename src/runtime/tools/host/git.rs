@@ -25,6 +25,7 @@ use crate::{
             review::CommitReview,
         },
         memory::redact::redact,
+        orchestra::WorkerKey,
         toolchain::{SYSTEM_RX, env::scrub},
         tools::{
             Call, ToolError,
@@ -79,6 +80,49 @@ const KEPT: &str = "the branch was kept";
 const FORCE_HINT: &str = "if the user wants it gone anyway, call again with force true: the user is asked in a separate question";
 const IDENTITY_NOT_CONFIRMED: &str =
     "the commit identity could not be confirmed after the write; check .git/config";
+
+/// The worker that raised the call and its label, `None` for a chat.
+fn worker_of(scope: &TurnScope) -> Option<(WorkerKey, String)> {
+    let worker = scope.read_scope.as_ref()?;
+    Some((worker.key(), worker.ask_label()))
+}
+
+/// `FAILED` with git's own reason (its first `error:` or `fatal:` line), or
+/// `empty` when git said nothing.
+fn failed_with(raw: &str, empty: &str) -> String {
+    match pure::reason_line(raw) {
+        reason if reason.is_empty() => empty.to_owned(),
+        reason => format!("{FAILED}: {}", short_paths(&reason)),
+    }
+}
+
+/// `line` with every quoted absolute path cut to `...` and its last name, so
+/// the reason of a lock (`'/long/path/.git/index.lock'`) still fits one row.
+pub(super) fn short_paths(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("'/") {
+        out.push_str(&rest[..=start]);
+        let tail = &rest[start + 1..];
+        let Some(end) = tail.find('\'') else {
+            rest = tail;
+            break;
+        };
+        let name = tail[..end].rsplit('/').next().unwrap_or_default();
+        out.push_str(&format!("\u{2026}/{name}"));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The result of a git run that failed: git's reason, then its words as data.
+/// Nothing is retried.
+fn git_failed(raw: &str, nonce: &str) -> (Outcome, ToolStatus, String) {
+    let reason = failed_with(raw, FAILED);
+    let text = format!("{reason}\n{}", label::wrap(nonce, raw));
+    ended(ToolStatus::Error, text, &reason)
+}
 
 /// An opened repository: the run context and what the preflight found.
 struct Opened {
@@ -145,16 +189,20 @@ pub(super) async fn plan(
         _ => {}
     }
     ready(host, scope).await?;
-    let planned = match call {
+    match call {
         Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
-        Call::GitCommit { message } => plan_commit(host, scope, message).await.map(Some),
-        Call::GitCommitReauthor => plan_reauthor(host, scope).await.map(Some),
-        Call::GitBranchDelete { branch, force } => {
-            plan_branch(host, scope, branch, *force).await.map(Some)
-        }
+        Call::GitCommit { message } => (plan_commit(host, scope, message).await)
+            .map(Some)
+            .map_err(String::from),
+        Call::GitCommitReauthor => plan_reauthor(host, scope)
+            .await
+            .map(Some)
+            .map_err(String::from),
+        Call::GitBranchDelete { branch, force } => (plan_branch(host, scope, branch, *force).await)
+            .map(Some)
+            .map_err(String::from),
         _ => Ok(None),
-    };
-    Ok(planned?)
+    }
 }
 
 /// The ask of an add: the paths as the prompt shows them whole, and how many
@@ -163,7 +211,7 @@ async fn plan_add(
     host: &ToolHost,
     scope: &TurnScope,
     paths: &[String],
-) -> Result<ApprovalAsk, &'static str> {
+) -> Result<ApprovalAsk, String> {
     let shown = add_line(paths).ok_or(TOO_MANY_PATHS)?;
     let opened = open(host, scope).await?;
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -171,29 +219,34 @@ async fn plan_add(
     let ran = exec(&opened, dry, true).await?;
     let files = match runtime::status_output(&ran.done) {
         Output::Text(raw) => raw.lines().filter(|l| !l.is_empty()).count(),
-        Output::Truncated => return Err(TOO_LARGE),
-        Output::Failed => return Err(NO_MATCH),
+        Output::Truncated => return Err(TOO_LARGE.to_owned()),
+        // Git's own words say why: a path that matches nothing, or a lock.
+        Output::Failed => return Err(failed_with(&ran.done.capture.text(), NO_MATCH)),
     };
     if files == 0 {
-        return Err(NO_MATCH);
+        return Err(NO_MATCH.to_owned());
     }
     Ok(ApprovalAsk::GitAdd {
         paths: shown,
         files: Some(files),
+        worker: worker_of(scope),
     })
 }
 
-/// The staged diff, once the index passed every check (something is staged,
-/// no secret path, nothing cut).
-async fn staged_diff(opened: &Opened) -> Result<Vec<u8>, &'static str> {
+/// The staged files and the staged diff, once the index passed every check
+/// (something is staged, no secret path, nothing cut).
+async fn staged_diff(opened: &Opened) -> Result<(Vec<String>, Vec<u8>), &'static str> {
     let names = exec(opened, pure::index_names_argv(&opened.repo.dir), true).await?;
-    match runtime::status_output(&names.done) {
+    let files = match runtime::status_output(&names.done) {
         Output::Text(raw) if raw.is_empty() => return Err(NOTHING_STAGED),
         Output::Text(raw) if pure::staged_has_secret(&raw) => return Err(SECRET_STAGED),
-        Output::Text(_) => {}
+        Output::Text(raw) => (raw.split('\0'))
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect(),
         Output::Truncated => return Err(STAGE_TOO_LARGE),
         Output::Failed => return Err(FAILED),
-    }
+    };
     let diff = exec(opened, pure::review_diff_argv(&opened.repo.dir), true).await?;
     let ended = &diff.done.ended;
     if ended.exit != Some(0) || ended.timed_out {
@@ -202,7 +255,7 @@ async fn staged_diff(opened: &Opened) -> Result<Vec<u8>, &'static str> {
     if diff.done.capture.truncated() {
         return Err(STAGE_TOO_LARGE);
     }
-    Ok(diff.done.capture.bytes())
+    Ok((files, diff.done.capture.bytes()))
 }
 
 /// The ask of a commit: the message, the signing notice and the whole staged
@@ -214,18 +267,20 @@ async fn plan_commit(
 ) -> Result<ApprovalAsk, &'static str> {
     let opened = open(host, scope).await?;
     opened.repo.identity.clone().map_err(GitError::reason)?;
-    let diff = staged_diff(&opened).await?;
+    let (files, diff) = staged_diff(&opened).await?;
     let hooks = pure::hooks_notice(&opened.repo.dir, &opened.repo.configured_hooks);
     let hooks_dir = opened.repo.dir.hooks();
     let running = tokio::task::spawn_blocking(move || running_hooks(&hooks_dir))
         .await
         .map_err(|_| COULD_NOT)?;
-    Ok(ApprovalAsk::Commit(Arc::new(CommitReview::new(
-        message,
-        hooks.as_deref(),
-        &running,
-        &diff,
-    ))))
+    let facts = (message, hooks.as_deref(), &running[..], &diff[..]);
+    // A worker's names the worker and lists every staged file, so a file
+    // another worker staged is in front of the user (#986).
+    let review = match worker_of(scope) {
+        Some(who) => CommitReview::by_worker(facts, &files, who),
+        None => CommitReview::new(message, hooks.as_deref(), &running, &diff),
+    };
+    Ok(ApprovalAsk::Commit(Arc::new(review)))
 }
 
 /// The commit hooks that exist and are executable in the pinned hooks folder.
@@ -247,6 +302,12 @@ pub(super) async fn run(
     // Without a nonce the output cannot be wrapped, so nothing may start.
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
+    };
+    // An add or a commit holds the lock from here: a commit's recheck of the
+    // index and its `git commit` never interleave with an add (#986).
+    let _writing = match call {
+        Call::GitAdd { .. } | Call::GitCommit { .. } => Some(host.git_write.lock().await),
+        _ => None,
     };
     if let Err(why) = ready(host, scope).await {
         return fail(&why);
@@ -277,13 +338,24 @@ async fn add(
     let ran = exec(&opened, argv, false).await?;
     let ended = &ran.done.ended;
     let ok = ended.exit == Some(0) && !ended.timed_out;
-    let text = if ok { "staged" } else { FAILED };
-    let result = if ok {
-        (ToolStatus::Ok, "git add")
-    } else {
-        (ToolStatus::Error, FAILED)
-    };
-    Ok(finish(&opened, ran.changes, result, text.to_owned(), nonce))
+    if ok {
+        let result = (ToolStatus::Ok, "git add");
+        return Ok(finish(
+            &opened,
+            ran.changes,
+            result,
+            "staged".to_owned(),
+            nonce,
+        ));
+    }
+    let (outcome, status, summary) = git_failed(&ran.done.capture.text(), nonce);
+    Ok(finish(
+        &opened,
+        ran.changes,
+        (status, &summary),
+        outcome.text,
+        nonce,
+    ))
 }
 
 /// The approved identity write: both keys with `git config --local` in the
@@ -644,9 +716,13 @@ async fn commit(
     let who = opened.repo.identity.clone().map_err(GitError::reason)?;
     // The tree is taken BEFORE the byte-for-byte recheck, so an index change
     // between the two cannot become the "reviewed" tree: the recheck sees it.
-    let before = text_of(&opened, pure::write_tree_argv(&opened.repo.dir), false).await;
-    let before = before.ok_or(FAILED)?.trim().to_owned();
-    if !reviewed.same_staged(&staged_diff(&opened).await?) {
+    let tree = exec(&opened, pure::write_tree_argv(&opened.repo.dir), false).await?;
+    let before = match runtime::status_output(&tree.done) {
+        Output::Text(raw) => raw.trim().to_owned(),
+        // Git's words, such as a held index.lock, say why; nothing is retried.
+        _ => return Ok(git_failed(&tree.done.capture.text(), nonce)),
+    };
+    if !reviewed.same_staged(&staged_diff(&opened).await?.1) {
         return Err(STAGED_CHANGED);
     }
     let argv = pure::commit_argv(&opened.repo.dir, &who, message).map_err(GitError::reason)?;
@@ -656,6 +732,7 @@ async fn commit(
     // The output holds the hooks' words: data, wrapped like any other.
     let body = label::wrap(nonce, &ran.done.capture.text());
     if !ok {
+        let reason = failed_with(&ran.done.capture.text(), FAILED);
         let mut text = format!("{FAILED}\n{body}");
         if let Some(note) = index_drift(&opened, &before).await {
             text = format!("{FAILED}: {note}\n{body}");
@@ -663,7 +740,7 @@ async fn commit(
         return Ok(finish(
             &opened,
             ran.changes,
-            (ToolStatus::Error, FAILED),
+            (ToolStatus::Error, &reason),
             text,
             nonce,
         ));

@@ -100,6 +100,7 @@ fn rig_core(
         gh: super::github::Gh::with_bounds(bound, probe_bound),
         drives: Default::default(),
         judge_ask: Default::default(),
+        git_write: Default::default(),
         local_only: Default::default(),
     });
     // Without `gh` on the login PATH git is still found in the system places.

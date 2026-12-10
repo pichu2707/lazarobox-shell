@@ -2305,6 +2305,7 @@ fn a_git_add_prompts_in_every_approval_mode_with_the_paths_and_the_count() {
         let ask = ApprovalAsk::GitAdd {
             paths: "src/a.rs b.rs".into(),
             files: Some(2),
+            worker: None,
         };
         assert_eq!(announce(&mut a, turn, 1, ask.clone()), Vec::new());
         assert_eq!(pending(&a).map(|(ask, _)| ask), Some(ask));
@@ -2315,6 +2316,43 @@ fn a_git_add_prompts_in_every_approval_mode_with_the_paths_and_the_count() {
         );
         assert!(prompt.target.contains("index"), "{mode:?}");
         assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
+    }
+}
+
+// #986: a worker's add names the worker above the paths, in every approval
+// mode, and its `y` is addressed to that worker's session.
+#[test]
+fn a_workers_git_add_names_the_worker_and_its_y_goes_to_its_session() {
+    use crate::core::ai::config::ApprovalMode;
+    let ask = ApprovalAsk::GitAdd {
+        paths: "src/a.rs".into(),
+        files: Some(1),
+        worker: Some((
+            crate::core::ai::orchestra::WorkerKey::for_test(1, 1),
+            "2/3 review ollama>llama3:8b".into(),
+        )),
+    };
+    let chat_prompt = shown(ApprovalAsk::GitAdd {
+        paths: "src/a.rs".into(),
+        files: Some(1),
+        worker: None,
+    });
+    assert_eq!(chat_prompt.target, "stage files in your repository's index");
+    for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
+        let (mut a, turn) = live();
+        super::tool_run::chat_mut(&mut a).set_approval_mode(mode);
+        assert_eq!(announce(&mut a, turn, 1, ask.clone()), Vec::new());
+        assert_eq!(pending(&a).map(|(ask, _)| ask), Some(ask.clone()));
+        let prompt = a.approval_prompt(id2()).unwrap();
+        assert_eq!(
+            prompt.target,
+            "worker 2/3 review ollama>llama3:8b: stage files in your repository's index"
+        );
+        assert_eq!(prompt.command, chat_prompt.command);
+        assert_eq!(
+            a.update(key('y')),
+            vec![worker_decision(turn, 1, Decision::Sent)]
+        );
     }
 }
 

@@ -1121,6 +1121,45 @@ fn a_worker_with_the_branch_delete_hears_how_it_works() {
     }
 }
 
+// #986: a worker with add and commit is told how they work: the user asks
+// every time, the index is shared, nothing is amended, pushed or retried, and
+// the identity, the re-author and GitHub stay chat-only. One without the
+// family still hears that adding and committing are chat-only.
+#[test]
+fn a_worker_with_add_and_commit_hears_how_they_work() {
+    use crate::core::ai::tools::registry::{Family, FamilySet};
+    let reads = FamilySet::EMPTY.with(Family::Read).with(Family::Git);
+    let got = worker_git_note("be brief", reads.with(Family::GitStage));
+    for needle in [
+        "git_add",
+        "git_commit",
+        "asked before every add and every commit",
+        "shared with the other workers",
+        "git_status first",
+        "only the files you changed",
+        "propose it first",
+        "never retry on your own",
+        "Setting the commit author",
+        "GitHub",
+        "chat-only",
+    ] {
+        assert!(got.contains(needle), "{needle}: {got}");
+    }
+    assert!(!got.contains("Adding, committing"), "{got}");
+    assert!(got.is_ascii(), "{got}");
+    for text in [
+        worker_git_note("be brief", reads),
+        worker_git_note("be brief", reads.with(Family::GitBranch)),
+        worker_git_note("x", FamilySet::EMPTY),
+    ] {
+        assert!(!text.contains("git_commit"), "{text}");
+        assert!(text.contains("Adding, committing"), "{text}");
+    }
+    // Without the Git reads there is no git at all, whatever else it holds.
+    let none = worker_git_note("x", FamilySet::EMPTY.with(Family::GitStage));
+    assert!(!none.contains("git_commit"), "{none}");
+}
+
 // #973 (S2): the coordinator never starts a worker for git write or GitHub;
 // it tells the user they run in a chat without ORCH.
 #[test]
@@ -1130,6 +1169,9 @@ fn the_coordinator_never_delegates_git_write_or_github() {
     assert!(got.contains("chat-only"), "{got}");
     assert!(got.contains("never start a worker for them"), "{got}");
     assert!(got.contains("Ctrl+O"), "{got}");
-    // #979: the one git write a worker may do.
-    assert!(got.contains("git_branch_delete"), "{got}");
+    // #979, #986: the git writes a worker may do.
+    for tool in ["git_branch_delete", "git_add", "git_commit"] {
+        assert!(got.contains(tool), "{got}");
+    }
+    assert!(got.contains("identity"), "{got}");
 }
