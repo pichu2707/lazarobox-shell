@@ -180,6 +180,7 @@ const SPAWN_LIBC_ALLOWED: &[&str] = &[
     "setrlimit",
     "rlimit",
     "RLIMIT_FSIZE",
+    "rlim_t",
 ];
 
 /// The git network file: it writes the files of its scratch repo (by hand,

@@ -267,6 +267,7 @@ pub async fn run_jailed(
             timeout: job.timeout,
         },
         Some(report),
+        None,
     )
     .await;
     let done = match started {
@@ -345,12 +346,25 @@ const CHUNK: usize = 16 * 1024;
 /// Starts `run`, reads its output until it ends and reaps it. Dropping the
 /// future kills the whole process group.
 pub async fn spawn_core(run: Run) -> io::Result<Done> {
-    spawn_with(run, None).await
+    spawn_with(run, None, None).await
+}
+
+/// [`spawn_core`] for the network step of remote git (#973), which runs
+/// outside the jail: the program leads a new SESSION (no controlling terminal,
+/// so ssh and git cannot open `/dev/tty` and take the screen; the session
+/// leader is also the group leader, so the group kill works) and no file it
+/// writes may pass `fsize` bytes (a hostile pack cannot fill the disk).
+pub async fn spawn_net(run: Run, fsize: u64) -> io::Result<Done> {
+    spawn_with(run, None, Some(fsize)).await
 }
 
 /// [`spawn_core`], handing the program `status` as descriptor [`STATUS_FD`]
 /// (its number in [`STATUS_FD_VAR`]) for the jail helper to report on.
-async fn spawn_with(run: Run, status: Option<io::PipeWriter>) -> io::Result<Done> {
+async fn spawn_with(
+    run: Run,
+    status: Option<io::PipeWriter>,
+    fsize: Option<u64>,
+) -> io::Result<Done> {
     let started = Instant::now();
     let (reader, writer) = io::pipe()?;
     let mut command = Command::new(&run.program);
@@ -362,8 +376,13 @@ async fn spawn_with(run: Run, status: Option<io::PipeWriter>) -> io::Result<Done
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    match fsize {
+        None => {
+            command.process_group(0);
+        }
+        Some(limit) => new_session_with_cap(&mut command, limit),
+    }
     if let Some(status) = &status {
         command.env(STATUS_FD_VAR, STATUS_FD.to_string());
         crate::runtime::proc::hand_over(&mut command, status.as_raw_fd(), STATUS_FD);
@@ -416,6 +435,24 @@ async fn spawn_with(run: Run, status: Option<io::PipeWriter>) -> io::Result<Done
         capture,
         duration: started.elapsed(),
     })
+}
+
+/// `setsid` and an `RLIMIT_FSIZE` of `limit` bytes in the child, before exec.
+fn new_session_with_cap(command: &mut Command, limit: u64) {
+    let cap = libc::rlimit {
+        rlim_cur: limit as libc::rlim_t,
+        rlim_max: limit as libc::rlim_t,
+    };
+    // SAFETY: the closure only calls `setsid` and `setrlimit`, which are
+    // async-signal-safe, and reads `cap`, which is plain data.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 || libc::setrlimit(libc::RLIMIT_FSIZE, &cap) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 /// What [`spawn_capped`] read. `over` says stdout went past its cap: the group
