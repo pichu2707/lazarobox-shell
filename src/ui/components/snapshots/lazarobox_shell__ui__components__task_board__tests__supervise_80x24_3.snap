@@ -3,14 +3,14 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 3 agents · 2 live · 1 waiting
-#2 doing ⎇ Move the cache…┌ ⠋ running  Fix login redirect loop ─ claude · opus ┐
+#2 doing ⎇ Move the cache…┌ ⠋ running  t1 p1 · Fix login redir…  claude · opus ┐
   no live agent           │I will read auth.rs first.                          │
 #4 review ⎇ Review the pa…│⎿ read_file src/auth.rs                             │
   no live agent           │  ok: 212 lines                                     │
 #1 todo Fix login redirec…│Found it: the cookie is set twice.                  │
   no live agent           │running 1m12s                                       │
 #3 done Write the release…└────────────────────────────────────────────────────┘
-  no live agent           ┏ ! waiting  Add retry to the sync j…  claude · opus ┓
+  no live agent           ┏ ! waiting  t1 p2 · Add retry to th…  claude · opus ┓
                           ┃› add a retry with backoff                          ┃
                           ┃⎿ run_shell cargo test                              ┃
                           ┃                                                    ┃

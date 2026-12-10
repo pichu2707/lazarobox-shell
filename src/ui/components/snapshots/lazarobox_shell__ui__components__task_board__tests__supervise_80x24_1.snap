@@ -3,7 +3,7 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 1 agents · 1 live
-#2 doing ⎇ Move the cache…┌ ⠋ running  Fix login redirect loop ─ claude · opus ┐
+#2 doing ⎇ Move the cache…┌ ⠋ running  t1 p1 · Fix login redir…  claude · opus ┐
   no live agent           │› fix the redirect loop in auth                     │
 #4 review ⎇ Review the pa…│I will read auth.rs first.                          │
   no live agent           │⎿ read_file src/auth.rs                             │
