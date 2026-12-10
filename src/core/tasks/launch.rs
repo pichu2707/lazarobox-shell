@@ -8,13 +8,21 @@ use std::{
 };
 
 use super::{
-    TaskId,
+    Task, TaskId,
     cleanup::{Clean, Done, Verdict},
     merge::Found,
     result::ResultFacts,
     slug,
 };
-use crate::core::{layout::PaneId, pane::PaneSize, pty::SpawnSpec};
+use crate::core::{
+    ai::loadout::{
+        LoadoutRef, Saved,
+        view::{NOT_APPLIED, summary},
+    },
+    layout::PaneId,
+    pane::PaneSize,
+    pty::SpawnSpec,
+};
 
 /// Why a worktree cannot be created.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -369,11 +377,73 @@ pub fn launch_notice(program: &str, loadout: bool) -> String {
     )
 }
 
+/// The loadout a launch from the picker takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kit {
+    /// No narrowing, whatever the task holds.
+    None,
+    /// The loadout the task holds.
+    Saved,
+}
+
+/// What the picker has chosen: the row and the loadout.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Choice {
+    pub at: usize,
+    pub kit: Kit,
+}
+
+impl Choice {
+    /// The picker as it opens: the chat, with the task's saved loadout when it
+    /// has one.
+    pub fn first(has_saved: bool) -> Choice {
+        let kit = if has_saved { Kit::Saved } else { Kit::None };
+        Choice { at: 0, kit }
+    }
+
+    /// The choice after `p`: the next loadout, back to `none` after the last.
+    pub fn cycled(self, has_saved: bool) -> Choice {
+        let kit = match self.kit {
+            Kit::Saved => Kit::None,
+            Kit::None if has_saved => Kit::Saved,
+            Kit::None => Kit::None,
+        };
+        Choice { kit, ..self }
+    }
+}
+
+/// The part of the picker line that tells the loadout: `p: saved · read, search`
+/// while the chat is highlighted, the not-applied notice on a terminal agent
+/// of a task with a loadout, nothing otherwise.
+pub fn pick_segment(task: Option<&Task>, choice: Choice) -> String {
+    let saved = task.and_then(|t| t.loadout.as_ref());
+    if choice.at > 0 {
+        return saved.map_or_else(String::new, |_| NOT_APPLIED.to_owned());
+    }
+    match (choice.kit, saved) {
+        (Kit::Saved, Some(Saved::Ref(LoadoutRef::Inline(l)))) => {
+            format!("p: saved \u{b7} {}", summary(l))
+        }
+        (Kit::Saved, Some(Saved::Ref(LoadoutRef::Named(name)))) => {
+            format!("p: saved \u{b7} {name}")
+        }
+        (Kit::Saved, Some(Saved::Unreadable(_))) => "p: saved \u{2717}".to_owned(),
+        _ => "p: none".to_owned(),
+    }
+}
+
 /// The picker line of task `id` in `width` columns: the chat, then each
 /// terminal agent, the highlighted one in brackets, the ones not on the PATH
 /// marked. The options shown are a window around the highlighted one, with
 /// `…` on each side that is cut.
-pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> String {
+pub fn pick_line(
+    id: TaskId,
+    choice: Choice,
+    found: &[String],
+    width: usize,
+    segment: &str,
+) -> String {
+    let at = choice.at;
     let names = ["chat"].into_iter().chain(TERMINAL_AGENTS);
     let items: Vec<String> = names
         .enumerate()
@@ -389,6 +459,15 @@ pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> Strin
         .collect();
     let head = format!("agent for #{}: ", id.0);
     let room = width.saturating_sub(head.chars().count());
+    // The loadout segment comes last and is cut with `…` before the picked
+    // option is: the options and the notice give way to it.
+    let shown = items[at.min(items.len() - 1)].chars().count();
+    let seg_room = room.saturating_sub(shown + 5);
+    let segment = cut_with_ellipsis(segment, seg_room);
+    let room = match segment.is_empty() {
+        true => room,
+        false => room.saturating_sub(segment.chars().count() + 3),
+    };
     let text = |lo: usize, hi: usize| {
         let left = if lo > 0 { "\u{2026} " } else { "" };
         let right = if hi + 1 < items.len() {
@@ -422,7 +501,22 @@ pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> Strin
         };
         format!(" \u{b7} {cut}")
     });
-    head + &options + &notice.unwrap_or_default()
+    let tail = if segment.is_empty() {
+        String::new()
+    } else {
+        format!(" \u{b7} {segment}")
+    };
+    head + &options + &notice.unwrap_or_default() + &tail
+}
+
+/// `text` cut to `max` characters, the last one `…` when it was cut.
+fn cut_with_ellipsis(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_owned()
+    } else {
+        let kept = text.chars().take(max.saturating_sub(1));
+        kept.chain(max.checked_sub(1).map(|_| '\u{2026}')).collect()
+    }
 }
 
 /// Whether the worktree `path` recorded for task `id` is still where this
@@ -555,13 +649,13 @@ mod tests {
         let found = ["claude".to_owned()];
         for width in [24, 40, 80] {
             for at in 0..5 {
-                let line = pick_line(TaskId(123), at, &found, width);
+                let line = pick_line(TaskId(123), self::tests::at(at), &found, width, "");
                 let name = ["chat", "claude", "codex", "gemini", "opencode"][at];
                 assert!(line.contains(&format!("[{name}")), "{line}");
                 assert!(line.chars().count() <= width.max(30), "{width}: {line}");
             }
         }
-        assert!(pick_line(TaskId(1), 2, &found, 80).contains("codex \u{2717}]"));
+        assert!(pick_line(TaskId(1), at(2), &found, 80, "").contains("codex \u{2717}]"));
     }
 
     #[test]
@@ -597,12 +691,16 @@ mod tests {
         assert_eq!(end_of(None, true), End::Cancelled);
     }
 
+    pub(super) fn at(at: usize) -> Choice {
+        Choice { at, kit: Kit::None }
+    }
+
     #[test]
     fn the_picker_names_the_missing_protection_of_a_terminal_agent() {
         let found = ["claude".to_owned()];
-        assert!(!pick_line(TaskId(1), 0, &found, 80).contains("masked"));
+        assert!(!pick_line(TaskId(1), at(0), &found, 80, "").contains("masked"));
         for width in [80, 60, 40] {
-            let line = pick_line(TaskId(1), 1, &found, width);
+            let line = pick_line(TaskId(1), at(1), &found, width, "");
             assert!(line.contains("[claude]"), "{line}");
             assert!(
                 line.contains("masked") || line.ends_with('\u{2026}'),
@@ -610,7 +708,155 @@ mod tests {
             );
             assert!(line.chars().count() <= width, "{width}: {line}");
         }
-        let line = pick_line(TaskId(12), 2, &found, 80);
+        let line = pick_line(TaskId(12), at(2), &found, 80, "");
         assert!(line.contains(PICK_NOTICE), "{line}");
+    }
+
+    fn task_with(loadout: Option<serde_json::Value>) -> Task {
+        let mut task = Task::new(TaskId(1), "a", 1).unwrap();
+        task.loadout = loadout.map(|v| crate::core::ai::loadout::parse::decode(&v));
+        task
+    }
+
+    fn inline() -> Task {
+        task_with(Some(serde_json::json!({
+            "families": ["read", "search"], "connectors": ["gsc"], "context": ["a.md", "b.md"]
+        })))
+    }
+
+    // Spec (the picker's loadout choice): `saved` first, then `none`.
+    #[test]
+    fn p_cycles_none_saved_kits() {
+        let first = Choice::first(true);
+        assert_eq!(first.kit, Kit::Saved);
+        assert_eq!(first.cycled(true).kit, Kit::None);
+        assert_eq!(first.cycled(true).cycled(true).kit, Kit::Saved);
+        let bare = Choice::first(false);
+        assert_eq!((bare.kit, bare.cycled(false).kit), (Kit::None, Kit::None));
+        // The row does not move.
+        let row = Choice {
+            at: 2,
+            kit: Kit::Saved,
+        };
+        assert_eq!(row.cycled(true).at, 2);
+    }
+
+    #[test]
+    fn segment_text_ro_connector_files() {
+        let saved = Choice {
+            at: 0,
+            kit: Kit::Saved,
+        };
+        assert_eq!(
+            pick_segment(Some(&inline()), saved),
+            "p: saved \u{b7} read, search \u{b7} 1 connector \u{b7} 2 files"
+        );
+        let none = Choice {
+            at: 0,
+            kit: Kit::None,
+        };
+        assert_eq!(pick_segment(Some(&inline()), none), "p: none");
+        assert_eq!(pick_segment(Some(&task_with(None)), none), "p: none");
+        let named = task_with(Some(serde_json::json!("reviewer")));
+        assert_eq!(
+            pick_segment(Some(&named), saved),
+            "p: saved \u{b7} reviewer"
+        );
+    }
+
+    #[test]
+    fn missing_or_unreadable_shows_x() {
+        let bad = task_with(Some(serde_json::json!({"family": ["read"]})));
+        let saved = Choice {
+            at: 0,
+            kit: Kit::Saved,
+        };
+        assert_eq!(pick_segment(Some(&bad), saved), "p: saved \u{2717}");
+    }
+
+    // Spec (terminal agents are not narrowed): the notice shows for a task
+    // with a loadout, and not for one without.
+    #[test]
+    fn terminal_row_says_not_applied_only_with_a_loadout() {
+        let row = Choice {
+            at: 1,
+            kit: Kit::Saved,
+        };
+        assert_eq!(
+            pick_segment(Some(&inline()), row),
+            crate::core::ai::loadout::view::NOT_APPLIED
+        );
+        let none = Choice {
+            at: 1,
+            kit: Kit::None,
+        };
+        assert_eq!(pick_segment(Some(&task_with(None)), none), "");
+        // A task with a loadout says it even when `none` is chosen.
+        assert_eq!(
+            pick_segment(Some(&inline()), none),
+            crate::core::ai::loadout::view::NOT_APPLIED
+        );
+    }
+
+    // Spec: the segment is cut with an ellipsis and never dropped, and the
+    // highlighted option stays.
+    #[test]
+    fn segment_cut_order_keeps_p() {
+        let found = ["claude".to_owned()];
+        let seg = pick_segment(
+            Some(&inline()),
+            Choice {
+                at: 0,
+                kit: Kit::Saved,
+            },
+        );
+        let wide = pick_line(
+            TaskId(1),
+            Choice {
+                at: 0,
+                kit: Kit::Saved,
+            },
+            &found,
+            120,
+            &seg,
+        );
+        assert!(wide.ends_with(&seg), "{wide}");
+        for width in [80, 60, 40, 30] {
+            let line = pick_line(
+                TaskId(1),
+                Choice {
+                    at: 0,
+                    kit: Kit::Saved,
+                },
+                &found,
+                width,
+                &seg,
+            );
+            assert!(line.chars().count() <= width, "{width}: {line}");
+            assert!(
+                line.contains("[chat]") && line.contains("p:"),
+                "{width}: {line}"
+            );
+        }
+        let narrow = pick_line(
+            TaskId(1),
+            Choice {
+                at: 0,
+                kit: Kit::Saved,
+            },
+            &found,
+            40,
+            &seg,
+        );
+        assert!(narrow.ends_with('\u{2026}'), "{narrow}");
+        // On a terminal row the notice survives, cut when it must be.
+        let note = crate::core::ai::loadout::view::NOT_APPLIED;
+        let row = Choice {
+            at: 1,
+            kit: Kit::None,
+        };
+        let line = pick_line(TaskId(1), row, &found, 80, note);
+        assert!(line.contains("loadout not applied"), "{line}");
+        assert!(line.chars().count() <= 80);
     }
 }

@@ -143,7 +143,13 @@ impl<'a> TaskBoard<'a> {
             chip = chip.add_modifier(Modifier::BOLD);
         }
         let frame = self.app.anim_frame();
-        let label = format!(" {} {}", glyph(tile.chip, frame), tile.chip.label());
+        let mut label = format!(" {} {}", glyph(tile.chip, frame), tile.chip.label());
+        // The loadout follows the state when there is room for it and a title.
+        if let Some(loadout) = tile.loadout.as_deref()
+            && room >= text_width(&label) + text_width(loadout) + 3 + 24
+        {
+            label.push_str(&format!(" \u{b7} {loadout}"));
+        }
         let chip_w = text_width(&label).min(room);
         buf.set_stringn(x, y, &label, room, chip);
         let left = room - chip_w;
@@ -900,6 +906,7 @@ mod tests {
 
     fn mk(n: u32, chip: Chip, status: &str) -> Tile {
         Tile {
+            loadout: None,
             key: pane(n),
             chip,
             title: format!("t1 p{n}"),
@@ -1107,6 +1114,23 @@ mod tests {
         let narrow = rows_of(&paint((80, 24), &four()[..1]));
         assert!(narrow[1].contains("running"), "{:?}", narrow[1]);
         assert!(narrow[1].chars().count() <= 80);
+    }
+
+    #[test]
+    fn the_loadout_chip_follows_the_state_when_there_is_room() {
+        let mut tile = mk(1, Chip::Running, "running 1m12s");
+        tile.loadout = Some("ro \u{b7} +1 mcp".to_owned());
+        let wide = rows_of(&paint((140, 30), std::slice::from_ref(&tile)));
+        assert!(
+            wide[1].contains("running \u{b7} ro \u{b7} +1 mcp"),
+            "{:?}",
+            wide[1]
+        );
+        let narrow = rows_of(&paint((80, 24), std::slice::from_ref(&tile)));
+        assert!(narrow[1].contains("running"), "{:?}", narrow[1]);
+        assert!(narrow[1].chars().count() <= 80);
+        let tiny = rows_of(&paint((80, 10), std::slice::from_ref(&tile)));
+        assert!(tiny.iter().all(|r| r.chars().count() <= 80));
     }
 
     #[test]

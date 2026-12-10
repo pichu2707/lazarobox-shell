@@ -493,3 +493,42 @@ fn effective_connectors_subset_property() {
     };
     assert!(effective(&m, Some(&empty)).connectors.is_empty());
 }
+
+// P4: the picker's summary.
+#[test]
+fn summary_lists_caps_in_the_order_families_connectors_files() {
+    use super::view::summary;
+    let full = inline(
+        json!({"families": ["read", "search"], "connectors": ["gsc"],
+        "context": ["a.md", "b.md"]}),
+    );
+    assert_eq!(
+        summary(&full),
+        "read, search \u{b7} 1 connector \u{b7} 2 files"
+    );
+    let some = inline(json!({"connectors": ["a", "b"], "context": ["a.md"]}));
+    assert_eq!(summary(&some), "2 connectors \u{b7} 1 file");
+    assert_eq!(summary(&inline(json!({"families": []}))), "no tools");
+    assert_eq!(summary(&inline(json!({}))), "no limits");
+}
+
+// P4: the tile chip comes from what the turn offers, not from the saved caps.
+#[test]
+fn chip_follows_the_offered_families() {
+    use super::view::chip;
+    let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
+    let rw = ro.with(Family::Write);
+    let l = inline(json!({"families": ["read", "write"]}));
+    assert_eq!(chip(ro, Some(&l)), "ro");
+    assert_eq!(chip(rw, Some(&l)), "rw");
+    assert_eq!(chip(ro.with(Family::Exec), Some(&l)), "rw");
+    assert_eq!(chip(ro.with(Family::GitWrite), Some(&l)), "rw");
+    assert_eq!(chip(rw, None), "no loadout");
+    let combined = inline(json!({"connectors": ["a", "b"], "context": ["x", "y", "z"]}));
+    assert_eq!(chip(rw, Some(&combined)), "rw +2 mcp ctx 3");
+    assert_eq!(chip(ro, Some(&combined)), "ro +2 mcp ctx 3");
+    // No text, path or name of the loadout is in the chip.
+    let named = inline(json!({"connectors": ["secret-server"], "context": ["secret/path.md"]}));
+    let text = chip(ro, Some(&named));
+    assert!(!text.contains("secret"), "{text}");
+}

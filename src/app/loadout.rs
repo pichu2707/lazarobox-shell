@@ -5,10 +5,10 @@
 use super::*;
 use crate::core::ai::{
     chat::ChatState,
-    loadout::{Loadout, LoadoutRef, Menu, Saved, effective},
+    loadout::{Loadout, LoadoutRef, Menu, Saved, effective, view::chip},
     tools::registry::{Family, FamilySet},
 };
-use crate::core::tasks::{TaskId, store::Store};
+use crate::core::tasks::{TaskId, launch::Kit, store::Store};
 
 /// Why a grant command does not apply: the loadout of the chat leaves it out.
 pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
@@ -71,6 +71,14 @@ impl App {
         ))
     }
 
+    /// The chip of chat `id`'s tile: what its next turn is offered.
+    pub(super) fn loadout_chip(&self, id: PaneId) -> String {
+        match self.chat_loadout(id) {
+            Ok(held) => chip(self.offered_families(id), held.as_ref()),
+            Err(_) => "loadout missing".to_owned(),
+        }
+    }
+
     /// Says why a request of chat `id` to its engine does not go (a named
     /// loadout that is gone) as a notice, and tells the caller to stop.
     pub(super) fn loadout_blocks(&mut self, id: PaneId) -> bool {
@@ -90,7 +98,11 @@ impl App {
         &self,
         store: &Store,
         id: TaskId,
+        kit: Kit,
     ) -> Result<Option<LoadoutRef>, String> {
+        if kit == Kit::None {
+            return Ok(None);
+        }
         let saved = store.tasks.iter().find(|t| t.id == id);
         match saved.and_then(|t| t.loadout.as_ref()) {
             None => Ok(None),

@@ -17,7 +17,7 @@ no tasks · n creates one                ┌ · idle  t1 p2 ──────�
                                         │                               ││                               ││                                │
                                         │idle · 0s ago                  ││idle · 0s ago                  ││idle · 0s ago                   │
                                         └───────────────────────────────┘└───────────────────────────────┘└────────────────────────────────┘
-                                        ┌ · idle  t4 p8 ─────────────────────────────────┐┌ · idle  t5 p10 ────────────────────────────────┐
+                                        ┌ · idle · no loadout  t4 p8 ────────────────────┐┌ · idle · no loadout  t5 p10 ───────────────────┐
                                         │• memory: no git repository here; nothing is    ││• memory: no git repository here; nothing is    │
                                         │  remembered for this folder                    ││  remembered for this folder                    │
                                         │• working on pane 8                             ││• working on pane 10                            │

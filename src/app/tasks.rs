@@ -11,7 +11,7 @@ use crate::core::keys::encode_paste;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
-    launch::{Link, Size, TaskGitCmd, TaskGitReply, total_label},
+    launch::{Choice, Link, Size, TaskGitCmd, TaskGitReply, pick_line, pick_segment, total_label},
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
     tiles::{self, Chip, Pager, Tile},
@@ -93,9 +93,9 @@ enum Mode {
     /// folder is gone.
     Forget(TaskId),
     /// The picker of the agent to launch for this task, and the row it is on.
-    Pick(TaskId, usize),
+    Pick(TaskId, Choice),
     /// The confirmation of a second agent on this task, for picker row `usize`.
-    Shared(TaskId, usize),
+    Shared(TaskId, Choice),
     /// The confirmation of stopping the live terminal agent of this task.
     /// It names the pane it asked about: only that one is stopped.
     Stop(TaskId, &'static str, PaneId),
@@ -107,8 +107,8 @@ enum Mode {
     /// The picker of what this task waits on: its row, and the blockers chosen.
     Deps(TaskId, usize, Vec<TaskId>),
     /// The confirmation of launching an agent on a task that still waits, for
-    /// picker row `usize`.
-    Early(TaskId, usize),
+    /// the picker choice it carries on.
+    Early(TaskId, Choice),
     /// The line of the result of this task: counts, and the keys of `u`, `e`.
     Result(TaskId),
 }
@@ -158,10 +158,10 @@ pub struct Board {
     /// The terminal agents the picker lists as found.
     detected: Vec<String>,
     /// The task a chat is being opened for once its worktree exists.
-    after: Option<(TaskId, usize)>,
+    after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
     /// worktree and its picker row. The file decides what the agent gets.
-    relaunch: Option<(TaskId, String, usize)>,
+    relaunch: Option<(TaskId, String, Choice)>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
@@ -346,8 +346,12 @@ impl Board {
                 );
                 return Some((line, None));
             }
-            Mode::Pick(id, at) => {
-                let line = crate::core::tasks::launch::pick_line(*id, *at, &self.detected, width);
+            Mode::Pick(id, choice) => {
+                let task = self
+                    .store()
+                    .and_then(|s| s.tasks.iter().find(|t| t.id == *id));
+                let segment = pick_segment(task, *choice);
+                let line = pick_line(*id, *choice, &self.detected, width, &segment);
                 return Some((line, None));
             }
             Mode::Shared(id, _) => {
@@ -501,7 +505,12 @@ impl App {
             .agent_rows()
             .iter()
             .filter(|row| row.task.is_some())
-            .map(|row| tiles::tile_of(row, now))
+            .map(|row| {
+                let mut tile = tiles::tile_of(row, now);
+                tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
+                    .then(|| self.loadout_chip(tile.key.pane()));
+                tile
+            })
             .collect();
         let terms = self.task_links.iter().flat_map(|(id, links)| {
             links.iter().filter_map(move |link| match link {
@@ -646,8 +655,8 @@ impl App {
                 board.view = View::Ready(store.clone());
                 // The read a launch asked for only decides that launch.
                 let mut refused = None;
-                if let Some((id, path, at)) = board.relaunch.take() {
-                    (effects, refused) = self.noting(|app| app.launch_with(id, path, at));
+                if let Some((id, path, choice)) = board.relaunch.take() {
+                    (effects, refused) = self.noting(|app| app.launch_with(id, path, choice));
                 } else {
                     effects = self.measure(None);
                     effects.extend(self.check_merge(false));
@@ -978,13 +987,13 @@ impl App {
             Mode::Delete(id) => self.on_delete_key(id, key, held),
             Mode::Start(id) => self.on_start_key(id, key, held),
             Mode::Forget(id) => self.on_forget_key(id, key, held),
-            Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
-            Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
+            Mode::Pick(id, choice) => self.on_pick_key(id, choice, key, held),
+            Mode::Shared(id, choice) => self.on_shared_key(id, choice, key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
-            Mode::Early(id, at) => self.on_early_key(id, at, key, held),
+            Mode::Early(id, choice) => self.on_early_key(id, choice, key, held),
             Mode::Result(id) => self.on_result_key(id, key, held),
         };
         effects.extend(self.offer_next());
@@ -1083,7 +1092,7 @@ impl App {
             ('d', Some(t)) => Mode::Delete(t.id),
             ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
-            ('a', Some(t)) => Mode::Pick(t.id, 0),
+            ('a', Some(t)) => Mode::Pick(t.id, Choice::first(t.loadout.is_some())),
             ('x', Some(t)) => {
                 let (pane, program) = self.live_term(t.id).unwrap_or((PaneId::FIRST, "agent"));
                 Mode::Stop(t.id, program, pane)

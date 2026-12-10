@@ -4,14 +4,18 @@
 
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
-use crate::core::ai::{loadout::LoadoutRef, sanitize};
+use crate::core::ai::{
+    loadout::{LoadoutRef, view::NOT_APPLIED},
+    sanitize,
+};
 use crate::core::{
     ai::memory::local::port::LocalCmd,
     pty::PtyEvent,
     tasks::{
         Launch,
         launch::{
-            EXIT_COLS, EXIT_ROWS, Link, TERMINAL_AGENTS, Term, beside, end_of, launch_notice,
+            Choice, EXIT_COLS, EXIT_ROWS, Link, TERMINAL_AGENTS, Term, beside, end_of,
+            launch_notice,
         },
         tail,
     },
@@ -160,7 +164,7 @@ impl App {
     pub(super) fn on_pick_key(
         &mut self,
         id: TaskId,
-        at: usize,
+        choice: Choice,
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
@@ -170,36 +174,61 @@ impl App {
             _ if ctrl_c => Vec::new(),
             KeyCode::Esc if plain => Vec::new(),
             KeyCode::Up | KeyCode::Char('k') if plain => {
-                self.keep(Mode::Pick(id, at.saturating_sub(1)))
+                let at = choice.at.saturating_sub(1);
+                self.keep(Mode::Pick(id, Choice { at, ..choice }))
             }
             KeyCode::Down | KeyCode::Char('j') if plain => {
-                self.keep(Mode::Pick(id, (at + 1).min(ROWS - 1)))
+                let at = (choice.at + 1).min(ROWS - 1);
+                self.keep(Mode::Pick(id, Choice { at, ..choice }))
             }
-            KeyCode::Enter if plain && held => self.keep(Mode::Pick(id, at)),
-            KeyCode::Enter if plain => self.choose(id, at),
+            KeyCode::Char('p') if plain && !held => self.cycle_loadout(id, choice),
+            KeyCode::Enter if plain && held => self.keep(Mode::Pick(id, choice)),
+            KeyCode::Enter if plain => self.choose(id, choice),
             _ => {
                 self.notice = (!held).then(|| PICK_KEYS.to_owned());
-                self.keep(Mode::Pick(id, at))
+                self.keep(Mode::Pick(id, choice))
             }
         }
     }
 
+    /// `p`: the next loadout of the chat row. A terminal agent is not narrowed,
+    /// and a task with nothing else to pick says so.
+    fn cycle_loadout(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+        let has_saved = self.task_has_loadout(id);
+        if choice.at > 0 {
+            self.notice = Some(NOT_APPLIED.to_owned());
+            return self.keep(Mode::Pick(id, choice));
+        }
+        let next = choice.cycled(has_saved);
+        if !has_saved {
+            self.notice = Some(format!("tasks: #{} has no other loadout to pick", id.0));
+        }
+        self.keep(Mode::Pick(id, next))
+    }
+
+    /// Whether task `id` holds a loadout, readable or not.
+    fn task_has_loadout(&self, id: TaskId) -> bool {
+        let store = self.tasks.as_ref().and_then(Board::store);
+        store.is_some_and(|s| s.tasks.iter().any(|t| t.id == id && t.loadout.is_some()))
+    }
+
     /// Enter on a picker row: the agent launches once its worktree exists,
     /// and after a confirmation when the task already has a live one.
-    fn choose(&mut self, id: TaskId, at: usize) -> Vec<Effect> {
+    fn choose(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+        let at = choice.at;
         if let Some(program) = at.checked_sub(1).map(|n| TERMINAL_AGENTS[n]) {
             let found =
                 (self.tasks.as_ref()).is_some_and(|b| b.detected.iter().any(|f| f == program));
             if !found {
                 self.notice = Some(format!("tasks: {program} is not on PATH"));
-                return self.keep(Mode::Pick(id, at));
+                return self.keep(Mode::Pick(id, choice));
             }
         }
         let graph = self.tasks.as_ref().and_then(Board::graph);
         if graph.is_some_and(|g| g.wait_of(id) != graph::Wait::Free) {
-            return self.keep(Mode::Early(id, at));
+            return self.keep(Mode::Early(id, choice));
         }
-        self.choose_ready(id, at)
+        self.choose_ready(id, choice)
     }
 
     /// Only `y` launches on a task that still waits; a held key keeps the
@@ -207,33 +236,33 @@ impl App {
     pub(super) fn on_early_key(
         &mut self,
         id: TaskId,
-        at: usize,
+        choice: Choice,
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Early(id, at));
+            return self.keep(Mode::Early(id, choice));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some(CANCELLED.to_owned());
             return Vec::new();
         }
-        self.choose_ready(id, at)
+        self.choose_ready(id, choice)
     }
 
     /// The launch of picker row `at` once the questions about the task's
     /// waiting are answered: the worktree and a second agent come next.
-    fn choose_ready(&mut self, id: TaskId, at: usize) -> Vec<Effect> {
+    fn choose_ready(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
         match self.worktree_of(id) {
             None => {
                 self.notice = Some(GONE.to_owned());
                 Vec::new()
             }
-            Some(Some(_)) if self.live_pane(id).is_some() => self.keep(Mode::Shared(id, at)),
-            Some(Some(path)) => self.launch(id, path, at),
+            Some(Some(_)) if self.live_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
+            Some(Some(path)) => self.launch(id, path, choice),
             Some(None) => {
                 if let Some(board) = self.tasks.as_mut() {
-                    board.after = Some((id, at));
+                    board.after = Some((id, choice));
                 }
                 self.keep(Mode::Start(id))
             }
@@ -244,19 +273,19 @@ impl App {
     pub(super) fn on_shared_key(
         &mut self,
         id: TaskId,
-        at: usize,
+        choice: Choice,
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Shared(id, at));
+            return self.keep(Mode::Shared(id, choice));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some(CANCELLED.to_owned());
             return Vec::new();
         }
         match self.worktree_of(id).flatten() {
-            Some(path) => self.launch(id, path, at),
+            Some(path) => self.launch(id, path, choice),
             None => {
                 self.notice = Some(GONE.to_owned());
                 Vec::new()
@@ -271,9 +300,9 @@ impl App {
     }
 
     /// The worktree was recorded: launch the chat that waited for it.
-    pub(super) fn launch_after_save(&mut self, (id, at): (TaskId, usize)) -> Vec<Effect> {
+    pub(super) fn launch_after_save(&mut self, (id, choice): (TaskId, Choice)) -> Vec<Effect> {
         match self.worktree_of(id).flatten() {
-            Some(path) => self.launch_with(id, path, at),
+            Some(path) => self.launch_with(id, path, choice),
             None => Vec::new(),
         }
     }
@@ -282,7 +311,12 @@ impl App {
     /// the first time, a split of that tab after. The task is marked when a
     /// chat's folder is probed, or a terminal agent first speaks, whether the
     /// board is still open or not.
-    pub(in crate::app) fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+    pub(in crate::app) fn launch(
+        &mut self,
+        id: TaskId,
+        path: String,
+        choice: Choice,
+    ) -> Vec<Effect> {
         let pane = self.tab().focus;
         let now = self.now();
         let Some(board) = self.tasks.as_mut() else {
@@ -297,7 +331,7 @@ impl App {
         // The file is read again first: a hand edit made while the board is
         // open decides what the agent gets.
         let cwd = board.cwd.clone();
-        board.relaunch = Some((id, path, at));
+        board.relaunch = Some((id, path, choice));
         board.launching = Some((id, now));
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane,
@@ -307,7 +341,8 @@ impl App {
     }
 
     /// [`Self::launch`] on the tasks as the file has them now.
-    pub(super) fn launch_with(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+    pub(super) fn launch_with(&mut self, id: TaskId, path: String, choice: Choice) -> Vec<Effect> {
+        let at = choice.at;
         if let Some(board) = self.tasks.as_mut() {
             board.launching = None;
         }
@@ -336,7 +371,7 @@ impl App {
         // A chat takes the task's saved loadout; one that cannot be applied
         // refuses the launch before anything opens.
         let loadout = match at {
-            0 => match self.launch_loadout(&store, id) {
+            0 => match self.launch_loadout(&store, id, choice.kit) {
                 Ok(loadout) => loadout,
                 Err(line) => {
                     self.notice = Some(line);

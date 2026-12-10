@@ -31,7 +31,7 @@ use crate::core::{
 };
 
 use crate::app::loadout::R_LOADOUT;
-use crate::core::tasks::TaskId;
+use crate::core::tasks::{TaskId, launch::Choice};
 
 fn caps(value: Value) -> LoadoutRef {
     match decode(&value) {
@@ -455,7 +455,7 @@ fn launch_reads_the_loadout_from_the_file_again() {
     let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
     assert_eq!(sent.tasks[0].launches[0].loadout, Some(read_only()));
     // The file now holds one that cannot be read: refused, nothing opens.
-    let mut a = board(task_store("a", None));
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
     a.update_settled(key('a'));
     let effects = a.update_settled(AppEvent::Key(KeyEvent::new(
         KeyCode::Enter,
@@ -730,8 +730,148 @@ fn closing_the_board_while_the_read_waits_drops_the_launch_with_a_notice() {
 fn a_second_pending_launch_is_refused_with_a_notice() {
     let mut a = board(task_store("a", None));
     start_launch(&mut a, 0);
-    let effects = a.launch(TaskId(1), TREE.to_owned(), 0);
+    let effects = a.launch(TaskId(1), TREE.to_owned(), Choice::first(false));
     assert!(loads(&effects).is_empty(), "{effects:?}");
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(notice.contains("already waiting"), "{notice}");
+}
+
+// ---- P4: the picker and the tile ---------------------------------------------
+
+fn picker_line(a: &App) -> String {
+    a.board()
+        .and_then(|b| b.prompt(120))
+        .map(|p| p.0)
+        .unwrap_or_default()
+}
+
+fn launch_row(a: &mut App, presses: &[char]) -> Vec<Effect> {
+    for c in presses {
+        a.update_settled(key(*c));
+    }
+    let effects = a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    super::tasks::reread(a, effects)
+}
+
+// The picker opens on the task's saved loadout and says what it holds.
+#[test]
+fn the_picker_shows_the_saved_loadout_and_p_turns_it_off_and_on() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    super::tasks::at(&mut a, 1_000, key('a'));
+    assert!(
+        picker_line(&a).contains("p: saved \u{b7} read, search"),
+        "{}",
+        picker_line(&a)
+    );
+    super::tasks::at(&mut a, 2_000, key('p'));
+    assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
+    super::tasks::at(&mut a, 3_000, key('p'));
+    assert!(picker_line(&a).contains("p: saved"), "{}", picker_line(&a));
+    // A held p never decides.
+    super::tasks::at(&mut a, 3_030, repeat('p'));
+    assert!(picker_line(&a).contains("p: saved"), "{}", picker_line(&a));
+}
+
+// Choosing none launches the chat with no loadout, whatever the task holds.
+#[test]
+fn choosing_none_launches_without_the_loadout() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    launch_row(&mut a, &[]);
+    let pane = a.focused();
+    assert_eq!(chat(&a, pane).loadout(), None);
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(sent.tasks[0].launches[0].loadout, None);
+    // The stored loadout of the task stays.
+    assert_eq!(sent.tasks[0].loadout, Some(Saved::Ref(read_only())));
+}
+
+// A task with nothing to pick says so and shows no segment of a loadout.
+#[test]
+fn p_without_a_saved_loadout_says_there_is_none_to_pick() {
+    let mut a = board(task_store("a", None));
+    a.update_settled(key('a'));
+    assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
+    a.update_settled(key('p'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("no other loadout")),
+        "{:?}",
+        a.notice()
+    );
+    assert!(picker_line(&a).contains("p: none"));
+}
+
+// A terminal row is not narrowed: the picker says so, and `p` does nothing there.
+#[test]
+fn the_terminal_row_says_the_loadout_is_not_applied() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    a.update_settled(key('a'));
+    a.update_settled(key('j'));
+    assert!(
+        picker_line(&a).contains("not applied"),
+        "{}",
+        picker_line(&a)
+    );
+    a.update_settled(key('p'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("not applied")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// An unreadable loadout shows as such, never as a summary.
+#[test]
+fn an_unreadable_loadout_shows_a_cross_in_the_picker() {
+    let mut a = board(task_store(
+        "a",
+        Some(Saved::Unreadable(json!({"family": []}))),
+    ));
+    a.update_settled(key('a'));
+    assert!(
+        picker_line(&a).contains("p: saved \u{2717}"),
+        "{}",
+        picker_line(&a)
+    );
+}
+
+// The tile of a chat launched with a loadout carries its chip; one with none
+// says so, and a terminal agent says the loadout is not applied.
+#[test]
+fn the_tile_carries_the_loadout_chip() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    let tiles = a.board_tiles();
+    assert!(
+        tiles.iter().any(|t| t.loadout.as_deref() == Some("ro")),
+        "{tiles:?}"
+    );
+    let mut a = board(task_store("a", None));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    let tiles = a.board_tiles();
+    assert!(
+        tiles
+            .iter()
+            .any(|t| t.loadout.as_deref() == Some("no loadout")),
+        "{tiles:?}"
+    );
+}
+
+// Task 4.1: `p` and `l` belong to no board key; the picker owns `p`.
+#[test]
+fn p_and_l_do_nothing_on_the_board() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    for (ms, c) in [(1_000, 'p'), (2_000, 'l')] {
+        let effects = super::tasks::at(&mut a, ms, key(c));
+        assert!(effects.is_empty(), "{c}: {effects:?}");
+        assert_eq!(a.input(), InputMode::Tasks);
+    }
 }
