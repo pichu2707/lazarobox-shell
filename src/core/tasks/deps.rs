@@ -193,6 +193,26 @@ pub fn unblocked(before: &Store, after: &Store) -> Vec<TaskId> {
     ids.filter(|id| was_blocked(*id)).collect()
 }
 
+/// The tasks `after` frees because a blocker of theirs reached `done`; a task
+/// freed by dropping an edge, or by a blocker deleted, is not named.
+pub fn freed_by_done(before: &Store, after: &Store) -> Vec<TaskId> {
+    let was_open = |id: TaskId| {
+        before
+            .tasks
+            .iter()
+            .any(|t| t.id == id && t.state != TaskState::Done)
+    };
+    let finished: Vec<TaskId> = (after.tasks.iter())
+        .filter(|t| t.state == TaskState::Done && was_open(t.id))
+        .map(|t| t.id)
+        .collect();
+    let waits = |id: &TaskId| {
+        let task = after.tasks.iter().find(|t| t.id == *id);
+        task.is_some_and(|t| t.blocked_by.iter().any(|b| finished.contains(b)))
+    };
+    unblocked(before, after).into_iter().filter(waits).collect()
+}
+
 /// The tasks that are not done and wait on `id`.
 pub fn dependents(store: &Store, id: TaskId) -> Vec<TaskId> {
     let waits = |t: &&Task| t.state != TaskState::Done && t.blocked_by.contains(&id);
@@ -716,5 +736,28 @@ mod tests {
             "{cut}"
         );
         assert_eq!(waiting_text(&w, 0).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn freed_by_done_names_a_blocker_that_reached_done() {
+        let before = store(&[(Doing, &[]), (Todo, &[1]), (Todo, &[1, 4]), (Doing, &[])]);
+        let mut after = before.clone();
+        after.tasks[0].state = Done;
+        assert_eq!(freed_by_done(&before, &after), [TaskId(2)]);
+        after.tasks[3].state = Done;
+        assert_eq!(freed_by_done(&before, &after), [TaskId(2), TaskId(3)]);
+    }
+
+    #[test]
+    fn freed_by_done_ignores_an_edge_dropped_or_a_blocker_deleted() {
+        let before = store(&[(Done, &[]), (Doing, &[]), (Todo, &[1, 2]), (Todo, &[2])]);
+        let mut after = before.clone();
+        after.tasks[2].blocked_by = vec![TaskId(1)];
+        assert_eq!(unblocked(&before, &after), [TaskId(3)]);
+        assert!(freed_by_done(&before, &after).is_empty());
+        let mut gone = before.clone();
+        gone.tasks.remove(1);
+        gone.tasks[2].blocked_by.clear();
+        assert!(freed_by_done(&before, &gone).is_empty());
     }
 }
