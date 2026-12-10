@@ -3361,7 +3361,9 @@ fn an_offer_takes_no_key_until_it_is_armed() {
     let (mut a, effects) = open_merge();
     let (seq, _) = merges(&effects).remove(0);
     let sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
-    let asks = cleanups(&settled(&mut a, sent));
+    let effects = settled(&mut a, sent);
+    let asks = cleanups(&effects);
+    facts_unread(&mut a, &effects);
     let (look, ..) = asks[0];
     a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
     // A key meant for something else: the question stays, and it says why.
@@ -3499,7 +3501,9 @@ fn a_refusal_stays_on_screen_until_the_next_key_opens_the_next_offer() {
         (TaskId(2), pr(5, PrState::Merged)),
     ];
     let sent = the_save(&a.update(AppEvent::TaskGit(TaskGitReply::Merged { seq, found })));
-    let asks = cleanups(&settled(&mut a, sent));
+    let effects = settled(&mut a, sent);
+    let asks = cleanups(&effects);
+    facts_unread(&mut a, &effects);
     a.update(cleaned(
         asks[0].0,
         1,
@@ -4413,4 +4417,400 @@ fn a_delete_confirmed_while_a_save_runs_says_so_and_waits() {
         prompt(&a).is_some_and(|p| p.starts_with("delete #")),
         "the question stays"
     );
+}
+
+// Task results (task-deps D3): facts read when a task is done, `v`, `u`, `e`.
+use crate::core::tasks::{
+    launch::Probe as FactsProbe,
+    result::{ResultFacts, TaskResult},
+};
+
+/// Two tasks with a branch, a base and a start; #1 is doing.
+fn branched() -> Store {
+    let mut store = store(&["a", "b"]);
+    for (n, task) in store.tasks.iter_mut().enumerate() {
+        task.branch = Some(format!("task/{}-x", n + 1));
+        task.base = Some("main".to_owned());
+        task.extra.insert("start".to_owned(), "abc".into());
+    }
+    store.tasks[0].state = TaskState::Doing;
+    store
+}
+
+fn with_result(mut store: Store) -> Store {
+    let result = TaskResult {
+        pr: Some(88),
+        files: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+        files_total: 2,
+        commits: vec!["subject".to_owned()],
+        commits_total: 1,
+        note: "use the v2 api".to_owned(),
+        ..TaskResult::default()
+    };
+    result.write(&mut store.tasks[0]);
+    store
+}
+
+fn facts_cmds(effects: &[Effect]) -> Vec<(u64, Vec<FactsProbe>)> {
+    git_cmds(effects)
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            TaskGitCmd::Facts { seq, probes, .. } => Some((seq, probes)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The git thread could not read any of the branches the board asked about.
+fn facts_unread(a: &mut App, effects: &[Effect]) {
+    for (seq, probes) in facts_cmds(effects) {
+        let found = probes.iter().map(|p| (p.id.0, None)).collect();
+        a.update(facts_reply(seq, found));
+    }
+}
+
+fn read_facts(files: &[&str]) -> ResultFacts {
+    ResultFacts {
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        files_total: files.len() as u64,
+        commits: vec!["subject".to_owned()],
+        commits_total: 1,
+    }
+}
+
+fn facts_reply(seq: u64, found: Vec<(u32, Option<ResultFacts>)>) -> AppEvent {
+    let found = found.into_iter().map(|(id, f)| (TaskId(id), f)).collect();
+    AppEvent::TaskGit(TaskGitReply::Facts { seq, found })
+}
+
+fn done(store: &Store, ids: &[u32]) -> Store {
+    let mut store = store.clone();
+    for task in store.tasks.iter_mut().filter(|t| ids.contains(&t.id.0)) {
+        task.state = TaskState::Done;
+    }
+    store
+}
+
+/// The board of `store`, and what opening it asked.
+fn opened(store: Store) -> (App, Vec<Effect>) {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    (a, effects)
+}
+
+/// `v` then `u` on #1 of a board that just read: the facts request of #1.
+fn reading(store: Store) -> (App, u64) {
+    let (mut a, _) = opened(store);
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    let (seq, _) = facts_cmds(&effects).remove(0);
+    (a, seq)
+}
+
+#[test]
+fn done_with_branch_reads_facts_once_batched() {
+    let (mut a, opening) = opened(branched());
+    assert!(
+        facts_cmds(&opening).is_empty(),
+        "no read at open: no polling"
+    );
+    let sent = settled(&mut a, done(&branched(), &[1, 2]));
+    let asks = facts_cmds(&sent);
+    assert_eq!(asks.len(), 1, "one batched command: {sent:?}");
+    let probes = &asks[0].1;
+    assert_eq!(probes.iter().map(|p| p.id.0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(probes[0].start.as_deref(), Some("abc"));
+    // The same state again moves nothing, so reads nothing.
+    let again = settled(&mut a, done(&branched(), &[1, 2]));
+    assert!(facts_cmds(&again).is_empty(), "{again:?}");
+}
+
+#[test]
+fn a_task_without_a_branch_is_not_read() {
+    let mut plain = store(&["a"]);
+    plain.tasks[0].state = TaskState::Doing;
+    let (mut a, _) = opened(plain.clone());
+    let sent = settled(&mut a, done(&plain, &[1]));
+    assert!(facts_cmds(&sent).is_empty(), "{sent:?}");
+}
+
+#[test]
+fn facts_reply_saves_keeping_note() {
+    let mut store = with_result(branched());
+    store.tasks[0].pr = Some(88);
+    let (mut a, _) = opened(store.clone());
+    let sent = settled(&mut a, done(&store, &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let before = a.board().unwrap().tasks()[0].updated;
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))])));
+    let task = saved.tasks.iter().find(|t| t.id == TaskId(1)).unwrap();
+    let result = TaskResult::read(task).unwrap();
+    assert_eq!(result.files, ["z.rs"]);
+    assert_eq!(
+        (result.note.as_str(), result.pr),
+        ("use the v2 api", Some(88))
+    );
+    assert_eq!(result.branch.as_deref(), Some("task/1-x"));
+    assert_eq!(task.updated, before, "a read does not reorder the column");
+}
+
+#[test]
+fn facts_while_save_running_notice() {
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    a.update_settled(key('m'));
+    assert_eq!(saves(&a.update_settled(key('2'))).len(), 1);
+    let effects = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1's result was read while a save ran; v then u reads it again")
+    );
+}
+
+#[test]
+fn an_unreadable_branch_says_so_and_keeps_the_result() {
+    let (mut a, seq) = reading(with_result(branched()));
+    let effects = a.update(facts_reply(seq, vec![(1, None)]));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: could not read the branch of #1; its result is unchanged")
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("2 files")));
+}
+
+#[test]
+fn a_stale_or_unknown_facts_reply_changes_nothing() {
+    let (mut a, seq) = reading(branched());
+    let effects = a.update(facts_reply(
+        seq + 50,
+        vec![(1, Some(read_facts(&["z.rs"])))],
+    ));
+    assert!(saves(&effects).is_empty() && a.notice().is_none_or(|n| !n.contains("read")));
+    // The real one still lands afterwards.
+    let sent = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    assert_eq!(saves(&sent).len(), 1);
+}
+
+#[test]
+fn a_failed_read_ends_the_wait() {
+    let (mut a, seq) = reading(branched());
+    let failed = TaskGitReply::Failed {
+        seq,
+        reason: "tasks: git is not installed or not on PATH".to_owned(),
+    };
+    a.update(AppEvent::TaskGit(failed));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("git is not installed"))
+    );
+    let_go();
+    let effects = a.update_settled(key('u'));
+    assert_eq!(
+        facts_cmds(&effects).len(),
+        1,
+        "not still reading: {effects:?}"
+    );
+}
+
+#[test]
+fn v_shows_counts_only() {
+    let (mut a, _) = opened(with_result(branched()));
+    a.update_settled(key('v'));
+    assert_eq!(
+        prompt(&a).as_deref(),
+        Some(
+            "result #1: PR #88 · 2 files · 1 commit · note · u reads git again, e edits the note, Esc closes"
+        )
+    );
+    let line = prompt(&a).unwrap();
+    assert!(!line.contains("src/a.rs") && !line.contains("subject") && !line.contains("v2 api"));
+    a.update_settled(key('x'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("u reads git again")),
+        "{:?}",
+        a.notice()
+    );
+    assert!(prompt(&a).is_some(), "an unbound key keeps the line");
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn v_with_no_result_says_so() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('v'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("result #1: none yet")));
+}
+
+#[test]
+fn u_reads_again_and_shows_it_is_reading() {
+    let (mut a, seq) = reading(with_result(branched()));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("reading")),
+        "{:?}",
+        prompt(&a)
+    );
+    let_go();
+    let again = a.update_settled(key('u'));
+    assert!(facts_cmds(&again).is_empty(), "one read at a time");
+    assert!(a.notice().is_some_and(|n| n.contains("still reading #1")));
+    let sent = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    assert_eq!(saves(&sent).len(), 1);
+    assert!(prompt(&a).is_some_and(|p| !p.contains("reading")));
+}
+
+#[test]
+fn u_without_a_branch_says_so() {
+    let mut plain = store(&["a"]);
+    TaskResult::set_note(&mut plain.tasks[0], "keep", 1);
+    let (mut a, _) = opened(plain);
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 has no branch; its result is unchanged")
+    );
+}
+
+#[test]
+fn e_edits_note_cap_500() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("note for #1: ")));
+    typed(&mut a, "use the v2 api");
+    let saved = the_save(&a.update_settled(enter()));
+    let task = &saved.tasks[0];
+    assert_eq!(TaskResult::read(task).unwrap().note, "use the v2 api");
+    settled(&mut a, saved);
+    // The note of 600 characters is cut to 500 and says so.
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, &"n".repeat(510));
+    let saved = the_save(&a.update_settled(enter()));
+    assert_eq!(
+        TaskResult::read(&saved.tasks[0])
+            .unwrap()
+            .note
+            .chars()
+            .count(),
+        500
+    );
+    assert_eq!(a.notice(), Some("tasks: result note cut to 500 characters"));
+}
+
+#[test]
+fn an_empty_note_clears_it() {
+    let (mut a, _) = opened(with_result(branched()));
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    for _ in 0..14 {
+        a.update_settled(AppEvent::Key(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        )));
+    }
+    let saved = the_save(&a.update_settled(enter()));
+    let result = TaskResult::read(&saved.tasks[0]).unwrap();
+    assert_eq!((result.note.as_str(), result.files_total), ("", 2));
+}
+
+#[test]
+fn held_u_and_e_never_decide() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('v'));
+    let held = |c| kinded_key(KeyCode::Char(c), KeyEventKind::Repeat);
+    assert!(facts_cmds(&a.update_settled(held('u'))).is_empty());
+    a.update_settled(held('e'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("result #1")),
+        "{:?}",
+        prompt(&a)
+    );
+}
+
+#[test]
+fn v_on_an_empty_board_and_while_saving_still_shows() {
+    let (mut a, _) = opened(Store::empty());
+    a.update_settled(key('v'));
+    assert_eq!(a.notice(), Some("tasks: no task selected; n creates one"));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn no_notice_holds_result_text() {
+    let secret = "secret-token ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let mut store = branched();
+    store.tasks[0].title = format!("fix {secret}");
+    let mut facts = read_facts(&["secret-token.rs"]);
+    facts.commits = vec![format!("subject {secret}")];
+    let (mut a, _) = opened(store.clone());
+    let mut seen = Vec::new();
+    let mut look = |a: &App| seen.push(a.notice().unwrap_or_default().to_owned());
+    let sent = settled(&mut a, done(&store, &[1]));
+    look(&a);
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(facts))])));
+    look(&a);
+    settled(&mut a, saved);
+    look(&a);
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, "secret-token");
+    let saved = the_save(&a.update_settled(enter()));
+    look(&a);
+    settled(&mut a, saved);
+    look(&a);
+    a.update_settled(key('x'));
+    look(&a);
+    let line = prompt(&a).unwrap_or_default();
+    seen.push(line);
+    assert!(
+        seen.iter()
+            .all(|n| !n.contains("secret-token") && !n.contains("AAAA")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn cleanup_y_still_checking_while_reading() {
+    let (mut a, seq) = reading(done_store());
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    let look = cleanups(&a.update_settled(key('c'))).remove(0).0;
+    a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
+    let_go();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("still checking")));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("clean #1?")),
+        "the question stays"
+    );
+    assert!(seq > 0);
+}
+
+#[test]
+fn cleanup_y_ok_after_facts_reply() {
+    let (mut a, seq) = reading(done_store());
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    let look = cleanups(&a.update_settled(key('c'))).remove(0).0;
+    a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
+    a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    let_go();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects)[0].3, "{effects:?}");
 }

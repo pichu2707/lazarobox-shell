@@ -165,8 +165,10 @@ impl App {
             return self.keep(Mode::Clean(id, armed));
         }
         if (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE) {
-            let looked = (self.tasks.as_ref())
-                .is_some_and(|b| b.inspected.as_ref().is_some_and(|i| i.0 == id));
+            // The facts read needs the branch the removal would delete.
+            let looked = (self.tasks.as_ref()).is_some_and(|b| {
+                b.inspected.as_ref().is_some_and(|i| i.0 == id) && !b.is_reading(id)
+            });
             if !looked {
                 self.notice = Some(STILL_CHECKING.to_owned());
                 return self.keep(Mode::Clean(id, armed));

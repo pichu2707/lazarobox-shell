@@ -28,15 +28,7 @@ impl App {
             Some(_) => None,
         };
         let probes: Vec<Probe> = (board.store().iter().flat_map(|s| &s.tasks))
-            .filter_map(|t| {
-                let start = t.extra.get("start").and_then(Value::as_str);
-                Some(Probe {
-                    id: t.id,
-                    branch: t.branch.clone()?,
-                    base: t.base.clone(),
-                    start: start.map(str::to_owned),
-                })
-            })
+            .filter_map(probe_of)
             .collect();
         let refusal = refusal.or((probes.is_empty() && manual).then_some(NO_BRANCH));
         if refusal.is_some() || probes.is_empty() {
@@ -108,6 +100,17 @@ impl App {
         self.notice = line.or(self.notice.take());
         effects
     }
+}
+
+/// The branch of `task` the git thread is asked about, with where it started.
+pub(super) fn probe_of(task: &Task) -> Option<Probe> {
+    let start = task.extra.get("start").and_then(Value::as_str);
+    Some(Probe {
+        id: task.id,
+        branch: task.branch.clone()?,
+        base: task.base.clone(),
+        start: start.map(str::to_owned),
+    })
 }
 
 /// What the check says, without a title: ids and states only. Quiet when

@@ -22,10 +22,11 @@ mod cleanup;
 mod deps;
 mod launch;
 mod merge;
+mod result;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -108,6 +109,8 @@ enum Mode {
     /// The confirmation of launching an agent on a task that still waits, for
     /// picker row `usize`.
     Early(TaskId, usize),
+    /// The line of the result of this task: counts, and the keys of `u`, `e`.
+    Result(TaskId),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -122,6 +125,8 @@ struct Aim {
 enum Edit {
     Create,
     Rename(TaskId),
+    /// The note of this task's result.
+    Note(TaskId),
 }
 
 /// The open board: the tasks as read, the selection and the page.
@@ -175,6 +180,9 @@ pub struct Board {
     /// What the merge check said of the save it sent, to join with the notice
     /// of the tasks that save frees.
     merge_line: Option<String>,
+    /// The fact reads that run: their request and the tasks they cover. A
+    /// cleanup of a covered task waits, as the read needs its branch.
+    reading: Vec<(u64, Vec<TaskId>)>,
 }
 
 impl Board {
@@ -205,6 +213,7 @@ impl Board {
             inspected: None,
             offers: VecDeque::new(),
             merge_line: None,
+            reading: Vec::new(),
         }
     }
 
@@ -275,6 +284,7 @@ impl Board {
             Mode::Field(edit, field, _) => match edit {
                 Edit::Create => ("new task: ".to_owned(), field),
                 Edit::Rename(id) => (format!("rename #{}: ", id.0), field),
+                Edit::Note(id) => (format!("note for #{}: ", id.0), field),
             },
             Mode::Move(id) => {
                 let states = TaskState::ALL.iter().enumerate();
@@ -321,6 +331,7 @@ impl Board {
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
             Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
+            Mode::Result(id) => return Some((self.result_prompt(*id), None)),
             Mode::Deps(id, at, chosen) => {
                 let rows = self.store().map(|store| graph::items(store, *id));
                 let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
@@ -599,13 +610,16 @@ impl App {
             TasksReply::Saved { store, gitignore } => {
                 let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
                 self.reload(store, focus);
-                let freed = before.map_or_else(Vec::new, |b| graph::freed_by_done(&b, store));
+                let freed =
+                    (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
+                let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
                 let unblocked = self.announce_unblocked(store, &freed, summary);
                 // A deleted task keeps no agent link.
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
+                effects.extend(self.read_facts(&finished));
                 effects.extend(self.offer_next());
                 join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()))
             }
@@ -738,7 +752,7 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
-            TaskGitReply::Facts { .. } => Vec::new(),
+            TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
             TaskGitReply::Cleaned {
                 seq,
                 id,
@@ -757,6 +771,9 @@ impl App {
                 }
                 let cleaning = |b: &&mut Board| b.cleaning.map(|c| c.0) == Some(*seq);
                 self.removals.remove(seq);
+                if let Some(board) = self.tasks.as_mut() {
+                    board.reading.retain(|r| r.0 != *seq);
+                }
                 if let Some(board) = self.tasks.as_mut().filter(cleaning) {
                     // A look that failed leaves no question to answer.
                     if matches!(board.mode, Mode::Clean(..)) {
@@ -849,6 +866,7 @@ impl App {
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
             Mode::Early(id, at) => self.on_early_key(id, at, key, held),
+            Mode::Result(id) => self.on_result_key(id, key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -873,6 +891,7 @@ impl App {
                 return self.answer_from_tile(c == 'y');
             }
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
+            KeyCode::Char('v') if plain && !held => self.open_result(),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
@@ -991,7 +1010,8 @@ impl App {
             Outcome::Cancel => return Vec::new(),
             Outcome::Typing => {
                 // Said once, on the character that crosses the limit.
-                let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+                let title = !matches!(edit, Edit::Note(_));
+                let crossed = title && before <= TITLE_MAX && field.char_count() > TITLE_MAX;
                 self.notice = crossed.then(|| title_line(TitleError::TooLong).to_owned());
                 return self.keep(Mode::Field(edit, field, false));
             }
@@ -1005,6 +1025,9 @@ impl App {
             }
             Outcome::Submit(text) => text,
         };
+        if let Edit::Note(id) = edit {
+            return self.save_note(id, &text);
+        }
         let title = match clean_title(&text) {
             Ok(title) => title,
             Err(why) => {
@@ -1020,6 +1043,7 @@ impl App {
                     .push(Task::new(id, &title, now).map_err(title_line)?);
                 Ok(Some(id))
             }),
+            Edit::Note(_) => Vec::new(),
             Edit::Rename(id) => self.change(id, |task| {
                 if task.title == title {
                     return Err(UNCHANGED);
