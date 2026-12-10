@@ -109,20 +109,12 @@ impl CommitReview {
     }
 }
 
-/// The most names the list of staged files shows before it counts the rest.
-const FILES_SHOWN: usize = 40;
-
 /// The row that names every staged file, so a file another worker staged is
-/// never hidden in the diff.
+/// never hidden in the diff. The listing is already bounded by the capture
+/// limit of the host, so no name is left out here.
 fn staged_line(files: &[String]) -> String {
-    let shown: Vec<_> = files.iter().take(FILES_SHOWN).map(|f| escape(f)).collect();
-    let more = files.len().saturating_sub(FILES_SHOWN);
-    let tail = if more == 0 {
-        String::new()
-    } else {
-        format!(", and {more} more")
-    };
-    format!("staged files ({}): {}{tail}", files.len(), shown.join(", "))
+    let shown: Vec<_> = files.iter().map(|f| escape(f)).collect();
+    format!("staged files ({}): {}", files.len(), shown.join(", "))
 }
 
 impl ReviewDoc {
@@ -262,19 +254,20 @@ mod tests {
         assert!(!has(&rows(&own), LineKind::Warning, "staged files"));
     }
 
-    // The list is cut at a fixed number of names and counts the rest, and a
-    // control character in a name is escaped like any other row.
+    // The list names every staged file, however many (the index listing is
+    // already bounded by the capture limit), and a control character in a
+    // name is escaped like any other row.
     #[test]
-    fn a_long_list_of_staged_files_is_cut_and_counted_and_escaped() {
+    fn the_list_of_staged_files_is_whole_and_escaped() {
         let key = WorkerKey::for_test(1, 2);
-        let mut files: Vec<String> = (0..45).map(|n| format!("f{n}.rs")).collect();
+        let mut files: Vec<String> = (0..300).map(|n| format!("f{n}.rs")).collect();
         files[0] = "bad\u{1b}[2J.rs".into();
         let facts = ("m", None, &[][..], DIFF.as_bytes());
         let review = CommitReview::by_worker(facts, &files, (key, "l".into()));
         let rows = rows(&review);
-        assert!(has(&rows, LineKind::Warning, "staged files (45): "));
-        assert!(has(&rows, LineKind::Warning, "f39.rs, and 5 more"));
-        assert!(!rows.iter().any(|(_, t)| t.contains("f40.rs")));
+        assert!(has(&rows, LineKind::Warning, "staged files (300): "));
+        assert!(has(&rows, LineKind::Warning, "f299.rs"));
+        assert!(rows.iter().all(|(_, t)| !t.contains("more")));
         assert!(rows.iter().all(|(_, t)| !t.chars().any(char::is_control)));
     }
 
