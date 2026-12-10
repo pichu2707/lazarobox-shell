@@ -13,7 +13,7 @@ baseline.
 ### Added
 
 - **Tasks can wait on other tasks (#975).** On the task board, `b` opens a picker of what the selected task waits on: `Space` toggles a task, `Enter` saves the choice once, `Esc` cancels, and a held key never decides. A task cannot wait on itself, twice on the same task, on more than 32 tasks or in a cycle, and each refusal says so with its ids. A `todo` task whose blockers are not all `done` shows `waiting on #5, #7 (deleted), #9 (closed)` under it (`blocked · cycle` for a cycle), and a file with a cycle says `dependency cycle found` when the board opens. When a blocker becomes `done`, a notice says which tasks are free and selects the first; nothing is launched.
-- **The tasks file can hold dependencies (#975).** A task record may carry `blocked_by`, the ids of the tasks it waits on (at most 32, duplicates read once); a record without it is written exactly as before, and an older lazarobox keeps the key. A hand-edited cycle never crashes the board. Nothing in the board shows or edits dependencies yet.
+- **The tasks file can hold dependencies (#975).** A task record may carry `blocked_by`, the ids of the tasks it waits on (at most 32, duplicates read once); a record without it is written exactly as before, and an older lazarobox keeps the key. A hand-edited cycle never crashes the board.
 
 ### Changed
 

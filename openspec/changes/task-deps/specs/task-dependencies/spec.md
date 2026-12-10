@@ -11,7 +11,7 @@ Terms: "blocker" = a task another task waits on. "Dependent" = a task with at le
 ## ADDED Requirements
 
 ### Requirement: Edges form a DAG (D1)
-A task MUST carry `blocked_by`, a set of task ids. Adding an edge MUST be refused, with a notice and no change, when it is a self-edge (`tasks: a task cannot wait on itself`), a duplicate (`tasks: #5 is already a blocker of #7`) or would close a cycle of any length (`tasks: that would make a cycle`). A refused edge MUST NOT change `updated` or the store. The check is pure and needs no IO. Removing an edge MUST always be allowed. Adding or removing an edge MUST change the dependent's `updated`.
+A task MUST carry `blocked_by`, a set of task ids. Adding an edge MUST be refused, with a notice and no change, when it is a self-edge (`tasks: a task cannot wait on itself`), a duplicate (`tasks: #5 is already a blocker of #7`) or would close a cycle of any length (`tasks: #5 already depends on #7 (through other tasks); that would be a cycle`, with the blocker first and the dependent second). A refused edge MUST NOT change `updated` or the store. The check is pure and needs no IO. Removing an edge MUST always be allowed. Adding or removing an edge MUST change the dependent's `updated`.
 
 #### Scenario: Self-edge refused [D1 · auto, unit]
 - GIVEN task 7
@@ -105,7 +105,7 @@ There MUST be no `blocked` task state. A task is blocked exactly when its state 
 - THEN 7 is blocked again
 
 ### Requirement: Unblocking tells the user and starts nothing (D1, D2)
-`unblocked()` MUST be a pure function of two task lists: it returns the ids of tasks that were blocked before and are not blocked after. When a blocker reaches `done` (manual move, mark done or merge check) and a dependent becomes unblocked, the board MUST show the notice `tasks: #5 is unblocked` (`tasks: #5, #7 are unblocked` for several) and MUST select the first of them in board order. The board MUST NOT create a worktree, open a picker, launch an agent, send text or change any state because of it. A dependent still waiting on another unfinished blocker, and a dependent not in `todo`, MUST NOT produce the notice. No check MUST run while the board is closed.
+`unblocked()` MUST be a pure function of two task lists: it returns the ids of tasks that were blocked before and are not blocked after. When a blocker reaches `done` (manual move, mark done or merge check) and a dependent becomes unblocked, the board MUST show the notice `tasks: #5 is unblocked` (`tasks: #5, #7 are unblocked` for several) and MUST select the first of them in board order. The board MUST NOT create a worktree, open a picker, launch an agent, send text or change any state because of it. A dependent still waiting on another unfinished blocker, and a dependent not in `todo`, MUST NOT produce the notice. Removing an edge with `b`, or deleting a blocker, MUST NOT produce it either: only a blocker that reached `done` does. No check MUST run while the board is closed.
 
 #### Scenario: Transition is detected [D1 · auto, unit]
 - GIVEN 7 waiting only on 5, and 5 moves to `done`
@@ -143,7 +143,7 @@ There MUST be no `blocked` task state. A task is blocked exactly when its state 
 - THEN the notice contains no `secret-token`
 
 ### Requirement: The dependency picker `b` (D2)
-`b` on a task row or on an agent row MUST open `Mode::Deps` for that task (the dependent). It MUST list every task of the board, each marked when it is already a blocker, plus any dangling edge as `#N (deleted)`. The task itself MUST be listed dimmed and choosing it MUST show the self-edge notice. `Up`/`Down` (and `j`/`k`) MUST select and clamp at both ends. `Enter` MUST toggle the selected entry: add the edge (with the refusals above) or remove it, saving at once, and the picker stays open. `Esc` and `Ctrl+C` MUST close it with no further change. Every other key MUST show a notice listing the picker keys. A held `Enter` MUST toggle once. No key MUST reach a PTY, a composer or a tile input line while the picker is open. `b` on an empty board or on no selectable row MUST show a notice and open nothing. A successful add shows `tasks: #7 now waits on #5`, a removal `tasks: #7 no longer waits on #5`.
+`b` on a task row or on an agent row MUST open `Mode::Deps` for that task (the dependent). It MUST list every task of the board, each marked when it is already a blocker, plus any dangling edge as `#N (deleted)`. The task itself MUST be listed as `#7 (this task)` and choosing it MUST show the self-edge notice; the cursor starts on the first other task. `Up`/`Down` (and `j`/`k`) MUST select and clamp at both ends. `Space` MUST toggle the selected entry in the choice: add the edge (with the refusals above, each checked when toggled) or drop it, saving nothing. `Enter` MUST save the whole choice once, checking every new edge again against the board as it is then, and close the picker; a choice equal to what is saved says `tasks: dependencies unchanged`. `Esc` and `Ctrl+C` MUST close it with no further change. Every other key MUST show a notice listing the picker keys. A held `Space` or `Enter` MUST do nothing. No key MUST reach a PTY, a composer or a tile input line while the picker is open. `b` on an empty board or on no selectable row MUST show a notice and open nothing. A save shows `tasks: #7 now waits on #5, #6` (`no task` when the choice is empty).
 
 #### Scenario: Open on a task [D2 · auto, app test]
 - GIVEN task 7 selected
@@ -157,8 +157,8 @@ There MUST be no `blocked` task state. A task is blocked exactly when its state 
 
 #### Scenario: Toggle add and remove [D2 · auto, app test]
 - GIVEN the picker for 7 with 5 selected
-- WHEN `Enter` is pressed twice
-- THEN the first adds the edge and saves, the second removes it and saves, each with its notice
+- WHEN `Space` is pressed twice, then `Enter`
+- THEN the first adds 5 to the choice, the second drops it, nothing is saved by them, and `Enter` saves the choice once with its notice
 
 #### Scenario: Selection clamps [D2 · auto, app test]
 - GIVEN three entries with the first selected
@@ -175,10 +175,10 @@ There MUST be no `blocked` task state. A task is blocked exactly when its state 
 - WHEN `x` is pressed
 - THEN a notice lists the picker keys and the picker stays open
 
-#### Scenario: Held Enter toggles once [D2 · auto, app test]
-- GIVEN `Enter` held as Presses every 50 ms
-- WHEN the first Press toggled
-- THEN the following Presses of the hold change nothing
+#### Scenario: Held Space or Enter does nothing [D2 · auto, app test]
+- GIVEN `Space` or `Enter` held as Repeats
+- WHEN the repeats arrive
+- THEN a repeated `Space` toggles nothing and a repeated `Enter` saves nothing
 
 #### Scenario: Dangling edge is removable [D2 · auto, app test]
 - GIVEN 7 waiting on a deleted task 9

@@ -60,6 +60,10 @@ Every slice ends with `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, 
 - [x] 2.12 D2 owns these spec scenarios, moved from D1 (they need the picker): self-edge, duplicate and cycle refused with their own fixed notices and no store change; an edge add or remove changes the dependent's `updated`; a diamond accepted through the picker; concurrent edits to edges (a CAS Conflict reloads and shows the conflict notice, nothing is re-applied). Also the unblock notice fires only when a blocker reached `done`, not when an edge is removed with `b` (S5), and the delete count counts only `todo` dependents blocked because of it (S6). The cycle notice on opening the board is D2 too.
 - [x] 2.11 Docs (README.md, README.es.md, CHANGELOG) for the picker, the column line, the unblock notice and the cycle notice. Live check (`run-lazarobox`, stub engine): `b`, block, move done, unblock notice. D2b adds the docs and the live check (`a` early confirm, delete count) for 2.8-2.9.
 
+### Follow-ups (from review, not scheduled)
+
+- S10, S11, S12 of the D2 review: skipped on purpose; pick them up after D5.
+
 ## D3: Results and facts (PR 3, after D2)
 
 - [ ] 3.1 RED `core/tasks/result.rs`: `result_roundtrip_in_extra`, `malformed_result_reads_none_task_visible`, `unknown_keys_kept`, `caps_files_40_160_commits_20_120_note_500`, `totals_kept`, `clean_line_applied`, `subjects_redacted_files_not`, `facts_of_parses_z_names_and_subjects`, `facts_of_caps`. Freeze `TaskResult` fields (#974 reuses them; no change after merge).
