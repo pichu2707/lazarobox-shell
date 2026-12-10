@@ -249,6 +249,11 @@ impl Board {
         self.tails.borrow_mut().keep(panes);
     }
 
+    /// The dependency graph of the tasks, to ask what each one waits on.
+    pub fn graph(&self) -> Option<graph::Graph<'_>> {
+        self.store().map(graph::Graph::new)
+    }
+
     fn store(&self) -> Option<&Store> {
         match &self.view {
             View::Ready(store) => Some(store),

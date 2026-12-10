@@ -25,6 +25,7 @@ use crate::{
         },
         tasks::{
             TaskState,
+            deps::waiting_text,
             tail::TailLine,
             tiles::{self, Chip, Pager, Tile, Totals, status_row},
         },
@@ -68,6 +69,8 @@ enum Line<'a> {
     Task(usize),
     Agent(&'a Tile),
     NoAgent,
+    /// What the task waits on, as the text of its line.
+    Waiting(String),
     Above(usize),
     More(usize),
 }
@@ -381,11 +384,16 @@ impl<'a> TaskBoard<'a> {
         let marked = owner.unwrap_or(selected);
         let mut lines = Vec::new();
         let (mut head, mut end, mut at) = (0, 0, None);
+        let graph = self.board.graph();
         for (n, task) in tasks.iter().enumerate() {
             let mine: Vec<&Tile> = tiles.iter().filter(|t| t.task == Some(task.id)).collect();
+            let wait = graph.as_ref().map(|g| g.wait_of(task.id));
+            let waiting = wait.and_then(|w| waiting_text(&w, width));
             let cap = match mine.len() < height {
                 true => mine.len(),
-                false => height.saturating_sub(3).max(1),
+                false => height
+                    .saturating_sub(3 + usize::from(waiting.is_some()))
+                    .max(1),
             };
             let hidden = mine.len().saturating_sub(cap);
             let hit = mine.iter().position(|t| Some(t.key) == picked);
@@ -396,8 +404,10 @@ impl<'a> TaskBoard<'a> {
                 head = lines.len();
             }
             lines.push(Line::Task(n));
-            if mine.is_empty() {
-                lines.push(Line::NoAgent);
+            match waiting {
+                Some(text) => lines.push(Line::Waiting(text)),
+                None if mine.is_empty() => lines.push(Line::NoAgent),
+                None => {}
             }
             if from > 0 {
                 lines.push(Line::Above(from));
@@ -443,6 +453,10 @@ impl<'a> TaskBoard<'a> {
                 Line::NoAgent => {
                     let muted = base.fg(self.theme.text_muted);
                     buf.set_stringn(area.x, y, NO_AGENT, width, muted);
+                }
+                Line::Waiting(text) => {
+                    let muted = base.fg(self.theme.text_muted);
+                    buf.set_stringn(area.x, y, text, width, muted);
                 }
                 Line::Above(n) => {
                     let muted = base.fg(self.theme.text_muted);
@@ -949,11 +963,15 @@ mod tests {
     }
 
     fn paint(size: (u16, u16), tiles: &[Tile]) -> Buffer {
+        paint_store(size, tiles, sample())
+    }
+
+    fn paint_store(size: (u16, u16), tiles: &[Tile], tasks: Store) -> Buffer {
         let mut app = App::new(size.0, size.1).with_env(Some("/bin/zsh"), None, "/srv/app".into());
         let key = |c, mods| AppEvent::Key(KeyEvent::new(KeyCode::Char(c), mods));
         app.update(key(' ', KeyModifiers::CONTROL));
         app.update(key('B', KeyModifiers::NONE));
-        let reply = TasksReply::Loaded(sample());
+        let reply = TasksReply::Loaded(tasks);
         let pane = PaneId::FIRST;
         app.update(AppEvent::LocalMemory(LocalReply::Tasks {
             pane,
@@ -1458,6 +1476,117 @@ mod tests {
         for height in 1..=6 {
             for width in 0..=40 {
                 let rows = rows_of(&paint((width, height), &tiles));
+                assert!(rows.iter().all(|r| r.chars().count() <= usize::from(width)));
+            }
+        }
+    }
+
+    /// Tasks `(title, state)` with `edges` as `(task, blocker)`.
+    fn linked(tasks: &[(&str, TaskState)], edges: &[(u32, u32)]) -> Store {
+        let plain: Vec<(&str, TaskState, bool)> =
+            tasks.iter().map(|(t, s)| (*t, *s, false)).collect();
+        let mut store = store(&plain);
+        for (task, blocker) in edges {
+            let at = usize::try_from(task - 1).unwrap();
+            store.tasks[at].blocked_by.push(TaskId(*blocker));
+        }
+        store
+    }
+
+    /// The row that follows the task row that starts with `head`.
+    fn after_task(rows: &[String], head: &str) -> String {
+        let at = rows.iter().position(|r| r.starts_with(head)).unwrap();
+        rows[at + 1].clone()
+    }
+
+    #[test]
+    fn waiting_80() {
+        let store = linked(
+            &[("a", TaskState::Doing), ("b", TaskState::Todo)],
+            &[(2, 1)],
+        );
+        let rows = screen((80, 24), Some(store));
+        assert_eq!(after_task(&rows, "#2 todo"), "  waiting on #1");
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.starts_with("  no live agent") && r.contains("#1"))
+        );
+        let free = screen(
+            (80, 24),
+            Some(linked(
+                &[("a", TaskState::Doing), ("b", TaskState::Todo)],
+                &[],
+            )),
+        );
+        assert_eq!(after_task(&free, "#2 todo"), "  no live agent");
+    }
+
+    #[test]
+    fn waiting_deleted() {
+        let store = linked(&[("a", TaskState::Todo)], &[(1, 9)]);
+        let rows = screen((80, 24), Some(store));
+        assert_eq!(after_task(&rows, "#1 todo"), "  waiting on #9 (deleted)");
+    }
+
+    #[test]
+    fn waiting_closed() {
+        let mut store = linked(
+            &[("a", TaskState::Doing), ("b", TaskState::Todo)],
+            &[(2, 1)],
+        );
+        store.tasks[0]
+            .extra
+            .insert("pr_seen".to_owned(), "closed".into());
+        let rows = screen((80, 24), Some(store));
+        assert_eq!(after_task(&rows, "#2 todo"), "  waiting on #1 (closed)");
+    }
+
+    #[test]
+    fn waiting_cycle() {
+        let store = linked(
+            &[("a", TaskState::Todo), ("b", TaskState::Todo)],
+            &[(1, 2), (2, 1)],
+        );
+        let rows = screen((80, 24), Some(store));
+        assert_eq!(after_task(&rows, "#1 todo"), "  blocked \u{b7} cycle");
+        assert_eq!(after_task(&rows, "#2 todo"), "  blocked \u{b7} cycle");
+    }
+
+    #[test]
+    fn waiting_before_agents_row_cap() {
+        let tiles: Vec<Tile> = (1..=40).map(|n| agent(n, 1, Chip::Idle, "idle")).collect();
+        let tasks = [("a", TaskState::Todo), ("b", TaskState::Todo)];
+        let shown = |store: Store| {
+            let rows = rows_of(&paint_store((140, 30), &tiles, store));
+            let rows: Vec<String> = rows.iter().map(|r| r.chars().take(36).collect()).collect();
+            (
+                rows.iter()
+                    .filter(|r| r.trim_end().starts_with("  t1 p"))
+                    .count(),
+                rows,
+            )
+        };
+        let (free, _) = shown(linked(&tasks, &[]));
+        let (waiting, rows) = shown(linked(&tasks, &[(1, 2)]));
+        assert_eq!(waiting + 1, free, "the waiting row takes one agent row");
+        assert_eq!(after_task(&rows, "#1 todo").trim_end(), "  waiting on #2");
+        assert!(rows.iter().any(|r| r.trim_end().starts_with("  +")));
+    }
+
+    #[test]
+    fn waiting_never_panics_at_tiny_sizes() {
+        let store = linked(
+            &[
+                ("a", TaskState::Todo),
+                ("b", TaskState::Todo),
+                ("c", TaskState::Todo),
+            ],
+            &[(1, 2), (2, 1), (3, 9), (3, 1)],
+        );
+        for height in 1..=6 {
+            for width in 0..=40 {
+                let rows = screen((width, height), Some(store.clone()));
                 assert!(rows.iter().all(|r| r.chars().count() <= usize::from(width)));
             }
         }
