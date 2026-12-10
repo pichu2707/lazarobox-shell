@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **Workers can stage and commit with approval (#986).** With the AI menu's **Git** and **Git write** rows both on, a worker (and a chat with **Git write**, as before) gets `git_add` and `git_commit`; a review lens, judge or correction still gets no git. Every worker add and commit asks first, naming the worker; a commit opens the full-pane review headed by the worker, with the message, the diff and a line listing every staged file (so a file another worker staged shows). Only an unmodified `y` approves, a held key never does, and no approval mode, standing consent or auto-apply answers it. A worker whose own batch is still staging is told to propose it first. The identity, the re-author and the GitHub tools stay chat-only; no push, no amend, no `--no-verify`. Every refusal and result is a line in the worker's pane. Workers share the index and are not serialized: after `y` the index is compared with what you read and a change refuses the commit, and a git `index.lock` failure shows git's reason with no retry. The Git write row now reads `Changes files; workers may commit, delete branches`.
+
 ## [1.56.0] - 2026-12-10
 
 ### Added
