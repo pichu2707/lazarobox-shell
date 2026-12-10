@@ -183,6 +183,8 @@ pub struct Board {
     /// The fact reads that run: their request and the tasks they cover. A
     /// cleanup of a covered task waits, as the read needs its branch.
     reading: Vec<(u64, Vec<TaskId>)>,
+    /// Facts read while a save ran: saved on the next answer of the file.
+    held: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
 }
 
 impl Board {
@@ -214,6 +216,7 @@ impl Board {
             offers: VecDeque::new(),
             merge_line: None,
             reading: Vec::new(),
+            held: Vec::new(),
         }
     }
 
@@ -603,6 +606,7 @@ impl App {
             TasksReply::Conflict(disk) => {
                 let keep = self.tasks.as_ref().and_then(Board::selected_id);
                 self.reload(disk, keep);
+                effects = self.apply_held();
                 // With the board closed, there is no "again" to show.
                 let open = self.tasks.is_some();
                 Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
@@ -620,6 +624,7 @@ impl App {
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
                 effects.extend(self.read_facts(&finished));
+                effects.extend(self.apply_held());
                 effects.extend(self.offer_next());
                 join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()))
             }
@@ -1025,9 +1030,11 @@ impl App {
             }
             Outcome::Submit(text) => text,
         };
-        if let Edit::Note(id) = edit {
-            return self.save_note(id, &text);
-        }
+        let rename = match edit {
+            Edit::Note(id) => return self.save_note(id, &text),
+            Edit::Create => None,
+            Edit::Rename(id) => Some(id),
+        };
         let title = match clean_title(&text) {
             Ok(title) => title,
             Err(why) => {
@@ -1035,16 +1042,15 @@ impl App {
                 return self.keep(Mode::Field(edit, field, false));
             }
         };
-        match edit {
-            Edit::Create => self.save_with(|store, now| {
+        match rename {
+            None => self.save_with(|store, now| {
                 let id = TaskId::take(&mut store.next_id).map_err(|_| NO_IDS)?;
                 store
                     .tasks
                     .push(Task::new(id, &title, now).map_err(title_line)?);
                 Ok(Some(id))
             }),
-            Edit::Note(_) => Vec::new(),
-            Edit::Rename(id) => self.change(id, |task| {
+            Some(id) => self.change(id, |task| {
                 if task.title == title {
                     return Err(UNCHANGED);
                 }

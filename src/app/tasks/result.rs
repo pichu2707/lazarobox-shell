@@ -4,12 +4,13 @@
 
 use super::{merge::probe_of, *};
 use crate::core::tasks::{
-    launch::Probe,
-    result::{ResultFacts, TaskResult, clean_note},
+    launch::{FactsOutcome, Probe},
+    result::{TaskResult, clean_note},
 };
 
 const KEYS: &str = "tasks: u reads git again, e edits the note, Esc closes";
 const NOTE_SAME: &str = "tasks: result note unchanged";
+const UNREADABLE: &str = "tasks: the result in the file cannot be read; it was left as it is";
 const NOTE_CUT: &str = "tasks: result note cut to 500 characters";
 
 /// The tasks that reached done between two stores and have a branch to read.
@@ -93,7 +94,9 @@ impl App {
         let task = board.and_then(|b| b.store()?.tasks.iter().find(|t| t.id == id));
         let refusal = match (board, task) {
             (Some(b), _) if b.saving => Some(SAVING.to_owned()),
-            (Some(b), _) if b.cleaning.is_some_and(|c| c.2) => Some(cleanup::CLEANING.to_owned()),
+            (Some(b), _) if b.cleaning.is_some_and(|c| c.1 == id) => {
+                Some(cleanup::CLEANING.to_owned())
+            }
             (Some(b), _) if b.is_reading(id) => {
                 Some(format!("tasks: still reading {}", names(&[id])))
             }
@@ -133,11 +136,14 @@ impl App {
     pub(super) fn save_note(&mut self, id: TaskId, text: &str) -> Vec<Effect> {
         let (now, mut cut) = ((self.wall)(), false);
         let effects = self.change(id, |task| {
+            if TaskResult::unreadable(task) {
+                return Err(UNREADABLE);
+            }
             let old = TaskResult::read(task).map(|r| r.note).unwrap_or_default();
             if old == clean_note(text).0 {
                 return Err(NOTE_SAME);
             }
-            cut = TaskResult::set_note(task, text, now);
+            cut = TaskResult::set_note(task, text, now) == Some(true);
             Ok(())
         });
         if cut && !effects.is_empty() {
@@ -152,7 +158,10 @@ impl App {
             return Vec::new();
         };
         let tasks = board.store().into_iter().flat_map(|s| &s.tasks);
+        // A cleanup that is asked about or running needs the branch as it is.
+        let cleaning = board.cleaning.map(|c| c.1);
         let probes: Vec<Probe> = tasks
+            .filter(|t| cleaning != Some(t.id))
             .filter(|t| ids.contains(&t.id))
             .filter_map(probe_of)
             .collect();
@@ -168,48 +177,80 @@ impl App {
         vec![Effect::TaskGit(TaskGitCmd::Facts { seq, cwd, probes })]
     }
 
-    /// The facts the git thread read: saved into each task's result, which
-    /// keeps its note. An answer nobody waits for changes nothing.
-    pub(super) fn on_facts(
-        &mut self,
-        seq: u64,
-        found: &[(TaskId, Option<ResultFacts>)],
-    ) -> Vec<Effect> {
+    /// The facts the git thread read. They are saved into each task's result,
+    /// which keeps its note, as soon as no save runs; an answer nobody waits
+    /// for changes nothing.
+    pub(super) fn on_facts(&mut self, seq: u64, found: &[(TaskId, FactsOutcome)]) -> Vec<Effect> {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
         let Some(at) = board.reading.iter().position(|r| r.0 == seq) else {
             return Vec::new();
         };
-        let (_, asked) = board.reading.remove(at);
-        if board.saving {
-            let (one, who) = (asked.len() == 1, names(&asked));
-            self.notice = Some(if one {
-                format!("tasks: {who}'s result was read while a save ran; v then u reads it again")
-            } else {
-                format!("tasks: {who} were read while a save ran; v then u reads each again")
-            });
-            return Vec::new();
+        board.reading.remove(at);
+        let ids = |wanted: &FactsOutcome| -> Vec<TaskId> {
+            let hit = found
+                .iter()
+                .filter(|f| std::mem::discriminant(&f.1) == std::mem::discriminant(wanted));
+            hit.map(|f| f.0).collect()
+        };
+        let (late, unread) = (ids(&FactsOutcome::Late), ids(&FactsOutcome::Unread));
+        let mut lines = Vec::new();
+        if !late.is_empty() {
+            lines.push(format!(
+                "tasks: reading {}'s branch took too long",
+                names(&late)
+            ));
         }
-        let lost: Vec<TaskId> = (found.iter())
-            .filter(|f| f.1.is_none())
-            .map(|f| f.0)
-            .collect();
-        if !lost.is_empty() {
-            let who = names(&lost);
-            self.notice = Some(format!(
+        if !unread.is_empty() {
+            let who = names(&unread);
+            lines.push(format!(
                 "tasks: could not read the branch of {who}; its result is unchanged"
             ));
         }
-        let read: Vec<_> = found
-            .iter()
-            .filter_map(|(id, f)| Some((*id, f.clone()?)))
-            .collect();
-        if read.is_empty() {
+        if !lines.is_empty() {
+            self.notice = Some(lines.join(" \u{b7} "));
+        }
+        for (id, outcome) in found {
+            if let (FactsOutcome::Read(facts), Some(board)) = (outcome, self.tasks.as_mut()) {
+                board.held.retain(|h| h.0 != *id);
+                board.held.push((*id, facts.clone()));
+            }
+        }
+        self.apply_held()
+    }
+
+    /// Saves the facts held, unless a save runs (the next answer of the file
+    /// does it). A result the file holds but cannot be read is left alone.
+    pub(super) fn apply_held(&mut self) -> Vec<Effect> {
+        let Some(board) = self
+            .tasks
+            .as_mut()
+            .filter(|b| !b.saving && !b.held.is_empty())
+        else {
+            return Vec::new();
+        };
+        let mut held = std::mem::take(&mut board.held);
+        let store = board.store().cloned().unwrap_or_else(Store::empty);
+        let bad = |id: &TaskId| {
+            store
+                .tasks
+                .iter()
+                .any(|t| t.id == *id && TaskResult::unreadable(t))
+        };
+        let unreadable: Vec<TaskId> = held.iter().map(|h| h.0).filter(bad).collect();
+        held.retain(|h| !unreadable.contains(&h.0));
+        if !unreadable.is_empty() {
+            let who = names(&unreadable);
+            self.notice = Some(format!(
+                "tasks: {who}'s result in the file cannot be read; it was left as it is"
+            ));
+        }
+        if held.is_empty() {
             return Vec::new();
         }
         self.save_with(move |store, now| {
-            for (id, facts) in &read {
+            for (id, facts) in &held {
                 if let Some(task) = store.tasks.iter_mut().find(|t| t.id == *id) {
                     TaskResult::capture(task, facts, now);
                 }

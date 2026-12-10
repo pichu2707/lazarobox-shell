@@ -59,6 +59,16 @@ The facts MUST be derived only on an explicit key (the result key) or just befor
 - WHEN the board is redrawn while it runs
 - THEN a pending state shows and keys still act
 
+#### Scenario: Done triggers one read [D3 · auto, app test]
+- GIVEN the board is open and two tasks with a branch
+- WHEN both reach `done` in one save
+- THEN one batched read is asked; a task that is `done` when the board opens, and a task that reaches `done` while the board is closed, are not read, and nothing is said about a done task with no result (`v` then `u` reads it)
+
+#### Scenario: A read that meets a save waits [D3 · auto, app test]
+- GIVEN a read answered while a save runs
+- WHEN the save is answered
+- THEN the facts are saved then, and two quick moves to `done` both end with a result
+
 #### Scenario: No polling [D3 · auto, app test]
 - GIVEN the board open for ten minutes with no key
 - WHEN commands run are counted

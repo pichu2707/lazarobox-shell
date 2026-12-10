@@ -4421,7 +4421,7 @@ fn a_delete_confirmed_while_a_save_runs_says_so_and_waits() {
 
 // Task results (task-deps D3): facts read when a task is done, `v`, `u`, `e`.
 use crate::core::tasks::{
-    launch::Probe as FactsProbe,
+    launch::{FactsOutcome, Probe as FactsProbe},
     result::{ResultFacts, TaskResult},
 };
 
@@ -4479,7 +4479,11 @@ fn read_facts(files: &[&str]) -> ResultFacts {
 }
 
 fn facts_reply(seq: u64, found: Vec<(u32, Option<ResultFacts>)>) -> AppEvent {
-    let found = found.into_iter().map(|(id, f)| (TaskId(id), f)).collect();
+    let outcome = |f: Option<ResultFacts>| f.map_or(FactsOutcome::Unread, FactsOutcome::Read);
+    let found = found
+        .into_iter()
+        .map(|(id, f)| (TaskId(id), outcome(f)))
+        .collect();
     AppEvent::TaskGit(TaskGitReply::Facts { seq, found })
 }
 
@@ -4556,18 +4560,107 @@ fn facts_reply_saves_keeping_note() {
 }
 
 #[test]
-fn facts_while_save_running_notice() {
+fn facts_during_a_save_wait_and_two_quick_dones_both_end_with_a_result() {
     let (mut a, _) = opened(branched());
     let sent = settled(&mut a, done(&branched(), &[1]));
-    let (seq, _) = facts_cmds(&sent).remove(0);
+    let (seq1, _) = facts_cmds(&sent).remove(0);
+    // A save is out when the first read comes back: it is held, not lost.
     a.update_settled(key('m'));
-    assert_eq!(saves(&a.update_settled(key('2'))).len(), 1);
+    let moving = the_save(&a.update_settled(key('2')));
+    let effects = a.update(facts_reply(seq1, vec![(1, Some(read_facts(&["one.rs"])))]));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_none_or(|n| !n.contains("save ran")));
+    // The second task reaches done in the answer of that save.
+    let mut store = done(&moving, &[2]);
+    store.tasks[1].state = TaskState::Done;
+    let effects = settled(&mut a, store);
+    let (seq2, _) = facts_cmds(&effects).remove(0);
+    let first = the_save(&effects);
+    let has = |s: &Store, id: u32| {
+        let task = s.tasks.iter().find(|t| t.id == TaskId(id)).unwrap();
+        TaskResult::read(task).map(|r| r.files)
+    };
+    assert_eq!(has(&first, 1), Some(vec!["one.rs".to_owned()]));
+    let held = a.update(facts_reply(seq2, vec![(2, Some(read_facts(&["two.rs"])))]));
+    assert!(
+        saves(&held).is_empty(),
+        "the first result is still being saved"
+    );
+    let second = the_save(&settled(&mut a, first));
+    assert_eq!(has(&second, 2), Some(vec!["two.rs".to_owned()]));
+    assert_eq!(has(&second, 1), Some(vec!["one.rs".to_owned()]));
+}
+
+#[test]
+fn a_slow_read_has_its_own_notice() {
+    let (mut a, seq) = reading(branched());
+    let late = TaskGitReply::Facts {
+        seq,
+        found: vec![(TaskId(1), FactsOutcome::Late)],
+    };
+    let effects = a.update(AppEvent::TaskGit(late));
+    assert!(saves(&effects).is_empty());
+    assert_eq!(a.notice(), Some("tasks: reading #1's branch took too long"));
+}
+
+#[test]
+fn a_result_the_file_cannot_hold_is_left_alone() {
+    let mut store = branched();
+    store.tasks[0]
+        .extra
+        .insert("result".to_owned(), "garbage".into());
+    let (mut a, seq) = reading(store);
     let effects = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
     assert!(saves(&effects).is_empty(), "{effects:?}");
-    assert_eq!(
-        a.notice(),
-        Some("tasks: #1's result was read while a save ran; v then u reads it again")
-    );
+    assert!(a.notice().is_some_and(|n| n.contains("cannot be read")));
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, "x");
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("cannot be read")));
+}
+
+#[test]
+fn a_done_task_with_the_board_closed_reads_nothing() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('m'));
+    let sent = the_save(&a.update_settled(key('4')));
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    assert!(a.board().is_none());
+    let effects = settled(&mut a, sent);
+    assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_done_task_without_a_result_is_not_read_when_the_board_opens_or_over_time() {
+    let mut store = branched();
+    store.tasks[0].state = TaskState::Done;
+    let (mut a, opening) = opened(store);
+    assert!(facts_cmds(&opening).is_empty());
+    for _ in 0..600 {
+        let effects = a.update(AppEvent::AnimTick);
+        assert!(facts_cmds(&effects).is_empty());
+    }
+    assert_eq!(a.notice(), None, "nothing is said about it either");
+}
+
+#[test]
+fn a_task_being_cleaned_is_not_read() {
+    let (mut a, _) = opened(done_store());
+    a.update_settled(key('c'));
+    let mut back = done_store();
+    back.tasks[0].state = TaskState::Todo;
+    settled(&mut a, back);
+    let effects = settled(&mut a, done_store());
+    assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
 }
 
 #[test]
