@@ -34,7 +34,7 @@ Unjailed git runs only against a **scratch bare repo** that lazarobox writes byt
 | D5 | `-c core.alternateRefsCommand=true` on every unjailed call | Let git list the alternate's refs | By default git starts a child `git for-each-ref` **inside the alternate**, which is the user's repo, and that child reads its planted config **[A5]**. `true` lists nothing; the seeded refs are the haves. |
 | D6 | The scratch remote is named `lbx` (`remote.lbx.url`/`pushurl`, quoted values) | Pass the URL on argv; name it `origin` | `get-url --push --all` then applies the global `insteadOf`/`pushInsteadOf` exactly as the run will **[A9]**. The name `lbx` does not pick up global `remote.origin.*` keys. |
 | D7 | Real global config is read: `GIT_CONFIG_GLOBAL` **unset** (not `/dev/null`), with `HOME` and `XDG_CONFIG_HOME` passed; system config kept | Set `GIT_CONFIG_GLOBAL=<~/.gitconfig>` | Git reads both `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` only when the variable is unset **[A7]**. Setting it to one path drops the other file. This is how "use the real global config" is implemented. |
-| D8 | **Origin check** before each net step: unjailed `config --show-origin --name-only -z --list` in the scratch. Every `file:` origin must canonicalize outside every worker-writable place (derived from `toolchain_spec`/`jail_spec`: the root, the git dirs, caches, scratch parent). Only `file:` and `command line:` origins are accepted | Trust the global config by name | `NEVER_IN_HOME` and the ungranted `HOME` stop a worker from writing `~/.gitconfig` **by path**. They do not stop it through a dotfiles symlink into the project, a project rooted at `~/.config`, or an `include.path` into the root. The origin check covers includes too. |
+| D8 | **Origin check** before each net step: unjailed `config --show-origin -z --list` in the scratch. Every `file:` origin must canonicalize outside every worker-writable place (derived from `toolchain_spec`/`jail_spec`: the root, the git dirs, caches, scratch parent). Only `file:` and `command line:` origins are accepted | Trust the global config by name | `NEVER_IN_HOME` and the ungranted `HOME` stop a worker from writing `~/.gitconfig` **by path**. They do not stop it through a dotfiles symlink into the project, a project rooted at `~/.config`, or an `include.path` into the root. The origin check covers includes too. |
 | D9 | `setsid` + `RLIMIT_FSIZE` (1 GiB) in `pre_exec` for unjailed runs (new `spawn_net` in `runner.rs`) | `process_group(0)` as in `spawn_core` | With no controlling tty, ssh and git cannot open `/dev/tty` and steal the TUI **[A13]**. The group kill still works (pgid = pid). The FSIZE limit bounds a hostile pack. Precedent: `login_path.rs`, `watch.rs`. |
 | D10 | New `Family::GitRemote`, linked from `GitWrite`. Workers get it under the #987 caps. Widen `FamilySet` to `u32` | Reuse `GitStage` | `FamilySet(u16)` holds 15 families today; this one is the 16th, which leaves no spare bit. The owner rule (Git **and** Git write rows) maps 1:1 onto the existing `capped`. |
 | D11 | One ask variant `ApprovalAsk::GitRemote(Arc<RemoteAsk>)` with `op: Fetch \| Pull \| Push` | Three variants | It holds the same facts. One `needs_full_view` arm and one renderer. |
@@ -86,12 +86,12 @@ Dropped: every other `GIT_*` (`GIT_DIR`, `GIT_CONFIG_*`, `GIT_EXEC_PATH`, `GIT_S
 ## 4. Exact argv
 
 `NET_BASE` (every unjailed call; `-c` pairs come after the global config, so they win **[A12]**):
-`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.askPass= -c core.alternateRefsCommand=true -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c fetch.writeCommitGraph=false -c fetch.prune=false -c fetch.recurseSubmodules=false -c submodule.recurse=false -c push.recurseSubmodules=no -c push.followTags=false -c push.gpgSign=false -c push.pushOption= -c http.followRedirects=initial -c ssh.variant=ssh --no-pager --git-dir=<scratch>`.
+`-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat -c core.askPass= -c core.alternateRefsCommand=true -c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always -c transfer.fsckObjects=true -c gc.auto=0 -c maintenance.auto=false -c fetch.writeCommitGraph=false -c fetch.prune=false -c fetch.recurseSubmodules=false -c submodule.recurse=false -c push.recurseSubmodules=no -c push.followTags=false -c push.gpgSign=false -c push.pushOption= -c http.followRedirects=false -c http.extraHeader= -c http.cookieFile= -c core.commitGraph=false -c core.multiPackIndex=false -c pack.useBitmaps=false -c core.useReplaceRefs=false -c ssh.variant=ssh --no-pager --git-dir=<scratch>`.
 `credential.helper` is **not** reset: the scratch has none, so only the system and global helpers apply. `url.*.insteadOf` comes only from system and global config.
 
 | Step | Where | Argv after the base |
 |---|---|---|
-| origins | unjailed | `config --show-origin --name-only -z --list` |
+| origins | unjailed | `config --show-origin -z --list` |
 | effective URL | unjailed | `remote get-url --all lbx`; push: `remote get-url --push --all lbx` (exactly one value) |
 | fetch | unjailed | `fetch --no-tags --no-recurse-submodules --no-write-fetch-head --end-of-options lbx +refs/heads/<b>:refs/lbx/in` **[A8]** |
 | fetched sha | unjailed | `rev-parse --verify --quiet refs/lbx/in^{commit}` |
@@ -109,6 +109,12 @@ URL validator (`check_url`, applied to the raw config value AND the effective UR
 - user `[A-Za-z0-9._-]+`; host a DNS name or `[v6]`, never starting with `-`; path `[A-Za-z0-9._~/+@-]`, not starting with `-`; 512 bytes at most.
 - Refused: `::`, every other scheme, `?`, `#`, `%`, whitespace, controls and format characters, quotes, backslash.
 - After `redact()` the URL must be unchanged, otherwise it is refused.
+
+### Host policy and known hosts (review C1)
+
+`check_url` accepts only a public DNS name: no IP in any written form (dotted, short, decimal, hex, octal, IPv6), no name without a dot, no `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.localdomain`, `*.home.arpa`. An sshd on this machine would run the `receive-pack` hooks of a repo a worker planted, as the user, outside the jail. `StrictHostKeyChecking=yes` adds a second wall: only names already in `known_hosts` are reachable, so a public name that resolves to loopback fails closed unless the user once trusted that key. The runner also resolves the host with `ssh -G` and applies the same filter to the resolved `hostname` (task 2.7), so a `~/.ssh/config` alias cannot point at a local host.
+
+`credential.helper` is deliberately not reset (the user's credentials must reach the remote). The consequence: every helper the user configured globally or in the system config runs with the user's rights on each network step, and `check_origins` is what keeps a worker from adding one (it judges every config file and every `include.path` value).
 
 ## 5. Ask model
 
