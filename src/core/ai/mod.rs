@@ -18,6 +18,7 @@ pub mod hf;
 pub mod http;
 pub mod install;
 pub mod jail;
+pub mod loadout;
 pub mod marks;
 pub mod mcp_catalog;
 pub mod mcp_secrets;
