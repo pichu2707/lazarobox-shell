@@ -7,12 +7,17 @@ use crate::core::ai::sanitize::is_format;
 const MAX_URL_BYTES: usize = 512;
 /// Name suffixes of this machine and its network: an sshd there would run
 /// the hooks of a repo a worker planted, as the user.
-const LOCAL_SUFFIXES: [&str; 5] = [
+const LOCAL_SUFFIXES: [&str; 10] = [
     ".localhost",
     ".local",
     ".internal",
     ".localdomain",
     ".home.arpa",
+    ".lan",
+    ".home",
+    ".corp",
+    ".intranet",
+    ".test",
 ];
 
 /// How the URL reaches the host.
@@ -392,10 +397,15 @@ mod tests {
             "box.localdomain",
             "router.home.arpa",
             "home.arpa",
+            "nas.lan",
+            "pc.home",
+            "git.corp",
+            "wiki.intranet",
+            "ci.test",
         ] {
             assert_eq!(code(&ssh(host)), UrlError::LocalName, "{host}");
         }
-        for host in ["myhost", "box", "intranet"] {
+        for host in ["myhost", "box", "gitserver"] {
             assert_eq!(code(&ssh(host)), UrlError::NoDot, "{host}");
         }
         for host in [
