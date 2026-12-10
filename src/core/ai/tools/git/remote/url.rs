@@ -198,7 +198,7 @@ fn user_ok_name(user: &str) -> bool {
 /// `0x` hex reads as an address (`127.1`, `2130706433`, `0x7f.1`), which
 /// covers link-local and metadata addresses too. A name is judged without
 /// its trailing dot, which is then refused.
-fn host_ok(host: &str) -> Result<(), UrlError> {
+pub fn host_ok(host: &str) -> Result<(), UrlError> {
     if host.starts_with('[') {
         return Err(if host.ends_with(']') {
             UrlError::IpLiteral

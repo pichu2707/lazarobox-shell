@@ -171,8 +171,34 @@ const WRITE_LIBC_ALLOWED: &[&str] = &[
     "c_long",
 ];
 
-/// The only `libc::` names `runner.rs` may use.
-const SPAWN_LIBC_ALLOWED: &[&str] = &["pid_t", "ETXTBSY"];
+/// The only `libc::` names `runner.rs` may use: the network step starts its
+/// own session and caps the size of the files it writes (`spawn_net`).
+const SPAWN_LIBC_ALLOWED: &[&str] = &[
+    "pid_t",
+    "ETXTBSY",
+    "setsid",
+    "setrlimit",
+    "rlimit",
+    "RLIMIT_FSIZE",
+];
+
+/// The git network file: it writes the files of its scratch repo (by hand,
+/// so `git init` never reads a template) and sweeps the stale ones of dead
+/// processes. It starts nothing: `runner.rs` does.
+const MAY_NET: &[&str] = &["git/net.rs"];
+
+/// The only `FS_WRITE` names (and `fs::` calls) `git/net.rs` may use.
+const NET_WRITE: &[&str] = &[
+    "create_dir_all",
+    "File",
+    "create_new",
+    "write_all",
+    "remove_dir_all",
+];
+
+/// The only `libc::` names `git/net.rs` may use: a signal 0 asks whether a
+/// pid is alive.
+const NET_LIBC_ALLOWED: &[&str] = &["kill", "ESRCH", "getpid"];
 
 /// What one file may do.
 pub struct Allow {
@@ -225,6 +251,15 @@ pub const SCRATCH_SIDE: Allow = Allow {
     fs_write: true,
     only: Some(SCRATCH_WRITE),
     libc: SCRATCH_LIBC_ALLOWED,
+    syscall: "",
+};
+
+/// The git network file: may write its scratch files, nothing else.
+pub const NET_SIDE: Allow = Allow {
+    spawn: false,
+    fs_write: true,
+    only: Some(NET_WRITE),
+    libc: NET_LIBC_ALLOWED,
     syscall: "",
 };
 
@@ -675,6 +710,8 @@ pub fn file_problems(rel: &str, src: &str) -> Vec<String> {
         &WRITE_SIDE
     } else if MAY_SCRATCH.contains(&rel) {
         &SCRATCH_SIDE
+    } else if MAY_NET.contains(&rel) {
+        &NET_SIDE
     } else if MAY_SPAWN.contains(&rel) {
         &SPAWN_SIDE
     } else {
@@ -925,6 +962,38 @@ mod tests {
         }
         // A folder maker is a write in every other file.
         assert!(!file_problems("search.rs", "fn f() { DirBuilder::new(); }").is_empty());
+    }
+
+    // Remote git (#973): the network file writes the files of its scratch repo
+    // and sweeps stale ones; the runner may start a new session and cap file size.
+    #[test]
+    fn the_net_file_may_write_its_scratch_files_and_signal_a_pid_and_no_more() {
+        let good = "fn f() { std::fs::create_dir_all(p); File::create_new(p); f.write_all(b); \
+                    std::fs::remove_dir_all(p); libc::kill(pid, 0); libc::ESRCH; libc::getpid(); }";
+        assert_eq!(planted(&[("git/net.rs", good)]), Vec::<String>::new());
+        for bad in [
+            "fn f() { std::fs::write(p, b) }",
+            "fn f() { std::fs::remove_file(p) }",
+            "fn f() { std::fs::create_dir(p) }",
+            "fn f() { std::fs::set_permissions(p, m) }",
+            "fn f() { let _ = OpenOptions::new(); }",
+            "fn f() { libc::unlinkat(a, p, 0) }",
+            "fn f() { libc::setsid() }",
+            "fn f() { Command::new(\"git\") }",
+        ] {
+            assert!(!file_problems("git/net.rs", bad).is_empty(), "{bad}");
+        }
+        // The same text in any other file earns nothing.
+        assert!(!planted(&[("net.rs", good)]).is_empty());
+        assert!(!planted(&[("git.rs", good)]).is_empty());
+    }
+
+    #[test]
+    fn the_runner_may_start_a_session_and_cap_the_file_size() {
+        let good = "fn f() { libc::setsid(); let l = libc::rlimit { rlim_cur: 1, rlim_max: 1 }; \
+                    libc::setrlimit(libc::RLIMIT_FSIZE, &l); }";
+        assert_eq!(planted(&[("runner.rs", good)]), Vec::<String>::new());
+        assert!(!file_problems("runner.rs", "fn f() { libc::kill(1, 0) }").is_empty());
     }
 
     #[test]
