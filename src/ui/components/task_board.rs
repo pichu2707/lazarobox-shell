@@ -68,6 +68,7 @@ enum Line<'a> {
     Task(usize),
     Agent(&'a Tile),
     NoAgent,
+    Above(usize),
     More(usize),
 }
 
@@ -127,7 +128,7 @@ impl<'a> TaskBoard<'a> {
         area: Rect,
         tile: &Tile,
         picked: bool,
-        title: &str,
+        title: Option<&str>,
         buf: &mut Buffer,
         base: Style,
     ) {
@@ -152,9 +153,9 @@ impl<'a> TaskBoard<'a> {
         let right = if left < right + 9 { 0 } else { right };
         let avail = left.saturating_sub(right + 3);
         if avail > 0 {
-            let name = match title == tile.place {
-                true => title.to_owned(),
-                false => format!("{} · {title}", tile.place),
+            let name = match title {
+                Some(title) => format!("{} · {title}", tile.place),
+                None => tile.place.clone(),
             };
             let text = format!("  {} ", cut(&name, avail));
             let at = x + u16::try_from(chip_w).unwrap_or(0);
@@ -185,7 +186,7 @@ impl<'a> TaskBoard<'a> {
             .border_style(base.fg(color));
         let inner = block.inner(area);
         block.render(area, buf);
-        let title = src.title.as_deref().unwrap_or(&tile.title);
+        let title = src.title.as_deref().or(tile.term);
         self.tile_head(area, tile, picked, title, buf, base);
         if inner.is_empty() {
             return;
@@ -382,21 +383,28 @@ impl<'a> TaskBoard<'a> {
         let (mut head, mut end, mut at) = (0, 0, None);
         for (n, task) in tasks.iter().enumerate() {
             let mine: Vec<&Tile> = tiles.iter().filter(|t| t.task == Some(task.id)).collect();
-            let cap = height.saturating_sub(2).max(1);
+            let cap = match mine.len() < height {
+                true => mine.len(),
+                false => height.saturating_sub(3).max(1),
+            };
+            let hidden = mine.len().saturating_sub(cap);
             let hit = mine.iter().position(|t| Some(t.key) == picked);
             let from = hit
-                .filter(|_| n == marked && mine.len() > cap)
-                .map_or(0, |p| (p + 1).saturating_sub(cap));
+                .filter(|_| n == marked)
+                .map_or(0, |p| p.saturating_sub(cap / 2).min(hidden));
             if n == marked {
                 head = lines.len();
             }
             lines.push(Line::Task(n));
-            match mine.is_empty() {
-                true => lines.push(Line::NoAgent),
-                false => lines.extend(mine.iter().skip(from).take(cap).map(|t| Line::Agent(t))),
+            if mine.is_empty() {
+                lines.push(Line::NoAgent);
             }
-            if mine.len() > cap {
-                lines.push(Line::More(mine.len() - cap));
+            if from > 0 {
+                lines.push(Line::Above(from));
+            }
+            lines.extend(mine.iter().skip(from).take(cap).map(|t| Line::Agent(t)));
+            if hidden > from {
+                lines.push(Line::More(hidden - from));
             }
             if n == marked {
                 end = lines.len() - 1;
@@ -435,6 +443,10 @@ impl<'a> TaskBoard<'a> {
                 Line::NoAgent => {
                     let muted = base.fg(self.theme.text_muted);
                     buf.set_stringn(area.x, y, NO_AGENT, width, muted);
+                }
+                Line::Above(n) => {
+                    let muted = base.fg(self.theme.text_muted);
+                    buf.set_stringn(area.x, y, format!("  ↑{n}"), width, muted);
                 }
                 Line::More(n) => {
                     let muted = base.fg(self.theme.text_muted);
@@ -918,6 +930,7 @@ mod tests {
                 None,
                 lines(&[(LineKind::System, "• 3 files changed, tests green")]),
             ),
+            5 => (Some("t1 p5"), Vec::new()),
             _ => (None, Vec::new()),
         };
         Source {
@@ -1429,5 +1442,24 @@ mod tests {
         );
         let bare = rows[1 + 28 / 2].clone();
         assert!(bare.contains("failed  t1 p3 ─"), "{bare:?}");
+    }
+
+    #[test]
+    fn a_chat_titled_like_its_place_still_shows_both() {
+        let rows = rows_of(&paint((140, 30), &[mk(5, Chip::Idle, "idle · 1m ago")]));
+        assert!(rows[1].contains("idle  t1 p5 · t1 p5"), "{:?}", rows[1]);
+    }
+
+    #[test]
+    fn the_column_never_panics_at_tiny_sizes_with_many_agents() {
+        let tiles: Vec<Tile> = (1..=10)
+            .map(|n| agent(n, 1 + n % 3, Chip::Idle, "idle · 1m ago"))
+            .collect();
+        for height in 1..=6 {
+            for width in 0..=40 {
+                let rows = rows_of(&paint((width, height), &tiles));
+                assert!(rows.iter().all(|r| r.chars().count() <= usize::from(width)));
+            }
+        }
     }
 }

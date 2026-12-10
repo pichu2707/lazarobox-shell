@@ -202,13 +202,12 @@ fn column_of(a: &App, size: (u16, u16)) -> Vec<(String, bool)> {
     let buf = terminal.backend().buffer().clone();
     (0..size.1)
         .map(|y| {
-            let text: String = (0..34).map(|x| buf[(x, y)].symbol()).collect();
-            let rev = buf[(0, y)]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-                || buf[(2, y)]
-                    .modifier
-                    .contains(ratatui::style::Modifier::REVERSED);
+            let text: String = (0..size.0.min(34)).map(|x| buf[(x, y)].symbol()).collect();
+            let reversed = |x: u16| {
+                let cell = &buf[(x.min(size.0 - 1), y)];
+                cell.modifier.contains(ratatui::style::Modifier::REVERSED)
+            };
+            let rev = reversed(0) || reversed(2);
             (text.trim_end().to_owned(), rev)
         })
         .collect()
@@ -249,34 +248,110 @@ fn the_picked_tile_marks_its_task_and_its_agent_row() {
     assert!(reversed[1].trim().starts_with(place.as_str()), "{rows:?}");
 }
 
+/// The agent rows of the column, with whether each is reversed, and the
+/// text of the `↑N` and `+N` rows.
+fn agent_rows_of(rows: &[(String, bool)]) -> (Vec<bool>, Option<&str>, Option<&str>) {
+    let agents = rows.iter().filter(|(t, _)| t.starts_with("  t"));
+    let up = rows.iter().find(|(t, _)| t.starts_with("  ↑"));
+    let more = rows.iter().find(|(t, _)| t.starts_with("  +"));
+    (
+        agents.map(|(_, rev)| *rev).collect(),
+        up.map(|(t, _)| t.trim()),
+        more.map(|(t, _)| t.trim()),
+    )
+}
+
 #[test]
-fn the_column_scrolls_to_the_picked_agent_and_keeps_a_count() {
+fn the_column_centers_its_window_on_the_picked_agent() {
     let size = (80, 24);
-    let mut a = two_tasks(26, 1, size);
+    let mut a = two_tasks(26, 0, size);
     tab(&mut a);
-    for _ in 0..24 {
+    for _ in 0..12 {
         down(&mut a);
     }
     let rows = column_of(&a, size);
+    let (agents, up, more) = agent_rows_of(&rows);
+    let at = agents.iter().position(|r| *r).expect("a picked row");
+    let (shown, mid) = (agents.len(), agents.len() / 2);
+    assert!(at.abs_diff(mid) <= 1, "row {at} of {shown}: {rows:?}");
+    let hidden = |t: Option<&str>| {
+        let word = t.and_then(|t| t.split_whitespace().next());
+        word.map_or(0, |w| w.trim_start_matches(['↑', '+']).parse().unwrap())
+    };
+    assert!(hidden(up) > 0 && hidden(more) > 0, "{rows:?}");
+    assert!(up.unwrap().starts_with('↑'), "{rows:?}");
+    assert_eq!(hidden(up) + shown + hidden(more), 26, "{rows:?}");
+}
+
+#[test]
+fn the_window_stops_at_the_ends_and_counts_only_what_is_hidden() {
+    let size = (80, 24);
+    let mut a = two_tasks(26, 0, size);
+    tab(&mut a);
+    let rows = column_of(&a, size);
+    let (agents, up, more) = agent_rows_of(&rows);
+    assert_eq!(agents.iter().position(|r| *r), Some(0));
+    assert!(up.is_none() && more.is_some(), "{up:?} {more:?}");
+    for _ in 0..30 {
+        down(&mut a);
+    }
+    let rows = column_of(&a, size);
+    let (agents, up, more) = agent_rows_of(&rows);
+    assert_eq!(agents.iter().position(|r| *r), Some(agents.len() - 1));
+    assert!(up.is_some() && more.is_none(), "{up:?} {more:?}");
+}
+
+#[test]
+fn a_stale_picked_tile_leaves_the_selected_task_marked_and_no_agent() {
+    let mut a = two_tasks(3, 1, (140, 30));
+    tab(&mut a);
+    down(&mut a);
     let picked = a.board().unwrap().selected_tile().unwrap();
-    let place = a
-        .board_tiles()
+    for links in a.task_links.values_mut() {
+        links.retain(|l| !matches!(l, Link::Chat(p) if AgentKey::Chat(*p) == picked));
+    }
+    let rows = column_of(&a, (140, 30));
+    let marked: Vec<&str> = rows
         .iter()
-        .find(|t| t.key == picked)
-        .unwrap()
-        .place
-        .clone();
-    let mark: Vec<&str> = rows
-        .iter()
-        .filter(|(_, r)| *r)
+        .filter(|(_, rev)| *rev)
         .map(|(t, _)| t.as_str())
         .collect();
+    let selected = a.board().unwrap().selected().unwrap();
+    let task = a.board().unwrap().tasks()[selected].id.0;
+    assert_eq!(marked.len(), 1, "{rows:?}");
+    assert!(marked[0].starts_with(&format!("#{task}")), "{rows:?}");
+}
+
+#[test]
+fn a_tab_that_changes_place_changes_the_row_and_the_border() {
+    let mut a = two_tasks(2, 0, (140, 30));
+    let text = screen(&a, (140, 30)).join("\n");
     assert!(
-        mark.iter()
-            .any(|t| t.trim().starts_with(&format!("{place} chat"))),
-        "{rows:?}"
+        text.contains("  t1 p2 chat") && text.contains("┌ · idle  t2 p4"),
+        "{text}"
     );
-    assert!(rows.iter().any(|(t, _)| t.starts_with("  +")), "{rows:?}");
+    a.tabs.swap(0, 1);
+    let text = screen(&a, (140, 30)).join("\n");
+    assert!(
+        text.contains("  t1 p4 chat") && text.contains("┌ · idle  t2 p2"),
+        "{text}"
+    );
+    assert!(!text.contains("t1 p2") && !text.contains("t2 p4"), "{text}");
+}
+
+#[test]
+fn the_focused_column_never_panics_at_tiny_sizes() {
+    let mut a = two_tasks(10, 3, (80, 24));
+    tab(&mut a);
+    for _ in 0..5 {
+        down(&mut a);
+    }
+    for height in 1..=6 {
+        for width in 1..=40 {
+            let rows = column_of(&a, (width, height));
+            assert_eq!(rows.len(), usize::from(height));
+        }
+    }
 }
 
 // ---- S4: terminal agent tiles ----
