@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **The task board's column shows each agent's tile (#976).** Under each task there is now one row per agent, `t2 p4 chat running 1m12s` (where its tile is, its kind and its state), in place of the first agent and `+N`; ended agents keep their row after the live ones, as their tiles do, and `+N` stands for the rows that do not fit. While the tiles have the focus, the task of the picked tile and its agent row are reversed, like the picked tile, and the column scrolls to show them. A tile's border now leads with the same `t2 p4`, then the chat's title.
+
 ## [1.57.0] - 2026-12-10
 
 ### Added
