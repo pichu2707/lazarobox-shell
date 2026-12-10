@@ -11,7 +11,7 @@ use super::github_grant::{send, tools_app};
 use super::orchestra_send::{orch_app, orchestrated, toggle};
 use super::run_pane::chat;
 use super::tasks::{
-    TREE, choose_chat, found, launchable_with, loads, probed, reply, store, the_save,
+    TREE, at, choose_chat, found, launchable_with, loads, probed, reply, store, the_save,
 };
 use super::write_grant::{lines, submit};
 use super::*;
@@ -31,6 +31,7 @@ use crate::core::{
 };
 
 use crate::app::loadout::R_LOADOUT;
+use crate::core::tasks::TaskId;
 
 fn caps(value: Value) -> LoadoutRef {
     match decode(&value) {
@@ -552,4 +553,185 @@ fn the_summary_key_is_refused_when_the_named_loadout_is_gone() {
         "{:?}",
         a.notice()
     );
+}
+
+fn enter_key() -> AppEvent {
+    AppEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+}
+
+/// `a`, then Enter on the picker row `row` (0 chat, 1 first terminal agent):
+/// the launch waits for the file to be read again.
+fn start_launch(a: &mut App, row: usize) -> Vec<Effect> {
+    a.update_settled(key('a'));
+    for _ in 0..row {
+        a.update_settled(key('j'));
+    }
+    a.update_settled(enter_key())
+}
+
+fn loaded(a: &mut App, st: Store) -> Vec<Effect> {
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(st)))
+}
+
+/// A store with one unreadable record besides `st`'s tasks.
+fn with_skipped(st: Store) -> Store {
+    let text = r#"{"version":1,"rev":7,"next_id":13,"tasks":[
+        {"id":12,"title":"","note":"","state":"todo","created":1,"updated":1}]}"#;
+    let mut out = crate::core::tasks::store::decode(text.as_bytes()).expect("a store");
+    out.tasks = st.tasks;
+    out
+}
+
+// Review W1: the read that decides a launch may find the task gone or its
+// worktree not its own any more: nothing opens, and a notice says why.
+#[test]
+fn a_launch_refuses_when_the_reread_no_longer_has_the_task() {
+    for row in [0, 1] {
+        let mut a = board(task_store("secret-token", None));
+        assert_eq!(loads(&start_launch(&mut a, row)).len(), 1);
+        let mut gone = task_store("a", None);
+        gone.tasks.remove(0);
+        let effects = loaded(&mut a, gone);
+        assert_eq!(a.tab_count(), 1, "row {row}: no pane opened");
+        assert!(!opens_a_chat(&effects), "{effects:?}");
+        let notice = a.notice().unwrap_or_default().to_owned();
+        assert!(
+            notice.contains("#1") && notice.contains("is gone") && notice.contains("no agent"),
+            "{notice}"
+        );
+        assert!(!notice.contains("secret-token"), "{notice}");
+        assert!(!a.launch_waiting(), "the board is free again");
+    }
+}
+
+#[test]
+fn a_launch_refuses_when_the_worktree_is_no_longer_the_tasks_own() {
+    for other in [None, Some("/launch-task-2-b".to_owned())] {
+        for row in [0, 1] {
+            let mut a = board(task_store("a", None));
+            start_launch(&mut a, row);
+            let mut moved = task_store("a", None);
+            moved.tasks[0].worktree = other.clone();
+            let effects = loaded(&mut a, moved);
+            assert_eq!(a.tab_count(), 1, "{other:?} row {row}: no pane opened");
+            assert!(!opens_a_chat(&effects), "{effects:?}");
+            let notice = a.notice().unwrap_or_default().to_owned();
+            assert!(
+                notice.contains("#1") && notice.contains("worktree changed"),
+                "{notice}"
+            );
+        }
+    }
+}
+
+// Review W3: the refusal of a launch and the line about unreadable records
+// are both shown, never one over the other.
+#[test]
+fn a_refused_launch_keeps_the_skipped_records_line() {
+    let mut a = board(task_store("a", None));
+    start_launch(&mut a, 0);
+    let mut bad = task_store("a", Some(Saved::Unreadable(json!({"family": []}))));
+    bad.tasks[0].worktree = Some(TREE.to_owned());
+    loaded(&mut a, with_skipped(bad));
+    assert_eq!(a.tab_count(), 1);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("cannot be read"), "{notice}");
+    assert!(notice.contains("unreadable record(s)"), "{notice}");
+    assert!(notice.contains(" · "), "{notice}");
+}
+
+#[test]
+fn a_terminal_launch_keeps_the_not_applied_line_and_the_skipped_records_line() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    start_launch(&mut a, 1);
+    let mut st = task_store("a", Some(Saved::Ref(read_only())));
+    st.tasks[0].worktree = Some(TREE.to_owned());
+    loaded(&mut a, with_skipped(st));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        notice.contains("not applied to terminal agents"),
+        "{notice}"
+    );
+    assert!(notice.contains("unreadable record(s)"), "{notice}");
+}
+
+// Review W4: only a load, a failure, no repo or a read-only file end the wait
+// of a launch; any other answer leaves it for the load.
+#[test]
+fn another_answer_does_not_cancel_a_launch_that_waits_for_the_read() {
+    let mut a = board(task_store("a", None));
+    start_launch(&mut a, 0);
+    let mut newer = task_store("a", None);
+    newer.rev += 1;
+    a.update(reply(PaneId::FIRST, TasksReply::Conflict(newer.clone())));
+    assert_eq!(a.tab_count(), 1);
+    let effects = loaded(&mut a, newer);
+    assert_eq!(a.tab_count(), 2, "the load still launches: {effects:?}");
+}
+
+#[test]
+fn every_end_of_the_read_clears_the_waiting_launch() {
+    use crate::core::tasks::store::ReadOnly;
+    for end in [
+        TasksReply::Failed(Failure::Io("disk gone".to_owned())),
+        TasksReply::ReadOnly(ReadOnly::Unreadable),
+    ] {
+        let mut a = board(task_store("a", None));
+        start_launch(&mut a, 0);
+        a.update(reply(PaneId::FIRST, end.clone()));
+        assert_eq!(a.tab_count(), 1);
+        // A later load of the same board launches nothing.
+        let effects = loaded(&mut a, task_store("a", None));
+        assert_eq!(a.tab_count(), 1, "{end:?}: {effects:?}");
+    }
+}
+
+#[test]
+fn a_launch_whose_read_never_comes_back_times_out_and_is_dropped() {
+    let mut a = board(task_store("a", None));
+    at(&mut a, 1_000, key('a'));
+    let effects = a.update(enter_key());
+    assert_eq!(loads(&effects).len(), 1);
+    at(&mut a, 40_000, AppEvent::MemoryTick);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        notice.contains("#1") && notice.contains("timed out"),
+        "{notice}"
+    );
+    // The late read decides nothing.
+    loaded(&mut a, task_store("a", None));
+    assert_eq!(
+        a.tab_count(),
+        1,
+        "the dropped launch does not open an agent"
+    );
+}
+
+#[test]
+fn closing_the_board_while_the_read_waits_drops_the_launch_with_a_notice() {
+    let mut a = board(task_store("a", None));
+    start_launch(&mut a, 0);
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    assert!(a.board().is_none(), "Esc closes the board");
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        notice.contains("#1") && notice.contains("dropped"),
+        "{notice}"
+    );
+    // A late read finds nobody waiting.
+    loaded(&mut a, task_store("a", None));
+    assert_eq!(a.tab_count(), 1);
+}
+
+#[test]
+fn a_second_pending_launch_is_refused_with_a_notice() {
+    let mut a = board(task_store("a", None));
+    start_launch(&mut a, 0);
+    let effects = a.launch(TaskId(1), TREE.to_owned(), 0);
+    assert!(loads(&effects).is_empty(), "{effects:?}");
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("already waiting"), "{notice}");
 }

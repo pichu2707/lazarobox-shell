@@ -1293,7 +1293,7 @@ fn choose_chat_at(a: &mut App, ms: u64) -> Vec<Effect> {
 }
 
 /// Sends `ev` `ms` after t0; a launch's read of the file is answered.
-fn at(a: &mut App, ms: u64, ev: AppEvent) -> Vec<Effect> {
+pub(super) fn at(a: &mut App, ms: u64, ev: AppEvent) -> Vec<Effect> {
     NOW_MS.with(|n| n.set(ms));
     let effects = a.update(ev);
     reread(a, effects)

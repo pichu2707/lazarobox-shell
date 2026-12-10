@@ -127,12 +127,16 @@ impl App {
                 b.launching
                     .is_some_and(|(_, at)| now.duration_since(at) >= LAUNCH_WAIT)
             })
-            .and_then(|b| b.launching.take());
-        if let Some((id, _)) = late {
-            self.notice = Some(format!(
-                "tasks: #{}'s agent has not printed anything yet",
-                id.0
-            ));
+            .map(|b| (b.launching.take(), b.relaunch.take()));
+        if let Some((Some((id, _)), unread)) = late {
+            // A launch that still waited for the file never opened anything.
+            self.notice = Some(match unread {
+                Some(_) => format!(
+                    "tasks: reading the file for #{} timed out; no agent opened",
+                    id.0
+                ),
+                None => format!("tasks: #{}'s agent has not printed anything yet", id.0),
+            });
             self.dirty = true;
         }
     }
@@ -278,12 +282,18 @@ impl App {
     /// the first time, a split of that tab after. The task is marked when a
     /// chat's folder is probed, or a terminal agent first speaks, whether the
     /// board is still open or not.
-    fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+    pub(in crate::app) fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
         let pane = self.tab().focus;
         let now = self.now();
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
+        if board.relaunch.is_some() {
+            self.notice = Some(
+                "tasks: a launch is already waiting for the file; try again in a moment".to_owned(),
+            );
+            return Vec::new();
+        }
         // The file is read again first: a hand edit made while the board is
         // open decides what the agent gets.
         let cwd = board.cwd.clone();
@@ -306,6 +316,19 @@ impl App {
         let (Some(cwd), Some(store)) = (cwd, store.cloned()) else {
             return Vec::new();
         };
+        // The file may have changed since the picker: the task must still be
+        // there and the worktree still its own.
+        let Some(task) = store.tasks.iter().find(|t| t.id == id) else {
+            self.notice = Some(format!("tasks: #{} is gone; no agent opened", id.0));
+            return Vec::new();
+        };
+        if task.worktree.as_deref() != Some(path.as_str()) {
+            self.notice = Some(format!(
+                "tasks: #{}'s worktree changed; no agent opened",
+                id.0
+            ));
+            return Vec::new();
+        }
         if beside(Path::new(&cwd), id, Path::new(&path)).is_err() {
             self.notice = Some(not_beside(id, &path));
             return Vec::new();
