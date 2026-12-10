@@ -214,3 +214,12 @@ A1 empty `GIT_ASKPASS` disables `core.askPass` and `SSH_ASKPASS` · A2 `GIT_SSH_
 - `http.followRedirects=false` stays. A redirect gets its own notice (`NetFailure::Redirect`): set origin to the final URL, with `.git`.
 - The scratch `config` is the only source of the URL: `get-url` must return exactly one value (`remote.<name>.url` is multi-valued, so a second value from any other config is refused).
 - Runtime audit: `git/net.rs` may create dirs and files and remove its scratch dirs, and call `kill(pid, 0)`; `runner.rs` may `setsid` and `setrlimit(RLIMIT_FSIZE)`. Nothing else was widened.
+
+## S1c notes (review gate fixes)
+
+- ssh reads the config of the password-database home (`getpwuid`), not `$HOME`. The net step names one vetted file with `-F` (or `/dev/null`), forces `ProxyCommand=none` and `ProxyJump=none`, and runs `ssh -G` with the same `-o` options (without the proxy overrides, so a proxy in the config shows and is refused). The system config (`/etc/ssh/ssh_config` and its includes) is still read and is vetted like the user one.
+- Every file that ssh or git read (configs, includes, known-hosts files, agent socket, `~/.gitconfig`, the XDG config, `/etc/gitconfig`) is judged by its nearest existing ancestor, canonicalized, whether or not it exists; a dangling link is refused. Env values that name a path get the same check.
+- The scratch parent is not in `writable`: no worker rule reaches it, so no exemption is needed for the scratch config. It must be a real directory of the user with mode `& 077 == 0`; the scratch holds an `flock` while it lives.
+- Residual risk, accepted: unjailed git parses packs a remote sends (and `pack.readReverseIndex=false`, `fetch.unpackLimit=1` and `transfer.unpackLimit=1` keep that surface small). A jailed pack step is a follow-up (tasks 7.5).
+- Residual risk, accepted: an https URL whose public name resolves by DNS to a local address. Only local names are refused by suffix (`.local`, `.internal`, `.lan`, `.home`, `.corp`, `.intranet`, `.test`, ...).
+- The unjailed tests that run the real ssh use a sandbox `-F` file plus `ProxyCommand=none` and `ProxyJump=none`; the system config is still read.

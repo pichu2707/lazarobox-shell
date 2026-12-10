@@ -6,8 +6,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::guard::*;
 use super::*;
 use crate::core::ai::tools::git::remote::assume::Sandbox;
+use crate::core::ai::tools::git::remote::env::{Ssh, ssh_g_args};
 use crate::core::ai::tools::git::remote::notice::{NetFailure, PushResult, parse_push_porcelain};
 use crate::core::ai::tools::git::remote::url::{UrlError, check_url};
 use crate::core::ai::tools::git::remote::{
@@ -27,10 +29,10 @@ fn git_path() -> PathBuf {
 /// and otherwise runs the remote command locally (`git-upload-pack '/x.git'`).
 const FAKE_SSH: &str = r#"#!/bin/sh
 { echo "cwd=$(pwd)"; echo "args=$*"; env | sort; echo "--"; } >> "$LBX_LOG"
-case "$1" in
+for a; do case "$a" in
   -V) echo "OpenSSH_9.9p1 fake" >&2; exit 0;;
-  -G) echo "hostname $(cat "$0.hostname" 2>/dev/null || echo scratch.invalid)"; exit 0;;
-esac
+  -G) echo "hostname $(cat "$0.hostname" 2>/dev/null || echo scratch.invalid)"; cat "$0.g" 2>/dev/null; exit 0;;
+esac; done
 for last; do :; done
 exec sh -c "$last"
 "#;
@@ -80,6 +82,7 @@ impl Fx {
             ssh: self.ssh.clone(),
             known_hosts_command: true,
             ssh_config: None,
+            passwd_home: Some(self.sb.path("pw-home")),
             scratch_parent: self.sb.path("run"),
             timeout: Duration::from_secs(60),
             fsize: 64 * 1024 * 1024,
@@ -312,8 +315,8 @@ fn refuses_objects_outside_common() {
         &[],
     );
     assert!(
-        ok.is_ok(),
-        "a link to the common dir itself resolves inside it"
+        matches!(ok.err().unwrap(), NetFault::ObjectsOutside),
+        "the common dir must be given canonical (from the canonical root)"
     );
     let missing = NetScratch::create(
         &fx.ctx().scratch_parent,
@@ -613,55 +616,56 @@ async fn a16_fsize_error_recognizable() {
     );
 }
 
+/// The arguments every test that runs the REAL ssh must start with: a config
+/// file of the sandbox (never the passwd-home one, which `Match exec`,
+/// `ProxyCommand` or `ProxyJump` could turn into a command) and no proxy.
+fn real_ssh_args(fx: &Fx, config: &str) -> Vec<String> {
+    let file = fx.sb.path("real-ssh-config");
+    std::fs::write(&file, config).unwrap();
+    let ssh = Ssh {
+        path: Path::new("/usr/bin/ssh"),
+        known_hosts_command: true,
+        config: Some(&file),
+    };
+    let mut args = ssh_g_args(ssh);
+    args.extend(["-o", "ProxyCommand=none", "-o", "ProxyJump=none"].map(String::from));
+    args
+}
+
 // A11 (partly): without an ssh server there is no host key to refuse, so this
 // checks what can be: ssh takes every option of GIT_SSH_COMMAND, and an
-// unresolvable host ends fast with no prompt.
+// unresolvable host ends fast with no prompt. It reads a sandbox config only.
 #[tokio::test]
 async fn a11_batchmode_strict_unknown_host_fails_fast() {
     let ssh = Path::new("/usr/bin/ssh");
     if !ssh.exists() {
+        eprintln!("SKIP: no /usr/bin/ssh");
         return;
     }
     let fx = fx();
-    let read = fx.read();
-    let env = crate::core::ai::tools::git::remote::env::net_env(&read, ssh, &[]).unwrap();
-    let cmd = env
-        .iter()
-        .find(|(k, _)| k == "GIT_SSH_COMMAND")
-        .unwrap()
-        .1
-        .to_str()
-        .unwrap()
-        .to_owned();
-    let words: Vec<&str> = cmd.split(" -o ").skip(1).collect();
-    let mut args: Vec<String> = words
-        .iter()
-        .flat_map(|w| ["-o".to_owned(), w.trim().to_owned()])
-        .collect();
-    args.extend(["-G".into(), "git@x.invalid".into()]);
-    let g = std::process::Command::new(ssh)
-        .args(&args)
-        .env_clear()
-        .env("HOME", fx.sb.home())
-        .output()
-        .unwrap();
+    let mut args = real_ssh_args(&fx, "");
+    assert!(args.iter().any(|a| a == "-F") && args.iter().any(|a| a == "ProxyCommand=none"));
+    let sandbox = |args: &[String]| {
+        std::process::Command::new(ssh)
+            .args(args)
+            .env_clear()
+            .env("HOME", fx.sb.home())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let mut g = args.clone();
+    g.extend(["-G".into(), "git@x.invalid".into()]);
+    let g = sandbox(&g);
     assert!(
         g.status.success(),
         "ssh refused an option: {}",
         String::from_utf8_lossy(&g.stderr)
     );
-    args.pop();
-    args.pop();
     args.push("git@nohost.invalid".into());
     args.push("true".into());
     let started = std::time::Instant::now();
-    let out = std::process::Command::new(ssh)
-        .args(&args)
-        .env_clear()
-        .env("HOME", fx.sb.home())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let out = sandbox(&args);
     assert!(!out.status.success() && started.elapsed() < Duration::from_secs(20));
 }
 
@@ -935,10 +939,7 @@ async fn ssh_g_public_name_accepted() {
             .is_ok()
     );
     let log = fx.log();
-    assert!(
-        log.contains("args=-G ") && log.contains("git@scratch.invalid"),
-        "{log}"
-    );
+    assert!(log.contains("-G git@scratch.invalid"), "{log}");
     let https = check_url("https://example.com/o/r.git").unwrap();
     let before = fx.log();
     assert!(
@@ -954,23 +955,17 @@ async fn ssh_g_public_name_accepted() {
 async fn real_ssh_g_reads_config_alias() {
     let ssh = PathBuf::from("/usr/bin/ssh");
     if !ssh.exists() {
+        eprintln!("SKIP: no /usr/bin/ssh");
         return;
     }
     let fx = fx();
-    // ssh reads the config of the passwd home, not $HOME: a wrapper points it
-    // at the sandbox config.
+    // ssh reads the config of the passwd home, not $HOME: the context names a
+    // sandbox file, which becomes `-F` of both `ssh -G` and the connection.
     let config = fx.sb.path("ssh_config");
     std::fs::write(&config, "Host evil.example.com\n\tHostName 127.0.0.1\nHost fine.example.com\n\tHostName real.example.net\n").unwrap();
-    std::fs::write(
-        &fx.ssh,
-        format!(
-            "#!/bin/sh\nexec {} -F {} \"$@\"\n",
-            ssh.display(),
-            config.display()
-        ),
-    )
-    .unwrap();
-    let ctx = fx.ctx();
+    let mut ctx = fx.ctx();
+    ctx.ssh = ssh;
+    ctx.ssh_config = Some(config);
     let s = fx.scratch();
     let evil = check_url("ssh://git@evil.example.com/o/r.git").unwrap();
     let r = check_resolved_host(&ctx, &fx.read(), &s, &evil).await;
@@ -1061,10 +1056,7 @@ async fn origins_ok_refuses_a_global_config_a_worker_can_write() {
     let global = fx.sb.home().join(".gitconfig");
     std::os::unix::fs::symlink(&planted, &global).unwrap();
     let r = origins_ok(&fx.ctx(), &fx.read(), &s, None).await;
-    assert!(
-        matches!(r, Err(NetFault::Origin(OriginError::Writable))),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
     std::fs::remove_file(&global).unwrap();
     std::fs::write(
         &global,
@@ -1112,13 +1104,15 @@ fn a17_import_rules_grant_the_scratch_read_only() {
 
 #[tokio::test]
 async fn import_brings_the_fetched_commit_into_the_real_repo() {
-    let Some(home) = std::env::var_os("HOME").and_then(|h| std::fs::canonicalize(h).ok()) else {
-        return;
-    };
-    let Ok(base) = tempfile::tempdir_in(&home) else {
+    // The root must be outside /tmp (the jail refuses it): a folder inside the
+    // worktree, removed on drop. HOME is a folder in it, never the real one.
+    let Ok(base) = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")) else {
+        eprintln!("SKIP import test: cannot make a folder inside the worktree");
         return;
     };
     let base_path = std::fs::canonicalize(base.path()).unwrap();
+    let home = base_path.join("home");
+    std::fs::create_dir(&home).unwrap();
     let sb = Sandbox::new();
     let other = sb.repo("other", &["c0"]);
     let root = base_path.join("proj");
@@ -1145,6 +1139,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
         ssh,
         known_hosts_command: true,
         ssh_config: None,
+        passwd_home: Some(home.clone()),
         scratch_parent: base_path.join("run"),
         timeout: Duration::from_secs(60),
         fsize: 64 * 1024 * 1024,
@@ -1206,7 +1201,10 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
     };
     let ran = match import(&ctx, &repo, &scratch, "main", &read).await {
         Ok(ran) => ran,
-        Err(NetFault::Jail(Fault::Spec(_))) => return, // git is not in a system place here
+        Err(NetFault::Jail(Fault::Spec(_))) => {
+            eprintln!("SKIP import test: git is not in a system place here");
+            return;
+        }
         Err(other) => panic!("{other:?}"),
     };
     assert_eq!(ran.done.ended.exit, Some(0), "{}", raw(&ran.done));
@@ -1218,4 +1216,442 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
         sb.git(&root, &["rev-parse", "HEAD"]),
         sb.git(&other, &["rev-parse", "HEAD~1"])
     );
+}
+
+// --- review gate: the files ssh and git read, and the scratch itself ---
+
+fn link(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[test]
+fn nearest_real_resolves_the_existing_ancestor_and_keeps_the_tail() {
+    let fx = fx();
+    let real = fx.sb.path("real");
+    std::fs::create_dir(&real).unwrap();
+    let via = fx.sb.path("via");
+    link(&real, &via);
+    let canon = std::fs::canonicalize(&real).unwrap();
+    assert_eq!(
+        nearest_real(&via.join("a/b/c")).unwrap(),
+        canon.join("a/b/c")
+    );
+    assert_eq!(nearest_real(&via).unwrap(), canon);
+    assert!(nearest_real(Path::new("rel/x")).is_err());
+    assert!(nearest_real(Path::new("/x/../y")).is_err());
+}
+
+// C1/B-W1: a file is judged by where it really is, also when it does not exist
+// yet or is a dangling link, so a worker cannot plant it later.
+#[test]
+fn vet_files_refuses_places_a_worker_can_write() {
+    let fx = fx();
+    let work = std::fs::canonicalize(&fx.work).unwrap();
+    let writable = [work.clone()];
+    let outside = fx.sb.path("pw-home/.ssh/config");
+    assert!(
+        vet_files(std::slice::from_ref(&outside), &writable).is_ok(),
+        "missing file in a private place"
+    );
+    let inside = fx.work.join("evil.cfg");
+    assert!(
+        matches!(
+            vet_files(std::slice::from_ref(&inside), &writable),
+            Err(NetFault::Config(_))
+        ),
+        "missing file in the work dir"
+    );
+    let alias = fx.sb.path("alias/config");
+    std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+    for (name, target) in [("live", inside.clone()), ("dangling", fx.work.join("nope"))] {
+        std::fs::write(&inside, "x").unwrap();
+        let at = alias.with_file_name(name);
+        link(&target, &at);
+        let r = vet_files(&[at], &writable);
+        assert!(matches!(r, Err(NetFault::Config(_))), "{name}: {r:?}");
+    }
+    let dir_link = fx.sb.path("dirlink");
+    link(&work, &dir_link);
+    let r = vet_files(&[dir_link.join(".gitconfig")], &writable);
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+}
+
+#[test]
+fn ssh_config_files_follow_includes_and_the_system_dir() {
+    let fx = fx();
+    let home = fx.sb.path("pw-home/.ssh");
+    std::fs::create_dir_all(home.join("conf.d")).unwrap();
+    let system = fx.sb.path("etc-ssh");
+    std::fs::create_dir_all(system.join("ssh_config.d")).unwrap();
+    std::fs::write(system.join("ssh_config"), "Include ssh_config.d/*.conf\n").unwrap();
+    std::fs::write(system.join("ssh_config.d/10.conf"), "").unwrap();
+    let main = home.join("config");
+    std::fs::write(
+        &main,
+        "Include conf.d/*\nInclude /abs/extra.cfg\nInclude ~/other\n# Include nope\nHost x\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("conf.d/a"), "Include deeper\n").unwrap();
+    std::fs::write(home.join("conf.d/deeper"), "").unwrap();
+    let files = ssh_config_files(Some(&main), &system);
+    let has = |p: PathBuf| assert!(files.contains(&p), "{p:?} missing in {files:?}");
+    has(main.clone());
+    has(system.join("ssh_config"));
+    has(system.join("ssh_config.d/10.conf"));
+    has(home.join("conf.d/a"));
+    has(home.join("conf.d/deeper"));
+    has(PathBuf::from("/abs/extra.cfg"));
+    assert!(!files.iter().any(|f| f.ends_with("nope")));
+    let loop_cfg = home.join("loop");
+    std::fs::write(&loop_cfg, "Include loop\n").unwrap();
+    assert!(
+        ssh_config_files(Some(&loop_cfg), &system).len() < 20,
+        "an include loop is bounded"
+    );
+}
+
+#[test]
+fn git_config_files_are_the_three_places_and_the_xdg_one() {
+    let home = Path::new("/home/u");
+    let all = |xdg: Option<&Path>| git_config_files(home, xdg, Path::new("/etc"));
+    assert_eq!(
+        all(None),
+        [
+            "/home/u/.gitconfig",
+            "/home/u/.config/git/config",
+            "/etc/gitconfig"
+        ]
+        .map(PathBuf::from)
+    );
+    assert!(all(Some(Path::new("/x/cfg"))).contains(&PathBuf::from("/x/cfg/git/config")));
+}
+
+// C1: what `ssh -G` says it would do is checked, not only the files.
+#[test]
+fn check_ssh_g_refuses_commands_and_providers() {
+    let clean = "hostname real.example.net\nproxycommand none\nproxyjump none\npermitlocalcommand no\nknownhostscommand none\nsecuritykeyprovider internal\npkcs11provider none\n";
+    assert!(check_ssh_g(clean).is_ok());
+    for bad in [
+        "proxycommand nc -x proxy %h %p",
+        "proxyjump jump.example.net",
+        "localcommand touch /tmp/x",
+        "permitlocalcommand yes",
+        "knownhostscommand /usr/bin/lookup %H",
+        "pkcs11provider /tmp/evil.so",
+        "securitykeyprovider /tmp/evil.so",
+    ] {
+        let r = check_ssh_g(&format!("{clean}{bad}\n"));
+        assert!(matches!(r, Err(NetFault::SshOption(_))), "{bad}: {r:?}");
+    }
+}
+
+#[test]
+fn files_named_by_ssh_g_are_collected() {
+    let text = "hostname h\nuserknownhostsfile /a/known /b/known2\nglobalknownhostsfile /etc/ssh/ssh_known_hosts\nidentityagent /run/user/1/agent.sock\nidentityagent none\nidentityfile ~/.ssh/id\n";
+    let files = files_named_by(text);
+    for want in [
+        "/a/known",
+        "/b/known2",
+        "/etc/ssh/ssh_known_hosts",
+        "/run/user/1/agent.sock",
+    ] {
+        assert!(files.contains(&PathBuf::from(want)), "{want}");
+    }
+    assert!(!files.iter().any(|f| f.ends_with("none")));
+}
+
+// The canary of review C1: the passwd-home ssh config is a link into the work
+// dir and asks for a ProxyCommand. It is refused before ssh ever reads it.
+#[tokio::test]
+async fn ssh_config_link_into_worker_dir_with_proxycommand_is_refused() {
+    let fx = fx();
+    let marker = fx.sb.path("proxy-marker");
+    let planted = fx.work.join("planted.cfg");
+    std::fs::write(
+        &planted,
+        format!("Host *\n\tProxyCommand touch {}\n", marker.display()),
+    )
+    .unwrap();
+    let cfg = fx.sb.path("pw-home/.ssh/config");
+    link(&planted, &cfg);
+    let mut ctx = fx.ctx();
+    ctx.ssh_config = Some(cfg);
+    ctx.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    let s = fx.scratch();
+    let before = fx.log();
+    let r = check_resolved_host(&ctx, &fx.read(), &s, &fx.url()).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+    assert!(!marker.exists(), "the planted ProxyCommand ran");
+    assert_eq!(fx.log(), before, "ssh was started before the vetting");
+}
+
+#[tokio::test]
+async fn ssh_g_output_with_a_proxy_or_a_writable_known_hosts_is_refused() {
+    let fx = fx();
+    let s = fx.scratch();
+    let g = format!("{}.g", fx.ssh.display());
+    let mut ctx = fx.ctx();
+    ctx.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    std::fs::write(&g, "proxycommand sh -c id\n").unwrap();
+    let r = check_resolved_host(&ctx, &fx.read(), &s, &fx.url()).await;
+    assert!(matches!(r, Err(NetFault::SshOption(_))), "{r:?}");
+    std::fs::write(&g, format!("userknownhostsfile {}/kh\n", fx.work.display())).unwrap();
+    let r = check_resolved_host(&ctx, &fx.read(), &s, &fx.url()).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+    std::fs::write(&g, "").unwrap();
+    assert!(
+        check_resolved_host(&ctx, &fx.read(), &s, &fx.url())
+            .await
+            .is_ok()
+    );
+    assert!(
+        fx.log().contains("-F /dev/null"),
+        "-G must get the same -F and -o options"
+    );
+    assert!(fx.log().contains("-o StrictHostKeyChecking=yes"));
+}
+
+// B-W1: the global git config files are vetted whether or not they exist.
+#[tokio::test]
+async fn origins_ok_refuses_a_writable_global_git_config_place() {
+    let fx = fx();
+    let s = fx.scratch();
+    let mut ctx = fx.ctx();
+    ctx.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    ctx.passwd_home = Some(fx.sb.home());
+    assert!(
+        origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home()))
+            .await
+            .is_ok()
+    );
+    ctx.passwd_home = Some(ctx.writable[0].clone());
+    let r = origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home())).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+}
+
+#[test]
+fn git_version_gate() {
+    for (text, want) in [
+        ("git version 2.47.3", true),
+        ("git version 2.32.0", true),
+        ("git version 2.31.9", false),
+        ("git version 1.9.0", false),
+        ("git version 3.0.1", true),
+        ("git version 2.39.5 (Apple Git-154)", true),
+        ("git version", false),
+        ("hello", false),
+        ("", false),
+    ] {
+        assert_eq!(git_version_ok(text), want, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn check_git_version_runs_git_and_refuses_an_old_one() {
+    let fx = fx();
+    assert!(check_git_version(&fx.ctx(), &fx.read()).await.is_ok());
+    let old = fx.sb.path("old-git");
+    std::fs::write(&old, "#!/bin/sh\necho 'git version 2.20.1'\n").unwrap();
+    std::fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut ctx = fx.ctx();
+    ctx.git = old;
+    assert!(matches!(
+        check_git_version(&ctx, &fx.read()).await,
+        Err(NetFault::GitTooOld)
+    ));
+}
+
+// A-W4/B-W4: the objects folder is checked again before every unjailed call.
+#[tokio::test]
+async fn net_run_rechecks_alternates_objects_identity_and_links() {
+    let fx = fx();
+    let s = fx.scratch();
+    let argv = || fetched_sha_argv(s.safe());
+    assert!(
+        net_run(&fx.ctx(), &fx.read(), &s, argv()).await.is_ok(),
+        "control"
+    );
+    let objects = fx.work.join(".git/objects");
+    // a link planted inside objects
+    link(&fx.sb.path("elsewhere"), &objects.join("ab-link"));
+    assert!(matches!(
+        net_run(&fx.ctx(), &fx.read(), &s, argv()).await,
+        Err(NetFault::SymlinkedObjects)
+    ));
+    std::fs::remove_file(objects.join("ab-link")).unwrap();
+    // an alternates file of its own
+    std::fs::create_dir_all(objects.join("info")).unwrap();
+    std::fs::write(objects.join("info/alternates"), "/x\n").unwrap();
+    assert!(matches!(
+        net_run(&fx.ctx(), &fx.read(), &s, argv()).await,
+        Err(NetFault::ChainedAlternates)
+    ));
+    std::fs::remove_file(objects.join("info/alternates")).unwrap();
+    assert!(net_run(&fx.ctx(), &fx.read(), &s, argv()).await.is_ok());
+    // the objects folder swapped for another one (a new inode)
+    let moved = fx.sb.path("old-objects");
+    std::fs::rename(&objects, &moved).unwrap();
+    std::fs::create_dir(&objects).unwrap();
+    assert!(matches!(
+        net_run(&fx.ctx(), &fx.read(), &s, argv()).await,
+        Err(NetFault::ObjectsOutside)
+    ));
+}
+
+// A-W4/B-S4: where the scratch folders live must be ours and private.
+#[test]
+fn scratch_parent_must_be_a_private_real_directory_of_ours() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fx();
+    let parent = fx.sb.path("run");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(check_parent(&parent).is_ok());
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(check_parent(&parent), Err(NetFault::Parent)));
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(matches!(check_parent(&parent), Err(NetFault::Parent)));
+    let alias = fx.sb.path("alias");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    link(&parent, &alias);
+    assert!(matches!(check_parent(&alias), Err(NetFault::Parent)));
+    assert!(matches!(
+        check_parent(&fx.sb.path("missing")),
+        Err(NetFault::Parent)
+    ));
+    let file = fx.sb.path("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(matches!(check_parent(&file), Err(NetFault::Parent)));
+    // create makes the parent when it is missing, private, and refuses a loose one.
+    let made = NetScratch::create(
+        &fx.sb.path("fresh"),
+        &fx.work.join(".git"),
+        false,
+        &fx.url(),
+        None,
+        &[],
+    );
+    assert!(made.is_ok());
+    assert_eq!(
+        std::fs::metadata(fx.sb.path("fresh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let loose = NetScratch::create(&parent, &fx.work.join(".git"), false, &fx.url(), None, &[]);
+    assert!(matches!(loose.err().unwrap(), NetFault::Parent));
+}
+
+// A-W5/B-S5: a scratch folder that a live run holds is never swept.
+#[test]
+fn sweep_leaves_a_locked_scratch_alone() {
+    let fx = fx();
+    let s = fx.scratch();
+    let parent = s.path().parent().unwrap().to_path_buf();
+    let stale = parent.join(format!("gitnet-{}-9-zz", dead_pid()));
+    std::fs::create_dir(&stale).unwrap();
+    let held = hold_lock(&stale);
+    assert_eq!(
+        sweep_stale(&parent),
+        0,
+        "a locked folder with a dead pid name"
+    );
+    assert!(stale.exists());
+    drop(held);
+    assert_eq!(sweep_stale(&parent), 1);
+    assert!(s.path().exists(), "the live scratch is untouched");
+}
+
+// A-W1/B-W6: the scratch parent is outside every folder a worker can write, as
+// the real jail rules grant them, so no exemption is needed for its config.
+#[tokio::test]
+async fn scratch_parent_is_outside_every_jail_grant_and_origins_ok_passes() {
+    use crate::core::ai::toolchain::{Layout, Vars};
+    use crate::core::ai::tools::allow::Program;
+    use crate::runtime::tools::git::jail_spec;
+    let fx = fx();
+    let root = std::fs::canonicalize(&fx.work).unwrap();
+    let layout = Layout {
+        tool: Program::Cargo,
+        home: fx.sb.home(),
+        root: root.clone(),
+        program: git_path(),
+        tmp: fx.sb.path("jail-tmp"),
+        vars: Vars::default(),
+    };
+    let dirs = Dirs {
+        ro: vec![],
+        rw: vec![root.join(".git")],
+    };
+    let Ok(spec) = jail_spec(
+        &layout,
+        &|p| std::fs::canonicalize(p).ok(),
+        &dirs,
+        &fx.sb.home(),
+    ) else {
+        eprintln!("SKIP: git is not in a system place here");
+        return;
+    };
+    let granted: Vec<PathBuf> = spec.rwx.iter().chain(&spec.rw).cloned().collect();
+    let s = fx.scratch();
+    assert!(
+        !granted.iter().any(|g| s.path().starts_with(g)),
+        "{granted:?}"
+    );
+    let mut ctx = fx.ctx();
+    ctx.writable = granted;
+    ctx.passwd_home = Some(fx.sb.home());
+    assert!(
+        origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home()))
+            .await
+            .is_ok()
+    );
+}
+
+// Env values that name a file or a socket may not lead into a worker place.
+#[tokio::test]
+async fn env_paths_inside_a_writable_place_are_refused() {
+    let fx = fx();
+    let s = fx.scratch();
+    let work = std::fs::canonicalize(&fx.work).unwrap();
+    let mut ctx = fx.ctx();
+    ctx.writable = vec![work.clone()];
+    for (name, value) in [
+        ("XDG_CONFIG_HOME", work.display().to_string()),
+        (
+            "SSH_AUTH_SOCK",
+            work.join("agent.sock").display().to_string(),
+        ),
+        (
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/bus", work.display()),
+        ),
+        ("HOME", work.display().to_string()),
+    ] {
+        let read = |n: &str| {
+            if n == name {
+                Some(OsString::from(&value))
+            } else {
+                fx.read()(n)
+            }
+        };
+        let r = net_run(&ctx, &read, &s, fetched_sha_argv(s.safe())).await;
+        assert!(matches!(r, Err(NetFault::Env(_))), "{name}: {r:?}");
+    }
+    assert!(
+        net_run(&ctx, &fx.read(), &s, fetched_sha_argv(s.safe()))
+            .await
+            .is_ok()
+    );
+}
+
+/// Holds the scratch lock of `dir` until the returned file is dropped.
+fn hold_lock(dir: &Path) -> std::fs::File {
+    let file = std::fs::File::open(dir).unwrap();
+    assert!(lock(&file), "the lock was already held");
+    file
 }
