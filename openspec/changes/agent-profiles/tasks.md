@@ -69,8 +69,8 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [x] 4.4 RED chip (`core/tasks/tiles.rs`): `chip_ro`, `chip_rw`, `chip_combined_rw_mcp_ctx`, `chip_no_loadout`, `chip_follows_menu`, `chip_terminal_not_applied`, `chip_holds_no_text_paths_secrets`. Insta `tile_chip_80x24` (no line over 80, state chip intact).
 - [x] 4.5 GREEN: `Tile.loadout`, drawn after the state label, cut first (`src/ui/components/task_board.rs`).
 - [x] 4.6 RED: `terminal_picker_notice`, `terminal_tile_notice`, `terminal_spawn_carries_no_loadout`. GREEN: notices.
-- [ ] 4.7 (P4b) RED view: `l_opens_view_on_chat_tile`, `l_on_unbound_row_notice`, `any_key_closes`, `view_columns_item_menu_loadout_effective_why`, `connector_rows_marked_checked_at_start`. Insta `view_80x24`, `view_80x10_no_panic`.
-- [ ] 4.8 (P4b) GREEN: `Mode::Loadout(PaneId)`, read-only table in the grid area; `servers::resolve` on the chat root.
+- [x] 4.7 (P4b) RED view: `l_opens_view_on_chat_tile`, `l_on_unbound_row_notice`, `any_key_closes`, `view_columns_item_menu_loadout_effective_why`, `connector_rows_marked_checked_at_start`. Insta `view_80x24`, `view_80x10_no_panic`.
+- [x] 4.8 (P4b) GREEN: `Mode::Loadout(PaneId)`, read-only table in the grid area; `servers::resolve` on the chat root.
 - [x] 4.9 Docs: README x2 (picker `p`, board `l`, chip, terminal notice), CHANGELOG.
 - [x] 4.10 Live check (stub engine): pick a loadout with `p`, chip shows, `l` view opens.
 

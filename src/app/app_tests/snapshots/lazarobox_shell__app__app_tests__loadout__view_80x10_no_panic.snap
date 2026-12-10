@@ -1,0 +1,14 @@
+---
+source: src/app/app_tests/loadout.rs
+expression: text
+---
+ 1 launch  2 launch-task-1-a
+Supervise · 2 tasks · 1 agents · 1 live
+#1 todo ⎇ a                item         menu  loadout  effective  why
+  t2 p2 chat idle · 39s a… read         on    on       on
+#2 todo other              search       off   on       off        menu
+  no live agent            write        off   off      off        menu
+                           exec         off   off      off        menu
+                           git          off   off      off        menu
+effective set of this chat; read-only, any key closes it
+ ◐ TASKS  /launch-task-1-a                                         no engine

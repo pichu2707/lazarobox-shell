@@ -553,12 +553,34 @@ impl<'a> TaskBoard<'a> {
         }
         let live: Vec<_> = tiles.iter().map(|t| t.key.pane()).collect();
         self.board.keep_tails(&live);
-        self.grid(&cells, shown, buf, base, source);
+        if let Some(lines) = self.board.loadout_view() {
+            self.loadout_view(grid, lines, buf, base);
+        } else {
+            self.grid(&cells, shown, buf, base, source);
+        }
         let labels = tiles::page_labels(tiles.len(), per_page);
         let waits = tiles::waiting_pages(tiles, per_page);
         let tabs: Vec<(String, bool)> = labels.into_iter().zip(waits).collect();
         self.header(header, buf, base, &tabs, (page, Totals::of(tiles)));
         self.footer(footer, buf, base, Totals::of(tiles));
+    }
+}
+
+impl TaskBoard<'_> {
+    /// The effective-set view over the grid area: one line per row, cut at the
+    /// area's width and height. The effective column comes before the reason,
+    /// so a narrow area still shows it.
+    fn loadout_view(&self, grid: Rect, lines: &[String], buf: &mut Buffer, base: Style) {
+        let room = usize::from(grid.width.saturating_sub(1));
+        for (n, line) in lines.iter().take(usize::from(grid.height)).enumerate() {
+            let y = grid.y + u16::try_from(n).unwrap_or(0);
+            let style = if n == 0 {
+                base.fg(self.theme.text_muted)
+            } else {
+                base
+            };
+            buf.set_stringn(grid.x + 1, y, line, room, style);
+        }
     }
 }
 
