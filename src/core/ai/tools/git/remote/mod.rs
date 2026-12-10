@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{GitDir, base, check_branch, is_protected};
+use super::{FIXED_BASES, GitDir, base, check_branch};
 use url::RemoteUrl;
 
 #[cfg(test)]
@@ -47,10 +47,52 @@ impl Refusal {
     }
 }
 
+/// An absolute path that git cannot read as an option or a transport: UTF-8,
+/// no control character, no `..`, no `::`, not starting with `-`. The scratch
+/// and the object store go into argv and files only as this.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SafePath(String);
+
+impl SafePath {
+    pub fn new(path: &Path) -> Result<Self, Refusal> {
+        let text = path.to_str().filter(|t| {
+            path.is_absolute()
+                && !t.starts_with('-')
+                && !t.contains("::")
+                && !t.chars().any(char::is_control)
+                && !path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+        });
+        text.map(|t| Self(t.to_owned())).ok_or(Refusal::Path)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn as_path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+/// A branch that [`check_push_branch`] let through: the only value
+/// [`push_argv`] takes, so a protected name has no push argv at all.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PushBranch(String);
+
+impl PushBranch {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The `-c` settings in front of every unjailed call. They come after the
-/// global config, so they win. `credential.helper` is not reset: the scratch
-/// has none, so only the system and global helpers apply.
-pub const NET_HARDENING: [&str; 21] = [
+/// global config, so they win. `credential.helper` is deliberately not reset:
+/// the scratch has none, so only the system and global helpers apply, which is
+/// how the user's credentials reach the remote. The cost: a helper that is
+/// configured globally runs with the user's rights on every network step.
+pub const NET_HARDENING: [&str; 27] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
@@ -70,18 +112,24 @@ pub const NET_HARDENING: [&str; 21] = [
     "push.followTags=false",
     "push.gpgSign=false",
     "push.pushOption=",
-    "http.followRedirects=initial",
+    "http.followRedirects=false",
+    "http.extraHeader=",
+    "http.cookieFile=",
+    "core.commitGraph=false",
+    "core.multiPackIndex=false",
+    "pack.useBitmaps=false",
+    "core.useReplaceRefs=false",
     "ssh.variant=ssh",
 ];
 
 /// The start of every unjailed argv: the hardening, no pager, the scratch.
-pub fn net_base(scratch: &Path) -> Vec<String> {
+pub fn net_base(scratch: &SafePath) -> Vec<String> {
     let mut argv = Vec::new();
     for setting in NET_HARDENING {
         argv.extend(["-c".to_owned(), setting.to_owned()]);
     }
     argv.push("--no-pager".to_owned());
-    argv.push(format!("--git-dir={}", scratch.display()));
+    argv.push(format!("--git-dir={}", scratch.as_str()));
     argv
 }
 
@@ -109,28 +157,34 @@ fn check_name(name: &str) -> Result<(), Refusal> {
     if ok { Ok(()) } else { Err(Refusal::Branch) }
 }
 
-/// The branch a push may send: a plain name that no base branch protects.
-/// `known` holds the `origin/HEAD` target, `init.defaultBranch` and the like.
-pub fn check_push_branch(name: &str, known: &[&str]) -> Result<(), Refusal> {
+/// The branch a push may send: a plain name that no base branch protects,
+/// compared ignoring ASCII case (`Main` is `main` on a case-insensitive
+/// remote). `known` holds the `origin/HEAD` target, `init.defaultBranch` and
+/// the like.
+pub fn check_push_branch(name: &str, known: &[&str]) -> Result<PushBranch, Refusal> {
     check_name(name)?;
-    if is_protected(name, known) {
+    let protected = FIXED_BASES
+        .iter()
+        .chain(known)
+        .any(|p| p.eq_ignore_ascii_case(name));
+    if protected {
         Err(Refusal::Protected)
     } else {
-        Ok(())
+        Ok(PushBranch(name.to_owned()))
     }
 }
 
 /// The config files and command line the scratch repo reads.
-pub fn origins_argv(scratch: &Path) -> Vec<String> {
+pub fn origins_argv(scratch: &SafePath) -> Vec<String> {
     join(
         net_base(scratch),
-        &["config", "--show-origin", "--name-only", "-z", "--list"],
+        &["config", "--show-origin", "-z", "--list"],
     )
 }
 
 /// The URL the run will use, after the global `insteadOf`; with `push` the
 /// push URL (exactly one value is expected).
-pub fn get_url_argv(scratch: &Path, push: bool) -> Vec<String> {
+pub fn get_url_argv(scratch: &SafePath, push: bool) -> Vec<String> {
     let mut words = vec!["remote", "get-url"];
     if push {
         words.push("--push");
@@ -140,7 +194,7 @@ pub fn get_url_argv(scratch: &Path, push: bool) -> Vec<String> {
 }
 
 /// The network fetch of one branch into the scratch repo.
-pub fn fetch_argv(scratch: &Path, branch: &str) -> Result<Vec<String>, Refusal> {
+pub fn fetch_argv(scratch: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
     check_name(branch)?;
     let spec = format!("+refs/heads/{branch}:{INCOMING}");
     let words = [
@@ -156,7 +210,7 @@ pub fn fetch_argv(scratch: &Path, branch: &str) -> Result<Vec<String>, Refusal> 
 }
 
 /// The commit the network fetch brought.
-pub fn fetched_sha_argv(scratch: &Path) -> Vec<String> {
+pub fn fetched_sha_argv(scratch: &SafePath) -> Vec<String> {
     let rev = format!("{INCOMING}^{{commit}}");
     join(
         net_base(scratch),
@@ -165,7 +219,7 @@ pub fn fetched_sha_argv(scratch: &Path) -> Vec<String> {
 }
 
 /// The branch the server calls its default.
-pub fn ls_remote_argv(scratch: &Path) -> Vec<String> {
+pub fn ls_remote_argv(scratch: &SafePath) -> Vec<String> {
     join(
         net_base(scratch),
         &["ls-remote", "--symref", "--end-of-options", REMOTE, "HEAD"],
@@ -173,10 +227,13 @@ pub fn ls_remote_argv(scratch: &Path) -> Vec<String> {
 }
 
 /// Pushes one commit to one branch: no `+`, no tags, no delete.
-pub fn push_argv(scratch: &Path, sha: &str, branch: &str) -> Result<Vec<String>, Refusal> {
+pub fn push_argv(
+    scratch: &SafePath,
+    sha: &str,
+    branch: &PushBranch,
+) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
-    check_name(branch)?;
-    let spec = format!("{sha}:refs/heads/{branch}");
+    let spec = format!("{sha}:refs/heads/{}", branch.as_str());
     let words = [
         "push",
         "--porcelain",
@@ -193,10 +250,10 @@ pub fn push_argv(scratch: &Path, sha: &str, branch: &str) -> Result<Vec<String>,
 
 /// The jailed fetch from the scratch repo into `refs/remotes/origin/<branch>`.
 /// `protocol.file` is allowed for this call only.
-pub fn import_argv(dir: &GitDir, scratch: &Path, branch: &str) -> Result<Vec<String>, Refusal> {
+pub fn import_argv(dir: &GitDir, scratch: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
     check_name(branch)?;
     let (from, spec) = (
-        scratch.display().to_string(),
+        scratch.as_str().to_owned(),
         format!("+{INCOMING}:refs/remotes/origin/{branch}"),
     );
     let words = [
@@ -235,16 +292,18 @@ pub fn merge_argv(dir: &GitDir, sha: &str) -> Result<Vec<String>, Refusal> {
 pub fn scratch_files(
     url: &RemoteUrl,
     push_url: Option<&RemoteUrl>,
-    objects: &Path,
+    objects: &SafePath,
     sha256: bool,
     haves: &[String],
 ) -> Result<Vec<(PathBuf, String)>, Refusal> {
-    let objects = objects
-        .to_str()
-        .filter(|p| objects.is_absolute() && !p.contains(['\n', '\0']))
-        .ok_or(Refusal::Path)?;
-    haves.iter().try_for_each(|sha| check_sha(sha))?;
-    let version = if sha256 { 1 } else { 0 };
+    let len = if sha256 { 64 } else { 40 };
+    for sha in haves {
+        check_sha(sha)?;
+        if sha.len() != len {
+            return Err(Refusal::Sha);
+        }
+    }
+    let version = u8::from(sha256);
     let mut config = format!("[core]\n\trepositoryformatversion = {version}\n\tbare = true\n");
     if sha256 {
         config.push_str("[extensions]\n\tobjectformat = sha256\n");
@@ -261,7 +320,7 @@ pub fn scratch_files(
         (PathBuf::from("config"), config),
         (
             PathBuf::from("objects/info/alternates"),
-            format!("{objects}\n"),
+            format!("{}\n", objects.as_str()),
         ),
     ];
     for (n, sha) in haves.iter().enumerate() {
@@ -276,42 +335,65 @@ pub fn scratch_files(
 /// Why the config of the scratch repo is not safe to use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OriginError {
-    /// The listing is not `origin NUL name NUL` pairs.
+    /// The listing is empty or not `origin NUL entry NUL` pairs.
     Malformed,
     /// A source other than a file or the command line.
     Source,
-    /// A config file in a place a worker can write.
+    /// A relative `file:` origin, or a relative include path.
+    Relative,
+    /// A config file or include path in a place a worker can write.
     Writable,
 }
 
-/// Checks the output of [`origins_argv`]: every origin is a `file:` outside
-/// every `writable` place (links resolved, so a link into one counts) or the
-/// command line. Includes are listed with their own origin, so they are covered.
-pub fn check_origins(raw: &str, writable: &[PathBuf]) -> Result<(), OriginError> {
-    let Some(body) = raw.strip_suffix('\0') else {
-        return if raw.is_empty() {
-            Ok(())
-        } else {
-            Err(OriginError::Malformed)
-        };
-    };
-    let parts: Vec<&str> = body.split('\0').collect();
+/// Checks the output of [`origins_argv`] (`config --show-origin -z --list`):
+/// every origin is a `file:` with an absolute path outside every `writable`
+/// place (links resolved, so a link into one counts) or the command line.
+/// Includes are listed with their own origin, so a loaded include is covered;
+/// an include that names a file that does not exist yet is skipped by git, so
+/// the VALUE of every `include.path` and `includeIf.*.path` is judged too: it
+/// must be absolute (`~/` is read against `home`) and outside every place.
+///
+/// Limits: this is a check at one moment. A worker can still write a file
+/// between the check and the run, in a place the sandbox grants it; the
+/// writable places must therefore cover every grant of the jail. It also
+/// assumes the run uses the allowlisted environment of `net_env`: another
+/// `GIT_CONFIG_*` or `HOME` would read files this listing never saw.
+pub fn check_origins(
+    raw: &str,
+    writable: &[PathBuf],
+    home: Option<&Path>,
+) -> Result<(), OriginError> {
+    let body = raw.strip_suffix('\0').filter(|b| !b.is_empty());
+    let parts: Vec<&str> = body.ok_or(OriginError::Malformed)?.split('\0').collect();
     if !parts.len().is_multiple_of(2) {
         return Err(OriginError::Malformed);
     }
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let places: Vec<PathBuf> = writable.iter().flat_map(|w| [w.clone(), real(w)]).collect();
-    for origin in parts.iter().step_by(2) {
-        if *origin == "command line:" {
-            continue;
-        }
-        let path = origin.strip_prefix("file:").ok_or(OriginError::Source)?;
-        let (path, resolved) = (Path::new(path), real(Path::new(path)));
-        if places
+    let under = |p: &Path| {
+        let resolved = real(p);
+        places
             .iter()
-            .any(|w| path.starts_with(w) || resolved.starts_with(w))
-        {
-            return Err(OriginError::Writable);
+            .any(|w| p.starts_with(w) || resolved.starts_with(w))
+    };
+    let judge = |path: &Path| match (path.is_absolute(), under(path)) {
+        (false, _) => Err(OriginError::Relative),
+        (true, true) => Err(OriginError::Writable),
+        (true, false) => Ok(()),
+    };
+    for pair in parts.chunks(2) {
+        if pair[0] != "command line:" {
+            let file = pair[0].strip_prefix("file:").ok_or(OriginError::Source)?;
+            judge(Path::new(file))?;
+        }
+        let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], ""));
+        let key = key.to_ascii_lowercase();
+        if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
+            let path = match value.strip_prefix("~/") {
+                Some(rest) => home.map(|h| h.join(rest)).unwrap_or_default(),
+                None => PathBuf::from(value),
+            };
+            judge(&path)?;
         }
     }
     Ok(())
@@ -324,12 +406,16 @@ mod tests {
 
     const SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
 
-    fn scratch() -> PathBuf {
-        PathBuf::from("/run/user/1000/lazarobox-run/gitnet-1")
+    fn scratch() -> SafePath {
+        SafePath::new(Path::new("/run/user/1000/lazarobox-run/gitnet-1")).unwrap()
     }
 
     fn url() -> RemoteUrl {
         check_url("https://example.com/o/r.git").unwrap()
+    }
+
+    fn branch(name: &str) -> PushBranch {
+        check_push_branch(name, &[]).unwrap()
     }
 
     fn pos(argv: &[String], word: &str) -> usize {
@@ -347,32 +433,54 @@ mod tests {
             fetch_argv(&s, "feat/x").unwrap(),
             fetched_sha_argv(&s),
             ls_remote_argv(&s),
-            push_argv(&s, SHA, "feat/x").unwrap(),
+            push_argv(&s, SHA, &branch("feat/x")).unwrap(),
         ]
     }
 
-    // Spec (git-remote, push): the five refused names.
+    // Spec (git-remote, push) and review W1: the protected names, whatever the
+    // case, are refused; a name that only looks like one is not.
     #[test]
-    fn protected_branches_five() {
-        for name in ["main", "master", "develop", "trunk", "release"] {
+    fn protected_names_refused_ignoring_case() {
+        for name in [
+            "main", "master", "develop", "trunk", "Main", "MASTER", "Develop", "TrUnK", "release",
+            "RELEASE", "Release",
+        ] {
             assert_eq!(
                 check_push_branch(name, &["release"]),
-                Err(Refusal::Protected)
+                Err(Refusal::Protected),
+                "{name}"
             );
         }
-        assert_eq!(check_push_branch("feature/x", &["release"]), Ok(()));
-        assert_eq!(check_push_branch("release", &[]), Ok(()));
+        assert_eq!(check_push_branch("main", &[]), Err(Refusal::Protected));
+        for name in ["feature/x", "main-2", "x/main", "mainline"] {
+            assert_eq!(
+                check_push_branch(name, &["release"]).unwrap().as_str(),
+                name
+            );
+        }
+        assert_eq!(
+            check_push_branch("release", &[]).unwrap().as_str(),
+            "release"
+        );
     }
 
-    // Spec (git-remote, push): forbidden forms cannot be built.
+    // Spec (git-remote, push): forbidden forms cannot be built; and review W1:
+    // push_argv only takes a `PushBranch`, so a protected name has no argv.
     #[test]
     fn forbidden_push_forms_unbuildable() {
         let s = scratch();
-        for branch in ["HEAD", "-f", "+main", "refs/tags/v1", "", ":main", "a b"] {
+        for name in ["HEAD", "-f", "+main", "refs/tags/v1", "", ":main", "a b"] {
             assert_eq!(
-                push_argv(&s, SHA, branch),
+                check_push_branch(name, &[]),
                 Err(Refusal::Branch),
-                "{branch:?}"
+                "{name:?}"
+            );
+        }
+        for name in ["main", "Main", "MASTER"] {
+            assert_eq!(
+                check_push_branch(name, &[]),
+                Err(Refusal::Protected),
+                "{name:?}"
             );
         }
         for sha in [
@@ -383,11 +491,16 @@ mod tests {
             &SHA[..39],
             "G".repeat(40).as_str(),
         ] {
-            assert_eq!(push_argv(&s, sha, "feat/x"), Err(Refusal::Sha), "{sha:?}");
+            assert_eq!(
+                push_argv(&s, sha, &branch("feat/x")),
+                Err(Refusal::Sha),
+                "{sha:?}"
+            );
         }
-        assert!(push_argv(&s, &"a".repeat(64), "feat/x").is_ok());
+        assert!(push_argv(&s, &"a".repeat(64), &branch("feat/x")).is_ok());
         let refspec = format!("{SHA}:refs/heads/feat/x");
-        assert_eq!(push_argv(&s, SHA, "feat/x").unwrap().last(), Some(&refspec));
+        let argv = push_argv(&s, SHA, &branch("feat/x")).unwrap();
+        assert_eq!(argv.last(), Some(&refspec));
     }
 
     #[test]
@@ -415,7 +528,7 @@ mod tests {
         for argv in all.iter().filter(|a| !a.contains(&"get-url".to_owned())) {
             assert!(!argv.iter().any(|a| a == "--all"), "{argv:?}");
         }
-        let push = push_argv(&scratch(), SHA, "feat/x").unwrap();
+        let push = push_argv(&scratch(), SHA, &branch("feat/x")).unwrap();
         assert!(!push.iter().any(|a| a.starts_with('+')), "{push:?}");
         assert!(push.iter().any(|a| a == "--no-verify"));
     }
@@ -427,7 +540,7 @@ mod tests {
     #[test]
     fn net_base_has_every_forced_c() {
         let base = net_base(&scratch());
-        assert_eq!(NET_HARDENING.len(), 21);
+        assert_eq!(NET_HARDENING.len(), 27);
         for setting in NET_HARDENING {
             assert!(
                 base.windows(2).any(|w| w[0] == "-c" && w[1] == setting),
@@ -447,12 +560,30 @@ mod tests {
         }
         let n = base.len();
         assert_eq!(base[n - 2], "--no-pager");
-        assert_eq!(base[n - 1], format!("--git-dir={}", scratch().display()));
+        assert_eq!(base[n - 1], format!("--git-dir={}", scratch().as_str()));
         assert!(
             !NET_HARDENING
                 .iter()
                 .any(|s| s.starts_with("credential.helper"))
         );
+    }
+
+    // Review W7: no redirect, no planted header or cookie, no object helpers
+    // that a hostile pack or the borrowed store could steer.
+    #[test]
+    fn hardening_covers_http_and_object_helpers() {
+        for forced in [
+            "http.followRedirects=false",
+            "http.extraHeader=",
+            "http.cookieFile=",
+            "core.commitGraph=false",
+            "core.multiPackIndex=false",
+            "pack.useBitmaps=false",
+            "core.useReplaceRefs=false",
+        ] {
+            assert!(NET_HARDENING.contains(&forced), "{forced}");
+        }
+        assert!(!NET_HARDENING.contains(&"http.followRedirects=initial"));
     }
 
     #[test]
@@ -471,11 +602,8 @@ mod tests {
         };
         end(&fetch_argv(&s, "feat/x").unwrap(), REMOTE);
         end(&ls_remote_argv(&s), REMOTE);
-        end(&push_argv(&s, SHA, "feat/x").unwrap(), REMOTE);
-        end(
-            &import_argv(&gd(), &s, "feat/x").unwrap(),
-            &s.display().to_string(),
-        );
+        end(&push_argv(&s, SHA, &branch("feat/x")).unwrap(), REMOTE);
+        end(&import_argv(&gd(), &s, "feat/x").unwrap(), s.as_str());
         end(&merge_argv(&gd(), SHA).unwrap(), SHA);
         let fetch = fetch_argv(&s, "feat/x").unwrap();
         assert_eq!(fetch.last().unwrap(), "+refs/heads/feat/x:refs/lbx/in");
@@ -489,28 +617,62 @@ mod tests {
         assert_eq!(merge_argv(&gd(), "--abort"), Err(Refusal::Sha));
     }
 
+    // Review W9: a path that git could read as an option or a transport is
+    // never built into an argv or a scratch file.
+    #[test]
+    fn safe_path_refuses_unsafe_forms() {
+        for bad in [
+            "rel/dir", "", "-x", "/a/../b", "/a/..", "/a::b", "ext::sh", "/a\nb", "/a\0b", "/a\tb",
+        ] {
+            assert_eq!(SafePath::new(Path::new(bad)), Err(Refusal::Path), "{bad:?}");
+        }
+        use std::os::unix::ffi::OsStrExt;
+        let raw = Path::new(std::ffi::OsStr::from_bytes(b"/a/\xff"));
+        assert_eq!(SafePath::new(raw), Err(Refusal::Path));
+        let ok = SafePath::new(Path::new("/run/user/1000/x-1/.git")).unwrap();
+        assert_eq!(ok.as_str(), "/run/user/1000/x-1/.git");
+        assert_eq!(ok.as_path(), Path::new("/run/user/1000/x-1/.git"));
+    }
+
+    // A listing is `origin NUL key [NL value] NUL` per entry.
+    fn entry(origin: &str, key: &str, value: Option<&str>) -> String {
+        match value {
+            Some(v) => format!("{origin}\0{key}\n{v}\0"),
+            None => format!("{origin}\0{key}\0"),
+        }
+    }
+
     #[test]
     fn check_origins_accepts_file_and_command_line_only() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("gitconfig");
         std::fs::write(&cfg, "").unwrap();
-        let line = |origin: &str| format!("{origin}\0core.x\0");
+        let line = |origin: &str| entry(origin, "core.x", Some("v"));
         let file = format!("file:{}", cfg.display());
-        assert_eq!(check_origins(&line(&file), &[]), Ok(()));
-        assert_eq!(check_origins(&line("command line:"), &[]), Ok(()));
+        assert_eq!(check_origins(&line(&file), &[], None), Ok(()));
+        assert_eq!(check_origins(&line("command line:"), &[], None), Ok(()));
         let both = format!("{}{}", line(&file), line("command line:"));
-        assert_eq!(check_origins(&both, &[]), Ok(()));
-        for other in ["standard input:", "blob:abc", "bogus"] {
-            assert_eq!(
-                check_origins(&line(other), &[]),
-                Err(OriginError::Source),
-                "{other}"
-            );
-        }
+        assert_eq!(check_origins(&both, &[], None), Ok(()));
         assert_eq!(
-            check_origins("file:/x\0core.x", &[]),
-            Err(OriginError::Malformed)
+            check_origins(&entry(&file, "core.bare", None), &[], None),
+            Ok(())
         );
+        for other in ["standard input:", "blob:abc", "bogus"] {
+            let r = check_origins(&line(other), &[], None);
+            assert_eq!(r, Err(OriginError::Source), "{other}");
+        }
+        let cut = "file:/x\0core.x";
+        assert_eq!(check_origins(cut, &[], None), Err(OriginError::Malformed));
+    }
+
+    // Review W5: an empty listing is not "nothing to check", and a relative
+    // file origin has no place to be judged.
+    #[test]
+    fn empty_listing_and_relative_origin_refused() {
+        assert_eq!(check_origins("", &[], None), Err(OriginError::Malformed));
+        assert_eq!(check_origins("\0", &[], None), Err(OriginError::Malformed));
+        let rel = entry("file:rel/config", "core.x", Some("v"));
+        assert_eq!(check_origins(&rel, &[], None), Err(OriginError::Relative));
     }
 
     #[test]
@@ -522,17 +684,57 @@ mod tests {
         std::fs::write(work.join("cfg"), "").unwrap();
         std::fs::write(home.join("cfg"), "").unwrap();
         std::os::unix::fs::symlink(work.join("cfg"), home.join("link")).unwrap();
-        let line = |p: &Path| format!("file:{}\0core.x\0", p.display());
+        let line = |p: &Path| entry(&format!("file:{}", p.display()), "core.x", Some("v"));
         let writable = [work.clone()];
+        let check = |p: &Path| check_origins(&line(p), &writable, None);
+        assert_eq!(check(&work.join("cfg")), Err(OriginError::Writable));
+        assert_eq!(check(&home.join("link")), Err(OriginError::Writable));
+        assert_eq!(check(&home.join("cfg")), Ok(()));
+    }
+
+    // Review W5: an include whose file does not exist yet is silently skipped,
+    // so the PATH it names is judged too, not only the files that loaded.
+    #[test]
+    fn include_paths_judged_by_their_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let writable = [work.clone()];
+        let origin = "command line:";
+        let check = |key: &str, value: &str, home: Option<&Path>| {
+            check_origins(&entry(origin, key, Some(value)), &writable, home)
+        };
+        let planted = work.join("later.cfg").display().to_string();
+        let fine = home.join("fine.cfg").display().to_string();
+        for key in [
+            "include.path",
+            "INCLUDE.path",
+            "includeIf.gitdir:/home/u/.path",
+            "includeif.hasconfig:remote.*.url:*.example.com.path",
+        ] {
+            assert_eq!(
+                check(key, &planted, None),
+                Err(OriginError::Writable),
+                "{key}"
+            );
+            assert_eq!(
+                check(key, "rel/x.cfg", None),
+                Err(OriginError::Relative),
+                "{key}"
+            );
+            assert_eq!(check(key, "", None), Err(OriginError::Relative), "{key}");
+            assert_eq!(check(key, &fine, None), Ok(()), "{key}");
+        }
         assert_eq!(
-            check_origins(&line(&work.join("cfg")), &writable),
-            Err(OriginError::Writable)
+            check("include.path", "~/x.cfg", None),
+            Err(OriginError::Relative)
         );
-        assert_eq!(
-            check_origins(&line(&home.join("link")), &writable),
-            Err(OriginError::Writable)
-        );
-        assert_eq!(check_origins(&line(&home.join("cfg")), &writable), Ok(()));
+        assert_eq!(check("include.path", "~/x.cfg", Some(&home)), Ok(()));
+        let in_work = check("include.path", "~/x.cfg", Some(&work));
+        assert_eq!(in_work, Err(OriginError::Writable));
+        assert_eq!(check("core.pathish", "rel", None), Ok(()));
+        assert_eq!(check("include.pathx", "rel", None), Ok(()));
     }
 
     fn file<'a>(files: &'a [(PathBuf, String)], name: &str) -> &'a str {
@@ -541,18 +743,15 @@ mod tests {
             .1
     }
 
+    fn objects() -> SafePath {
+        SafePath::new(Path::new("/r/.git/objects")).unwrap()
+    }
+
     #[test]
     fn scratch_files_quoted_values() {
         let push = check_url("git@example.com:o/r.git").unwrap();
         let haves = vec![SHA.to_owned(), "f".repeat(40)];
-        let files = scratch_files(
-            &url(),
-            Some(&push),
-            Path::new("/r/.git/objects"),
-            false,
-            &haves,
-        )
-        .unwrap();
+        let files = scratch_files(&url(), Some(&push), &objects(), false, &haves).unwrap();
         assert_eq!(file(&files, "HEAD"), "ref: refs/heads/lbx\n");
         let config = file(&files, "config");
         assert!(
@@ -574,33 +773,36 @@ mod tests {
             file(&files, "refs/lbx/have-1"),
             format!("{}\n", "f".repeat(40))
         );
-        let bare = scratch_files(&url(), None, Path::new("/r/.git/objects"), false, &[]).unwrap();
+        let bare = scratch_files(&url(), None, &objects(), false, &[]).unwrap();
         assert!(!file(&bare, "config").contains("pushurl"));
         assert_eq!(bare.len(), 3);
-        for objects in ["rel/objects", "/r/o\nbjects"] {
-            let r = scratch_files(&url(), None, Path::new(objects), false, &[]);
-            assert_eq!(r, Err(Refusal::Path), "{objects:?}");
-        }
-        let r = scratch_files(
-            &url(),
-            None,
-            Path::new("/r/objects"),
-            false,
-            &["zz".to_owned()],
-        );
+        let r = scratch_files(&url(), None, &objects(), false, &["zz".to_owned()]);
         assert_eq!(r, Err(Refusal::Sha));
+    }
+
+    // Review W9: a have must be as long as the object format says.
+    #[test]
+    fn haves_match_the_object_format() {
+        let (long, short) = ("a".repeat(64), "a".repeat(40));
+        let sha1_long = scratch_files(&url(), None, &objects(), false, std::slice::from_ref(&long));
+        assert_eq!(sha1_long, Err(Refusal::Sha));
+        let sha256_short =
+            scratch_files(&url(), None, &objects(), true, std::slice::from_ref(&short));
+        assert_eq!(sha256_short, Err(Refusal::Sha));
+        assert!(scratch_files(&url(), None, &objects(), true, &[long]).is_ok());
+        assert!(scratch_files(&url(), None, &objects(), false, &[short]).is_ok());
     }
 
     #[test]
     fn scratch_files_sha256_format() {
-        let files = scratch_files(&url(), None, Path::new("/r/.git/objects"), true, &[]).unwrap();
+        let files = scratch_files(&url(), None, &objects(), true, &[]).unwrap();
         let config = file(&files, "config");
         assert!(config.contains("repositoryformatversion = 1"), "{config}");
         assert!(
             config.contains("[extensions]\n\tobjectformat = sha256\n"),
             "{config}"
         );
-        let sha1 = scratch_files(&url(), None, Path::new("/r/.git/objects"), false, &[]).unwrap();
+        let sha1 = scratch_files(&url(), None, &objects(), false, &[]).unwrap();
         assert!(!file(&sha1, "config").contains("extensions"));
     }
 }
