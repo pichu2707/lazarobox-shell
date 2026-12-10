@@ -386,11 +386,18 @@ impl ApprovalAsk {
     }
 
     /// Whether the ask has its own view or facts the user must see: the
-    /// agent overview never answers it.
+    /// agent overview never answers it. A worker's git write (add, commit,
+    /// branch delete) is answered in its chat only (#986).
     pub fn needs_full_view(&self) -> bool {
         matches!(
             self,
-            Self::Batch(_)
+            Self::GitAdd {
+                worker: Some(_),
+                ..
+            } | Self::GitBranchDelete {
+                worker: Some(_),
+                ..
+            } | Self::Batch(_)
                 | Self::Commit(_)
                 | Self::Screen { .. }
                 | Self::Folder { .. }
@@ -3237,6 +3244,27 @@ mod tests {
         for ask in [own, plain] {
             assert_eq!((ask.worker(), ask.is_worker()), (None, false), "{ask:?}");
         }
+    }
+
+    // #986: a worker's git writes are answered in their chat, never from the
+    // agent overview or a tile; a chat's own add and delete keep their prompt.
+    #[test]
+    fn a_workers_git_writes_need_the_full_view_and_a_chats_do_not() {
+        use crate::core::ai::orchestra::WorkerKey;
+        let who = || Some((WorkerKey::for_test(1, 2), "l".to_owned()));
+        let add = |worker| ApprovalAsk::GitAdd {
+            paths: "a".into(),
+            files: Some(1),
+            worker,
+        };
+        let delete = |worker| ApprovalAsk::GitBranchDelete {
+            branch: "b".into(),
+            commit: "c".into(),
+            unmerged: None,
+            worker,
+        };
+        assert!(add(who()).needs_full_view() && delete(who()).needs_full_view());
+        assert!(!add(None).needs_full_view() && !delete(None).needs_full_view());
     }
 
     #[test]

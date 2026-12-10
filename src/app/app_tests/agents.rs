@@ -1421,3 +1421,68 @@ fn board_animates_while_a_worker_runs_and_no_chat_streams() {
     tap(&mut a, KeyCode::Esc);
     assert!(!a.animating(), "closed board, nothing animates");
 }
+
+/// The git asks a worker raises (#986, #979): add, commit and branch delete.
+pub(super) fn worker_git_asks() -> Vec<ApprovalAsk> {
+    use crate::core::ai::chat::review::CommitReview;
+    let key = WorkerKey::for_test(7, 1);
+    let who = || (key, "2/3 code ollama>llama3:8b".to_owned());
+    let facts = (
+        "m",
+        None,
+        &[][..],
+        &b"diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b\n"[..],
+    );
+    vec![
+        ApprovalAsk::GitAdd {
+            paths: "a.rs".into(),
+            files: Some(1),
+            worker: Some(who()),
+        },
+        ApprovalAsk::Commit(std::sync::Arc::new(CommitReview::by_worker(
+            facts,
+            &["a".to_owned()],
+            (who().0, who().1),
+        ))),
+        ApprovalAsk::GitBranchDelete {
+            branch: "feat/x".into(),
+            commit: "0123456789abcdef".into(),
+            unmerged: None,
+            worker: Some(who()),
+        },
+    ]
+}
+
+/// A running worker of the orchestrated chat with `ask` pending, the panel
+/// open, drawn and on the worker's row.
+pub(super) fn waiting_worker(ask: ApprovalAsk) -> (App, u64) {
+    let (mut a, turn) = running();
+    a.update(event(row(RUN, 1, WorkerStatus::Running)));
+    announce(&mut a, turn, 1, ask);
+    a.open_agents();
+    draw_in(&a, 220, 25);
+    let at = (a.agent_rows().iter())
+        .position(|r| {
+            r.snap.state == AgentState::Waiting && matches!(r.snap.key, AgentKey::Worker(..))
+        })
+        .expect("the worker row waits");
+    for _ in 0..at {
+        tap(&mut a, KeyCode::Down);
+    }
+    draw_in(&a, 220, 25);
+    (a, turn)
+}
+
+// #986: a worker's git ask is answered in its chat only: `y` and `n` from the
+// agents panel leave it pending and say so.
+#[test]
+fn a_workers_git_asks_are_not_answered_from_the_panel() {
+    for ask in worker_git_asks() {
+        let (mut a, _) = waiting_worker(ask.clone());
+        for c in ['y', 'n'] {
+            assert_eq!(tap_char(&mut a, c), vec![], "{ask:?} {c}");
+            assert_eq!(notice(&a), IN_CHAT, "{ask:?} {c}");
+        }
+        assert_eq!(pending(&a).map(|p| p.0), Some(ask));
+    }
+}
