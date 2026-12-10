@@ -1403,7 +1403,12 @@ async fn a_worker_session_lists_only_the_read_tools_and_refuses_the_rest() {
             "git_branch_delete"
         ]
     );
-    for name in ["spawn_agent", "run_in_pane", "git_identity_set", "gh_issue_list"] {
+    for name in [
+        "spawn_agent",
+        "run_in_pane",
+        "git_identity_set",
+        "gh_issue_list",
+    ] {
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": name, "arguments": {"kind": "review", "prompt": "x", "command": "ls"}}});
         let refused = exchange(&mut client, call).await;

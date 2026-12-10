@@ -275,8 +275,17 @@ pub fn read_only_worker_system(system: &str) -> String {
 }
 
 /// What a worker with the git reads is told about git (#973): what it has,
-/// and that git write and GitHub are chat-only. ASCII.
+/// and that adding, committing and GitHub are chat-only for it. ASCII.
 const WORKER_GIT_READ: &str = "Git: you may read the repository with git_status, git_diff and git_log. Adding, committing and the GitHub tools are chat-only: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
+
+/// What a worker with `git_add` and `git_commit` is told instead of
+/// [`WORKER_GIT_READ`]'s last sentences (#986): the same reads, and the
+/// identity, the re-author, push and GitHub still chat-only. ASCII.
+const WORKER_GIT_READ_STAGE: &str = "Git: you may read the repository with git_status, git_diff and git_log. Setting the commit author, re-authoring a commit, pushing and the GitHub tools are chat-only: no worker has them. If the task needs them, do not try another way; say so in your answer so the user does it in the chat.";
+
+/// What a worker with `git_add` and `git_commit` is told on top of
+/// [`WORKER_GIT_READ_STAGE`] (#986). ASCII.
+const WORKER_GIT_STAGE: &str = "Staging: git_add stages the paths you name and git_commit records the index as one commit with the message you write. The user is asked before every add and every commit, and sees the message and every staged file. The index is shared with the other workers: call git_status first, stage only the files you changed, and if files that are not yours are staged, do not commit; say so in your answer. Both tools are refused while your own batch is still staging: propose it first. A commit is never amended, signed or pushed, and no hook is skipped. If git refuses, say why in your answer and never retry on your own.";
 
 /// What a worker with `git_branch_delete` is told on top of
 /// [`WORKER_GIT_READ`] (#979). ASCII.
@@ -291,17 +300,24 @@ const WORKER_GIT_NONE: &str = "Git: you have no git tools; the git reads need th
 /// reads it has, and that git write and GitHub are chat-only (#973). Only
 /// `launch` calls this; the user's override still comes first.
 pub fn worker_git_note(system: &str, families: FamilySet) -> String {
-    let note = if families.contains(Family::Git) {
-        WORKER_GIT_READ
-    } else {
-        WORKER_GIT_NONE
+    let git = families.contains(Family::Git);
+    let stage = git && families.contains(Family::GitStage);
+    let note = match (git, stage) {
+        (true, true) => WORKER_GIT_READ_STAGE,
+        (true, false) => WORKER_GIT_READ,
+        (false, _) => WORKER_GIT_NONE,
     };
-    let branch = if families.contains(Family::GitBranch) && families.contains(Family::Git) {
+    let branch = if families.contains(Family::GitBranch) && git {
         format!("\n\n{WORKER_GIT_BRANCH}")
     } else {
         String::new()
     };
-    format!("{}\n\n{note}{branch}", system.trim_end())
+    let staging = if stage {
+        format!("\n\n{WORKER_GIT_STAGE}")
+    } else {
+        String::new()
+    };
+    format!("{}\n\n{note}{staging}{branch}", system.trim_end())
 }
 
 /// The system line for a skipped override file.

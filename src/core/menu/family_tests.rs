@@ -192,7 +192,10 @@ fn only_the_rows_that_change_files_or_run_code_carry_a_caution() {
     let git = on("Git").caution().unwrap();
     assert_eq!(git, "Reads status, diff, log; workers get it too");
     let git_write = on("Git write").caution().unwrap();
-    assert_eq!(git_write, "Can change files; workers may delete branches");
+    assert_eq!(
+        git_write,
+        "Changes files; workers may commit, delete branches"
+    );
     for line in [git, git_write] {
         assert!(line.is_ascii() && line.len() <= 44 + 8, "{line}");
     }

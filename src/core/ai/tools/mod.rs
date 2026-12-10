@@ -2765,7 +2765,11 @@ mod tests {
             assert!(add.is_git_stage() && add.uses_git());
         }
         let listed = registry_with(&[], own);
-        for name in ["git_identity_set", "git_commit_reauthor", "git_branch_delete"] {
+        for name in [
+            "git_identity_set",
+            "git_commit_reauthor",
+            "git_branch_delete",
+        ] {
             assert!(!names(&listed).contains(&name), "{name}");
         }
         for (name, args) in [

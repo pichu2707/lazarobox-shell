@@ -144,3 +144,50 @@ fn a_generic_approve_never_answers_a_commit() {
     assert_eq!(at(&mut a, 60_000, key('y')), vec![]);
     assert!(pending(&a).is_some(), "only the review answers a commit");
 }
+
+// #986: a worker's commit opens the same review, headed by the worker, and
+// only the user's own unmodified `y` (a first press, after every row was seen
+// and the delay) answers it, addressed to the worker's session. No mode does.
+#[test]
+fn a_workers_commit_is_answered_only_by_the_users_y_and_goes_to_its_session() {
+    let key_of = crate::core::ai::orchestra::WorkerKey::for_test(1, 1);
+    let rows = 60;
+    let body: String = (0..rows).map(|n| format!("+line {n}\n")).collect();
+    let diff = format!("diff --git a/a.txt b/a.txt\n@@ -0,0 +1,{rows} @@\n{body}");
+    let facts = ("feat: x", None, &[][..], diff.as_bytes());
+    let by = CommitReview::by_worker(
+        facts,
+        &["a.txt".to_owned()],
+        (key_of, "2/3 code o>m".into()),
+    );
+    let ask = ApprovalAsk::Commit(Arc::new(by));
+    for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
+        let (mut a, turn) = live();
+        a.panes
+            .get_mut(&id2())
+            .and_then(PaneState::chat_mut)
+            .unwrap()
+            .set_approval_mode(mode);
+        assert_eq!(
+            announce_now(&mut a, turn, 1, ask.clone()),
+            vec![],
+            "{mode:?}"
+        );
+        NOW_MS.with(|n| n.set(0));
+        paint(&mut a);
+        assert_eq!(review(&a).review().label(), Some("2/3 code o>m"));
+        read_all(&mut a);
+        let want = Effect::ToolDecision {
+            pane: id2(),
+            worker: Some(key_of),
+            turn,
+            call: CallId(1),
+            decision: Decision::Sent,
+        };
+        assert_eq!(
+            early_held_then_new(&mut a, ms(ARM_DELAY), &key('y')),
+            vec![want],
+            "{mode:?}"
+        );
+    }
+}

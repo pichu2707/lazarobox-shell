@@ -514,6 +514,21 @@ fn edit_asks(locality: Locality, path: &str) -> bool {
             .is_some_and(|name| is_env_template(&name.to_string_lossy()))
 }
 
+/// Whether the call is a git write a worker may make (#979, #986): its
+/// refusal and its result are told in the worker's pane.
+fn worker_writes(call: &Call) -> bool {
+    call.is_git_branch() || call.is_git_stage()
+}
+
+/// The argument of a call told in a pane, as one clean line with no secret: a
+/// commit message is cut to its subject.
+fn told_argument(call: &Call) -> String {
+    let argument = call.argument();
+    let line = crate::core::ai::sanitize::clean(argument.lines().next().unwrap_or_default());
+    let line: String = line.chars().take(80).collect();
+    crate::core::ai::memory::redact::redact(&line).text
+}
+
 /// A result that is the end of the call: the text for the model, and the
 /// status and one line for the row.
 fn ended(status: ToolStatus, text: String, summary: &str) -> (Outcome, ToolStatus, String) {
@@ -1025,11 +1040,13 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         }
                     }
                     Err(why) => {
-                        // A worker's refusal is told in the pane too (#979).
-                        if let (true, Some(worker)) = (call.is_git_branch(), read_scope) {
+                        // A worker's refusal is told in the pane too (#979,
+                        // #986).
+                        if let (true, Some(worker)) = (worker_writes(call), read_scope) {
                             let line = format!(
-                                "worker {}: git_branch_delete refused: {why}",
-                                worker.ask_label()
+                                "worker {}: {} refused: {why}",
+                                worker.ask_label(),
+                                call.name()
                             );
                             let _ = scope.events.send(StreamEvent::Notice(line)).await;
                         }
@@ -1462,13 +1479,14 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 // Only after `y` on a cloud engine, at once on a local one.
                 (Decision::Sent, call) if call.uses_git() => {
                     let result = git::run(&host, &scope, &call, reviewed.take()).await;
-                    // What a worker deleted, or why not, is told in the pane
-                    // too: no silent failure (#979).
-                    if let (true, Some(worker)) = (call.is_git_branch(), &scope.read_scope) {
+                    // What a worker deleted, staged or committed, or why not,
+                    // is told in the pane too: no silent failure (#979, #986).
+                    if let (true, Some(worker)) = (worker_writes(&call), &scope.read_scope) {
                         let line = format!(
-                            "worker {}: git_branch_delete {}: {}",
+                            "worker {}: {} {}: {}",
                             worker.ask_label(),
-                            call.argument(),
+                            call.name(),
+                            told_argument(&call),
                             result.2
                         );
                         let _ = scope.events.send(StreamEvent::Notice(line)).await;
