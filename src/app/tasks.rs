@@ -159,6 +159,9 @@ pub struct Board {
     detected: Vec<String>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, usize)>,
+    /// A launch that waits for the tasks file to be read again: its task, its
+    /// worktree and its picker row. The file decides what the agent gets.
+    relaunch: Option<(TaskId, String, usize)>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
@@ -208,6 +211,7 @@ impl Board {
             tails: RefCell::default(),
             detected: Vec::new(),
             after: None,
+            relaunch: None,
             launching: None,
             landing: None,
             tiles_focus: false,
@@ -295,7 +299,7 @@ impl Board {
         self.store().map(graph::Graph::new)
     }
 
-    fn store(&self) -> Option<&Store> {
+    pub(crate) fn store(&self) -> Option<&Store> {
         match &self.view {
             View::Ready(store) => Some(store),
             _ => None,
@@ -587,6 +591,12 @@ impl App {
         let after = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
+        // A read that did not come back refuses the launch that waited for it.
+        if !matches!(reply, TasksReply::Loaded(_))
+            && let Some(board) = self.tasks.as_mut()
+        {
+            board.relaunch = None;
+        }
         let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.marking.take())
             .flatten();
@@ -623,8 +633,13 @@ impl App {
                     return Vec::new();
                 };
                 board.view = View::Ready(store.clone());
-                effects = self.measure(None);
-                effects.extend(self.check_merge(false));
+                // The read a launch asked for only decides that launch.
+                if let Some((id, path, at)) = board.relaunch.take() {
+                    effects = self.launch_with(id, path, at);
+                } else {
+                    effects = self.measure(None);
+                    effects.extend(self.check_merge(false));
+                }
                 let skipped = store.skipped();
                 let skipped = (skipped > 0)
                     .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"));

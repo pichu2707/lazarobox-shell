@@ -22,7 +22,8 @@ impl App {
     /// other state starts nothing (an adoptable llama-server too: it starts
     /// on a user action only); the truncation marker stands.
     pub(super) fn start_compaction(&mut self, id: PaneId) -> Vec<Effect> {
-        if self.ai.compaction() == CompactionMode::Off {
+        // A turn of this chat was refused with a visible line already.
+        if self.loadout_refusal(id).is_some() || self.ai.compaction() == CompactionMode::Off {
             return Vec::new();
         }
         let availability = self.side_availability();

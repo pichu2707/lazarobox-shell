@@ -295,6 +295,7 @@ impl App {
             && !self.ai.toggle(ToolToggle::Github)
             && !chat.github_granted()
             && offers
+            && !self.loadout_leaves_out(id, Family::Github)
             && !self.github_hinted.contains(&(id, repo.clone())))
         .then(|| github_hint(repo, usize::from(state.size.cols)))
     }
@@ -312,6 +313,9 @@ impl App {
     /// could show there and it was not asked for that folder yet.
     pub(super) fn probe_hint(&mut self, id: PaneId) -> Option<Effect> {
         if !self.ai.tools_enabled() || self.ai.local_only() || self.ai.toggle(ToolToggle::Github) {
+            return None;
+        }
+        if self.loadout_leaves_out(id, Family::Github) {
             return None;
         }
         let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;

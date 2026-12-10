@@ -33,6 +33,11 @@ impl App {
 
     /// `set` as chat `id` may use it: narrowed by its loadout, or as it is.
     pub(super) fn narrow(&self, id: PaneId, set: FamilySet) -> FamilySet {
+        self.narrow_with(id, set, self.ai.local_only())
+    }
+
+    /// [`Self::narrow`] with the local-only rule given.
+    fn narrow_with(&self, id: PaneId, set: FamilySet, local_only: bool) -> FamilySet {
         let loadout = match self.chat_loadout(id) {
             Ok(None) => return set,
             Ok(Some(loadout)) => loadout,
@@ -44,16 +49,17 @@ impl App {
         };
         let menu = Menu {
             families: set,
-            local_only: self.ai.local_only(),
+            local_only,
             servers: &[],
         };
         effective(&menu, Some(&loadout)).families
     }
 
-    /// Whether the loadout of chat `id` leaves `family` out.
+    /// Whether the loadout of chat `id` leaves `family` out. The loadout alone
+    /// decides: the local-only rule is its own refusal.
     pub(super) fn loadout_leaves_out(&self, id: PaneId, family: Family) -> bool {
         let all = FamilySet::ALL.with(family);
-        !self.narrow(id, all).contains(family)
+        !self.narrow_with(id, all, false).contains(family)
     }
 
     /// Why the turn of chat `id` does not go: its named loadout is gone.
@@ -63,6 +69,18 @@ impl App {
             "loadout {name} is not in your config, so this turn was not sent; \
              start a new agent with another loadout or none"
         ))
+    }
+
+    /// Says why a request of chat `id` to its engine does not go (a named
+    /// loadout that is gone) as a notice, and tells the caller to stop.
+    pub(super) fn loadout_blocks(&mut self, id: PaneId) -> bool {
+        let line = self.loadout_refusal(id);
+        let blocked = line.is_some();
+        if line.is_some() {
+            self.notice = line;
+            self.dirty = true;
+        }
+        blocked
     }
 
     /// The loadout a chat launched for task `id` takes: the task's saved one.
@@ -82,6 +100,12 @@ impl App {
             )),
             Some(Saved::Ref(LoadoutRef::Named(name))) if self.kit(name).is_none() => Err(format!(
                 "tasks: #{} names loadout {name}, which is not in your config; no agent opened",
+                id.0
+            )),
+            // No connector filter exists yet (P3): a loadout that names
+            // connectors would start every server, so it does not launch.
+            Some(Saved::Ref(LoadoutRef::Inline(l))) if l.connectors.is_some() => Err(format!(
+                "tasks: #{}'s loadout names connectors, which are not applied yet; no agent opened",
                 id.0
             )),
             Some(Saved::Ref(loadout)) => Ok(Some(loadout.clone())),

@@ -16,7 +16,7 @@ use crate::core::{
     },
 };
 
-fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
+pub(super) fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -26,7 +26,7 @@ fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
         .collect()
 }
 
-fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
+pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
 
@@ -1292,6 +1292,23 @@ fn choose_chat_at(a: &mut App, ms: u64) -> Vec<Effect> {
     at(a, ms + 400, enter())
 }
 
+/// Sends `ev` `ms` after t0; a launch's read of the file is answered.
+fn at(a: &mut App, ms: u64, ev: AppEvent) -> Vec<Effect> {
+    NOW_MS.with(|n| n.set(ms));
+    let effects = a.update(ev);
+    reread(a, effects)
+}
+
+/// A launch reads the tasks file again first: this answers that read with the
+/// board's own store (the file did not change) and returns what follows.
+pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
+    let Some(LocalCmd::TasksLoad { seq, .. }) = loads(&effects).into_iter().next() else {
+        return effects;
+    };
+    let store = a.board().and_then(|b| b.store().cloned()).expect("a store");
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)))
+}
+
 /// The save of a launch, answered as the disk would.
 fn land(a: &mut App, effects: &[Effect]) {
     settle(a, the_save(effects));
@@ -2001,9 +2018,9 @@ fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 fn reopen(a: &mut App) {
-    press(a, "B");
+    let seq = load_seq(&press(a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));

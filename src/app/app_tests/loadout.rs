@@ -6,11 +6,13 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::chat_live::plain;
+use super::chat_live::{ask, plain};
 use super::github_grant::{send, tools_app};
-use super::orchestra_send::{orch_app, toggle};
+use super::orchestra_send::{orch_app, orchestrated, toggle};
 use super::run_pane::chat;
-use super::tasks::{TREE, choose_chat, found, launchable_with, probed, store, the_save};
+use super::tasks::{
+    TREE, choose_chat, found, launchable_with, loads, probed, reply, store, the_save,
+};
 use super::write_grant::{lines, submit};
 use super::*;
 use crate::core::{
@@ -21,6 +23,7 @@ use crate::core::{
             LoadoutRef, Saved,
             parse::{decode, encode},
         },
+        memory::local::port::{Failure, TasksReply},
         orchestra::Toolset,
         tools::registry::{Family, FamilySet},
     },
@@ -217,17 +220,35 @@ fn exec_github_grants_refused() {
     );
 }
 
-// Design 7: a resume and a folder change keep the loadout.
+// Design 7: a resume (through the store's reply) and a folder change keep the
+// loadout, and the next turn is still narrowed.
 #[test]
 fn loadout_survives_resume_and_folder_change() {
-    let mut a = tools_app();
-    all_on(&mut a);
-    hold(&mut a, read_only());
-    a.apply_folder(id2(), PathBuf::from("/tmp"));
-    a.end_grants_for_resume(id2());
-    assert_eq!(chat(&a, id2()).loadout(), Some(&read_only()));
-    assert!(!a.offered_families(id2()).contains(Family::Write));
-    assert!(a.offered_families(id2()).contains(Family::Search));
+    let mut a = super::chat_history::listing();
+    a.ai.set_toggle(ToolToggle::Write, true);
+    a.ai.set_toggle(ToolToggle::Search, true);
+    let pane = super::chat_history::chat_id();
+    let chat_loadout = |a: &App| chat(a, pane).loadout().cloned();
+    a.panes
+        .get_mut(&pane)
+        .and_then(PaneState::chat_mut)
+        .expect("a chat")
+        .set_loadout(Some(read_only()));
+    a.update(super::chat_history::resumed(pane, 30, "programmer"));
+    assert!(chat(&a, pane).list().is_none(), "the resume happened");
+    assert_eq!(chat_loadout(&a), Some(read_only()));
+    assert!(!a.offered_families(pane).contains(Family::Write));
+    a.apply_folder(pane, PathBuf::from("/tmp"));
+    assert_eq!(chat_loadout(&a), Some(read_only()));
+    assert!(a.offered_families(pane).contains(Family::Search));
+    assert!(!a.offered_families(pane).contains(Family::Write));
+}
+
+/// Whether `effects` start probing a folder for a chat.
+fn opens_a_chat(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .any(|e| matches!(e, Effect::ProbeFolder { .. }))
 }
 
 fn task_store(title: &str, loadout: Option<Saved>) -> Store {
@@ -263,7 +284,7 @@ fn saved_loadout_applied_at_launch() {
 #[test]
 fn inline_saved_never_overwritten() {
     let saved = Some(Saved::Ref(caps(
-        json!({"families": ["read"], "connectors": ["gsc"], "engine": "x"}),
+        json!({"families": ["read"], "context": ["a.md"], "engine": "x"}),
     )));
     let mut a = board(task_store("a", saved.clone()));
     choose_chat(&mut a);
@@ -282,7 +303,7 @@ fn an_unreadable_loadout_refuses_the_launch_with_a_notice() {
     let mut a = board(task_store("secret-token", Some(raw)));
     let effects = choose_chat(&mut a);
     assert_eq!(a.tab_count(), 1, "no pane opened");
-    assert!(effects.is_empty(), "{effects:?}");
+    assert!(!opens_a_chat(&effects), "{effects:?}");
     let notice = a.notice().expect("a notice").to_owned();
     assert!(
         notice.contains("#1") && notice.contains("loadout"),
@@ -308,4 +329,227 @@ fn refusal_notice_holds_no_task_text() {
     hold(&mut a, LoadoutRef::Named("reviewer".to_owned()));
     let line = a.loadout_refusal(id2()).unwrap();
     assert!(!line.contains("secret-token") && line.contains("reviewer"));
+}
+
+// Review: ORCH must not ignore the loadout for the read families. With
+// `["search"]` or `[]` the coordinator reads nothing and the workers get no
+// Read.
+#[test]
+fn orch_coordinator_and_workers_follow_the_loadout_for_read() {
+    for value in [json!({"families": ["search"]}), json!({"families": []})] {
+        let mut a = orch_app();
+        toggle(&mut a);
+        hold(&mut a, caps(value.clone()));
+        let effects = ask(&mut a, "plan it");
+        let (_, _, request, orch) = orchestrated(&effects).expect("an orchestrator turn");
+        for out in [Family::Read, Family::PaneRead, Family::Pane] {
+            assert!(!request.families.contains(out), "{value} {out:?}");
+        }
+        assert!(request.families.contains(Family::Orchestra), "{value}");
+        for toolset in [Toolset::ReadOnly, Toolset::Code, Toolset::Simple] {
+            assert!(
+                !toolset.capped(orch.ceiling).contains(Family::Read),
+                "{value} {toolset:?}"
+            );
+        }
+    }
+    // With read in the loadout the coordinator keeps its reads (triangulation).
+    let mut a = orch_app();
+    toggle(&mut a);
+    hold(&mut a, caps(json!({"families": ["read", "pane"]})));
+    let effects = ask(&mut a, "plan it");
+    let (_, _, request, orch) = orchestrated(&effects).expect("a turn");
+    assert!(request.families.contains(Family::Read) && request.families.contains(Family::PaneRead));
+    assert!(
+        Toolset::ReadOnly
+            .capped(orch.ceiling)
+            .contains(Family::Read)
+    );
+    // No loadout: nothing changes.
+    let mut a = orch_app();
+    toggle(&mut a);
+    let effects = ask(&mut a, "plan it");
+    let (_, _, request, orch) = orchestrated(&effects).expect("a turn");
+    assert!(request.families.contains(Family::Read) && request.families.contains(Family::PaneRead));
+    assert!(
+        Toolset::ReadOnly
+            .capped(orch.ceiling)
+            .contains(Family::Read)
+    );
+}
+
+// Review W2: a connector filter does not exist yet (P3): a loadout with
+// connectors does not launch a chat, and the notice says why.
+#[test]
+fn a_loadout_with_connectors_refuses_the_launch_until_they_are_applied() {
+    for value in [
+        json!({"connectors": ["gsc"]}),
+        json!({"families": ["read"], "connectors": []}),
+    ] {
+        let saved = Some(Saved::Ref(caps(value.clone())));
+        let mut a = board(task_store("secret-token", saved));
+        let effects = choose_chat(&mut a);
+        assert_eq!(a.tab_count(), 1, "{value}: no pane opened");
+        assert!(!opens_a_chat(&effects), "{effects:?}");
+        let notice = a.notice().expect("a notice").to_owned();
+        assert!(
+            notice.contains("#1") && notice.contains("connectors"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("not applied yet") && !notice.contains("secret-token"),
+            "{notice}"
+        );
+    }
+}
+
+// Review W3: a terminal agent is not narrowed, and the launch says so.
+#[test]
+fn a_terminal_launch_of_a_task_with_a_loadout_says_it_is_not_applied() {
+    let launch_claude = |saved: Option<Saved>| {
+        let mut a = board(task_store("a", saved));
+        a.update_settled(key('a'));
+        a.update_settled(key('j'));
+        let effects = a.update_settled(AppEvent::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+        super::tasks::reread(&mut a, effects);
+        a.notice().map(str::to_owned).unwrap_or_default()
+    };
+    let with = launch_claude(Some(Saved::Ref(read_only())));
+    assert!(
+        with.contains("this task's loadout is not applied to terminal agents"),
+        "{with}"
+    );
+    assert!(with.contains("claude"), "{with}");
+    let without = launch_claude(None);
+    assert!(
+        !without.contains("loadout") && without.contains("claude"),
+        "{without}"
+    );
+}
+
+// Review W4: the launch reads the file again: a hand edit made while the
+// board is open decides, for the chat and for the launch record.
+#[test]
+fn launch_reads_the_loadout_from_the_file_again() {
+    let wide = Saved::Ref(caps(json!({"families": ["read", "search", "write"]})));
+    let mut a = board(task_store("a", Some(wide)));
+    a.update_settled(key('a'));
+    let effects = a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+    assert_eq!(a.tab_count(), 1, "nothing opens before the file is read");
+    // The file was tightened by hand.
+    let tight = Saved::Ref(read_only());
+    let mut on_disk = task_store("a", Some(tight.clone()));
+    on_disk.rev += 1;
+    let after = a.update(reply(PaneId::FIRST, TasksReply::Loaded(on_disk)));
+    assert_eq!(a.tab_count(), 2, "{after:?}");
+    let pane = a.focused();
+    assert_eq!(chat(&a, pane).loadout(), Some(&read_only()));
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(sent.tasks[0].launches[0].loadout, Some(read_only()));
+    // The file now holds one that cannot be read: refused, nothing opens.
+    let mut a = board(task_store("a", None));
+    a.update_settled(key('a'));
+    let effects = a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(loads(&effects).len(), 1);
+    let bad = task_store("a", Some(Saved::Unreadable(json!({"family": []}))));
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(bad)));
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("cannot be read")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// Review W4: a read that fails refuses the launch, with a notice.
+#[test]
+fn a_failed_reread_refuses_the_launch() {
+    let mut a = board(task_store("a", None));
+    a.update_settled(key('a'));
+    let effects = a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(loads(&effects).len(), 1);
+    let failed = TasksReply::Failed(Failure::Io("disk gone".to_owned()));
+    a.update(reply(PaneId::FIRST, failed));
+    assert_eq!(a.tab_count(), 1, "no chat opened");
+    assert!(
+        a.notice().is_some_and(|n| n.contains("disk gone")),
+        "{:?}",
+        a.notice()
+    );
+    // The board is not stuck: a launch can be tried again.
+    a.update_settled(key('a'));
+    assert!(a.board().is_some_and(|b| b.prompt(80).is_some()));
+}
+
+// Review S6: the GitHub hint never offers `/github` to a chat whose loadout
+// leaves it out.
+#[test]
+fn the_github_hint_is_not_shown_when_the_loadout_leaves_github_out() {
+    use crate::core::ai::tools::github::{GhRepo, slug_of};
+    let probe = |a: &mut App| {
+        let folder = chat(a, id2()).origin_cwd().expect("a folder").to_path_buf();
+        let repo = GhRepo::Found(slug_of("https://github.com/o/r.git").unwrap());
+        a.update(AppEvent::OriginProbed {
+            pane: id2(),
+            folder,
+            dialog: false,
+            repo,
+        });
+    };
+    let mut a = tools_app();
+    a.panes.get_mut(&id2()).unwrap().size.cols = 100;
+    probe(&mut a);
+    assert!(a.github_hint(id2()).is_some(), "without a loadout it shows");
+    let mut a = tools_app();
+    a.panes.get_mut(&id2()).unwrap().size.cols = 100;
+    hold(&mut a, read_only());
+    probe(&mut a);
+    assert_eq!(a.github_hint(id2()), None);
+    a.github_probed.remove(&id2());
+    assert!(a.probe_hint(id2()).is_none());
+    // A loadout that names github keeps the hint.
+    let mut a = tools_app();
+    a.panes.get_mut(&id2()).unwrap().size.cols = 100;
+    hold(&mut a, caps(json!({"families": ["github"]})));
+    probe(&mut a);
+    assert!(a.github_hint(id2()).is_some());
+}
+
+// Review S7: the loadout alone decides what it leaves out; local-only is its
+// own rule.
+#[test]
+fn leaves_out_looks_at_the_loadout_alone() {
+    let mut a = tools_app();
+    a.ai.set_local_only(true);
+    hold(&mut a, caps(json!({"families": ["github", "read"]})));
+    assert!(!a.loadout_leaves_out(id2(), Family::Github));
+    assert!(a.loadout_leaves_out(id2(), Family::Write));
+}
+
+// Review S8: a summary of a chat whose named loadout is gone is refused with a
+// notice, like a turn.
+#[test]
+fn the_summary_key_is_refused_when_the_named_loadout_is_gone() {
+    let mut a = tools_app();
+    hold(&mut a, LoadoutRef::Named("reviewer".to_owned()));
+    let effects = a.chat_summary_key(id2());
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(
+        a.notice().is_some_and(|n| n.contains("reviewer")),
+        "{:?}",
+        a.notice()
+    );
 }

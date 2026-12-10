@@ -1427,7 +1427,8 @@ impl App {
         // the user's switch as in a plain chat, a worker never gets it (#769).
         // `memory_note` is not re-added here on purpose: the coordinator reads
         // tool and worker output, so a forged output could plant a note.
-        request.families = Toolset::Orchestrator.families();
+        // A loadout narrows the coordinator too: the read families go with it.
+        request.families = self.narrow(id, Toolset::Orchestrator.families());
         if self.offered_families(id).contains(Family::IssueDraft) {
             request.families = request.families.with(Family::IssueDraft);
         }

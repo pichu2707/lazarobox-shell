@@ -6,6 +6,7 @@ use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
 use crate::core::ai::{loadout::LoadoutRef, sanitize};
 use crate::core::{
+    ai::memory::local::port::LocalCmd,
     pty::PtyEvent,
     tasks::{
         Launch,
@@ -268,7 +269,7 @@ impl App {
     /// The worktree was recorded: launch the chat that waited for it.
     pub(super) fn launch_after_save(&mut self, (id, at): (TaskId, usize)) -> Vec<Effect> {
         match self.worktree_of(id).flatten() {
-            Some(path) => self.launch(id, path, at),
+            Some(path) => self.launch_with(id, path, at),
             None => Vec::new(),
         }
     }
@@ -278,6 +279,28 @@ impl App {
     /// chat's folder is probed, or a terminal agent first speaks, whether the
     /// board is still open or not.
     fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+        let pane = self.tab().focus;
+        let now = self.now();
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        // The file is read again first: a hand edit made while the board is
+        // open decides what the agent gets.
+        let cwd = board.cwd.clone();
+        board.relaunch = Some((id, path, at));
+        board.launching = Some((id, now));
+        vec![Effect::LocalMemory(LocalCmd::TasksLoad {
+            pane,
+            cwd,
+            seq: board.seq,
+        })]
+    }
+
+    /// [`Self::launch`] on the tasks as the file has them now.
+    pub(super) fn launch_with(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+        if let Some(board) = self.tasks.as_mut() {
+            board.launching = None;
+        }
         let board = self.tasks.as_ref();
         let (cwd, store) = (board.map(|b| b.cwd.clone()), board.and_then(|b| b.store()));
         let (Some(cwd), Some(store)) = (cwd, store.cloned()) else {
@@ -331,7 +354,11 @@ impl App {
         let link = match program {
             None => Link::Chat(pane),
             Some(program) => {
-                self.notice = Some(launch_notice(program));
+                let tree = store.tasks.iter().find(|t| t.id == id);
+                self.notice = Some(launch_notice(
+                    program,
+                    tree.is_some_and(|t| t.loadout.is_some()),
+                ));
                 Link::Term(Term {
                     pane,
                     program,

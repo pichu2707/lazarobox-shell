@@ -183,7 +183,9 @@ pub fn decode(bytes: &[u8]) -> Result<Store, ReadOnly> {
     Ok(store)
 }
 
-/// One record, or `None` when any field is missing or invalid.
+/// One record, or `None` when any field is missing or invalid. A record that
+/// repeats a key (`loadout` too) is read as the JSON parser reads it: the last
+/// one wins; the file is not scanned for repeats.
 fn task_of(record: &Value) -> Option<Task> {
     let obj = record.as_object()?;
     let text = |key: &str| obj.get(key)?.as_str().map(clean_line);
