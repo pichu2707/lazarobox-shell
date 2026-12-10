@@ -524,9 +524,16 @@ fn worker_writes(call: &Call) -> bool {
 /// commit message is cut to its subject.
 fn told_argument(call: &Call) -> String {
     let argument = call.argument();
-    let line = crate::core::ai::sanitize::clean(argument.lines().next().unwrap_or_default());
-    let line: String = line.chars().take(80).collect();
-    crate::core::ai::memory::redact::redact(&line).text
+    told_text(argument.lines().next().unwrap_or_default())
+        .chars()
+        .take(80)
+        .collect()
+}
+
+/// Text told in a worker's pane: cleaned of control and escape characters and
+/// redacted, whatever git or the model put in it.
+fn told_text(text: &str) -> String {
+    crate::core::ai::memory::redact::redact(&crate::core::ai::sanitize::clean(text)).text
 }
 
 /// A result that is the end of the call: the text for the model, and the
@@ -1044,9 +1051,10 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         // #986).
                         if let (true, Some(worker)) = (worker_writes(call), read_scope) {
                             let line = format!(
-                                "worker {}: {} refused: {why}",
+                                "worker {}: {} refused: {}",
                                 worker.ask_label(),
-                                call.name()
+                                call.name(),
+                                told_text(&why)
                             );
                             let _ = scope.events.send(StreamEvent::Notice(line)).await;
                         }
@@ -1487,7 +1495,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                             worker.ask_label(),
                             call.name(),
                             told_argument(&call),
-                            crate::core::ai::memory::redact::redact(&result.2).text
+                            told_text(&result.2)
                         );
                         let _ = scope.events.send(StreamEvent::Notice(line)).await;
                     }

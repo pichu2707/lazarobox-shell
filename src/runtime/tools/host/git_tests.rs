@@ -2392,3 +2392,19 @@ fn short_paths_cuts_quoted_paths_and_never_drops_or_repeats_text() {
         assert_eq!(short_paths(plain), plain);
     }
 }
+
+// #986: git's words in a refusal can echo a path the worker chose: the pane's
+// notice is cleaned and redacted like the result notice.
+#[tokio::test]
+async fn a_refusal_notice_does_not_echo_a_secret_looking_pathspec() {
+    let Some(w) = repo_world() else { return };
+    let asks = Asks::new(Decision::Sent);
+    let (d, mut rx) = stage_worker(&w, asks, stage_set(), false);
+    let name = format!("ghp_{}.txt", "A".repeat(36));
+    let out = d.call(add(&[&name])).await;
+    assert!(out.is_error, "{out:?}");
+    let told = told(&mut rx);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("git_add refused"), "{told:?}");
+    assert!(!told[0].contains(&"A".repeat(36)), "{told:?}");
+}
