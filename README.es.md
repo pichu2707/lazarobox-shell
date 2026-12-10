@@ -1511,6 +1511,8 @@ Límites: al reabrir una conversación, las etiquetas extra salen en orden alfab
 
 ![Panel de tareas (Ctrl+Espacio B): nueve agentes trabajan a la vez en sus mosaicos, una aprobación elegida en el panel se responde con y en su chat y se escribe una línea a un mosaico con i](docs/assets/task-board.gif)
 
+**Loadout de una tarea (una clave de la tarea, aún sin pantalla).** Una tarea de `.lzr/tasks.json` puede llevar una clave `loadout` que limita lo que puede usar su agente de chat: `{"families": ["read", "search"], "connectors": ["gsc"], "context": ["docs/spec.md"], "note": true}`, o un texto con el nombre de un loadout. Las familias son `read`, `search`, `write`, `exec`, `git`, `git_write`, `github`, `issue_draft`, `memory` y `pane`; un campo omitido no limita nada, y un loadout nunca añade lo que el menú o la regla de solo local rechazan. Un valor que no se puede leer (una familia desconocida, demasiados nombres) se conserva tal como está y la tarea sigue en el panel. En esta versión la clave se guarda y se comprueba, pero nada la aplica todavía: **las versiones anteriores y la actual ignoran el loadout y ofrecen el menú completo.** Edita la clave a mano bajo tu responsabilidad hasta que las próximas versiones la usen.
+
 ### Uso de IA: `/cost` (alfa)
 
 > **Alfa.** Los motores informan del uso en formatos que cambian: las cifras pueden faltar o no coincidir con lo que te factura el proveedor, según el motor y la cuenta. Si ves algo raro, ábrelo como incidencia en [GitHub](https://github.com/pichu2707/lazarobox-shell/issues) (si trabajas con un agente de IA en este repositorio, su skill `report-lazarobox-issue` lo hace por ti, con tu permiso).
