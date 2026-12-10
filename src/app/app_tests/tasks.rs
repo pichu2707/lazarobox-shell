@@ -3915,3 +3915,52 @@ fn unblock_alone_when_no_merge_summary() {
     finish_one(&mut a);
     assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
 }
+
+#[test]
+fn a_cycle_in_the_file_is_said_when_the_board_opens() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(linked(&["a", "b"], &[(1, 2), (2, 1)])),
+    ));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: dependency cycle found; remove an edge with b")
+    );
+}
+
+#[test]
+fn no_cycle_no_notice_and_a_done_blocker_is_no_cycle() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(linked(&["a", "b"], &[(2, 1)])),
+    ));
+    assert_eq!(a.notice(), None);
+    let mut done = linked(&["a", "b"], &[(1, 2), (2, 1)]);
+    done.tasks[1].state = TaskState::Done;
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(done)));
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn the_cycle_notice_follows_the_unreadable_records_one() {
+    let text = r#"{"version":1,"rev":7,"next_id":4,"tasks":[
+        {"id":1,"title":"a","note":"","state":"todo","created":1,"updated":1,"blocked_by":[2]},
+        {"id":2,"title":"b","note":"","state":"todo","created":1,"updated":1,"blocked_by":[1]},
+        {"id":"bad"}]}"#;
+    let store = crate::core::tasks::store::decode(text.as_bytes()).unwrap();
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    assert_eq!(
+        a.notice(),
+        Some(
+            "tasks: 1 unreadable record(s) left as they are \u{b7} dependency cycle found; remove an edge with b"
+        )
+    );
+}

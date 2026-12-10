@@ -26,6 +26,7 @@ pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
 const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -553,8 +554,16 @@ impl App {
                 effects = self.measure(None);
                 effects.extend(self.check_merge(false));
                 let skipped = store.skipped();
-                (skipped > 0)
-                    .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"))
+                let skipped = (skipped > 0)
+                    .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"));
+                let graph = graph::Graph::new(store);
+                let cycle = (store.tasks.iter())
+                    .any(|t| graph.wait_of(t.id) == graph::Wait::Cycle)
+                    .then_some(CYCLE_FOUND);
+                match (skipped, cycle) {
+                    (Some(skipped), Some(cycle)) => Some(format!("{skipped} \u{b7} {cycle}")),
+                    (skipped, cycle) => skipped.or_else(|| cycle.map(|c| format!("tasks: {c}"))),
+                }
             }
             TasksReply::ReadOnly(why) => {
                 if let Some(board) = self.tasks.as_mut().filter(|_| mine) {
