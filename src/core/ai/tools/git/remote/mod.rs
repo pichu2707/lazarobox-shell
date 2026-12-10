@@ -92,7 +92,7 @@ impl PushBranch {
 /// the scratch has none, so only the system and global helpers apply, which is
 /// how the user's credentials reach the remote. The cost: a helper that is
 /// configured globally runs with the user's rights on every network step.
-pub const NET_HARDENING: [&str; 27] = [
+pub const NET_HARDENING: [&str; 30] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
@@ -120,6 +120,9 @@ pub const NET_HARDENING: [&str; 27] = [
     "pack.useBitmaps=false",
     "core.useReplaceRefs=false",
     "ssh.variant=ssh",
+    "pack.readReverseIndex=false",
+    "fetch.unpackLimit=1",
+    "transfer.unpackLimit=1",
 ];
 
 /// The start of every unjailed argv: the hardening, no pager, the scratch.
@@ -157,6 +160,9 @@ fn check_name(name: &str) -> Result<(), Refusal> {
     if ok { Ok(()) } else { Err(Refusal::Branch) }
 }
 
+/// Deploy branches a push never sends to, next to the base branches.
+const DEPLOY_BRANCHES: [&str; 5] = ["prod", "production", "stable", "staging", "gh-pages"];
+
 /// The branch a push may send: a plain name that no base branch protects,
 /// compared ignoring ASCII case (`Main` is `main` on a case-insensitive
 /// remote). `known` holds the `origin/HEAD` target, `init.defaultBranch` and
@@ -165,6 +171,7 @@ pub fn check_push_branch(name: &str, known: &[&str]) -> Result<PushBranch, Refus
     check_name(name)?;
     let protected = FIXED_BASES
         .iter()
+        .chain(&DEPLOY_BRANCHES)
         .chain(known)
         .any(|p| p.eq_ignore_ascii_case(name));
     if protected {
@@ -540,7 +547,7 @@ mod tests {
     #[test]
     fn net_base_has_every_forced_c() {
         let base = net_base(&scratch());
-        assert_eq!(NET_HARDENING.len(), 27);
+        assert_eq!(NET_HARDENING.len(), 30);
         for setting in NET_HARDENING {
             assert!(
                 base.windows(2).any(|w| w[0] == "-c" && w[1] == setting),
@@ -584,6 +591,39 @@ mod tests {
             assert!(NET_HARDENING.contains(&forced), "{forced}");
         }
         assert!(!NET_HARDENING.contains(&"http.followRedirects=initial"));
+    }
+
+    // Review W3/W7: pack parsing and unpacking stay in the scratch's reach.
+    #[test]
+    fn hardening_limits_unpacking_and_reverse_index() {
+        for forced in [
+            "pack.readReverseIndex=false",
+            "fetch.unpackLimit=1",
+            "transfer.unpackLimit=1",
+        ] {
+            assert!(NET_HARDENING.contains(&forced), "{forced}");
+        }
+    }
+
+    #[test]
+    fn deploy_branches_are_protected_ignoring_case() {
+        for name in [
+            "prod",
+            "production",
+            "stable",
+            "staging",
+            "gh-pages",
+            "Prod",
+            "GH-Pages",
+            "STAGING",
+        ] {
+            assert_eq!(
+                check_push_branch(name, &[]),
+                Err(Refusal::Protected),
+                "{name}"
+            );
+        }
+        assert!(check_push_branch("production-fix", &[]).is_ok());
     }
 
     #[test]
