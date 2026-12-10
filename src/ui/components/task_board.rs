@@ -24,7 +24,7 @@ use crate::{
             },
         },
         tasks::{
-            TaskId, TaskState,
+            TaskState,
             tail::TailLine,
             tiles::{self, Chip, Pager, Tile, Totals, status_row},
         },
@@ -62,6 +62,14 @@ const LOADING: &str = "reading tasks…";
 const NO_AGENT: &str = "  no live agent";
 /// The tail's prefix for a tool row, in place of the chat's.
 const TOOL_MARK: &str = "⎿ ";
+
+/// A line of the task column.
+enum Line<'a> {
+    Task(usize),
+    Agent(&'a Tile),
+    NoAgent,
+    More(usize),
+}
 
 /// What a tile shows that the tile itself does not hold: the chat's title and
 /// the last rows of what it said.
@@ -144,7 +152,11 @@ impl<'a> TaskBoard<'a> {
         let right = if left < right + 9 { 0 } else { right };
         let avail = left.saturating_sub(right + 3);
         if avail > 0 {
-            let text = format!("  {} ", cut(title, avail));
+            let name = match title == tile.place {
+                true => title.to_owned(),
+                false => format!("{} · {title}", tile.place),
+            };
+            let text = format!("  {} ", cut(&name, avail));
             let at = x + u16::try_from(chip_w).unwrap_or(0);
             let mut style = base.fg(self.theme.neutral);
             if picked {
@@ -343,7 +355,8 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    /// The task rows, two lines each, with the selected one in view.
+    /// The column: each task, then a row for each of its agents, with the
+    /// picked tile's task and agent (else the selected task) in view.
     fn column(&self, area: Rect, buf: &mut Buffer, base: Style, tiles: &[Tile]) {
         let width = usize::from(area.width);
         let tasks = self.board.tasks();
@@ -356,25 +369,77 @@ impl<'a> TaskBoard<'a> {
             buf.set_stringn(area.x, area.y, text, width, base.fg(color));
             return;
         };
-        let rows = usize::from(area.height / 2);
-        let first = (selected + 1).saturating_sub(rows);
-        for (n, task) in tasks.iter().enumerate().skip(first).take(rows) {
-            let y = u16::try_from((n - first) * 2).unwrap_or(0);
-            let mark = self.board.worktree_mark(task);
-            let head = format!("#{} {}{mark} ", task.id.0, task.state.label());
-            let room = width.saturating_sub(text_width(&head));
-            let title = cut(&task.title, room);
-            let style = match n == selected {
-                true => base.add_modifier(Modifier::REVERSED),
-                false => base,
-            };
-            buf.set_stringn(area.x, area.y + y, format!("{head}{title}"), width, style);
-            let tint = style.fg(self.state_color(task.state));
-            buf.set_stringn(area.x, area.y + y, &head, width, tint);
-            if y + 1 < area.height {
-                let muted = base.fg(self.theme.text_muted);
-                let line = agents_line(task.id, tiles);
-                buf.set_stringn(area.x, area.y + y + 1, line, width, muted);
+        let height = usize::from(area.height);
+        let picked = self
+            .board
+            .selected_tile()
+            .filter(|_| self.board.tiles_focused());
+        let owner = picked
+            .and_then(|key| tiles.iter().find(|t| t.key == key))
+            .and_then(|t| tasks.iter().position(|task| Some(task.id) == t.task));
+        let marked = owner.unwrap_or(selected);
+        let mut lines = Vec::new();
+        let (mut head, mut end, mut at) = (0, 0, None);
+        for (n, task) in tasks.iter().enumerate() {
+            let mine: Vec<&Tile> = tiles.iter().filter(|t| t.task == Some(task.id)).collect();
+            let cap = height.saturating_sub(2).max(1);
+            let hit = mine.iter().position(|t| Some(t.key) == picked);
+            let from = hit
+                .filter(|_| n == marked && mine.len() > cap)
+                .map_or(0, |p| (p + 1).saturating_sub(cap));
+            if n == marked {
+                head = lines.len();
+            }
+            lines.push(Line::Task(n));
+            match mine.is_empty() {
+                true => lines.push(Line::NoAgent),
+                false => lines.extend(mine.iter().skip(from).take(cap).map(|t| Line::Agent(t))),
+            }
+            if mine.len() > cap {
+                lines.push(Line::More(mine.len() - cap));
+            }
+            if n == marked {
+                end = lines.len() - 1;
+                at = lines[head..]
+                    .iter()
+                    .position(|l| matches!(l, Line::Agent(t) if self.board.marks(t.key)));
+            }
+        }
+        let focus = at.map_or(end, |p| head + p);
+        let top = (focus + 1).saturating_sub(height).min(head);
+        for (y, line) in (area.y..).zip(lines.iter().skip(top).take(height)) {
+            match line {
+                Line::Task(n) => {
+                    let task = &tasks[*n];
+                    let mark = self.board.worktree_mark(task);
+                    let head = format!("#{} {}{mark} ", task.id.0, task.state.label());
+                    let room = width.saturating_sub(text_width(&head));
+                    let title = cut(&task.title, room);
+                    let style = match *n == marked {
+                        true => base.add_modifier(Modifier::REVERSED),
+                        false => base,
+                    };
+                    buf.set_stringn(area.x, y, format!("{head}{title}"), width, style);
+                    let tint = style.fg(self.state_color(task.state));
+                    buf.set_stringn(area.x, y, &head, width, tint);
+                }
+                Line::Agent(tile) => {
+                    let kind = tile.term.unwrap_or("chat");
+                    let text = format!("  {} {kind} {}", tile.place, tile.status);
+                    let mut style = base.fg(self.theme.text_muted);
+                    if self.board.marks(tile.key) {
+                        style = style.add_modifier(Modifier::REVERSED);
+                    }
+                    buf.set_stringn(area.x, y, cut(&text, width), width, style);
+                }
+                Line::NoAgent => {
+                    let muted = base.fg(self.theme.text_muted);
+                    buf.set_stringn(area.x, y, NO_AGENT, width, muted);
+                }
+                Line::More(n) => {
+                    let muted = base.fg(self.theme.text_muted);
+                    buf.set_stringn(area.x, y, format!("  +{n}"), width, muted);
+                }
             }
         }
     }
@@ -453,22 +518,6 @@ impl<'a> TaskBoard<'a> {
         self.header(header, buf, base, &tabs, (page, Totals::of(tiles)));
         self.footer(footer, buf, base, Totals::of(tiles));
     }
-}
-
-/// The task column's second line: its first agent and how many more, or that
-/// nothing runs for it.
-fn agents_line(id: TaskId, tiles: &[Tile]) -> String {
-    let mut mine = tiles.iter().filter(|t| t.task == Some(id));
-    let Some(first) = mine.next() else {
-        return NO_AGENT.to_owned();
-    };
-    let more = mine.count();
-    let more = if more > 0 {
-        format!(" +{more}")
-    } else {
-        String::new()
-    };
-    format!("  {} {}{more}", first.term.unwrap_or("chat"), first.status)
 }
 
 /// The footer: the counts, then the keys the focus answers to, then the
@@ -826,6 +875,7 @@ mod tests {
             key: pane(n),
             chip,
             title: format!("t1 p{n}"),
+            place: format!("t1 p{n}"),
             meta: "claude · opus".into(),
             status: status.into(),
             task: None,
@@ -1016,7 +1066,7 @@ mod tests {
     fn tile_header_has_title_and_engine_model_right() {
         let rows = rows_of(&paint((140, 30), &four()));
         assert!(
-            rows[1].contains("running  Fix login redirect"),
+            rows[1].contains("running  t1 p1 · Fix login r"),
             "{:?}",
             rows[1]
         );
@@ -1316,20 +1366,68 @@ mod tests {
         assert_eq!(state_cell("done"), theme.success_green);
     }
 
+    fn agent(n: u32, task: u32, chip: Chip, status: &str) -> Tile {
+        let mut tile = mk(n, chip, status);
+        tile.task = Some(TaskId(task));
+        tile
+    }
+
+    /// The column rows of a 140x30 board, cut at the grid.
+    fn column_rows(tiles: &[Tile]) -> Vec<String> {
+        let rows = rows_of(&paint((140, 30), tiles));
+        rows.iter()
+            .map(|r| r.chars().take(36).collect::<String>().trim_end().to_owned())
+            .collect()
+    }
+
     #[test]
-    fn the_column_names_the_kind_of_a_terminal_agent() {
-        let mut term = mk(1, Chip::Running, "running 5s");
-        term.task = Some(TaskId(3));
+    fn the_column_has_a_row_per_agent_with_its_place_kind_and_state() {
+        let mut term = agent(3, 2, Chip::Running, "running 5s");
         term.term = Some("claude");
-        assert_eq!(
-            agents_line(TaskId(3), &[term.clone()]),
-            "  claude running 5s"
+        term.place = "t2 p3".to_owned();
+        let tiles = [agent(1, 2, Chip::Running, "running 1m12s"), term];
+        let rows = column_rows(&tiles);
+        let at = rows.iter().position(|r| r.starts_with("#2 doing")).unwrap();
+        assert_eq!(rows[at + 1], "  t1 p1 chat running 1m12s");
+        assert_eq!(rows[at + 2], "  t2 p3 claude running 5s");
+        assert!(!rows.iter().any(|r| r.contains('+')), "{rows:?}");
+    }
+
+    #[test]
+    fn ended_agents_keep_their_row_like_their_tile() {
+        let tiles = [
+            agent(1, 2, Chip::Running, "running 5s"),
+            agent(2, 2, Chip::Done, "done · 9s"),
+            agent(3, 2, Chip::Failed, "failed · 2m"),
+        ];
+        let rows = column_rows(&tiles);
+        let at = rows.iter().position(|r| r.starts_with("#2 doing")).unwrap();
+        assert_eq!(rows[at + 2], "  t1 p2 chat done · 9s");
+        assert_eq!(rows[at + 3], "  t1 p3 chat failed · 2m");
+    }
+
+    #[test]
+    fn rows_that_do_not_fit_collapse_into_a_count() {
+        let tiles: Vec<Tile> = (1..=40)
+            .map(|n| agent(n, 2, Chip::Idle, "idle · 1m ago"))
+            .collect();
+        let rows = column_rows(&tiles);
+        let shown = rows.iter().filter(|r| r.starts_with("  t1 p")).count();
+        assert!(shown < 40, "{rows:?}");
+        assert!(rows.contains(&format!("  +{}", 40 - shown)), "{rows:?}");
+        let narrow = rows_of(&paint((80, 24), &tiles));
+        assert!(narrow.iter().all(|r| r.chars().count() <= 80));
+    }
+
+    #[test]
+    fn the_tile_border_leads_with_the_place_then_the_chat_title() {
+        let rows = rows_of(&paint((140, 30), &four()));
+        assert!(
+            rows[1].contains("running  t1 p1 · Fix login r"),
+            "{:?}",
+            rows[1]
         );
-        let mut chat = mk(2, Chip::Idle, "idle · 1m ago");
-        chat.task = Some(TaskId(3));
-        assert_eq!(
-            agents_line(TaskId(3), &[chat, term]),
-            "  chat idle · 1m ago +1"
-        );
+        let bare = rows[1 + 28 / 2].clone();
+        assert!(bare.contains("failed  t1 p3 ─"), "{bare:?}");
     }
 }

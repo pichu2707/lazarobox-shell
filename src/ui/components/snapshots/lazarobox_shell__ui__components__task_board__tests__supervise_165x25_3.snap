@@ -3,7 +3,7 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 3 agents · 2 live · 1 waiting
-#2 doing ⎇ Move the cache behind a trait┌ ⠋ running  Fix login redirect loop ───────── claude · opus ┐┏ ! waiting  Add retry to the sync job ━━━━━━━━ claude · opus ┓
+#2 doing ⎇ Move the cache behind a trait┌ ⠋ running  t1 p1 · Fix login redirect loop ─ claude · opus ┐┏ ! waiting  t1 p2 · Add retry to the sync job  claude · opus ┓
   no live agent                         │› fix the redirect loop in auth                             │┃› add a retry with backoff                                   ┃
 #4 review ⎇ Review the parser change    │I will read auth.rs first.                                  │┃⎿ run_shell cargo test                                       ┃
   no live agent                         │⎿ read_file src/auth.rs                                     │┃                                                             ┃

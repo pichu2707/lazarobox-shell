@@ -152,12 +152,21 @@ fn tiles_never_panic_down_to_1x1() {
     }
 }
 
-#[test]
-fn the_task_column_lists_its_agents_in_place_of_no_live_agent() {
-    let mut a = chats(2);
+/// The board of `chats` agents of tasks 900 and 901 (the first `split` agents
+/// move to 901), at `size`.
+fn two_tasks(chats_n: usize, split: usize, size: (u16, u16)) -> App {
+    let mut a = chats(chats_n);
+    let links = a.task_links.remove(&TaskId(900)).unwrap();
+    let (first, rest) = links.split_at(split);
+    a.task_links.insert(TaskId(901), first.to_vec());
+    a.task_links.insert(TaskId(900), rest.to_vec());
+    a.update(AppEvent::Resize {
+        cols: size.0,
+        rows: size.1,
+    });
     press(&mut a, "B");
     let mut store = Store::empty();
-    for (id, title) in [(900, "linked"), (901, "alone")] {
+    for (id, title) in [(900, "linked"), (901, "other"), (902, "alone")] {
         store.tasks.push(Task::new(TaskId(id), title, 1).unwrap());
     }
     let pane = PaneId::FIRST;
@@ -167,13 +176,107 @@ fn the_task_column_lists_its_agents_in_place_of_no_live_agent() {
         seq: 1,
         reply,
     }));
-    let text = screen(&a, (80, 24)).join("\n");
-    assert!(text.contains("chat idle"), "{text}");
+    a
+}
+
+fn tab(a: &mut App) {
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Tab,
+        KeyModifiers::NONE,
+    )));
+}
+
+fn down(a: &mut App) {
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+    )));
+}
+
+/// The first 34 columns of every row, with whether the row is reversed.
+fn column_of(a: &App, size: (u16, u16)) -> Vec<(String, bool)> {
+    let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+    terminal
+        .draw(|f| crate::ui::render(f, a, &LazaroboxTheme::default()))
+        .unwrap();
+    let buf = terminal.backend().buffer().clone();
+    (0..size.1)
+        .map(|y| {
+            let text: String = (0..34).map(|x| buf[(x, y)].symbol()).collect();
+            let rev = buf[(0, y)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED)
+                || buf[(2, y)]
+                    .modifier
+                    .contains(ratatui::style::Modifier::REVERSED);
+            (text.trim_end().to_owned(), rev)
+        })
+        .collect()
+}
+
+#[test]
+fn the_task_column_lists_each_agent_in_place_of_the_first_and_a_count() {
+    let a = two_tasks(2, 0, (80, 24));
+    let rows = screen(&a, (80, 24));
+    let at = rows.iter().position(|r| r.starts_with("#900")).unwrap();
+    assert!(rows[at + 1].starts_with("  t1 p2 chat idle"), "{rows:?}");
+    assert!(rows[at + 2].starts_with("  t2 p"), "{rows:?}");
+    assert!(!rows.iter().any(|r| r.contains(" +1")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.contains("no live agent")), "{rows:?}");
+}
+
+#[test]
+fn the_picked_tile_marks_its_task_and_its_agent_row() {
+    let mut a = two_tasks(3, 1, (140, 30));
+    tab(&mut a);
+    down(&mut a);
+    down(&mut a);
+    let rows = column_of(&a, (140, 30));
+    let reversed: Vec<&str> = rows
+        .iter()
+        .filter(|(_, rev)| *rev)
+        .map(|(t, _)| t.as_str())
+        .collect();
+    let picked = a.board().unwrap().selected_tile().unwrap();
+    let tile = a
+        .board_tiles()
+        .into_iter()
+        .find(|t| t.key == picked)
+        .unwrap();
+    let (place, task) = (tile.place, tile.task.unwrap());
+    assert_eq!(reversed.len(), 2, "{rows:?}");
+    assert!(reversed[0].starts_with(&format!("#{}", task.0)), "{rows:?}");
+    assert!(reversed[1].trim().starts_with(place.as_str()), "{rows:?}");
+}
+
+#[test]
+fn the_column_scrolls_to_the_picked_agent_and_keeps_a_count() {
+    let size = (80, 24);
+    let mut a = two_tasks(26, 1, size);
+    tab(&mut a);
+    for _ in 0..24 {
+        down(&mut a);
+    }
+    let rows = column_of(&a, size);
+    let picked = a.board().unwrap().selected_tile().unwrap();
+    let place = a
+        .board_tiles()
+        .iter()
+        .find(|t| t.key == picked)
+        .unwrap()
+        .place
+        .clone();
+    let mark: Vec<&str> = rows
+        .iter()
+        .filter(|(_, r)| *r)
+        .map(|(t, _)| t.as_str())
+        .collect();
     assert!(
-        text.contains("+1"),
-        "two agents: the first and one more\n{text}"
+        mark.iter()
+            .any(|t| t.trim().starts_with(&format!("{place} chat"))),
+        "{rows:?}"
     );
-    assert!(text.contains("no live agent"), "{text}");
+    assert!(rows.iter().any(|(t, _)| t.starts_with("  +")), "{rows:?}");
 }
 
 // ---- S4: terminal agent tiles ----

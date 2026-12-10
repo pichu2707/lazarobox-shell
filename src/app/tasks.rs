@@ -421,7 +421,13 @@ impl App {
             .collect();
         let terms = self.task_links.iter().flat_map(|(id, links)| {
             links.iter().filter_map(move |link| match link {
-                Link::Term(term) => Some(tiles::term_tile(term, *id, now)),
+                Link::Term(term) => {
+                    let tab = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.tree.leaves().contains(&term.pane));
+                    Some(tiles::term_tile(term, *id, tab, now))
+                }
                 Link::Chat(_) => None,
             })
         });
