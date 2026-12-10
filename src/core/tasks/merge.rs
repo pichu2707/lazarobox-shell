@@ -91,7 +91,8 @@ fn rank(state: TaskState) -> u8 {
 }
 
 /// The PR state the last check saw for `task`.
-fn seen_before(task: &Task) -> Option<PrState> {
+#[allow(dead_code)] // D2
+pub fn pr_seen(task: &Task) -> Option<PrState> {
     PrState::from_label(task.extra.get(SEEN_KEY)?.as_str()?)
 }
 
@@ -114,7 +115,7 @@ pub fn verdict(task: &Task, found: &Found) -> Verdict {
         ..Verdict::default()
     };
     let Some(now) = now else { return verdict };
-    if Some(now) != seen_before(task) {
+    if Some(now) != pr_seen(task) {
         verdict.seen = Some(now);
         let to = match now {
             PrState::Merged => Some(TaskState::Done),
@@ -216,6 +217,22 @@ mod tests {
         task.state = state;
         task.branch = Some("task/1-t".to_owned());
         task
+    }
+
+    #[test]
+    fn pr_seen_closed_reads_marker() {
+        let mut t = task(TaskState::Doing);
+        assert_eq!(pr_seen(&t), None);
+        for (label, state) in [
+            ("closed", PrState::Closed),
+            ("merged", PrState::Merged),
+            ("open", PrState::Open),
+        ] {
+            t.extra.insert(SEEN_KEY.to_owned(), label.into());
+            assert_eq!(pr_seen(&t), Some(state), "{label}");
+        }
+        t.extra.insert(SEEN_KEY.to_owned(), "nonsense".into());
+        assert_eq!(pr_seen(&t), None);
     }
 
     fn pr(number: u64, state: PrState) -> Found {
