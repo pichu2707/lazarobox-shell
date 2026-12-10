@@ -784,9 +784,10 @@ mod tests {
     #[test]
     fn haves_match_the_object_format() {
         let (long, short) = ("a".repeat(64), "a".repeat(40));
-        let sha1_long = scratch_files(&url(), None, &objects(), false, &[long.clone()]);
+        let sha1_long = scratch_files(&url(), None, &objects(), false, std::slice::from_ref(&long));
         assert_eq!(sha1_long, Err(Refusal::Sha));
-        let sha256_short = scratch_files(&url(), None, &objects(), true, &[short.clone()]);
+        let sha256_short =
+            scratch_files(&url(), None, &objects(), true, std::slice::from_ref(&short));
         assert_eq!(sha256_short, Err(Refusal::Sha));
         assert!(scratch_files(&url(), None, &objects(), true, &[long]).is_ok());
         assert!(scratch_files(&url(), None, &objects(), false, &[short]).is_ok());
