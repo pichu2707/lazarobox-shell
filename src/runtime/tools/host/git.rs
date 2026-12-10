@@ -303,6 +303,12 @@ pub(super) async fn run(
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
+    // An add or a commit holds the lock from here: a commit's recheck of the
+    // index and its `git commit` never interleave with an add (#986).
+    let _writing = match call {
+        Call::GitAdd { .. } | Call::GitCommit { .. } => Some(host.git_write.lock().await),
+        _ => None,
+    };
     if let Err(why) = ready(host, scope).await {
         return fail(&why);
     }

@@ -279,6 +279,10 @@ pub struct ToolHost {
     /// Held while a judge consent is asked, so two workers' first batches
     /// of a run ask once.
     judge_ask: tokio::sync::Mutex<()>,
+    /// Held while an approved add or commit runs (#986): workers of a run
+    /// share one index, so a commit's recheck of it and its `git commit`
+    /// never interleave with an add.
+    git_write: tokio::sync::Mutex<()>,
     /// Local-only mode as saved now: a GitHub call is refused while it is on.
     local_only: AtomicBool,
 }
@@ -313,6 +317,7 @@ impl ToolHost {
             gh: github::Gh::default(),
             drives: std::sync::OnceLock::new(),
             judge_ask: Default::default(),
+            git_write: Default::default(),
             local_only: AtomicBool::new(false),
         })
     }

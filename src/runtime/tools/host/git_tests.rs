@@ -2408,3 +2408,26 @@ async fn a_refusal_notice_does_not_echo_a_secret_looking_pathspec() {
     assert!(told[0].contains("git_add refused"), "{told:?}");
     assert!(!told[0].contains(&"A".repeat(36)), "{told:?}");
 }
+
+// #986 concurrency: an approved add or commit runs only while it holds the
+// host's git write lock, so an add cannot land between a commit's recheck of
+// the index and its `git commit`. While the lock is held elsewhere, neither
+// runs; once it is free, both do.
+#[tokio::test]
+async fn an_approved_add_and_commit_wait_for_the_git_write_lock() {
+    let Some(w) = staged_world() else { return };
+    std::fs::write(w.proj.join("b.txt"), "b\n").unwrap();
+    let held = w.host.git_write.lock().await;
+    let asks = Asks::new(Decision::Sent);
+    let (d, _rx) = stage_worker(&w, asks, stage_set(), false);
+    let (adding, committing) = (d.clone(), d.clone());
+    let add_call = tokio::spawn(async move { adding.call(add(&["b.txt"])).await });
+    let commit_call = tokio::spawn(async move { committing.call(commit("feat: two")).await });
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert!(!add_call.is_finished() && !commit_call.is_finished());
+    assert_eq!(indexed(&w.proj), "a.txt\n");
+    assert!(!history(&w.proj).contains("feat: two"));
+    drop(held);
+    assert!(!add_call.await.unwrap().is_error);
+    commit_call.await.unwrap();
+}
