@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.56.0] - 2026-12-10
+
 ### Added
 
 - **Workers can delete local branches (#979).** With the AI menu's **Git** and **Git write** rows both on, a worker (and a chat with **Git write**) gets `git_branch_delete`: `git branch -d` on one local branch. Every delete asks first with the branch name and the short commit it points at, and a held key never approves. It is refused before asking for the current branch, a base branch (`origin/HEAD`, `init.defaultBranch`, the main checkout's branch, `main`, `master`, `develop`, `trunk`), a branch checked out in any worktree and a missing or invalid name. If git refuses an unmerged branch (a squash-merged one), the branch is kept and git's reason is shown in the pane. The worker may then ask for `git branch -D` in a separate question that says the branch is not merged and how many commits only that branch holds would be lost, approved only by an unmodified `y`, refused when nothing would be lost, and never retried on its own. No remote delete, `push` or `fetch`. A review lens, judge or correction gets none, and add, commit and GitHub stay chat-only.
@@ -3458,7 +3460,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.56.0...HEAD
+[1.56.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.53.0...v1.54.0
 [1.53.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.52.0...v1.53.0
