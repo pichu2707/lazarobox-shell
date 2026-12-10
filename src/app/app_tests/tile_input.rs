@@ -806,3 +806,29 @@ fn a_workers_git_asks_are_not_answered_from_a_tile() {
         assert_eq!(pending(&a).map(|p| p.0), Some(ask));
     }
 }
+
+#[test]
+fn b_on_a_picked_tile_opens_the_picker_of_its_task() {
+    let mut a = ready_app();
+    a.task_links
+        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+    open_board(&mut a);
+    let mut store = Store::empty();
+    for id in [5, 900] {
+        store
+            .tasks
+            .push(crate::core::tasks::Task::new(TaskId(id), "t", 10).unwrap());
+    }
+    store.next_id = 901;
+    a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        pane: chat_id(),
+        seq: 1,
+        reply: TasksReply::Loaded(store),
+    }));
+    tap(&mut a, KeyCode::Tab);
+    assert!(a.board().unwrap().tiles_focused());
+    tap_char(&mut a, 'b');
+    let line = prompt(&a).unwrap_or_default();
+    assert!(line.starts_with("#900 waits on: "), "{line}");
+    assert!(line.contains("[#5 todo]"), "{line}");
+}

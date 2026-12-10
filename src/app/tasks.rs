@@ -9,7 +9,7 @@ use super::{agents::DrawnAsk, *};
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
-    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
+    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
     launch::{Link, Size, TaskGitCmd, TaskGitReply, total_label},
     store::Store,
@@ -19,12 +19,14 @@ use crate::core::tasks::{
 use std::{cell::RefCell, collections::VecDeque};
 
 mod cleanup;
+mod deps;
 mod launch;
 mod merge;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -101,6 +103,8 @@ enum Mode {
     /// The confirmation of removing the worktree of this done task.
     /// With the time before which it takes no key, for one the board opened.
     Clean(TaskId, Option<Instant>),
+    /// The picker of what this task waits on: its row, and the blockers chosen.
+    Deps(TaskId, usize, Vec<TaskId>),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -165,6 +169,9 @@ pub struct Board {
     inspected: Option<(TaskId, crate::core::tasks::cleanup::Verdict)>,
     /// The done tasks whose cleanup is still to be offered.
     offers: VecDeque<TaskId>,
+    /// What the merge check said of the save it sent, to join with the notice
+    /// of the tasks that save frees.
+    merge_line: Option<String>,
 }
 
 impl Board {
@@ -194,6 +201,7 @@ impl Board {
             cleaning: None,
             inspected: None,
             offers: VecDeque::new(),
+            merge_line: None,
         }
     }
 
@@ -240,6 +248,11 @@ impl Board {
     /// Forgets the tails of the panes that have no tile.
     pub fn keep_tails(&self, panes: &[PaneId]) {
         self.tails.borrow_mut().keep(panes);
+    }
+
+    /// The dependency graph of the tasks, to ask what each one waits on.
+    pub fn graph(&self) -> Option<graph::Graph<'_>> {
+        self.store().map(graph::Graph::new)
     }
 
     fn store(&self) -> Option<&Store> {
@@ -298,6 +311,11 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Deps(id, at, chosen) => {
+                let rows = self.store().map(|store| graph::items(store, *id));
+                let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
+                return Some((line, None));
+            }
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -385,6 +403,14 @@ impl Board {
     pub fn selected(&self) -> Option<usize> {
         let last = self.tasks().len().checked_sub(1)?;
         Some(self.selected.min(last))
+    }
+}
+
+/// The two lines as one, when both have something to say.
+fn join_lines(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a} \u{b7} {b}")),
+        (a, b) => a.or(b),
     }
 }
 
@@ -485,12 +511,13 @@ impl App {
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
         // Any answer but a load ends the save that waited for it.
-        let (focus, unrecorded) = (!matches!(reply, TasksReply::Loaded(_)))
+        let (focus, unrecorded, summary) = (!matches!(reply, TasksReply::Loaded(_)))
             .then_some(self.tasks.as_mut())
             .flatten()
             .map(|board| {
                 board.saving = false;
-                (board.focus.take(), board.recording.take())
+                let (focus, recording) = (board.focus.take(), board.recording.take());
+                (focus, recording, board.merge_line.take())
             })
             .unwrap_or_default();
         let after = (!matches!(reply, TasksReply::Loaded(_)))
@@ -535,8 +562,16 @@ impl App {
                 effects = self.measure(None);
                 effects.extend(self.check_merge(false));
                 let skipped = store.skipped();
-                (skipped > 0)
-                    .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"))
+                let skipped = (skipped > 0)
+                    .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"));
+                let graph = graph::Graph::new(store);
+                let cycle = (store.tasks.iter())
+                    .any(|t| graph.wait_of(t.id) == graph::Wait::Cycle)
+                    .then_some(CYCLE_FOUND);
+                match (skipped, cycle) {
+                    (Some(skipped), Some(cycle)) => Some(format!("{skipped} \u{b7} {cycle}")),
+                    (skipped, cycle) => skipped.or_else(|| cycle.map(|c| format!("tasks: {c}"))),
+                }
             }
             TasksReply::ReadOnly(why) => {
                 if let Some(board) = self.tasks.as_mut().filter(|_| mine) {
@@ -552,14 +587,17 @@ impl App {
                 Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
             }
             TasksReply::Saved { store, gitignore } => {
+                let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
                 self.reload(store, focus);
+                let freed = before.map_or_else(Vec::new, |b| graph::freed_by_done(&b, store));
+                let unblocked = self.announce_unblocked(store, &freed, summary);
                 // A deleted task keeps no agent link.
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
                 effects.extend(self.offer_next());
-                gitignore.as_ref().and_then(|g| g.line())
+                join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()))
             }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
@@ -619,6 +657,34 @@ impl App {
             self.show_pane(pane);
         }
         effects
+    }
+
+    /// Selects the first of the `freed` tasks in column order and says which
+    /// are free, after `summary` when the merge check had one. Starts nothing.
+    /// With nobody freed it gives the summary back, so no line is lost.
+    fn announce_unblocked(
+        &mut self,
+        store: &Store,
+        freed: &[TaskId],
+        summary: Option<String>,
+    ) -> Option<String> {
+        let listed: Vec<TaskId> = (tiles::ordered(&store.tasks).into_iter())
+            .map(|t| t.id)
+            .filter(|id| freed.contains(id))
+            .collect();
+        let Some(first) = listed.first().copied() else {
+            return summary;
+        };
+        if let Some(board) = self.tasks.as_mut() {
+            board.select(first);
+        }
+        let names: Vec<String> = listed.iter().map(|id| format!("#{}", id.0)).collect();
+        let verb = if names.len() == 1 { "is" } else { "are" };
+        let text = format!("{} {verb} unblocked", names.join(", "));
+        Some(match summary {
+            Some(done) => format!("{done} \u{b7} {text}"),
+            None => format!("tasks: {text}"),
+        })
     }
 
     /// Asks the git thread for the sizes of the task worktrees, and `extra`.
@@ -770,6 +836,7 @@ impl App {
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
+            Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -797,7 +864,7 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x' | 'c'))
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
                 if plain && !held =>
             {
                 return self.begin(c);
@@ -813,6 +880,15 @@ impl App {
     /// `n`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) -> Vec<Effect> {
+        // With a tile picked, `b` is about that agent's task.
+        if key == 'b' && self.tiles_focused() {
+            let Some(owner) = self.picked_tile().and_then(|t| t.task) else {
+                return Vec::new();
+            };
+            if let Some(board) = self.tasks.as_mut() {
+                board.select(owner);
+            }
+        }
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
@@ -830,6 +906,9 @@ impl App {
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
             (_, None) if key != 'n' => Some(NONE_SELECTED),
+            (Some(store), Some(t)) if key == 'b' && graph::items(store, t.id).len() < 2 => {
+                Some(deps::NO_OTHER)
+            }
             (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
@@ -846,6 +925,9 @@ impl App {
             return id.map_or_else(Vec::new, |id| self.begin_clean(id));
         }
         let mode = match (key, task) {
+            ('b', Some(t)) => board
+                .store()
+                .map_or(Mode::Nav, |store| deps::open(store, t)),
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
             ('d', Some(t)) => Mode::Delete(t.id),

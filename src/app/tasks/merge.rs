@@ -92,6 +92,9 @@ impl App {
         let effects = if changes.is_empty() {
             Vec::new()
         } else {
+            if let Some(board) = self.tasks.as_mut() {
+                board.merge_line.clone_from(&line);
+            }
             self.save_with(move |store, now| {
                 for (id, verdict) in &changes {
                     if let Some(task) = store.tasks.iter_mut().find(|t| t.id == *id) {

@@ -7,6 +7,7 @@ use super::{
     Task, TaskId, TaskState,
     merge::{PrState, pr_seen},
     store::Store,
+    tiles,
 };
 
 /// Why a blocker still counts as not done, beyond being unfinished.
@@ -192,10 +193,191 @@ pub fn unblocked(before: &Store, after: &Store) -> Vec<TaskId> {
     ids.filter(|id| was_blocked(*id)).collect()
 }
 
+/// The tasks `after` frees because a blocker of theirs reached `done`; a task
+/// freed by dropping an edge, or by a blocker deleted, is not named.
+pub fn freed_by_done(before: &Store, after: &Store) -> Vec<TaskId> {
+    let was_open = |id: TaskId| {
+        before
+            .tasks
+            .iter()
+            .any(|t| t.id == id && t.state != TaskState::Done)
+    };
+    let finished: Vec<TaskId> = (after.tasks.iter())
+        .filter(|t| t.state == TaskState::Done && was_open(t.id))
+        .map(|t| t.id)
+        .collect();
+    let waits = |id: &TaskId| {
+        let task = after.tasks.iter().find(|t| t.id == *id);
+        task.is_some_and(|t| t.blocked_by.iter().any(|b| finished.contains(b)))
+    };
+    unblocked(before, after).into_iter().filter(waits).collect()
+}
+
 /// The tasks that are not done and wait on `id`.
 pub fn dependents(store: &Store, id: TaskId) -> Vec<TaskId> {
     let waits = |t: &&Task| t.state != TaskState::Done && t.blocked_by.contains(&id);
     store.tasks.iter().filter(waits).map(|t| t.id).collect()
+}
+
+/// Why an edge cannot be added.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edge {
+    SelfEdge,
+    Duplicate,
+    Cycle,
+}
+
+impl Edge {
+    /// The notice for the refusal of `task` waiting on `blocker`: ids only.
+    pub fn line(self, task: TaskId, blocker: TaskId) -> String {
+        match self {
+            Self::SelfEdge => "tasks: a task cannot wait on itself".to_owned(),
+            Self::Duplicate => format!("tasks: #{} is already a blocker of #{}", blocker.0, task.0),
+            Self::Cycle => format!(
+                "tasks: #{} already depends on #{} (through other tasks); that would be a cycle",
+                blocker.0, task.0
+            ),
+        }
+    }
+}
+
+/// Whether `task` may wait on `blocker`.
+pub fn check_edge(store: &Store, task: TaskId, blocker: TaskId) -> Result<(), Edge> {
+    let waits = store
+        .tasks
+        .iter()
+        .any(|t| t.id == task && t.blocked_by.contains(&blocker));
+    if task == blocker {
+        Err(Edge::SelfEdge)
+    } else if waits {
+        Err(Edge::Duplicate)
+    } else if would_cycle(store, task, blocker) {
+        Err(Edge::Cycle)
+    } else {
+        Ok(())
+    }
+}
+
+/// One row of the picker: a task, or an edge to a task that is gone.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Item {
+    pub id: TaskId,
+    pub note: String,
+}
+
+/// The rows of the picker of `id`: every task in column order, then the
+/// blockers that no longer exist.
+pub fn items(store: &Store, id: TaskId) -> Vec<Item> {
+    let row = |t: &Task| Item {
+        id: t.id,
+        note: if t.id == id {
+            "this task"
+        } else {
+            t.state.label()
+        }
+        .to_owned(),
+    };
+    let mut rows: Vec<Item> = tiles::ordered(&store.tasks).into_iter().map(row).collect();
+    let mine = store.tasks.iter().find(|t| t.id == id);
+    for gone in mine.iter().flat_map(|t| &t.blocked_by) {
+        if !store.tasks.iter().any(|t| t.id == *gone) {
+            rows.push(Item {
+                id: *gone,
+                note: "deleted".to_owned(),
+            });
+        }
+    }
+    rows
+}
+
+/// `text` cut to `room` characters, with `…` where it was cut.
+fn cut(text: &str, room: usize) -> String {
+    if text.chars().count() <= room {
+        return text.to_owned();
+    }
+    let keep = room.saturating_sub(1);
+    let head: String = text.chars().take(keep).collect();
+    if room > 0 { head + "\u{2026}" } else { head }
+}
+
+/// The picker as one line of `width` columns: the rows around the cursor
+/// `at`, which sits between brackets, the chosen ones marked with `x`.
+pub fn picker_line(
+    id: TaskId,
+    items: &[Item],
+    at: usize,
+    chosen: &[TaskId],
+    width: usize,
+) -> String {
+    let cells: Vec<String> = (items.iter().enumerate())
+        .map(|(n, item)| {
+            let note = match item.note.as_str() {
+                note @ ("deleted" | "this task") => format!("({note})"),
+                note => note.to_owned(),
+            };
+            let mark = if chosen.contains(&item.id) { "x " } else { "" };
+            let cell = format!("{mark}#{} {note}", item.id.0);
+            if n == at { format!("[{cell}]") } else { cell }
+        })
+        .collect();
+    let head = format!("#{} waits on: ", id.0);
+    let Some(last) = cells.len().checked_sub(1) else {
+        return cut(&format!("{head}no other task"), width);
+    };
+    let at = at.min(last);
+    let text = |lo: usize, hi: usize| {
+        let left = if lo > 0 { "\u{2026} " } else { "" };
+        let right = if hi < last { " \u{2026}" } else { "" };
+        format!("{left}{}{right}", cells[lo..=hi].join(" \u{b7} "))
+    };
+    let size = |s: &str| s.chars().count();
+    // The head goes first when the cursor would not fit with it.
+    let head = if size(&head) + size(&text(at, at)) <= width {
+        head
+    } else {
+        String::new()
+    };
+    let room = width.saturating_sub(size(&head));
+    let (mut lo, mut hi) = (at, at);
+    loop {
+        if hi < last && size(&text(lo, hi + 1)) <= room {
+            hi += 1;
+        } else if lo > 0 && size(&text(lo - 1, hi)) <= room {
+            lo -= 1;
+        } else {
+            break;
+        }
+    }
+    cut(&(head + &text(lo, hi)), width)
+}
+
+/// The column's line for a task that waits, cut to `width` columns.
+pub fn waiting_text(wait: &Wait, width: usize) -> Option<String> {
+    let blockers = match wait {
+        Wait::Free => return None,
+        Wait::Cycle => return Some(cut("  blocked \u{b7} cycle", width)),
+        Wait::Waiting(blockers) => blockers,
+    };
+    let names: Vec<String> = (blockers.iter())
+        .map(|b| match b.mark {
+            None => format!("#{}", b.id.0),
+            Some(Mark::Deleted) => format!("#{} (deleted)", b.id.0),
+            Some(Mark::Closed) => format!("#{} (closed)", b.id.0),
+        })
+        .collect();
+    let fits = |text: &String| text.chars().count() <= width;
+    let full = format!("  waiting on {}", names.join(", "));
+    if fits(&full) {
+        return Some(full);
+    }
+    for shown in (1..names.len()).rev() {
+        let rest = names.len() - shown;
+        let text = format!("  waiting on {}, +{rest}", names[..shown].join(", "));
+        if fits(&text) {
+            return Some(text);
+        }
+    }
+    Some(cut(&format!("  waiting on {}", names.len()), width))
 }
 
 #[cfg(test)]
@@ -444,5 +626,138 @@ mod tests {
         after.tasks[0].blocked_by.clear();
         assert_eq!(wait_of(&before, TaskId(1)), Wait::Cycle);
         assert_eq!(unblocked(&before, &after), [TaskId(1)]);
+    }
+
+    #[test]
+    fn check_edge_names_each_refusal() {
+        let s = store(&[(Todo, &[]), (Todo, &[1]), (Todo, &[2]), (Todo, &[])]);
+        assert_eq!(check_edge(&s, TaskId(2), TaskId(2)), Err(Edge::SelfEdge));
+        assert_eq!(check_edge(&s, TaskId(2), TaskId(1)), Err(Edge::Duplicate));
+        assert_eq!(check_edge(&s, TaskId(1), TaskId(3)), Err(Edge::Cycle));
+        assert_eq!(check_edge(&s, TaskId(3), TaskId(4)), Ok(()));
+        assert_eq!(check_edge(&s, TaskId(4), TaskId(1)), Ok(()));
+    }
+
+    #[test]
+    fn edge_lines_are_distinct_and_hold_ids_only() {
+        let lines = [
+            Edge::SelfEdge.line(TaskId(7), TaskId(7)),
+            Edge::Duplicate.line(TaskId(7), TaskId(5)),
+            Edge::Cycle.line(TaskId(7), TaskId(5)),
+        ];
+        assert_eq!(lines[0], "tasks: a task cannot wait on itself");
+        assert_eq!(lines[1], "tasks: #5 is already a blocker of #7");
+        assert_eq!(
+            lines[2],
+            "tasks: #5 already depends on #7 (through other tasks); that would be a cycle"
+        );
+    }
+
+    #[test]
+    fn items_list_every_task_in_column_order_then_dangling_edges() {
+        let s = store(&[(Done, &[]), (Todo, &[9, 1]), (Doing, &[])]);
+        let listed = items(&s, TaskId(2));
+        let rows: Vec<(u32, &str)> = listed.iter().map(|i| (i.id.0, i.note.as_str())).collect();
+        assert_eq!(
+            rows,
+            [(3, "doing"), (2, "this task"), (1, "done"), (9, "deleted")]
+        );
+    }
+
+    fn two_items() -> (Vec<Item>, Vec<TaskId>) {
+        let item = |id, note: &str| Item {
+            id: TaskId(id),
+            note: note.to_owned(),
+        };
+        let items: Vec<Item> = vec![
+            item(5, "todo"),
+            item(6, "doing"),
+            item(12, "review"),
+            item(9, "deleted"),
+        ];
+        (items, vec![TaskId(5), TaskId(9)])
+    }
+
+    #[test]
+    fn picker_line_marks_chosen_and_brackets_the_cursor() {
+        let (items, chosen) = two_items();
+        let line = picker_line(TaskId(7), &items, 0, &chosen, 120);
+        assert_eq!(
+            line,
+            "#7 waits on: [x #5 todo] \u{b7} #6 doing \u{b7} #12 review \u{b7} x #9 (deleted)"
+        );
+        let line = picker_line(TaskId(7), &items, 1, &chosen, 120);
+        assert!(
+            line.contains("x #5 todo \u{b7} [#6 doing] \u{b7}"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn picker_line_keeps_the_cursor_in_view_at_24_40_80() {
+        let (items, chosen) = two_items();
+        for width in [24, 40, 80] {
+            for at in 0..items.len() {
+                let line = picker_line(TaskId(7), &items, at, &chosen, width);
+                assert!(line.chars().count() <= width, "{width}/{at}: {line}");
+                let id = items[at].id.0;
+                assert!(line.contains(&format!("#{id} ")), "{width}/{at}: {line}");
+                assert!(line.contains('['), "{width}/{at}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn waiting_text_full_and_cycle() {
+        let w = Wait::Waiting(vec![
+            blocker(5, None),
+            blocker(7, Some(Mark::Deleted)),
+            blocker(9, Some(Mark::Closed)),
+        ]);
+        assert_eq!(
+            waiting_text(&w, 80).as_deref(),
+            Some("  waiting on #5, #7 (deleted), #9 (closed)")
+        );
+        assert_eq!(
+            waiting_text(&Wait::Cycle, 80).as_deref(),
+            Some("  blocked \u{b7} cycle")
+        );
+        assert_eq!(waiting_text(&Wait::Free, 80), None);
+    }
+
+    #[test]
+    fn waiting_text_falls_back_when_narrow() {
+        let w = Wait::Waiting(vec![blocker(5, None), blocker(7, None), blocker(9, None)]);
+        assert_eq!(waiting_text(&w, 20).as_deref(), Some("  waiting on #5, +2"));
+        assert_eq!(waiting_text(&w, 16).as_deref(), Some("  waiting on 3"));
+        let cut = waiting_text(&w, 8).unwrap();
+        assert!(
+            cut.chars().count() <= 8 && cut.ends_with('\u{2026}'),
+            "{cut}"
+        );
+        assert_eq!(waiting_text(&w, 0).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn freed_by_done_names_a_blocker_that_reached_done() {
+        let before = store(&[(Doing, &[]), (Todo, &[1]), (Todo, &[1, 4]), (Doing, &[])]);
+        let mut after = before.clone();
+        after.tasks[0].state = Done;
+        assert_eq!(freed_by_done(&before, &after), [TaskId(2)]);
+        after.tasks[3].state = Done;
+        assert_eq!(freed_by_done(&before, &after), [TaskId(2), TaskId(3)]);
+    }
+
+    #[test]
+    fn freed_by_done_ignores_an_edge_dropped_or_a_blocker_deleted() {
+        let before = store(&[(Done, &[]), (Doing, &[]), (Todo, &[1, 2]), (Todo, &[2])]);
+        let mut after = before.clone();
+        after.tasks[2].blocked_by = vec![TaskId(1)];
+        assert_eq!(unblocked(&before, &after), [TaskId(3)]);
+        assert!(freed_by_done(&before, &after).is_empty());
+        let mut gone = before.clone();
+        gone.tasks.remove(1);
+        gone.tasks[2].blocked_by.clear();
+        assert!(freed_by_done(&before, &gone).is_empty());
     }
 }
