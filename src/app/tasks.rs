@@ -168,6 +168,9 @@ pub struct Board {
     inspected: Option<(TaskId, crate::core::tasks::cleanup::Verdict)>,
     /// The done tasks whose cleanup is still to be offered.
     offers: VecDeque<TaskId>,
+    /// What the merge check said of the save it sent, to join with the notice
+    /// of the tasks that save frees.
+    merge_line: Option<String>,
 }
 
 impl Board {
@@ -197,6 +200,7 @@ impl Board {
             cleaning: None,
             inspected: None,
             offers: VecDeque::new(),
+            merge_line: None,
         }
     }
 
@@ -493,12 +497,13 @@ impl App {
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
         // Any answer but a load ends the save that waited for it.
-        let (focus, unrecorded) = (!matches!(reply, TasksReply::Loaded(_)))
+        let (focus, unrecorded, summary) = (!matches!(reply, TasksReply::Loaded(_)))
             .then_some(self.tasks.as_mut())
             .flatten()
             .map(|board| {
                 board.saving = false;
-                (board.focus.take(), board.recording.take())
+                let (focus, recording) = (board.focus.take(), board.recording.take());
+                (focus, recording, board.merge_line.take())
             })
             .unwrap_or_default();
         let after = (!matches!(reply, TasksReply::Loaded(_)))
@@ -560,14 +565,17 @@ impl App {
                 Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
             }
             TasksReply::Saved { store, gitignore } => {
+                let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
                 self.reload(store, focus);
+                let freed = before.map_or_else(Vec::new, |b| graph::freed_by_done(&b, store));
+                let unblocked = self.announce_unblocked(store, &freed, summary);
                 // A deleted task keeps no agent link.
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
                 effects.extend(self.offer_next());
-                gitignore.as_ref().and_then(|g| g.line())
+                gitignore.as_ref().and_then(|g| g.line()).or(unblocked)
             }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
@@ -627,6 +635,29 @@ impl App {
             self.show_pane(pane);
         }
         effects
+    }
+
+    /// Selects the first of the `freed` tasks in column order and says which
+    /// are free, after `summary` when the merge check had one. Starts nothing.
+    fn announce_unblocked(
+        &mut self,
+        store: &Store,
+        freed: &[TaskId],
+        summary: Option<String>,
+    ) -> Option<String> {
+        let listed: Vec<TaskId> = (tiles::ordered(&store.tasks).into_iter())
+            .map(|t| t.id)
+            .filter(|id| freed.contains(id))
+            .collect();
+        let first = *listed.first()?;
+        self.tasks.as_mut()?.select(first);
+        let names: Vec<String> = listed.iter().map(|id| format!("#{}", id.0)).collect();
+        let verb = if names.len() == 1 { "is" } else { "are" };
+        let text = format!("{} {verb} unblocked", names.join(", "));
+        Some(match summary {
+            Some(done) => format!("{done} \u{b7} {text}"),
+            None => format!("tasks: {text}"),
+        })
     }
 
     /// Asks the git thread for the sizes of the task worktrees, and `extra`.

@@ -3801,3 +3801,117 @@ fn picker_save_meeting_a_changed_file_says_so_and_applies_nothing() {
         "the file as it is"
     );
 }
+
+// Dependencies (task-deps D2): the unblock notice.
+
+/// Moves task 1 of `a` to done and answers the save.
+fn finish_one(a: &mut App) -> Vec<Effect> {
+    a.update_settled(key('m'));
+    let sent = the_save(&a.update_settled(key('4')));
+    let mut saved = sent;
+    saved.rev += 1;
+    let saved = TasksReply::Saved {
+        store: saved,
+        gitignore: None,
+    };
+    a.update(answer(0, PaneId::FIRST, saved))
+}
+
+#[test]
+fn unblock_notice_one() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1)]));
+    let effects = finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    assert!(
+        effects
+            .iter()
+            .all(|e| matches!(e, Effect::LocalMemory(_) | Effect::TaskGit(_))),
+        "nothing starts: {effects:?}"
+    );
+    let board = a.board().unwrap();
+    assert!(
+        board
+            .tasks()
+            .iter()
+            .any(|t| t.id == TaskId(2) && t.state == TaskState::Todo)
+    );
+}
+
+#[test]
+fn unblock_notice_many() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1), (3, 1)]));
+    finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2, #3 are unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+}
+
+#[test]
+fn unblock_selects_first_in_column_order() {
+    let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
+    store.tasks[2].updated = 20;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #3, #2 are unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(3)));
+}
+
+#[test]
+fn unblock_says_nothing_while_another_blocker_waits() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(3, 1), (3, 2)]));
+    finish_one(&mut a);
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("unblocked")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn loaded_or_conflict_reload_says_nothing() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    let mut done = linked(&["a", "b"], &[(2, 1)]);
+    done.tasks[0].state = TaskState::Done;
+    done.rev = 8;
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(done.clone())));
+    assert_eq!(a.notice(), None);
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(done)));
+    assert!(a.notice().is_some_and(|n| n.contains("changed on disk")));
+}
+
+#[test]
+fn removing_an_edge_does_not_announce_an_unblock() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('j'));
+    a.update_settled(key('b'));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    settle(&mut a, sent);
+    assert_eq!(a.notice(), Some("tasks: #2 now waits on no task"));
+}
+
+#[test]
+fn unblock_joins_merge_summary_one_line() {
+    let mut store = merge_store();
+    store.tasks[1].blocked_by.push(TaskId(1));
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    assert_eq!(a.notice(), Some("tasks: moving #1 to done"));
+    settle(&mut a, sent);
+    assert_eq!(
+        a.notice(),
+        Some("tasks: moving #1 to done \u{b7} #2 is unblocked")
+    );
+}
+
+#[test]
+fn unblock_alone_when_no_merge_summary() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
+}
