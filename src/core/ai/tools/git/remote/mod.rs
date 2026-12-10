@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use super::{GitDir, base, check_branch, is_protected};
 use url::RemoteUrl;
 
+#[cfg(test)]
+mod assume;
+pub mod env;
+pub mod notice;
 pub mod url;
 
 /// The name of the remote in the scratch repo.
