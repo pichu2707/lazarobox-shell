@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.57.0] - 2026-12-10
+
 ### Added
 
 - **Workers can stage and commit with approval (#986).** With the AI menu's **Git** and **Git write** rows both on, a worker (and a chat with **Git write**, as before) gets `git_add` and `git_commit`; a review lens, judge or correction still gets no git. Every worker add and commit asks first, naming the worker; a commit opens the full-pane review headed by the worker, with the message, the diff and a line listing every staged file (so a file another worker staged shows). Only an unmodified `y` approves, a held key never does, and no approval mode, standing consent or auto-apply answers it. A worker whose own batch is still staging is told to propose it first. The identity, the re-author and the GitHub tools stay chat-only; no push, no amend, no `--no-verify`. Every refusal and result is a line in the worker's pane. A worker's git asks are answered in the chat only (never from the agents overview or the task board), approved adds and commits run one at a time under an app lock, and a read-only grant takes the git writes from every worker. Workers share the index and are not serialized: after `y` the index is compared with what you read and a change refuses the commit, and a git `index.lock` failure shows git's reason with no retry. The Git write row now reads `Changes files; workers may commit, delete branches`.
@@ -3464,7 +3466,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.56.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...HEAD
+[1.57.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.53.0...v1.54.0
