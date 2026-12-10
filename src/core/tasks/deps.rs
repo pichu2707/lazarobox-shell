@@ -213,9 +213,14 @@ pub fn freed_by_done(before: &Store, after: &Store) -> Vec<TaskId> {
     unblocked(before, after).into_iter().filter(waits).collect()
 }
 
-/// The tasks that are not done and wait on `id`.
+/// The tasks that wait because of `id`: blocked now, with `id` among their
+/// edges. Nobody waits on a task that is done.
 pub fn dependents(store: &Store, id: TaskId) -> Vec<TaskId> {
-    let waits = |t: &&Task| t.state != TaskState::Done && t.blocked_by.contains(&id);
+    let graph = Graph::new(store);
+    if graph.task(id).is_some_and(|t| t.state == TaskState::Done) {
+        return Vec::new();
+    }
+    let waits = |t: &&Task| t.blocked_by.contains(&id) && graph.wait_of(t.id) != Wait::Free;
     store.tasks.iter().filter(waits).map(|t| t.id).collect()
 }
 
@@ -547,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn dependents_are_the_tasks_not_done_that_wait() {
+    fn dependents_are_the_todo_tasks_blocked_by_it() {
         let s = store(&[
             (Doing, &[]),
             (Todo, &[1]),
@@ -555,9 +560,14 @@ mod tests {
             (Doing, &[1, 2]),
             (Todo, &[2]),
         ]);
-        assert_eq!(dependents(&s, TaskId(1)), [TaskId(2), TaskId(4)]);
-        assert_eq!(dependents(&s, TaskId(2)), [TaskId(4), TaskId(5)]);
+        assert_eq!(dependents(&s, TaskId(1)), [TaskId(2)]);
+        assert_eq!(dependents(&s, TaskId(2)), [TaskId(5)]);
         assert!(dependents(&s, TaskId(5)).is_empty());
+        let done = store(&[(Done, &[]), (Todo, &[1])]);
+        assert!(
+            dependents(&done, TaskId(1)).is_empty(),
+            "a done blocker blocks nobody"
+        );
     }
     use TaskState::Review;
 

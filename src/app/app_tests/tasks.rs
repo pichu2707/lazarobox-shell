@@ -4254,3 +4254,80 @@ fn a_terminal_agent_that_is_not_installed_is_said_before_the_early_question() {
         a.notice()
     );
 }
+
+// Dependencies (task-deps D2): deleting a blocker.
+
+#[test]
+fn delete_prompt_counts_waiting_dependents() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1), (3, 1)]));
+    a.update_settled(key('d'));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.ends_with("\u{b7} 2 tasks wait on it and stay blocked"),
+        "{line}"
+    );
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1)]));
+    a.update_settled(key('d'));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.ends_with("\u{b7} 1 task waits on it and stays blocked"),
+        "{line}"
+    );
+    let mut a = open_with(linked(&["a", "b"], &[]));
+    a.update_settled(key('d'));
+    assert_eq!(
+        prompt(&a),
+        Some("delete #1? y deletes, any other key cancels".to_owned())
+    );
+}
+
+#[test]
+fn delete_prompt_counts_only_tasks_blocked_because_of_it() {
+    let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
+    store.tasks[1].state = TaskState::Doing;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    a.update_settled(key('d'));
+    // Selected is #1 (todo, after the doing #2 in column order).
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("1 task waits on it"), "{line}");
+}
+
+#[test]
+fn delete_keeps_edges_dependents_stay_blocked() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert_eq!(sent.tasks.len(), 1);
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(1)], "the edge stays");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 stays blocked on #1 (deleted); b removes the edge")
+    );
+    settle(&mut a, sent);
+    let board = a.board().unwrap();
+    let wait = board.graph().unwrap().wait_of(TaskId(2));
+    assert_eq!(
+        crate::core::tasks::deps::names(match &wait {
+            crate::core::tasks::deps::Wait::Waiting(list) => list,
+            other => panic!("{other:?}"),
+        }),
+        ["#1 (deleted)"]
+    );
+}
+
+#[test]
+fn deleting_a_done_blocker_removes_its_edges() {
+    let mut store = linked(&["a", "b"], &[(2, 1)]);
+    store.tasks[0].state = TaskState::Done;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+    assert_ne!(sent.tasks[0].updated, 10);
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 removed from the waiting list of #2")
+    );
+}
