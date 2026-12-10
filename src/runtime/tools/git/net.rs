@@ -39,6 +39,8 @@ pub struct NetCtx {
     pub ssh: PathBuf,
     /// Whether `ssh -V` said OpenSSH 8.5 or later ([`ssh_known_hosts_command`]).
     pub known_hosts_command: bool,
+    /// The vetted ssh config file (`-F`); `None` reads `/dev/null`.
+    pub ssh_config: Option<PathBuf>,
     /// Where each scratch repo is made (private, outside any worker grant).
     pub scratch_parent: PathBuf,
     pub timeout: Duration,
@@ -241,6 +243,7 @@ async fn exec(
     let ssh = Ssh {
         path: &ctx.ssh,
         known_hosts_command: ctx.known_hosts_command,
+        config: ctx.ssh_config.as_deref(),
     };
     let env = net_env(read, ssh, &ctx.writable).map_err(NetFault::Env)?;
     check_net_env(&env, ssh).map_err(NetFault::Env)?;
