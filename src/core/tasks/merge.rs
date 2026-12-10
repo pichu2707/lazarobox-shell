@@ -91,7 +91,6 @@ fn rank(state: TaskState) -> u8 {
 }
 
 /// The PR state the last check saw for `task`.
-#[allow(dead_code)] // D2
 pub fn pr_seen(task: &Task) -> Option<PrState> {
     PrState::from_label(task.extra.get(SEEN_KEY)?.as_str()?)
 }

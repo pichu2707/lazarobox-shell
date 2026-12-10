@@ -57,6 +57,7 @@ Every slice ends with `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, 
 - [ ] 2.8 RED soft block `launch.rs`: `blocked_a_opens_early`, `early_y_launches`, `early_other_key_cancels`, `early_held_y_noop`, `early_cycle_text`, `early_then_shared_and_start_paths`, `free_task_skips_early`. GREEN `Mode::Early`, `on_early_key`, first gate in `choose`.
 - [ ] 2.9 RED/GREEN delete prompt: `delete_prompt_counts_waiting_dependents`, `delete_keeps_edges_dependents_stay_blocked`; `deps::dependents`.
 - [ ] 2.10 If 2.8 pushes D2 past ~400 production lines, split 2.8-2.9 into D2b.
+- [ ] 2.12 D2 owns these spec scenarios, moved from D1 (they need the picker): self-edge, duplicate and cycle refused with their own fixed notices and no store change; an edge add or remove changes the dependent's `updated`; a diamond accepted through the picker; concurrent edits to edges (a CAS Conflict reloads and shows the conflict notice, nothing is re-applied). Also the unblock notice fires only when a blocker reached `done`, not when an edge is removed with `b` (S5), and the delete count counts only `todo` dependents blocked because of it (S6). The cycle notice on opening the board is D2 too.
 - [ ] 2.11 Docs. Live check (`run-lazarobox`, stub engine, terminal agent): `b`, block, `a` early confirm, move done, unblock notice.
 
 ## D3: Results and facts (PR 3, after D2)
