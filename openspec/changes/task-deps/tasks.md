@@ -47,18 +47,18 @@ Every slice ends with `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, 
 
 ## D2: Picker, unblock, column, soft block (PR 2, after D1)
 
-- [ ] 2.1 Verify `b`, `v`, `h`, `u`, `e` against the board key handling and `KEYS_LINE` in `src/app/tasks.rs` (and the tile-focus handler). Keep `v` and `h` if free; if taken, pick free alternatives and record the choice in the design Open Questions and here before D3/D4.
-- [ ] 2.2 RED `app_tests/tasks.rs` picker: `b_opens_picker`, `b_refused_creating_saving_readonly_none_selected`, `picker_space_toggles`, `picker_enter_saves_once`, `picker_esc_ctrl_c_cancel`, `picker_held_space_enter_ignored`, `picker_unbound_key_notice_not_held`, `picker_no_other_task_notice`, `picker_cap_32_notice`, `picker_cycle_refused_notice`, `picker_cycle_rechecked_on_changed_store`, `picker_lists_deleted_edge_for_removal`.
-- [ ] 2.3 GREEN `src/app/tasks/deps.rs`: `Mode::Deps(TaskId, at, chosen)`, keys, footer line window, one `save_with`; `begin('b')`; add `b` to `KEYS_LINE`.
-- [ ] 2.4 RED unblock: `unblock_notice_one`, `unblock_notice_many`, `unblock_selects_first_in_column_order`, `loaded_or_conflict_reload_says_nothing`, `unblock_joins_merge_summary_one_line` (`moving #3 to done · #5 is unblocked`), `unblock_alone_when_no_merge_summary`.
-- [ ] 2.5 GREEN `Saved` arm of `on_tasks_reply`: `deps::unblocked(before, after)`, select, notice; merge-summary join.
-- [ ] 2.6 RED column `task_board.rs`: insta `waiting_80`, `waiting_deleted`, `waiting_closed`, `waiting_cycle`, `waiting_before_agents_row_cap`, narrow fallbacks (`+N`, `waiting on N`, `cut`), `deps_line_cursor_in_view_24_40_80`, `board_1x1_no_panic`.
-- [ ] 2.7 GREEN `Line::Waiting(n)` after `Line::Task(n)`, replaces `Line::NoAgent`, row cap `height - 4`.
+- [x] 2.1 Verify `b`, `v`, `h`, `u`, `e` against the board key handling and `KEYS_LINE` in `src/app/tasks.rs` (and the tile-focus handler). Keep `v` and `h` if free; if taken, pick free alternatives and record the choice in the design Open Questions and here before D3/D4.
+- [x] 2.2 RED `app_tests/tasks.rs` picker: `b_opens_picker`, `b_refused_creating_saving_readonly_none_selected`, `picker_space_toggles`, `picker_enter_saves_once`, `picker_esc_ctrl_c_cancel`, `picker_held_space_enter_ignored`, `picker_unbound_key_notice_not_held`, `picker_no_other_task_notice`, `picker_cap_32_notice`, `picker_cycle_refused_notice`, `picker_cycle_rechecked_on_changed_store`, `picker_lists_deleted_edge_for_removal`.
+- [x] 2.3 GREEN `src/app/tasks/deps.rs`: `Mode::Deps(TaskId, at, chosen)`, keys, footer line window, one `save_with`; `begin('b')`; add `b` to `KEYS_LINE`.
+- [x] 2.4 RED unblock: `unblock_notice_one`, `unblock_notice_many`, `unblock_selects_first_in_column_order`, `loaded_or_conflict_reload_says_nothing`, `unblock_joins_merge_summary_one_line` (`moving #3 to done · #5 is unblocked`), `unblock_alone_when_no_merge_summary`.
+- [x] 2.5 GREEN `Saved` arm of `on_tasks_reply`: `deps::unblocked(before, after)`, select, notice; merge-summary join.
+- [x] 2.6 RED column `task_board.rs`: insta `waiting_80`, `waiting_deleted`, `waiting_closed`, `waiting_cycle`, `waiting_before_agents_row_cap`, narrow fallbacks (`+N`, `waiting on N`, `cut`), `deps_line_cursor_in_view_24_40_80`, `board_1x1_no_panic`.
+- [x] 2.7 GREEN `Line::Waiting(n)` after `Line::Task(n)`, replaces `Line::NoAgent`, row cap `height - 4`.
 - [ ] 2.8 RED soft block `launch.rs`: `blocked_a_opens_early`, `early_y_launches`, `early_other_key_cancels`, `early_held_y_noop`, `early_cycle_text`, `early_then_shared_and_start_paths`, `free_task_skips_early`. GREEN `Mode::Early`, `on_early_key`, first gate in `choose`.
 - [ ] 2.9 RED/GREEN delete prompt: `delete_prompt_counts_waiting_dependents`, `delete_keeps_edges_dependents_stay_blocked`; `deps::dependents`.
-- [ ] 2.10 If 2.8 pushes D2 past ~400 production lines, split 2.8-2.9 into D2b.
-- [ ] 2.12 D2 owns these spec scenarios, moved from D1 (they need the picker): self-edge, duplicate and cycle refused with their own fixed notices and no store change; an edge add or remove changes the dependent's `updated`; a diamond accepted through the picker; concurrent edits to edges (a CAS Conflict reloads and shows the conflict notice, nothing is re-applied). Also the unblock notice fires only when a blocker reached `done`, not when an edge is removed with `b` (S5), and the delete count counts only `todo` dependents blocked because of it (S6). The cycle notice on opening the board is D2 too.
-- [ ] 2.11 Docs. Live check (`run-lazarobox`, stub engine, terminal agent): `b`, block, `a` early confirm, move done, unblock notice.
+- [x] 2.10 D2 went past ~400 production lines with 2.8-2.9 in it (450), so 2.8-2.9 are split into D2b (branch `feat/task-deps-d2b`, stacked on D2). D2 holds 2.1-2.7, 2.12 and its docs and live check.
+- [x] 2.12 D2 owns these spec scenarios, moved from D1 (they need the picker): self-edge, duplicate and cycle refused with their own fixed notices and no store change; an edge add or remove changes the dependent's `updated`; a diamond accepted through the picker; concurrent edits to edges (a CAS Conflict reloads and shows the conflict notice, nothing is re-applied). Also the unblock notice fires only when a blocker reached `done`, not when an edge is removed with `b` (S5), and the delete count counts only `todo` dependents blocked because of it (S6). The cycle notice on opening the board is D2 too.
+- [x] 2.11 Docs (README.md, README.es.md, CHANGELOG) for the picker, the column line, the unblock notice and the cycle notice. Live check (`run-lazarobox`, stub engine): `b`, block, move done, unblock notice. D2b adds the docs and the live check (`a` early confirm, delete count) for 2.8-2.9.
 
 ## D3: Results and facts (PR 3, after D2)
 
