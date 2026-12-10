@@ -76,6 +76,18 @@ impl RemoteUrl {
         }
     }
 
+    pub fn port(&self) -> Option<&str> {
+        self.port.as_deref()
+    }
+
+    /// `user@host` or `host`, the destination argument of ssh.
+    pub fn ssh_target(&self) -> String {
+        match &self.user {
+            Some(user) => format!("{user}@{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     /// The command that makes ssh ask about this host once, by hand: with the
     /// user and the port the URL names.
     pub fn ssh_hint(&self) -> String {
@@ -198,7 +210,7 @@ fn user_ok_name(user: &str) -> bool {
 /// `0x` hex reads as an address (`127.1`, `2130706433`, `0x7f.1`), which
 /// covers link-local and metadata addresses too. A name is judged without
 /// its trailing dot, which is then refused.
-fn host_ok(host: &str) -> Result<(), UrlError> {
+pub fn host_ok(host: &str) -> Result<(), UrlError> {
     if host.starts_with('[') {
         return Err(if host.ends_with(']') {
             UrlError::IpLiteral

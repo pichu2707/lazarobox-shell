@@ -206,3 +206,11 @@ A1 empty `GIT_ASKPASS` disables `core.askPass` and `SSH_ASKPASS` · A2 `GIT_SSH_
 
 - [ ] Should a `hasconfig:remote.*.url` include of the user apply? With D6 it does. Confirm this is wanted.
 - [ ] Should chained-alternates repos be refused outright (v1 choice), or allowed when every alternate is outside worker-writable places?
+
+## S1b notes (runner and scratch)
+
+- `IdentitiesOnly=yes` is not forced any more. It stopped keys that only an agent holds (ssh-agent, hardware tokens without a `IdentityFile`), and the host and URL rules already bound what the key can reach.
+- `KnownHostsCommand=none` needs OpenSSH 8.5 or later. The net step reads `ssh -V` (`ssh_known_hosts_command`); on an older or unreadable version only that option is left out and every other option stays. Nothing else fails open.
+- `http.followRedirects=false` stays. A redirect gets its own notice (`NetFailure::Redirect`): set origin to the final URL, with `.git`.
+- The scratch `config` is the only source of the URL: `get-url` must return exactly one value (`remote.<name>.url` is multi-valued, so a second value from any other config is refused).
+- Runtime audit: `git/net.rs` may create dirs and files and remove its scratch dirs, and call `kill(pid, 0)`; `runner.rs` may `setsid` and `setrlimit(RLIMIT_FSIZE)`. Nothing else was widened.

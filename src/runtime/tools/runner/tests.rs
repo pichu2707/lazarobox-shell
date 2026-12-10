@@ -815,3 +815,84 @@ async fn dropping_a_capped_run_kills_the_group() {
         .unwrap();
     assert!(wait_gone(pid).await, "{pid} lives");
 }
+
+// --- spawn_net (remote git, #973): the one unjailed step ---
+
+const FSIZE: u64 = 1024 * 1024;
+
+async fn net(text: &str) -> Done {
+    spawn_net(script(text), FSIZE)
+        .await
+        .expect("the shell starts")
+}
+
+#[tokio::test]
+async fn spawn_net_new_session_group_kill() {
+    let done =
+        net("echo $$; ps -o sid= -o pgid= -p $$; sleep 300 >/dev/null 2>&1 & echo $!; exit 0")
+            .await;
+    let text = done.capture.text();
+    let mut lines = text.lines().map(str::trim);
+    let (pid, ids, grandchild) = (
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+    );
+    assert_eq!(
+        ids.split_whitespace().collect::<Vec<_>>(),
+        [pid, pid],
+        "{text}"
+    );
+    // SAFETY: getsid has no preconditions; 0 asks about this process.
+    assert_ne!(pid, unsafe { libc::getsid(0) }.to_string());
+    assert!(
+        wait_gone(grandchild.parse().unwrap()).await,
+        "the grandchild lives"
+    );
+    let mut timed = script("sleep 300 & echo $!; wait");
+    timed.timeout = Duration::from_millis(1500);
+    let done = spawn_net(timed, FSIZE).await.unwrap();
+    assert!(done.ended.timed_out);
+    assert!(
+        wait_gone(first_pid(&done)).await,
+        "the grandchild of a timeout lives"
+    );
+}
+
+#[tokio::test]
+async fn spawn_net_fsize_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = script("dd if=/dev/zero of=big bs=1k count=4096 2>/dev/null; echo rc=$?");
+    run.cwd = dir.path().canonicalize().unwrap();
+    let done = spawn_net(run.clone(), 64 * 1024).await.unwrap();
+    // The shell reports a child that SIGXFSZ ended as 128 + 25.
+    assert_eq!(done.capture.text().trim(), "rc=153");
+    assert_eq!(
+        std::fs::metadata(run.cwd.join("big")).unwrap().len(),
+        64 * 1024
+    );
+    let small = spawn_net(run, 64 * 1024 * 1024).await.unwrap();
+    assert_eq!(small.capture.text().trim(), "rc=0");
+}
+
+#[tokio::test]
+async fn spawn_net_null_stdin() {
+    let done = net("if read line; then echo got; else echo eof; fi").await;
+    assert_eq!(done.capture.text(), "eof\n");
+}
+
+// A13: with no controlling terminal, ssh and git cannot open /dev/tty.
+#[tokio::test]
+async fn a13_setsid_dev_tty_enxio() {
+    let probe = "( : </dev/tty ) 2>&1 && echo opened";
+    let done = net(probe).await;
+    assert!(
+        done.capture.text().contains("No such device or address"),
+        "{}",
+        done.capture.text()
+    );
+    // The control: where this test has a terminal, a plain run does open it.
+    if std::fs::File::open("/dev/tty").is_ok() {
+        assert!(run(probe).await.capture.text().contains("opened"));
+    }
+}

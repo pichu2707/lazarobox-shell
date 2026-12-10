@@ -579,5 +579,7 @@ pub fn status_output(done: &Done) -> Output {
     }
 }
 
+pub mod net;
+
 #[cfg(test)]
 mod tests;

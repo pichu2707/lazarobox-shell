@@ -18,6 +18,7 @@ const EXIT_SIGXFSZ: i32 = 128 + 25;
 pub enum NetFailure {
     HostKey,
     HostKeyChanged,
+    Redirect,
     PublicKey,
     Fido,
     NoCredentials,
@@ -46,7 +47,11 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
         .join("\n")
         .to_ascii_lowercase();
     let any = |signs: &[&str]| signs.iter().any(|s| text.contains(s));
-    let table: [(&[&str], NetFailure); 11] = [
+    let table: [(&[&str], NetFailure); 12] = [
+        (
+            &["returned error: 30", "redirecting to"],
+            NetFailure::Redirect,
+        ),
         (
             &["remote host identification has changed", "offending "],
             NetFailure::HostKeyChanged,
@@ -106,6 +111,9 @@ impl NetFailure {
             ),
             Self::HostKeyChanged => format!(
                 "the host key of {host} (the host of this repo's origin) changed: do not continue until you have verified it out of band"
+            ),
+            Self::Redirect => format!(
+                "{host} redirects this URL and redirects are not followed: set origin to the final URL (with `.git`), then ask again"
             ),
             Self::PublicKey => format!(
                 "ssh could not sign in to {host}, the host of this repo's origin: load the key in ssh-agent (`ssh-add`) or try ssh once by hand (`{hint}`). A passphrase key without the agent cannot be used here"
@@ -445,5 +453,32 @@ mod tests {
         }
         let text = NetFailure::Unreachable.notice(&url, RemoteOp::Fetch, "b");
         assert_eq!(text, "cannot reach example.com:2222");
+    }
+
+    // S1b decision: redirects are not followed, so the notice says what to do.
+    #[test]
+    fn classify_redirect_suggests_the_final_url() {
+        for err in [
+            "fatal: unable to access 'https://example.com/o/r/': The requested URL returned error: 301",
+            "warning: redirecting to https://example.com/o/r.git/",
+            "fatal: unable to access 'https://example.com/o/r/': The requested URL returned error: 308",
+        ] {
+            assert_eq!(
+                classify(err, Some(128), false),
+                NetFailure::Redirect,
+                "{err}"
+            );
+        }
+        let text = say(NetFailure::Redirect);
+        assert!(text.contains("redirects") && text.contains(HOST), "{text}");
+        assert!(
+            text.contains("final URL") && text.contains(".git"),
+            "{text}"
+        );
+        let denied = "fatal: unable to access 'https://x/': The requested URL returned error: 403";
+        assert_eq!(
+            classify(denied, Some(128), false),
+            NetFailure::NoCredentials
+        );
     }
 }

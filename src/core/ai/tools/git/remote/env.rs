@@ -39,12 +39,15 @@ pub const NET_FIXED: [(&str, &str); 5] = [
 const SSH_COMMAND: &str = "GIT_SSH_COMMAND";
 /// The options after the ssh program: no prompt, a known host only, no
 /// forwarding (the agent never reaches a host a config rewrote), no shared
-/// connection, no DNS host keys, no known-hosts program, only the configured
-/// identities, a timeout.
+/// connection, no DNS host keys, a timeout. `IdentitiesOnly` is left out on
+/// purpose: it would stop agent-only keys, which cost more than the identities
+/// a host the user approved could see.
 const SSH_OPTIONS: &str = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
     -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes \
     -o PermitLocalCommand=no -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none \
-    -o VerifyHostKeyDNS=no -o KnownHostsCommand=none -o IdentitiesOnly=yes";
+    -o VerifyHostKeyDNS=no";
+/// Added last, on an ssh that knows it (OpenSSH 8.5): no known-hosts program.
+const KNOWN_HOSTS_COMMAND: &str = " -o KnownHostsCommand=none";
 /// Values that name a file or a socket: they must be absolute.
 const ABSOLUTE: [&str; 6] = [
     "HOME",
@@ -55,22 +58,58 @@ const ABSOLUTE: [&str; 6] = [
     "XDG_RUNTIME_DIR",
 ];
 
+/// The ssh program and what it supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ssh<'a> {
+    pub path: &'a Path,
+    /// `KnownHostsCommand` needs OpenSSH 8.5; on an older ssh only that
+    /// option is left out, no other one.
+    pub known_hosts_command: bool,
+}
+
+impl<'a> From<&'a Path> for Ssh<'a> {
+    fn from(path: &'a Path) -> Self {
+        Self {
+            path,
+            known_hosts_command: true,
+        }
+    }
+}
+
+/// Whether the text of `ssh -V` names OpenSSH 8.5 or later. A text that does
+/// not say counts as older: the one option is left out, never another.
+pub fn supports_known_hosts_command(version: &str) -> bool {
+    let numbers = version.strip_prefix("OpenSSH_").map(|rest| {
+        let mut parts = rest
+            .split(|c: char| !c.is_ascii_digit())
+            .map(|n| n.parse::<u32>());
+        (parts.next(), parts.next())
+    });
+    matches!(numbers, Some((Some(Ok(major)), Some(Ok(minor)))) if (major, minor) >= (8, 5))
+}
+
 /// `GIT_SSH_COMMAND` for the ssh program at `ssh`: an absolute, UTF-8 path
 /// with no control character (the value is read by a shell). `Err` names it.
-fn ssh_command(ssh: &Path) -> Result<OsString, String> {
+fn ssh_command(ssh: Ssh) -> Result<OsString, String> {
     let program = ssh
+        .path
         .to_str()
-        .filter(|p| ssh.is_absolute() && !p.chars().any(char::is_control))
+        .filter(|p| ssh.path.is_absolute() && !p.chars().any(char::is_control))
         .ok_or_else(|| SSH_COMMAND.to_owned())?;
-    Ok(format!("'{}' {SSH_OPTIONS}", program.replace('\'', "'\\''")).into())
+    let extra = if ssh.known_hosts_command {
+        KNOWN_HOSTS_COMMAND
+    } else {
+        ""
+    };
+    Ok(format!("'{}' {SSH_OPTIONS}{extra}", program.replace('\'', "'\\''")).into())
 }
 
 /// The environment of the network step, in a fixed order. `PATH` keeps the
 /// absolute entries outside every `writable` place, judged by where they
 /// really lead. `ssh` is the absolute path of the ssh program.
-pub fn net_env(
+pub fn net_env<'a>(
     read: &dyn Fn(&str) -> Option<OsString>,
-    ssh: &Path,
+    ssh: impl Into<Ssh<'a>>,
     writable: &[PathBuf],
 ) -> Result<Vec<(OsString, OsString)>, String> {
     let mut env = Vec::new();
@@ -82,18 +121,19 @@ pub fn net_env(
         env.extend(value.map(|v| (OsString::from(name), v)));
     }
     env.extend(NET_FIXED.map(|(k, v)| (OsString::from(k), OsString::from(v))));
-    env.push((OsString::from(SSH_COMMAND), ssh_command(ssh)?));
+    env.push((OsString::from(SSH_COMMAND), ssh_command(ssh.into())?));
     Ok(env)
 }
 
 /// Builds the environment, checks it and puts it on `cmd` alone: the
 /// inherited one is cleared first. Nothing is touched when it is refused.
-pub fn apply(
+pub fn apply<'a>(
     cmd: &mut Command,
     read: &dyn Fn(&str) -> Option<OsString>,
-    ssh: &Path,
+    ssh: impl Into<Ssh<'a>>,
     writable: &[PathBuf],
 ) -> Result<(), String> {
+    let ssh = ssh.into();
     let env = net_env(read, ssh, writable)?;
     check_net_env(&env, ssh)?;
     cmd.env_clear().envs(env);
@@ -124,8 +164,11 @@ fn safe_path(raw: &OsString, writable: &[PathBuf]) -> Option<OsString> {
 /// allowed names, each once, every fixed name with its exact value, path
 /// values absolute, `GIT_SSH_COMMAND` equal to the one recomputed for `ssh`.
 /// `Err` names the first offender.
-pub fn check_net_env(env: &[(OsString, OsString)], ssh: &Path) -> Result<(), String> {
-    let want_ssh = ssh_command(ssh)?;
+pub fn check_net_env<'a>(
+    env: &[(OsString, OsString)],
+    ssh: impl Into<Ssh<'a>>,
+) -> Result<(), String> {
+    let want_ssh = ssh_command(ssh.into())?;
     let mut seen = Vec::new();
     for (name, value) in env {
         let key = name.to_string_lossy().into_owned();
@@ -259,7 +302,7 @@ mod tests {
         let want = "'/usr/bin/ssh' -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
                     -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes \
                     -o PermitLocalCommand=no -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none \
-                    -o VerifyHostKeyDNS=no -o KnownHostsCommand=none -o IdentitiesOnly=yes";
+                    -o VerifyHostKeyDNS=no -o KnownHostsCommand=none";
         assert_eq!(get(&env, "GIT_SSH_COMMAND").unwrap(), want);
         let quoted = net_env(&|_| None, Path::new("/opt/o'dd dir/ssh"), &[]).unwrap();
         let cmd = get(&quoted, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
@@ -454,5 +497,60 @@ mod tests {
         let result = apply(&mut bad, &read, Path::new("ssh"), &[]);
         assert_eq!(result, Err("GIT_SSH_COMMAND".to_owned()));
         assert_eq!(bad.get_envs().count(), 0);
+    }
+
+    // S1b decision: IdentitiesOnly would break agent-only keys, so it is out.
+    #[test]
+    fn identities_only_is_not_forced() {
+        let env = build(&[], &[]);
+        let cmd = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(!cmd.contains("IdentitiesOnly"), "{cmd}");
+        assert!(cmd.contains("-o ControlMaster=no") && cmd.ends_with("-o KnownHostsCommand=none"));
+    }
+
+    // S1b decision: on ssh older than 8.5 only KnownHostsCommand is left out.
+    #[test]
+    fn old_ssh_leaves_out_only_known_hosts_command() {
+        let old = Ssh {
+            path: ssh(),
+            known_hosts_command: false,
+        };
+        let modern = Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+        };
+        let env = net_env(&|_| None, old, &[]).unwrap();
+        let cmd = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(!cmd.contains("KnownHostsCommand"), "{cmd}");
+        let full = get(&build(&[], &[]), "GIT_SSH_COMMAND")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(cmd, full.replace(" -o KnownHostsCommand=none", ""));
+        assert_eq!(check_net_env(&env, old), Ok(()));
+        assert_eq!(
+            check_net_env(&env, modern),
+            Err("GIT_SSH_COMMAND".to_owned())
+        );
+    }
+
+    #[test]
+    fn ssh_version_text_decides_known_hosts_command() {
+        for (text, want) in [
+            (
+                "OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.6 7 Apr 2026",
+                true,
+            ),
+            ("OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13", true),
+            ("OpenSSH_8.5p1, OpenSSL 1.1.1k", true),
+            ("OpenSSH_8.4p1 Debian-5, OpenSSL 1.1.1n", false),
+            ("OpenSSH_7.9p1", false),
+            ("OpenSSH_8.10p1", true),
+            ("something else", false),
+            ("", false),
+        ] {
+            assert_eq!(supports_known_hosts_command(text), want, "{text}");
+        }
     }
 }
