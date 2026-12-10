@@ -2,6 +2,7 @@
 //! the remote's own words (those only go out through [`tidy_remote`]).
 
 use super::RemoteOp;
+use super::url::RemoteUrl;
 use crate::core::ai::memory::redact::redact;
 use crate::core::ai::sanitize::clean;
 use crate::core::ai::tools::label;
@@ -95,18 +96,19 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
 }
 
 impl NetFailure {
-    /// The notice for the user and the model. `host` and `branch` were
+    /// The notice for the user and the model. The URL and the branch were
     /// validated, so they are safe to show.
-    pub fn notice(self, host: &str, op: RemoteOp, branch: &str) -> String {
+    pub fn notice(self, url: &RemoteUrl, op: RemoteOp, branch: &str) -> String {
+        let (host, hint) = (url.host(), url.ssh_hint());
         match self {
             Self::HostKey => format!(
-                "ssh does not know the key of {host}, the host of this repo's origin: try ssh once by hand (`ssh -T {host}`), check the fingerprint, then ask again"
+                "ssh does not know the key of {host}, the host of this repo's origin: try ssh once by hand (`{hint}`), check the fingerprint, then ask again"
             ),
             Self::HostKeyChanged => format!(
                 "the host key of {host} (the host of this repo's origin) changed: do not continue until you have verified it out of band"
             ),
             Self::PublicKey => format!(
-                "ssh could not sign in to {host}, the host of this repo's origin: load the key in ssh-agent (`ssh-add`) or try ssh once by hand. A passphrase key without the agent cannot be used here"
+                "ssh could not sign in to {host}, the host of this repo's origin: load the key in ssh-agent (`ssh-add`) or try ssh once by hand (`{hint}`). A passphrase key without the agent cannot be used here"
             ),
             Self::Fido => format!(
                 "ssh needs a touch on your security key to sign in to {host}, and this tool cannot ask for it: use a key in ssh-agent that needs no touch"
@@ -195,10 +197,16 @@ pub fn tidy_remote(nonce: &str, text: &str) -> String {
 mod tests {
     use super::*;
 
+    use crate::core::ai::tools::git::remote::url::{RemoteUrl, check_url};
+
     const HOST: &str = "example.com";
 
+    fn url() -> RemoteUrl {
+        check_url("https://example.com/o/r.git").unwrap()
+    }
+
     fn say(failure: NetFailure) -> String {
-        failure.notice(HOST, RemoteOp::Fetch, "feat/x")
+        failure.notice(&url(), RemoteOp::Fetch, "feat/x")
     }
 
     #[test]
@@ -269,9 +277,9 @@ mod tests {
     fn classify_timeout_fetch_vs_push() {
         let failure = classify("Could not resolve host: x", None, true);
         assert_eq!(failure, NetFailure::Timeout);
-        let fetch = failure.notice(HOST, RemoteOp::Fetch, "b");
-        let pull = failure.notice(HOST, RemoteOp::Pull, "b");
-        let push = failure.notice(HOST, RemoteOp::Push, "b");
+        let fetch = failure.notice(&url(), RemoteOp::Fetch, "b");
+        let pull = failure.notice(&url(), RemoteOp::Pull, "b");
+        let push = failure.notice(&url(), RemoteOp::Push, "b");
         assert!(fetch.contains("nothing changed locally"), "{fetch}");
         assert_eq!(fetch, pull);
         assert!(push.contains("may or may not have reached it"), "{push}");
@@ -335,7 +343,7 @@ mod tests {
         let same = out("=\trefs/heads/b:refs/heads/b\t[up to date]");
         assert_eq!(parse_push_porcelain(&same), Some(PushResult::UpToDate));
         assert_eq!(parse_push_porcelain("To x\nDone\n"), None);
-        let nff = NetFailure::NonFastForward.notice(HOST, RemoteOp::Push, "feat/x");
+        let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x");
         assert_eq!(nff, "origin/feat/x has commits you do not have: pull first");
     }
 
@@ -425,5 +433,17 @@ mod tests {
             parse_push_porcelain(forced),
             Some(PushResult::Rejected(NetFailure::Other))
         );
+    }
+
+    // Review W4: the ssh hint carries the user and the port of the origin.
+    #[test]
+    fn ssh_hint_in_the_ssh_notices() {
+        let url = check_url("ssh://git@example.com:2222/o/r.git").unwrap();
+        for failure in [NetFailure::HostKey, NetFailure::PublicKey] {
+            let text = failure.notice(&url, RemoteOp::Fetch, "b");
+            assert!(text.contains("`ssh -p 2222 -T git@example.com`"), "{text}");
+        }
+        let text = NetFailure::Unreachable.notice(&url, RemoteOp::Fetch, "b");
+        assert_eq!(text, "cannot reach example.com:2222");
     }
 }
