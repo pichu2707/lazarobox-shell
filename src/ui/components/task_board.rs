@@ -39,13 +39,14 @@ use crate::{
 };
 
 /// The footer's keys while the task column has the focus, `Esc close` apart.
-const KEYS_COLUMN: [&str; 8] = [
+const KEYS_COLUMN: [&str; 9] = [
     "a agent",
     "Tab tiles",
     "n new",
     "r rename",
     "m move",
     "d delete",
+    "b waits on",
     "s worktree",
     "x stop",
 ];
@@ -389,11 +390,12 @@ impl<'a> TaskBoard<'a> {
             let mine: Vec<&Tile> = tiles.iter().filter(|t| t.task == Some(task.id)).collect();
             let wait = graph.as_ref().map(|g| g.wait_of(task.id));
             let waiting = wait.and_then(|w| waiting_text(&w, width));
-            let cap = match mine.len() < height {
+            // The task row and the waiting row come before the agents; a cut
+            // list also needs rows for `↑N` and `+N`.
+            let room = height.saturating_sub(1 + usize::from(waiting.is_some()));
+            let cap = match mine.len() <= room {
                 true => mine.len(),
-                false => height
-                    .saturating_sub(3 + usize::from(waiting.is_some()))
-                    .max(1),
+                false => room.saturating_sub(2).max(1),
             };
             let hidden = mine.len().saturating_sub(cap);
             let hit = mine.iter().position(|t| Some(t.key) == picked);
@@ -1241,7 +1243,7 @@ mod tests {
             idle: 1,
             ended: 1,
         };
-        let full = footer_text(totals, 4, false, 150);
+        let full = footer_text(totals, 4, false, 160);
         assert!(
             full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · a agent"),
             "{full:?}"
@@ -1589,6 +1591,59 @@ mod tests {
                 let rows = screen((width, height), Some(store.clone()));
                 assert!(rows.iter().all(|r| r.chars().count() <= usize::from(width)));
             }
+        }
+    }
+
+    #[test]
+    fn the_picker_never_overflows_at_any_size() {
+        let store = linked(
+            &[
+                ("a", TaskState::Todo),
+                ("b", TaskState::Doing),
+                ("c", TaskState::Todo),
+            ],
+            &[(1, 9), (1, 2)],
+        );
+        let sizes = [(80, 24), (1, 1), (2, 1), (1, 2), (10, 2), (5, 2), (10, 1)];
+        for size in sizes {
+            let rows = screen_after(size, Some(store.clone()), "jb");
+            assert!(
+                rows.iter()
+                    .all(|r| r.chars().count() <= usize::from(size.0)),
+                "{size:?}: {rows:?}"
+            );
+        }
+        let rows = screen_after((80, 24), Some(store), "jb");
+        assert!(
+            rows.iter().any(|r| r.starts_with("#1 waits on: ")),
+            "{rows:#?}"
+        );
+    }
+
+    #[test]
+    fn the_waiting_row_counts_in_the_row_cap() {
+        let tasks = [("a", TaskState::Todo), ("b", TaskState::Todo)];
+        for count in 1..=40 {
+            let tiles: Vec<Tile> = (1..=count)
+                .map(|n| agent(n, 1, Chip::Idle, "idle"))
+                .collect();
+            let rows = rows_of(&paint_store((140, 30), &tiles, linked(&tasks, &[(1, 2)])));
+            let rows: Vec<String> = rows.iter().map(|r| r.chars().take(36).collect()).collect();
+            let shown = rows
+                .iter()
+                .filter(|r| r.trim_end().starts_with("  t1 p"))
+                .count();
+            let hidden: usize = rows
+                .iter()
+                .filter_map(|r| r.trim_end().strip_prefix("  +"))
+                .filter_map(|n| n.parse::<usize>().ok())
+                .sum();
+            assert_eq!(shown + hidden, count as usize, "{count}: {rows:?}");
+            assert_eq!(
+                after_task(&rows, "#1 todo").trim_end(),
+                "  waiting on #2",
+                "{count}"
+            );
         }
     }
 }

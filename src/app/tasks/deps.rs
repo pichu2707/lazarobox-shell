@@ -99,6 +99,10 @@ impl App {
     /// Enter: checks every new edge again on the board as it is now, then
     /// saves the choice at once.
     fn save_deps(&mut self, id: TaskId, at: usize, chosen: Vec<TaskId>) -> Vec<Effect> {
+        if self.tasks.as_ref().is_some_and(|b| b.saving) {
+            self.notice = Some(SAVING.to_owned());
+            return self.keep(Mode::Deps(id, at, chosen));
+        }
         let refusal = chosen.iter().find_map(|b| self.edge_refusal(id, *b));
         if let Some(line) = refusal {
             self.notice = Some(line);

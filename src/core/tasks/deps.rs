@@ -234,7 +234,7 @@ impl Edge {
             Self::SelfEdge => "tasks: a task cannot wait on itself".to_owned(),
             Self::Duplicate => format!("tasks: #{} is already a blocker of #{}", blocker.0, task.0),
             Self::Cycle => format!(
-                "tasks: #{} already waits on #{}; that would be a cycle",
+                "tasks: #{} already depends on #{} (through other tasks); that would be a cycle",
                 blocker.0, task.0
             ),
         }
@@ -649,7 +649,7 @@ mod tests {
         assert_eq!(lines[1], "tasks: #5 is already a blocker of #7");
         assert_eq!(
             lines[2],
-            "tasks: #5 already waits on #7; that would be a cycle"
+            "tasks: #5 already depends on #7 (through other tasks); that would be a cycle"
         );
     }
 

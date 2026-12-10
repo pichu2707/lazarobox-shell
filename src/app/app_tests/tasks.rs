@@ -3728,7 +3728,7 @@ fn picker_cycle_refused_notice() {
     a.update_settled(space());
     assert_eq!(
         a.notice(),
-        Some("tasks: #2 already waits on #1; that would be a cycle")
+        Some("tasks: #2 already depends on #1 (through other tasks); that would be a cycle")
     );
     assert!(prompt(&a).is_some_and(|p| !p.contains("x #2")));
 }
@@ -3754,7 +3754,7 @@ fn picker_cycle_rechecked_on_changed_store() {
     assert!(saves(&effects).is_empty(), "{effects:?}");
     assert_eq!(
         a.notice(),
-        Some("tasks: #2 already waits on #1; that would be a cycle")
+        Some("tasks: #2 already depends on #1 (through other tasks); that would be a cycle")
     );
     assert!(prompt(&a).is_some(), "the picker stays open");
 }
@@ -3962,5 +3962,181 @@ fn the_cycle_notice_follows_the_unreadable_records_one() {
         Some(
             "tasks: 1 unreadable record(s) left as they are \u{b7} dependency cycle found; remove an edge with b"
         )
+    );
+}
+
+// Dependencies (task-deps D2): review fixes.
+
+#[test]
+fn notices_and_prompts_hold_no_titles() {
+    let secret = "secret-token AAAABBBBCCCCDDDD";
+    let mut store = linked(&[secret, secret, secret], &[(2, 1)]);
+    store.tasks[2].blocked_by = vec![TaskId(2)];
+    let mut a = open_with(store.clone());
+    let mut seen = Vec::new();
+    let mut look = |a: &App| {
+        seen.extend(a.notice().map(str::to_owned));
+        seen.extend(prompt(a));
+    };
+    for (n, c) in "jbkjk".chars().enumerate() {
+        at(&mut a, 1_000 + 500 * n as u64, key(c));
+        look(&a);
+    }
+    at(&mut a, 9_000, space());
+    look(&a);
+    at(&mut a, 10_000, enter());
+    look(&a);
+    let mut b = open_with(store);
+    b.update_settled(key('d'));
+    look(&b);
+    let mut c = open_with(linked(&[secret, secret], &[(2, 1)]));
+    finish_one(&mut c);
+    look(&c);
+    assert!(seen.len() > 5, "{seen:?}");
+    for line in &seen {
+        assert!(!line.contains("secret") && !line.contains("AAAA"), "{line}");
+    }
+}
+
+#[test]
+fn picker_selection_clamps() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    // Rows: #1 (this task), #2, #3; the cursor starts on #2.
+    at(&mut a, 1_000, key('k'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[#1 (this task)]")));
+    at(&mut a, 1_500, key('k'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[#1 (this task)]")),
+        "clamps at the top"
+    );
+    for n in 0..4 {
+        at(&mut a, 2_000 + 500 * n, key('j'));
+    }
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[#3 todo]")),
+        "clamps at the end"
+    );
+}
+
+#[test]
+fn a_blocked_task_moves_by_hand_with_no_question() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('j'));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    let mut ms = 1_000;
+    for digit in ['1', '4', '2'] {
+        at(&mut a, ms, key('m'));
+        let sent = the_save(&at(&mut a, ms + 300, key(digit)));
+        let task = sent.tasks.iter().find(|t| t.id == TaskId(2)).unwrap();
+        assert_ne!(task.updated, 10);
+        assert_eq!(prompt(&a), None, "no confirmation for a blocker");
+        settle(&mut a, sent);
+        ms += 5_000;
+    }
+}
+
+#[test]
+fn nothing_starts_after_an_unblock() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    let panes = a.panes.len();
+    let effects = finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
+    assert_eq!(a.panes.len(), panes);
+    assert!(prompt(&a).is_none_or(|p| !p.contains("agent for")));
+    for effect in &effects {
+        assert!(
+            !matches!(
+                effect,
+                Effect::ChatSend { .. } | Effect::WritePty(..) | Effect::ProbeFolder { .. }
+            ),
+            "{effect:?}"
+        );
+    }
+    let board = a.board().unwrap();
+    assert!(
+        board
+            .tasks()
+            .iter()
+            .any(|t| t.id == TaskId(2) && t.state == TaskState::Todo)
+    );
+}
+
+#[test]
+fn a_cycle_is_repairable_from_the_picker() {
+    let mut a = open_with(linked(&["a", "b"], &[(1, 2), (2, 1)]));
+    assert!(a.notice().is_some_and(|n| n.contains("dependency cycle")));
+    a.update_settled(key('b'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    settle(&mut a, sent);
+    let board = a.board().unwrap();
+    let graph = board.graph().unwrap();
+    use crate::core::tasks::deps::Wait;
+    assert_eq!(graph.wait_of(TaskId(1)), Wait::Free);
+    assert!(
+        matches!(graph.wait_of(TaskId(2)), Wait::Waiting(_)),
+        "#2 still waits on #1"
+    );
+}
+
+#[test]
+fn saving_while_another_save_runs_says_so_and_keeps_the_picker() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    at(&mut a, 1_000, key('j'));
+    at(&mut a, 1_500, key('b'));
+    assert!(prompt(&a).is_some());
+    at(&mut a, 2_000, space());
+    // A merge check that found a move sends its own save.
+    the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    let effects = at(&mut a, 3_000, enter());
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.notice(), Some("tasks: saving; try again in a moment"));
+    assert!(prompt(&a).is_some(), "the picker keeps the choice");
+}
+
+#[test]
+fn gitignore_merge_and_unblock_lines_are_all_kept() {
+    let mut store = merge_store();
+    store.tasks[1].blocked_by.push(TaskId(1));
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let mut sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    sent.rev += 1;
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: sent,
+            gitignore: Some(GitignoreOutcome::Added),
+        },
+    ));
+    let line = a.notice().unwrap_or_default();
+    assert!(line.contains("moving #1 to done"), "{line}");
+    assert!(line.contains("#2 is unblocked"), "{line}");
+    assert!(line.contains(".gitignore"), "{line}");
+}
+
+#[test]
+fn the_merge_line_survives_a_gitignore_line_alone() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let mut sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    sent.rev += 1;
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: sent,
+            gitignore: Some(GitignoreOutcome::Added),
+        },
+    ));
+    let line = a.notice().unwrap_or_default();
+    assert!(
+        line.contains("moving #1 to done") && line.contains(".gitignore"),
+        "{line}"
     );
 }

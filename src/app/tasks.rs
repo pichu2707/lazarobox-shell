@@ -406,6 +406,14 @@ impl Board {
     }
 }
 
+/// The two lines as one, when both have something to say.
+fn join_lines(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a} \u{b7} {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Why a title was refused.
 fn title_line(why: TitleError) -> &'static str {
     match why {
@@ -589,7 +597,7 @@ impl App {
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
                 effects.extend(self.offer_next());
-                gitignore.as_ref().and_then(|g| g.line()).or(unblocked)
+                join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()))
             }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
@@ -653,6 +661,7 @@ impl App {
 
     /// Selects the first of the `freed` tasks in column order and says which
     /// are free, after `summary` when the merge check had one. Starts nothing.
+    /// With nobody freed it gives the summary back, so no line is lost.
     fn announce_unblocked(
         &mut self,
         store: &Store,
@@ -663,8 +672,12 @@ impl App {
             .map(|t| t.id)
             .filter(|id| freed.contains(id))
             .collect();
-        let first = *listed.first()?;
-        self.tasks.as_mut()?.select(first);
+        let Some(first) = listed.first().copied() else {
+            return summary;
+        };
+        if let Some(board) = self.tasks.as_mut() {
+            board.select(first);
+        }
         let names: Vec<String> = listed.iter().map(|id| format!("#{}", id.0)).collect();
         let verb = if names.len() == 1 { "is" } else { "are" };
         let text = format!("{} {verb} unblocked", names.join(", "));
@@ -867,6 +880,15 @@ impl App {
     /// `n`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) -> Vec<Effect> {
+        // With a tile picked, `b` is about that agent's task.
+        if key == 'b' && self.tiles_focused() {
+            let Some(owner) = self.picked_tile().and_then(|t| t.task) else {
+                return Vec::new();
+            };
+            if let Some(board) = self.tasks.as_mut() {
+                board.select(owner);
+            }
+        }
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
