@@ -4140,3 +4140,117 @@ fn the_merge_line_survives_a_gitignore_line_alone() {
         "{line}"
     );
 }
+
+// Dependencies (task-deps D2): the soft block on `a`.
+
+const EARLY_KEYS: &str = "launch anyway? y launches, other keys cancel";
+
+/// A board where #1 (with a worktree) waits on #2, `claude` on the PATH.
+fn blocked_launch(edges: &[(u32, u32)]) -> App {
+    let mut store = linked(&["a", "b"], edges);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    launchable_with(store)
+}
+
+#[test]
+fn blocked_a_opens_early() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    let effects = choose_chat(&mut a);
+    assert!(probe_effects(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.tab_count(), 1);
+    assert_eq!(prompt(&a), Some(format!("#1 waits on #2; {EARLY_KEYS}")));
+}
+
+#[test]
+fn early_names_a_deleted_blocker() {
+    let mut a = blocked_launch(&[(1, 2), (1, 9)]);
+    choose_chat(&mut a);
+    assert_eq!(
+        prompt(&a),
+        Some(format!("#1 waits on #2, #9 (deleted); {EARLY_KEYS}"))
+    );
+}
+
+#[test]
+fn early_y_launches() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let effects = at(&mut a, 3_000, key('y'));
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn early_other_key_cancels() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let effects = at(&mut a, 3_000, key('x'));
+    assert!(probe_effects(&effects).is_empty());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: launch cancelled; nothing was started")
+    );
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.tab_count(), 1);
+}
+
+#[test]
+fn early_held_y_noop() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let held = kinded_key(KeyCode::Char('y'), KeyEventKind::Repeat);
+    let effects = at(&mut a, 3_000, held);
+    assert!(probe_effects(&effects).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with(EARLY_KEYS)),
+        "the question waits"
+    );
+}
+
+#[test]
+fn early_cycle_text() {
+    let mut a = blocked_launch(&[(1, 2), (2, 1)]);
+    choose_chat(&mut a);
+    assert_eq!(
+        prompt(&a),
+        Some(format!("#1 is in a dependency cycle; {EARLY_KEYS}"))
+    );
+}
+
+#[test]
+fn early_then_shared_and_start_paths() {
+    // #2 has no worktree: after y comes the worktree confirmation.
+    let mut a = blocked_launch(&[(2, 1), (1, 2)]);
+    at(&mut a, 500, key('j'));
+    choose_chat_at(&mut a, 1_000);
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("#2 is in a dependency cycle")));
+    at(&mut a, 3_000, key('y'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")),
+        "{:?}",
+        prompt(&a)
+    );
+}
+
+#[test]
+fn free_task_skips_early() {
+    let mut a = blocked_launch(&[(2, 1)]);
+    let effects = choose_chat(&mut a);
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_terminal_agent_that_is_not_installed_is_said_before_the_early_question() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    at(&mut a, 1_000, key('a'));
+    at(&mut a, 1_100, key('j'));
+    at(&mut a, 1_500, key('j'));
+    at(&mut a, 2_000, enter());
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("agent for #1")));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("is not on PATH")),
+        "{:?}",
+        a.notice()
+    );
+}

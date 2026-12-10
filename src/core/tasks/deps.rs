@@ -351,6 +351,17 @@ pub fn picker_line(
     cut(&(head + &text(lo, hi)), width)
 }
 
+/// The blockers as ids with their mark: `#5`, `#7 (deleted)`, `#9 (closed)`.
+pub fn names(blockers: &[Blocker]) -> Vec<String> {
+    (blockers.iter())
+        .map(|b| match b.mark {
+            None => format!("#{}", b.id.0),
+            Some(Mark::Deleted) => format!("#{} (deleted)", b.id.0),
+            Some(Mark::Closed) => format!("#{} (closed)", b.id.0),
+        })
+        .collect()
+}
+
 /// The column's line for a task that waits, cut to `width` columns.
 pub fn waiting_text(wait: &Wait, width: usize) -> Option<String> {
     let blockers = match wait {
@@ -358,13 +369,7 @@ pub fn waiting_text(wait: &Wait, width: usize) -> Option<String> {
         Wait::Cycle => return Some(cut("  blocked \u{b7} cycle", width)),
         Wait::Waiting(blockers) => blockers,
     };
-    let names: Vec<String> = (blockers.iter())
-        .map(|b| match b.mark {
-            None => format!("#{}", b.id.0),
-            Some(Mark::Deleted) => format!("#{} (deleted)", b.id.0),
-            Some(Mark::Closed) => format!("#{} (closed)", b.id.0),
-        })
-        .collect();
+    let names = names(blockers);
     let fits = |text: &String| text.chars().count() <= width;
     let full = format!("  waiting on {}", names.join(", "));
     if fits(&full) {

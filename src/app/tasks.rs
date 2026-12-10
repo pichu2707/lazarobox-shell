@@ -105,6 +105,9 @@ enum Mode {
     Clean(TaskId, Option<Instant>),
     /// The picker of what this task waits on: its row, and the blockers chosen.
     Deps(TaskId, usize, Vec<TaskId>),
+    /// The confirmation of launching an agent on a task that still waits, for
+    /// picker row `usize`.
+    Early(TaskId, usize),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -311,6 +314,7 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
             Mode::Deps(id, at, chosen) => {
                 let rows = self.store().map(|store| graph::items(store, *id));
                 let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
@@ -837,6 +841,7 @@ impl App {
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
+            Mode::Early(id, at) => self.on_early_key(id, at, key, held),
         };
         effects.extend(self.offer_next());
         effects
