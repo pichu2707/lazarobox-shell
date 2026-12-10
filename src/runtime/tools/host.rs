@@ -1487,7 +1487,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                             worker.ask_label(),
                             call.name(),
                             told_argument(&call),
-                            result.2
+                            crate::core::ai::memory::redact::redact(&result.2).text
                         );
                         let _ = scope.events.send(StreamEvent::Notice(line)).await;
                     }
