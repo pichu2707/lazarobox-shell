@@ -16,6 +16,7 @@ const EXIT_SIGXFSZ: i32 = 128 + 25;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NetFailure {
     HostKey,
+    HostKeyChanged,
     PublicKey,
     Fido,
     NoCredentials,
@@ -36,9 +37,19 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
     if timed_out {
         return NetFailure::Timeout;
     }
-    let text = stderr.to_ascii_lowercase();
+    // The remote's own words (`remote:` lines) never decide the cause.
+    let text: String = stderr
+        .lines()
+        .filter(|l| !l.trim_start().to_ascii_lowercase().starts_with("remote:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
     let any = |signs: &[&str]| signs.iter().any(|s| text.contains(s));
-    let table: [(&[&str], NetFailure); 10] = [
+    let table: [(&[&str], NetFailure); 11] = [
+        (
+            &["remote host identification has changed", "offending "],
+            NetFailure::HostKeyChanged,
+        ),
         (&["host key verification failed"], NetFailure::HostKey),
         (&["user presence", "device not found"], NetFailure::Fido),
         (&["permission denied (publickey"], NetFailure::PublicKey),
@@ -89,10 +100,13 @@ impl NetFailure {
     pub fn notice(self, host: &str, op: RemoteOp, branch: &str) -> String {
         match self {
             Self::HostKey => format!(
-                "ssh does not know {host}'s key: try ssh once by hand (`ssh -T {host}`), check the fingerprint, then ask again"
+                "ssh does not know the key of {host}, the host of this repo's origin: try ssh once by hand (`ssh -T {host}`), check the fingerprint, then ask again"
+            ),
+            Self::HostKeyChanged => format!(
+                "the host key of {host} (the host of this repo's origin) changed: do not continue until you have verified it out of band"
             ),
             Self::PublicKey => format!(
-                "ssh could not sign in to {host}: load the key in ssh-agent (`ssh-add`) or try ssh once by hand. A passphrase key without the agent cannot be used here"
+                "ssh could not sign in to {host}, the host of this repo's origin: load the key in ssh-agent (`ssh-add`) or try ssh once by hand. A passphrase key without the agent cannot be used here"
             ),
             Self::Fido => format!(
                 "ssh needs a touch on your security key to sign in to {host}, and this tool cannot ask for it: use a key in ssh-agent that needs no touch"
@@ -131,19 +145,33 @@ pub enum PushResult {
 }
 
 /// The ref line of `push --porcelain`: a flag, a tab, `from:to`, a tab and
-/// the summary. `None` when there is none.
+/// the summary. Only the bracketed token and the parenthesised reason of the
+/// summary decide a rejection, never the ref names. A forced update (`+`) is
+/// not a success: the push never forces. `None` when there is no ref line.
 pub fn parse_push_porcelain(out: &str) -> Option<PushResult> {
     let line = out
         .lines()
         .find(|l| l.len() > 1 && l.as_bytes()[1] == b'\t')?;
     match line.as_bytes()[0] {
-        b' ' | b'*' | b'+' => Some(PushResult::Pushed),
+        b' ' | b'*' => Some(PushResult::Pushed),
         b'=' => Some(PushResult::UpToDate),
-        b'!' => match classify(line, None, false) {
-            NetFailure::Other => Some(PushResult::Rejected(NetFailure::Declined)),
-            failure => Some(PushResult::Rejected(failure)),
-        },
-        _ => None,
+        b'!' => {
+            let summary = line.splitn(3, '\t').nth(2).unwrap_or("");
+            let between = |open: char, close: char| {
+                let rest = summary.split_once(open)?.1;
+                Some(rest.split_once(close)?.0)
+            };
+            let signs = format!(
+                "[{}] ({})",
+                between('[', ']').unwrap_or(""),
+                between('(', ')').unwrap_or("")
+            );
+            match classify(&signs, None, false) {
+                NetFailure::Other => Some(PushResult::Rejected(NetFailure::Declined)),
+                failure => Some(PushResult::Rejected(failure)),
+            }
+        }
+        _ => Some(PushResult::Rejected(NetFailure::Other)),
     }
 }
 
@@ -331,5 +359,71 @@ mod tests {
         assert!(out.len() < 3 * 1024, "{}", out.len());
         let short = tidy_remote(nonce, "remote: all good");
         assert!(short.contains("remote: all good") && !short.contains("[truncated]"));
+    }
+
+    // Review: a changed host key is a warning, not a retry.
+    #[test]
+    fn classify_host_key_changed_before_the_generic_sign() {
+        let banner = "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\n\
+                      Offending ECDSA key in /home/u/.ssh/known_hosts:3\n\
+                      Host key verification failed.";
+        for err in [
+            banner,
+            "Offending RSA key in /home/u/.ssh/known_hosts:9\nHost key verification failed.",
+        ] {
+            let failure = classify(err, Some(128), false);
+            assert_eq!(failure, NetFailure::HostKeyChanged, "{err}");
+        }
+        let text = say(NetFailure::HostKeyChanged);
+        assert!(
+            text.contains("changed") && text.contains("out of band"),
+            "{text}"
+        );
+        assert!(!text.contains("ask again"), "{text}");
+    }
+
+    // Review: the host of an ssh notice comes from the repo's origin.
+    #[test]
+    fn ssh_notices_say_the_host_comes_from_the_origin() {
+        for failure in [
+            NetFailure::HostKey,
+            NetFailure::PublicKey,
+            NetFailure::HostKeyChanged,
+        ] {
+            let text = say(failure);
+            assert!(text.contains("origin") && text.contains(HOST), "{text}");
+        }
+    }
+
+    // Review: lines of the remote's own text (`remote:`) never decide the cause.
+    #[test]
+    fn classify_ignores_remote_lines() {
+        let spoof = "remote: Host key verification failed\nremote: Permission denied (publickey)";
+        assert_eq!(classify(spoof, Some(128), false), NetFailure::Other);
+        let mixed = "remote: Authentication failed\nfatal: Could not resolve host: x";
+        assert_eq!(classify(mixed, Some(128), false), NetFailure::Unreachable);
+        let indented = "  Remote: no space left on device";
+        assert_eq!(classify(indented, Some(1), false), NetFailure::Other);
+    }
+
+    // Review: only the bracketed token and the reason decide; a ref name
+    // that holds a sign does not, and a forced update is not a success.
+    #[test]
+    fn porcelain_reads_only_token_and_reason() {
+        let hook = "!\trefs/heads/non-fast-forward:refs/heads/non-fast-forward\t[remote rejected] (hook declined)\n";
+        assert_eq!(
+            parse_push_porcelain(hook),
+            Some(PushResult::Rejected(NetFailure::Declined))
+        );
+        let nff = "!\trefs/heads/declined:refs/heads/declined\t[rejected] (non-fast-forward)\n";
+        assert_eq!(
+            parse_push_porcelain(nff),
+            Some(PushResult::Rejected(NetFailure::NonFastForward))
+        );
+        let forced = "+\trefs/heads/b:refs/heads/b\t1a2b3c4...5d6e7f8 (forced update)\n";
+        assert_eq!(
+            parse_push_porcelain(forced),
+            Some(PushResult::Rejected(NetFailure::Other))
+        );
     }
 }
