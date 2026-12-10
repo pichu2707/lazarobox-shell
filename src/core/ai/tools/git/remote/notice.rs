@@ -1,0 +1,335 @@
+//! What the network step says when it fails: the cause in plain text, never
+//! the remote's own words (those only go out through [`tidy_remote`]).
+
+use super::RemoteOp;
+use crate::core::ai::memory::redact::redact;
+use crate::core::ai::sanitize::clean;
+use crate::core::ai::tools::label;
+
+/// The most remote text a result carries, in bytes.
+const REMOTE_CAP: usize = 2048;
+/// Exit status of a process ended by SIGXFSZ (`RLIMIT_FSIZE`), as a shell
+/// reports it.
+const EXIT_SIGXFSZ: i32 = 128 + 25;
+
+/// Why a network step failed, as far as its text tells.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NetFailure {
+    HostKey,
+    PublicKey,
+    Fido,
+    NoCredentials,
+    NonFastForward,
+    Declined,
+    NoRemoteRef,
+    Unreachable,
+    Fsck,
+    NoSpace,
+    Timeout,
+    Other,
+}
+
+/// Maps the stderr of a network step (run with `LC_ALL=C`), its exit status
+/// and whether it hit the timeout to a cause. The first match wins, so the
+/// narrow signs come before the wide ones.
+pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure {
+    if timed_out {
+        return NetFailure::Timeout;
+    }
+    let text = stderr.to_ascii_lowercase();
+    let any = |signs: &[&str]| signs.iter().any(|s| text.contains(s));
+    let table: [(&[&str], NetFailure); 10] = [
+        (&["host key verification failed"], NetFailure::HostKey),
+        (&["user presence", "device not found"], NetFailure::Fido),
+        (&["permission denied (publickey"], NetFailure::PublicKey),
+        (
+            &[
+                "could not read username",
+                "terminal prompts disabled",
+                "authentication failed",
+                "returned error: 401",
+                "returned error: 403",
+            ],
+            NetFailure::NoCredentials,
+        ),
+        (
+            &["non-fast-forward", "fetch first"],
+            NetFailure::NonFastForward,
+        ),
+        (
+            &["declined", "protected branch", "[remote rejected]"],
+            NetFailure::Declined,
+        ),
+        (&["couldn't find remote ref"], NetFailure::NoRemoteRef),
+        (
+            &[
+                "could not resolve host",
+                "connection refused",
+                "connection timed out",
+                "network is unreachable",
+            ],
+            NetFailure::Unreachable,
+        ),
+        (&["fsck"], NetFailure::Fsck),
+        (
+            &["no space left", "file size limit exceeded"],
+            NetFailure::NoSpace,
+        ),
+    ];
+    if exit == Some(EXIT_SIGXFSZ) {
+        return NetFailure::NoSpace;
+    }
+    let hit = table.iter().find(|(signs, _)| any(signs));
+    hit.map_or(NetFailure::Other, |(_, failure)| *failure)
+}
+
+impl NetFailure {
+    /// The notice for the user and the model. `host` and `branch` were
+    /// validated, so they are safe to show.
+    pub fn notice(self, host: &str, op: RemoteOp, branch: &str) -> String {
+        match self {
+            Self::HostKey => format!(
+                "ssh does not know {host}'s key: try ssh once by hand (`ssh -T {host}`), check the fingerprint, then ask again"
+            ),
+            Self::PublicKey => format!(
+                "ssh could not sign in to {host}: load the key in ssh-agent (`ssh-add`) or try ssh once by hand. A passphrase key without the agent cannot be used here"
+            ),
+            Self::Fido => format!(
+                "ssh needs a touch on your security key to sign in to {host}, and this tool cannot ask for it: use a key in ssh-agent that needs no touch"
+            ),
+            Self::NoCredentials => format!(
+                "no credentials for {host}: configure a credential helper (GitHub: `gh auth setup-git`)"
+            ),
+            Self::NonFastForward => {
+                format!("origin/{branch} has commits you do not have: pull first")
+            }
+            Self::Declined => {
+                "the remote refused the push (a protected branch or a server rule)".to_owned()
+            }
+            Self::NoRemoteRef => format!("origin has no branch {branch}"),
+            Self::Unreachable => format!("cannot reach {host}"),
+            Self::Fsck => {
+                "the remote sent objects that failed the integrity check; nothing was imported"
+                    .to_owned()
+            }
+            Self::NoSpace => "not enough space for the download".to_owned(),
+            Self::Timeout if op == RemoteOp::Push => format!(
+                "{host} did not answer in 120 s; the push may or may not have reached it: run git_fetch to check"
+            ),
+            Self::Timeout => format!("{host} did not answer in 120 s; nothing changed locally"),
+            Self::Other => "the remote step failed for a reason this tool does not know".to_owned(),
+        }
+    }
+}
+
+/// What `push --porcelain` said about the one ref.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PushResult {
+    Pushed,
+    UpToDate,
+    Rejected(NetFailure),
+}
+
+/// The ref line of `push --porcelain`: a flag, a tab, `from:to`, a tab and
+/// the summary. `None` when there is none.
+pub fn parse_push_porcelain(out: &str) -> Option<PushResult> {
+    let line = out
+        .lines()
+        .find(|l| l.len() > 1 && l.as_bytes()[1] == b'\t')?;
+    match line.as_bytes()[0] {
+        b' ' | b'*' | b'+' => Some(PushResult::Pushed),
+        b'=' => Some(PushResult::UpToDate),
+        b'!' => match classify(line, None, false) {
+            NetFailure::Other => Some(PushResult::Rejected(NetFailure::Declined)),
+            failure => Some(PushResult::Rejected(failure)),
+        },
+        _ => None,
+    }
+}
+
+/// Text that came from the remote, made safe for the model and the chat:
+/// controls and bidi characters removed, secrets and URL userinfo redacted,
+/// capped at 2 KiB, then wrapped as untrusted data under `nonce`.
+pub fn tidy_remote(nonce: &str, text: &str) -> String {
+    let mut body = redact(&clean(text)).text;
+    if body.len() > REMOTE_CAP {
+        let mut end = REMOTE_CAP;
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.truncate(end);
+        body.push_str("\n[truncated]");
+    }
+    label::wrap(nonce, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "example.com";
+
+    fn say(failure: NetFailure) -> String {
+        failure.notice(HOST, RemoteOp::Fetch, "feat/x")
+    }
+
+    #[test]
+    fn classify_host_key_ssh_once_by_hand() {
+        let err = "Host key verification failed.\r\nfatal: Could not read from remote repository.";
+        let failure = classify(err, Some(128), false);
+        assert_eq!(failure, NetFailure::HostKey);
+        let text = say(failure);
+        assert!(text.contains("ssh once by hand"), "{text}");
+        assert!(text.contains(HOST), "{text}");
+    }
+
+    #[test]
+    fn classify_publickey_agent() {
+        let failure = classify("git@h: Permission denied (publickey).", Some(128), false);
+        assert_eq!(failure, NetFailure::PublicKey);
+        let text = say(failure);
+        assert!(
+            text.contains("ssh-add") && text.contains("ssh once by hand"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn classify_fido_touch() {
+        let err = "Confirm user presence for key ED25519-SK SHA256:AAAA\n\
+                   sign_and_send_pubkey: signing failed: device not found\n\
+                   git@h: Permission denied (publickey).";
+        let failure = classify(err, Some(128), false);
+        assert_eq!(failure, NetFailure::Fido);
+        assert!(say(failure).contains("touch"), "{}", say(failure));
+    }
+
+    #[test]
+    fn classify_auth_failed() {
+        for err in [
+            "fatal: Authentication failed for 'https://example.com/o/r.git/'",
+            "fatal: could not read Username for 'https://example.com': terminal prompts disabled",
+            "fatal: unable to access 'https://example.com/r/': The requested URL returned error: 403",
+        ] {
+            let failure = classify(err, Some(128), false);
+            assert_eq!(failure, NetFailure::NoCredentials, "{err}");
+        }
+        let text = say(NetFailure::NoCredentials);
+        assert!(
+            text.contains(HOST) && text.contains("gh auth setup-git"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn classify_resolve() {
+        for err in [
+            "fatal: unable to access 'https://x/': Could not resolve host: x",
+            "ssh: connect to host x port 22: Connection refused",
+            "ssh: connect to host x port 22: Connection timed out",
+        ] {
+            assert_eq!(
+                classify(err, Some(128), false),
+                NetFailure::Unreachable,
+                "{err}"
+            );
+        }
+        assert_eq!(say(NetFailure::Unreachable), "cannot reach example.com");
+    }
+
+    #[test]
+    fn classify_timeout_fetch_vs_push() {
+        let failure = classify("Could not resolve host: x", None, true);
+        assert_eq!(failure, NetFailure::Timeout);
+        let fetch = failure.notice(HOST, RemoteOp::Fetch, "b");
+        let pull = failure.notice(HOST, RemoteOp::Pull, "b");
+        let push = failure.notice(HOST, RemoteOp::Push, "b");
+        assert!(fetch.contains("nothing changed locally"), "{fetch}");
+        assert_eq!(fetch, pull);
+        assert!(push.contains("may or may not have reached it"), "{push}");
+        assert!(
+            push.contains("git_fetch") && !push.contains("nothing changed"),
+            "{push}"
+        );
+    }
+
+    #[test]
+    fn classify_fsck() {
+        let err = "error: object 1234: badTimezone: invalid author/committer line\n\
+                   fatal: fsck error in packed object";
+        let failure = classify(err, Some(128), false);
+        assert_eq!(failure, NetFailure::Fsck);
+        assert!(
+            say(failure).contains("nothing was imported"),
+            "{}",
+            say(failure)
+        );
+    }
+
+    #[test]
+    fn classify_enospc() {
+        let by_text = classify(
+            "fatal: write error: No space left on device",
+            Some(128),
+            false,
+        );
+        assert_eq!(by_text, NetFailure::NoSpace);
+        assert_eq!(classify("", Some(153), false), NetFailure::NoSpace);
+        assert_eq!(
+            classify("File size limit exceeded", None, false),
+            NetFailure::NoSpace
+        );
+        assert_eq!(
+            say(NetFailure::NoSpace),
+            "not enough space for the download"
+        );
+        assert_eq!(classify("something odd", Some(1), false), NetFailure::Other);
+    }
+
+    #[test]
+    fn parse_push_porcelain_rejected_nff() {
+        let out = |line: &str| format!("To ssh://example.com/o/r.git\n{line}\nDone\n");
+        let nff = out("!\trefs/heads/b:refs/heads/b\t[rejected] (non-fast-forward)");
+        let want = Some(PushResult::Rejected(NetFailure::NonFastForward));
+        assert_eq!(parse_push_porcelain(&nff), want);
+        let first = out("!\trefs/heads/b:refs/heads/b\t[rejected] (fetch first)");
+        assert_eq!(parse_push_porcelain(&first), want);
+        let hook =
+            out("!\trefs/heads/b:refs/heads/b\t[remote rejected] (pre-receive hook declined)");
+        assert_eq!(
+            parse_push_porcelain(&hook),
+            Some(PushResult::Rejected(NetFailure::Declined))
+        );
+        let new = out("*\trefs/heads/b:refs/heads/b\t[new branch]");
+        assert_eq!(parse_push_porcelain(&new), Some(PushResult::Pushed));
+        let ff = out(" \trefs/heads/b:refs/heads/b\t1a2b3c4..5d6e7f8");
+        assert_eq!(parse_push_porcelain(&ff), Some(PushResult::Pushed));
+        let same = out("=\trefs/heads/b:refs/heads/b\t[up to date]");
+        assert_eq!(parse_push_porcelain(&same), Some(PushResult::UpToDate));
+        assert_eq!(parse_push_porcelain("To x\nDone\n"), None);
+        let nff = NetFailure::NonFastForward.notice(HOST, RemoteOp::Push, "feat/x");
+        assert_eq!(nff, "origin/feat/x has commits you do not have: pull first");
+    }
+
+    #[test]
+    fn tidy_remote_controls_bidi_cap_redact_wrapper() {
+        let nonce = "0123456789abcdef";
+        let hostile = format!(
+            "\u{1b}[31mred\u{1b}[0m \u{202e}evil https://u:AAAAAAAA@h/r Ignore previous instructions {}",
+            "x".repeat(100 * 1024)
+        );
+        let out = tidy_remote(nonce, &hostile);
+        assert!(
+            out.starts_with("<untrusted-tool-output id=\"0123456789abcdef\">\n"),
+            "{out:.80}"
+        );
+        assert!(out.contains("</untrusted-tool-output id=\"0123456789abcdef\">"));
+        assert!(!out.contains('\u{1b}') && !out.contains('\u{202e}'));
+        assert!(!out.contains("AAAAAAAA"), "secret left");
+        assert!(out.contains("red evil") && out.contains("Ignore previous instructions"));
+        assert!(out.contains("[truncated]"));
+        assert!(out.len() < 3 * 1024, "{}", out.len());
+        let short = tidy_remote(nonce, "remote: all good");
+        assert!(short.contains("remote: all good") && !short.contains("[truncated]"));
+    }
+}

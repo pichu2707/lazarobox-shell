@@ -42,13 +42,13 @@ Every slice ends with `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, 
 
 ## S1a: Pure policy (PR 1)
 
-- [ ] 1.1 Create `src/core/ai/tools/git/remote/{mod,url,env,notice}.rs`; clippy shows no dead_code.
+- [x] 1.1 Create `src/core/ai/tools/git/remote/{mod,url,env,notice}.rs`; clippy shows no dead_code.
 - [x] 1.2 RED `url.rs`: `accepts_https_ssh_scp`, `refuses_ext_fd_dash_o_http_git_file_abs_rel_empty_newline`, `https_userinfo_refused`, `refuses_hash_query_percent_quote_backslash_format_chars`, `redact_changes_url_refused`, `caps_512`.
 - [x] 1.3 RED `mod.rs`: `protected_branches_five`, `forbidden_push_forms_unbuildable` (detached, `-f`, `+main`, tag, empty, `:main`), `argv_never_force_tags_delete_mirror_all`, `net_base_has_every_forced_c`, `allow_never_precedes_https_ssh`, `end_of_options_before_urls`, `check_origins_accepts_file_and_command_line_only`, `origin_inside_writable_place_refused`, `scratch_files_quoted_values`, `scratch_files_sha256_format`.
-- [ ] 1.4 RED `env.rs`: `drops_inherited_git_vars_ld_preload_pager`, `drops_gh_token_github_token`, `passes_ssh_auth_sock_dbus_xdg_proxy`, `ssh_command_fixed_batchmode`, `askpass_empty`, `path_scrubbed_writable_entries`, `check_net_env_rejects_extra`.
-- [ ] 1.5 RED `notice.rs`: `classify_host_key_ssh_once_by_hand`, `classify_publickey_agent`, `classify_fido_touch`, `classify_auth_failed`, `classify_resolve`, `classify_timeout_fetch_vs_push`, `classify_fsck`, `classify_enospc`, `parse_push_porcelain_rejected_nff`, `tidy_remote_controls_bidi_cap_redact_wrapper`.
-- [ ] 1.6 RED git-behaviour tests (real git, temp dirs): `a1_empty_git_askpass_disables_core_askpass_and_ssh_askpass`, `a2_git_ssh_command_beats_core_sshcommand`, `a6_file_allow_always_beats_protocol_allow_never`, `a7_unset_global_reads_both_files_show_origin_lists_includes`, `a8_end_of_options_fetch_push_merge_lsremote`, `a12_cli_hookspath_beats_global`.
-- [ ] 1.7 GREEN: `RemoteOp`, `NET_BASE`, argv builders, `scratch_files`, `check_origins`, `check_url`, `net_env`, `check_net_env`, `classify`, `tidy_remote`.
+- [x] 1.4 RED `env.rs`: `drops_inherited_git_vars_ld_preload_pager`, `drops_gh_token_github_token`, `passes_ssh_auth_sock_dbus_xdg_proxy`, `ssh_command_fixed_batchmode`, `askpass_empty`, `path_scrubbed_writable_entries`, `check_net_env_rejects_extra`.
+- [x] 1.5 RED `notice.rs`: `classify_host_key_ssh_once_by_hand`, `classify_publickey_agent`, `classify_fido_touch`, `classify_auth_failed`, `classify_resolve`, `classify_timeout_fetch_vs_push`, `classify_fsck`, `classify_enospc`, `parse_push_porcelain_rejected_nff`, `tidy_remote_controls_bidi_cap_redact_wrapper`.
+- [x] 1.6 RED git-behaviour tests (real git, temp dirs): `a1_empty_git_askpass_disables_core_askpass_and_ssh_askpass`, `a2_git_ssh_command_beats_core_sshcommand`, `a6_file_allow_always_beats_protocol_allow_never`, `a7_unset_global_reads_both_files_show_origin_lists_includes`, `a8_end_of_options_fetch_push_merge_lsremote`, `a12_cli_hookspath_beats_global`.
+- [x] 1.7 GREEN: `RemoteOp`, `NET_BASE`, argv builders, `scratch_files`, `check_origins`, `check_url`, `net_env`, `check_net_env`, `classify`, `tidy_remote`.
 
 ## S1b: Runner and scratch (PR 2)
 

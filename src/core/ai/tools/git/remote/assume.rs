@@ -1,0 +1,433 @@
+//! The git behaviours the design assumes (A1, A2, A6, A7, A8, A12), run
+//! against the real git in temp dirs. No network: the "remotes" are local
+//! bare repos and the ssh program is a script. Nothing reads the owner's
+//! config: `HOME` is a temp dir and the system config is off.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use super::notice::{PushResult, parse_push_porcelain};
+use super::url::check_url;
+use super::{
+    OriginError, check_origins, fetch_argv, fetched_sha_argv, import_argv, ls_remote_argv,
+    merge_argv, push_argv, scratch_files,
+};
+use crate::core::ai::tools::git::GitDir;
+
+/// A temp `HOME` and the helpers to run git with a cleared environment.
+struct Sandbox {
+    dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("home")).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn home(&self) -> PathBuf {
+        self.path("home")
+    }
+
+    /// `git args` in `cwd`: a cleared environment, `HOME` in the sandbox, no
+    /// system config, `GIT_CONFIG_GLOBAL=/dev/null` unless `env` sets another
+    /// value (`None` removes it, as the design does for the real config).
+    fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(cwd).env_clear().args(args);
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        cmd.env("PATH", path).env("HOME", self.home());
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_TERMINAL_PROMPT", "0");
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        for (name, value) in env {
+            match value {
+                Some(v) => cmd.env(name, v),
+                None => cmd.env_remove(name),
+            };
+        }
+        cmd.output().unwrap()
+    }
+
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = self.run(cwd, args, &[]);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// A repo on `main` with one commit per name in `files`.
+    fn repo(&self, name: &str, files: &[&str]) -> PathBuf {
+        let dir = self.path(name);
+        std::fs::create_dir(&dir).unwrap();
+        self.git(&dir, &["init", "-q", "-b", "main"]);
+        for f in files {
+            self.commit(&dir, f);
+        }
+        dir
+    }
+
+    fn commit(&self, repo: &Path, file: &str) -> String {
+        std::fs::write(repo.join(file), file).unwrap();
+        self.git(repo, &["add", file]);
+        let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        self.git(
+            repo,
+            &[who[0], who[1], who[2], who[3], "commit", "-q", "-m", file],
+        );
+        self.git(repo, &["rev-parse", "HEAD"])
+    }
+
+    /// An executable script that appends its name to `marker`.
+    fn script(&self, name: &str, marker: &Path, tail: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.path(name);
+        let body = format!("#!/bin/sh\necho {name} >> '{}'\n{tail}\n", marker.display());
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+}
+
+fn ran(marker: &Path) -> bool {
+    marker.exists()
+}
+
+fn text(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+// A1: an empty GIT_ASKPASS skips core.askPass and SSH_ASKPASS. The control
+// run (no GIT_ASKPASS) shows that both would have run.
+#[test]
+fn a1_empty_git_askpass_disables_core_askpass_and_ssh_askpass() {
+    let sb = Sandbox::new();
+    let (core_mark, ssh_mark) = (sb.path("core.mark"), sb.path("ssh.mark"));
+    let core = sb.script("core-askpass", &core_mark, "echo AAAAAAAA");
+    let ssh = sb.script("ssh-askpass", &ssh_mark, "echo AAAAAAAA");
+    let global = sb.path("gitconfig");
+    std::fs::write(&global, format!("[core]\n\taskPass = {}\n", core.display())).unwrap();
+    let fill = |env: &[(&str, Option<&str>)]| {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(sb.dir.path())
+            .env_clear()
+            .args(["credential", "fill"]);
+        cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        cmd.env("HOME", sb.home()).env("GIT_CONFIG_NOSYSTEM", "1");
+        cmd.env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_GLOBAL", &global);
+        cmd.env("SSH_ASKPASS", &ssh);
+        for (name, value) in env {
+            cmd.env(name, value.unwrap());
+        }
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"protocol=https\nhost=example.invalid\n\n")
+            .unwrap();
+        child.wait().unwrap();
+    };
+    fill(&[("GIT_ASKPASS", Some(""))]);
+    assert!(
+        !ran(&core_mark) && !ran(&ssh_mark),
+        "an askpass program ran"
+    );
+    fill(&[]);
+    assert!(
+        ran(&core_mark),
+        "control: core.askPass should run without the empty GIT_ASKPASS"
+    );
+    std::fs::write(&global, "").unwrap();
+    fill(&[]);
+    assert!(
+        ran(&ssh_mark),
+        "control: SSH_ASKPASS should run when nothing else is set"
+    );
+}
+
+// A2: GIT_SSH_COMMAND beats core.sshCommand, in the global and the repo config.
+#[test]
+fn a2_git_ssh_command_beats_core_sshcommand() {
+    let sb = Sandbox::new();
+    let (planted, ours) = (sb.path("planted.mark"), sb.path("ours.mark"));
+    let planted_ssh = sb.script("planted-ssh", &planted, "exit 255");
+    let our_ssh = sb.script("our-ssh", &ours, "exit 255");
+    let repo = sb.repo("repo", &[]);
+    sb.git(
+        &repo,
+        &["config", "core.sshCommand", planted_ssh.to_str().unwrap()],
+    );
+    let global = sb.path("gitconfig");
+    std::fs::write(
+        &global,
+        format!("[core]\n\tsshCommand = {}\n", planted_ssh.display()),
+    )
+    .unwrap();
+    let url = "ssh://git@example.invalid/o/r.git";
+    let global_env = ("GIT_CONFIG_GLOBAL", Some(global.to_str().unwrap()));
+    sb.run(&repo, &["ls-remote", url], &[global_env]);
+    assert!(
+        ran(&planted) && !ran(&ours),
+        "control: core.sshCommand should run alone"
+    );
+    std::fs::remove_file(&planted).unwrap();
+    let env = [
+        global_env,
+        ("GIT_SSH_COMMAND", Some(our_ssh.to_str().unwrap())),
+    ];
+    sb.run(&repo, &["ls-remote", url], &env);
+    assert!(ran(&ours), "GIT_SSH_COMMAND did not run");
+    assert!(!ran(&planted), "core.sshCommand ran");
+}
+
+// A6: protocol.file.allow=always beats protocol.allow=never, so the jailed
+// import can read the scratch while every other call refuses file transports.
+// It runs the real `import_argv`, and checks that A8's operand guard holds.
+#[test]
+fn a6_file_allow_always_beats_protocol_allow_never() {
+    let sb = Sandbox::new();
+    let source = sb.repo("source", &["a"]);
+    let tip = sb.git(&source, &["rev-parse", "HEAD"]);
+    sb.git(&source, &["update-ref", "refs/lbx/in", &tip]);
+    let work = sb.repo("work", &[]);
+    let gd = work.join(".git");
+    let dir = GitDir::new(gd.to_str().unwrap(), gd.to_str().unwrap()).unwrap();
+    let argv = import_argv(&dir, &source.join(".git"), "main").unwrap();
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let out = sb.run(&work, &args, &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        sb.git(&work, &["rev-parse", "refs/remotes/origin/main"]),
+        tip
+    );
+    let refused = sb.run(
+        &work,
+        &[
+            "-c",
+            "protocol.allow=never",
+            "fetch",
+            source.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(
+        !refused.status.success(),
+        "control: protocol.allow=never should refuse a file remote"
+    );
+    assert!(text(&refused).contains("not allowed"), "{}", text(&refused));
+}
+
+// A7: with GIT_CONFIG_GLOBAL unset, git reads ~/.gitconfig and the XDG file,
+// and --show-origin lists an included file with its own origin. Set to one
+// path, the other file is lost.
+#[test]
+fn a7_unset_global_reads_both_files_show_origin_lists_includes() {
+    let sb = Sandbox::new();
+    let (xdg, inc) = (sb.path("xdg"), sb.path("included"));
+    std::fs::create_dir_all(xdg.join("git")).unwrap();
+    std::fs::write(&inc, "[c]\n\tthree = 3\n").unwrap();
+    let home_cfg = sb.home().join(".gitconfig");
+    std::fs::write(
+        &home_cfg,
+        format!("[a]\n\tone = 1\n[include]\n\tpath = {}\n", inc.display()),
+    )
+    .unwrap();
+    std::fs::write(xdg.join("git/config"), "[b]\n\ttwo = 2\n").unwrap();
+    let list = ["config", "--show-origin", "--name-only", "-z", "--list"];
+    let env = [
+        ("GIT_CONFIG_GLOBAL", None),
+        ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
+    ];
+    let out = sb.run(sb.dir.path(), &list, &env);
+    assert!(out.status.success(), "{}", text(&out));
+    let raw = String::from_utf8(out.stdout).unwrap();
+    for (origin, key) in [
+        (home_cfg.display().to_string(), "a.one"),
+        (xdg.join("git/config").display().to_string(), "b.two"),
+        (inc.display().to_string(), "c.three"),
+    ] {
+        assert!(
+            raw.contains(&format!("file:{origin}\0{key}\0")),
+            "{key} from {origin} in {raw:?}"
+        );
+    }
+    assert_eq!(check_origins(&raw, &[sb.path("elsewhere")]), Ok(()));
+    assert_eq!(
+        check_origins(&raw, std::slice::from_ref(&inc)),
+        Err(OriginError::Writable)
+    );
+    let one = [
+        ("GIT_CONFIG_GLOBAL", Some(home_cfg.to_str().unwrap())),
+        env[1],
+    ];
+    let only = sb.run(sb.dir.path(), &list, &one);
+    let only = String::from_utf8(only.stdout).unwrap();
+    assert!(
+        only.contains("a.one") && !only.contains("b.two"),
+        "{only:?}"
+    );
+}
+
+// A8: --end-of-options works for fetch, push, merge and ls-remote, and it is
+// what keeps an operand that looks like an option from being one. The real
+// builders run against local bare repos (the URL in the scratch config is a
+// local path, as the S1b tests do with a fake ssh).
+#[test]
+fn a8_end_of_options_fetch_push_merge_lsremote() {
+    let sb = Sandbox::new();
+    let other = sb.repo("other", &["c0"]);
+    let work = sb.path("work");
+    sb.git(
+        sb.dir.path(),
+        &["clone", "-q", other.to_str().unwrap(), "work"],
+    );
+    let remote = sb.path("remote.git");
+    sb.git(
+        sb.dir.path(),
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    let c1 = sb.commit(&other, "c1");
+    sb.git(&other, &["push", "-q", remote.to_str().unwrap(), "main"]);
+
+    let scratch = sb.path("scratch");
+    let url = check_url("https://example.com/o/r.git").unwrap();
+    let objects = work.join(".git/objects");
+    for (name, body) in scratch_files(&url, None, &objects, false, &[]).unwrap() {
+        // `url` is multi-valued: an extra `-c` value would be tried next to
+        // this one, so the local path replaces it in the file itself.
+        let body = body.replace(url.as_str(), remote.to_str().unwrap());
+        let at = scratch.join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, body).unwrap();
+    }
+    std::fs::create_dir_all(scratch.join("refs/heads")).unwrap();
+    let local = |argv: Vec<String>| -> Vec<String> {
+        let mut with = vec!["-c".to_owned(), "protocol.file.allow=always".to_owned()];
+        with.extend(argv);
+        with
+    };
+    let run = |cwd: &Path, argv: Vec<String>| {
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        sb.run(cwd, &args, &[])
+    };
+
+    let fetched = run(&scratch, local(fetch_argv(&scratch, "main").unwrap()));
+    assert!(fetched.status.success(), "{}", text(&fetched));
+    let sha = run(&scratch, local(fetched_sha_argv(&scratch)));
+    assert_eq!(String::from_utf8(sha.stdout).unwrap().trim(), c1);
+
+    let listed = run(&scratch, local(ls_remote_argv(&scratch)));
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.contains("ref: refs/heads/main\tHEAD"), "{listed:?}");
+
+    let gd = work.join(".git");
+    let dir = GitDir::new(gd.to_str().unwrap(), gd.to_str().unwrap()).unwrap();
+    let imported = run(&work, import_argv(&dir, &scratch, "main").unwrap());
+    assert!(imported.status.success(), "{}", text(&imported));
+    let merged = run(&work, merge_argv(&dir, &c1).unwrap());
+    assert!(merged.status.success(), "{}", text(&merged));
+    assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), c1);
+
+    sb.git(&work, &["checkout", "-q", "-b", "feat"]);
+    let c2 = sb.commit(&work, "c2");
+    let pushed = run(&scratch, local(push_argv(&scratch, &c2, "feat").unwrap()));
+    assert!(pushed.status.success(), "{}", text(&pushed));
+    let out = String::from_utf8(pushed.stdout).unwrap();
+    assert_eq!(
+        parse_push_porcelain(&out),
+        Some(PushResult::Pushed),
+        "{out:?}"
+    );
+    assert_eq!(sb.git(&remote, &["rev-parse", "refs/heads/feat"]), c2);
+
+    // The guard: an operand that looks like an option stays an operand.
+    let marker = sb.path("upload.mark");
+    let upload = sb.script("upload-pack", &marker, "exit 1");
+    let option = format!("--upload-pack={}", upload.display());
+    let exposed = sb.run(
+        &work,
+        &["ls-remote", &option, remote.to_str().unwrap()],
+        &[],
+    );
+    assert!(
+        ran(&marker),
+        "control: the option should run without --end-of-options: {}",
+        text(&exposed)
+    );
+    std::fs::remove_file(&marker).unwrap();
+    for words in [
+        vec!["ls-remote", "--end-of-options", &option],
+        vec!["fetch", "--end-of-options", &option],
+    ] {
+        let guarded = sb.run(&work, &words, &[]);
+        assert!(!guarded.status.success());
+        assert!(!ran(&marker), "{words:?} ran the option");
+    }
+    let abort = sb.run(
+        &work,
+        &["merge", "--ff-only", "--end-of-options", "--abort"],
+        &[],
+    );
+    assert!(
+        text(&abort).contains("not something we can merge"),
+        "{}",
+        text(&abort)
+    );
+}
+
+// A12: a command-line `-c core.hooksPath` beats the global and the repo one.
+#[test]
+fn a12_cli_hookspath_beats_global() {
+    let sb = Sandbox::new();
+    let (global_mark, local_mark) = (sb.path("global.mark"), sb.path("local.mark"));
+    let (global_hooks, local_hooks) = (sb.path("global-hooks"), sb.path("local-hooks"));
+    for (dir, mark) in [(&global_hooks, &global_mark), (&local_hooks, &local_mark)] {
+        std::fs::create_dir(dir).unwrap();
+        let hook = sb.script("post-commit", mark, "");
+        std::fs::rename(hook, dir.join("post-commit")).unwrap();
+    }
+    let global = sb.path("gitconfig");
+    std::fs::write(
+        &global,
+        format!("[core]\n\thooksPath = {}\n", global_hooks.display()),
+    )
+    .unwrap();
+    let repo = sb.repo("repo", &[]);
+    sb.git(
+        &repo,
+        &["config", "core.hooksPath", local_hooks.to_str().unwrap()],
+    );
+    let env = [("GIT_CONFIG_GLOBAL", Some(global.to_str().unwrap()))];
+    let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    let commit = |extra: &[&str]| {
+        let mut args: Vec<&str> = who.to_vec();
+        args.extend(extra);
+        args.extend(["commit", "-q", "--allow-empty", "-m", "x"]);
+        let out = sb.run(&repo, &args, &env);
+        assert!(out.status.success(), "{}", text(&out));
+    };
+    commit(&[]);
+    assert!(ran(&local_mark), "control: the repo hooks should run");
+    std::fs::remove_file(&local_mark).unwrap();
+    commit(&["-c", "core.hooksPath=/dev/null"]);
+    assert!(
+        !ran(&local_mark) && !ran(&global_mark),
+        "a hook ran under -c core.hooksPath=/dev/null"
+    );
+}
