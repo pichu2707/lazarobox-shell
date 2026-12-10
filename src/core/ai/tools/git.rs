@@ -18,6 +18,7 @@ mod branch;
 mod identity;
 mod parse;
 mod reauthor;
+pub mod remote;
 
 pub use branch::{
     Current, FIXED_BASES, MAX_BRANCH_BYTES, Worktrees, base_branch_argv, branch_delete_argv,
