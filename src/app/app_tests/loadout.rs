@@ -1859,3 +1859,290 @@ fn board_tiles_resolve_the_servers_once_per_folder() {
     a.apply_folder(second, other);
     assert_eq!(asked_by_the_tiles(&a), (2, 2));
 }
+
+// ---- P6: named loadouts of the config ----------------------------------------
+
+const KITS_REVIEWER: &str =
+    "[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\", \"search\"]\n";
+const KITS_WRITER: &str =
+    "[[ai.agent_kits]]\nname = \"writer\"\nfamilies = [\"read\", \"write\"]\n";
+const KITS: &str = concat!(
+    "[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\", \"search\"]\n",
+    "[[ai.agent_kits]]\nname = \"writer\"\nfamilies = [\"read\", \"write\"]\n"
+);
+
+/// `a` holds the kits `text` declares, as the config read at startup would.
+fn kits_in(a: &mut App, text: &str) {
+    let parsed = crate::core::config::Config::parse(text).unwrap();
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    a.ai.set_kits(parsed.ai.agent_kits().to_vec());
+}
+
+fn named(name: &str) -> Saved {
+    Saved::Ref(LoadoutRef::Named(name.to_owned()))
+}
+
+// Spec (agent-loadouts, missing named loadout): no pane, the task as it was,
+// and a notice that names the loadout and both ways out.
+#[test]
+fn missing_named_loadout_refuses_launch_notice_names_fix() {
+    let mut a = board(task_store("secret-token", Some(named("reviewer"))));
+    let effects = choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 1, "no pane opened");
+    assert!(!opens_a_chat(&effects), "{effects:?}");
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::LocalMemory(_))),
+        "the task is not saved: {effects:?}"
+    );
+    let notice = a.notice().expect("a notice").to_owned();
+    assert!(notice.contains("reviewer"), "{notice}");
+    assert!(notice.contains("[[ai.agent_kits]]"), "{notice}");
+    assert!(notice.contains("p: none"), "{notice}");
+    assert!(!notice.contains("secret-token"), "{notice}");
+    // Another name that the config does hold does not rescue this one.
+    let mut a = board(task_store("a", Some(named("reviewer"))));
+    kits_in(&mut a, "[[ai.agent_kits]]\nname = \"writer\"\n");
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 1);
+}
+
+// Spec: picking none with `p` and Enter launches with no narrowing.
+#[test]
+fn fix_by_picking_none() {
+    let mut a = board(task_store("a", Some(named("reviewer"))));
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 1);
+    super::tasks::at(&mut a, 5_000, key('a'));
+    assert!(picker_line(&a).contains("p: saved"), "{}", picker_line(&a));
+    super::tasks::at(&mut a, 5_500, key('p'));
+    assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
+    super::tasks::at(&mut a, 6_000, enter_key());
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    assert_eq!(chat(&a, a.focused()).loadout(), None);
+}
+
+// A name the config holds launches, and each turn resolves it again.
+#[test]
+fn a_named_loadout_of_the_config_launches_and_narrows() {
+    let mut a = board(task_store("a", Some(named("reviewer"))));
+    kits_in(&mut a, KITS);
+    choose_chat(&mut a);
+    let pane = a.focused();
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    assert_eq!(
+        chat(&a, pane).loadout(),
+        Some(&LoadoutRef::Named("reviewer".to_owned()))
+    );
+    let held = a.chat_loadout(pane).unwrap().expect("a loadout");
+    assert_eq!(
+        held.families,
+        crate::core::ai::loadout::family("read")
+            .map(|r| { r.union(crate::core::ai::loadout::family("search").unwrap()) })
+    );
+    let offered = a.narrow(pane, FamilySet::ALL);
+    assert!(offered.contains(Family::Read) && !offered.contains(Family::Write));
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(
+        sent.tasks[0].launches[0].loadout,
+        Some(LoadoutRef::Named("reviewer".to_owned()))
+    );
+    assert_eq!(
+        sent.tasks[0].loadout,
+        Some(named("reviewer")),
+        "the task keeps its name"
+    );
+}
+
+// Spec: removed from the config, the next turn is refused; while it is there
+// the turn goes, narrowed.
+#[test]
+fn removed_from_config_refuses_next_turn() {
+    let mut a = tools_app();
+    all_on(&mut a);
+    kits_in(&mut a, KITS);
+    hold(&mut a, LoadoutRef::Named("reviewer".to_owned()));
+    assert_eq!(a.loadout_refusal(id2()), None);
+    let (turn, request) = send(&mut a);
+    assert!(request.families.contains(Family::Read));
+    assert!(!request.families.contains(Family::Write));
+    super::github_grant::finish(&mut a, turn);
+    a.ai.set_kits(Vec::new());
+    a.update(key('q'));
+    let effects = a.update(plain(KeyCode::Enter));
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::ChatSend { .. })),
+        "{effects:?}"
+    );
+    assert!(
+        a.loadout_refusal(id2())
+            .is_some_and(|l| l.contains("reviewer") && l.contains("not sent")),
+        "{:?}",
+        a.loadout_refusal(id2())
+    );
+    assert!(!a.offered_families(id2()).contains(Family::Read));
+}
+
+// The picker walks the kits of the config after none and the task's own.
+#[test]
+fn p_walks_the_kits_and_the_launch_takes_the_one_shown() {
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    assert!(
+        picker_line(&a).contains("p: reviewer \u{b7} read, search"),
+        "{}",
+        picker_line(&a)
+    );
+    super::tasks::at(&mut a, 3_000, key('p'));
+    assert!(
+        picker_line(&a).contains("p: writer \u{b7} read, write"),
+        "{}",
+        picker_line(&a)
+    );
+    super::tasks::at(&mut a, 4_000, key('p'));
+    assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
+    super::tasks::at(&mut a, 5_000, key('p'));
+    super::tasks::at(&mut a, 6_000, enter_key());
+    let pane = a.focused();
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    assert_eq!(
+        chat(&a, pane).loadout(),
+        Some(&LoadoutRef::Named("reviewer".to_owned()))
+    );
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(
+        sent.tasks[0].launches[0].loadout,
+        Some(LoadoutRef::Named("reviewer".to_owned()))
+    );
+    assert_eq!(
+        sent.tasks[0].loadout, None,
+        "picking does not rewrite the task"
+    );
+}
+
+// A task that holds a loadout: saved, none, then the kits.
+#[test]
+fn p_walks_none_saved_and_kits_on_a_task_with_a_loadout() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    let mut seen = Vec::new();
+    for n in 0..5 {
+        super::tasks::at(&mut a, 2_000 + n * 500, key('p'));
+        let line = picker_line(&a);
+        let at = line.find("p: ").expect("a segment");
+        seen.push(
+            line[at..]
+                .split(" \u{b7}")
+                .next()
+                .unwrap()
+                .trim_end()
+                .to_owned(),
+        );
+    }
+    assert_eq!(
+        seen,
+        [
+            "p: none (full menu)",
+            "p: reviewer",
+            "p: writer",
+            "p: saved",
+            "p: none (full menu)"
+        ]
+    );
+}
+
+// A kit that names connectors is refused until the filter exists (P3), like
+// an inline loadout that names them.
+#[test]
+fn a_kit_that_names_connectors_refuses_the_launch() {
+    let text = "[[ai.agent_kits]]\nname = \"gsc-only\"\nconnectors = [\"gsc\"]\n";
+    let mut a = board(task_store("a", Some(named("gsc-only"))));
+    kits_in(&mut a, text);
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("gsc-only") && n.contains("not applied yet")),
+        "{:?}",
+        a.notice()
+    );
+    // Picked in the picker, the same.
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, text);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    super::tasks::at(&mut a, 3_000, enter_key());
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("not applied yet")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// The kit shown is the kit launched: one that left the config meanwhile
+// refuses, it never launches wide.
+#[test]
+fn a_picked_kit_that_left_the_config_refuses_the_launch() {
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    a.ai.set_kits(Vec::new());
+    super::tasks::at(&mut a, 3_000, enter_key());
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("reopen the picker")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// The kit shown is the kit launched even when the config's order changed
+// meanwhile: a kit is picked by its name, not by its place.
+#[test]
+fn a_picked_kit_is_resolved_by_name_when_the_config_is_reordered() {
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    assert!(
+        picker_line(&a).contains("p: reviewer"),
+        "{}",
+        picker_line(&a)
+    );
+    let reversed = [KITS_WRITER, KITS_REVIEWER].concat();
+    kits_in(&mut a, &reversed);
+    super::tasks::at(&mut a, 3_000, enter_key());
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    assert_eq!(
+        chat(&a, a.focused()).loadout(),
+        Some(&LoadoutRef::Named("reviewer".to_owned()))
+    );
+    // A name that is gone refuses, even when another kit took its place.
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    kits_in(&mut a, KITS_WRITER);
+    super::tasks::at(&mut a, 3_000, enter_key());
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("reopen the picker")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// Held keys never act: a held `p` does not move the kit.
+#[test]
+fn a_held_p_does_not_walk_the_kits() {
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 1_030, repeat('p'));
+    assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
+}

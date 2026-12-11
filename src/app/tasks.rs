@@ -7,7 +7,10 @@ use serde_json::Value;
 
 use super::{agents::DrawnAsk, *};
 use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
-use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
+use crate::core::ai::{
+    config::AgentKit,
+    memory::local::port::{Failure, LocalCmd, TasksReply},
+};
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
@@ -184,6 +187,8 @@ pub struct Board {
     tails: RefCell<TailCache>,
     /// The terminal agents the picker lists as found.
     detected: Vec<String>,
+    /// The kits of the config, as the picker opened with them.
+    kits: Vec<AgentKit>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
@@ -237,6 +242,7 @@ impl Board {
             recording: None,
             tails: RefCell::default(),
             detected: Vec::new(),
+            kits: Vec::new(),
             after: None,
             relaunch: None,
             launching: None,
@@ -403,7 +409,7 @@ impl Board {
                 let task = self
                     .store()
                     .and_then(|s| s.tasks.iter().find(|t| t.id == *id));
-                let segment = pick_segment(task, *choice);
+                let segment = pick_segment(task, *choice, &self.kits);
                 let line = pick_line(*id, *choice, &self.detected, width, &segment);
                 return Some((line, None));
             }
@@ -1218,9 +1224,15 @@ impl App {
         if matches!(mode, Mode::Pick(..)) {
             effects.push(Effect::TaskGit(TaskGitCmd::Agents));
         }
+        let kits = (key == 'a').then(|| self.ai.agent_kits().to_vec());
         match (refusal, self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
-            (None, Some(board)) => board.mode = mode,
+            (None, Some(board)) => {
+                board.mode = mode;
+                if let Some(kits) = kits {
+                    board.kits = kits;
+                }
+            }
             _ => {}
         }
         if refusal.is_some() {
