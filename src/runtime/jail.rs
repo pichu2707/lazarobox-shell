@@ -174,6 +174,13 @@ mod imp {
         }
         check_rwx(&job.spec).map_err(|_| Failure::NotEnforced(RWX_REASON.to_owned()))?;
         set_limits(&job.spec).map_err(Failure::NotEnforced)?;
+        let need = job.spec.min_landlock_abi();
+        if abi < need {
+            return Err(Failure::NotEnforced(format!(
+                "the --net-bind ephemeral rule needs Landlock ABI {need} (Linux 6.7); \
+                 this kernel has ABI {abi}"
+            )));
+        }
         if job.spec.private_proc {
             private_proc().map_err(Failure::NotEnforced)?;
         }
@@ -183,15 +190,28 @@ mod imp {
 
     /// Puts the rest of this process in its own PID namespace with a fresh
     /// `/proc`, so nothing it runs can see or read another process of the
-    /// host. The helper stays outside as a parent that waits and relays the
-    /// exit status; the child is PID 1 of the namespace and goes on. It never
-    /// returns in the parent. The user namespace maps the user to itself
-    /// (not to root), so the program that is exec'd later keeps no
-    /// capability. A failure here is a `NotEnforced`: no program starts.
+    /// host. The helper stays outside as a parent that waits, forwards
+    /// SIGTERM, SIGINT and SIGHUP, and relays the exit status; the child is
+    /// PID 1 of the namespace and goes on. It never returns in the parent. The
+    /// user namespace maps the user to itself (not to root), so the program
+    /// that is exec'd later keeps no capability: a helper run as root is
+    /// refused, since the identity map would keep its capabilities inside the
+    /// namespace. A failure here is a `NotEnforced`: no program starts.
     fn private_proc() -> Result<(), String> {
         let fail = |what: &str| format!("a private /proc could not be set up: {what}");
         // SAFETY: plain syscalls; the helper is single-threaded here.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        if uid == 0 {
+            return Err(fail("refused for root, whose capabilities would be kept"));
+        }
+        // The parent's end stays open while it lives: the child sees the pipe
+        // hang up when the parent is gone, which `PR_SET_PDEATHSIG` alone
+        // cannot tell for a parent that died before the call.
+        let mut ends = [0 as libc::c_int; 2];
+        // SAFETY: `ends` has room for the two descriptors.
+        if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(fail("pipe"));
+        }
         let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID;
         // SAFETY: `unshare` takes only flags.
         if unsafe { libc::unshare(flags) } != 0 {
@@ -209,16 +229,44 @@ mod imp {
         match unsafe { libc::fork() } {
             -1 => Err(fail("fork")),
             0 => {
-                // SAFETY: both calls only take plain values.
-                unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+                // SAFETY: plain values and descriptors this process owns.
+                unsafe {
+                    libc::close(ends[1]);
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                }
+                if parent_is_gone(ends[0]) {
+                    // SAFETY: ends the child without running the parent's
+                    // exit handlers.
+                    unsafe { libc::_exit(super::EXEC_FAILED) };
+                }
+                // SAFETY: closes the descriptor this process owns.
+                unsafe { libc::close(ends[0]) };
                 mount_proc().map_err(|e| fail(&e))
             }
-            child => relay_exit(child),
+            child => {
+                // SAFETY: closes the descriptor this process owns.
+                unsafe { libc::close(ends[0]) };
+                relay_exit(child)
+            }
         }
     }
 
+    /// Whether the other end of `fd` hung up: the parent that held it is gone.
+    fn parent_is_gone(fd: libc::c_int) -> bool {
+        let mut poll = libc::pollfd {
+            fd,
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: one valid `pollfd` and a zero timeout.
+        let got = unsafe { libc::poll(&mut poll, 1, 0) };
+        got > 0 && poll.revents & libc::POLLHUP != 0
+    }
+
     /// Mounts a new `/proc` of this namespace, in a mount namespace nobody
-    /// shares.
+    /// shares. `subset=pid` (Linux 5.8) leaves out the host-wide files
+    /// (`/proc/sys`, `cmdline`, `modules`, `sysvipc`, `locks`, `cpuinfo`,
+    /// `meminfo`, `stat`): only the namespace's own processes remain.
     fn mount_proc() -> Result<(), String> {
         let none = std::ptr::null::<libc::c_char>();
         // SAFETY: the strings are NUL-terminated literals.
@@ -234,25 +282,67 @@ mod imp {
         if private != 0 {
             return Err(format!("mount: {}", std::io::Error::last_os_error()));
         }
-        // SAFETY: as above.
+        // SAFETY: as above; the data is a NUL-terminated literal.
         let proc = unsafe {
             libc::mount(
                 c"proc".as_ptr(),
                 c"/proc".as_ptr(),
                 c"proc".as_ptr(),
                 libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-                std::ptr::null(),
+                c"subset=pid".as_ptr().cast(),
             )
         };
         if proc != 0 {
-            return Err(format!("proc: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "proc (subset=pid needs Linux 5.8): {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }
 
+    /// The namespace's PID 1, for the signal handlers (0 until it exists).
+    static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    /// How long the program has to end on its own after a forwarded signal.
+    const GRACE_SECONDS: libc::c_uint = 2;
+
+    /// Passes a terminating signal on to the namespace's PID 1 and starts the
+    /// grace period. A PID 1 with no handler of its own drops a signal that
+    /// came from outside its namespace, which is why the period ends in a kill.
+    extern "C" fn forward(sig: libc::c_int) {
+        let child = CHILD.load(std::sync::atomic::Ordering::Relaxed);
+        if child > 0 {
+            // SAFETY: `kill` and `alarm` are async-signal-safe.
+            unsafe {
+                libc::kill(child, sig);
+                libc::alarm(GRACE_SECONDS);
+            }
+        }
+    }
+
+    /// The grace period is over: the program did not end, so it is killed.
+    extern "C" fn grace_over(_: libc::c_int) {
+        let child = CHILD.load(std::sync::atomic::Ordering::Relaxed);
+        if child > 0 {
+            // SAFETY: `kill` is async-signal-safe.
+            unsafe { libc::kill(child, libc::SIGKILL) };
+        }
+    }
+
     /// Waits for the namespace's PID 1 and ends as it ended: its exit code, or
-    /// the same signal. Never returns.
+    /// the same signal. Forwards SIGTERM, SIGINT and SIGHUP meanwhile. Never
+    /// returns.
     fn relay_exit(child: libc::pid_t) -> ! {
+        CHILD.store(child, std::sync::atomic::Ordering::Relaxed);
+        for (sig, handler) in [
+            (libc::SIGTERM, forward as extern "C" fn(libc::c_int)),
+            (libc::SIGINT, forward),
+            (libc::SIGHUP, forward),
+            (libc::SIGALRM, grace_over),
+        ] {
+            // SAFETY: the handlers only call async-signal-safe functions.
+            unsafe { libc::signal(sig, handler as libc::sighandler_t) };
+        }
         let mut status = 0;
         loop {
             // SAFETY: `status` is a valid int that outlives the call.

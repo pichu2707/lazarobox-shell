@@ -1048,6 +1048,30 @@ fn a_self_contained_python3_reads_its_stdlib_in_the_toolchain_jail() {
     );
 }
 
+/// The text the helper prints when it could not set up the private `/proc`
+/// (no user namespaces, or AppArmor's `apparmor_restrict_unprivileged_userns`).
+const PRIVATE_PROC_MARKER: &str = "a private /proc could not be set up";
+
+/// Whether this machine lets an unprivileged process make a PID namespace:
+/// a trivial private-proc job either runs or fails with the marker. Prints why
+/// when it skips.
+fn private_proc_available() -> bool {
+    if !jail_available() {
+        return false;
+    }
+    let out = run(&job("/bin/true", &[], |spec| spec.private_proc = true));
+    if out.status.success() {
+        return true;
+    }
+    assert!(
+        stderr(&out).contains(PRIVATE_PROC_MARKER),
+        "an unexpected failure: {}",
+        stderr(&out)
+    );
+    eprintln!("skipped: no private /proc here: {}", stderr(&out));
+    false
+}
+
 /// A python that lists the numeric folders of `/proc` and tries to read the
 /// environment of process `argv[1]` (a process of the host).
 const PROC_PROBE: &str = "import os,sys\nprint('PIDS',sorted(int(n) for n in os.listdir('/proc') if n.isdigit()))\ntry:\n open('/proc/%s/environ'%sys.argv[1]).read()\n print('READ')\nexcept OSError as e:\n print('ERR',e.errno)\n";
@@ -1062,6 +1086,9 @@ fn a_private_proc_shows_only_the_programs_own_processes_and_hides_the_hosts() {
         return;
     };
     let python = python.to_str().unwrap();
+    if !private_proc_available() {
+        return;
+    }
     let me = std::process::id().to_string();
     let with = |private: bool| {
         run(&job(python, &["-S", "-c", PROC_PROBE, &me], |spec| {
@@ -1078,10 +1105,6 @@ fn a_private_proc_shows_only_the_programs_own_processes_and_hides_the_hosts() {
         return;
     }
     let out = with(true);
-    if stderr(&out).contains("namespace") || stderr(&out).contains("EPERM") {
-        eprintln!("skipped: no user namespaces here: {}", stderr(&out));
-        return;
-    }
     let text = stdout(&out);
     assert!(text.starts_with("PIDS [1]"), "{text} {}", stderr(&out));
     assert!(
@@ -1092,22 +1115,18 @@ fn a_private_proc_shows_only_the_programs_own_processes_and_hides_the_hosts() {
 
 #[test]
 fn a_private_proc_keeps_the_exit_status_of_the_program() {
-    if !jail_available() {
+    if !private_proc_available() {
         return;
     }
     let out = run(&job("/bin/sh", &["-c", "exit 7"], |spec| {
         spec.private_proc = true;
     }));
-    if stderr(&out).contains("namespace") {
-        eprintln!("skipped: no user namespaces here");
-        return;
-    }
     assert_eq!(out.status.code(), Some(7), "{}", stderr(&out));
 }
 
 #[test]
 fn a_private_proc_ends_when_its_helper_is_killed() {
-    if !jail_available() {
+    if !private_proc_available() {
         return;
     }
     let sleeper = job("/bin/sleep", &["30"], |spec| spec.private_proc = true);
@@ -1158,4 +1177,147 @@ fn an_ephemeral_bind_allows_port_zero_and_refuses_a_chosen_port() {
         "{}",
         stderr(&out)
     );
+}
+
+#[test]
+fn a_private_proc_hides_the_host_wide_files_of_proc() {
+    if !private_proc_available() {
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let probe = "import os\nfor n in ('sys','cmdline','modules','sysvipc','locks','cpuinfo','meminfo','stat','self'):\n print(n, os.path.exists('/proc/'+n))\n";
+    let out = run(&job(python, &["-S", "-c", probe], |spec| {
+        spec.ro.push(PathBuf::from("/proc"));
+        spec.private_proc = true;
+    }));
+    assert_eq!(
+        stdout(&out).lines().collect::<Vec<_>>(),
+        [
+            "sys False",
+            "cmdline False",
+            "modules False",
+            "sysvipc False",
+            "locks False",
+            "cpuinfo False",
+            "meminfo False",
+            "stat False",
+            "self True"
+        ],
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_helper_that_cannot_make_the_namespace_refuses_with_exit_125_and_the_marker() {
+    if !jail_available() {
+        return;
+    }
+    // Root inside a fresh user namespace is the one case that must be refused
+    // on every machine: its capabilities would stay in the PID namespace.
+    let Ok(unshare) = Command::new("unshare")
+        .args(["-Ur", "true"])
+        .stderr(Stdio::null())
+        .status()
+    else {
+        eprintln!("skipped: unshare is not installed");
+        return;
+    };
+    if !unshare.success() {
+        eprintln!("skipped: no user namespaces here");
+        return;
+    }
+    let sleeper = job("/bin/true", &[], |spec| spec.private_proc = true);
+    let out = Command::new("unshare")
+        .args(["-Ur", env!("CARGO_BIN_EXE_lazarobox-shell")])
+        .args(sleeper.render())
+        .stdin(Stdio::null())
+        .output()
+        .expect("unshare starts");
+    assert_eq!(out.status.code(), Some(125), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(PRIVATE_PROC_MARKER),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("root"), "{}", stderr(&out));
+}
+
+#[test]
+fn an_ephemeral_bind_can_listen_after_binding_port_zero() {
+    if !jail_available() || probe_abi() < 4 {
+        eprintln!("skipped: no TCP rules here");
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let probe = "import socket\ns=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); print('LISTEN', s.getsockname()[1] > 0)\n";
+    let out = run(&job(python, &["-S", "-c", probe], |spec| {
+        spec.net_bind = NetBind::Ephemeral;
+    }));
+    assert_eq!(stdout(&out).trim(), "LISTEN True", "{}", stderr(&out));
+}
+
+/// Starts the helper on a python that traps SIGTERM (prints `TERM`, exits 0)
+/// or, with `trap` false, one that does not; sends SIGTERM to the helper.
+fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Duration)> {
+    let python = fs::canonicalize("/usr/bin/python3").ok()?;
+    let python = python.to_str().unwrap();
+    let body = if trap {
+        "import signal,sys,time\ndef h(*a):\n print('TERM',flush=True); sys.exit(0)\nsignal.signal(signal.SIGTERM,h)\nprint('READY',flush=True)\ntime.sleep(30)\n"
+    } else {
+        "import sys,time\nprint('READY',flush=True)\ntime.sleep(30)\n"
+    };
+    let spec = job(python, &["-S", "-c", body], |spec| spec.private_proc = true);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(spec.render())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the helper starts");
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+        &mut ready,
+    )
+    .ok();
+    let started = std::time::Instant::now();
+    // SAFETY: a plain signal to the helper this test just started.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let out = child.wait_with_output().unwrap();
+    Some((out.status.code(), stdout(&out), started.elapsed()))
+}
+
+#[test]
+fn a_sigterm_to_the_helper_reaches_the_program_inside_the_namespace() {
+    if !private_proc_available() {
+        return;
+    }
+    let Some((code, out, _)) = term_the_helper(true) else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("TERM"), "the handler did not run: {out}");
+}
+
+#[test]
+fn a_sigterm_the_program_ignores_ends_it_with_a_kill_after_a_short_grace() {
+    if !private_proc_available() {
+        return;
+    }
+    let Some((code, _, took)) = term_the_helper(false) else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    assert_ne!(code, Some(0));
+    assert!(took < std::time::Duration::from_secs(6), "{took:?}");
 }

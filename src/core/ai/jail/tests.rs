@@ -3247,3 +3247,28 @@ fn only_opencode_may_bind_an_ephemeral_port_and_only_on_linux() {
     let spec = jail_spec_for(Os::Macos, &home_opencode(), &id).unwrap();
     assert_eq!(spec.net_bind, NetBind::Closed);
 }
+
+#[test]
+fn only_an_ephemeral_bind_needs_the_tcp_abi() {
+    let spec = |net_bind| JailSpec {
+        net_bind,
+        ..JailSpec::default()
+    };
+    assert_eq!(spec(NetBind::Ephemeral).min_landlock_abi(), 4);
+    assert_eq!(spec(NetBind::Closed).min_landlock_abi(), MIN_ABI);
+    assert_eq!(spec(NetBind::Open).min_landlock_abi(), MIN_ABI);
+}
+
+#[test]
+fn a_private_proc_is_not_granted_the_host_wide_proc_files() {
+    let id = |path: &Path| Some(path.to_path_buf());
+    let spec = jail_spec_for(Os::Linux, &home_opencode(), &id).unwrap();
+    assert!(spec.private_proc);
+    for file in LINUX_RO_FILES {
+        assert!(!spec.ro_files.contains(&PathBuf::from(file)), "{file}");
+    }
+    let mut other = home_opencode();
+    other.cli = Cli::Codex;
+    let spec = jail_spec_for(Os::Linux, &other, &id).unwrap();
+    assert!(spec.ro_files.contains(&PathBuf::from("/proc/cpuinfo")));
+}

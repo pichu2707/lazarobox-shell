@@ -1436,7 +1436,9 @@ pub fn jail_spec_for(
     {
         push_unique(&mut spec.rw_except, packages);
     }
-    if os != Os::Macos {
+    // A private `/proc` holds only the processes of its namespace: the
+    // host-wide files are not there, and are not granted.
+    if os != Os::Macos && !spec.private_proc {
         spec.ro_files.extend(LINUX_RO_FILES.map(PathBuf::from));
     }
     spec.ro_files.extend(DEV_RO_FILES.map(PathBuf::from));
@@ -1536,7 +1538,21 @@ pub enum ExecFault {
     WritableExec { rx: PathBuf, rw: PathBuf },
 }
 
+/// The Landlock ABI that adds the TCP rules (Linux 6.7). Below it a bind rule
+/// is silently not enforced, so a spec that asks for one is refused instead.
+pub const NET_RULES_ABI: u32 = 4;
+
 impl JailSpec {
+    /// The lowest Landlock ABI this spec can be enforced on: the TCP rules of
+    /// an ephemeral bind need [`NET_RULES_ABI`]; the rest needs [`MIN_ABI`].
+    pub fn min_landlock_abi(&self) -> u32 {
+        if self.net_bind == NetBind::Ephemeral {
+            NET_RULES_ABI
+        } else {
+            MIN_ABI
+        }
+    }
+
     /// Every path the jailed program may execute from: `rx`, then the `rwx`
     /// root. No other class carries the execute right.
     pub fn exec_paths(&self) -> Vec<PathBuf> {
