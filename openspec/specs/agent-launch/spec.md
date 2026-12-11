@@ -9,7 +9,7 @@ Terms: "lazarobox chat" = the built-in chat pane (secret and PII masking, approv
 ## Requirements
 
 ### Requirement: The picker appears on every launch (S3, S4)
-`new agent` on a task (the action row, or the launch key on a task or agent) MUST open a picker every time and MUST NOT remember or default to an earlier choice. The picker MUST list the lazarobox chat first and then each terminal agent. A terminal agent MUST be listed as available only if its program is found on `PATH`; one that is not found MUST be listed as unavailable and choosing it MUST show a notice saying the program is not on `PATH` and launching nothing. `Up`/`Down` select (clamped), `Enter` chooses, `Esc` and `Ctrl+C` cancel with no change. A held `Enter` MUST choose once. Every other key MUST show a notice. The picker MUST NOT open for a task that does not exist, and MUST NOT open from an empty board (a notice says to create a task first).
+`new agent` on a task (the action row, or the launch key on a task or agent) MUST open a picker every time and MUST NOT remember or default to an earlier choice of agent. The picker MUST list the lazarobox chat first and then each terminal agent. A terminal agent MUST be listed as available only if its program is found on `PATH`; one that is not found MUST be listed as unavailable and choosing it MUST show a notice saying the program is not on `PATH` and launching nothing. `Up`/`Down` select (clamped), `Enter` chooses, `p` cycles the loadout choice when the chat is highlighted (see The picker's loadout choice), `Esc` and `Ctrl+C` cancel with no change. A held `Enter` MUST choose once. Every other key MUST show a notice. The picker MUST NOT open for a task that does not exist, and MUST NOT open from an empty board (a notice says to create a task first).
 
 #### Scenario: Picker every time [auto]
 - GIVEN a task launched twice, choosing the chat the first time
@@ -40,6 +40,44 @@ Terms: "lazarobox chat" = the built-in chat pane (secret and PII masking, approv
 - GIVEN `Enter` held as Presses every 50 ms
 - WHEN the first Press chose
 - THEN the following Presses launch nothing
+
+#### Scenario: p on a terminal agent [P4, unit]
+- GIVEN `claude` highlighted
+- WHEN `p` is pressed
+- THEN a notice says the loadout is not applied to terminal agents and nothing changes
+
+### Requirement: The picker's loadout choice (P4, P6)
+When the lazarobox chat is highlighted in the launch picker, `p` MUST cycle the loadout choice: `none`, the task's `saved` loadout (when it has one), then each named loadout of the user config, then back to `none`. The picker MUST show the choice and a read-only effective-set summary (see agent-loadouts) for it, for example `read, search · 1 connector · 2 files`. The summary and the not-applied notice MUST be cut with `…` before any other picker text and MUST NOT be dropped on small terminals. The choice is not remembered between launches (the picker still opens fresh every time); the default choice is the task's saved loadout, else `none`. A launch with a choice stores it in the task record (see Task-agent link). A named loadout missing from the config MUST refuse the launch (see agent-loadouts).
+
+#### Scenario: Cycle [P4, unit]
+- GIVEN a task with a saved loadout and named loadouts `a` and `b`
+- WHEN the picker opens and `p` is pressed four times
+- THEN the choice starts at `saved` and reads `a`, `b`, `none`, then `saved` again
+
+#### Scenario: No saved loadout [P4, unit]
+- GIVEN a task without one and no named loadouts
+- WHEN the picker opens and `p` is pressed
+- THEN the choice stays `none` and a notice says there is no other loadout
+
+#### Scenario: Summary shown [P4, snap]
+- GIVEN the choice `reviewer` (read, search, one connector)
+- WHEN the picker renders
+- THEN the summary shows the effective set of that choice
+
+#### Scenario: Small terminal keeps the notice [P4, snap]
+- GIVEN an 80x10 terminal and a terminal agent highlighted for a task with a loadout
+- WHEN the picker renders
+- THEN the not-applied notice is present (cut with `…` if needed) and nothing panics
+
+#### Scenario: Summary is cut first [P4, snap]
+- GIVEN a long summary in a narrow picker with the not-applied notice
+- WHEN rendered
+- THEN the summary is cut with `…` and the notice is intact or cut last
+
+#### Scenario: Reuse on relaunch [P4, unit]
+- GIVEN a task launched once with `reviewer`
+- WHEN a new agent is launched for it
+- THEN the picker offers `reviewer` as the saved choice but still opens every time and launches only after `Enter`
 
 ### Requirement: Launch in the task worktree (S3, S4)
 A launch MUST run in the task's worktree. If the task has none, the launch MUST first create it (with the disk warning, see task-worktrees) and MUST continue only after it exists; a declined or failed creation MUST launch nothing. A lazarobox chat MUST open through the normal chat open path with the worktree as its folder (so the folder probe and the jail apply), and a terminal agent MUST open as a terminal pane with the program, no secrets in its arguments, and the worktree as cwd. If the worktree folder is refused by the jail or is missing, a notice MUST say so and nothing launches; the launch MUST NOT fall back silently to the main checkout. On a successful launch the task MUST move to `doing` if it was `todo`; a task in `review` or `done` MUST keep its state. A failed launch MUST NOT change the task state. Task title and note MUST NOT be passed to the agent as arguments or environment by lazarobox.
@@ -131,17 +169,22 @@ When a task already has a live agent, launching another MUST ask a confirmation 
 - THEN the next Presses confirm nothing else
 
 ### Requirement: Task-agent link and what is stored (S3)
-The link from a task to its agents MUST be an in-memory map from task id to layer 1 agent keys (and, for terminal agents, their pane). Only the agent kind (`chat`, `claude`, `codex`, `gemini`, `opencode`) and the launch time MAY be stored per launch in the task record; no pane id, prompt, output, transcript, tool argument or path other than the task's own worktree MUST be stored. After a restart a task MUST show `no live agent`. When a linked pane closes the link MUST be dropped on the next rebuild. The board MUST read states from layer 1 (state and clock) and MUST NOT keep a second copy of chat state. A pane MUST belong to at most one task.
+The link from a task to its agents MUST be an in-memory map from task id to layer 1 agent keys (and, for terminal agents, their pane). Only the agent kind (`chat`, `claude`, `codex`, `gemini`, `opencode`), the launch time and, for a chat, the loadout reference (the name of a named loadout, or the task's inline names and caps; see agent-loadouts) MAY be stored per launch in the task record; no pane id, prompt, output, transcript, tool argument, secret, file content or path other than the task's own worktree and the loadout's repo-relative context paths MUST be stored. After a restart a task MUST show `no live agent`. When a linked pane closes the link MUST be dropped on the next rebuild. The board MUST read states from layer 1 (state and clock) and MUST NOT keep a second copy of chat state. A pane MUST belong to at most one task.
 
 #### Scenario: Link follows launch [auto]
 - GIVEN a chat launched for task 3
 - WHEN the board is built
 - THEN the chat agent shows under task 3 and has a tile
 
-#### Scenario: Only kind and time are stored [auto]
-- GIVEN an agent launched for a task
+#### Scenario: Kind, time and loadout reference are stored [P1, unit]
+- GIVEN a chat launched for a task with loadout `reviewer`
 - WHEN the store is read
-- THEN the launch record holds the kind and the time and nothing else about the agent
+- THEN the launch record holds the kind, the time and the reference `reviewer` and nothing else about the agent
+
+#### Scenario: Terminal launch stores no loadout [P4, unit]
+- GIVEN a terminal agent launched for a task with a loadout
+- WHEN the store is read
+- THEN the launch record holds the kind and the time only
 
 #### Scenario: Link dropped on close [auto]
 - GIVEN a linked pane that closes
@@ -170,3 +213,102 @@ Jump from the board follows the board's agent management rules (see task-board):
 - GIVEN a linked pane closed since the last redraw
 - WHEN `Enter` is pressed on its row
 - THEN a notice says the agent is gone and the board stays open
+
+### Requirement: Launching a blocked task needs a confirmation (D2)
+When the task is blocked (see task-dependencies, including `blocked · cycle`), launching an agent MUST ask a confirmation after the picker choice and before the disk warning, the second-agent confirmation, any worktree creation or any spawn. The text MUST name the blockers by id with their `(deleted)` or `(closed)` suffixes (ids only, never titles) and ask for `y`. Only an unmodified lowercase `y` confirms; any other key cancels with a notice and changes nothing. A held `y` MUST act once and never decide the confirmation by repeating. The confirmation MUST apply to the chat and to every terminal agent, and MUST NOT apply to a task that is not blocked. Confirming MUST only continue the normal launch; it MUST NOT change any edge or state beyond what a launch does.
+
+#### Scenario: Blocked launch asks [D2 · auto, app test]
+- GIVEN task 7 in `todo` waiting on 5 (`doing`) and the chat chosen in the picker
+- WHEN the choice is made
+- THEN a confirmation naming `#5` shows and no worktree, pane or state change happens yet
+
+#### Scenario: y continues the launch [D2 · auto, app test]
+- GIVEN the confirmation shown
+- WHEN `y` is pressed
+- THEN the normal launch continues (disk warning, worktree, chat) and task 7 becomes `doing`
+
+#### Scenario: Any other key cancels [D2 · auto, app test]
+- GIVEN the confirmation shown
+- WHEN `n`, `Y`, `Enter` and `Esc` are each pressed in separate runs
+- THEN each cancels with a notice and nothing launches, no worktree is created and the task stays `todo`
+
+#### Scenario: A held key never decides [D2 · auto, app test]
+- GIVEN `Enter` held as Presses every 50 ms that chose the picker entry, and then `y` held as Presses every 50 ms
+- WHEN the held `Enter` opened the confirmation and the held `y` follows
+- THEN the Enter repeats did not confirm, the first `y` Press confirmed and the next Presses confirm nothing else
+
+#### Scenario: Not blocked, no confirmation [D2 · auto, app test]
+- GIVEN a `todo` task whose blockers are all `done`, and a `doing` task with an unfinished blocker
+- WHEN an agent is chosen for each
+- THEN no blocked confirmation shows
+
+#### Scenario: Terminal agent too [D2 · auto, app test]
+- GIVEN a blocked task and `claude` available
+- WHEN `claude` is chosen
+- THEN the blocked confirmation shows before the no-masking notice flow continues
+
+#### Scenario: Order with the second-agent confirmation [D2 · auto, app test]
+- GIVEN a blocked task that already has a live agent
+- WHEN an agent is chosen
+- THEN the blocked confirmation comes first and the second-agent confirmation after it
+
+#### Scenario: Cycle counts as blocked [D2 · auto, app test]
+- GIVEN a task shown as `blocked · cycle`
+- WHEN an agent is chosen
+- THEN the blocked confirmation shows, naming the ids on the cycle
+
+#### Scenario: Confirmation holds no titles [D2 · auto, app test]
+- GIVEN a blocker titled `secret-token`
+- WHEN the confirmation is built
+- THEN its text does not contain `secret-token`
+
+### Requirement: A result handed to a terminal agent only prefills the input line (D4)
+For a terminal agent, the handoff key (see task-results) MUST only place the wrapped result text in the selected tile's input line. It MUST NOT write to the PTY, MUST NOT press Enter for the user, and the text MUST contain no line break, carriage return or control character, so nothing can run until the user presses Enter in input mode. Every handoff to a terminal agent MUST show the notice that lazarobox cannot mask what a terminal agent sends and that the result is in the input line, each time, never only the first time and never disabled. The handoff key acts on the board, where the line is closed, so it never meets text already in the line. The prefilled text MUST NOT be stored if it is not sent. The user's Enter then writes the line to the PTY as typing in the pane would (see task-board).
+
+#### Scenario: Prefill only [D4 · auto, app test]
+- GIVEN a terminal agent tile with an empty input line and a source result
+- WHEN the handoff key is pressed
+- THEN the input line holds the wrapped text, no WritePty is emitted and the cannot-mask notice shows
+
+#### Scenario: No line breaks [D4 · auto, unit]
+- GIVEN a result whose note and subjects held line breaks and control characters
+- WHEN the terminal text is built
+- THEN it is a single line with no `\n`, `\r` or control character
+
+#### Scenario: The user sends it [D4 · auto, app test]
+- GIVEN the prefilled line in input mode
+- WHEN the user presses Enter
+- THEN the line is written to that pane's PTY only, as typing would
+
+#### Scenario: Notice every time [D4 · auto, app test]
+- GIVEN two handoffs to terminal agents in one session
+- WHEN each is made
+- THEN the cannot-mask notice shows both times
+
+#### Scenario: Unsent prefill is not stored [D4 · auto, app test]
+- GIVEN a prefilled line left unsent and the board closed
+- WHEN the store and logs are read
+- THEN the text is in no file and no log
+
+#### Scenario: Tail and notice stay clean [D4 · auto, app test]
+- GIVEN a result holding `secret-token`
+- WHEN the handoff is made to a terminal tile
+- THEN no notice contains `secret-token`
+
+#### Scenario: Live check on a real terminal agent [D4 · manual]
+- GIVEN the real binary in an isolated home and a terminal agent tile
+- WHEN the handoff key is pressed
+- THEN the line is prefilled, nothing reaches the agent until Enter, and the notice shows
+
+### Requirement: Terminal agents get no task text at spawn (D4)
+A terminal agent MUST be started with no result text, no task title or note and no dependency data, in its arguments, environment, stdin or first write to its PTY. Results MUST reach a terminal agent only through the explicit prefill above. This holds with or without blockers and results on the task.
+
+#### Scenario: Spawn carries nothing [D4 · auto, app test]
+- GIVEN task 7 with a blocker that has a result, and `claude` chosen
+- WHEN the agent spawns
+- THEN its arguments and environment hold no result, title, note or blocker text and no bytes are written to the PTY at spawn
+
+#### Scenario: Unblocking writes nothing [D4 · auto, app test]
+- GIVEN a live terminal agent on task 7 and its blocker 5 marked done
+- WHEN 7 is unblocked
+- THEN no WritePty is emitted

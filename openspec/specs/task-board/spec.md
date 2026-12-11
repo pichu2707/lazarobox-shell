@@ -9,7 +9,7 @@ Terms: "task" = one unit of work that owns at most one worktree and branch. "Boa
 ## Requirements
 
 ### Requirement: Task model and states (S1)
-A task MUST have: a stable `id` (not a `PaneId`, never reused inside a repo), `title` (1-80 characters after trim), optional `note` (at most 1,000 characters), `state`, optional `branch`, `worktree`, `base` and `pr`, and `created` and `updated` instants. The state MUST be one of `todo`, `doing`, `review`, `done`. A new task MUST start in `todo`. `doing` MUST be set when the first agent launches successfully (see agent-launch), `review` when an open PR for the branch is found and `done` when its PR merges (see task-worktrees) or by a manual move. Every manual move between any two states MUST be allowed. A manual move MUST NOT delete, create or change a worktree by itself. The model and its transitions are pure and need no IO. Empty titles and titles over 80 characters MUST be refused with a notice; the task is not created.
+A task MUST have: a stable `id` (not a `PaneId`, never reused inside a repo), `title` (1-80 characters after trim), optional `note` (at most 1,000 characters), `state`, optional `branch`, `worktree`, `base` and `pr`, `blocked_by` (a set of task ids, empty by default, see task-dependencies), an optional `result` (see task-results), an optional `loadout` (names and caps only, see agent-loadouts; never a secret or file content), and `created` and `updated` instants. The state MUST be one of `todo`, `doing`, `review`, `done`; "blocked" is derived and is never a state. A new task MUST start in `todo` with no blockers and no result. `doing` MUST be set when the first agent launches successfully (see agent-launch), `review` when an open PR for the branch is found and `done` when its PR merges (see task-worktrees) or by a manual move. Every manual move between any two states MUST be allowed, including for a blocked task. A manual move MUST NOT delete, create or change a worktree by itself. The model and its transitions are pure and need no IO. Empty titles and titles over 80 characters MUST be refused with a notice; the task is not created.
 
 #### Scenario: New task starts in todo [auto]
 - GIVEN an empty board
@@ -35,6 +35,21 @@ A task MUST have: a stable `id` (not a `PaneId`, never reused inside a repo), `t
 - GIVEN a task with a worktree
 - WHEN it is moved to `done` by hand
 - THEN the worktree and the branch are untouched (the cleanup offer is a separate step, see task-worktrees)
+
+#### Scenario: New task has no blockers or result [D1 · auto, unit]
+- GIVEN an empty board
+- WHEN a task is created
+- THEN `blocked_by` is empty, there is no result and the task is not blocked
+
+#### Scenario: A blocked task can still be moved [D2 · auto, app test]
+- GIVEN a blocked `todo` task
+- WHEN it is moved to `doing` by hand
+- THEN the move succeeds, no confirmation shows and the task is no longer blocked
+
+#### Scenario: Loadout survives a move and a rename [P1, unit]
+- GIVEN a task with a loadout
+- WHEN it is renamed and moved to `review`
+- THEN the loadout is unchanged
 
 ### Requirement: Opening the board (S1)
 The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. `Esc` and `Ctrl+C` in navigation mode MUST close the board and return to TERMINAL with the previous focus unchanged. No key reaches a PTY or a composer while the board is open, except the text typed in input mode, which goes only to the selected tile's agent.
@@ -70,7 +85,7 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - THEN a notice says tasks need a git repo and the board does not open
 
 ### Requirement: Task column (S1, S3)
-The left column MUST list the tasks, each with its id, title and state, and under each task the agents linked to it (S3), each with its kind, its live state and its elapsed time in that state, plus a `new agent` action row for the task. Tasks MUST be ordered by state (`doing`, `review`, `todo`, `done`), then by `updated` descending, then by id, so the order never depends on redraw timing. A task with a worktree MUST show a worktree mark; a task whose worktree is not yet created MUST NOT show it. A task with no live agent MUST say so (`no live agent`). Column text MUST be sanitized text. When the column does not fit, the title MUST be cut first with `…`, then the agent rows; the id, the state and the `new agent` action MUST stay. `Up` and `Down` MUST move the selection over tasks, agent rows and the `new agent` rows, stop at both ends (no wrap), and `j`/`k` MAY act the same. Selecting an agent row MUST select its tile in the grid, and selecting a tile MUST select its row.
+The left column MUST list the tasks, each with its id, title and state, and under each task the agents linked to it (S3), each with its kind, its live state and its elapsed time in that state, plus a `new agent` action row for the task. Tasks MUST be ordered by state (`doing`, `review`, `todo`, `done`), then by `updated` descending, then by id, so the order never depends on redraw timing. A task with a worktree MUST show a worktree mark; a task whose worktree is not yet created MUST NOT show it. A task with no live agent MUST say so (`no live agent`). A blocked task MUST show a waiting line, `waiting on #5, #7`, listing only the blockers that are not `done`, by id ascending; a blocker that no longer exists MUST read `#5 (deleted)` and a blocker whose PR was found closed unmerged `#5 (closed)`; a task on or behind a cycle MUST show `blocked · cycle` instead. A task that is not blocked MUST show no waiting line. Column text MUST be sanitized text. When the column does not fit, the title MUST be cut first with `…`, then the waiting list (cut with `…`, keeping `waiting on`), then the agent rows; the id, the state and the `new agent` action MUST stay. `Up` and `Down` MUST move the selection over tasks, agent rows and the `new agent` rows, stop at both ends (no wrap), and `j`/`k` MAY act the same. Selecting an agent row MUST select its tile in the grid, and selecting a tile MUST select its row.
 
 #### Scenario: Order by state [auto]
 - GIVEN tasks in `todo`, `done`, `doing` and `review`
@@ -101,6 +116,36 @@ The left column MUST list the tasks, each with its id, title and state, and unde
 - GIVEN a column agent row selected
 - WHEN the board is rendered
 - THEN the tile of that agent is the highlighted one, on the page that holds it
+
+#### Scenario: Waiting line [D2 · auto, insta]
+- GIVEN task 9 in `todo` waiting on 5 (`doing`) and 7 (`review`)
+- WHEN the column is rendered
+- THEN task 9 shows `waiting on #5, #7`
+
+#### Scenario: Done blockers are not listed [D2 · auto, unit]
+- GIVEN task 9 waiting on 5 (`done`) and 7 (`todo`)
+- WHEN the waiting line is built
+- THEN it reads `waiting on #7`
+
+#### Scenario: Deleted and closed suffixes [D2 · auto, insta]
+- GIVEN task 9 waiting on a deleted task 5 and on 7 whose PR closed unmerged
+- WHEN the column is rendered
+- THEN it reads `waiting on #5 (deleted), #7 (closed)`
+
+#### Scenario: Cycle wording [D2 · auto, insta]
+- GIVEN tasks 1 and 2 waiting on each other
+- WHEN the column is rendered
+- THEN both show `blocked · cycle` and no `waiting on`
+
+#### Scenario: Unblocked task has no line [D2 · auto, unit]
+- GIVEN a `todo` task whose blockers are all `done`, and a `doing` task with an unfinished blocker
+- WHEN the column is built
+- THEN neither shows a waiting line
+
+#### Scenario: Waiting line at 80 columns [D2 · auto, insta]
+- GIVEN a task waiting on twelve blockers in an 80x24 terminal
+- WHEN rendered
+- THEN no line is wider than 80 columns, the waiting line is cut with `…` and the id, state and `new agent` row are intact
 
 ### Requirement: Agent tiles (S1, S3)
 The grid MUST hold one tile per agent linked to a task that is live or has ended since the board opened, and nothing else. Agents not linked to a task MUST NOT have a tile. A tile MUST show: the agent title and its task (id and title), a state chip, the live tail of its output and an input line. The chip MUST be one of `running`, `waiting`, `done`, `failed`, `cancelled`. Chat agents map from layer 1 (`working` is `running`, `waiting` is `waiting`, `idle` after a finished turn is `done`, `failed`, `cancelled` as is); a terminal agent that is alive is `running` and one that exited is `done` (exit code 0) or `failed` (any other code). The tail MUST be the last lines of the text the agent's own pane already shows, sanitized (control characters and escape sequences removed), capped in lines and in width, wrapped or cut with `…`. For a chat agent that text is the already masked transcript text; for a terminal agent it is the screen text, which lazarobox cannot mask (see agent-launch). The grid shows tails of every chat in every tab, the same content the chat view shows: nothing masked in the chat is unmasked in a tile. A worker tile has no transcript tail and shows its status line (state and elapsed or ended time, as the agents panel does). Tiles MUST share the whole grid area evenly, with the columns and rows chosen for the number of tiles on the page and never below the minimum tile size. The tail MUST NOT be stored, MUST NOT be logged and MUST NOT appear in any notice or alert. Tail refresh MUST NOT start a request, steal focus or touch chat state. Tiles MUST be ordered `waiting` first, then `running`, then the rest, stable inside a group (task id, then launch time).
@@ -192,7 +237,7 @@ The footer MUST show the totals: tasks, agents and live agents (for example `3 t
 - THEN the line is at most 80 columns and the totals are intact
 
 ### Requirement: Create, rename, move and delete (S1)
-From the board, the keys MUST create a task (prompting for a title), rename the selected task, move it to a state (a small chooser of the four states) and delete it. Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.
+From the board, the keys MUST create a task (prompting for a title), rename the selected task, move it to a state (a small chooser of the four states) and delete it, and, with `b`, open the dependency picker (see task-dependencies). Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. When tasks wait on the task being deleted, the confirmation MUST say how many (`2 tasks wait on it and stay blocked`); they stay blocked and show `waiting on #N (deleted)` until the edge is removed with `b`. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.
 
 #### Scenario: Create [auto]
 - GIVEN the board in navigation mode
@@ -228,6 +273,21 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 - GIVEN a task with a live chat agent and no worktree
 - WHEN delete is confirmed
 - THEN the confirmation said an agent is live, the task is gone and the chat pane is still open
+
+#### Scenario: Delete confirmation names the waiting tasks [D2 · auto, app test]
+- GIVEN task 5 with tasks 6 and 7 waiting on it
+- WHEN delete is pressed on 5
+- THEN the confirmation says `2 tasks wait on it and stay blocked`
+
+#### Scenario: Dependents survive the delete [D2 · auto, app test]
+- GIVEN the same confirmation answered with `y`
+- WHEN the column is built
+- THEN 6 and 7 show `waiting on #5 (deleted)` and are still blocked
+
+#### Scenario: Key `b` opens the picker [D2 · auto, app test]
+- GIVEN a selected task
+- WHEN `b` is pressed
+- THEN the dependency picker opens for that task
 
 ### Requirement: Supervise screen look (S3c)
 
@@ -390,6 +450,44 @@ The board MUST NOT write to GitHub: no issue, project or PR is created, edited o
 - GIVEN every command the board can run
 - WHEN the command list is inspected
 - THEN no `git push`, `gh pr create`, `gh issue` write or `gh api` with a write method is among them
+
+### Requirement: Loadout chip on the tile (P4)
+A chat agent tile of a task with a loadout MUST show a short chip: `ro` (no write, exec or git-write family), `rw` (write family in), `+N mcp` (N connectors named), `ctx N` (N context files) and `no loadout` when none; chips combine and are cut with `…` before the state chip, title or status row. A terminal agent tile MUST show `loadout not applied` instead. The chip MUST be derived from the effective set of the current turn, not from the saved loadout, so a menu change shows. The chip MUST NOT hold task text, paths or secrets. An effective-set view (see agent-loadouts) MUST open from the board with the key `l` on the selected chat tile or agent row. `l` MUST NOT collide with another board key (task-deps owns `b`, `v`, `h`, `u`, `e`).
+
+#### Scenario: Read-only chip [P4, snap]
+- GIVEN a chat tile whose effective set holds no write family
+- WHEN the board renders
+- THEN the chip reads `ro`
+
+#### Scenario: Combined chip [P4, snap]
+- GIVEN an effective set with write, two connectors and three context files
+- WHEN rendered
+- THEN the chip reads `rw`, `+2 mcp` and `ctx 3`
+
+#### Scenario: No loadout [P4, snap]
+- GIVEN a chat tile of a task with no loadout
+- WHEN rendered
+- THEN the chip reads `no loadout`
+
+#### Scenario: Chip follows the menu [P4, unit]
+- GIVEN a tile showing `rw` and the menu `write` turned off
+- WHEN the board is rebuilt
+- THEN the chip reads `ro`
+
+#### Scenario: Terminal tile [P4, snap]
+- GIVEN a terminal agent tile
+- WHEN rendered
+- THEN it shows `loadout not applied` and no other chip
+
+#### Scenario: 80 columns [P4, snap]
+- GIVEN a tile with a long chip in an 80x24 terminal
+- WHEN rendered
+- THEN no line is wider than 80 columns and the state chip is intact
+
+#### Scenario: Open the view from a tile [P4, unit]
+- GIVEN a selected chat tile
+- WHEN `l` is pressed
+- THEN the effective-set view opens, and on an unbound row a notice shows
 
 ### Requirement: No new config
 The board MUST add no config key. The task store is the only new stored data (see project-memory-store).
