@@ -738,6 +738,7 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
+            TaskGitReply::Facts { .. } => Vec::new(),
             TaskGitReply::Cleaned {
                 seq,
                 id,

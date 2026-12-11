@@ -22,10 +22,11 @@ use crate::core::{
         TaskId,
         cleanup::{self, Clean, Done, Facts, Running, Tree, exe_under},
         launch::{
-            self, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, refname_ok,
-            validate, worktree_path,
+            self, FactsOutcome, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name,
+            refname_ok, validate, worktree_path,
         },
         merge::{self, Found, Pr},
+        result::{self, ResultFacts},
     },
 };
 
@@ -33,11 +34,14 @@ use crate::core::{
 /// tree answers `at least`.
 const SIZE_CAP: Duration = Duration::from_secs(5);
 
+/// The most bytes of one fact read kept; the rest is dropped.
+const FACTS_OUT: u64 = 4 << 20;
+
 /// The longest `gh` may take to answer for one branch.
 const GH_LIMIT: Duration = Duration::from_secs(20);
 
 /// The git variables that would send git to another repo than `-C` names.
-const GIT_ENV: [&str; 10] = [
+const GIT_ENV: [&str; 12] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -48,7 +52,14 @@ const GIT_ENV: [&str; 10] = [
     "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     "GIT_PREFIX",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
 ];
+
+/// What the fact reads cut off besides [`GIT_ENV`]: settings given through the
+/// environment (a signature program, an external diff). Other git calls keep
+/// them, as they are the user's.
+const FACTS_ENV: [&str; 2] = ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
 /// The runtime's handle on the git work.
 pub struct TaskGit {
     replies: tokio::sync::mpsc::Sender<TaskGitReply>,
@@ -148,6 +159,7 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
+        TaskGitCmd::Facts { seq, .. } => *seq,
         TaskGitCmd::Agents => 0,
     }
 }
@@ -164,6 +176,10 @@ struct Git {
     prog: OsString,
     query: Duration,
     add: Duration,
+    /// The limit of one fact read.
+    facts: Duration,
+    /// The limit of all the reads of one `Facts` command together.
+    facts_total: Duration,
     path: OsString,
     /// Where the running programs are listed.
     proc: PathBuf,
@@ -175,6 +191,8 @@ impl Default for Git {
             prog: OsString::from("git"),
             query: Duration::from_secs(10),
             add: Duration::from_secs(120),
+            facts: Duration::from_secs(30),
+            facts_total: Duration::from_secs(60),
             path: OsString::new(),
             proc: PathBuf::from("/proc"),
         }
@@ -208,6 +226,20 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                     .map(|p| (p.id, found_for(git, &repo, &mut gh, p)))
                     .collect();
                 TaskGitReply::Merged { seq, found }
+            }
+            Err(reason) => failed(seq, &reason),
+        },
+        TaskGitCmd::Facts { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
+            Ok(repo) => {
+                // One deadline for every read of the command: what is not
+                // read by then is late.
+                let end = Instant::now() + git.facts_total;
+                TaskGitReply::Facts {
+                    seq,
+                    found: (probes.iter())
+                        .map(|p| (p.id, facts_for(git, &repo, p, end)))
+                        .collect(),
+                }
             }
             Err(reason) => failed(seq, &reason),
         },
@@ -289,16 +321,30 @@ fn dir_size(path: &Path, end: Instant) -> Size {
 }
 
 /// The text of `pipe`, read on its own thread so a full pipe never stops git.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+/// With `cap`, the bytes past it are read and dropped, and the answer says
+/// there were some.
+fn drain(
+    pipe: Option<impl Read + Send + 'static>,
+    cap: Option<u64>,
+) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
+        let (mut bytes, mut capped) = (Vec::new(), false);
         if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+            let _ = (&mut pipe)
+                .take(cap.unwrap_or(u64::MAX))
+                .read_to_end(&mut bytes);
+            capped = std::io::copy(&mut pipe, &mut std::io::sink()).is_ok_and(|n| n > 0);
         }
-        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+        let _ = tx.send((String::from_utf8_lossy(&bytes).into_owned(), capped));
     });
     rx
+}
+
+/// What a command printed, and whether the cap cut it.
+struct Out {
+    text: String,
+    capped: bool,
 }
 
 /// The line of `text` that says why git failed (`fatal:` or `error:`, else the
@@ -333,7 +379,29 @@ impl Git {
         let slow =
             args.starts_with(&["worktree", "add"]) || args.starts_with(&["worktree", "remove"]);
         let limit = [self.query, self.add][usize::from(slow)];
-        finish(self.command(dir, args), limit)
+        finish(self.command(dir, args), limit, None).map(|out| out.text)
+    }
+
+    /// The command of a fact read: also cut off from the settings the
+    /// environment gives git.
+    fn read_command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = self.command(dir, args);
+        for var in FACTS_ENV {
+            cmd.env_remove(var);
+        }
+        cmd
+    }
+
+    /// Like [`Git::run`] for the fact reads: at most the time of one read and
+    /// not past `end` (`Late` once it has passed), and at most [`FACTS_OUT`]
+    /// bytes of output.
+    fn read(&self, dir: &Path, args: &[&str], end: Instant) -> Result<Out, Fail> {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Fail::Late(0));
+        }
+        let limit = self.facts.min(left);
+        finish(self.read_command(dir, args), limit, Some(FACTS_OUT))
     }
 
     /// Like [`Git::run`], with the line of the git that is missing.
@@ -349,12 +417,15 @@ impl Git {
 
 /// Runs `cmd` to its end within `limit`: its output, or why it failed. A
 /// program that outlives its limit is killed.
-fn finish(mut cmd: Command, limit: Duration) -> Result<String, Fail> {
+fn finish(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fail> {
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Fail::Missing,
         _ => Fail::Git(first_line(&e.to_string())),
     })?;
-    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let (out, err) = (
+        drain(child.stdout.take(), cap),
+        drain(child.stderr.take(), None),
+    );
     let end = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -368,11 +439,15 @@ fn finish(mut cmd: Command, limit: Duration) -> Result<String, Fail> {
             Err(e) => return Err(Fail::Git(first_line(&e.to_string()))),
         }
     };
-    let read = |rx: mpsc::Receiver<String>| rx.recv_timeout(Duration::from_secs(1));
+    let read = |rx: mpsc::Receiver<(String, bool)>| rx.recv_timeout(Duration::from_secs(1));
     if !status.success() {
-        return Err(Fail::Git(first_line(&read(err).unwrap_or_default())));
+        return Err(Fail::Git(first_line(&read(err).unwrap_or_default().0)));
     }
-    Ok(read(out).unwrap_or_default().trim().to_owned())
+    let (text, capped) = read(out).unwrap_or_default();
+    Ok(Out {
+        text: text.trim().to_owned(),
+        capped,
+    })
 }
 
 /// What the merge check finds for one task: `gh`'s answer, or, when `gh` is
@@ -408,6 +483,183 @@ fn found_for(git: &Git, repo: &Path, gh: &mut Option<PathBuf>, probe: &Probe) ->
     }
 }
 
+/// The git verbs a fact read runs: all read-only.
+pub(crate) const FACTS_VERBS: [&str; 4] = ["rev-parse", "merge-base", "log", "rev-list"];
+
+/// `verb rest...` with the settings that keep a repo's config, hooks and
+/// pager out of the read: no fsmonitor, signature check or external diff. The
+/// verbs take no optional lock (none touches the index), so there is no flag
+/// for it.
+fn facts_argv(verb: &str, rest: &[&str]) -> Vec<String> {
+    debug_assert!(FACTS_VERBS.contains(&verb));
+    let settings = [
+        "core.fsmonitor=false",
+        "core.pager=cat",
+        "diff.external=",
+        "gpg.program=false",
+        "log.showSignature=false",
+        "diff.renames=false",
+    ];
+    let mut argv = Vec::new();
+    for setting in settings {
+        argv.extend(["-c".to_owned(), setting.to_owned()]);
+    }
+    argv.push(verb.to_owned());
+    argv.extend(rest.iter().map(|a| (*a).to_owned()));
+    argv
+}
+
+/// Runs a fact read before `end`; `Late` and `Unread` say why it gave nothing.
+fn facts_ask(
+    git: &Git,
+    repo: &Path,
+    verb: &str,
+    rest: &[&str],
+    end: Instant,
+) -> Result<Out, FactsOutcome> {
+    let argv = facts_argv(verb, rest);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    git.read(repo, &argv, end).map_err(|e| match e {
+        Fail::Late(_) => FactsOutcome::Late,
+        _ => FactsOutcome::Unread,
+    })
+}
+
+/// Whether `a` is an ancestor of `b` (exit 1 prints nothing and means no).
+fn facts_ancestor(
+    git: &Git,
+    repo: &Path,
+    (a, b): (&str, &str),
+    end: Instant,
+) -> Result<bool, FactsOutcome> {
+    let argv = facts_argv("merge-base", &["--is-ancestor", a, b]);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match git.read(repo, &argv, end) {
+        Ok(_) => Ok(true),
+        Err(Fail::Git(line)) if line.is_empty() => Ok(false),
+        Err(Fail::Late(_)) => Err(FactsOutcome::Late),
+        Err(_) => Err(FactsOutcome::Unread),
+    }
+}
+
+/// What the branch changed: since the commit the task started at while that
+/// is still where the branch left its base (or the branch is merged), else
+/// since the merge base with the base, so a rebase or a merge of the base
+/// into the branch leaves the base's own commits out. Read-only; never
+/// fetches or writes. A branch, start or base git cannot take reads nothing,
+/// and so does a merged branch whose range is empty (its previous facts are
+/// worth more). Every read ends by `end`.
+fn facts_for(git: &Git, repo: &Path, probe: &Probe, end: Instant) -> FactsOutcome {
+    match facts_range(git, repo, probe, end) {
+        Ok(facts) => FactsOutcome::Read(facts),
+        Err(outcome) => outcome,
+    }
+}
+
+/// What every log of a fact read leaves out: signatures, notes, colour, an
+/// external diff, a text filter. Only the first-parent line of the branch is
+/// read and merge commits are not counted, so what a branch took from its base
+/// with a merge is never the task's work.
+const LOG_FLAGS: [&str; 8] = [
+    "--no-color",
+    "--no-show-signature",
+    "--no-notes",
+    "--no-decorate",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--first-parent",
+    "--no-merges",
+];
+
+/// `out` whole: when the cap cut it, the entry cut with it (after the last
+/// `sep`) is dropped.
+fn whole(out: Out, sep: char) -> String {
+    if !out.capped {
+        return out.text;
+    }
+    let head = out.text.rsplit_once(sep).map(|(head, _)| head);
+    head.map_or_else(String::new, |head| format!("{head}{sep}"))
+}
+
+fn facts_range(
+    git: &Git,
+    repo: &Path,
+    probe: &Probe,
+    end: Instant,
+) -> Result<ResultFacts, FactsOutcome> {
+    if !refname_ok(&probe.branch) {
+        return Err(FactsOutcome::Unread);
+    }
+    let ask = |verb: &str, rest: &[&str]| facts_ask(git, repo, verb, rest, end);
+    let ancestor = |a: &str, b: &str| facts_ancestor(git, repo, (a, b), end);
+    let branch = format!("refs/heads/{}", probe.branch);
+    let tip = ask("rev-parse", &["--verify", "-q", &branch])?.text;
+    let id = |s: &&str| [40, 64].contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let start = probe.start.as_deref().filter(id);
+    let base = probe.base.as_deref().filter(|b| refname_ok(b));
+    // A base that has no fork point with the branch (gone, or unrelated)
+    // leaves the start to stand alone; a git that is too slow does not.
+    let fork = match base.map(|base| ask("merge-base", &[base, &tip])) {
+        Some(Ok(out)) => Some(out.text),
+        Some(Err(FactsOutcome::Late)) => return Err(FactsOutcome::Late),
+        Some(Err(_)) | None => None,
+    };
+    let from = match (start, fork) {
+        (Some(s), fork) if ancestor(s, &tip)? => {
+            let kept = fork.as_deref().is_none_or(|f| f == s);
+            let merged = match base {
+                Some(b) if !kept => ancestor(&tip, b)?,
+                _ => false,
+            };
+            if kept || merged {
+                s.to_owned()
+            } else {
+                fork.unwrap_or_else(|| s.to_owned())
+            }
+        }
+        (_, Some(fork)) => fork,
+        _ => return Err(FactsOutcome::Unread),
+    };
+    if let (true, Some(b)) = (from == tip, base) {
+        // Nothing past the start of a branch the base already holds says
+        // nothing about the task: keep what was read before. A branch that
+        // is the base itself has no work yet, and reads empty.
+        let base_tip = match ask("rev-parse", &["--verify", "-q", b]) {
+            Ok(out) => Some(out.text),
+            Err(FactsOutcome::Late) => return Err(FactsOutcome::Late),
+            Err(_) => None,
+        };
+        if base_tip.is_some_and(|t| t != tip) && ancestor(&tip, b)? {
+            return Err(FactsOutcome::Unread);
+        }
+    }
+    let range = format!("{from}..{tip}");
+    let names = [
+        &LOG_FLAGS[..],
+        &["--no-renames", "--name-only", "-z", "--format="],
+    ]
+    .concat();
+    let names = ask("log", &[&names[..], &[&range, "--"]].concat())?;
+    let saturated = names.capped;
+    let names = whole(names, '\0');
+    let subjects = [&LOG_FLAGS[..], &["--format=%s", "-n", "20"]].concat();
+    let subjects = whole(
+        ask("log", &[&subjects[..], &[&range, "--"]].concat())?,
+        '\n',
+    );
+    let count = ask(
+        "rev-list",
+        &["--first-parent", "--no-merges", "--count", &range, "--"],
+    )?;
+    let count = count.text.parse().map_err(|_| FactsOutcome::Unread)?;
+    let mut facts = result::facts_of(&names, &subjects, count);
+    if saturated {
+        // The names past the cap were never read: the total is a floor.
+        facts.files_total = result::TOTAL_MAX;
+    }
+    Ok(facts)
+}
+
 /// The pull request `gh` lists for the branch, `None` when `gh` fails or
 /// answers something else. Never asks a question or writes.
 fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
@@ -430,7 +682,7 @@ fn gh_text(gh: &Path, repo: &Path, args: &[String]) -> Option<String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    finish(cmd, GH_LIMIT).ok()
+    finish(cmd, GH_LIMIT, None).ok().map(|out| out.text)
 }
 
 /// Whether `path` is a worktree of `repo` on `branch` already.
@@ -712,7 +964,7 @@ pub(crate) mod tests {
     use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
-    use crate::core::tasks::merge::PrState;
+    use crate::core::tasks::{merge::PrState, result::ResultFacts};
 
     /// A repo `app` with one commit, in a folder that is not under `/tmp`.
     fn rig() -> (tempfile::TempDir, PathBuf) {
@@ -910,6 +1162,573 @@ pub(crate) mod tests {
         );
         assert_eq!(run(&repo, &["for-each-ref"]), before);
         assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+    }
+
+    /// Commits `files` (name, text) on the current branch of `repo`.
+    fn commit_files(repo: &Path, files: &[(&str, &str)], subject: &str) {
+        for (name, text) in files {
+            fs::write(repo.join(name), text).unwrap();
+        }
+        run(repo, &["add", "-A"]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(repo, &[&commit[..], &["-m", subject]].concat());
+    }
+
+    /// `task/7-x` with two commits (`a.rs`, then `b.rs`) merged into `main`
+    /// with a merge commit, and the commit it started at.
+    fn facts_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("a.rs", "1")], "first");
+        commit_files(&repo, &[("b.rs", "2")], "second");
+        run(&repo, &["checkout", "-q", "main"]);
+        let merge = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(
+            &repo,
+            &[
+                &merge[..],
+                &["merge", "-q", "--no-ff", "-m", "m", "task/7-x"],
+            ]
+            .concat(),
+        );
+        (dir, repo, start)
+    }
+
+    fn outcomes(git: &Git, repo: &Path, probes: Vec<Probe>) -> Vec<(TaskId, FactsOutcome)> {
+        let cmd = TaskGitCmd::Facts {
+            seq: 4,
+            cwd: repo.to_string_lossy().into_owned(),
+            probes,
+        };
+        match handle(git, cmd) {
+            TaskGitReply::Facts { seq: 4, found } => found,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What was read, `None` for anything unread.
+    fn facts(git: &Git, repo: &Path, probes: Vec<Probe>) -> Vec<(TaskId, Option<ResultFacts>)> {
+        let read = |o| match o {
+            FactsOutcome::Read(f) => Some(f),
+            _ => None,
+        };
+        let all = outcomes(git, repo, probes);
+        all.into_iter().map(|(id, o)| (id, read(o))).collect()
+    }
+
+    const IDENT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@t"];
+
+    fn git_as_t(repo: &Path, args: &[&str]) -> String {
+        run(repo, &[&IDENT[..], args].concat())
+    }
+
+    /// A repo whose `main` moved on (`m.rs`) after `task/7-x` forked at the
+    /// start commit and committed `w.rs`; returns the start commit.
+    fn forked_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("w.rs", "1")], "w1");
+        run(&repo, &["checkout", "-q", "main"]);
+        commit_files(&repo, &[("m.rs", "1")], "m1");
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        (dir, repo, start)
+    }
+
+    #[test]
+    fn facts_start_tip_after_merge_commit() {
+        let (_dir, repo, start) = facts_rig();
+        let found = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = found[0].1.clone().unwrap();
+        assert_eq!(got.files, ["a.rs", "b.rs"]);
+        assert_eq!(got.commits, ["second", "first"]);
+        assert_eq!((got.files_total, got.commits_total), (2, 2));
+    }
+
+    #[test]
+    fn facts_base_fallback_no_start() {
+        let (_dir, repo, _start) = facts_rig();
+        run(&repo, &["reset", "-q", "--hard", "HEAD^"]);
+        let mut p = probe("task/7-x", "");
+        p.start = None;
+        let got = facts(&Git::default(), &repo, vec![p]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["a.rs", "b.rs"]);
+        assert_eq!(got.commits, ["second", "first"]);
+    }
+
+    #[test]
+    fn facts_caps() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        for n in 0..25 {
+            let names: Vec<String> = (0..2).map(|k| format!("f{n}-{k}.rs")).collect();
+            let files: Vec<(&str, &str)> = names.iter().map(|f| (f.as_str(), "x")).collect();
+            commit_files(
+                &repo,
+                &files[..if n < 22 { 2 } else { 1 }],
+                &format!("c{n}"),
+            );
+        }
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!((got.files.len(), got.files_total), (40, 47));
+        assert_eq!((got.commits.len(), got.commits_total), (20, 25));
+        assert_eq!(got.commits[0], "c24");
+    }
+
+    #[test]
+    fn facts_name_with_a_newline_is_one_entry() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("a\nb.rs", "x")], "odd");
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1.clone().unwrap().files, ["a b.rs"]);
+    }
+
+    #[test]
+    fn facts_hostile_branch_runs_nothing() {
+        let (dir, repo, start) = facts_rig();
+        let marker = dir.path().join("pwned");
+        let hostile = format!("task/$(touch {})", marker.display());
+        let probes = [
+            "task/1-x; rm -rf ~",
+            "-x",
+            "task/7-x --output=/tmp/x",
+            hostile.as_str(),
+        ];
+        let probes = probes.iter().map(|b| probe(b, &start)).collect();
+        let found = facts(&Git::default(), &repo, probes);
+        assert!(found.iter().all(|(_, f)| f.is_none()), "{found:?}");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn facts_bad_refname_none() {
+        let (_dir, repo, start) = facts_rig();
+        let probes = vec![
+            probe("a..b", &start),
+            probe("task/gone", &start),
+            Probe {
+                base: Some("-x".to_owned()),
+                start: None,
+                ..probe("task/7-x", "")
+            },
+            probe("task/7-x", "--output=x"),
+        ];
+        let found = facts(&Git::default(), &repo, probes);
+        // A start that is not a commit id falls back to the base, which is
+        // `main` here; the branch is merged, so `main...task/7-x` is empty and
+        // reads nothing (the previous facts stay).
+        assert!(found.iter().all(|(_, f)| f.is_none()), "{found:?}");
+    }
+
+    #[test]
+    fn an_empty_range_of_a_merged_branch_reads_nothing() {
+        let (_dir, repo, _start) = facts_rig();
+        let mut p = probe("task/7-x", "");
+        p.start = None;
+        let got = outcomes(&Git::default(), &repo, vec![p]);
+        assert_eq!(got[0].1, FactsOutcome::Unread);
+    }
+
+    #[test]
+    fn a_branch_with_no_commits_yet_reads_empty() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["branch", "task/7-x"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, Some(ResultFacts::default()));
+    }
+
+    #[test]
+    fn a_merged_branch_that_merged_the_base_in_leaves_the_base_out() {
+        let (_dir, repo, start) = forked_rig();
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+        // The base fast-forwards to the branch: the branch is merged and the
+        // base's own commit `m1` is now below the tip too.
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files, got.commits),
+            (vec!["w.rs".to_owned()], vec!["w1".to_owned()])
+        );
+        assert_eq!((got.files_total, got.commits_total), (1, 1));
+    }
+
+    /// A `git` that is the real one, and a log of every argument list it got.
+    fn argv_git(dir: &Path) -> (Git, PathBuf) {
+        let (prog, log) = (dir.join("argv-git"), dir.join("argv.log"));
+        let text = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho --- >> '{}'\nexec git \"$@\"\n",
+            log.display(),
+            log.display()
+        );
+        crate::runtime::test_script::write_executable(&prog, text);
+        let git = Git {
+            prog: prog.into_os_string(),
+            ..Git::default()
+        };
+        (git, log)
+    }
+
+    /// The calls in `log`, one list of arguments each.
+    fn calls(log: &Path) -> Vec<Vec<String>> {
+        let text = fs::read_to_string(log).unwrap();
+        let calls = text.split("---\n").filter(|c| !c.is_empty());
+        calls
+            .map(|c| c.lines().map(str::to_owned).collect())
+            .collect()
+    }
+
+    #[test]
+    fn facts_changes_nothing_in_the_repo() {
+        let (_dir, repo, start) = facts_rig();
+        let tree = |repo: &Path| {
+            let mut files: Vec<_> = fs::read_dir(repo).unwrap().flatten().collect();
+            files.retain(|e| e.file_name() != ".git");
+            files.sort_by_key(|e| e.file_name());
+            files
+                .iter()
+                .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let before = (
+            run(&repo, &["for-each-ref"]),
+            run(&repo, &["rev-parse", "HEAD"]),
+            fs::read(repo.join(".git/index")).unwrap(),
+            tree(&repo),
+        );
+        facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let after = (
+            run(&repo, &["for-each-ref"]),
+            run(&repo, &["rev-parse", "HEAD"]),
+            fs::read(repo.join(".git/index")).unwrap(),
+            tree(&repo),
+        );
+        assert_eq!(before, after);
+        assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn facts_of_a_rebased_branch_leave_the_base_out() {
+        let (_dir, repo, start) = forked_rig();
+        git_as_t(&repo, &["rebase", "-q", "main"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files.as_slice(), got.commits.as_slice()),
+            (&["w.rs".to_owned()][..], &["w1".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn facts_of_a_branch_that_merged_the_base_in_leave_the_base_out() {
+        let (_dir, repo, start) = forked_rig();
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files, got.commits),
+            (vec!["w.rs".to_owned()], vec!["w1".to_owned()])
+        );
+        assert_eq!(got.commits_total, 1);
+    }
+
+    #[test]
+    fn facts_list_both_sides_of_a_rename() {
+        let (_dir, repo) = rig();
+        commit_files(
+            &repo,
+            &[("old.rs", "same text\n".repeat(20).as_str())],
+            "add",
+        );
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        run(&repo, &["mv", "old.rs", "new.rs"]);
+        git_as_t(&repo, &["commit", "-q", "-m", "rename"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1.clone().unwrap().files, ["new.rs", "old.rs"]);
+    }
+
+    /// A commit whose `gpgsig` header makes git run `gpg.program`.
+    fn signed_rig() -> (tempfile::TempDir, PathBuf, String, PathBuf) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        let tree = run(&repo, &["write-tree"]);
+        let text = format!(
+            "tree {tree}\nparent {start}\nauthor t <t@t> 1 +0000\ncommitter t <t@t> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\nsigned subject\n"
+        );
+        let mut hash = Command::new("git")
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .current_dir(&repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut hash.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        let sha = String::from_utf8(hash.wait_with_output().unwrap().stdout).unwrap();
+        run(&repo, &["branch", "task/7-x", sha.trim()]);
+        let marker = dir.path().join("gpg-ran");
+        let script = dir.path().join("gpg.sh");
+        crate::runtime::test_script::write_executable(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho gpg noise\nexit 1\n",
+                marker.display()
+            ),
+        );
+        run(&repo, &["config", "gpg.program", &script.to_string_lossy()]);
+        run(&repo, &["config", "log.showSignature", "true"]);
+        (dir, repo, start, marker)
+    }
+
+    #[test]
+    fn facts_ignore_signature_config_and_run_no_gpg() {
+        let (_dir, repo, start, marker) = signed_rig();
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1.clone().unwrap().commits, ["signed subject"]);
+        assert!(!marker.exists(), "gpg.program ran");
+    }
+
+    #[test]
+    fn a_slow_git_is_late_and_a_failing_rev_list_fails_the_whole_read() {
+        let (dir, repo, start) = facts_rig();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            crate::runtime::test_script::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
+            path
+        };
+        let slow = Git {
+            prog: script("slow", "sleep 5").into_os_string(),
+            facts: Duration::from_millis(200),
+            ..Git::default()
+        };
+        let got = outcomes(&slow, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late);
+        let body = "case \"$*\" in *rev-list*) exit 1;; *) exec git \"$@\";; esac";
+        let broken = Git {
+            prog: script("nolist", body).into_os_string(),
+            ..Git::default()
+        };
+        let got = outcomes(&broken, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Unread);
+    }
+
+    #[test]
+    fn output_is_capped_but_still_drained() {
+        let rx = drain(Some(std::io::Cursor::new(vec![b'a'; 100])), Some(10));
+        assert_eq!(rx.recv().unwrap(), ("a".repeat(10), true));
+        let rx = drain(Some(std::io::Cursor::new(vec![b'a'; 10])), Some(10));
+        assert_eq!(
+            rx.recv().unwrap(),
+            ("a".repeat(10), false),
+            "nothing was cut"
+        );
+    }
+
+    #[test]
+    fn the_fact_reader_runs_read_only_verbs_with_the_hardening() {
+        let forbidden = [
+            "fetch",
+            "push",
+            "checkout",
+            "gh",
+            "update-ref",
+            "worktree",
+            "branch",
+            "config",
+        ];
+        assert!(FACTS_VERBS.iter().all(|v| !forbidden.contains(v)));
+        let argv = facts_argv("log", &["--format=%s"]);
+        assert!(!argv.iter().any(|a| a == "--no-optional-locks"));
+        assert!(argv.windows(2).any(|w| w == ["-c", "gpg.program=false"]));
+        assert!(argv.windows(2).any(|w| w == ["-c", "core.fsmonitor=false"]));
+        assert_eq!(
+            argv.iter()
+                .find(|a| FACTS_VERBS.contains(&a.as_str()))
+                .unwrap(),
+            "log"
+        );
+    }
+
+    #[test]
+    fn a_slow_merge_base_is_late_and_a_missing_base_needs_the_start() {
+        let (dir, repo, start) = forked_rig();
+        // Only the call for the fork point is slow, not `--is-ancestor`.
+        let body = "case \"$*\" in *--is-ancestor*) exec git \"$@\";; *merge-base*) sleep 5;; *) exec git \"$@\";; esac";
+        let script = dir.path().join("slow-merge-base");
+        crate::runtime::test_script::write_executable(&script, format!("#!/bin/sh\n{body}\n"));
+        let slow = Git {
+            prog: script.into_os_string(),
+            facts: Duration::from_millis(200),
+            ..Git::default()
+        };
+        let got = outcomes(&slow, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late, "never a silent fall back");
+        let gone = |start: &str| Probe {
+            base: Some("no-such-base".to_owned()),
+            ..probe("task/7-x", start)
+        };
+        let mut no_start = gone("");
+        no_start.start = None;
+        let got = outcomes(&Git::default(), &repo, vec![gone(&start), no_start]);
+        assert!(matches!(got[0].1, FactsOutcome::Read(_)), "{got:?}");
+        assert_eq!(got[1].1, FactsOutcome::Unread);
+    }
+
+    #[test]
+    fn all_the_reads_of_a_command_share_one_deadline() {
+        let (dir, repo, start) = facts_rig();
+        let script = dir.path().join("each-takes-300ms");
+        let body = "#!/bin/sh\nsleep 0.3\nexec git \"$@\"\n";
+        crate::runtime::test_script::write_executable(&script, body);
+        let git = Git {
+            prog: script.into_os_string(),
+            facts_total: Duration::from_millis(700),
+            ..Git::default()
+        };
+        let probes = (0..4).map(|_| probe("task/7-x", &start)).collect();
+        let started = Instant::now();
+        let got = outcomes(&git, &repo, probes);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(got.last().unwrap().1, FactsOutcome::Late, "{got:?}");
+        // A read that is still running at the deadline is cut there, not at
+        // the limit of one read.
+        let hang = dir.path().join("hangs");
+        crate::runtime::test_script::write_executable(&hang, "#!/bin/sh\nsleep 20\n");
+        let git = Git {
+            prog: hang.into_os_string(),
+            facts_total: Duration::from_millis(300),
+            ..Git::default()
+        };
+        let started = Instant::now();
+        let got = outcomes(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_read_that_hit_the_output_cap_drops_the_partial_entry_and_saturates() {
+        let (dir, repo, start) = facts_rig();
+        let script = dir.path().join("endless-names");
+        let body = "#!/bin/sh\ncase \"$*\" in *--name-only*) yes abc.rs | head -c 5000000 | tr '\\n' '\\0';; *) exec git \"$@\";; esac\n";
+        crate::runtime::test_script::write_executable(&script, body);
+        let git = Git {
+            prog: script.into_os_string(),
+            ..Git::default()
+        };
+        let got = facts(&git, &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["abc.rs"], "no cut-off name");
+        assert_eq!(
+            got.files_total,
+            result::TOTAL_MAX,
+            "a count past the cap saturates"
+        );
+    }
+
+    #[test]
+    fn the_fact_reader_passes_its_output_cap_and_says_when_it_was_hit() {
+        let (dir, repo) = rig();
+        let script = dir.path().join("big-output");
+        let body = "#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' a\n";
+        crate::runtime::test_script::write_executable(&script, body);
+        let git = Git {
+            prog: script.into_os_string(),
+            ..Git::default()
+        };
+        let out = git.read(&repo, &["rev-parse"], soon()).ok().unwrap();
+        assert_eq!(out.text.len() as u64, FACTS_OUT);
+        assert!(out.capped);
+    }
+
+    #[test]
+    fn the_calls_of_a_read_carry_the_hardening_and_the_read_only_flags() {
+        let (dir, repo, start) = facts_rig();
+        let (git, log) = argv_git(dir.path());
+        facts(&git, &repo, vec![probe("task/7-x", &start)]);
+        let calls = calls(&log);
+        let verb_of = |c: &Vec<String>| {
+            c.iter()
+                .find(|a| FACTS_VERBS.contains(&a.as_str()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let verbs: Vec<String> = calls.iter().map(verb_of).collect();
+        for want in ["rev-parse", "merge-base", "log", "rev-list"] {
+            assert!(verbs.iter().any(|v| v == want), "{want} in {verbs:?}");
+        }
+        let settings = [
+            "core.fsmonitor=false",
+            "core.pager=cat",
+            "diff.external=",
+            "gpg.program=false",
+            "log.showSignature=false",
+            "diff.renames=false",
+        ];
+        for call in &calls {
+            assert!(!call.iter().any(|a| a == "--no-optional-locks"), "{call:?}");
+            let verb_at = call.iter().position(|a| *a == verb_of(call)).unwrap();
+            for setting in settings {
+                let at = call.iter().position(|a| a == setting);
+                assert!(
+                    at.is_some_and(|i| i < verb_at && call[i - 1] == "-c"),
+                    "{setting} in {call:?}"
+                );
+            }
+        }
+        for call in calls
+            .iter()
+            .filter(|c| ["log", "rev-list"].contains(&verb_of(c).as_str()))
+        {
+            for flag in ["--first-parent", "--no-merges"] {
+                assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
+            }
+        }
+        for call in calls.iter().filter(|c| verb_of(c) == "log") {
+            for flag in [
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-show-signature",
+                "--no-color",
+            ] {
+                assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_config_settings_alone_keep_gpg_out_of_a_read() {
+        // No `--no-show-signature` here: only the `-c` settings stand.
+        let (_dir, repo, _start, marker) = signed_rig();
+        let argv = facts_argv(
+            "log",
+            &["--format=%s", "-n", "1", "refs/heads/task/7-x", "--"],
+        );
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = Git::default().read(&repo, &argv, soon()).ok().unwrap();
+        assert_eq!(out.text, "signed subject");
+        assert!(!marker.exists(), "gpg.program ran");
     }
 
     #[test]
@@ -1128,11 +1947,38 @@ pub(crate) mod tests {
         let git = Git::default();
         let cmd = git.command(Path::new("/srv/app"), &["status"]);
         let envs: Vec<_> = cmd.get_envs().collect();
-        for var in GIT_ENV {
+        let always = [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+            "GIT_PREFIX",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_PAGER",
+        ];
+        for var in always {
             assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
+        }
+        // The config a user passes in the environment is theirs for every
+        // other call; only the fact reads cut it off.
+        for var in ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
+            assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(var)), "{var}");
         }
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-C", "/srv/app", "status"]);
+        let read = git.read_command(Path::new("/srv/app"), &["log"]);
+        let envs: Vec<_> = read.get_envs().collect();
+        for var in always
+            .into_iter()
+            .chain(["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"])
+        {
+            assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
+        }
     }
 
     #[test]
