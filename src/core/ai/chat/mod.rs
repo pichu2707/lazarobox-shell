@@ -1900,6 +1900,12 @@ impl ChatState {
         transcript - taken
     }
 
+    /// Replaces the pane's raw cwd with the folder the probe resolved (symlinks
+    /// and `..` followed): what a rule is matched against. No line, no event.
+    pub fn adopt_resolved(&mut self, path: PathBuf) {
+        self.origin_cwd = Some(path);
+    }
+
     /// The cwd of the pane the chat was opened from.
     pub fn origin_cwd(&self) -> Option<&Path> {
         self.origin_cwd.as_deref()

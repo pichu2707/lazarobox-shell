@@ -7,26 +7,32 @@ use crate::core::ai::config::{LocalRule, local_rule, project_source};
 
 impl App {
     /// The local-only rule of chat `id`: the global switch, else the
-    /// `[[ai.projects]]` entry that covers its folder. A chat with no folder
-    /// yet has no project (it cannot send anyway).
+    /// `[[ai.projects]]` entry that covers its folder, or the main repository
+    /// of the linked worktree it lies in. A chat with no folder yet has no
+    /// project (it cannot send anyway).
+    pub(super) fn chat_rule(&self, id: PaneId) -> LocalRule {
+        let folder = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .and_then(ChatState::origin_cwd);
+        let project = folder.and_then(|folder| {
+            project_source(self.ai.projects(), folder).or_else(|| {
+                let repo = self.main_repos.get(folder)?;
+                project_source(self.ai.projects(), repo)
+            })
+        });
+        local_rule(
+            self.ai.local_only().then(|| self.ai.local_only_source()),
+            project,
+        )
+    }
+
     /// Whether a project entry, and not the global switch, makes the focused
     /// chat local only: the status bar says so. A shell pane never.
     pub fn status_project_local_only(&self) -> bool {
         let focus = self.tab().focus;
         self.focused_is_chat() && !self.ai.local_only() && self.chat_rule(focus).required()
-    }
-
-    pub(super) fn chat_rule(&self, id: PaneId) -> LocalRule {
-        let project = self
-            .panes
-            .get(&id)
-            .and_then(PaneState::chat_state)
-            .and_then(ChatState::origin_cwd)
-            .and_then(|folder| project_source(self.ai.projects(), folder));
-        local_rule(
-            self.ai.local_only().then(|| self.ai.local_only_source()),
-            project,
-        )
     }
 
     /// The menu saved local only as on: every chat turn, compaction run and

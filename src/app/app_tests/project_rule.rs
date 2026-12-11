@@ -135,3 +135,123 @@ fn the_status_bar_flag_is_set_for_a_marked_chat_only() {
     both.set_local_only(true);
     assert!(!orch_app_with(both).status_project_local_only());
 }
+
+fn probed(path: &str, main_repo: Option<&str>) -> Probed {
+    Probed {
+        path: path.into(),
+        verdict: crate::core::ai::chat::folder::Verdict::Concrete,
+        drive: false,
+        main_repo: main_repo.map(Into::into),
+    }
+}
+
+/// A chat opened from a pane whose raw cwd is `raw`, once the probe answered
+/// with `probed`.
+fn opened_from(raw: &str, answer: Probed, ai: AiConfig) -> App {
+    let mut a = orch_app_with(ai);
+    let effects = a.open_chat_in(Some(raw.into()), false);
+    let pane = a.tab().focus;
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::ProbeFolder { path, .. } if path == Path::new(raw))),
+        "{effects:?}"
+    );
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose: crate::core::ai::chat::folder::Purpose::Open,
+        result: Ok(answer),
+    });
+    a
+}
+
+// Review C1: the rule follows the resolved folder, not the raw cwd the pane
+// reported (a symlink, a `..` component).
+#[test]
+fn a_raw_cwd_through_a_symlink_or_dots_is_matched_by_its_resolved_folder() {
+    for raw in ["/short", "/elsewhere/../short", "/Launch"] {
+        let a = opened_from(raw, probed("/launch/acme", None), config(MARKED));
+        let pane = a.tab().focus;
+        assert_eq!(
+            a.chat_availability(pane),
+            Availability::LocalOnly {
+                engine: "claude".to_owned(),
+                model: None,
+                by: LocalOnlySource::Project {
+                    root: ROOT.to_owned()
+                },
+            },
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn a_resolved_folder_outside_every_entry_stays_unmarked_whatever_the_raw_cwd() {
+    let a = opened_from(
+        "/launch/looks-marked",
+        probed("/elsewhere", None),
+        config(MARKED),
+    );
+    assert!(!a.chat_rule(a.tab().focus).required());
+}
+
+// Review C2: a task worktree is a sibling of its repository; it takes the rule
+// of the main repository, and with no mapping only its own folder counts.
+#[test]
+fn a_linked_worktree_takes_the_rule_of_its_main_repository() {
+    let a = opened_from(
+        "/launch-task-3-x",
+        probed("/launch-task-3-x", Some("/launch")),
+        config(MARKED),
+    );
+    assert!(a.chat_rule(a.tab().focus).required());
+}
+
+#[test]
+fn an_unmapped_sibling_folder_gets_only_its_own_rule() {
+    let a = opened_from(
+        "/launch-task-3-x",
+        probed("/launch-task-3-x", None),
+        config(MARKED),
+    );
+    assert!(!a.chat_rule(a.tab().focus).required());
+}
+
+fn lines(a: &App) -> Vec<String> {
+    match a.pane_view(a.tab().focus) {
+        Some(PaneView::Chat(chat)) => chat
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                crate::core::ai::chat::Entry::System(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+// Spec (project-engine-policy, Project rule refuses cloud engines): a folder
+// change into a marked project says so in the transcript; leaving it does not.
+#[test]
+fn moving_into_a_marked_project_says_so_once_and_leaving_it_does_not() {
+    let mut a = orch_app_with(config(MARKED));
+    let id = chat_id();
+    a.apply_folder(id, "/elsewhere".into());
+    assert!(
+        lines(&a).iter().all(|l| !l.starts_with("local only")),
+        "{:?}",
+        lines(&a)
+    );
+    a.apply_folder(id, "/launch/sub".into());
+    let said = "local only in this project (ai.projects root /launch)";
+    assert_eq!(
+        lines(&a).iter().filter(|l| *l == said).count(),
+        1,
+        "{:?}",
+        lines(&a)
+    );
+    a.apply_folder(id, "/elsewhere".into());
+    assert_eq!(lines(&a).iter().filter(|l| *l == said).count(), 1);
+}

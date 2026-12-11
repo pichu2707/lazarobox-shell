@@ -1108,7 +1108,12 @@ fn startup(
     // Each `[[ai.projects]]` root is resolved once: `~` against HOME and the
     // real path of a symlinked root, so a chat in the real folder matches.
     let mut ai = ai;
-    ai.resolve_projects(home, &|path| fs::canonicalize(path).ok());
+    let unresolved = ai.resolve_projects(home, &|path| fs::canonicalize(path).ok());
+    let notice = match (notice, unresolved.is_empty()) {
+        (notice, true) => notice,
+        (None, false) => Some(format!("config: {}", unresolved.join("; "))),
+        (Some(first), false) => Some(format!("{first}; {}", unresolved.join("; "))),
+    };
     let kind = |p: &Path| match fs::metadata(p) {
         Ok(meta) if meta.is_dir() => Kind::Dir,
         Ok(_) => Kind::File,
@@ -3150,6 +3155,19 @@ mod tests {
         assert_eq!(
             crate::core::ai::config::project_source(got.ai.projects(), &other),
             None
+        );
+    }
+
+    // Review W2: a `~` root with HOME unset is told at start, not dropped.
+    #[test]
+    fn startup_reports_a_tilde_project_root_when_home_is_unset() {
+        let (got, _) = start_with_file("[[ai.projects]]\nroot = \"~/a\"\nlocal_only = true\n");
+        assert_eq!(
+            got.notice.as_deref(),
+            Some(
+                "config: ai.projects[0].root: ~ needs HOME, which is not set \
+                 (this entry cannot be applied)"
+            )
         );
     }
 

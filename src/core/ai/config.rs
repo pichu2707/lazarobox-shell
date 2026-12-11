@@ -558,6 +558,16 @@ pub enum LocalOnlySource {
     },
 }
 
+impl LocalOnlySource {
+    /// How a notice names the source.
+    pub fn label(&self) -> String {
+        match self {
+            Self::User => "the global switch".to_owned(),
+            Self::Project { root } => format!("ai.projects root {root}"),
+        }
+    }
+}
+
 /// The saved AI choice of every task. `None` means unset (a missing key or
 /// `""`). The profile, the context flag and the memory table ride along:
 /// they live under `[ai]` too.

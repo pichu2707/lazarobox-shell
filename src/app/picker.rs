@@ -319,6 +319,10 @@ impl App {
         }
         match result {
             Ok(probed) if probed.verdict == Verdict::Concrete => {
+                // The rule is matched on the resolved folder, not the raw cwd.
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                    chat.adopt_resolved(probed.path.clone());
+                }
                 let mut effects = self.finish_open(id);
                 self.offer_drive_grant(id, &probed);
                 effects.extend(

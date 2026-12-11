@@ -68,6 +68,7 @@ fn judged(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict,
         drive: false,
+        main_repo: None,
     })
 }
 

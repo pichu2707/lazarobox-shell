@@ -187,3 +187,35 @@ fn a_tilde_root_without_a_home_matches_nothing_but_is_kept() {
     );
     assert_eq!(config.projects().len(), 1);
 }
+
+// Review C1: macOS volumes ignore case, so a folder that differs from the
+// root only by case is the same folder there.
+#[test]
+fn a_case_insensitive_comparison_matches_components_without_case() {
+    let (place, folder) = (Path::new("/Users/me/Acme"), Path::new("/users/ME/acme/api"));
+    assert!(covers(place, folder, true));
+    assert!(!covers(place, folder, false));
+    assert!(!covers(place, Path::new("/users/me/acme-two"), true));
+    assert!(covers(place, Path::new("/Users/me/Acme"), false));
+}
+
+// Review W2: a `~` root with no HOME cannot be applied; it is reported, never
+// dropped in silence.
+#[test]
+fn a_tilde_root_without_a_home_is_reported_with_its_index() {
+    let mut config = config_with(
+        "[[ai.projects]]\nroot = \"/srv/a\"\nlocal_only = true\n\n\
+         [[ai.projects]]\nroot = \"~/a\"\nlocal_only = true\n",
+    );
+    let problems = config.resolve_projects(None, &|_| None);
+    assert_eq!(
+        problems,
+        vec![
+            "ai.projects[1].root: ~ needs HOME, which is not set \
+             (this entry cannot be applied)"
+                .to_owned()
+        ]
+    );
+    let none = config.resolve_projects(Some(Path::new("/home/u")), &|_| None);
+    assert!(none.is_empty());
+}

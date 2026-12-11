@@ -14,6 +14,8 @@ use crate::core::config::note_unknown_keys;
 pub struct ProjectEntry {
     /// The root as written (`~` kept): what the notices name.
     root: String,
+    /// Its position in the file, for notices.
+    index: usize,
     local_only: bool,
     /// Where the root lies on this machine: its expanded text and, once
     /// resolved, its real path. A symlinked root matches by either, so it
@@ -31,7 +33,8 @@ impl ProjectEntry {
     }
 
     fn contains(&self, folder: &Path) -> bool {
-        self.places.iter().any(|place| folder.starts_with(place))
+        let fold = cfg!(target_os = "macos");
+        self.places.iter().any(|place| covers(place, folder, fold))
     }
 
     /// The expanded text of the root: absolute as written, or `~` against
@@ -44,6 +47,20 @@ impl ProjectEntry {
             _ => None,
         }
     }
+}
+
+/// Whether `folder` is `place` or lies under it, by whole components. With
+/// `fold`, case is ignored (macOS volumes are case-insensitive).
+fn covers(place: &Path, folder: &Path, fold: bool) -> bool {
+    if !fold {
+        return folder.starts_with(place);
+    }
+    let lower = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    lower(folder).starts_with(&lower(place))
 }
 
 /// Why a chat is local only: nothing, or the source that decided. The first
@@ -100,18 +117,28 @@ impl AiConfig {
     }
 
     /// Expands the `~` of every root against `home` and adds the real path
-    /// `canon` finds for it. Called once at start by the runtime.
+    /// `canon` finds for it. Called once at start by the runtime. Returns a
+    /// problem for each root that cannot be applied.
     pub fn resolve_projects(
         &mut self,
         home: Option<&Path>,
         canon: &dyn Fn(&Path) -> Option<PathBuf>,
-    ) {
+    ) -> Vec<String> {
+        let mut problems = Vec::new();
         for entry in &mut self.projects {
-            entry.places = entry.expanded(home).map_or_else(Vec::new, |literal| {
-                let real = canon(&literal).filter(|real| *real != literal);
-                std::iter::once(literal).chain(real).collect()
-            });
+            let Some(literal) = entry.expanded(home) else {
+                problems.push(format!(
+                    "ai.projects[{}].root: ~ needs HOME, which is not set \
+                     (this entry cannot be applied)",
+                    entry.index
+                ));
+                entry.places.clear();
+                continue;
+            };
+            let real = canon(&literal).filter(|real| *real != literal);
+            entry.places = std::iter::once(literal).chain(real).collect();
         }
+        problems
     }
 }
 
@@ -166,6 +193,7 @@ pub(super) fn read(table: &Table, problems: &mut Vec<String>) -> Vec<ProjectEntr
         };
         let mut entry = ProjectEntry {
             root,
+            index,
             local_only,
             places: Vec::new(),
         };
