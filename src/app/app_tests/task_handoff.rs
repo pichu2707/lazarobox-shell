@@ -336,11 +336,10 @@ fn h_terminal_prefills_and_notices_each_time() {
 }
 
 // Spec (task-results, not in engram): a handoff goes to the agent the user
-// chose and to nothing else: no note of the project's memory is written, and
-// no effect but the one that reaches that agent holds the text.
+// chose and to nothing else: no effect touches the project's memory, not even
+// the task file, and none but the one that reaches that agent holds the text.
 #[test]
 fn handoff_is_not_in_engram() {
-    use crate::core::ai::memory::local::port::LocalCmd;
     let mut effects = Vec::new();
     // A chat: through its own send.
     let mut a = chat_tile(handoff_store());
@@ -361,9 +360,6 @@ fn handoff_is_not_in_engram() {
                 );
                 assert!(!format!("{other:?}").contains("Fix login"), "{other:?}");
             }
-        }
-        if let Effect::LocalMemory(cmd) = effect {
-            assert!(matches!(cmd, LocalCmd::TasksSave { .. }), "{cmd:?}");
         }
     }
 }

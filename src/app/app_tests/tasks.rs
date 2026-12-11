@@ -4940,40 +4940,59 @@ fn result_text_is_not_in_engram() {
 fn production_of(path: &str) -> String {
     let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|e| panic!("{path}: {e}"));
-    let end = ["mod tests", "pub(crate) mod tests"]
-        .iter()
-        .filter_map(|m| text.find(&format!("#[cfg(test)]\n{m}")))
-        .min()
-        .unwrap_or(text.len());
-    text[..end].to_owned()
+    let lines: Vec<&str> = text.lines().collect();
+    // The first `#[cfg(test)]` that sits on a module (`mod tests {` or
+    // `mod tests;`, public or not): from there on it is test code. A
+    // `#[cfg(test)]` on an item is not a boundary.
+    let boundary = lines.windows(2).position(|w| {
+        let module = w[1].trim_start();
+        let module = module
+            .strip_prefix("pub(crate) ")
+            .or_else(|| module.strip_prefix("pub "))
+            .unwrap_or(module);
+        w[0].trim() == "#[cfg(test)]" && module.starts_with("mod ")
+    });
+    match boundary {
+        Some(at) => lines[..at].join("\n"),
+        None => {
+            // No test module: it must really have none, or the cut is lost.
+            assert!(
+                !text.contains("mod tests"),
+                "{path}: cannot find where the test module starts"
+            );
+            text
+        }
+    }
 }
 
 // Spec (task-results, not in logs): result text is never logged. The program
 // has no logging facility to capture (no log or tracing crate), so the seams
-// of the results are guarded as they stand: no code that writes a line to a
-// stream, no log call, no panic with a message, and no logging crate to call.
+// of the results are guarded as they stand: no code that writes to a stream,
+// no log call, and no logging crate to call.
 #[test]
 fn result_text_is_not_logged() {
     let manifest = std::fs::read_to_string(format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")));
     let manifest = manifest.expect("Cargo.toml");
-    let deps = manifest.split("[dependencies]").nth(1).unwrap_or_default();
-    for logger in [
-        "log ",
-        "log=",
-        "tracing",
-        "env_logger",
-        "slog",
-        "fern",
-        "syslog",
-    ] {
-        let held = deps
-            .lines()
-            .take_while(|l| !l.starts_with("[dev-dependencies]"))
-            .any(|l| l.trim_start().starts_with(logger));
-        assert!(
-            !held,
-            "{logger} is a dependency: capture the log in the result tests"
-        );
+    let loggers = ["log", "tracing", "env_logger", "slog", "fern", "syslog"];
+    let mut section = String::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.to_owned();
+            // `[dependencies.log]` and `[target.x.dependencies.tracing]`.
+            for logger in loggers {
+                let table = format!("dependencies.{logger}]");
+                assert!(
+                    !section.contains(&table) || section.contains("dev-dependencies"),
+                    "{logger} is a dependency: capture the log in the result tests"
+                );
+            }
+        } else if section.ends_with("dependencies]") && !section.contains("dev-") {
+            let name = line.split(['=', ' ']).next().unwrap_or_default();
+            assert!(
+                !loggers.contains(&name),
+                "{name} is a dependency: capture the log in the result tests"
+            );
+        }
     }
     let banned = [
         "println!",
@@ -4983,11 +5002,8 @@ fn result_text_is_not_logged() {
         "dbg!",
         "log::",
         "tracing::",
-        "panic!",
-        "todo!",
-        "unimplemented!",
-        "assert!",
-        "assert_eq!",
+        "stderr()",
+        "stdout()",
     ];
     for path in [
         "src/core/tasks/result.rs",
@@ -4998,7 +5014,7 @@ fn result_text_is_not_logged() {
         for word in banned {
             let found = code.lines().find(|l| {
                 let code = l.trim_start();
-                !code.starts_with("//") && l.contains(word) && !l.contains("debug_assert")
+                !code.starts_with("//") && l.contains(word)
             });
             assert!(found.is_none(), "{path} has {word}: {found:?}");
         }

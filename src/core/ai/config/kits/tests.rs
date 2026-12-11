@@ -217,12 +217,13 @@ fn kit_lookup_is_by_name() {
     assert_eq!(ai.kit("b"), None);
 }
 
-// Spec (configuration, repo file): kits come from the user's `config.toml`
-// and no file of a repository is read for them. The path the file is read
-// from depends on `XDG_CONFIG_HOME` and `HOME` only, and what loads from it
-// holds exactly the kits it declares, whatever sits in a repository.
+// Spec (configuration, repo file), the path half: the config file is read
+// from a path that depends on `XDG_CONFIG_HOME` and `HOME` only, and what
+// loads from it holds exactly the kits it declares, whatever sits in a
+// repository. This does not drive the start-up read site (see
+// `repo_file_not_read` in `runtime.rs`, which does).
 #[test]
-fn repo_file_not_read() {
+fn config_path_ignores_repo() {
     use crate::core::config::{Config, config_path};
     let kit = "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\", \"write\"]\n";
     let repo = tempfile::tempdir().unwrap();

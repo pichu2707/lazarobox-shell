@@ -1265,6 +1265,9 @@ fn after_press(c: char, in_picker: bool) -> (Option<String>, Option<String>, boo
 // Task 4.1 (agent-profiles): the board keys and the picker keys do not collide
 // within their context: each bound key does its own thing, and a key that is
 // bound in the other context (`p`, `f`, `l`, `b`, `s`) is not taken by this one.
+// The key lists below are written by hand: the keys are match arms in
+// `on_nav_key` and `on_pick_key`, not a table to derive them from. This is a
+// regression guard only; when a key is bound in either context, add it here.
 #[test]
 fn board_and_picker_keys_are_unique() {
     // Board: every bound key leaves a different state, and none of them is the
