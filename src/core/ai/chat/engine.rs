@@ -13,7 +13,7 @@ use super::{
 use crate::core::ai::{
     CATALOG, Detection, Kind, Status,
     cloud::is_ollama_cloud_model,
-    config::{AiConfig, Profile, Task},
+    config::{AiConfig, LocalOnlySource, LocalRule, Profile, Task, local_rule},
     gguf,
     jail::JailSupport,
     orchestra::{
@@ -475,6 +475,8 @@ pub enum Availability {
     LocalOnly {
         engine: String,
         model: Option<String>,
+        /// What requires local only: the global switch or a project entry.
+        by: LocalOnlySource,
     },
     /// No detection result has arrived yet.
     Checking,
@@ -585,7 +587,24 @@ pub fn availability_for(
     detection: Option<&Detection>,
     jail: JailSupport,
 ) -> Availability {
-    availability_for_with(task, cfg, detection, jail, GATED_OFF, &has_adapter)
+    availability_under(task, cfg, &global_rule(cfg), detection, jail)
+}
+
+/// `availability_for` under the local-only rule of one chat (its project as
+/// well as the global switch).
+pub fn availability_under(
+    task: Task,
+    cfg: &AiConfig,
+    rule: &LocalRule,
+    detection: Option<&Detection>,
+    jail: JailSupport,
+) -> Availability {
+    availability_for_with(task, cfg, rule, detection, jail, GATED_OFF, &has_adapter)
+}
+
+/// The rule the global switch alone gives: what a caller with no chat uses.
+pub fn global_rule(cfg: &AiConfig) -> LocalRule {
+    local_rule(cfg.local_only().then(|| cfg.local_only_source()), None)
 }
 
 /// The CLIs whose manual check failed. None yet: the checks run in C13-C15.
@@ -604,7 +623,15 @@ pub fn availability_with(
     gated_off: &[&str],
     adapter_exists: &dyn Fn(&str) -> bool,
 ) -> Availability {
-    availability_for_with(Task::Chat, cfg, detection, jail, gated_off, adapter_exists)
+    availability_for_with(
+        Task::Chat,
+        cfg,
+        &global_rule(cfg),
+        detection,
+        jail,
+        gated_off,
+        adapter_exists,
+    )
 }
 
 /// Whether local-only mode refuses `engine` with `model`: a cloud CLI, or an
@@ -616,7 +643,17 @@ pub fn refused_by_local_only(
     engine: &str,
     model: Option<&str>,
 ) -> bool {
-    cfg.local_only()
+    refused_by_rule(&global_rule(cfg), detection, engine, model)
+}
+
+/// [`refused_by_local_only`] under a given rule.
+pub fn refused_by_rule(
+    rule: &LocalRule,
+    detection: Option<&Detection>,
+    engine: &str,
+    model: Option<&str>,
+) -> bool {
+    rule.required()
         && (CATALOG
             .iter()
             .any(|e| e.id == engine && matches!(e.kind, Kind::Cli))
@@ -648,6 +685,7 @@ pub fn adoptable_gguf(cfg: &AiConfig, detection: &Detection, model: &str) -> Opt
 pub fn availability_for_with(
     task: Task,
     cfg: &AiConfig,
+    rule: &LocalRule,
     detection: Option<&Detection>,
     jail: JailSupport,
     gated_off: &[&str],
@@ -657,11 +695,17 @@ pub fn availability_for_with(
     let Some(engine) = assignment.engine else {
         return Availability::Unassigned;
     };
-    if refused_by_local_only(cfg, detection, &engine, assignment.model.as_deref()) {
+    if let Some(by) = rule.by()
+        && refused_by_rule(rule, detection, &engine, assignment.model.as_deref())
+    {
         let model = assignment
             .model
             .filter(|m| !m.is_empty() && engine == "ollama");
-        return Availability::LocalOnly { engine, model };
+        return Availability::LocalOnly {
+            engine,
+            model,
+            by: by.clone(),
+        };
     }
     if !adapter_exists(&engine) {
         return Availability::Unsupported { engine };

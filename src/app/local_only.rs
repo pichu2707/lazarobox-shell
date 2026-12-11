@@ -3,8 +3,32 @@
 
 use super::*;
 use crate::core::ai::chat::engine::{Availability, refused_by_local_only};
+use crate::core::ai::config::{LocalRule, local_rule, project_source};
 
 impl App {
+    /// The local-only rule of chat `id`: the global switch, else the
+    /// `[[ai.projects]]` entry that covers its folder. A chat with no folder
+    /// yet has no project (it cannot send anyway).
+    /// Whether a project entry, and not the global switch, makes the focused
+    /// chat local only: the status bar says so. A shell pane never.
+    pub fn status_project_local_only(&self) -> bool {
+        let focus = self.tab().focus;
+        self.focused_is_chat() && !self.ai.local_only() && self.chat_rule(focus).required()
+    }
+
+    pub(super) fn chat_rule(&self, id: PaneId) -> LocalRule {
+        let project = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .and_then(ChatState::origin_cwd)
+            .and_then(|folder| project_source(self.ai.projects(), folder));
+        local_rule(
+            self.ai.local_only().then(|| self.ai.local_only_source()),
+            project,
+        )
+    }
+
     /// The menu saved local only as on: every chat turn, compaction run and
     /// worker on an engine that is now refused is stopped, with a notice in
     /// the transcript. Work on local engines is not touched, and turning the
@@ -32,7 +56,7 @@ impl App {
                 let config = chat
                     .orch_overrides()
                     .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
-                let roster = self.roster(&config);
+                let roster = self.roster(&config, &self.chat_rule(id));
                 match roster.get(Task::Orchestrate) {
                     _ if turn_refused => {
                         cancelled.push((id, engine.to_owned(), compaction.is_some()));

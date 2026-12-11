@@ -1,0 +1,192 @@
+//! `[[ai.projects]]` and the local-only rule of a chat (project-engine-policy,
+//! design D1 and D2). Pure: the disk is only touched through the function the
+//! runtime hands to [`AiConfig::resolve_projects`].
+
+use std::path::{Path, PathBuf};
+
+use toml::{Table, Value};
+
+use super::{AiConfig, LocalOnlySource};
+use crate::core::config::note_unknown_keys;
+
+/// One `[[ai.projects]]` entry.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectEntry {
+    /// The root as written (`~` kept): what the notices name.
+    root: String,
+    local_only: bool,
+    /// Where the root lies on this machine: its expanded text and, once
+    /// resolved, its real path. A symlinked root matches by either, so it
+    /// never fails open.
+    places: Vec<PathBuf>,
+}
+
+impl ProjectEntry {
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
+    pub fn local_only(&self) -> bool {
+        self.local_only
+    }
+
+    fn contains(&self, folder: &Path) -> bool {
+        self.places.iter().any(|place| folder.starts_with(place))
+    }
+
+    /// The expanded text of the root: absolute as written, or `~` against
+    /// `home`. `None` for a `~` root without a home.
+    fn expanded(&self, home: Option<&Path>) -> Option<PathBuf> {
+        match (self.root.as_str(), self.root.strip_prefix("~/"), home) {
+            ("~", _, Some(home)) => Some(home.to_path_buf()),
+            (_, Some(rest), Some(home)) => Some(home.join(rest)),
+            (root, _, _) if root.starts_with('/') => Some(PathBuf::from(root)),
+            _ => None,
+        }
+    }
+}
+
+/// Why a chat is local only: nothing, or the source that decided. The first
+/// source that applies is named; no input ever makes the rule looser.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LocalRule {
+    by: Option<LocalOnlySource>,
+}
+
+impl LocalRule {
+    /// No rule: the behaviour of a build without this feature.
+    pub fn off() -> Self {
+        Self { by: None }
+    }
+
+    pub fn required(&self) -> bool {
+        self.by.is_some()
+    }
+
+    pub fn by(&self) -> Option<&LocalOnlySource> {
+        self.by.as_ref()
+    }
+}
+
+/// The rule of a chat from the global switch and its project, in the order
+/// the notices name them (global first).
+pub fn local_rule(global: Option<LocalOnlySource>, project: Option<LocalOnlySource>) -> LocalRule {
+    LocalRule {
+        by: global.or(project),
+    }
+}
+
+/// The source of the first entry with `local_only = true` that covers
+/// `folder` (the root, or anything under it).
+pub fn project_source(entries: &[ProjectEntry], folder: &Path) -> Option<LocalOnlySource> {
+    entries
+        .iter()
+        .find(|entry| entry.local_only && entry.contains(folder))
+        .map(|entry| LocalOnlySource::Project {
+            root: entry.root.clone(),
+        })
+}
+
+impl AiConfig {
+    /// The `[[ai.projects]]` entries, in file order.
+    pub fn projects(&self) -> &[ProjectEntry] {
+        &self.projects
+    }
+
+    /// Replaces the entries (tests build a config this way).
+    #[cfg(test)]
+    pub fn set_projects(&mut self, entries: Vec<ProjectEntry>) {
+        self.projects = entries;
+    }
+
+    /// Expands the `~` of every root against `home` and adds the real path
+    /// `canon` finds for it. Called once at start by the runtime.
+    pub fn resolve_projects(
+        &mut self,
+        home: Option<&Path>,
+        canon: &dyn Fn(&Path) -> Option<PathBuf>,
+    ) {
+        for entry in &mut self.projects {
+            entry.places = entry.expanded(home).map_or_else(Vec::new, |literal| {
+                let real = canon(&literal).filter(|real| *real != literal);
+                std::iter::once(literal).chain(real).collect()
+            });
+        }
+    }
+}
+
+const PROBLEM_SHAPE: &str = "ai.projects: expected an array of tables";
+
+/// Reads `[[ai.projects]]`. An entry with a bad `root` is skipped, a wrong
+/// `local_only` fails closed to `true`; both are reported.
+pub(super) fn read(table: &Table, problems: &mut Vec<String>) -> Vec<ProjectEntry> {
+    let Some(ai) = table.get("ai").and_then(Value::as_table) else {
+        return Vec::new();
+    };
+    let entries = match ai.get("projects") {
+        None => return Vec::new(),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => {
+            problems.push(PROBLEM_SHAPE.to_owned());
+            return Vec::new();
+        }
+    };
+    let mut kept = Vec::new();
+    let mut shape_reported = false;
+    for (index, entry) in entries.iter().enumerate() {
+        let Value::Table(entry) = entry else {
+            if !shape_reported {
+                problems.push(PROBLEM_SHAPE.to_owned());
+                shape_reported = true;
+            }
+            continue;
+        };
+        let path = format!("ai.projects[{index}]");
+        let root = match entry.get("root") {
+            Some(Value::String(root))
+                if root.starts_with('/') || root == "~" || root.starts_with("~/") =>
+            {
+                root.clone()
+            }
+            _ => {
+                problems.push(format!("{path}.root: expected an absolute path"));
+                continue;
+            }
+        };
+        let local_only = match entry.get("local_only") {
+            None => false,
+            Some(Value::Boolean(on)) => *on,
+            Some(_) => {
+                problems.push(format!(
+                    "{path}.local_only: expected true or false \
+                     (local only is on for this project until this is fixed)"
+                ));
+                true
+            }
+        };
+        let mut entry = ProjectEntry {
+            root,
+            local_only,
+            places: Vec::new(),
+        };
+        entry.places = entry.expanded(None).into_iter().collect();
+        kept.push(entry);
+    }
+    kept
+}
+
+/// Reports the keys of `[[ai.projects]]` entries that are not read.
+pub(super) fn note_unknown(ai: &Table, problems: &mut Vec<String>) {
+    let Some(Value::Array(entries)) = ai.get("projects") else {
+        return;
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        if let Value::Table(entry) = entry {
+            let path = format!("ai.projects[{index}]");
+            note_unknown_keys(entry, &path, &["root", "local_only"], problems);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,7 +15,7 @@ impl App {
         if !self.ai.memory.local || self.loadout_refusal(id).is_some() {
             return Vec::new();
         }
-        let ready = self.side_availability();
+        let ready = self.side_availability(id);
         let window = self.side_window(&ready);
         let busy = self.server_busy(id, &ready);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {

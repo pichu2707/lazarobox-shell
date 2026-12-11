@@ -1105,6 +1105,10 @@ fn startup(
         }
         None => (Config::default(), AiConfig::default(), None, None),
     };
+    // Each `[[ai.projects]]` root is resolved once: `~` against HOME and the
+    // real path of a symlinked root, so a chat in the real folder matches.
+    let mut ai = ai;
+    ai.resolve_projects(home, &|path| fs::canonicalize(path).ok());
     let kind = |p: &Path| match fs::metadata(p) {
         Ok(meta) if meta.is_dir() => Kind::Dir,
         Ok(_) => Kind::File,
@@ -3112,6 +3116,41 @@ mod tests {
             dir.path(),
         );
         (got, fs::read_to_string(&path).unwrap())
+    }
+
+    // Spec (project-engine-policy, entries): a root that is a symlink matches
+    // the folder it points to once start-up resolved it, and `~` expands.
+    #[cfg(unix)]
+    #[test]
+    fn startup_resolves_project_roots_through_symlinks_and_the_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = fs::canonicalize(tmp.path()).unwrap().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = tmp.path().join("config.toml");
+        let text = format!(
+            "[[ai.projects]]\nroot = \"{}\"\nlocal_only = true\n\n\
+             [[ai.projects]]\nroot = \"~/real\"\nlocal_only = true\n",
+            link.display()
+        );
+        fs::write(&path, text).unwrap();
+        let home = fs::canonicalize(tmp.path()).unwrap();
+        let got = startup(
+            &crate::core::start::parse_args(&[]),
+            Some(&path),
+            None,
+            Some(&home),
+            tmp.path(),
+        );
+        let under = real.join("sub");
+        let source = crate::core::ai::config::project_source(got.ai.projects(), &under);
+        assert!(source.is_some(), "{source:?}");
+        let other = home.join("elsewhere");
+        assert_eq!(
+            crate::core::ai::config::project_source(got.ai.projects(), &other),
+            None
+        );
     }
 
     // Spec (configuration): the migration notice is what start-up shows when

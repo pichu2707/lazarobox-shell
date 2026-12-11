@@ -163,6 +163,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
         StatusLine::input(theme, app.input(), path, &right)
             .chat(app.focused_is_chat())
             .local_only(app.ai().local_only())
+            .project_local_only(app.status_project_local_only())
             .usage(usage.as_deref())
             .memory(app.status_memory())
             .context(app.status_context())

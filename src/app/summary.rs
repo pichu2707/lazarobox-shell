@@ -40,7 +40,7 @@ impl App {
         let now = (self.clock)();
         // A memory key brings the held `engram serve` offer in front of the user.
         self.show_server_offer();
-        let availability = self.chat_availability();
+        let availability = self.chat_availability(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };

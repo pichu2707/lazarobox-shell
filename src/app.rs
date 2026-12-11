@@ -9978,6 +9978,9 @@ mod app_tests {
     /// Local only, S5: update checks, listings and GitHub tools off.
     mod local_only_calls;
 
+    /// A project entry makes one chat local only (project-engine-policy).
+    mod project_rule;
+
     /// The Feedback row of the Settings tab (config-menu).
     mod feedback;
 

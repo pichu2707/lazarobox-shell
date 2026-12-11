@@ -1,0 +1,5 @@
+---
+source: src/ui/components/statusline/local_only_tests.rs
+expression: shown
+---
+ ◐ CHAT  /srv/app                           local only (project) · ollama › llama3:8b · today: 1234 tok · mem: ready
