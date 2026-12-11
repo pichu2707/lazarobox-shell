@@ -1789,6 +1789,92 @@ fn closing_the_board_while_launching_still_marks_the_task_doing() {
     assert_eq!(sent.rev, 7, "the CAS rev the launch started from");
 }
 
+// A late answer of another board's save is not the answer of this board's
+// mark: the mark stays in flight, and its own failure still says so.
+#[test]
+fn a_foreign_conflict_leaves_a_mark_in_flight_alone() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let mut other = sent;
+    other.rev += 3;
+    other.tasks[0].launches.clear();
+    let foreign = a.update(answer(
+        own(&a) + 40,
+        PaneId::FIRST,
+        TasksReply::Conflict(other),
+    ));
+    assert!(
+        saves(&foreign).is_empty(),
+        "no retry on A's disk: {foreign:?}"
+    );
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(own(&a), PaneId::FIRST, failed));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("#1 was not marked doing"), "{notice}");
+}
+
+// A foreign Conflict does not touch the open board, but the board is read
+// again so what it shows is not stale; nothing is saved on the stale store.
+#[test]
+fn a_foreign_conflict_makes_the_open_board_read_again() {
+    let (mut a, _sent) = facts_out();
+    let disk = done(&branched(), &[1]);
+    let foreign = a.update(answer(
+        own(&a) + 40,
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
+    let reads = loads(&foreign);
+    let [LocalCmd::TasksLoad { seq, .. }] = reads.as_slice() else {
+        panic!("one read expected: {foreign:?}");
+    };
+    assert_eq!(*seq, own(&a));
+    assert!(saves(&foreign).is_empty(), "{foreign:?}");
+    // The board's own conflict still saves the facts again, without a read.
+    let own_one = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(loads(&own_one).is_empty(), "{own_one:?}");
+    assert_eq!(saves(&own_one).len(), 1, "{own_one:?}");
+}
+
+// A foreign failure says its word but blocks nothing and ends no wait.
+#[test]
+fn a_foreign_failure_leaves_the_open_board_alone() {
+    let (mut a, sent) = facts_out();
+    let failed = TasksReply::Failed(Failure::Io("other disk".into()));
+    let effects = a.update(answer(own(&a) + 40, PaneId::FIRST, failed));
+    assert!(
+        saves(&effects).is_empty() && loads(&effects).is_empty(),
+        "{effects:?}"
+    );
+    assert!(a.board().is_some_and(|b| b.store().is_some()));
+    // Its own save is still out: when it goes through, the facts are not
+    // held again and saved a second time.
+    let next = settled(&mut a, sent);
+    assert!(saves(&next).is_empty(), "{next:?}");
+}
+
+// A read of the closed board's number is not the answer of its save.
+#[test]
+fn a_load_does_not_consume_the_ids_of_a_closed_boards_save() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    a.update(answer(
+        closed,
+        PaneId::FIRST,
+        TasksReply::Loaded(branched()),
+    ));
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(closed, PaneId::FIRST, failed));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     let mut a = launchable();

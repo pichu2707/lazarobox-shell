@@ -2690,6 +2690,21 @@ mod tests {
             reply(handle(Some(&rig.data), None, cmd))
         }
 
+        #[test]
+        fn a_save_answers_with_the_seq_it_carried() {
+            let rig = Rig::new();
+            let cmd = LocalCmd::TasksSave {
+                pane: PANE,
+                cwd: rig.repo.to_string_lossy().into_owned(),
+                store: store(7, "a"),
+                seq: 5,
+            };
+            match handle(Some(&rig.data), None, cmd) {
+                LocalReply::Tasks { seq, .. } => assert_eq!(seq, 5),
+                other => panic!("{other:?}"),
+            }
+        }
+
         fn reply(reply: LocalReply) -> TasksReply {
             match reply {
                 LocalReply::Tasks { reply, .. } => reply,

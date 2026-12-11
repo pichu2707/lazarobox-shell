@@ -60,6 +60,8 @@ pub(crate) struct Mark {
     pub(super) at: i64,
     pub(super) cwd: String,
     pub(super) retried: bool,
+    /// The board number its save carried: only that answer is the mark's.
+    pub(super) seq: u64,
 }
 
 fn not_beside(id: TaskId, path: &str) -> String {
@@ -509,6 +511,7 @@ impl App {
             at: (self.wall)(),
             cwd: open.cwd,
             retried: false,
+            seq: 0,
         };
         // The board as it is now, when it is the one that launched.
         let board = self.tasks.as_ref().filter(|b| b.cwd == mark.cwd);
@@ -528,7 +531,8 @@ impl App {
 
     /// Saves `mark` on `store`: the task goes to `doing`, and the launch is
     /// recorded.
-    pub(super) fn mark_doing(&mut self, mark: Mark, store: Store) -> Vec<Effect> {
+    pub(super) fn mark_doing(&mut self, mut mark: Mark, store: Store) -> Vec<Effect> {
+        mark.seq = self.tasks.as_ref().map_or(0, |b| b.seq);
         let (id, kind, at) = (mark.id, mark.kind, mark.at);
         let loadout = mark.loadout.clone();
         let edit = Self::task_edit(id, move |task| {

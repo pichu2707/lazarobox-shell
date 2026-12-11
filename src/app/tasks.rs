@@ -692,8 +692,9 @@ impl App {
         .then(|| self.tasks.as_mut().and_then(|b| b.relaunch.take()))
         .flatten()
         .map(|r| format!("tasks: the launch of #{} was dropped", r.id.0));
+        // Only the answer that carries the mark's own number is the mark's.
         let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
-            .then(|| self.marking.take())
+            .then(|| self.marking.take_if(|m| m.seq == seq))
             .flatten();
         let mut effects = Vec::new();
         // A mark that met a changed file is tried once more on what is there.
@@ -754,11 +755,19 @@ impl App {
             }
             TasksReply::Conflict(disk) => {
                 let keep = self.tasks.as_ref().and_then(Board::selected_id);
+                let mut said = None;
                 if mine {
                     self.reload(disk, keep);
+                    (effects, said) = self.said_by(Self::apply_held);
+                } else if let Some(board) = self.tasks.as_ref() {
+                    // Another board's save met the file: this board reads it
+                    // again, and nothing is saved on what it shows meanwhile.
+                    effects = vec![Effect::LocalMemory(LocalCmd::TasksLoad {
+                        pane: self.tab().focus,
+                        cwd: board.cwd.clone(),
+                        seq: board.seq,
+                    })];
                 }
-                let (held, said) = self.said_by(Self::apply_held);
-                effects = held;
                 // With the board closed, there is no "again" to show.
                 let open = self.tasks.is_some();
                 let line = [CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned();
@@ -812,7 +821,10 @@ impl App {
         // The answer of the save a closed board did not wait for: it carries
         // that board's number. Said when it did not go through, forgotten
         // when it did.
-        if let Some(at) = self.closed_writing.iter().position(|(s, _)| *s == seq) {
+        let answers_a_save = !matches!(reply, TasksReply::Loaded(_));
+        if let Some(at) =
+            (self.closed_writing.iter().position(|(s, _)| *s == seq)).filter(|_| answers_a_save)
+        {
             let (_, ids) = self.closed_writing.remove(at);
             if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
                 let said = result::no_result_line(&ids);
