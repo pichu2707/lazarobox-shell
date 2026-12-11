@@ -59,6 +59,7 @@ pub(crate) mod refused_port;
 mod run_check;
 pub mod secrets_write;
 pub mod star;
+pub mod task_context;
 pub mod task_git;
 #[cfg(test)]
 pub(crate) mod test_script;

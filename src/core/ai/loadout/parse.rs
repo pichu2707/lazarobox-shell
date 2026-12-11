@@ -118,7 +118,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 
 /// A context path: repo-relative, no `..` part, no `~` or `/` first, no
 /// control or invisible format character or backslash, at most [`PATH_MAX`] characters.
-fn valid_path(path: &str) -> bool {
+pub(crate) fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().count() <= PATH_MAX
         && !path.starts_with(['/', '~'])

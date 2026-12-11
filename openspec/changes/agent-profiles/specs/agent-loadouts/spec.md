@@ -112,7 +112,7 @@ Named loadouts MUST be read only from the user config (see configuration). A tas
 - THEN the turn is refused with the same notice and nothing is offered from the full menu
 
 ### Requirement: Context files (P5)
-A loadout MAY list files as context, added through the shared task result/context struct of task-deps. Each path MUST be resolved against the task worktree, canonicalized and kept only if it is inside the jail, a regular file, and within the size cap. Symlink escapes and non-regular files MUST be refused with a notice naming the path. Content MUST be masked as chat text is, and MUST be put in one delimited untrusted-data block. That block MUST NOT change the offered families or the started connectors. P5 depends on task-deps D3.
+A loadout MAY list files as context, added through the shared task result/context struct of task-deps. Each path MUST be resolved against the task worktree, canonicalized and kept only if it is inside the jail, a regular file, and within the size cap. Symlink escapes, absolute paths, `..`, secret files and non-regular files MUST be refused with a notice naming the path's place in the loadout's list, never the path. The block goes into the chat's empty input line and is not sent. Content MUST be masked as chat text is, and MUST be put in one delimited untrusted-data block. That block MUST NOT change the offered families or the started connectors. P5 depends on task-deps D3.
 
 #### Scenario: File inside the jail [P5, unit]
 - GIVEN a regular file within the cap in the worktree

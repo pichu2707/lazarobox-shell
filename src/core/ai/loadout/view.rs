@@ -1,7 +1,9 @@
 //! The short texts that show a loadout: the picker's summary and the tile's
 //! chip. Pure, and never holding task text, paths or secrets.
 
-use super::{FAMILIES, Item, Loadout, Menu, Out, ServerFact, effective, family_names};
+use super::{
+    FAMILIES, Item, Loadout, Menu, Out, ServerFact, context::ContextReport, effective, family_names,
+};
 use crate::core::ai::tools::registry::{Family, FamilySet};
 
 /// What the picker says while a terminal agent is highlighted.
@@ -24,6 +26,9 @@ pub fn summary(loadout: &Loadout) -> String {
     if let Some(names) = &loadout.connectors {
         parts.push(count(names.len(), "connector"));
     }
+    if !loadout.context.is_empty() {
+        parts.push(count(loadout.context.len(), "file"));
+    }
     if parts.is_empty() {
         "no limits".to_owned()
     } else {
@@ -35,8 +40,8 @@ pub fn summary(loadout: &Loadout) -> String {
 /// turn offers (`+pane` when it may drive the other panes), then `+N mcp` for
 /// the `servers` the next turn starts (the effective ones, not the names the
 /// loadout holds), or `+mcp` when it names none and a user server is active;
-/// `no loadout` when it holds none. Context files are not applied until P5,
-/// so neither the chip nor the summary names them.
+/// `no loadout` when it holds none. The files given are added by the caller
+/// (`ctx N`): only the chat knows what became of them.
 pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, servers: usize) -> String {
     let Some(loadout) = loadout else {
         return "no loadout".to_owned();
@@ -128,11 +133,6 @@ pub fn table(
             off.push(line(name, "-", "on", "off", connector_reason(*out)));
         }
     }
-    // Context files are read in P5: until then the row only says so.
-    if let Some(files) = loadout.map(|l| l.context.len()).filter(|n| *n > 0) {
-        let files = format!("{files} file{}", if files == 1 { "" } else { "s" });
-        off.push(line("context", "-", &files, "off", CONTEXT_NOT_APPLIED));
-    }
     let mut lines = vec![line("item", "menu", "loadout", "effective", "why")];
     lines.extend(off);
     lines.extend(on_rows);
@@ -161,8 +161,16 @@ pub fn rows(lines: &[String], height: usize) -> Vec<String> {
     out
 }
 
-/// What the context row says until the files are applied (P5).
-pub const CONTEXT_NOT_APPLIED: &str = "not applied yet";
+/// The context row of the view: the `files` the loadout names and what became
+/// of them when the chat started (`None` while they are being read).
+pub fn context_row(files: usize, report: Option<&ContextReport>) -> String {
+    let names = format!("{files} file{}", if files == 1 { "" } else { "s" });
+    let (on, why) = match report {
+        Some(r) => (flag(r.given > 0 && !r.draft), r.summary()),
+        None => ("off", "reading".to_owned()),
+    };
+    line("context", "-", &names, on, &why)
+}
 
 fn flag(on: bool) -> &'static str {
     if on { "on" } else { "off" }

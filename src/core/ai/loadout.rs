@@ -10,6 +10,7 @@ use super::{
     tools::registry::{Family, FamilySet},
 };
 
+pub mod context;
 pub mod parse;
 #[cfg(test)]
 mod tests;
