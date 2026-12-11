@@ -5,7 +5,7 @@
 use super::{merge::probe_of, *};
 use crate::core::tasks::{
     launch::{FactsOutcome, Probe},
-    result::{Source, TaskResult, clean_note, clock, render_block, render_line},
+    result::{Rendered, Source, TaskResult, clean_note, clock, render_block, render_line},
 };
 
 const KEYS: &str = "tasks: u reads git again, e edits the note, Esc closes";
@@ -75,7 +75,7 @@ impl Board {
 /// What `h` hands over: the results of the done blockers of `owner` that have
 /// one, as a block for a chat or a line for a terminal agent, and the ids they
 /// came from; or the notice that says why there is nothing.
-fn handoff(store: &Store, owner: TaskId, line: bool) -> Result<(String, Vec<TaskId>), String> {
+fn handoff(store: &Store, owner: TaskId, line: bool) -> Result<Rendered, String> {
     let Some(task) = store.tasks.iter().find(|t| t.id == owner) else {
         return Err(GONE.to_owned());
     };
@@ -99,12 +99,29 @@ fn handoff(store: &Store, owner: TaskId, line: bool) -> Result<(String, Vec<Task
             result,
         })
         .collect();
-    let text = if line {
+    Ok(if line {
         render_line(&sources)
     } else {
         render_block(&sources)
-    };
-    Ok((text, sources.iter().map(|s| s.id).collect()))
+    })
+}
+
+/// What did not fit, with the ids kept: said in the notice, never silent.
+fn left_out_note(r: &Rendered) -> String {
+    let mut parts = Vec::new();
+    if r.left_out > 0 {
+        parts.push(format!("{} not shown", r.left_out));
+    }
+    if r.cut {
+        parts.push(format!(
+            "cut at {} characters",
+            crate::core::tasks::field::CAP
+        ));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(" \u{b7} {} kept, {}", names(&r.kept), parts.join(", "))
 }
 
 impl App {
@@ -135,14 +152,14 @@ impl App {
             }
             (None, None) => return Vec::new(),
         };
-        let (text, ids) = match made {
+        let rendered = match made {
             Ok(made) => made,
             Err(line) => {
                 self.notice = Some(line);
                 return Vec::new();
             }
         };
-        let what = match ids.as_slice() {
+        let what = match rendered.kept.as_slice() {
             [one] => format!("{}'s result", names(&[*one])),
             many => format!("the results of {}", names(many)),
         };
@@ -153,22 +170,27 @@ impl App {
                 title: tile.title.clone(),
             };
             if let Some(board) = self.tasks.as_mut() {
-                board.mode = Mode::Input(aim, Field::new(&text), true);
+                board.mode = Mode::Input(aim, Field::new(&rendered.text), true);
             }
             self.notice = Some(format!(
-                "tasks: lazarobox cannot mask secrets or personal data in this line for {program}; Enter sends, Esc cancels"
+                "tasks: lazarobox cannot mask secrets or personal data in this line for {program}; Enter sends, Esc cancels{}",
+                left_out_note(&rendered)
             ));
             return Vec::new();
         }
         // A chat that queues the text says so, and that notice stays.
         self.notice = None;
-        match self.send_to_chat(tile.key.pane(), &tile.place, &text) {
+        match self.send_to_chat(tile.key.pane(), &tile.place, &rendered.text) {
             Ok(effects) if !effects.iter().any(|e| matches!(e, Effect::ChatSend { .. })) => {
                 self.notice.get_or_insert_with(|| NOT_SENT.to_owned());
                 effects
             }
             Ok(effects) => {
-                let sent = format!("tasks: sent {what} to {}", tile.place);
+                let sent = format!(
+                    "tasks: sent {what} to {}{}",
+                    tile.place,
+                    left_out_note(&rendered)
+                );
                 self.notice = Some(match self.notice.take() {
                     Some(other) => join_notices(&sent, &other),
                     None => sent,

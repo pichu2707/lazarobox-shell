@@ -6,6 +6,7 @@
 use serde_json::Value;
 
 use super::{agents::DrawnAsk, *};
+use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
@@ -68,6 +69,7 @@ const NOTHING: &str = "tasks: nothing to send";
 const NO_SLASH: &str = "tasks: a line starting with / is not sent from here";
 const DRAFT: &str = "tasks: that chat has a draft in its composer; clear it first";
 const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter goes there";
+const QUEUE_FULL: &str = "tasks: that chat's queue is full; wait for the answer or press Esc there";
 const NOT_SENT: &str = "tasks: not sent; the chat could not take it now";
 const CHAT_BUSY: &str = "tasks: that chat is waiting for an answer or a folder; Enter goes there";
 const TERM_NO_ASK: &str =
@@ -1740,6 +1742,12 @@ impl App {
         }
         if !chat.conversation_shown() {
             return Err(NOT_SHOWN);
+        }
+        // The chat refuses a text its queue cannot hold with a line in its own
+        // pane: here the board says it.
+        let running = chat.phase() != Phase::Idle && !chat.summarizing();
+        if running && chat.queued_chars_with(text.trim_end()) > COMPOSER_CAP {
+            return Err(QUEUE_FULL);
         }
         let waiting = chat.queued().len();
         chat.composer_mut().paste(text);

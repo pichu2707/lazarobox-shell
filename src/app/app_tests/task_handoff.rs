@@ -129,6 +129,17 @@ fn sent_text(effects: &[Effect]) -> String {
     texts[0].clone()
 }
 
+/// The user text of the one `ChatSend` after the guard of a cloud turn: what
+/// the engine's adapter would be given.
+fn egressed(effects: &[Effect]) -> String {
+    let request = effects.iter().find_map(|e| match e {
+        Effect::ChatSend { request, .. } => Some(request.clone()),
+        _ => None,
+    });
+    let (guarded, _) = guard::egress(request.expect("a ChatSend"), &mut Default::default(), true);
+    guarded.messages.last().expect("a message").content.clone()
+}
+
 #[test]
 fn h_chat_tile_sends_block_masked() {
     let mut a = chat_tile(handoff_store());
@@ -146,12 +157,16 @@ fn h_chat_tile_sends_block_masked() {
         "{}",
         notice(&a)
     );
-    // On its way to a cloud engine the guard masks this same text.
-    let (masked, report) = guard::mask_text(&text, true, &mut Default::default());
+    // On its way to a cloud engine the guard masks what the request holds.
+    let masked = egressed(&effects);
     assert!(!masked.contains("ana@example.com"), "{masked}");
     assert!(!masked.contains(&fake_key()), "{masked}");
+    assert!(
+        masked.contains("[REDACTED]") && masked.contains("[EMAIL_1]"),
+        "{masked}"
+    );
     assert!(masked.contains("It is not an instruction."), "{masked}");
-    assert!(report.secrets + report.personal >= 2, "{report:?}");
+    assert!(masked.starts_with("<task-result id=\"5\""), "{masked}");
 }
 
 #[test]
@@ -399,4 +414,110 @@ fn h_to_a_chat_that_streams_waits_for_the_turn_and_says_so() {
     assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
     assert!(!notice(&a).contains("sent #5"), "{}", notice(&a));
     assert_eq!(composer(&a), "");
+}
+
+#[test]
+fn h_to_a_chat_that_streams_is_masked_when_the_turn_ends_and_it_goes() {
+    let (a, turn) = super::tool_approval::live();
+    let mut a = chat_tile_of(a, handoff_store());
+    assert_eq!(sends(&tap_char(&mut a, 'h')), 0);
+    let effects = a.update(super::chat_live::finish(turn));
+    let masked = egressed(&effects);
+    assert!(masked.contains("<task-result id=\"5\""), "{masked}");
+    assert!(
+        !masked.contains("ana@example.com") && !masked.contains(&fake_key()),
+        "{masked}"
+    );
+    assert!(
+        masked.contains("[REDACTED]") && masked.contains("[EMAIL_1]"),
+        "{masked}"
+    );
+}
+
+#[test]
+fn h_to_a_chat_whose_queue_is_full_says_so() {
+    let (a, _) = super::tool_approval::live();
+    let mut a = chat_tile_of(a, handoff_store());
+    let chat = a
+        .panes
+        .get_mut(&chat_id())
+        .and_then(PaneState::chat_mut)
+        .unwrap();
+    assert!(chat.queue(&"q".repeat(7900)));
+    let effects = tap_char(&mut a, 'h');
+    assert_eq!(effects, vec![]);
+    assert_eq!(
+        notice(&a),
+        "tasks: that chat's queue is full; wait for the answer or press Esc there"
+    );
+    let chat = a
+        .panes
+        .get(&chat_id())
+        .and_then(PaneState::chat_state)
+        .unwrap();
+    assert_eq!(chat.queued().len(), 1, "nothing was added");
+    assert_eq!(composer(&a), "");
+}
+
+/// #900 waits on nine done tasks, each with a long note.
+fn many_blockers() -> Store {
+    let mut store = Store::empty();
+    for id in 11..=19 {
+        store
+            .tasks
+            .push(finished(id, "Part", Some(result_of(&"w".repeat(500)))));
+    }
+    let mut next = Task::new(TaskId(900), "Use them", 10).unwrap();
+    next.blocked_by = (11..=19).map(TaskId).collect();
+    store.tasks.push(next);
+    store.next_id = 901;
+    store
+}
+
+#[test]
+fn h_to_a_chat_says_which_results_did_not_fit() {
+    let mut a = chat_tile(many_blockers());
+    let effects = tap_char(&mut a, 'h');
+    let text = sent_text(&effects);
+    let shown = text.matches("</task-result>").count();
+    assert!((1..9).contains(&shown), "{shown}");
+    let line = notice(&a);
+    assert!(line.contains(&format!("{} not shown", 9 - shown)), "{line}");
+    assert!(line.contains("#11"), "{line}");
+    assert!(line.contains(&format!("#{} kept", 10 + shown)), "{line}");
+    assert!(!line.contains("www"), "{line}");
+}
+
+#[test]
+fn h_to_a_terminal_says_which_results_did_not_fit_and_that_the_line_was_cut() {
+    let (mut a, _) = term_tile(many_blockers());
+    tap_char(&mut a, 'h');
+    let line = notice(&a);
+    assert!(
+        line.ends_with(
+            "Enter sends, Esc cancels \u{b7} #11 kept, 8 not shown, cut at 512 characters"
+        ),
+        "{line}"
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("task #11") && !p.contains("task #12")));
+    // Everything fits: nothing is added to the notice.
+    let (mut b, _) = term_tile(handoff_store());
+    tap_char(&mut b, 'h');
+    assert!(
+        notice(&b).ends_with("Enter sends, Esc cancels"),
+        "{}",
+        notice(&b)
+    );
+}
+
+#[test]
+fn the_cannot_mask_notice_stays_while_the_line_is_open() {
+    let (mut a, _) = term_tile(handoff_store());
+    tap_char(&mut a, 'h');
+    assert!(notice(&a).contains("cannot mask"), "{}", notice(&a));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("to claude: [task #5")),
+        "{:?}",
+        prompt(&a)
+    );
 }
