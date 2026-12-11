@@ -26,7 +26,7 @@ mod result;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -117,6 +117,15 @@ enum Mode {
     Result(TaskId),
     /// The effective-set view of a chat, read-only: any key closes it.
     Loadout(Vec<String>),
+}
+
+/// Why the agent of `tile` takes no text, when it does not.
+fn refuses_text(tile: &Tile) -> Option<&'static str> {
+    match tile.chip {
+        _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
+        Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
+        _ => None,
+    }
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -1084,6 +1093,7 @@ impl App {
             }
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
             KeyCode::Char('v') if plain && !held => self.open_result(),
+            KeyCode::Char('h') if plain && !held => return self.hand_over(),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
@@ -1654,12 +1664,7 @@ impl App {
         let Some(tile) = self.picked_tile() else {
             return;
         };
-        let refusal = match tile.chip {
-            _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
-            Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
-            _ => None,
-        };
-        match (refusal, self.tasks.as_mut()) {
+        match (refuses_text(&tile), self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
             (None, Some(board)) => {
                 let aim = Aim {

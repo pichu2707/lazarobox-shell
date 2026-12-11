@@ -26,12 +26,12 @@ use crate::core::{
 const IN_CHAT: &str = "Answer it in its chat: Enter goes there";
 const JUST_OPENED: &str = "Prompt just opened: answer again in a moment";
 
-fn tap(a: &mut App, code: KeyCode) -> Vec<Effect> {
+pub(super) fn tap(a: &mut App, code: KeyCode) -> Vec<Effect> {
     let_go();
     a.update(AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)))
 }
 
-fn tap_char(a: &mut App, c: char) -> Vec<Effect> {
+pub(super) fn tap_char(a: &mut App, c: char) -> Vec<Effect> {
     tap(a, KeyCode::Char(c))
 }
 
@@ -41,25 +41,25 @@ fn type_in(a: &mut App, text: &str) {
     }
 }
 
-fn writes(effects: &[Effect]) -> usize {
+pub(super) fn writes(effects: &[Effect]) -> usize {
     effects
         .iter()
         .filter(|e| matches!(e, Effect::WritePty(..)))
         .count()
 }
 
-fn sends(effects: &[Effect]) -> usize {
+pub(super) fn sends(effects: &[Effect]) -> usize {
     effects
         .iter()
         .filter(|e| matches!(e, Effect::ChatSend { pane, .. } if *pane == chat_id()))
         .count()
 }
 
-fn notice(a: &App) -> String {
+pub(super) fn notice(a: &App) -> String {
     a.notice().unwrap_or_default().to_owned()
 }
 
-fn prompt(a: &App) -> Option<String> {
+pub(super) fn prompt(a: &App) -> Option<String> {
     Some(a.board()?.prompt(1000)?.0)
 }
 
@@ -85,7 +85,7 @@ fn on_chat(a: App) -> App {
     on_chat_sized(a, (140, 30))
 }
 
-fn on_chat_sized(mut a: App, (cols, rows): (u16, u16)) -> App {
+pub(super) fn on_chat_sized(mut a: App, (cols, rows): (u16, u16)) -> App {
     a.update(AppEvent::Resize { cols, rows });
     a.task_links
         .insert(TaskId(900), vec![Link::Chat(chat_id())]);

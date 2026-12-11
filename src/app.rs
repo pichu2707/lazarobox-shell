@@ -9903,6 +9903,7 @@ mod app_tests {
 
     /// The GitHub star prompt (goal #744).
     mod star;
+    mod task_handoff;
     mod tasks;
     mod tile_input;
     mod tiles;

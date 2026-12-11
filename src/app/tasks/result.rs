@@ -5,13 +5,14 @@
 use super::{merge::probe_of, *};
 use crate::core::tasks::{
     launch::{FactsOutcome, Probe},
-    result::{TaskResult, clean_note},
+    result::{Source, TaskResult, clean_note, clock, render_block, render_line},
 };
 
 const KEYS: &str = "tasks: u reads git again, e edits the note, Esc closes";
 const NOTE_SAME: &str = "tasks: result note unchanged";
 const UNREADABLE: &str = "tasks: the result in the file cannot be read; it was left as it is";
 const NOTE_CUT: &str = "tasks: result note cut to 500 characters";
+const NO_TASK: &str = "tasks: that agent was not launched for a task";
 
 /// The tasks that reached done between two stores and have a branch to read.
 pub(super) fn newly_done(before: &Store, after: &Store) -> Vec<TaskId> {
@@ -46,12 +47,6 @@ fn dropped_line(ids: &[TaskId]) -> String {
     )
 }
 
-/// `HH:MM UTC` of wall seconds.
-fn clock(secs: i64) -> String {
-    let day = secs.rem_euclid(86_400);
-    format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
-}
-
 impl Board {
     /// Whether the facts of `id` are being read.
     pub(super) fn is_reading(&self, id: TaskId) -> bool {
@@ -77,7 +72,116 @@ impl Board {
     }
 }
 
+/// What `h` hands over: the results of the done blockers of `owner` that have
+/// one, as a block for a chat or a line for a terminal agent, and the ids they
+/// came from; or the notice that says why there is nothing.
+fn handoff(store: &Store, owner: TaskId, line: bool) -> Result<(String, Vec<TaskId>), String> {
+    let Some(task) = store.tasks.iter().find(|t| t.id == owner) else {
+        return Err(GONE.to_owned());
+    };
+    if task.blocked_by.is_empty() {
+        return Err(format!("tasks: #{} waits on no task; b sets one", owner.0));
+    }
+    let blockers = task.blocked_by.iter();
+    let blockers = blockers.filter_map(|id| store.tasks.iter().find(|t| t.id == *id));
+    let done = blockers.filter(|t| t.state == TaskState::Done);
+    let found: Vec<(&Task, TaskResult)> = done
+        .filter_map(|t| TaskResult::read(t).map(|r| (t, r)))
+        .collect();
+    if found.is_empty() {
+        let line = "blockers have no result yet; v then u reads one";
+        return Err(format!("tasks: #{}'s {line}", owner.0));
+    }
+    let sources: Vec<Source> = (found.iter())
+        .map(|(t, result)| Source {
+            id: t.id,
+            title: &t.title,
+            result,
+        })
+        .collect();
+    let text = if line {
+        render_line(&sources)
+    } else {
+        render_block(&sources)
+    };
+    Ok((text, sources.iter().map(|s| s.id).collect()))
+}
+
 impl App {
+    /// `h` on a picked tile: the results of its task's done blockers go to a
+    /// chat through its own send, or fill the input line of a terminal agent,
+    /// which only the user's Enter sends. Every refusal says why.
+    pub(super) fn hand_over(&mut self) -> Vec<Effect> {
+        if !self.tiles_focused() {
+            self.notice = Some(PICK_A_TILE.to_owned());
+            return Vec::new();
+        }
+        let Some(tile) = self.picked_tile() else {
+            return Vec::new();
+        };
+        let Some(owner) = tile.task else {
+            self.notice = Some(NO_TASK.to_owned());
+            return Vec::new();
+        };
+        let store = self
+            .tasks
+            .as_ref()
+            .map(|b| (b.store(), b.blocked().is_some()));
+        let made = match (refuses_text(&tile), store) {
+            (Some(line), _) => Err(line.to_owned()),
+            (None, Some((Some(store), _))) => handoff(store, owner, tile.term.is_some()),
+            (None, Some((None, read_only))) => {
+                Err([READING, READ_ONLY][usize::from(read_only)].to_owned())
+            }
+            (None, None) => return Vec::new(),
+        };
+        let (text, ids) = match made {
+            Ok(made) => made,
+            Err(line) => {
+                self.notice = Some(line);
+                return Vec::new();
+            }
+        };
+        let what = match ids.as_slice() {
+            [one] => format!("{}'s result", names(&[*one])),
+            many => format!("the results of {}", names(many)),
+        };
+        if let Some(program) = tile.term {
+            let aim = Aim {
+                key: tile.key,
+                label: format!("to {}: ", tile.title),
+                title: tile.title.clone(),
+            };
+            if let Some(board) = self.tasks.as_mut() {
+                board.mode = Mode::Input(aim, Field::new(&text), true);
+            }
+            self.notice = Some(format!(
+                "tasks: lazarobox cannot mask secrets or personal data in this line for {program}; Enter sends, Esc cancels"
+            ));
+            return Vec::new();
+        }
+        // A chat that queues the text says so, and that notice stays.
+        self.notice = None;
+        match self.send_to_chat(tile.key.pane(), &tile.place, &text) {
+            Ok(effects) if !effects.iter().any(|e| matches!(e, Effect::ChatSend { .. })) => {
+                self.notice.get_or_insert_with(|| NOT_SENT.to_owned());
+                effects
+            }
+            Ok(effects) => {
+                let sent = format!("tasks: sent {what} to {}", tile.place);
+                self.notice = Some(match self.notice.take() {
+                    Some(other) => join_notices(&sent, &other),
+                    None => sent,
+                });
+                effects
+            }
+            Err(line) => {
+                self.notice = Some(line.to_owned());
+                Vec::new()
+            }
+        }
+    }
+
     /// `v`: the result line of the selected task, or the picked tile's.
     pub(super) fn open_result(&mut self) {
         if self.tiles_focused() {
