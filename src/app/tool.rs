@@ -775,6 +775,7 @@ impl App {
         // Read on every send, like the families: the loadout (or the config
         // it names) may have changed since the last turn.
         request.connectors = connectors.filter(|_| request.tools != Tools::Off);
+        debug_assert!(request.tools != Tools::Off || request.connectors.is_none());
         request.github_read = request.tools != Tools::Off && chat.github_read();
         // Read on every send, so a change of the mode applies to the next turn.
         request.local_only = request.tools != Tools::Off && self.ai.local_only();

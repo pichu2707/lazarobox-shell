@@ -9,16 +9,14 @@ use crate::core::ai::{
         Item, Loadout, LoadoutRef, Menu, Out, Saved, ServerFact, effective, server_facts,
         view::{chip, table},
     },
-    tools::{
-        registry::{Family, FamilySet},
-        servers::resolve,
-    },
+    tools::registry::{Family, FamilySet},
 };
 use crate::core::tasks::{
     TaskId,
     launch::{Choice, Kit, fingerprint},
     store::Store,
 };
+use crate::runtime::mcp::active::active_servers;
 
 /// Why a grant command does not apply: the loadout of the chat leaves it out.
 pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
@@ -146,13 +144,16 @@ impl App {
     }
 
     /// What the user's servers are for a chat opened in `origin`: each name
-    /// with whether it is enabled, active for the folder, and local. A
-    /// project entry matches only that exact path.
+    /// with whether it is enabled, active for the folder, and local. The
+    /// folder is resolved by the runtime's own `active_servers` (git root,
+    /// real paths), so what is shown is what a chat starts; the lookups are
+    /// a few `stat`s, made once per folder per draw through [`McpCache`].
     pub(super) fn server_facts_at(&self, origin: Option<&Path>) -> Vec<ServerFact> {
         #[cfg(test)]
         MCP_ASKED.with(|n| n.set(n.get() + 1));
         let list = self.ai.mcp_servers();
-        server_facts(list, &resolve(list, origin))
+        let active = active_servers(list, origin);
+        server_facts(list, &active.iter().collect::<Vec<_>>())
     }
 
     /// The servers the next turn of a chat holding `loadout` starts: the

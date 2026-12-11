@@ -2600,3 +2600,50 @@ fn view_shows_refusal_reason() {
     let row = lines.iter().find(|l| l.starts_with("a ")).expect("a row");
     assert!(row.ends_with("local-only"), "{row}");
 }
+
+// Review W1: the app reads the servers the way the runtime starts them (git
+// root, real paths), so the chip, the view and the launch notice never
+// disagree with what starts.
+fn lab_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&repo, &link).unwrap();
+    (tmp, repo, link)
+}
+
+fn project_entry(name: &str, project: &std::path::Path, enabled: bool) -> String {
+    format!(
+        "[[ai.mcp.servers]]\nname = \"{name}\"\ncommand = \"x\"\nproject = \"{}\"\nenabled = {enabled}\n",
+        project.display()
+    )
+}
+
+#[test]
+fn app_facts_equal_the_runtime_for_a_subfolder_origin() {
+    let (_tmp, repo, _link) = lab_repo();
+    let mut a = tools_app();
+    servers_in(&mut a, &project_entry("p", &repo, true));
+    let facts = a.server_facts_at(Some(&repo.join("sub")));
+    assert_eq!(facts.len(), 1);
+    assert!(facts[0].active, "it starts from a subfolder: {facts:?}");
+    // Another repository does not get it.
+    let (_other, elsewhere, _) = lab_repo();
+    assert!(!a.server_facts_at(Some(&elsewhere))[0].active);
+}
+
+#[test]
+fn app_facts_equal_the_runtime_for_a_symlinked_disabled_entry() {
+    let (_tmp, repo, link) = lab_repo();
+    let mut a = tools_app();
+    let text = format!(
+        "[[ai.mcp.servers]]\nname = \"g\"\ncommand = \"x\"\n{}",
+        project_entry("g", &link, false)
+    );
+    servers_in(&mut a, &text);
+    let facts = a.server_facts_at(Some(&repo.join("sub")));
+    assert_eq!(facts.len(), 1);
+    assert!(!facts[0].active, "the disabled entry removes it: {facts:?}");
+}
