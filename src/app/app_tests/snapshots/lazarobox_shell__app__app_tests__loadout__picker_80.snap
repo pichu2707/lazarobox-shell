@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/loadout.rs
+expression: "picker_screen((80, 24))"
+---
+Supervise · 2 tasks · 0 agents · 0 live
+#1 todo ⎇ a                no agent launched for a task · a launches one
+  no live agent
+#2 todo other
+  no live agent
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+agent for #1: [chat] · claude · codex ✗ · gemini ✗ … · p: saved · read, search
+ ◐ TASKS  /launch                                                        zsh

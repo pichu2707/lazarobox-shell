@@ -216,3 +216,44 @@ fn kit_lookup_is_by_name() {
     assert_eq!(ai.kit("a").and_then(|l| l.families), family("read"));
     assert_eq!(ai.kit("b"), None);
 }
+
+// Spec (configuration, repo file), the path half: the config file is read
+// from a path that depends on `XDG_CONFIG_HOME` and `HOME` only, and what
+// loads from it holds exactly the kits it declares, whatever sits in a
+// repository. This does not drive the start-up read site (see
+// `repo_file_not_read` in `runtime.rs`, which does).
+#[test]
+fn config_path_ignores_repo() {
+    use crate::core::config::{Config, config_path};
+    let kit = "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\", \"write\"]\n";
+    let repo = tempfile::tempdir().unwrap();
+    for file in [
+        "config.toml",
+        "lazarobox.toml",
+        ".lazarobox.toml",
+        ".lazarobox/config.toml",
+        ".config/lazarobox/config.toml",
+        "lazarobox/config.toml",
+    ] {
+        let path = repo.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, kit).unwrap();
+    }
+    let user = tempfile::tempdir().unwrap();
+    let path = config_path(Some(user.path().into()), None).expect("a path");
+    assert_eq!(path, user.path().join("lazarobox").join("config.toml"));
+    assert!(!path.starts_with(repo.path()), "{path:?}");
+    // The `HOME` fallback never lands in the repository either.
+    let home = config_path(None, Some(user.path().into())).expect("a path");
+    assert!(home.starts_with(user.path()) && !home.starts_with(repo.path()));
+    // The user's file holds one kit; the repository's `wide` is nowhere in it.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[[ai.agent_kits]]\nname = \"mine\"\n").unwrap();
+    let (_, ai, notice) = Config::load_with_ai(std::fs::read_to_string(&path), None);
+    assert_eq!(notice, None);
+    assert_eq!(names(ai.agent_kits()), ["mine"]);
+    assert!(ai.kit("wide").is_none());
+    // With no user file at all there is no kit, repository files or not.
+    let (_, ai, _) = Config::load_with_ai(std::fs::read_to_string(user.path().join("none")), None);
+    assert!(ai.agent_kits().is_empty());
+}

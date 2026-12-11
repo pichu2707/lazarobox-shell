@@ -2148,6 +2148,66 @@ fn terminal_agent_spawns_in_the_worktree() {
     assert_eq!(term_of(&a, 1).program, "claude");
 }
 
+/// #1 waits on #2, which is done with a result whose every text holds
+/// `MARKER`, and `claude` is on the PATH.
+const MARKER: &str = "HANDOFF-MARKER-7431";
+
+fn blocked_on_a_result() -> App {
+    let mut store = store(&["Use the login", &format!("Fix {MARKER}")]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store.tasks[0].blocked_by = vec![TaskId(2)];
+    store.tasks[0].note = format!("note {MARKER}");
+    store.tasks[1].state = TaskState::Done;
+    store.tasks[1].branch = Some(format!("task/2-{MARKER}"));
+    let result = TaskResult {
+        branch: Some(format!("task/2-{MARKER}")),
+        pr: Some(88),
+        files: vec![format!("src/{MARKER}.rs")],
+        files_total: 1,
+        commits: vec![format!("commit {MARKER}")],
+        commits_total: 1,
+        note: format!("note {MARKER}"),
+        captured: 99,
+        ..TaskResult::default()
+    };
+    result.write(&mut store.tasks[1]);
+    found(launchable_with(store), &["claude", "codex"])
+}
+
+// Spec (agent-launch, terminal agents get no task text at spawn; scenario
+// "Spawn carries nothing"): a task with a blocker that has a result spawns
+// the very process a task with none does, and nothing is written to its PTY
+// at spawn or when it first speaks.
+#[test]
+fn spawn_carries_nothing() {
+    let mut a = blocked_on_a_result();
+    let effects = choose_row(&mut a, 1, 1_000);
+    let [(pane, spec)] = spawns(&effects).try_into().unwrap();
+    assert!(spec.args.is_empty(), "{:?}", spec.args);
+    assert!(
+        !format!("{spec:?}").contains(MARKER),
+        "no text of the blocker in the spawn: {spec:?}"
+    );
+    // The same launch of a task with no blocker: the same spec, byte for byte.
+    let [(_, plain)] = spawns(&choose_row(&mut launchable(), 1, 1_000))
+        .try_into()
+        .unwrap();
+    assert_eq!(spec, plain);
+    // Not one byte reaches the PTY, nor a chat, at spawn or at first output.
+    let later = first_output(&mut a, pane);
+    for effect in effects.iter().chain(&later) {
+        assert!(
+            !matches!(effect, Effect::WritePty(..) | Effect::ChatSend { .. }),
+            "{effect:?}"
+        );
+        // The save of the task file holds the store, as it should: only what
+        // reaches the process counts.
+        if matches!(effect, Effect::SpawnPane(..)) {
+            assert!(!format!("{effect:?}").contains(MARKER), "{effect:?}");
+        }
+    }
+}
+
 #[test]
 fn the_task_is_marked_when_the_process_first_speaks() {
     let mut a = launchable();
@@ -4777,6 +4837,188 @@ fn a_done_task_without_a_result_is_not_read_when_the_board_opens_or_over_time() 
         assert!(facts_cmds(&effects).is_empty());
     }
     assert_eq!(a.notice(), None, "nothing is said about it either");
+}
+
+// Spec (task-results, no polling): a board that stays open for ten minutes
+// with no key runs no git command and no read of any kind, on any timer.
+#[test]
+fn no_polling() {
+    let mut store = branched();
+    store.tasks[0].state = TaskState::Done;
+    store.tasks[1].state = TaskState::Done;
+    let (mut a, opening) = opened(store);
+    // Opening may check merges once; it reads no facts.
+    assert!(facts_cmds(&opening).is_empty(), "{opening:?}");
+    // Ten minutes in half-second steps; every kind of tick the app has.
+    for ms in (0..600_000).step_by(500) {
+        for tick in [
+            AppEvent::AnimTick,
+            AppEvent::MemoryTick,
+            AppEvent::ProbeTick,
+        ] {
+            let effects = at(&mut a, ms, tick);
+            assert!(git_cmds(&effects).is_empty(), "at {ms} ms: {effects:?}");
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::TaskGit(_))),
+                "at {ms} ms: {effects:?}"
+            );
+        }
+    }
+    assert_eq!(a.notice(), None);
+    // The read the user asks for is still there to be asked for.
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    assert_eq!(facts_cmds(&effects).len(), 1, "{effects:?}");
+}
+
+/// Every effect of `effects` that is a write to the memory of the project (a
+/// note) rather than to the task file.
+fn note_writes(effects: &[Effect]) -> Vec<&Effect> {
+    effects
+        .iter()
+        .filter(|e| match e {
+            Effect::LocalMemory(cmd) => {
+                !matches!(cmd, LocalCmd::TasksSave { .. } | LocalCmd::TasksLoad { .. })
+            }
+            Effect::ChatNotes { .. } => true,
+            _ => false,
+        })
+        .collect()
+}
+
+// Spec (task-results, not in engram): reading the facts, setting the note and
+// every save of them write to the task file and to nothing else: no note of
+// the project's memory is saved, and no effect but the save of the task file
+// holds the text.
+#[test]
+fn result_text_is_not_in_engram() {
+    let secret = "secret-token";
+    let (mut a, opening) = opened(branched());
+    let mut every = opening;
+    // The facts: a subject and a file that hold the text.
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    let (seq, _) = facts_cmds(&effects).remove(0);
+    every.extend(effects);
+    let facts = ResultFacts {
+        files: vec![format!("src/{secret}.rs")],
+        files_total: 1,
+        commits: vec![format!("rotate {secret}")],
+        commits_total: 1,
+    };
+    let saved = a.update(facts_reply(seq, vec![(1, Some(facts))]));
+    let store = the_save(&saved);
+    every.extend(saved);
+    // The note, typed.
+    a.update_settled(key('e'));
+    typed(&mut a, secret);
+    let effects = a.update_settled(enter());
+    assert!(
+        !saves(&effects).is_empty(),
+        "the note is saved: {effects:?}"
+    );
+    every.extend(effects);
+    every.extend(settled(&mut a, store));
+    // The text did reach the task file, so the saves above are real...
+    let in_task_file = every.iter().any(|e| match e {
+        Effect::LocalMemory(LocalCmd::TasksSave { store, .. }) => {
+            format!("{store:?}").contains(secret)
+        }
+        _ => false,
+    });
+    assert!(in_task_file, "the task file holds the result");
+    // ...and nothing else holds it: no note, no other effect.
+    assert!(note_writes(&every).is_empty(), "{:?}", note_writes(&every));
+    for effect in &every {
+        if !matches!(effect, Effect::LocalMemory(LocalCmd::TasksSave { .. })) {
+            assert!(!format!("{effect:?}").contains(secret), "{effect:?}");
+        }
+    }
+}
+
+/// What of `path` comes before its test module.
+fn production_of(path: &str) -> String {
+    let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    let lines: Vec<&str> = text.lines().collect();
+    // The first `#[cfg(test)]` that sits on a module (`mod tests {` or
+    // `mod tests;`, public or not): from there on it is test code. A
+    // `#[cfg(test)]` on an item is not a boundary.
+    let boundary = lines.windows(2).position(|w| {
+        let module = w[1].trim_start();
+        let module = module
+            .strip_prefix("pub(crate) ")
+            .or_else(|| module.strip_prefix("pub "))
+            .unwrap_or(module);
+        w[0].trim() == "#[cfg(test)]" && module.starts_with("mod ")
+    });
+    match boundary {
+        Some(at) => lines[..at].join("\n"),
+        None => {
+            // No test module: it must really have none, or the cut is lost.
+            assert!(
+                !text.contains("mod tests"),
+                "{path}: cannot find where the test module starts"
+            );
+            text
+        }
+    }
+}
+
+// Spec (task-results, not in logs): result text is never logged. The program
+// has no logging facility to capture (no log or tracing crate), so the seams
+// of the results are guarded as they stand: no code that writes to a stream,
+// no log call, and no logging crate to call.
+#[test]
+fn result_text_is_not_logged() {
+    let manifest = std::fs::read_to_string(format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")));
+    let manifest = manifest.expect("Cargo.toml");
+    let loggers = ["log", "tracing", "env_logger", "slog", "fern", "syslog"];
+    let mut section = String::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.to_owned();
+            // `[dependencies.log]` and `[target.x.dependencies.tracing]`.
+            for logger in loggers {
+                let table = format!("dependencies.{logger}]");
+                assert!(
+                    !section.contains(&table) || section.contains("dev-dependencies"),
+                    "{logger} is a dependency: capture the log in the result tests"
+                );
+            }
+        } else if section.ends_with("dependencies]") && !section.contains("dev-") {
+            let name = line.split(['=', ' ']).next().unwrap_or_default();
+            assert!(
+                !loggers.contains(&name),
+                "{name} is a dependency: capture the log in the result tests"
+            );
+        }
+    }
+    let banned = [
+        "println!",
+        "print!",
+        "eprintln!",
+        "eprint!",
+        "dbg!",
+        "log::",
+        "tracing::",
+        "stderr()",
+        "stdout()",
+    ];
+    for path in [
+        "src/core/tasks/result.rs",
+        "src/app/tasks/result.rs",
+        "src/runtime/task_git.rs",
+    ] {
+        let code = production_of(path);
+        for word in banned {
+            let found = code.lines().find(|l| {
+                let code = l.trim_start();
+                !code.starts_with("//") && l.contains(word)
+            });
+            assert!(found.is_none(), "{path} has {word}: {found:?}");
+        }
+    }
 }
 
 #[test]

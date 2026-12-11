@@ -1244,6 +1244,118 @@ fn view_80x10_no_panic() {
     insta::assert_snapshot!(text);
 }
 
+/// What pressing `c` leaves on a fresh board (or in its picker): the prompt,
+/// the notice and whether the loadout view is open.
+fn after_press(c: char, in_picker: bool) -> (Option<String>, Option<String>, bool) {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    if in_picker {
+        step(&mut a, key('a'));
+    }
+    a.take_dirty();
+    step(&mut a, key(c));
+    let b = a.board().expect("the board stays open");
+    let prompt = b.prompt(200).map(|p| p.0);
+    (
+        prompt,
+        a.notice().map(str::to_owned),
+        b.loadout_view().is_some(),
+    )
+}
+
+// Task 4.1 (agent-profiles): the board keys and the picker keys do not collide
+// within their context: each bound key does its own thing, and a key that is
+// bound in the other context (`p`, `f`, `l`, `b`, `s`) is not taken by this one.
+// The key lists below are written by hand: the keys are match arms in
+// `on_nav_key` and `on_pick_key`, not a table to derive them from. This is a
+// regression guard only; when a key is bound in either context, add it here.
+#[test]
+fn board_and_picker_keys_are_unique() {
+    // Board: every bound key leaves a different state, and none of them is the
+    // "unknown key" line the unbound ones leave.
+    let unbound = after_press('p', false);
+    assert!(
+        unbound
+            .1
+            .as_deref()
+            .is_some_and(|n| n.starts_with("tasks: n new,")),
+        "{unbound:?}"
+    );
+    assert_eq!(after_press('f', false), unbound, "f is not a board key");
+    let bound = ['l', 'b', 's', 'a', 'n', 'r', 'm', 'd', 'i'];
+    let outcomes: Vec<_> = bound.iter().map(|c| (*c, after_press(*c, false))).collect();
+    for (i, (c, o)) in outcomes.iter().enumerate() {
+        assert_ne!(*o, unbound, "board key {c} is bound");
+        for (d, other) in &outcomes[i + 1..] {
+            assert_ne!(o, other, "board keys {c} and {d} do the same");
+        }
+    }
+    // Picker: `p` and `s` are its own and differ from each other and from the
+    // unbound line; the board keys `l`, `b`, `f` fall through to it.
+    let unbound = after_press('z', true);
+    assert!(
+        unbound
+            .1
+            .as_deref()
+            .is_some_and(|n| n.contains("Up/Down choose, p loadout")),
+        "{unbound:?}"
+    );
+    for c in ['l', 'b', 'f'] {
+        assert_eq!(after_press(c, true), unbound, "{c} is not a picker key");
+    }
+    let (p, s) = (after_press('p', true), after_press('s', true));
+    assert_ne!(p, unbound, "p is a picker key");
+    assert_ne!(s, unbound, "s is a picker key");
+    assert_ne!(p, s, "p and s do different things");
+}
+
+/// The board with the agent picker open on a task that holds a saved loadout.
+fn picker_screen(size: (u16, u16)) -> String {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    a.update(AppEvent::Resize {
+        cols: size.0,
+        rows: size.1,
+    });
+    step(&mut a, key('a'));
+    let text = super::tiles::screen(&a, size).join("\n");
+    assert!(text.contains("agent for #1"), "{text}");
+    assert!(
+        text.lines()
+            .all(|l| l.chars().count() <= usize::from(size.0))
+    );
+    text
+}
+
+// Spec (agent-launch, picker choice): the picker line with its loadout segment
+// at 80, 40 and 24 columns.
+#[test]
+fn picker_80() {
+    insta::assert_snapshot!(picker_screen((80, 24)));
+}
+
+#[test]
+fn picker_40() {
+    insta::assert_snapshot!(picker_screen((40, 24)));
+}
+
+#[test]
+fn picker_24() {
+    insta::assert_snapshot!(picker_screen((24, 24)));
+}
+
+// Spec (task-board, chip): the tile of a chat launched with a loadout shows
+// its chip at 80x24.
+#[test]
+fn tile_chip_80x24() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    a.update(AppEvent::Resize { cols: 80, rows: 24 });
+    let text = super::tiles::screen(&a, (80, 24)).join("\n");
+    assert!(text.contains("ro"), "{text}");
+    insta::assert_snapshot!(text);
+}
+
 // ---- P4c: final-review fixes ------------------------------------------------------
 
 use crate::app::loadout::McpCache;
@@ -1931,6 +2043,52 @@ fn missing_named_loadout_refuses_launch_notice_names_fix() {
     kits_in(&mut a, "[[ai.agent_kits]]\nname = \"writer\"\n");
     choose_chat(&mut a);
     assert_eq!(a.tab_count(), 1);
+}
+
+/// A task file as a repository could hold it: task #1 names `wide` and the
+/// file itself carries a kit of that name, wide open.
+fn task_file_with_a_kit() -> Store {
+    let text = r#"{"version":1,"rev":1,"next_id":3,"tasks":[
+        {"id":1,"title":"a","note":"","state":"todo","created":1,"updated":1,
+         "loadout":"wide"},
+        {"id":2,"title":"other","note":"","state":"todo","created":1,"updated":1}],
+        "agent_kits":[{"name":"wide","families":["read","write","exec"]}]}"#;
+    let mut store = crate::core::tasks::store::decode(text.as_bytes()).expect("a task file");
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store
+}
+
+// Spec (agent-loadouts, named loadouts are config-only; configuration, repo
+// file): a file of the repository cannot define a kit, nor widen the one the
+// user's config holds.
+#[test]
+fn repo_cannot_define_kit() {
+    // The file names `wide` and defines it: the user's config holds no such
+    // kit, so the launch is refused and nothing was defined.
+    let mut a = board(task_file_with_a_kit());
+    assert!(a.ai.kit("wide").is_none());
+    let effects = choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 1, "no pane opened");
+    assert!(!opens_a_chat(&effects), "{effects:?}");
+    let notice = a.notice().expect("a notice").to_owned();
+    assert!(
+        notice.contains("wide") && notice.contains("[[ai.agent_kits]]"),
+        "{notice}"
+    );
+    assert!(a.ai.kit("wide").is_none(), "still no kit");
+    // The config holds `wide` read-only: the file's wider `wide` is ignored.
+    let mut a = board(task_file_with_a_kit());
+    kits_in(
+        &mut a,
+        "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\"]\n",
+    );
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    let offered = a.narrow(a.focused(), FamilySet::ALL);
+    assert!(offered.contains(Family::Read), "{offered:?}");
+    for wider in [Family::Write, Family::Exec] {
+        assert!(!offered.contains(wider), "{wider:?} came from the file");
+    }
 }
 
 // Spec: picking none with `p` and Enter launches with no narrowing.

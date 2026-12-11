@@ -335,6 +335,35 @@ fn h_terminal_prefills_and_notices_each_time() {
     assert_eq!(prompt(&a), None);
 }
 
+// Spec (task-results, not in engram): a handoff goes to the agent the user
+// chose and to nothing else: no effect touches the project's memory, not even
+// the task file, and none but the one that reaches that agent holds the text.
+#[test]
+fn handoff_is_not_in_engram() {
+    let mut effects = Vec::new();
+    // A chat: through its own send.
+    let mut a = chat_tile(handoff_store());
+    effects.extend(tap_char(&mut a, 'h'));
+    assert_eq!(sends(&effects), 1, "{effects:?}");
+    // A terminal agent: prefilled, then the user's Enter.
+    let (mut t, _) = term_tile(handoff_store());
+    effects.extend(tap_char(&mut t, 'h'));
+    effects.extend(tap(&mut t, KeyCode::Enter));
+    assert!(writes(&effects) > 0, "{effects:?}");
+    for effect in &effects {
+        match effect {
+            Effect::ChatSend { .. } | Effect::WritePty(..) => {}
+            other => {
+                assert!(
+                    !matches!(other, Effect::LocalMemory(_) | Effect::ChatNotes { .. }),
+                    "{other:?}"
+                );
+                assert!(!format!("{other:?}").contains("Fix login"), "{other:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn h_held_never_sends() {
     // A repeat with no press before it does nothing at all.
