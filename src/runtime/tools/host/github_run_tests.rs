@@ -1311,7 +1311,13 @@ async fn a_cloud_engine_asks_once_per_owner_for_a_project_list() {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(owners, ["acme", "other"]);
+    assert_eq!(
+        owners,
+        [
+            "acme (not this repo's owner)",
+            "other (not this repo's owner)"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1341,7 +1347,7 @@ async fn a_local_engine_asks_for_a_foreign_owner_and_not_for_the_origin_owner() 
     let seen = approver.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
-        matches!(&seen[0], (ApprovalAsk::GithubRead { repo, ollama_cloud: false, .. }, _) if repo == "acme"),
+        matches!(&seen[0], (ApprovalAsk::GithubRead { repo, ollama_cloud: false, .. }, _) if repo == "acme (not this repo's owner)"),
         "{seen:?}"
     );
 }
@@ -1419,4 +1425,92 @@ async fn gh_host_is_pinned_once_for_projects_and_never_for_issues_and_prs() {
         let env = fs::read_to_string(issues.dir.join("env")).unwrap();
         assert!(!env.lines().any(|l| l.starts_with("GH_HOST=")), "{env}");
     }
+}
+
+// --- projects: case and parallel calls ---
+
+#[tokio::test]
+async fn owner_case_does_not_make_a_foreign_owner_or_a_second_one() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    // Origin's owner is `o`, in any case.
+    assert!(!dispatch.call(projects(Some("O"))).await.is_error);
+    assert!(approver.seen.lock().unwrap().is_empty());
+    // One foreign owner in three cases asks once and counts once.
+    for owner in ["Foo", "FOO", "foo"] {
+        assert!(!dispatch.call(projects(Some(owner))).await.is_error);
+    }
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+    for owner in ["b", "c", "d"] {
+        let out = dispatch.call(projects(Some(owner))).await;
+        assert_eq!(out.is_error, owner == "d", "{owner}: {}", out.text);
+    }
+}
+
+#[tokio::test]
+async fn a_declined_owner_stays_declined_in_any_case() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(dispatch.call(projects(Some("Acme"))).await.is_error);
+    assert!(dispatch.call(projects(Some("ACME"))).await.is_error);
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+}
+
+/// Answers each ask after a pause: the first with `first`, the rest with `Sent`.
+struct Slow {
+    asked: std::sync::atomic::AtomicUsize,
+    first: Decision,
+}
+
+impl Approver for Slow {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        let nth = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = if nth == 0 { self.first } else { Decision::Sent };
+        let pause = if nth == 0 { 100 } else { 250 };
+        async move {
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            answer.into()
+        }
+        .boxed()
+    }
+}
+
+async fn four_owners_at_once(first: Decision) -> (Vec<Outcome>, usize, Rig) {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = Arc::new(Slow {
+        asked: Default::default(),
+        first,
+    });
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    let outs = futures::future::join_all(
+        ["a1", "a2", "a3", "a4"].map(|o| dispatch.call(projects(Some(o)))),
+    )
+    .await;
+    let asked = approver.asked.load(std::sync::atomic::Ordering::SeqCst);
+    (outs, asked, rig)
+}
+
+#[tokio::test]
+async fn a_parallel_batch_of_four_foreign_owners_asks_three_at_most() {
+    let (outs, asked, _rig) = four_owners_at_once(Decision::Sent).await;
+    assert_eq!(asked, 3);
+    assert_eq!(outs.iter().filter(|o| !o.is_error).count(), 3);
+    let refused = outs.iter().find(|o| o.is_error).unwrap();
+    assert!(
+        refused
+            .text
+            .contains("too many project owners asked this turn"),
+        "{}",
+        refused.text
+    );
+}
+
+#[tokio::test]
+async fn a_decline_stops_the_parallel_asks_already_open() {
+    let (outs, asked, rig) = four_owners_at_once(Decision::Denied("no")).await;
+    assert!(asked <= 3);
+    assert!(outs.iter().all(|o| o.is_error), "{outs:?}");
+    assert!(!fs::exists(rig.dir.join("calls")).unwrap(), "gh ran");
 }

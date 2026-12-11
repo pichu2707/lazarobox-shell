@@ -152,6 +152,9 @@ const FOREIGN_OWNERS_MAX: usize = 3;
 const TOO_MANY_OWNERS: &str = "too many project owners asked this turn";
 const FOREIGN_YES: &str = "github-owner:";
 const FOREIGN_NO: &str = "github-owner-denied:";
+const FOREIGN_ASKED: &str = "github-owner-asked:";
+/// What the ask says when the owner is not the one of `origin`.
+const FOREIGN_NOTE: &str = "(not this repo's owner)";
 
 /// Cloud consent, once per repository and turn: `github:<slug>` is an
 /// accepted one, `github-denied:<slug>` a declined one. A project read of an
@@ -160,47 +163,61 @@ const FOREIGN_NO: &str = "github-owner-denied:";
 /// of the turn, and at most [`FOREIGN_OWNERS_MAX`] owners are asked.
 pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent {
     let owner = call.project_owner(slug);
-    let foreign = owner.is_some_and(|o| Some(o) != slug.owner());
+    // GitHub logins are case-insensitive: keys and checks use the lowercase.
+    let login = owner.map(|o| o.as_str().to_ascii_lowercase());
+    let foreign = login.as_deref().is_some_and(|login| {
+        !slug
+            .owner()
+            .is_some_and(|o| o.as_str().eq_ignore_ascii_case(login))
+    });
     // An Ollama `*-cloud` model counts as cloud here, and says so.
     let ollama_cloud = scope.locality != Locality::Cloud && scope.ollama_cloud;
     if !foreign && scope.locality != Locality::Cloud && !scope.ollama_cloud {
         return Consent::Free;
     }
     // A project read is keyed by its owner: it names no repository.
-    let target = owner.map_or_else(|| slug.to_string(), |owner| owner.to_string());
-    let (yes, no) = if foreign {
-        (
-            format!("{FOREIGN_YES}{target}"),
-            format!("{FOREIGN_NO}{target}"),
-        )
-    } else {
-        (
+    let target = login.clone().unwrap_or_else(|| slug.to_string());
+    let (yes, no) = match (&login, foreign) {
+        (Some(login), true) => (
+            format!("{FOREIGN_YES}{login}"),
+            format!("{FOREIGN_NO}{login}"),
+        ),
+        _ => (
             format!("github:{target}"),
             format!("github-denied:{target}"),
-        )
+        ),
     };
+    let asked = format!("{FOREIGN_ASKED}{target}");
     {
-        let allowed = lock_set(&scope.allowed);
+        let mut allowed = lock_set(&scope.allowed);
         if allowed.contains(&no) || (foreign && allowed.iter().any(|k| k.starts_with(FOREIGN_NO))) {
             return Consent::Declined;
         }
         if allowed.contains(&yes) {
             return Consent::Free;
         }
-        if foreign
-            && allowed
+        if foreign {
+            // The ask is reserved now, so parallel calls count it before it
+            // is answered.
+            let reserved = allowed
                 .iter()
-                .filter(|k| k.starts_with(FOREIGN_YES))
-                .count()
-                >= FOREIGN_OWNERS_MAX
-        {
-            return Consent::Refused(TOO_MANY_OWNERS);
+                .filter(|k| k.starts_with(FOREIGN_ASKED))
+                .count();
+            if !allowed.contains(&asked) && reserved >= FOREIGN_OWNERS_MAX {
+                return Consent::Refused(TOO_MANY_OWNERS);
+            }
+            allowed.insert(asked);
         }
     }
+    let shown = match (&owner, foreign) {
+        (Some(owner), true) => format!("{owner} {FOREIGN_NOTE}"),
+        (Some(owner), false) => owner.to_string(),
+        _ => slug.to_string(),
+    };
     match ask_for(&Call::Github(*call), Locality::Cloud) {
         Some(ApprovalAsk::GithubRead { what, .. }) => Consent::Ask(
             Box::new(ApprovalAsk::GithubRead {
-                repo: target,
+                repo: shown,
                 what,
                 ollama_cloud,
             }),
@@ -209,6 +226,24 @@ pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent 
         ),
         _ => Consent::Free,
     }
+}
+
+/// The answer to a foreign-owner ask, read again when it comes: a decline of
+/// any owner stops the asks still open, and no more than
+/// [`FOREIGN_OWNERS_MAX`] owners are ever accepted.
+pub(super) fn recheck_foreign(scope: &TurnScope, yes: &str, no: &str) -> Option<&'static str> {
+    if !yes.starts_with(FOREIGN_YES) {
+        return None;
+    }
+    let allowed = lock_set(&scope.allowed);
+    if allowed.contains(no) || allowed.iter().any(|k| k.starts_with(FOREIGN_NO)) {
+        return Some(DECLINED);
+    }
+    let accepted = allowed
+        .iter()
+        .filter(|k| k.starts_with(FOREIGN_YES))
+        .count();
+    (!allowed.contains(yes) && accepted >= FOREIGN_OWNERS_MAX).then_some(TOO_MANY_OWNERS)
 }
 
 /// The environment of `gh`: the inherited one without what could point it at
