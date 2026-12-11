@@ -72,9 +72,9 @@ D3 went past 400 production lines (about 440), so it is split: D3a is 3.1-3.4 (t
 - [x] 3.2 GREEN `result.rs`: `TaskResult` read/write, `ResultFacts`, `facts_of`.
 - [x] 3.3 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `facts_start_tip_after_merge_commit`, `facts_base_fallback_no_start`, `facts_caps`, `facts_hostile_branch_runs_nothing`, `facts_bad_refname_none`, `facts_changes_nothing_in_the_repo`.
 - [x] 3.4 GREEN `TaskGitCmd::Facts`/`TaskGitReply::Facts` in `core/tasks/launch.rs`, `task_git.rs` (read-only, `GIT_ENV`, no fetch).
-- [ ] 3.5 RED app: `done_with_branch_reads_facts_once_batched`, `facts_reply_saves_keeping_note`, `facts_while_save_running_notice`, `v_shows_counts_only`, `u_reads_again`, `e_edits_note_cap_500`, `no_notice_holds_result_text`, `cleanup_y_still_checking_while_reading` (named race guard: cleanup `y` vs in-flight facts, `reading` covers the task), `cleanup_y_ok_after_facts_reply`.
-- [ ] 3.6 GREEN `Saved`-arm capture, `board.reading`, `Mode::Result`, `Edit::Note`, cleanup guard in `src/app/tasks/cleanup.rs`; `v`/`u`/`e` in `KEYS_LINE`.
-- [ ] 3.7 Docs. Live check: finish a task on a temp repo, `v` shows counts.
+- [x] 3.5 RED app: `done_with_branch_reads_facts_once_batched`, `facts_reply_saves_keeping_note`, `facts_while_save_running_notice`, `v_shows_counts_only`, `u_reads_again`, `e_edits_note_cap_500`, `no_notice_holds_result_text`, `cleanup_y_still_checking_while_reading` (named race guard: cleanup `y` vs in-flight facts, `reading` covers the task), `cleanup_y_ok_after_facts_reply`.
+- [x] 3.6 GREEN `Saved`-arm capture, `board.reading`, `Mode::Result`, `Edit::Note`, cleanup guard in `src/app/tasks/cleanup.rs`; `v`/`u`/`e` in `KEYS_LINE`.
+- [x] 3.7 Docs. Live check: finish a task on a temp repo, `v` shows counts.
 
 ## D4: Handoff (PR 4, after D3)
 

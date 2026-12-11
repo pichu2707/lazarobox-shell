@@ -22,10 +22,11 @@ mod cleanup;
 mod deps;
 mod launch;
 mod merge;
+mod result;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -108,6 +109,8 @@ enum Mode {
     /// The confirmation of launching an agent on a task that still waits, for
     /// picker row `usize`.
     Early(TaskId, usize),
+    /// The line of the result of this task: counts, and the keys of `u`, `e`.
+    Result(TaskId),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -122,6 +125,8 @@ struct Aim {
 enum Edit {
     Create,
     Rename(TaskId),
+    /// The note of this task's result.
+    Note(TaskId),
 }
 
 /// The open board: the tasks as read, the selection and the page.
@@ -175,6 +180,14 @@ pub struct Board {
     /// What the merge check said of the save it sent, to join with the notice
     /// of the tasks that save frees.
     merge_line: Option<String>,
+    /// The fact reads that run: their request and the tasks they cover. A
+    /// cleanup of a covered task waits, as the read needs its branch.
+    reading: Vec<(u64, Vec<TaskId>)>,
+    /// Facts read while a save ran: saved on the next answer of the file.
+    held: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
+    /// The facts the save that runs carries: gone once it is answered `Saved`,
+    /// back in `held` for any other answer.
+    writing: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
 }
 
 impl Board {
@@ -205,6 +218,30 @@ impl Board {
             inspected: None,
             offers: VecDeque::new(),
             merge_line: None,
+            reading: Vec::new(),
+            held: Vec::new(),
+            writing: Vec::new(),
+        }
+    }
+
+    /// The tasks whose facts are being read, waiting or being saved: ids, once
+    /// each, in order.
+    fn unsaved(&self) -> Vec<TaskId> {
+        let reads = self.reading.iter().flat_map(|r| r.1.iter().copied());
+        let facts = self.held.iter().chain(&self.writing).map(|f| f.0);
+        let mut ids: Vec<TaskId> = reads.chain(facts).collect();
+        ids.sort_by_key(|id| id.0);
+        ids.dedup();
+        ids
+    }
+
+    /// Puts facts that were not saved back among the held, unless newer facts
+    /// of the same task are there.
+    fn hold_again(&mut self, facts: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>) {
+        for (id, f) in facts {
+            if !self.held.iter().any(|h| h.0 == id) {
+                self.held.push((id, f));
+            }
         }
     }
 
@@ -275,6 +312,7 @@ impl Board {
             Mode::Field(edit, field, _) => match edit {
                 Edit::Create => ("new task: ".to_owned(), field),
                 Edit::Rename(id) => (format!("rename #{}: ", id.0), field),
+                Edit::Note(id) => (format!("note for #{}: ", id.0), field),
             },
             Mode::Move(id) => {
                 let states = TaskState::ALL.iter().enumerate();
@@ -321,6 +359,7 @@ impl Board {
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
             Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
+            Mode::Result(id) => return Some((self.result_prompt(*id), None)),
             Mode::Deps(id, at, chosen) => {
                 let rows = self.store().map(|store| graph::items(store, *id));
                 let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
@@ -414,6 +453,11 @@ impl Board {
         let last = self.tasks().len().checked_sub(1)?;
         Some(self.selected.min(last))
     }
+}
+
+/// `a · b`, without the `tasks: ` that starts `b`.
+fn join_notices(a: &str, b: &str) -> String {
+    format!("{a} \u{b7} {}", b.strip_prefix("tasks: ").unwrap_or(b))
 }
 
 /// The two lines as one, when both have something to say.
@@ -510,7 +554,12 @@ impl App {
 
     fn close_board(&mut self) {
         if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
-            self.notice = Some(KEEPS_CREATING.to_owned());
+            self.say_too(KEEPS_CREATING.to_owned());
+        }
+        // Facts still being read or waiting to be saved are lost with the board.
+        let unsaved = self.tasks.as_ref().map(Board::unsaved).unwrap_or_default();
+        if !unsaved.is_empty() {
+            self.say_too(result::no_result_line(&unsaved));
         }
         self.tasks = None;
         self.input = InputMode::Terminal;
@@ -526,6 +575,11 @@ impl App {
             .flatten()
             .map(|board| {
                 board.saving = false;
+                // Only a save that went through has put the facts in the file.
+                let written = std::mem::take(&mut board.writing);
+                if !matches!(reply, TasksReply::Saved { .. }) {
+                    board.hold_again(written);
+                }
                 let (focus, recording) = (board.focus.take(), board.recording.take());
                 (focus, recording, board.merge_line.take())
             })
@@ -592,22 +646,37 @@ impl App {
             TasksReply::Conflict(disk) => {
                 let keep = self.tasks.as_ref().and_then(Board::selected_id);
                 self.reload(disk, keep);
+                let (held, said) = self.said_by(Self::apply_held);
+                effects = held;
                 // With the board closed, there is no "again" to show.
                 let open = self.tasks.is_some();
-                Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
+                let line = [CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned();
+                Some(said.map_or(line.clone(), |said| join_notices(&line, &said)))
             }
             TasksReply::Saved { store, gitignore } => {
                 let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
                 self.reload(store, focus);
-                let freed = before.map_or_else(Vec::new, |b| graph::freed_by_done(&b, store));
+                let freed =
+                    (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
+                let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
                 let unblocked = self.announce_unblocked(store, &freed, summary);
                 // A deleted task keeps no agent link.
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
+                let (facts, said) = self.said_by(|app| {
+                    let mut effects = app.read_facts(&finished);
+                    effects.extend(app.apply_held());
+                    effects
+                });
+                effects.extend(facts);
                 effects.extend(self.offer_next());
-                join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()))
+                let line = join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()));
+                match (line, said) {
+                    (Some(line), Some(said)) => Some(join_notices(&line, &said)),
+                    (line, said) => line.or(said),
+                }
             }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
@@ -667,6 +736,23 @@ impl App {
             self.show_pane(pane);
         }
         effects
+    }
+
+    /// Runs `f` and gives back what it said, leaving the notice as it was.
+    fn said_by<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Option<String>) {
+        let shown = self.notice.take();
+        let out = f(self);
+        let said = std::mem::replace(&mut self.notice, shown);
+        (out, said)
+    }
+
+    /// Adds `line` after the notice that shows, as `a · b`, instead of
+    /// replacing it.
+    pub(super) fn say_too(&mut self, line: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(old) => join_notices(&old, &line),
+            None => line,
+        });
     }
 
     /// Selects the first of the `freed` tasks in column order and says which
@@ -738,7 +824,7 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
-            TaskGitReply::Facts { .. } => Vec::new(),
+            TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
             TaskGitReply::Cleaned {
                 seq,
                 id,
@@ -757,6 +843,9 @@ impl App {
                 }
                 let cleaning = |b: &&mut Board| b.cleaning.map(|c| c.0) == Some(*seq);
                 self.removals.remove(seq);
+                if let Some(board) = self.tasks.as_mut() {
+                    board.reading.retain(|r| r.0 != *seq);
+                }
                 if let Some(board) = self.tasks.as_mut().filter(cleaning) {
                     // A look that failed leaves no question to answer.
                     if matches!(board.mode, Mode::Clean(..)) {
@@ -849,6 +938,7 @@ impl App {
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
             Mode::Early(id, at) => self.on_early_key(id, at, key, held),
+            Mode::Result(id) => self.on_result_key(id, key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -873,6 +963,7 @@ impl App {
                 return self.answer_from_tile(c == 'y');
             }
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
+            KeyCode::Char('v') if plain && !held => self.open_result(),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
@@ -991,7 +1082,8 @@ impl App {
             Outcome::Cancel => return Vec::new(),
             Outcome::Typing => {
                 // Said once, on the character that crosses the limit.
-                let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+                let title = !matches!(edit, Edit::Note(_));
+                let crossed = title && before <= TITLE_MAX && field.char_count() > TITLE_MAX;
                 self.notice = crossed.then(|| title_line(TitleError::TooLong).to_owned());
                 return self.keep(Mode::Field(edit, field, false));
             }
@@ -1005,6 +1097,11 @@ impl App {
             }
             Outcome::Submit(text) => text,
         };
+        let rename = match edit {
+            Edit::Note(id) => return self.save_note(id, &text),
+            Edit::Create => None,
+            Edit::Rename(id) => Some(id),
+        };
         let title = match clean_title(&text) {
             Ok(title) => title,
             Err(why) => {
@@ -1012,15 +1109,15 @@ impl App {
                 return self.keep(Mode::Field(edit, field, false));
             }
         };
-        match edit {
-            Edit::Create => self.save_with(|store, now| {
+        match rename {
+            None => self.save_with(|store, now| {
                 let id = TaskId::take(&mut store.next_id).map_err(|_| NO_IDS)?;
                 store
                     .tasks
                     .push(Task::new(id, &title, now).map_err(title_line)?);
                 Ok(Some(id))
             }),
-            Edit::Rename(id) => self.change(id, |task| {
+            Some(id) => self.change(id, |task| {
                 if task.title == title {
                     return Err(UNCHANGED);
                 }
