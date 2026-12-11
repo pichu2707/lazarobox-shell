@@ -1754,6 +1754,7 @@ fn a_late_save_of_an_older_board_leaves_the_next_board_alone() {
         path: TREE.to_owned(),
         base: "main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     };
     let mut recorded = the_save(&a.update(AppEvent::TaskGit(added)));
     // The save of board 1 answers now: it carries board 1's number.

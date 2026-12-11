@@ -73,7 +73,7 @@ impl App {
             })
             .collect();
         let unread = found.iter().filter(|(_, f)| *f == Found::Unread).count();
-        let line = summary(&verdicts, unread, manual);
+        let line = summary(&verdicts, unread, manual, merge::elsewhere_line(found));
         let changes: Vec<_> = verdicts.into_iter().filter(|(_, v)| v.changes()).collect();
         for (id, _) in changes
             .iter()
@@ -115,7 +115,12 @@ pub(super) fn probe_of(task: &Task) -> Option<Probe> {
 
 /// What the check says, without a title: ids and states only. Quiet when
 /// nothing moved and the user did not ask.
-fn summary(verdicts: &[(TaskId, Verdict)], unread: usize, manual: bool) -> Option<String> {
+fn summary(
+    verdicts: &[(TaskId, Verdict)],
+    unread: usize,
+    manual: bool,
+    elsewhere: Option<String>,
+) -> Option<String> {
     let moved: Vec<String> = (verdicts.iter())
         .filter_map(|(id, v)| Some(format!("#{} to {}", id.0, v.state?.label())))
         .collect();
@@ -131,6 +136,8 @@ fn summary(verdicts: &[(TaskId, Verdict)], unread: usize, manual: bool) -> Optio
         let ids = closed.join(", ");
         parts.push(format!("the PR of {ids} was closed without merging"));
     }
+    // A merge into another branch is always told, with the base it was read against.
+    parts.extend(elsewhere);
     if parts.is_empty() && !manual {
         return None;
     }

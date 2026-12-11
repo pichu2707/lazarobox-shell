@@ -13,6 +13,7 @@ use super::{
     merge::Found,
     result::ResultFacts,
     slug,
+    stack::Stack,
 };
 use crate::core::{
     ai::{
@@ -68,12 +69,14 @@ pub enum Size {
 pub enum TaskGitCmd {
     /// The sizes of these worktree folders.
     Sizes { seq: u64, paths: Vec<String> },
-    /// A worktree and branch for task `id`, from the repo of `cwd`.
+    /// A worktree and branch for task `id`, from the repo of `cwd`: from the
+    /// repo's base, or from `from`, the branch of a blocker.
     Add {
         seq: u64,
         cwd: String,
         id: TaskId,
         title: String,
+        from: Option<Stack>,
     },
     /// Which of the terminal agents are on the PATH.
     Agents,
@@ -135,6 +138,8 @@ pub enum TaskGitReply {
         path: String,
         base: String,
         start: String,
+        /// The blocker the worktree was stacked on, when it was asked to be.
+        stacked_on: Option<TaskId>,
     },
     Agents {
         found: Vec<String>,
