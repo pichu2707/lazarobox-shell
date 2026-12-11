@@ -113,6 +113,10 @@ fn path_rules_no_dotdot_tilde_abs() {
     ] {
         assert!(unreadable(json!({"context": [bad]})), "{bad:?}");
     }
+    // Invisible format characters can make a path read as another one.
+    for bad in ["docs/\u{202e}spec.md", "a\u{200b}/b.md", "x\u{feff}"] {
+        assert!(unreadable(json!({"context": [bad]})), "{bad:?}");
+    }
     for good in ["docs/spec.md", "a..b/c.md", "./x.md", "src/~tmp"] {
         assert!(!unreadable(json!({"context": [good]})), "{good:?}");
     }

@@ -130,12 +130,13 @@ impl Toolset {
         }
     }
 
-    /// [`Self::families`] under the menu's ceiling: Write, Exec and Git go
+    /// [`Self::families`] under the menu's ceiling: Read (a task loadout may
+    /// drop it; the menu always has it), Write, Exec and Git go
     /// when `menu` lacks them, the branch delete, add and commit go unless
     /// `menu` has both Git and Git write (#979, #986), and nothing else
     /// changes, so the result is never wider than the role's own set.
     pub fn capped(self, menu: FamilySet) -> FamilySet {
-        let capped = [Family::Write, Family::Exec, Family::Git]
+        let capped = [Family::Read, Family::Write, Family::Exec, Family::Git]
             .into_iter()
             .filter(|family| !menu.contains(*family))
             .fold(self.families(), FamilySet::without);

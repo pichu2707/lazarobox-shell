@@ -30,6 +30,9 @@ impl App {
     /// a ready engine; otherwise it says why and sends nothing. The request
     /// takes the pane's stream slot; its text fills the draft when it ends.
     pub(super) fn chat_summary_key(&mut self, id: PaneId) -> Vec<Effect> {
+        if self.loadout_blocks(id) {
+            return Vec::new();
+        }
         if !self.ai.memory.active() {
             self.notice = Some(MEMORY_OFF.to_owned());
             return Vec::new();

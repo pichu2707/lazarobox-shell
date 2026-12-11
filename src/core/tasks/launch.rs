@@ -357,10 +357,15 @@ pub fn terminal_spec(
 pub const PICK_NOTICE: &str = "not masked or approved by lazarobox; the chat is";
 
 /// What a launch of the terminal agent `program` says, every time.
-pub fn launch_notice(program: &str) -> String {
+pub fn launch_notice(program: &str, loadout: bool) -> String {
+    let more = if loadout {
+        " \u{b7} this task's loadout is not applied to terminal agents"
+    } else {
+        ""
+    };
     format!(
         "tasks: lazarobox cannot mask secrets or personal data, or ask approvals, for what \
-         {program} sends or does; the lazarobox chat can"
+         {program} sends or does; the lazarobox chat can{more}"
     )
 }
 

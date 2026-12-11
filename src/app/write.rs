@@ -4,6 +4,7 @@
 //! user's command and nothing else.
 
 use super::github::{R_FOLDER, R_LIST_OPEN, R_NO_TOOLS, R_TOOLS_OFF};
+use super::loadout::R_LOADOUT;
 use super::*;
 use crate::core::ai::{
     chat::approval::{
@@ -63,12 +64,12 @@ impl App {
     pub(super) fn orch_ceiling(&self, id: PaneId) -> FamilySet {
         let saved = self.ai.families();
         if !self.ai.tools_enabled() {
-            return saved;
+            return self.narrow(id, saved);
         }
-        GRANTS
-            .into_iter()
+        let held = (GRANTS.into_iter())
             .filter(|&toggle| self.tool_granted(id, toggle))
-            .fold(saved, |set, toggle| set.with(toggle.family()))
+            .fold(saved, |set, toggle| set.with(toggle.family()));
+        self.narrow(id, held)
     }
 
     /// Whether chat `id` holds the grant of `toggle`.
@@ -156,6 +157,8 @@ impl App {
     fn grant_blocker(&self, id: PaneId, toggle: ToolToggle) -> Option<String> {
         if !self.ai.tools_enabled() {
             Some(R_TOOLS_OFF.to_owned())
+        } else if self.loadout_leaves_out(id, toggle.family()) {
+            Some(R_LOADOUT.to_owned())
         } else if !self.offers_tools(id) {
             Some(R_NO_TOOLS.to_owned())
         } else if self.ai.toggle(toggle) || self.tool_granted(id, toggle) {

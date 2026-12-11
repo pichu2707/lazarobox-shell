@@ -83,6 +83,7 @@ mod history;
 mod hub;
 mod install;
 mod links;
+mod loadout;
 mod local_memory;
 mod local_only;
 mod model_delete;
@@ -9776,6 +9777,8 @@ mod app_tests {
     /// The keys that open the `/exec` and `/write` dialogs.
     mod grant_keys;
     mod issue_draft;
+    /// The `/write` grant reaches the next spawn.
+    mod loadout;
     /// The notes the model saves with `memory_note`.
     mod model_note;
     /// The `run` mode: routing, the check round trip and its cleanup.
@@ -9787,7 +9790,6 @@ mod app_tests {
     mod tool_run_y;
     /// A typed command the user ran resumes the chat (#819).
     mod typed_resume;
-    /// The `/write` grant reaches the next spawn.
     mod write_ceiling;
     /// `/write`, its dialog and where the grant ends.
     mod write_grant;

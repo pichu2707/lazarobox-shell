@@ -1,6 +1,7 @@
 //! The GitHub tools of a chat pane: the families a turn offers, and where the
 //! grant of `/github` ends (github-tools, The chat grant).
 
+use super::loadout::R_LOADOUT;
 use super::*;
 use crate::core::ai::{
     chat::{
@@ -61,12 +62,13 @@ impl App {
         } else {
             saved
         };
+        let saved = self.narrow(id, saved);
         let granted = self.ai.tools_enabled()
             && !self.ai.local_only()
             && (self.panes.get(&id).and_then(PaneState::chat_state))
                 .is_some_and(ChatState::github_granted);
         if granted {
-            saved.with(Family::Github)
+            self.narrow(id, saved.with(Family::Github))
         } else {
             saved
         }
@@ -182,6 +184,8 @@ impl App {
             Some(R_TOOLS_OFF)
         } else if self.orchestrating(id) {
             Some(R_ORCHESTRATING)
+        } else if self.loadout_leaves_out(id, Family::Github) {
+            Some(R_LOADOUT)
         } else if !self.offers_tools(id) {
             Some(R_NO_TOOLS)
         } else if self.ai.toggle(ToolToggle::Github) || granted {
@@ -291,6 +295,7 @@ impl App {
             && !self.ai.toggle(ToolToggle::Github)
             && !chat.github_granted()
             && offers
+            && !self.loadout_leaves_out(id, Family::Github)
             && !self.github_hinted.contains(&(id, repo.clone())))
         .then(|| github_hint(repo, usize::from(state.size.cols)))
     }
@@ -308,6 +313,9 @@ impl App {
     /// could show there and it was not asked for that folder yet.
     pub(super) fn probe_hint(&mut self, id: PaneId) -> Option<Effect> {
         if !self.ai.tools_enabled() || self.ai.local_only() || self.ai.toggle(ToolToggle::Github) {
+            return None;
+        }
+        if self.loadout_leaves_out(id, Family::Github) {
             return None;
         }
         let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;

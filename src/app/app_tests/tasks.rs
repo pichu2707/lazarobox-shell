@@ -16,7 +16,7 @@ use crate::core::{
     },
 };
 
-fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
+pub(super) fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -26,7 +26,7 @@ fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
         .collect()
 }
 
-fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
+pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
 
@@ -34,7 +34,7 @@ fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Tasks { pane, seq, reply })
 }
 
-fn store(titles: &[&str]) -> Store {
+pub(super) fn store(titles: &[&str]) -> Store {
     let mut store = Store::empty();
     for (n, title) in titles.iter().enumerate() {
         let id = TaskId(u32::try_from(n + 1).unwrap());
@@ -556,7 +556,7 @@ fn settle(a: &mut App, mut store: Store) {
     a.update(answer(0, PaneId::FIRST, saved));
 }
 
-fn the_save(effects: &[Effect]) -> Store {
+pub(super) fn the_save(effects: &[Effect]) -> Store {
     let mut all = saves(effects);
     assert_eq!(all.len(), 1, "{effects:?}");
     all.remove(0)
@@ -1243,7 +1243,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
 
 use crate::core::ai::chat::folder::{Probed, Purpose, Refusal, Verdict};
 
-const TREE: &str = "/launch-task-1-a";
+pub(super) const TREE: &str = "/launch-task-1-a";
 
 /// A board of two tasks: #1 has a worktree, #2 none; `claude` and `codex` are
 /// on the PATH.
@@ -1254,7 +1254,7 @@ fn launchable() -> App {
 }
 
 /// What the git thread answers to the detection of the terminal agents.
-fn found(mut a: App, names: &[&str]) -> App {
+pub(super) fn found(mut a: App, names: &[&str]) -> App {
     let found = names.iter().map(|n| (*n).to_owned()).collect();
     a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
     a
@@ -1270,7 +1270,7 @@ fn probe_effects(effects: &[Effect]) -> Vec<(PathBuf, Purpose)> {
         .collect()
 }
 
-fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
+pub(super) fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
     a.update(AppEvent::FolderProbed {
         pane,
         purpose: Purpose::Open,
@@ -1283,13 +1283,30 @@ fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
 }
 
 /// `a` then Enter on the chat of the selected task, never as part of a hold.
-fn choose_chat(a: &mut App) -> Vec<Effect> {
+pub(super) fn choose_chat(a: &mut App) -> Vec<Effect> {
     choose_chat_at(a, 1_000)
 }
 
 fn choose_chat_at(a: &mut App, ms: u64) -> Vec<Effect> {
     at(a, ms, key('a'));
     at(a, ms + 400, enter())
+}
+
+/// Sends `ev` `ms` after t0; a launch's read of the file is answered.
+pub(super) fn at(a: &mut App, ms: u64, ev: AppEvent) -> Vec<Effect> {
+    NOW_MS.with(|n| n.set(ms));
+    let effects = a.update(ev);
+    reread(a, effects)
+}
+
+/// A launch reads the tasks file again first: this answers that read with the
+/// board's own store (the file did not change) and returns what follows.
+pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
+    let Some(LocalCmd::TasksLoad { seq, .. }) = loads(&effects).into_iter().next() else {
+        return effects;
+    };
+    let store = a.board().and_then(|b| b.store().cloned()).expect("a store");
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)))
 }
 
 /// The save of a launch, answered as the disk would.
@@ -1644,7 +1661,7 @@ fn edits_wait_while_a_launch_lands() {
 // ---- S3a review fixes ----
 
 /// A board of `store`, with `claude` on the PATH.
-fn launchable_with(store: Store) -> App {
+pub(super) fn launchable_with(store: Store) -> App {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
@@ -2001,9 +2018,9 @@ fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 fn reopen(a: &mut App) {
-    press(a, "B");
+    let seq = load_seq(&press(a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));

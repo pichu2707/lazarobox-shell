@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
-use crate::core::ai::sanitize;
+use crate::core::ai::{loadout::LoadoutRef, sanitize};
 use crate::core::{
+    ai::memory::local::port::LocalCmd,
     pty::PtyEvent,
     tasks::{
         Launch,
@@ -38,6 +39,8 @@ pub(crate) struct Opening {
     store: Store,
     /// What the task records: `chat` or the program.
     kind: &'static str,
+    /// The loadout a chat launched with; none for a terminal agent.
+    loadout: Option<LoadoutRef>,
 }
 
 /// The task a launch marks `doing`, and what it needs to try again: the mark
@@ -46,6 +49,7 @@ pub(crate) struct Opening {
 pub(crate) struct Mark {
     pub(super) id: TaskId,
     pub(super) kind: &'static str,
+    pub(super) loadout: Option<LoadoutRef>,
     pub(super) at: i64,
     pub(super) cwd: String,
     pub(super) retried: bool,
@@ -123,12 +127,16 @@ impl App {
                 b.launching
                     .is_some_and(|(_, at)| now.duration_since(at) >= LAUNCH_WAIT)
             })
-            .and_then(|b| b.launching.take());
-        if let Some((id, _)) = late {
-            self.notice = Some(format!(
-                "tasks: #{}'s agent has not printed anything yet",
-                id.0
-            ));
+            .map(|b| (b.launching.take(), b.relaunch.take()));
+        if let Some((Some((id, _)), unread)) = late {
+            // A launch that still waited for the file never opened anything.
+            self.notice = Some(match unread {
+                Some(_) => format!(
+                    "tasks: reading the file for #{} timed out; no agent opened",
+                    id.0
+                ),
+                None => format!("tasks: #{}'s agent has not printed anything yet", id.0),
+            });
             self.dirty = true;
         }
     }
@@ -265,7 +273,7 @@ impl App {
     /// The worktree was recorded: launch the chat that waited for it.
     pub(super) fn launch_after_save(&mut self, (id, at): (TaskId, usize)) -> Vec<Effect> {
         match self.worktree_of(id).flatten() {
-            Some(path) => self.launch(id, path, at),
+            Some(path) => self.launch_with(id, path, at),
             None => Vec::new(),
         }
     }
@@ -274,16 +282,69 @@ impl App {
     /// the first time, a split of that tab after. The task is marked when a
     /// chat's folder is probed, or a terminal agent first speaks, whether the
     /// board is still open or not.
-    fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+    pub(in crate::app) fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+        let pane = self.tab().focus;
+        let now = self.now();
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        if board.relaunch.is_some() {
+            self.notice = Some(
+                "tasks: a launch is already waiting for the file; try again in a moment".to_owned(),
+            );
+            return Vec::new();
+        }
+        // The file is read again first: a hand edit made while the board is
+        // open decides what the agent gets.
+        let cwd = board.cwd.clone();
+        board.relaunch = Some((id, path, at));
+        board.launching = Some((id, now));
+        vec![Effect::LocalMemory(LocalCmd::TasksLoad {
+            pane,
+            cwd,
+            seq: board.seq,
+        })]
+    }
+
+    /// [`Self::launch`] on the tasks as the file has them now.
+    pub(super) fn launch_with(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+        if let Some(board) = self.tasks.as_mut() {
+            board.launching = None;
+        }
         let board = self.tasks.as_ref();
         let (cwd, store) = (board.map(|b| b.cwd.clone()), board.and_then(|b| b.store()));
         let (Some(cwd), Some(store)) = (cwd, store.cloned()) else {
             return Vec::new();
         };
+        // The file may have changed since the picker: the task must still be
+        // there and the worktree still its own.
+        let Some(task) = store.tasks.iter().find(|t| t.id == id) else {
+            self.notice = Some(format!("tasks: #{} is gone; no agent opened", id.0));
+            return Vec::new();
+        };
+        if task.worktree.as_deref() != Some(path.as_str()) {
+            self.notice = Some(format!(
+                "tasks: #{}'s worktree changed; no agent opened",
+                id.0
+            ));
+            return Vec::new();
+        }
         if beside(Path::new(&cwd), id, Path::new(&path)).is_err() {
             self.notice = Some(not_beside(id, &path));
             return Vec::new();
         }
+        // A chat takes the task's saved loadout; one that cannot be applied
+        // refuses the launch before anything opens.
+        let loadout = match at {
+            0 => match self.launch_loadout(&store, id) {
+                Ok(loadout) => loadout,
+                Err(line) => {
+                    self.notice = Some(line);
+                    return Vec::new();
+                }
+            },
+            _ => None,
+        };
         let before = self.panes.len();
         let live = self.live_pane(id);
         if let Some(pane) = live {
@@ -310,10 +371,17 @@ impl App {
             return effects;
         }
         let pane = self.tab().focus;
+        if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+            chat.set_loadout(loadout.clone());
+        }
         let link = match program {
             None => Link::Chat(pane),
             Some(program) => {
-                self.notice = Some(launch_notice(program));
+                let tree = store.tasks.iter().find(|t| t.id == id);
+                self.notice = Some(launch_notice(
+                    program,
+                    tree.is_some_and(|t| t.loadout.is_some()),
+                ));
                 Link::Term(Term {
                     pane,
                     program,
@@ -333,6 +401,7 @@ impl App {
             cwd,
             store,
             kind,
+            loadout,
         };
         self.task_opening.insert(pane, open);
         let now = self.now();
@@ -349,6 +418,7 @@ impl App {
         let mark = Mark {
             id: open.task,
             kind: open.kind,
+            loadout: open.loadout,
             at: (self.wall)(),
             cwd: open.cwd,
             retried: false,
@@ -373,6 +443,7 @@ impl App {
     /// recorded.
     pub(super) fn mark_doing(&mut self, mark: Mark, store: Store) -> Vec<Effect> {
         let (id, kind, at) = (mark.id, mark.kind, mark.at);
+        let loadout = mark.loadout.clone();
         let edit = Self::task_edit(id, move |task| {
             if task.state == TaskState::Todo {
                 task.state = TaskState::Doing;
@@ -380,7 +451,7 @@ impl App {
             task.launches.push(Launch {
                 kind: kind.to_owned(),
                 launched: at,
-                loadout: None,
+                loadout: loadout.clone(),
                 extra: serde_json::Map::new(),
             });
             Ok(())

@@ -6,6 +6,7 @@ use super::{
     CONNECTORS_MAX, Loadout, LoadoutRef, PATH_MAX, PATHS_MAX, Saved, family, family_names,
 };
 use crate::core::ai::{config::valid_mcp_name, tools::registry::FamilySet};
+use crate::core::tasks::is_format;
 
 /// The keys of an inline loadout; any other key is kept as it is.
 const KEYS: [&str; 4] = ["families", "connectors", "context", "note"];
@@ -116,11 +117,11 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// A context path: repo-relative, no `..` part, no `~` or `/` first, no
-/// control character or backslash, at most [`PATH_MAX`] characters.
+/// control or invisible format character or backslash, at most [`PATH_MAX`] characters.
 fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().count() <= PATH_MAX
         && !path.starts_with(['/', '~'])
-        && !path.contains(|c: char| c.is_control() || c == '\\')
+        && !path.contains(|c: char| c.is_control() || is_format(c) || c == '\\')
         && !path.split('/').any(|part| part == "..")
 }

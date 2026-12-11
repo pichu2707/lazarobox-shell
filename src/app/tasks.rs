@@ -159,6 +159,9 @@ pub struct Board {
     detected: Vec<String>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, usize)>,
+    /// A launch that waits for the tasks file to be read again: its task, its
+    /// worktree and its picker row. The file decides what the agent gets.
+    relaunch: Option<(TaskId, String, usize)>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
@@ -208,6 +211,7 @@ impl Board {
             tails: RefCell::default(),
             detected: Vec::new(),
             after: None,
+            relaunch: None,
             launching: None,
             landing: None,
             tiles_focus: false,
@@ -295,7 +299,7 @@ impl Board {
         self.store().map(graph::Graph::new)
     }
 
-    fn store(&self) -> Option<&Store> {
+    pub(crate) fn store(&self) -> Option<&Store> {
         match &self.view {
             View::Ready(store) => Some(store),
             _ => None,
@@ -556,6 +560,14 @@ impl App {
         if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
             self.say_too(KEEPS_CREATING.to_owned());
         }
+        // A launch that still waits for the file has nobody to open it for.
+        let dropped = (self.tasks.as_mut().and_then(|b| b.relaunch.take())).map(|(id, ..)| id);
+        if let Some(id) = dropped {
+            self.say_too(format!(
+                "tasks: the launch of #{} was dropped; the board closed",
+                id.0
+            ));
+        }
         // Facts still being read or waiting to be saved are lost with the board.
         let unsaved = self.tasks.as_ref().map(Board::unsaved).unwrap_or_default();
         if !unsaved.is_empty() {
@@ -587,6 +599,15 @@ impl App {
         let after = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
+        // A read that did not come back refuses the launch that waited for it;
+        // an answer to something else leaves it waiting for the read.
+        if matches!(
+            reply,
+            TasksReply::Failed(_) | TasksReply::NoRepo | TasksReply::ReadOnly(_)
+        ) && let Some(board) = self.tasks.as_mut()
+        {
+            board.relaunch = None;
+        }
         let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.marking.take())
             .flatten();
@@ -623,8 +644,14 @@ impl App {
                     return Vec::new();
                 };
                 board.view = View::Ready(store.clone());
-                effects = self.measure(None);
-                effects.extend(self.check_merge(false));
+                // The read a launch asked for only decides that launch.
+                let mut refused = None;
+                if let Some((id, path, at)) = board.relaunch.take() {
+                    (effects, refused) = self.noting(|app| app.launch_with(id, path, at));
+                } else {
+                    effects = self.measure(None);
+                    effects.extend(self.check_merge(false));
+                }
                 let skipped = store.skipped();
                 let skipped = (skipped > 0)
                     .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"));
@@ -632,10 +659,11 @@ impl App {
                 let cycle = (store.tasks.iter())
                     .any(|t| graph.wait_of(t.id) == graph::Wait::Cycle)
                     .then_some(CYCLE_FOUND);
-                match (skipped, cycle) {
+                let rest = match (skipped, cycle) {
                     (Some(skipped), Some(cycle)) => Some(format!("{skipped} \u{b7} {cycle}")),
                     (skipped, cycle) => skipped.or_else(|| cycle.map(|c| format!("tasks: {c}"))),
-                }
+                };
+                join_lines(refused, rest)
             }
             TasksReply::ReadOnly(why) => {
                 if let Some(board) = self.tasks.as_mut().filter(|_| mine) {
@@ -664,7 +692,11 @@ impl App {
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
-                effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
+                let launched;
+                (effects, launched) = match after {
+                    Some(at) => self.noting(|app| app.launch_after_save(at)),
+                    None => (Vec::new(), None),
+                };
                 let (facts, said) = self.said_by(|app| {
                     let mut effects = app.read_facts(&finished);
                     effects.extend(app.apply_held());
@@ -672,7 +704,10 @@ impl App {
                 });
                 effects.extend(facts);
                 effects.extend(self.offer_next());
-                let line = join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()));
+                let line = join_lines(
+                    join_lines(launched, unblocked),
+                    gitignore.as_ref().and_then(|g| g.line()),
+                );
                 match (line, said) {
                     (Some(line), Some(said)) => Some(join_notices(&line, &said)),
                     (line, said) => line.or(said),
@@ -781,6 +816,18 @@ impl App {
             Some(done) => format!("{done} \u{b7} {text}"),
             None => format!("tasks: {text}"),
         })
+    }
+
+    /// Runs `f` and returns what it did and the notice it set, if any; the
+    /// notice that was shown before stays as it was.
+    fn noting(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Vec<Effect>,
+    ) -> (Vec<Effect>, Option<String>) {
+        let before = self.notice.take();
+        let effects = f(self);
+        let set = std::mem::replace(&mut self.notice, before);
+        (effects, set)
     }
 
     /// Asks the git thread for the sizes of the task worktrees, and `extra`.
