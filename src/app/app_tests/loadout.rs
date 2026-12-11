@@ -516,10 +516,7 @@ fn a_blocked_task_asks_y_first_and_then_launches_with_its_loadout() {
     assert_eq!(a.tab_count(), 1);
     let effects = a.update_settled(key('y'));
     assert_eq!(loads(&effects).len(), 1, "{effects:?}");
-    a.update(reply(
-        PaneId::FIRST,
-        TasksReply::Loaded(edited(Saved::Ref(read_only()))),
-    ));
+    loaded(&mut a, edited(Saved::Ref(read_only())));
     assert_eq!(a.tab_count(), 2);
     let pane = a.focused();
     assert_eq!(chat(&a, pane).loadout(), Some(&read_only()));
@@ -546,10 +543,7 @@ fn a_blocked_launch_is_refused_when_the_loadout_changed_after_the_y() {
     a.update_settled(enter_key());
     let effects = a.update_settled(key('y'));
     assert_eq!(loads(&effects).len(), 1, "{effects:?}");
-    a.update(reply(
-        PaneId::FIRST,
-        TasksReply::Loaded(edited(Saved::Ref(read_only()))),
-    ));
+    loaded(&mut a, edited(Saved::Ref(read_only())));
     assert_eq!(a.tab_count(), 1, "nothing opens");
     assert!(
         a.notice()

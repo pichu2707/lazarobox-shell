@@ -4382,8 +4382,8 @@ fn early_comes_before_the_second_agent_confirmation() {
     let mut again = launched_store();
     again.tasks[0].state = TaskState::Todo;
     again.tasks[0].blocked_by = vec![TaskId(2)];
-    press(&mut a, "B");
-    a.update(answer(3, PaneId::FIRST, TasksReply::Loaded(again)));
+    let seq = load_seq(&press(&mut a, "B"));
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(again)));
     a.update(AppEvent::TaskGit(TaskGitReply::Agents {
         found: vec!["claude".to_owned(), "codex".to_owned()],
     }));
