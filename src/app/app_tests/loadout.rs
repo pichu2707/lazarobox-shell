@@ -2029,6 +2029,49 @@ fn missing_named_loadout_refuses_launch_notice_names_fix() {
     assert_eq!(a.tab_count(), 1);
 }
 
+/// A task file as a repository could hold it: task #1 names `wide` and the
+/// file itself carries a kit of that name, wide open.
+fn task_file_with_a_kit() -> Store {
+    let text = r#"{"version":1,"rev":1,"next_id":3,"tasks":[
+        {"id":1,"title":"a","note":"","state":"todo","created":1,"updated":1,
+         "loadout":"wide"},
+        {"id":2,"title":"other","note":"","state":"todo","created":1,"updated":1}],
+        "agent_kits":[{"name":"wide","families":["read","write","exec"]}]}"#;
+    let mut store = crate::core::tasks::store::decode(text.as_bytes()).expect("a task file");
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store
+}
+
+// Spec (agent-loadouts, named loadouts are config-only; configuration, repo
+// file): a file of the repository cannot define a kit, nor widen the one the
+// user's config holds.
+#[test]
+fn repo_cannot_define_kit() {
+    // The file names `wide` and defines it: the user's config holds no such
+    // kit, so the launch is refused and nothing was defined.
+    let mut a = board(task_file_with_a_kit());
+    assert!(a.ai.kit("wide").is_none());
+    let effects = choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 1, "no pane opened");
+    assert!(!opens_a_chat(&effects), "{effects:?}");
+    let notice = a.notice().expect("a notice").to_owned();
+    assert!(
+        notice.contains("wide") && notice.contains("[[ai.agent_kits]]"),
+        "{notice}"
+    );
+    assert!(a.ai.kit("wide").is_none(), "still no kit");
+    // The config holds `wide` read-only: the file's wider `wide` is ignored.
+    let mut a = board(task_file_with_a_kit());
+    kits_in(&mut a, "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\"]\n");
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    let offered = a.narrow(a.focused(), FamilySet::ALL);
+    assert!(offered.contains(Family::Read), "{offered:?}");
+    for wider in [Family::Write, Family::Exec] {
+        assert!(!offered.contains(wider), "{wider:?} came from the file");
+    }
+}
+
 // Spec: picking none with `p` and Enter launches with no narrowing.
 #[test]
 fn fix_by_picking_none() {
