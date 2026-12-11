@@ -485,6 +485,80 @@ fn launch_reads_the_loadout_from_the_file_again() {
     );
 }
 
+/// A board where #1 holds `loadout` and waits on #2.
+fn blocked_with(loadout: Saved) -> App {
+    let mut st = task_store("a", Some(loadout));
+    st.tasks[0].blocked_by.push(TaskId(2));
+    board(st)
+}
+
+/// The file as a hand edit left it: #1 waits on #2 and holds `loadout`.
+fn edited(loadout: Saved) -> Store {
+    let mut st = task_store("a", Some(loadout));
+    st.tasks[0].blocked_by.push(TaskId(2));
+    st.rev += 1;
+    st
+}
+
+// Task deps D2b and P4 together: a blocked task asks `y` first, then the
+// launch goes on with the loadout the picker showed.
+#[test]
+fn a_blocked_task_asks_y_first_and_then_launches_with_its_loadout() {
+    let mut a = blocked_with(Saved::Ref(read_only()));
+    a.update_settled(key('a'));
+    let effects = a.update_settled(enter_key());
+    assert!(loads(&effects).is_empty(), "the question comes first");
+    assert!(
+        picker_line(&a).contains("#1 waits on #2"),
+        "{}",
+        picker_line(&a)
+    );
+    assert_eq!(a.tab_count(), 1);
+    let effects = a.update_settled(key('y'));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(edited(Saved::Ref(read_only()))),
+    ));
+    assert_eq!(a.tab_count(), 2);
+    let pane = a.focused();
+    assert_eq!(chat(&a, pane).loadout(), Some(&read_only()));
+}
+
+// Any other key cancels the question, and nothing is read or opened.
+#[test]
+fn a_blocked_task_with_a_loadout_cancels_on_another_key() {
+    let mut a = blocked_with(Saved::Ref(read_only()));
+    a.update_settled(key('a'));
+    a.update_settled(enter_key());
+    let effects = a.update_settled(key('x'));
+    assert!(loads(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.tab_count(), 1);
+}
+
+// After the `y`, a loadout edited by hand while the question was open is not
+// what the picker showed: the launch is refused.
+#[test]
+fn a_blocked_launch_is_refused_when_the_loadout_changed_after_the_y() {
+    let wide = Saved::Ref(caps(json!({"families": ["read", "search", "write"]})));
+    let mut a = blocked_with(wide);
+    a.update_settled(key('a'));
+    a.update_settled(enter_key());
+    let effects = a.update_settled(key('y'));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(edited(Saved::Ref(read_only()))),
+    ));
+    assert_eq!(a.tab_count(), 1, "nothing opens");
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("task #1 changed; reopen the picker")),
+        "{:?}",
+        a.notice()
+    );
+}
+
 // Review W4: a read that fails refuses the launch, with a notice.
 #[test]
 fn a_failed_reread_refuses_the_launch() {
