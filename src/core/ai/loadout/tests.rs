@@ -808,6 +808,7 @@ fn the_context_row_says_reading_until_the_answer_and_then_what_was_given() {
         cut: 1,
         left: vec![(3, Left::Outside)],
         draft: false,
+        overflow: false,
     };
     assert_eq!(
         said(context_row(3, Some(&report))),

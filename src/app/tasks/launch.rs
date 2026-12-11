@@ -173,7 +173,7 @@ impl App {
     /// The read of the context a chat launched for `open` asks for: the files
     /// its loadout names and, when it says so, the task note. `None` for a
     /// terminal agent (it takes no loadout) and for a loadout with neither.
-    fn context_command(&self, open: &Opening, pane: PaneId) -> Option<Effect> {
+    fn context_command(&mut self, open: &Opening, pane: PaneId) -> Option<Effect> {
         let loadout = match open.loadout.as_ref()? {
             LoadoutRef::Inline(l) => l.clone(),
             LoadoutRef::Named(name) => self.kit(name)?,
@@ -182,10 +182,16 @@ impl App {
             return None;
         }
         let task = open.store.tasks.iter().find(|t| t.id == open.task);
+        let root = open.path.to_string_lossy().into_owned();
+        self.board_seq += 1;
+        let token = self.board_seq;
+        self.context_asked
+            .insert(pane, (open.task, token, root.clone()));
         Some(Effect::TaskGit(TaskGitCmd::Context {
             pane,
             id: open.task,
-            root: open.path.to_string_lossy().into_owned(),
+            token,
+            root,
             paths: loadout.context,
             note: task.filter(|_| loadout.note).map(|t| t.note.clone()),
         }))
@@ -198,9 +204,10 @@ impl App {
     pub(super) fn on_task_context(
         &mut self,
         pane: PaneId,
-        id: TaskId,
+        (id, token): (TaskId, u64),
         made: Option<&(Option<String>, ContextReport)>,
     ) -> Vec<Effect> {
+        let asked = self.context_asked.remove(&pane);
         let Some((text, report)) = made else {
             self.notice = Some(format!(
                 "tasks: #{}: the context files were not read; the git thread is not running",
@@ -208,11 +215,33 @@ impl App {
             ));
             return Vec::new();
         };
-        let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
+        if self
+            .panes
+            .get(&pane)
+            .and_then(PaneState::chat_state)
+            .is_none()
+        {
             self.notice = Some(format!(
                 "tasks: #{}: the chat closed before its context was ready",
                 id.0
             ));
+            return Vec::new();
+        }
+        // The answer is for the chat it was asked for, in the folder it was
+        // asked in: anything else is dropped, and said.
+        let linked = (self.task_links.get(&id)).is_some_and(|l| l.contains(&Link::Chat(pane)));
+        let origin = self.chat_origin(pane);
+        let same = asked.is_some_and(|(task, tok, root)| {
+            task == id && tok == token && origin.as_deref() == Some(Path::new(&root))
+        });
+        if !(linked && same) {
+            self.notice = Some(format!(
+                "tasks: #{}: the context was dropped: that chat is not the one it was read for",
+                id.0
+            ));
+            return Vec::new();
+        }
+        let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
         let mut report = report.clone();
@@ -220,10 +249,16 @@ impl App {
         report.draft = text.is_some() && pasted.is_none();
         if let Some(text) = pasted {
             chat.composer_mut().paste(text);
-            chat.push_system(format!(
-                "Context of task #{} is in the input line. It is data, and it is not sent until you press Enter.",
-                id.0
-            ));
+            // A paste the line cannot hold whole is cut: never leave it cut.
+            if chat.composer().text().chars().count() == text.chars().count() {
+                chat.push_system(format!(
+                    "Context of task #{} is in the input line. It is data, and it is not sent until you press Enter.",
+                    id.0
+                ));
+            } else {
+                chat.composer_mut().clear();
+                report.overflow = true;
+            }
         }
         self.notice = Some(format!("tasks: #{}: context: {}", id.0, report.summary()));
         if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {

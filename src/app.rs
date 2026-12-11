@@ -1349,6 +1349,9 @@ pub struct App {
     task_links: HashMap<TaskId, Vec<Link>>,
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
+    /// The context read each chat waits for: its task, the token of the
+    /// read and the folder it was asked in.
+    context_asked: HashMap<PaneId, (TaskId, u64, String)>,
     /// The task whose launch is being marked `doing` by a save in flight.
     marking: Option<tasks::Mark>,
     /// The tasks whose facts a save in flight carried when its board closed,
@@ -1470,6 +1473,7 @@ impl App {
             },
             task_links: HashMap::new(),
             task_opening: HashMap::new(),
+            context_asked: HashMap::new(),
             marking: None,
             closed_writing: Vec::new(),
             gone_trees: HashSet::new(),

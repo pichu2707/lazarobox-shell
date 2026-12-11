@@ -140,7 +140,7 @@ impl App {
                 let chip = chip(self.offered_families(id), held.as_ref(), servers);
                 let given = (self.panes.get(&id).and_then(PaneState::chat_state))
                     .and_then(ChatState::context)
-                    .map_or(0, |r| if r.draft { 0 } else { r.given });
+                    .map_or(0, |r| if r.draft || r.overflow { 0 } else { r.given });
                 match given {
                     0 => chip,
                     n => format!("{chip} ctx {n}"),
@@ -151,7 +151,7 @@ impl App {
     }
 
     /// The folder chat `id` was opened in.
-    fn chat_origin(&self, id: PaneId) -> Option<PathBuf> {
+    pub(super) fn chat_origin(&self, id: PaneId) -> Option<PathBuf> {
         let chat = self.panes.get(&id).and_then(PaneState::chat_state);
         chat.and_then(ChatState::origin_cwd).map(Path::to_path_buf)
     }

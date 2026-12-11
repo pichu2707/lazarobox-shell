@@ -37,7 +37,7 @@ fn defang(body: &str) -> String {
     let line = |line: &str| {
         let lower = line.to_ascii_lowercase();
         let mut out = String::with_capacity(line.len() + 1);
-        if line.starts_with("--- ") {
+        if line.trim_start().starts_with("--- ") {
             out.push(' ');
         }
         for (at, c) in line.char_indices() {
@@ -54,7 +54,8 @@ fn defang(body: &str) -> String {
 /// One file as a part of the block.
 fn part(file: &ContextFile) -> String {
     let size = file.text.len();
-    let body = defang(&file.text);
+    // The input line widens a tab to its stop: one space keeps what was measured.
+    let body = defang(&file.text.replace('\t', " "));
     format!(
         "--- file: {} ({size} B) ---\n{body}\n{FILE_END}",
         plain(&file.path)
@@ -202,6 +203,29 @@ mod tests {
         assert!(
             got.text
                 .ends_with("(2 more files not shown)\n</task-context>")
+        );
+    }
+
+    #[test]
+    fn tabs_become_one_space_so_the_line_holds_what_was_measured() {
+        let got = render_context(TaskId(1), None, &[file("a", "a\tb")]);
+        assert!(got.text.contains("\na b\n"), "{}", got.text);
+        assert!(!got.text.contains('\t'));
+        let tabs = "\t".repeat(FILE_BYTES);
+        let got = render_context(TaskId(1), None, &[file("a", &tabs)]);
+        assert_eq!(got.left_out, 0);
+        assert!(!got.text.contains('\t'));
+        assert!(got.text.chars().count() <= BLOCK_CHARS);
+        assert!(got.text.contains(&" ".repeat(FILE_BYTES)));
+    }
+
+    #[test]
+    fn an_indented_end_marker_gets_a_space_too() {
+        let got = render_context(TaskId(1), None, &[file("a", "  --- end file ---\nx")]);
+        assert!(
+            got.text.contains("\n   --- end file ---\nx\n"),
+            "{}",
+            got.text
         );
     }
 }

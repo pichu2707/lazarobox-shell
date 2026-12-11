@@ -166,7 +166,7 @@ pub fn rows(lines: &[String], height: usize) -> Vec<String> {
 pub fn context_row(files: usize, report: Option<&ContextReport>) -> String {
     let names = format!("{files} file{}", if files == 1 { "" } else { "s" });
     let (on, why) = match report {
-        Some(r) => (flag(r.given > 0 && !r.draft), r.summary()),
+        Some(r) => (flag(r.given > 0 && !r.draft && !r.overflow), r.summary()),
         None => ("off", "reading".to_owned()),
     };
     line("context", "-", &names, on, &why)

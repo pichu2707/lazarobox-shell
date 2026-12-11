@@ -108,6 +108,8 @@ pub enum TaskGitCmd {
     Context {
         pane: PaneId,
         id: TaskId,
+        /// Tells this read from an older one for the same pane.
+        token: u64,
         root: String,
         paths: Vec<String>,
         note: Option<String>,
@@ -175,6 +177,7 @@ pub enum TaskGitReply {
     Context {
         pane: PaneId,
         id: TaskId,
+        token: u64,
         made: Option<(Option<String>, ContextReport)>,
     },
     Failed {
