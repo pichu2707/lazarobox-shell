@@ -7,58 +7,21 @@
 //! to remove a global one. This is the one place that resolves both sides
 //! before `resolve` runs (4a review).
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use crate::{
-    core::ai::{config::McpServer, tools::servers::resolve},
+    core::ai::{config::McpServer, tools::servers::active_for},
     runtime::workspace::git_root,
 };
 
 /// The servers of a chat opened from `origin`: the git root of that directory
-/// and the `project` of every entry are canonicalized, then resolved.
+/// and the `project` of every entry are canonicalized, then resolved. The app
+/// reaches this same function through its injected lookup, so what it shows
+/// is what starts.
 pub fn active_servers(servers: &[McpServer], origin: Option<&Path>) -> Vec<McpServer> {
-    let root = origin.and_then(git_root);
-    active_with(servers, root.as_deref(), &|path| {
+    active_for(servers, origin, &git_root, &|path| {
         fs::canonicalize(path).ok()
     })
-}
-
-/// [`active_servers`] with the canonicalization injected.
-///
-/// - An entry whose path cannot be resolved is never enabled: it neither adds
-///   a server nor replaces one.
-/// - A disabled entry also keeps its literal path, so it still removes the
-///   global server for a chat whose root is that same text. A disable never
-///   fails open.
-fn active_with(
-    servers: &[McpServer],
-    root: Option<&Path>,
-    canon: &dyn Fn(&Path) -> Option<PathBuf>,
-) -> Vec<McpServer> {
-    let root = root.map(|root| canon(root).unwrap_or_else(|| root.to_path_buf()));
-    let mut list = Vec::new();
-    for server in servers {
-        let Some(project) = server.project.as_deref() else {
-            list.push(server.clone());
-            continue;
-        };
-        if !server.enabled {
-            list.push(server.clone());
-        }
-        if let Some(real) = canon(project) {
-            list.push(McpServer {
-                project: Some(real),
-                ..server.clone()
-            });
-        }
-    }
-    resolve(&list, root.as_deref())
-        .into_iter()
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]
@@ -66,6 +29,7 @@ mod tests {
     use std::{fs, os::unix::fs::symlink, path::Path};
 
     use super::*;
+    use crate::core::ai::tools::servers::resolve_real as active_with;
 
     fn server(name: &str, command: &str, project: Option<&Path>, enabled: bool) -> McpServer {
         McpServer {

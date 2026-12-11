@@ -16,7 +16,6 @@ use crate::core::tasks::{
     launch::{Choice, Kit, fingerprint},
     store::Store,
 };
-use crate::runtime::mcp::active::active_servers;
 
 /// Why a grant command does not apply: the loadout of the chat leaves it out.
 pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
@@ -152,7 +151,7 @@ impl App {
         #[cfg(test)]
         MCP_ASKED.with(|n| n.set(n.get() + 1));
         let list = self.ai.mcp_servers();
-        let active = active_servers(list, origin);
+        let active = (self.active_servers)(list, origin);
         server_facts(list, &active.iter().collect::<Vec<_>>())
     }
 

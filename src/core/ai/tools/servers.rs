@@ -3,7 +3,7 @@
 //! Pure: no file is read and nothing is started (slice 4a). A server is only
 //! ever declared in the user's own `config.toml`; a repository cannot add one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::ExternalTool;
 use crate::core::ai::config::McpServer;
@@ -43,6 +43,55 @@ pub fn resolve<'a>(servers: &'a [McpServer], origin_root: Option<&Path>) -> Vec<
         }
     }
     active
+}
+
+/// The servers of a chat opened from `origin`: the git root of that folder
+/// (`git_root`) and the `project` of every entry are made real (`canon`),
+/// then resolved. The two lookups are injected, so this stays pure; the
+/// runtime and the app both call it, so what the app shows is what starts.
+pub fn active_for(
+    servers: &[McpServer],
+    origin: Option<&Path>,
+    git_root: &dyn Fn(&Path) -> Option<PathBuf>,
+    canon: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Vec<McpServer> {
+    let root = origin.and_then(git_root);
+    resolve_real(servers, root.as_deref(), canon)
+}
+
+/// [`resolve`] over real paths, with the canonicalization injected.
+///
+/// - An entry whose path cannot be resolved is never enabled: it neither adds
+///   a server nor replaces one.
+/// - A disabled entry also keeps its literal path, so it still removes the
+///   global server for a chat whose root is that same text. A disable never
+///   fails open.
+pub fn resolve_real(
+    servers: &[McpServer],
+    root: Option<&Path>,
+    canon: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Vec<McpServer> {
+    let root = root.map(|root| canon(root).unwrap_or_else(|| root.to_path_buf()));
+    let mut list = Vec::new();
+    for server in servers {
+        let Some(project) = server.project.as_deref() else {
+            list.push(server.clone());
+            continue;
+        };
+        if !server.enabled {
+            list.push(server.clone());
+        }
+        if let Some(real) = canon(project) {
+            list.push(McpServer {
+                project: Some(real),
+                ..server.clone()
+            });
+        }
+    }
+    resolve(&list, root.as_deref())
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
 /// One part of a qualified name: lowercase ASCII, anything outside
@@ -390,5 +439,39 @@ mod tests {
         let listed = registry(&tools);
         assert_eq!(listed.len(), 7);
         assert_eq!(listed[6].description, "first");
+    }
+
+    // Review W1: the one selection both the runtime and the app use, with the
+    // git root and the real path of a folder injected.
+    #[test]
+    fn active_for_uses_the_injected_git_root_and_real_paths() {
+        use std::path::PathBuf;
+        // The chat is in `/r/sub`; its git root is `/r`; `/link` is `/r`.
+        let git_root = |p: &Path| p.starts_with("/r").then(|| PathBuf::from("/r"));
+        let canon = |p: &Path| {
+            Some(if p == Path::new("/link") {
+                "/r".into()
+            } else {
+                p.to_path_buf()
+            })
+        };
+        let mut off = server("a", "off", Some("/link"));
+        off.enabled = false;
+        let list = [
+            server("a", "ga", None),
+            off,
+            server("p", "pc", Some("/r")),
+            server("q", "qc", Some("/elsewhere")),
+        ];
+        let got = active_for(&list, Some(Path::new("/r/sub")), &git_root, &canon);
+        let names: Vec<_> = got.iter().map(|s| s.command.as_str()).collect();
+        // The symlinked disabled entry removes `a`; the repo-root entry starts
+        // from the subfolder; another repository's entry does not.
+        assert_eq!(names, ["pc"]);
+        // Outside any repository only the global servers apply.
+        let none = |_: &Path| None;
+        let got = active_for(&list, Some(Path::new("/x")), &none, &canon);
+        let names: Vec<_> = got.iter().map(|s| s.command.as_str()).collect();
+        assert_eq!(names, ["ga"]);
     }
 }

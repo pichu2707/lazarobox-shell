@@ -2624,7 +2624,7 @@ fn project_entry(name: &str, project: &std::path::Path, enabled: bool) -> String
 #[test]
 fn app_facts_equal_the_runtime_for_a_subfolder_origin() {
     let (_tmp, repo, _link) = lab_repo();
-    let mut a = tools_app();
+    let mut a = tools_app().with_active_servers(crate::runtime::mcp::active::active_servers);
     servers_in(&mut a, &project_entry("p", &repo, true));
     let facts = a.server_facts_at(Some(&repo.join("sub")));
     assert_eq!(facts.len(), 1);
@@ -2637,7 +2637,7 @@ fn app_facts_equal_the_runtime_for_a_subfolder_origin() {
 #[test]
 fn app_facts_equal_the_runtime_for_a_symlinked_disabled_entry() {
     let (_tmp, repo, link) = lab_repo();
-    let mut a = tools_app();
+    let mut a = tools_app().with_active_servers(crate::runtime::mcp::active::active_servers);
     let text = format!(
         "[[ai.mcp.servers]]\nname = \"g\"\ncommand = \"x\"\n{}",
         project_entry("g", &link, false)
