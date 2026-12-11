@@ -135,6 +135,16 @@ enum Edit {
     Note(TaskId),
 }
 
+/// A launch that waits for its read of the tasks file: its task, its worktree
+/// and its picker row, the token of that read and when it was asked.
+struct Relaunch {
+    id: TaskId,
+    path: String,
+    choice: Choice,
+    token: u64,
+    at: Instant,
+}
+
 /// The open board: the tasks as read, the selection and the page.
 pub struct Board {
     /// The folder the board was opened on: every save goes to its repo, wherever
@@ -167,7 +177,7 @@ pub struct Board {
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
     /// worktree and its picker row. The file decides what the agent gets.
-    relaunch: Option<(TaskId, String, Choice)>,
+    relaunch: Option<Relaunch>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
@@ -253,6 +263,12 @@ impl Board {
                 self.held.push((id, f));
             }
         }
+    }
+
+    /// The token of the read a launch waits for.
+    #[cfg(test)]
+    pub(crate) fn read_token(&self) -> Option<u64> {
+        self.relaunch.as_ref().map(|r| r.token)
     }
 
     /// Whether the arrows pick tiles instead of tasks.
@@ -516,6 +532,7 @@ impl App {
     /// The tiles of the grid: one per agent launched for a task, waiting first.
     pub fn board_tiles(&self) -> Vec<Tile> {
         let now = self.now();
+        let mut mcp = loadout::McpCache::default();
         let mut tiles: Vec<Tile> = self
             .agent_rows()
             .iter()
@@ -523,7 +540,7 @@ impl App {
             .map(|row| {
                 let mut tile = tiles::tile_of(row, now);
                 tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
-                    .then(|| self.loadout_chip(tile.key.pane()));
+                    .then(|| self.loadout_chip(tile.key.pane(), &mut mcp));
                 tile
             })
             .collect();
@@ -585,7 +602,7 @@ impl App {
             self.say_too(KEEPS_CREATING.to_owned());
         }
         // A launch that still waits for the file has nobody to open it for.
-        let dropped = (self.tasks.as_mut().and_then(|b| b.relaunch.take())).map(|(id, ..)| id);
+        let dropped = (self.tasks.as_mut().and_then(|b| b.relaunch.take())).map(|r| r.id);
         if let Some(id) = dropped {
             self.say_too(format!(
                 "tasks: the launch of #{} was dropped; the board closed",
@@ -623,20 +640,25 @@ impl App {
         let after = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
-        // A read that did not come back refuses the launch that waited for it;
-        // an answer to something else leaves it waiting for the read.
-        if matches!(
-            reply,
-            TasksReply::Failed(_) | TasksReply::NoRepo | TasksReply::ReadOnly(_)
-        ) && let Some(board) = self.tasks.as_mut()
-        {
-            board.relaunch = None;
-        }
+        // The read of a launch is told apart by its token; an answer to any
+        // other read, an older board's included, leaves the launch waiting.
+        let own = (self.tasks.as_ref())
+            .and_then(|b| b.relaunch.as_ref())
+            .is_some_and(|r| r.token == seq);
+        // A read that did not come back refuses the launch that waited for it.
+        let dropped = (own
+            && matches!(
+                reply,
+                TasksReply::Failed(_) | TasksReply::NoRepo | TasksReply::ReadOnly(_)
+            ))
+        .then(|| self.tasks.as_mut().and_then(|b| b.relaunch.take()))
+        .flatten()
+        .map(|r| format!("tasks: the launch of #{} was dropped", r.id.0));
         let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
             .then(|| self.marking.take())
             .flatten();
         // A load answers the board that asked; a late one changes nothing.
-        let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
+        let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
         // A mark that met a changed file is tried once more on what is there.
         let (unmarked, retry) = match (unmarked, reply) {
@@ -668,14 +690,13 @@ impl App {
                     return Vec::new();
                 };
                 board.view = View::Ready(store.clone());
-                // The read a launch asked for only decides that launch.
+                // Only the read a launch asked for decides that launch.
                 let mut refused = None;
-                if let Some((id, path, choice)) = board.relaunch.take() {
-                    (effects, refused) = self.noting(|app| app.launch_with(id, path, choice));
-                } else {
-                    effects = self.measure(None);
-                    effects.extend(self.check_merge(false));
+                if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
+                    (effects, refused) = self.noting(|app| app.launch_with(r.id, r.path, r.choice));
                 }
+                effects.extend(self.measure(None));
+                effects.extend(self.check_merge(false));
                 let skipped = store.skipped();
                 let skipped = (skipped > 0)
                     .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"));
@@ -788,6 +809,7 @@ impl App {
         } else {
             line
         };
+        let line = join_lines(line, dropped);
         if line.is_some() {
             self.notice = line;
         }
@@ -1577,7 +1599,7 @@ impl App {
                 .tasks
                 .as_ref()
                 .and_then(|b| b.selected().map(|n| b.tasks()[n].id))
-                .and_then(|id| self.live_pane(id)),
+                .and_then(|id| self.live_chat(id)),
         };
         let chat = pane.filter(|p| self.panes.get(p).and_then(PaneState::chat_state).is_some());
         let Some(pane) = chat else {

@@ -1330,6 +1330,9 @@ pub struct App {
     tasks: Option<tasks::Board>,
     /// Boards opened so far: tells an answer of the open board from a late one.
     board_seq: u64,
+    /// Reads of the tasks file asked by launches so far: each has its own
+    /// token, so only the answer to that read serves its launch.
+    launch_reads: u64,
     /// The agents of each task, in memory only.
     task_links: HashMap<TaskId, Vec<Link>>,
     /// Task chats whose folder probe has not answered yet.
@@ -1504,6 +1507,7 @@ impl App {
             desktop_lost_said: false,
             tasks: None,
             board_seq: 0,
+            launch_reads: 0,
             link_press: None,
             shown_link: None,
             hf_account: None,

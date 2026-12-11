@@ -5,16 +5,16 @@ expression: text
  1 launch  2 launch-task-1-a
 Supervise · 2 tasks · 1 agents · 1 live
 #1 todo ⎇ a                item         menu  loadout  effective  why
-  t2 p2 chat idle · 39s a… read         on    on       on
-#2 todo other              search       off   on       off        menu
-  no live agent            write        off   off      off        menu
-                           exec         off   off      off        menu
+  t2 p2 chat idle · 39s a… search       off   on       off        menu
+#2 todo other              write        off   off      off        menu
+  no live agent            exec         off   off      off        menu
                            git          off   off      off        menu
                            git_write    off   off      off        menu
                            github       off   off      off        menu
                            issue_draft  on    off      off        loadout
                            memory       off   off      off        menu
                            pane         on    off      off        loadout
+                           read         on    on       on
 
 
 

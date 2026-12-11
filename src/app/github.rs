@@ -52,25 +52,31 @@ impl App {
     /// GitHub family when this chat holds a grant and tools are on. The one
     /// source of the offered tools and of the context budget.
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
-        let saved = self.orch_ceiling(id);
-        // A chat with no project root (no git, or its load not finished) is
-        // refused every call, so it is not offered the tool.
-        let rooted = (self.panes.get(&id).and_then(PaneState::chat_state))
-            .is_some_and(|chat| chat.local_root().is_some());
-        let saved = if self.ai.memory_note_on() && rooted {
-            saved.with(Family::Memory)
+        let mut set = self.unnarrowed_families(id);
+        if self.ai.local_only() {
+            set = set.without(Family::Github);
+        }
+        self.narrow(id, set)
+    }
+
+    /// What chat `id` could be offered before its loadout and the local-only
+    /// rule narrow it: the menu and grants, `memory_note` when notes are on
+    /// and the chat has a project root (without one every call is refused),
+    /// and GitHub when it holds a grant and tools are on. The turn and the
+    /// `l` view both start from it.
+    pub(super) fn unnarrowed_families(&self, id: PaneId) -> FamilySet {
+        let set = self.menu_families(id);
+        let chat = self.panes.get(&id).and_then(PaneState::chat_state);
+        let rooted = chat.is_some_and(|chat| chat.local_root().is_some());
+        let set = if self.ai.memory_note_on() && rooted {
+            set.with(Family::Memory)
         } else {
-            saved
+            set
         };
-        let saved = self.narrow(id, saved);
-        let granted = self.ai.tools_enabled()
-            && !self.ai.local_only()
-            && (self.panes.get(&id).and_then(PaneState::chat_state))
-                .is_some_and(ChatState::github_granted);
-        if granted {
-            self.narrow(id, saved.with(Family::Github))
+        if self.ai.tools_enabled() && chat.is_some_and(ChatState::github_granted) {
+            set.with(Family::Github)
         } else {
-            saved
+            set
         }
     }
 
