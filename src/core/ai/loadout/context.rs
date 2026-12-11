@@ -43,6 +43,10 @@ pub struct ContextReport {
 impl ContextReport {
     /// `2 files given (1 cut), 1 not given: #3 missing`.
     pub fn summary(&self) -> String {
+        // No file was named: what was given is the task note.
+        if *self == ContextReport::default() {
+            return "the task note".to_owned();
+        }
         let files = if self.given == 1 { "file" } else { "files" };
         let mut out = if self.draft {
             format!(
@@ -131,6 +135,11 @@ mod tests {
             report.summary(),
             "1 file given, 4 not given: #2 #3 #5 outside the worktree or hidden, #4 missing"
         );
+    }
+
+    #[test]
+    fn a_report_with_no_file_at_all_is_the_task_note() {
+        assert_eq!(ContextReport::default().summary(), "the task note");
     }
 
     #[test]

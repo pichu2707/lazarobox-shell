@@ -2823,6 +2823,21 @@ mod context {
         assert!(notice.contains("#3 missing"), "{notice}");
     }
 
+    // A loadout with the note and no file says it gave the note, not "0 files".
+    #[test]
+    fn a_note_only_context_says_the_note_was_given() {
+        let (mut a, pane, _) = launched_with(json!({"note": true}), "mind the cap");
+        answer_with(
+            &mut a,
+            pane,
+            Some("<task-context>"),
+            ContextReport::default(),
+        );
+        let notice = a.notice().unwrap_or_default().to_owned();
+        assert_eq!(notice, "tasks: #1: context: the task note", "{notice}");
+        assert_eq!(chat(&a, pane).composer().text(), "<task-context>");
+    }
+
     #[test]
     fn nonempty_composer_untouched_notice() {
         let (mut a, pane, _) = launched_with(json!({"context": ["a.md"]}), "");
