@@ -38,6 +38,8 @@ pub struct ContextReport {
     pub left: Vec<(usize, Left)>,
     /// The input line had a draft, so the files were read but not pasted.
     pub draft: bool,
+    /// The block did not fit the input line, so nothing was pasted.
+    pub overflow: bool,
 }
 
 impl ContextReport {
@@ -48,7 +50,12 @@ impl ContextReport {
             return "the task note".to_owned();
         }
         let files = if self.given == 1 { "file" } else { "files" };
-        let mut out = if self.draft {
+        let mut out = if self.overflow {
+            format!(
+                "{} {files} read, not pasted: the block did not fit the input line",
+                self.given
+            )
+        } else if self.draft {
             format!(
                 "{} {files} read, not pasted: the input line has a draft",
                 self.given
@@ -92,6 +99,7 @@ mod tests {
             cut: 1,
             left: vec![(3, Left::Outside), (4, Left::Missing)],
             draft: false,
+            overflow: false,
         };
         assert_eq!(
             report.summary(),
@@ -111,6 +119,7 @@ mod tests {
             cut: 0,
             left: vec![(1, Left::Path)],
             draft: false,
+            overflow: false,
         };
         assert_eq!(
             none.summary(),
@@ -130,6 +139,7 @@ mod tests {
                 (5, Left::Outside),
             ],
             draft: false,
+            overflow: false,
         };
         assert_eq!(
             report.summary(),
@@ -149,6 +159,7 @@ mod tests {
             cut: 0,
             left: vec![(3, Left::Missing)],
             draft: true,
+            overflow: false,
         };
         assert_eq!(
             report.summary(),
@@ -168,5 +179,18 @@ mod tests {
         ];
         let words: std::collections::HashSet<&str> = all.iter().map(|l| l.words()).collect();
         assert_eq!(words.len(), all.len());
+    }
+
+    #[test]
+    fn a_block_that_did_not_fit_the_input_line_says_so() {
+        let report = ContextReport {
+            given: 2,
+            overflow: true,
+            ..ContextReport::default()
+        };
+        assert_eq!(
+            report.summary(),
+            "2 files read, not pasted: the block did not fit the input line"
+        );
     }
 }

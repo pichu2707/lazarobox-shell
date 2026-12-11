@@ -97,7 +97,7 @@ pub(super) fn ready_app() -> App {
 }
 
 /// What the runtime would answer to the `PreparePrompt` of the chat pane.
-fn prompt_ready(system: &str, notices: &[&str]) -> AppEvent {
+pub(super) fn prompt_ready(system: &str, notices: &[&str]) -> AppEvent {
     AppEvent::PromptReady(
         chat_id(),
         crate::core::ai::chat::prompts::Resolved {

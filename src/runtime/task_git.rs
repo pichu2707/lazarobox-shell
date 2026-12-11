@@ -242,10 +242,14 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
 
 /// The answer for a command with no thread to run it.
 pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
-    if let TaskGitCmd::Context { pane, id, .. } = cmd {
+    if let TaskGitCmd::Context {
+        pane, id, token, ..
+    } = cmd
+    {
         return TaskGitReply::Context {
             pane: *pane,
             id: *id,
+            token: *token,
             made: None,
         };
     }
@@ -348,12 +352,14 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
         TaskGitCmd::Context {
             pane,
             id,
+            token,
             root,
             paths,
             note,
         } => TaskGitReply::Context {
             pane,
             id,
+            token,
             made: Some(task_context::give(
                 &task_context::env_in(Path::new(&root)),
                 id,
@@ -3464,14 +3470,21 @@ pub(crate) mod tests {
         let cmd = TaskGitCmd::Context {
             pane: PaneId::FIRST,
             id: TaskId(3),
+            token: 5,
             root: "/nonexistent/worktree".to_owned(),
             paths: vec!["a.md".to_owned(), "../b.md".to_owned()],
             note: Some("keep".to_owned()),
         };
-        let TaskGitReply::Context { pane, id, made } = handle(&Git::default(), cmd.clone()) else {
+        let TaskGitReply::Context {
+            pane,
+            id,
+            token,
+            made,
+        } = handle(&Git::default(), cmd.clone())
+        else {
             panic!("not a context answer");
         };
-        assert_eq!((pane, id), (PaneId::FIRST, TaskId(3)));
+        assert_eq!((pane, id, token), (PaneId::FIRST, TaskId(3), 5));
         let (text, report) = made.expect("the files were looked at");
         // Nothing could be read, but the note was asked for: a block with it.
         assert!(text.is_some_and(|t| t.contains("note: keep")));

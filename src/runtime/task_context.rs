@@ -108,6 +108,8 @@ pub fn block(
     }
     let made = render_context(id, note.as_deref(), &files);
     let kept = files.len() - made.left_out;
+    let cut = |f: &&ContextFile| f.text.contains(READ_MARKER) || f.text.contains(NO_CUT_MARKER);
+    report.cut = files[..kept].iter().filter(cut).count();
     report
         .left
         .extend(files[kept..].iter().map(|f| (f.at, Left::Room)));
@@ -288,5 +290,23 @@ mod tests {
         let (_, report) = block(TaskId(5), Some("secret-token"), files, report);
         let said = format!("{} {report:?}", report.summary());
         assert!(!said.contains("secret-token"), "{said}");
+    }
+
+    // Only a file that is in the block counts as cut and given.
+    #[test]
+    fn a_cut_file_that_did_not_fit_is_not_counted() {
+        let r = rig();
+        for name in ["a", "b"] {
+            fs::write(r.wt.join(name), "z".repeat(3000)).unwrap();
+        }
+        fs::write(r.wt.join("c"), "word ".repeat(5000)).unwrap();
+        let (files, report) = read(&r.env, &paths(&["a", "b", "c"]));
+        let (_, report) = block(TaskId(5), None, files, report);
+        assert_eq!((report.given, report.cut), (2, 0));
+        assert_eq!(left(&report), vec![(3, Left::Room)]);
+        // The same file alone is in the block, cut.
+        let (files, report) = read(&r.env, &paths(&["c"]));
+        let (_, report) = block(TaskId(5), None, files, report);
+        assert_eq!((report.given, report.cut), (1, 1));
     }
 }
