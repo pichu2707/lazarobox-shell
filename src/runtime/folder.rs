@@ -284,6 +284,10 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
 /// at or above `folder` is a file naming the worktree's git dir, whose
 /// `commondir` is the main repository's `.git`. `None` for anything else or
 /// anything unreadable, so the caller falls back to the folder's own rule.
+/// Limits: only the nearest `.git` is read (a nested repository is its own
+/// root), the `.git` file and `commondir` are read up to 4 KiB each as UTF-8,
+/// and the work tree of a repository with a separate git dir is not found
+/// from a linked worktree (only its git dir).
 pub fn main_repo_of(folder: &Path) -> Option<PathBuf> {
     const CAP: u64 = 4096;
     let dir = folder
@@ -296,9 +300,14 @@ pub fn main_repo_of(folder: &Path) -> Option<PathBuf> {
     let common = super::bounded_read::read_regular(&gitdir.join("commondir"), CAP).ok()?;
     let common = String::from_utf8(common).ok()?;
     let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
-    (common.file_name()? == ".git")
-        .then(|| common.parent().map(Path::to_path_buf))
-        .flatten()
+    // A normal repository's common dir is its `.git`; a bare repository or a
+    // separate git dir has no work tree to name, so the common dir itself is
+    // the place (an entry can name it).
+    if common.file_name()? == ".git" {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
 }
 
 /// The git root that holds `start`: the nearest folder up from it with a

@@ -244,10 +244,11 @@ impl App {
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
         if let Ok(probed) = &result {
-            match &probed.main_repo {
-                Some(repo) => self.main_repos.insert(probed.path.clone(), repo.clone()),
-                None => self.main_repos.remove(&probed.path),
-            };
+            // Only added or updated: a probe that could not read the link
+            // must not loosen a rule a better one established.
+            if let Some(repo) = &probed.main_repo {
+                self.main_repos.insert(probed.path.clone(), repo.clone());
+            }
         }
         let busy = self.folder_busy(id);
         let current = self.cd_requests.get(&id).map(|r| (r.token, r.arg.clone()));

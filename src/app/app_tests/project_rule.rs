@@ -275,7 +275,7 @@ fn esc_after_a_non_concrete_verdict_keeps_the_resolved_folder_and_its_rule() {
     for verdict in [Verdict::Outside, Verdict::Home] {
         let answer = Probed {
             verdict,
-            ..probed("/launch/acme")
+            ..probed("/launch/acme", None)
         };
         let mut a = opened_from("/short", answer, config(MARKED));
         let pane = a.tab().focus;
@@ -349,4 +349,21 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
             root: ROOT.to_owned()
         })
     );
+
+// Review W2: a probe that cannot read the link never removes a mapping that
+// was read, so a transient error cannot loosen the rule.
+#[test]
+fn a_later_probe_without_a_mapping_keeps_the_one_already_known() {
+    let mut a = opened_from(
+        "/launch-task-3-x",
+        probed("/launch-task-3-x", Some("/launch")),
+        config(MARKED),
+    );
+    let pane = a.tab().focus;
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose: crate::core::ai::chat::folder::Purpose::Open,
+        result: Ok(probed("/launch-task-3-x", None)),
+    });
+    assert!(a.chat_rule(pane).required());
 }

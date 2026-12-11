@@ -748,3 +748,47 @@ fn the_probe_carries_the_main_repository_of_a_task_worktree() {
     let probed = probe(&f.env, &tree).unwrap();
     assert_eq!(probed.main_repo, Some(main));
 }
+
+// Review W3: the common dir is the main repository's `.git`, or, for a bare
+// repository or a separate git dir, the common dir itself.
+#[test]
+fn a_worktree_of_a_bare_repository_maps_to_the_common_dir_itself() {
+    let f = fixture();
+    let bare = f.root.join("srv/acme.git");
+    let tree = f.root.join("srv/acme-wt");
+    fs::create_dir_all(bare.join("worktrees/wt")).unwrap();
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(bare.join("worktrees/wt/commondir"), "../..\n").unwrap();
+    fs::write(
+        tree.join(".git"),
+        format!("gitdir: {}\n", bare.join("worktrees/wt").display()),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), Some(bare));
+}
+
+#[test]
+fn a_relative_gitdir_is_read_against_the_worktree() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    fs::write(
+        tree.join(".git"),
+        "gitdir: ../acme/.git/worktrees/acme-task-3-x\n",
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), Some(main));
+}
+
+#[test]
+fn an_oversized_or_non_utf8_git_file_maps_to_nothing() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    let gitdir = main.join(".git/worktrees/acme-task-3-x");
+    let long = format!("gitdir: {}\n{}", gitdir.display(), "x".repeat(5000));
+    fs::write(tree.join(".git"), long).unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+    let mut bytes = format!("gitdir: {}\n", gitdir.display()).into_bytes();
+    bytes.push(0xff);
+    fs::write(tree.join(".git"), bytes).unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
