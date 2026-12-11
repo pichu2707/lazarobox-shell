@@ -87,12 +87,12 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## P3: Connector filter (PR 5)
 
-- [ ] 3.1 RED runtime (`Start` with stub servers): `named_only_started`, `missing_notice_no_process`, `disabled_notice`, `local_only_notice`, `loadout_out_gives_no_notice`, `refused_memo_stores_notice_lines`, `other_connectors_unaffected`.
-- [ ] 3.2a Note: the `+N mcp` of the tile chip (P4, `core/ai/loadout/view.rs`) counts the connectors the loadout NAMES; once the filter exists it must count the effective servers instead (named, present, enabled, allowed), and `+mcp` (a user server active, none named) must follow the same result. Change `chip` and its tests with it.
-- [ ] 3.2 GREEN (and remove the P2 refusal in `launch_loadout` of a loadout that names connectors, `src/app/loadout.rs`): `ChatRequest.connectors: Option<Vec<String>>` set in `offer_tools` (`src/core/ai/chat/engine.rs`); filter in `Start::run` via `effective` (`src/runtime/chat/external.rs`).
-- [ ] 3.3 RED app: `connector_notices_hold_no_task_text`, `view_shows_refusal_reason`. GREEN: wire notices; view rows read the same result.
-- [ ] 3.4 Docs: README x2, CHANGELOG.
-- [ ] 3.5 Live check (stub engine, stub MCP server): a named missing connector gives a notice and no process.
+- [x] 3.1 RED runtime (`Start` with stub servers): `named_only_started`, `missing_notice_no_process`, `disabled_notice`, `local_only_notice`, `loadout_out_gives_no_notice`, `refused_memo_stores_notice_lines`, `other_connectors_unaffected`.
+- [x] 3.2a Note: the `+N mcp` of the tile chip (P4, `core/ai/loadout/view.rs`) counts the connectors the loadout NAMES; once the filter exists it must count the effective servers instead (named, present, enabled, allowed), and `+mcp` (a user server active, none named) must follow the same result. Change `chip` and its tests with it.
+- [x] 3.2 GREEN (and remove the P2 refusal in `launch_loadout` of a loadout that names connectors, `src/app/loadout.rs`): `ChatRequest.connectors: Option<Vec<String>>` set in `offer_tools` (`src/core/ai/chat/engine.rs`); filter in `Start::run` via `effective` (`src/runtime/chat/external.rs`).
+- [x] 3.3 RED app: `connector_notices_hold_no_task_text`, `view_shows_refusal_reason`. GREEN: wire notices; view rows read the same result.
+- [x] 3.4 Docs: README x2, CHANGELOG.
+- [x] 3.5 Live check (stub engine, stub MCP server): a named missing connector gives a notice and no process.
 
 ## P5: Context block (PR 6) - BLOCKED on task-deps D3+D4
 

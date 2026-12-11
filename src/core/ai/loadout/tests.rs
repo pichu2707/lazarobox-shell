@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::parse::{decode, encode};
 use super::*;
+use crate::core::ai::config::McpServer;
 
 fn inline(value: Value) -> Loadout {
     match decode(&value) {
@@ -519,21 +520,21 @@ fn chip_follows_the_offered_families() {
     let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
     let rw = ro.with(Family::Write);
     let l = inline(json!({"families": ["read", "write"]}));
-    assert_eq!(chip(ro, Some(&l), false), "ro");
-    assert_eq!(chip(rw, Some(&l), false), "rw");
-    assert_eq!(chip(ro.with(Family::Exec), Some(&l), false), "rw");
-    assert_eq!(chip(ro.with(Family::GitWrite), Some(&l), false), "rw");
-    assert_eq!(chip(rw, None, false), "no loadout");
+    assert_eq!(chip(ro, Some(&l), 0), "ro");
+    assert_eq!(chip(rw, Some(&l), 0), "rw");
+    assert_eq!(chip(ro.with(Family::Exec), Some(&l), 0), "rw");
+    assert_eq!(chip(ro.with(Family::GitWrite), Some(&l), 0), "rw");
+    assert_eq!(chip(rw, None, 0), "no loadout");
     let combined = inline(json!({"connectors": ["a", "b"], "context": ["x", "y", "z"]}));
-    assert_eq!(chip(rw, Some(&combined), false), "rw +2 mcp");
-    assert_eq!(chip(ro, Some(&combined), false), "ro +2 mcp");
+    assert_eq!(chip(rw, Some(&combined), 2), "rw +2 mcp");
+    assert_eq!(chip(ro, Some(&combined), 2), "ro +2 mcp");
     // No text, path or name of the loadout is in the chip.
     let named = inline(json!({"connectors": ["secret-server"], "context": ["secret/path.md"]}));
-    let text = chip(ro, Some(&named), false);
+    let text = chip(ro, Some(&named), 1);
     assert!(!text.contains("secret"), "{text}");
     // Context is not applied until P5: the chip does not claim it.
     let files = inline(json!({"context": ["a.md", "b.md"]}));
-    assert_eq!(chip(ro, Some(&files), false), "ro");
+    assert_eq!(chip(ro, Some(&files), 0), "ro");
 }
 
 // Review S2: a chat that may drive the other panes is not plain `ro`.
@@ -542,13 +543,13 @@ fn chip_says_when_the_pane_family_is_offered() {
     use super::view::chip;
     let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
     let l = inline(json!({"families": ["read", "pane"]}));
-    assert_eq!(chip(ro.with(Family::Pane), Some(&l), false), "ro+pane");
+    assert_eq!(chip(ro.with(Family::Pane), Some(&l), 0), "ro+pane");
     assert_eq!(
-        chip(ro.with(Family::Pane).with(Family::Write), Some(&l), false),
+        chip(ro.with(Family::Pane).with(Family::Write), Some(&l), 0),
         "rw+pane"
     );
     // Reading a pane is not driving it.
-    assert_eq!(chip(ro.with(Family::PaneRead), Some(&l), false), "ro");
+    assert_eq!(chip(ro.with(Family::PaneRead), Some(&l), 0), "ro");
 }
 
 // Review S2: a loadout that names no connectors leaves the user's active MCP
@@ -558,14 +559,14 @@ fn chip_says_mcp_when_a_user_server_is_active_and_none_is_named() {
     use super::view::chip;
     let ro = FamilySet::EMPTY.with(Family::Read);
     let none_named = inline(json!({"families": ["read"]}));
-    assert_eq!(chip(ro, Some(&none_named), true), "ro +mcp");
-    assert_eq!(chip(ro, Some(&none_named), false), "ro");
+    assert_eq!(chip(ro, Some(&none_named), 3), "ro +mcp");
+    assert_eq!(chip(ro, Some(&none_named), 0), "ro");
     let named = inline(json!({"connectors": ["a"]}));
-    assert_eq!(chip(ro, Some(&named), true), "ro +1 mcp");
+    assert_eq!(chip(ro, Some(&named), 1), "ro +1 mcp");
     // An empty list names none: no server starts.
     let empty = inline(json!({"connectors": []}));
-    assert_eq!(chip(ro, Some(&empty), true), "ro");
-    assert_eq!(chip(ro, None, true), "no loadout");
+    assert_eq!(chip(ro, Some(&empty), 0), "ro");
+    assert_eq!(chip(ro, None, 3), "no loadout");
 }
 
 // Review S3: a chip that does not fit is cut with `…`, never dropped.
@@ -582,7 +583,7 @@ fn fit_cuts_with_an_ellipsis_and_never_drops() {
 // ---- P4b: the effective-set view -------------------------------------------
 
 fn view_lines(loadout: Option<&Loadout>) -> Vec<String> {
-    super::view::table(FamilySet::ALL, false, loadout)
+    super::view::table(FamilySet::ALL, false, loadout, &[])
 }
 
 fn row<'a>(lines: &'a [String], item: &str) -> &'a str {
@@ -613,24 +614,12 @@ fn view_without_a_loadout_narrows_nothing_and_menu_off_says_menu() {
     let rest = all.iter().skip(1).filter(|l| !l.starts_with("memory"));
     assert!(rest.into_iter().all(|l| !l.contains("off")), "{all:?}");
     let menu = FamilySet::ALL.without(Family::Write);
-    let lines = super::view::table(menu, false, None);
+    let lines = super::view::table(menu, false, None, &[]);
     let write: Vec<_> = row(&lines, "write").split_whitespace().collect();
     assert_eq!(write, ["write", "off", "on", "off", "menu"]);
-    let lines = super::view::table(FamilySet::ALL, true, None);
+    let lines = super::view::table(FamilySet::ALL, true, None, &[]);
     let github: Vec<_> = row(&lines, "github").split_whitespace().collect();
     assert_eq!(github.last(), Some(&"local-only"), "{github:?}");
-}
-
-#[test]
-fn connector_rows_marked_checked_at_start() {
-    let loadout = Loadout {
-        connectors: Some(vec!["gsc".to_owned()]),
-        ..Loadout::default()
-    };
-    let lines = view_lines(Some(&loadout));
-    let gsc = row(&lines, "gsc");
-    assert!(gsc.contains("checked again at start"), "{gsc}");
-    assert!(gsc.contains("off"), "{gsc}");
 }
 
 // The rows that are off come first, so a cut never hides what is out.
@@ -673,4 +662,130 @@ fn a_cut_view_ends_with_how_many_rows_are_not_shown() {
     );
     assert_eq!(rows(&lines, 1), ["\u{2026} 11 more".to_owned()]);
     assert!(rows(&lines, 0).is_empty());
+}
+
+// ---- P3: the servers a loadout narrows ----------------------------------------
+
+fn entry(name: &str, enabled: bool, project: Option<&str>, local: bool) -> McpServer {
+    McpServer {
+        name: name.to_owned(),
+        command: "x".to_owned(),
+        args: Vec::new(),
+        env: Vec::new(),
+        project: project.map(std::path::PathBuf::from),
+        enabled,
+        approval: crate::core::ai::config::McpApproval::Ask,
+        local,
+    }
+}
+
+#[test]
+fn server_facts_say_enabled_active_and_local_per_name() {
+    let list = [
+        entry("a", true, None, true),
+        entry("d", false, None, false),
+        entry("a", true, Some("/p"), false),
+    ];
+    let active: Vec<&McpServer> = vec![&list[0]];
+    let facts = server_facts(&list, &active);
+    assert_eq!(
+        facts,
+        [
+            ServerFact {
+                name: "a".into(),
+                enabled: true,
+                active: true,
+                local: true
+            },
+            ServerFact {
+                name: "d".into(),
+                enabled: false,
+                active: false,
+                local: false
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_global_server_removed_by_a_project_entry_is_enabled_but_not_active() {
+    let list = [
+        entry("g", true, None, false),
+        entry("g", false, Some("/p"), false),
+    ];
+    let facts = server_facts(&list, &[]);
+    assert_eq!(facts.len(), 1);
+    assert!(facts[0].enabled && !facts[0].active, "{facts:?}");
+    let effective = effective(
+        &Menu {
+            families: FamilySet::ALL,
+            local_only: false,
+            servers: &facts,
+        },
+        Some(&inline(json!({"connectors": ["g"]}))),
+    );
+    let rows: Vec<_> = (effective.rows.iter())
+        .filter(|(item, _)| matches!(item, Item::Connector(_)))
+        .collect();
+    assert_eq!(rows, [&(Item::Connector("g".into()), Out::Rules)]);
+}
+
+// P3 task 3.2a: the chip counts the servers the next turn starts.
+#[test]
+fn the_chip_counts_the_effective_servers_not_the_names() {
+    use super::view::chip;
+    let ro = FamilySet::EMPTY.with(Family::Read);
+    let named = inline(json!({"connectors": ["a", "b", "ghost"]}));
+    assert_eq!(chip(ro, Some(&named), 2), "ro +2 mcp");
+    assert_eq!(chip(ro, Some(&named), 1), "ro +1 mcp");
+    assert_eq!(chip(ro, Some(&named), 0), "ro", "none of them can start");
+    let open = inline(json!({"families": ["read"]}));
+    assert_eq!(chip(ro, Some(&open), 4), "ro +mcp");
+    assert_eq!(chip(ro, Some(&open), 0), "ro");
+}
+
+fn fact(name: &str, enabled: bool, active: bool, local: bool) -> ServerFact {
+    ServerFact {
+        name: name.to_owned(),
+        enabled,
+        active,
+        local,
+    }
+}
+
+// P3 task 3.3: the view rows read the same result as the start.
+#[test]
+fn view_connector_rows_follow_the_servers_and_say_why() {
+    let servers = [
+        fact("a", true, true, false),
+        fact("b", false, false, false),
+        fact("c", true, true, false),
+    ];
+    let loadout = inline(json!({"connectors": ["a", "b", "ghost"]}));
+    let lines = super::view::table(FamilySet::ALL, false, Some(&loadout), &servers);
+    let cells = |item: &str| {
+        row(&lines, item)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells("a"), ["a", "on", "on", "on"]);
+    assert_eq!(cells("b"), ["b", "off", "on", "off", "disabled"]);
+    assert_eq!(cells("c"), ["c", "on", "off", "off", "loadout"]);
+    assert_eq!(
+        cells("ghost"),
+        ["ghost", "-", "on", "off", "not", "configured"]
+    );
+    // Rows that are off come first.
+    let on = lines.iter().position(|l| l.starts_with("a ")).unwrap();
+    assert!(lines.iter().position(|l| l.starts_with("ghost")).unwrap() < on);
+    // No loadout: every enabled server is on, and local-only says why not.
+    let lines = super::view::table(FamilySet::ALL, true, None, &servers);
+    let cells = |item: &str| {
+        row(&lines, item)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cells("a"), ["a", "off", "on", "off", "local-only"]);
 }

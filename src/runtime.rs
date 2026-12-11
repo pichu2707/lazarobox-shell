@@ -437,7 +437,8 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     app = app
         .with_update(announced)
         .with_install_env(Some(update::install_env(&cli_env.path)))
-        .with_cargo_check(|cargo| chat::trusted_cargo_path(cargo).is_some());
+        .with_cargo_check(|cargo| chat::trusted_cargo_path(cargo).is_some())
+        .with_active_servers(mcp::active::active_servers);
     let (run_tx, run_rx) = mpsc::channel(RUN_CHANNEL);
     let (folder_tx, folder_rx) = mpsc::channel(FOLDER_CHANNEL);
     let (store_tx, store_rx) = mpsc::channel(STORE_CHANNEL);
@@ -4505,6 +4506,7 @@ mod tests {
         let (mut panes, _rx, rec) = fake_panes(None);
         let request = ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,
@@ -5822,6 +5824,7 @@ mod tests {
     fn chat_request() -> ChatRequest {
         ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,

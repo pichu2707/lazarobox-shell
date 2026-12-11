@@ -5,7 +5,10 @@
 
 use serde_json::{Map, Value};
 
-use super::tools::registry::{Family, FamilySet};
+use super::{
+    config::McpServer,
+    tools::registry::{Family, FamilySet},
+};
 
 pub mod parse;
 #[cfg(test)]
@@ -101,6 +104,28 @@ pub struct ServerFact {
     pub active: bool,
     /// It runs on this machine only.
     pub local: bool,
+}
+
+/// The facts of every server name of `list`, once each, in list order:
+/// `enabled` when any entry of the name is, `active` when `active` (the
+/// entries that apply to the chat's folder) holds it, and `local` from the
+/// active entry. A name only a project entry turns off is enabled but not
+/// active: its own rules refuse it here.
+pub fn server_facts(list: &[McpServer], active: &[&McpServer]) -> Vec<ServerFact> {
+    let mut facts: Vec<ServerFact> = Vec::new();
+    for server in list {
+        if facts.iter().any(|f| f.name == server.name) {
+            continue;
+        }
+        let live = active.iter().find(|s| s.name == server.name);
+        facts.push(ServerFact {
+            name: server.name.clone(),
+            enabled: list.iter().any(|s| s.name == server.name && s.enabled),
+            active: live.is_some(),
+            local: live.map_or(server.local, |s| s.local),
+        });
+    }
+    facts
 }
 
 /// What the menu and the config give a turn, before any loadout.

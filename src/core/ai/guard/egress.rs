@@ -111,6 +111,7 @@ mod tests {
             github_read: false,
             cloud: None,
             local_only: false,
+            connectors: None,
             drive_grant: None,
             ollama: Default::default(),
             cache: Default::default(),

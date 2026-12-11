@@ -32,7 +32,9 @@ use crate::{
                 adapters::external_tools_tokens,
                 engine::{ChatRequest, StreamEvent, Tools},
             },
-            config::McpServer,
+            config::{McpServer, mcp_disabled, mcp_not_configured, mcp_not_for_folder},
+            loadout::{Item, Menu, Out, effective, server_facts},
+            tools::registry::FamilySet,
         },
         layout::PaneId,
     },
@@ -55,8 +57,9 @@ type Running = (Vec<McpServer>, Arc<ExternalSet>);
 #[derive(Default)]
 struct State {
     running: HashMap<PaneId, Running>,
-    /// The servers local-only mode refused to start for a pane, as last told
-    /// to its chat: the notice goes out once per set, not once per turn.
+    /// The notice lines about servers that did not start for a pane (local
+    /// only, or a loadout naming one that cannot), as last told to its chat:
+    /// they go out once per set, not once per turn.
     refused: HashMap<PaneId, Vec<String>>,
     epochs: HashMap<PaneId, u64>,
 }
@@ -94,6 +97,8 @@ pub(super) struct Start {
     /// Local-only mode was on when the turn was built: only the servers that
     /// say `local = true` start.
     pub local_only: bool,
+    /// The connector names the chat's loadout allows; `None` narrows nothing.
+    pub connectors: Option<Vec<String>>,
 }
 
 impl Externals {
@@ -110,11 +115,15 @@ impl Externals {
     /// A start for the turn of `request`, or `None` when nothing is configured
     /// or its engine will not get the tools.
     pub fn start_for(&self, slot: Slot, request: &ChatRequest) -> Option<Start> {
-        let wanted = !self.list.is_empty() && (self.wires)(request);
+        // A loadout that names a server needs a start even with an empty
+        // list: the name is told, never dropped.
+        let names = request.connectors.as_ref().is_some_and(|n| !n.is_empty());
+        let wanted = (!self.list.is_empty() || names) && (self.wires)(request);
         wanted.then(|| Start {
             externals: self.clone(),
             slot,
             local_only: request.local_only,
+            connectors: request.connectors.clone(),
         })
     }
 
@@ -148,7 +157,7 @@ impl Externals {
         }
     }
 
-    /// Whether `names`, what local-only mode refuses for `pane`, differ from
+    /// Whether `names`, the notice lines about `pane`'s servers, differ from
     /// what its chat was last told.
     fn refusal_is_new(&self, pane: PaneId, names: &[String]) -> bool {
         let Ok(state) = self.sets.lock() else {
@@ -269,29 +278,33 @@ impl Start {
             return;
         };
         let mut active = active_servers(&self.externals.list, origin.as_deref());
-        // In the mode, only what the user declared local starts (Q3 b); the
-        // claim is theirs and is not checked.
         let mut refused: Vec<String> = Vec::new();
-        if self.local_only {
+        if let Some(names) = &self.connectors {
+            // A loadout only narrows: its names meet the configured, enabled
+            // and active servers, and what it names but cannot have is told.
+            let (kept, lines) = narrowed(&self.externals.list, active, names, self.local_only);
+            active = kept;
+            refused = lines;
+        } else if self.local_only {
+            // In the mode, only what the user declared local starts (Q3 b);
+            // the claim is theirs and is not checked.
             let (kept, left): (Vec<McpServer>, Vec<McpServer>) =
                 active.into_iter().partition(|server| server.local);
             active = kept;
+            let mut names: Vec<String> = Vec::new();
             for server in left {
                 // Two entries of one name are one notice.
-                if !refused.contains(&server.name) {
-                    refused.push(server.name);
+                if !names.contains(&server.name) {
+                    names.push(server.name);
                 }
             }
+            refused = refusal_notices(&names);
         } else {
             // The mode is off: a later turn with it on says it all again.
             self.externals.forget_refusals(pane);
         }
         let fresh = self.externals.refusal_is_new(pane, &refused);
-        let notices = if fresh {
-            refusal_notices(&refused)
-        } else {
-            Vec::new()
-        };
+        let notices = if fresh { refused.clone() } else { Vec::new() };
         if active.is_empty() {
             // Nothing applies to this chat any more: the old servers stop.
             if let Some(old) = self.externals.retire(pane) {
@@ -336,4 +349,48 @@ fn refusal_notices(names: &[String]) -> Vec<String> {
         .iter()
         .map(|name| crate::core::ai::config::mcp_refused_local_only(name))
         .collect()
+}
+
+/// `active` kept to the servers `names` allow, and one notice line for each
+/// name that is out for a reason the user can fix: not configured, disabled,
+/// not enabled for the folder, or refused by local-only mode. A server the
+/// loadout leaves out gets no line. Pure: the rule is
+/// [`effective`](crate::core::ai::loadout::effective), the same one the view
+/// reads.
+fn narrowed(
+    list: &[McpServer],
+    active: Vec<McpServer>,
+    names: &[String],
+    local_only: bool,
+) -> (Vec<McpServer>, Vec<String>) {
+    let refs: Vec<&McpServer> = active.iter().collect();
+    let facts = server_facts(list, &refs);
+    let menu = Menu {
+        families: FamilySet::EMPTY,
+        local_only,
+        servers: &facts,
+    };
+    let loadout = crate::core::ai::loadout::Loadout {
+        connectors: Some(names.to_vec()),
+        ..Default::default()
+    };
+    let set = effective(&menu, Some(&loadout));
+    let kept = active
+        .into_iter()
+        .filter(|s| set.connectors.contains(&s.name))
+        .collect();
+    let lines = set
+        .rows
+        .iter()
+        .filter_map(|(item, out)| match (item, out) {
+            (Item::Connector(n), Out::Missing) => Some(mcp_not_configured(n)),
+            (Item::Connector(n), Out::Disabled) => Some(mcp_disabled(n)),
+            (Item::Connector(n), Out::Rules) => Some(mcp_not_for_folder(n)),
+            (Item::Connector(n), Out::LocalOnly) => {
+                Some(crate::core::ai::config::mcp_refused_local_only(n))
+            }
+            _ => None,
+        })
+        .collect();
+    (kept, lines)
 }

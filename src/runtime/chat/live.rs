@@ -279,6 +279,7 @@ mod tests {
     fn request(engine: &str, model: &str) -> ChatRequest {
         ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             engine: engine.into(),
             model: Some(model.into()),

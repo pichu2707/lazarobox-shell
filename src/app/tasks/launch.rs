@@ -555,7 +555,9 @@ impl App {
         }
         let link = match program {
             None => {
-                if let Some(line) = self.context_notice(id, loadout.as_ref()) {
+                let connectors = self.connectors_notice(id, loadout.as_ref(), &path);
+                let context = self.context_notice(id, loadout.as_ref());
+                if let Some(line) = join_lines(connectors, context) {
                     self.notice = Some(line);
                 }
                 Link::Chat(pane)

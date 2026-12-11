@@ -1218,6 +1218,13 @@ pub struct App {
     /// Enter, as the folders above it can change while lazarobox is open.
     /// Injected so the core does no IO; it refuses until the runtime says.
     cargo_check: fn(&Path) -> bool,
+    /// The user servers a chat opened in a folder starts: the runtime's own
+    /// selection (git root, real paths), injected so the app does no IO and
+    /// shows what starts. Without it only the global servers apply.
+    active_servers: fn(
+        &[crate::core::ai::config::McpServer],
+        Option<&Path>,
+    ) -> Vec<crate::core::ai::config::McpServer>,
     /// The version an install in this run put on disk. The running binary is
     /// still the old one until the restart.
     installed: Option<String>,
@@ -1455,6 +1462,12 @@ impl App {
             update: None,
             install_env: None,
             cargo_check: |_| false,
+            active_servers: |list, origin| {
+                let nowhere = |_: &Path| None;
+                crate::core::ai::tools::servers::active_for(list, origin, &nowhere, &|p| {
+                    Some(p.to_path_buf())
+                })
+            },
             task_links: HashMap::new(),
             task_opening: HashMap::new(),
             marking: None,
@@ -1748,6 +1761,18 @@ impl App {
     /// What the runtime found out about the install, for the Updates row.
     pub fn with_install_env(mut self, env: Option<InstallEnv>) -> Self {
         self.install_env = env;
+        self
+    }
+
+    /// Injects the selection of the user servers a chat starts.
+    pub fn with_active_servers(
+        mut self,
+        active_servers: fn(
+            &[crate::core::ai::config::McpServer],
+            Option<&Path>,
+        ) -> Vec<crate::core::ai::config::McpServer>,
+    ) -> Self {
+        self.active_servers = active_servers;
         self
     }
 

@@ -2278,6 +2278,7 @@ impl ChatState {
             turn: self.turn,
             request: Box::new(ChatRequest {
                 local_only: false,
+                connectors: None,
                 drive_grant: None,
                 cache: Default::default(),
                 families: crate::core::ai::tools::registry::FamilySet::LEGACY,

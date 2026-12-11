@@ -870,3 +870,5 @@ async fn a_syntax_error_is_shown_by_line_and_its_value_appears_in_no_notice() {
     assert!(!env.iter().any(|l| l.contains("sk-123")), "{env:?}");
     chats.shutdown(Duration::from_secs(5)).await;
 }
+
+mod connectors;

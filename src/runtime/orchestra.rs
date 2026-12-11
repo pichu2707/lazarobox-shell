@@ -1924,6 +1924,7 @@ impl RunManager {
         }
         let mut request = ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             engine: spec.engine.clone(),
