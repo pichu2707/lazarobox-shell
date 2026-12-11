@@ -9,7 +9,7 @@ pub const NOT_APPLIED: &str = "loadout not applied to terminal agents";
 /// What a terminal agent's tile says.
 pub const TILE_NOT_APPLIED: &str = "n/a";
 
-/// `read, search · 1 connector · 2 files`: the caps of `loadout`.
+/// `read, search · 1 connector`: the caps of `loadout`.
 pub fn summary(loadout: &Loadout) -> String {
     let mut parts = Vec::new();
     if let Some(set) = loadout.families {
@@ -24,9 +24,6 @@ pub fn summary(loadout: &Loadout) -> String {
     if let Some(names) = &loadout.connectors {
         parts.push(count(names.len(), "connector"));
     }
-    if !loadout.context.is_empty() {
-        parts.push(count(loadout.context.len(), "file"));
-    }
     if parts.is_empty() {
         "no limits".to_owned()
     } else {
@@ -37,7 +34,8 @@ pub fn summary(loadout: &Loadout) -> String {
 /// The chip of a task chat's tile: `ro` or `rw` from the families the next
 /// turn offers (`+pane` when it may drive the other panes), then `+N mcp` for
 /// the connectors the loadout names, or `+mcp` when it names none and a user
-/// server is active, then `ctx N`; `no loadout` when it holds none.
+/// server is active; `no loadout` when it holds none. Context files are not
+/// applied until P5, so neither the chip nor the summary names them.
 pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, mcp_active: bool) -> String {
     let Some(loadout) = loadout else {
         return "no loadout".to_owned();
@@ -58,9 +56,6 @@ pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, mcp_active: bool) -> 
         Some(names) if !names.is_empty() => parts.push(format!("+{} mcp", names.len())),
         None if mcp_active => parts.push("+mcp".to_owned()),
         _ => {}
-    }
-    if !loadout.context.is_empty() {
-        parts.push(format!("ctx {}", loadout.context.len()));
     }
     parts.join(" ")
 }
@@ -87,26 +82,46 @@ pub fn table(menu: FamilySet, local_only: bool, loadout: Option<&Loadout>) -> Ve
     };
     let set = effective(&facts, loadout);
     let cap = loadout.and_then(|l| l.families);
-    let mut lines = vec![line("item", "menu", "loadout", "effective", "why")];
+    // The rows that are out come first: a cut view never hides what is off.
+    let (mut off, mut on_rows) = (Vec::new(), Vec::new());
     for (name, part) in FAMILIES.iter().copied() {
         let on = |set: FamilySet| set.intersect(part) != FamilySet::EMPTY;
         let why = set.rows.iter().find_map(|(item, out)| match item {
             Item::Family(n) if n == &name => Some(reason(*out)),
             _ => None,
         });
-        lines.push(line(
+        let effective = on(set.families);
+        let row = line(
             name,
             flag(on(menu)),
             flag(cap.is_none_or(on)),
-            flag(on(set.families)),
+            flag(effective),
             why.unwrap_or_default(),
-        ));
+        );
+        if effective { &mut on_rows } else { &mut off }.push(row);
     }
     let named = loadout.and_then(|l| l.connectors.as_deref()).unwrap_or(&[]);
     for name in named {
-        lines.push(line(name, "-", "on", "off", CHECKED_AT_START));
+        off.push(line(name, "-", "on", "off", CHECKED_AT_START));
     }
+    let mut lines = vec![line("item", "menu", "loadout", "effective", "why")];
+    lines.extend(off);
+    lines.extend(on_rows);
     lines
+}
+
+/// `lines` as `height` rows show them: all of them when they fit, else the
+/// first ones and a last line that says how many are not shown.
+pub fn rows(lines: &[String], height: usize) -> Vec<String> {
+    if lines.len() <= height {
+        return lines.to_vec();
+    }
+    let Some(kept) = height.checked_sub(1) else {
+        return Vec::new();
+    };
+    let mut out = lines[..kept].to_vec();
+    out.push(format!("\u{2026} {} more", lines.len() - kept));
+    out
 }
 
 /// What a connector row says: the servers are read again when a chat starts.

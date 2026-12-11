@@ -502,12 +502,12 @@ fn summary_lists_caps_in_the_order_families_connectors_files() {
         json!({"families": ["read", "search"], "connectors": ["gsc"],
         "context": ["a.md", "b.md"]}),
     );
-    assert_eq!(
-        summary(&full),
-        "read, search \u{b7} 1 connector \u{b7} 2 files"
-    );
+    // Context is not applied until P5, so the summary does not claim it.
+    assert_eq!(summary(&full), "read, search \u{b7} 1 connector");
     let some = inline(json!({"connectors": ["a", "b"], "context": ["a.md"]}));
-    assert_eq!(summary(&some), "2 connectors \u{b7} 1 file");
+    assert_eq!(summary(&some), "2 connectors");
+    let only_files = inline(json!({"context": ["a.md", "b.md"]}));
+    assert_eq!(summary(&only_files), "no limits");
     assert_eq!(summary(&inline(json!({"families": []}))), "no tools");
     assert_eq!(summary(&inline(json!({}))), "no limits");
 }
@@ -525,12 +525,15 @@ fn chip_follows_the_offered_families() {
     assert_eq!(chip(ro.with(Family::GitWrite), Some(&l), false), "rw");
     assert_eq!(chip(rw, None, false), "no loadout");
     let combined = inline(json!({"connectors": ["a", "b"], "context": ["x", "y", "z"]}));
-    assert_eq!(chip(rw, Some(&combined), false), "rw +2 mcp ctx 3");
-    assert_eq!(chip(ro, Some(&combined), false), "ro +2 mcp ctx 3");
+    assert_eq!(chip(rw, Some(&combined), false), "rw +2 mcp");
+    assert_eq!(chip(ro, Some(&combined), false), "ro +2 mcp");
     // No text, path or name of the loadout is in the chip.
     let named = inline(json!({"connectors": ["secret-server"], "context": ["secret/path.md"]}));
     let text = chip(ro, Some(&named), false);
     assert!(!text.contains("secret"), "{text}");
+    // Context is not applied until P5: the chip does not claim it.
+    let files = inline(json!({"context": ["a.md", "b.md"]}));
+    assert_eq!(chip(ro, Some(&files), false), "ro");
 }
 
 // Review S2: a chat that may drive the other panes is not plain `ro`.
@@ -628,4 +631,46 @@ fn connector_rows_marked_checked_at_start() {
     let gsc = row(&lines, "gsc");
     assert!(gsc.contains("checked again at start"), "{gsc}");
     assert!(gsc.contains("off"), "{gsc}");
+}
+
+// The rows that are off come first, so a cut never hides what is out.
+#[test]
+fn view_lists_the_rows_that_are_off_first() {
+    let loadout = Loadout {
+        families: Some(family("read").unwrap().union(family("search").unwrap())),
+        connectors: Some(vec!["gsc".to_owned()]),
+        ..Loadout::default()
+    };
+    let lines = view_lines(Some(&loadout));
+    // The effective column of each row after the header, in order.
+    let effective: Vec<_> = lines[1..]
+        .iter()
+        .map(|l| l.split_whitespace().nth(3).unwrap_or_default())
+        .collect();
+    let first_on = effective.iter().position(|e| *e == "on");
+    let last_off = effective.iter().rposition(|e| *e == "off");
+    assert!(
+        first_on.zip(last_off).is_some_and(|(on, off)| off < on),
+        "{effective:?}"
+    );
+    assert_eq!(lines[0].split_whitespace().next(), Some("item"));
+    assert_eq!(lines.len(), 12, "nothing is lost: {lines:?}");
+}
+
+#[test]
+fn a_cut_view_ends_with_how_many_rows_are_not_shown() {
+    use super::view::rows;
+    let lines: Vec<String> = (0..11).map(|n| format!("row {n}")).collect();
+    assert_eq!(rows(&lines, 11), lines, "it fits: nothing is cut");
+    assert_eq!(rows(&lines, 20), lines);
+    let cut = rows(&lines, 7);
+    assert_eq!(cut.len(), 7);
+    assert_eq!(cut[..6], lines[..6]);
+    assert_eq!(cut[6], "\u{2026} 5 more");
+    assert_eq!(
+        rows(&lines, 2),
+        [lines[0].clone(), "\u{2026} 10 more".to_owned()]
+    );
+    assert_eq!(rows(&lines, 1), ["\u{2026} 11 more".to_owned()]);
+    assert!(rows(&lines, 0).is_empty());
 }

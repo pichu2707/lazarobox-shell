@@ -30,7 +30,7 @@ pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
 
-fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
+pub(super) fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Tasks { pane, seq, reply })
 }
 
@@ -1552,10 +1552,9 @@ fn later_agent_splits_into_task_tab() {
         "the board closed on the tab"
     );
     let tab = a.active_tab();
-    press(&mut a, "B");
-    // The first board took seq 1 and its sizes 2.
+    let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -1584,10 +1583,9 @@ fn jump_activates_task_tab() {
     land(&mut a, &effects);
     a.activate(0);
     assert_eq!(a.active_tab(), 0);
-    press(&mut a, "B");
-    // The first board took seq 1 and its sizes 2.
+    let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -1808,9 +1806,9 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     );
     // The board shows the file again; another launch is allowed once the
     // task's live chat is confirmed shared.
-    press(&mut a, "B");
+    let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -2125,7 +2123,11 @@ fn second_agent_needs_confirm() {
     let [(_, spec)] = spawns(&yes).try_into().unwrap();
     assert_eq!(spec.program, PathBuf::from("codex"));
     assert_eq!(spec.cwd, PathBuf::from(TREE), "the same worktree");
-    assert!(git_cmds(&yes).is_empty(), "no second worktree");
+    let adds = git_cmds(&yes);
+    assert!(
+        adds.iter().all(|c| !matches!(c, TaskGitCmd::Add { .. })),
+        "no second worktree: {adds:?}"
+    );
     assert_eq!(a.tab_count(), 2, "split into the task tab");
 }
 

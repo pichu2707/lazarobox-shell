@@ -11,7 +11,7 @@ use super::github_grant::{send, tools_app};
 use super::orchestra_send::{orch_app, orchestrated, toggle};
 use super::run_pane::chat;
 use super::tasks::{
-    TREE, at, choose_chat, found, launchable_with, loads, probed, reply, store, the_save,
+    TREE, answer, at, choose_chat, found, launchable_with, loads, probed, reply, store, the_save,
 };
 use super::write_grant::{lines, submit};
 use super::*;
@@ -446,7 +446,7 @@ fn launch_reads_the_loadout_from_the_file_again() {
     let tight = Saved::Ref(read_only());
     let mut on_disk = task_store("a", Some(tight.clone()));
     on_disk.rev += 1;
-    let after = a.update(reply(PaneId::FIRST, TasksReply::Loaded(on_disk)));
+    let after = loaded(&mut a, on_disk);
     assert_eq!(a.tab_count(), 1, "{after:?}");
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
@@ -464,7 +464,7 @@ fn launch_reads_the_loadout_from_the_file_again() {
     assert_eq!(loads(&effects).len(), 1, "{effects:?}");
     let mut again = task_store("a", Some(tight));
     again.rev += 2;
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(again)));
+    loaded(&mut a, again);
     assert_eq!(a.tab_count(), 2);
     let pane = a.focused();
     assert_eq!(chat(&a, pane).loadout(), Some(&read_only()));
@@ -476,7 +476,7 @@ fn launch_reads_the_loadout_from_the_file_again() {
     let effects = a.update_settled(enter_key());
     assert_eq!(loads(&effects).len(), 1);
     let bad = task_store("a", Some(Saved::Unreadable(json!({"family": []}))));
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(bad)));
+    loaded(&mut a, bad);
     assert_eq!(a.tab_count(), 1);
     assert!(
         a.notice().is_some_and(|n| n.contains("changed")),
@@ -570,7 +570,11 @@ fn a_failed_reread_refuses_the_launch() {
     )));
     assert_eq!(loads(&effects).len(), 1);
     let failed = TasksReply::Failed(Failure::Io("disk gone".to_owned()));
-    a.update(reply(PaneId::FIRST, failed));
+    let token = a
+        .board()
+        .and_then(|b| b.read_token())
+        .expect("a read waits");
+    a.update(answer(token, PaneId::FIRST, failed));
     assert_eq!(a.tab_count(), 1, "no chat opened");
     assert!(
         a.notice().is_some_and(|n| n.contains("disk gone")),
@@ -656,8 +660,10 @@ fn start_launch(a: &mut App, row: usize) -> Vec<Effect> {
     a.update_settled(enter_key())
 }
 
+/// The answer of the read a launch waits for (the board's own when none does).
 fn loaded(a: &mut App, st: Store) -> Vec<Effect> {
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(st)))
+    let token = a.board().and_then(|b| b.read_token()).unwrap_or(1);
+    a.update(answer(token, PaneId::FIRST, TasksReply::Loaded(st)))
 }
 
 /// A store with one unreadable record besides `st`'s tasks.
@@ -765,8 +771,8 @@ fn every_end_of_the_read_clears_the_waiting_launch() {
         TasksReply::ReadOnly(ReadOnly::Unreadable),
     ] {
         let mut a = board(task_store("a", None));
-        start_launch(&mut a, 0);
-        a.update(reply(PaneId::FIRST, end.clone()));
+        let token = token_of(&start_launch(&mut a, 0));
+        a.update(answer(token, PaneId::FIRST, end.clone()));
         assert_eq!(a.tab_count(), 1);
         // A later load of the same board launches nothing.
         let effects = loaded(&mut a, task_store("a", None));
@@ -944,7 +950,8 @@ fn the_tile_carries_the_loadout_chip() {
     let pane = a.focused();
     probed(&mut a, pane, Verdict::Concrete);
     a.ai.set_toggle(ToolToggle::Write, true);
-    assert_eq!(chip_of(&a, pane).as_deref(), Some("rw ctx 2"));
+    // Context is not applied until P5: the chip does not claim it.
+    assert_eq!(chip_of(&a, pane).as_deref(), Some("rw"));
     // A read-only loadout is `ro`, whatever the menu allows.
     let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
     choose_chat(&mut a);
@@ -1003,7 +1010,7 @@ fn a_loadout_that_appears_after_the_picker_opened_refuses_the_launch() {
     let effects = a.update_settled(enter_key());
     assert_eq!(loads(&effects).len(), 1);
     let appeared = task_store("secret-token", Some(Saved::Ref(read_only())));
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(appeared)));
+    loaded(&mut a, appeared);
     assert_eq!(a.tab_count(), 1, "no chat without the loadout");
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
@@ -1023,10 +1030,7 @@ fn a_loadout_that_changed_or_went_refuses_the_launch() {
         let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
         a.update_settled(key('a'));
         a.update_settled(enter_key());
-        a.update(reply(
-            PaneId::FIRST,
-            TasksReply::Loaded(task_store("a", after.clone())),
-        ));
+        loaded(&mut a, task_store("a", after.clone()));
         assert_eq!(a.tab_count(), 1, "{after:?}");
         assert!(
             a.notice().is_some_and(|n| n.contains("reopen the picker")),
@@ -1043,7 +1047,7 @@ fn an_explicit_none_skips_the_loadout_even_when_the_file_changed() {
     a.update_settled(key('p'));
     a.update_settled(enter_key());
     let changed = task_store("a", Some(Saved::Unreadable(json!({"family": []}))));
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(changed)));
+    loaded(&mut a, changed);
     assert_eq!(a.tab_count(), 2, "an explicit none launches");
     assert_eq!(chat(&a, a.focused()).loadout(), None);
 }
@@ -1057,7 +1061,7 @@ fn saved_chosen_again_still_follows_the_check() {
     assert!(picker_line(&a).contains("p: saved"), "{}", picker_line(&a));
     a.update_settled(enter_key());
     let changed = task_store("a", None);
-    a.update(reply(PaneId::FIRST, TasksReply::Loaded(changed)));
+    loaded(&mut a, changed);
     assert_eq!(a.tab_count(), 1);
     assert!(a.notice().is_some_and(|n| n.contains("reopen the picker")));
 }
@@ -1100,10 +1104,7 @@ fn the_picker_notices_and_chips_hold_no_task_text_names_or_paths() {
     }
     // The terminal launch notice and the changed-loadout refusal.
     a.update_settled(enter_key());
-    a.update(reply(
-        PaneId::FIRST,
-        TasksReply::Loaded(task_store("secret-token", None)),
-    ));
+    loaded(&mut a, task_store("secret-token", None));
     seen.extend(a.notice().map(str::to_owned));
     for line in seen {
         for secret in ["secret-token", "secret-server", "secret/path"] {
@@ -1141,11 +1142,25 @@ fn l_opens_view_on_chat_tile() {
         .board()
         .and_then(|b| b.loadout_view())
         .expect("the view opens");
-    let write = view
+    let rows: Vec<Vec<&str>> = view
         .iter()
-        .find(|l| l.starts_with("write"))
-        .expect("a write row");
-    assert!(write.contains("off"), "{write}");
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    // Rows that are off come first, then the one that is on.
+    let expect: [&[&str]; 11] = [
+        &["item", "menu", "loadout", "effective", "why"],
+        &["search", "off", "on", "off", "menu"],
+        &["write", "off", "off", "off", "menu"],
+        &["exec", "off", "off", "off", "menu"],
+        &["git", "off", "off", "off", "menu"],
+        &["git_write", "off", "off", "off", "menu"],
+        &["github", "off", "off", "off", "menu"],
+        &["issue_draft", "on", "off", "off", "loadout"],
+        &["memory", "off", "off", "off", "menu"],
+        &["pane", "on", "off", "off", "loadout"],
+        &["read", "on", "on", "on"],
+    ];
+    assert_eq!(rows, expect, "{view:?}");
 }
 
 #[test]
@@ -1201,4 +1216,394 @@ fn view_80x10_no_panic() {
     let text = view_screen((80, 10));
     assert!(text.lines().all(|l| l.chars().count() <= 80));
     insta::assert_snapshot!(text);
+}
+
+// ---- P4c: final-review fixes ------------------------------------------------------
+
+use crate::app::loadout::McpCache;
+use crate::core::ai::{loadout::family_names, memory::local::port::LocalReply};
+use crate::core::tasks::launch::TaskGitCmd;
+
+/// The families the view of chat `id` lists as effective.
+fn view_on(a: &App, id: PaneId) -> Vec<String> {
+    let lines = a.loadout_view_lines(id);
+    let rows = lines.iter().skip(1);
+    let cells = rows.map(|l| l.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+    let on = cells.filter(|c| c.get(3).is_some_and(|e| e == "on"));
+    on.filter_map(|c| c.first().cloned()).collect()
+}
+
+/// The token of the read a launch waits for.
+fn token_of(effects: &[Effect]) -> u64 {
+    match loads(effects).as_slice() {
+        [LocalCmd::TasksLoad { seq, .. }] => *seq,
+        other => panic!("one read expected: {other:?}"),
+    }
+}
+
+use crate::core::ai::memory::local::port::LocalCmd;
+
+fn memory_root(a: &mut App, id: PaneId) {
+    use crate::core::ai::memory::local::port::Root;
+    a.update(AppEvent::LocalMemory(LocalReply::Loaded {
+        pane: id,
+        epoch: 0,
+        root: Some(Root {
+            store: "/srv/app".into(),
+            area: "src".into(),
+        }),
+        notes: Vec::new(),
+        foreign: 0,
+        unreadable: 0,
+        newer: 0,
+        capped: 0,
+        ledger: None,
+        nonce: "abc123".into(),
+        weak_nonce: false,
+        others: Default::default(),
+    }));
+}
+
+// Finding 1: the view reads the set the turn is offered, github included.
+#[test]
+fn the_view_reads_the_github_set_the_turn_is_offered() {
+    let mut a = tools_app();
+    super::github_grant::grant(&mut a, id2());
+    hold(&mut a, caps(json!({"families": ["read", "github"]})));
+    let offered = a.offered_families(id2());
+    assert!(offered.contains(Family::Github), "the turn is offered it");
+    let on = view_on(&a, id2());
+    assert!(
+        on.contains(&"github".to_owned()),
+        "the view says it is on: {on:?}"
+    );
+    assert_eq!(on, family_names(offered), "the view is the offered set");
+    // A loadout that leaves github out: off in both.
+    hold(&mut a, read_only());
+    assert!(!a.offered_families(id2()).contains(Family::Github));
+    assert!(!view_on(&a, id2()).contains(&"github".to_owned()));
+    // No grant: off in both.
+    let mut a = tools_app();
+    hold(&mut a, caps(json!({"families": ["read", "github"]})));
+    assert!(!a.offered_families(id2()).contains(Family::Github));
+    assert!(!view_on(&a, id2()).contains(&"github".to_owned()));
+}
+
+#[test]
+fn the_view_reads_the_memory_set_the_turn_is_offered() {
+    let mut a = tools_app();
+    assert!(a.ai.memory_note_on(), "the switches allow it");
+    memory_root(&mut a, id2());
+    hold(&mut a, caps(json!({"families": ["read", "memory"]})));
+    assert!(
+        a.offered_families(id2()).contains(Family::Memory),
+        "rooted and on"
+    );
+    assert!(
+        view_on(&a, id2()).contains(&"memory".to_owned()),
+        "{:?}",
+        view_on(&a, id2())
+    );
+    hold(&mut a, read_only());
+    assert!(!a.offered_families(id2()).contains(Family::Memory));
+    assert!(!view_on(&a, id2()).contains(&"memory".to_owned()));
+    // No root: the chat is refused every call, so neither side offers it.
+    let mut a = tools_app();
+    hold(&mut a, caps(json!({"families": ["read", "memory"]})));
+    assert!(!a.offered_families(id2()).contains(Family::Memory));
+    assert!(!view_on(&a, id2()).contains(&"memory".to_owned()));
+}
+
+// Finding 2: a short terminal never cuts rows silently.
+#[test]
+fn a_short_view_says_how_many_rows_it_does_not_show() {
+    let text = view_screen((80, 10));
+    let shown = text
+        .lines()
+        .filter(|l| {
+            [
+                "read ",
+                "search ",
+                "write ",
+                "exec ",
+                "git ",
+                "git_write ",
+                "github ",
+                "issue_draft ",
+                "memory ",
+                "pane ",
+            ]
+            .iter()
+            .any(|n| l.contains(&format!("  {n}")) || l.contains(&format!(" {n}   ")))
+        })
+        .count();
+    let more = text
+        .lines()
+        .find_map(|l| {
+            l.split("\u{2026} ")
+                .nth(1)?
+                .strip_suffix(" more")
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no `… N more` line: {text}"));
+    let more: usize = more.trim().parse().expect("a count");
+    assert_eq!(
+        shown + more,
+        10,
+        "every family row is shown or counted: {text}"
+    );
+}
+
+#[test]
+fn a_view_that_fits_says_nothing_of_a_cut() {
+    assert!(!view_screen((80, 24)).contains(" more"));
+}
+
+// Finding 3: a reply to another read leaves a waiting launch alone; the end of
+// its own read says the launch was dropped.
+#[test]
+fn a_reply_from_another_board_leaves_the_waiting_launch_alone() {
+    use crate::core::tasks::store::ReadOnly;
+    for stale in [
+        TasksReply::Failed(Failure::Io("disk gone".to_owned())),
+        TasksReply::NoRepo,
+        TasksReply::ReadOnly(ReadOnly::Unreadable),
+    ] {
+        let mut a = board(task_store("a", None));
+        let token = token_of(&start_launch(&mut a, 0));
+        a.update(answer(0, PaneId::FIRST, stale.clone()));
+        assert!(a.launch_waiting(), "{stale:?}: still waiting");
+        a.update(answer(
+            token,
+            PaneId::FIRST,
+            TasksReply::Loaded(task_store("a", None)),
+        ));
+        assert_eq!(
+            a.tab_count(),
+            2,
+            "{stale:?}: the read of the launch launches"
+        );
+    }
+}
+
+#[test]
+fn the_end_of_the_launch_read_says_the_launch_was_dropped() {
+    use crate::core::tasks::store::ReadOnly;
+    for end in [
+        TasksReply::Failed(Failure::Io("disk gone".to_owned())),
+        TasksReply::ReadOnly(ReadOnly::Unreadable),
+        TasksReply::NoRepo,
+    ] {
+        let mut a = board(task_store("a", None));
+        let token = token_of(&start_launch(&mut a, 0));
+        a.update(answer(token, PaneId::FIRST, end.clone()));
+        let notice = a.notice().unwrap_or_default().to_owned();
+        assert!(
+            notice.contains("the launch of #1 was dropped"),
+            "{end:?}: {notice}"
+        );
+        assert_eq!(a.tab_count(), 1);
+        assert!(!a.launch_waiting());
+    }
+}
+
+// Finding 4: the pending read has its own timeout.
+#[test]
+fn a_pending_read_times_out_after_an_unrelated_save_ended_the_wait() {
+    let mut a = board(task_store("a", None));
+    at(&mut a, 1_000, key('a'));
+    let effects = a.update(enter_key());
+    assert_eq!(loads(&effects).len(), 1);
+    // An unrelated save comes back first and ends the wait of the board.
+    let saved = TasksReply::Saved {
+        store: task_store("a", None),
+        gitignore: None,
+    };
+    a.update(answer(0, PaneId::FIRST, saved));
+    assert!(
+        a.launch_waiting(),
+        "the read is still awaited, so the timer runs"
+    );
+    at(&mut a, 40_000, AppEvent::MemoryTick);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        notice.contains("#1") && notice.contains("timed out"),
+        "{notice}"
+    );
+    assert!(!a.launch_waiting());
+    // A new launch is accepted, not refused as already waiting.
+    let effects = a.launch(TaskId(1), TREE.to_owned(), Choice::first(None));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+}
+
+// Finding 5: only the reply to the launch's own read serves the launch.
+#[test]
+fn an_earlier_read_in_flight_does_not_serve_the_launch() {
+    let mut a = board(task_store("a", None));
+    let token = token_of(&start_launch(&mut a, 0));
+    let early = a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(task_store("a", None)),
+    ));
+    assert_eq!(
+        a.tab_count(),
+        1,
+        "an earlier read decides nothing: {early:?}"
+    );
+    assert!(a.launch_waiting());
+    a.update(answer(
+        token,
+        PaneId::FIRST,
+        TasksReply::Loaded(task_store("a", None)),
+    ));
+    assert_eq!(a.tab_count(), 2, "the read of the launch does");
+}
+
+// Finding 6: the read that serves a launch also measures and checks the merge.
+#[test]
+fn the_read_that_serves_a_launch_also_measures_and_checks_the_merge() {
+    let kinds = |effects: &[Effect]| -> Vec<&'static str> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::TaskGit(TaskGitCmd::Sizes { .. }) => Some("sizes"),
+                Effect::TaskGit(TaskGitCmd::Merge { .. }) => Some("merge"),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut plain = board(task_store("a", None));
+    let baseline = kinds(&plain.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(task_store("a", None)),
+    )));
+    assert!(
+        baseline.contains(&"sizes"),
+        "a plain read measures: {baseline:?}"
+    );
+    let mut a = board(task_store("a", None));
+    let token = token_of(&start_launch(&mut a, 0));
+    let effects = a.update(answer(
+        token,
+        PaneId::FIRST,
+        TasksReply::Loaded(task_store("a", None)),
+    ));
+    assert_eq!(a.tab_count(), 2);
+    assert_eq!(kinds(&effects), baseline, "{effects:?}");
+}
+
+// Finding 8: `l` on the selected task opens the chat, not the first live pane.
+#[test]
+fn l_on_a_task_with_a_terminal_and_a_chat_opens_the_chat() {
+    use super::tasks::at;
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    launch_row(&mut a, &['a', 'j']);
+    // The terminal agent has not spoken: the wait ends with the timer.
+    at(&mut a, 45_000, AppEvent::MemoryTick);
+    at(&mut a, 50_000, key('a'));
+    let asked = at(&mut a, 51_000, enter_key());
+    assert!(asked.is_empty(), "the second agent asks first: {asked:?}");
+    at(&mut a, 52_000, key('y'));
+    assert_eq!(
+        a.task_links.get(&TaskId(1)).map(Vec::len),
+        Some(2),
+        "{:?}",
+        a.notice()
+    );
+    at(&mut a, 60_000, key('l'));
+    assert!(
+        a.board().and_then(|b| b.loadout_view()).is_some(),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// Finding 8: the user-server question is asked once per folder per draw.
+#[test]
+fn the_mcp_answer_is_asked_once_per_folder() {
+    let mut cache = McpCache::default();
+    let mut asked = Vec::new();
+    for origin in ["/a", "/a", "", "/b", "", "/a"] {
+        let path = (!origin.is_empty()).then(|| std::path::Path::new(origin));
+        let answer = cache.get(path, || {
+            asked.push(origin);
+            origin == "/b"
+        });
+        assert_eq!(answer, origin == "/b", "{origin}");
+    }
+    assert_eq!(asked, ["/a", "", "/b"]);
+}
+
+// Finding 8: held and fail-closed view cases.
+#[test]
+fn a_held_key_keeps_the_view_open_and_a_press_closes_it() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    pick_tile(&mut a);
+    super::tasks::at(&mut a, 41_000, key('l'));
+    let before = a
+        .board()
+        .and_then(|b| b.loadout_view())
+        .map(<[String]>::to_vec);
+    assert!(before.is_some());
+    super::tasks::at(&mut a, 41_020, repeat('x'));
+    let after = a
+        .board()
+        .and_then(|b| b.loadout_view())
+        .map(<[String]>::to_vec);
+    assert_eq!(after, before, "a held key never closes it");
+    super::tasks::at(&mut a, 42_000, key('x'));
+    assert!(a.board().and_then(|b| b.loadout_view()).is_none());
+}
+
+#[test]
+fn a_gone_named_loadout_shows_everything_off() {
+    let mut a = tools_app();
+    all_on(&mut a);
+    hold(&mut a, LoadoutRef::Named("reviewer".to_owned()));
+    let lines = a.loadout_view_lines(id2());
+    assert!(lines.len() > 1, "{lines:?}");
+    let cells = |l: &String| l.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    for line in &lines[1..] {
+        let c = cells(line);
+        if matches!(c[0].as_str(), "read" | "write" | "search") {
+            assert_eq!(c[1], "on", "the menu has it: {line}");
+        }
+        assert_eq!(c[2], "off", "the loadout leaves it out: {line}");
+        assert_eq!(c[3], "off", "{line}");
+    }
+    assert!(view_on(&a, id2()).is_empty());
+}
+
+#[test]
+fn local_only_shows_github_out_by_local_only() {
+    let mut a = tools_app();
+    super::github_grant::grant(&mut a, id2());
+    a.ai.set_local_only(true);
+    hold(&mut a, caps(json!({"families": ["read", "github"]})));
+    assert!(!a.offered_families(id2()).contains(Family::Github));
+    let lines = a.loadout_view_lines(id2());
+    let github = lines
+        .iter()
+        .find(|l| l.starts_with("github"))
+        .expect("a row");
+    assert!(github.ends_with("local-only"), "{github}");
+    assert!(!view_on(&a, id2()).contains(&"github".to_owned()));
+}
+
+#[test]
+fn a_chat_without_a_loadout_shows_the_menu_and_no_cap() {
+    let mut a = tools_app();
+    all_on(&mut a);
+    let lines = a.loadout_view_lines(id2());
+    for line in &lines[1..] {
+        let c: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(c[2], "on", "no loadout caps nothing: {line}");
+    }
+    let on = view_on(&a, id2());
+    for family in ["read", "write", "exec", "search"] {
+        assert!(on.contains(&family.to_owned()), "{family}: {on:?}");
+    }
 }

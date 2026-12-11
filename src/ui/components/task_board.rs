@@ -22,7 +22,7 @@ use crate::{
                 transcript::{LineKind, TOOL_PREFIX},
                 wrap::text_width,
             },
-            loadout::view::fit,
+            loadout::view::{self, fit},
         },
         tasks::{
             TaskState,
@@ -568,11 +568,14 @@ impl<'a> TaskBoard<'a> {
 
 impl TaskBoard<'_> {
     /// The effective-set view over the grid area: one line per row, cut at the
-    /// area's width and height. The effective column comes before the reason,
+    /// area's width; when the height is short, the last line says how many
+    /// rows are not shown. The effective column comes before the reason,
     /// so a narrow area still shows it.
     fn loadout_view(&self, grid: Rect, lines: &[String], buf: &mut Buffer, base: Style) {
         let room = usize::from(grid.width.saturating_sub(1));
-        for (n, line) in lines.iter().take(usize::from(grid.height)).enumerate() {
+        // Rows that do not fit are counted on the last line, never dropped.
+        let shown = view::rows(lines, usize::from(grid.height));
+        for (n, line) in shown.iter().enumerate() {
             let y = grid.y + u16::try_from(n).unwrap_or(0);
             let style = if n == 0 {
                 base.fg(self.theme.text_muted)

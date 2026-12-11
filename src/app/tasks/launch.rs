@@ -30,6 +30,9 @@ const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unc
 const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc closes";
 /// How long a launch waits for the first sign of life of its process.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
+/// The high bit of the token of a launch's read: board numbers never reach it,
+/// so no answer to a board's own read can be taken for a launch's.
+const READ_TOKEN: u64 = 1 << 63;
 /// The ended terminal agents of a task whose links are kept.
 const KEEP_ENDED: usize = 8;
 const NO_ROOM: &str = "tasks: no room to open the agent here";
@@ -120,29 +123,33 @@ impl Board {
 impl App {
     /// Whether a launch waits for its process to speak.
     pub(crate) fn launch_waiting(&self) -> bool {
-        self.tasks.as_ref().is_some_and(|b| b.launching.is_some())
+        let waits = |b: &Board| b.launching.is_some() || b.relaunch.is_some();
+        self.tasks.as_ref().is_some_and(waits)
     }
 
     /// A launch that printed nothing for [`LAUNCH_WAIT`] stops blocking the
     /// board; the agent keeps running and marks its task when it speaks.
     pub(crate) fn expire_launch(&mut self, now: Instant) {
-        let late = (self.tasks.as_mut())
-            .filter(|b| {
-                b.launching
-                    .is_some_and(|(_, at)| now.duration_since(at) >= LAUNCH_WAIT)
-            })
-            .map(|b| (b.launching.take(), b.relaunch.take()));
-        if let Some((Some((id, _)), unread)) = late {
-            // A launch that still waited for the file never opened anything.
-            self.notice = Some(match unread {
-                Some(_) => format!(
-                    "tasks: reading the file for #{} timed out; no agent opened",
-                    id.0
-                ),
-                None => format!("tasks: #{}'s agent has not printed anything yet", id.0),
-            });
-            self.dirty = true;
-        }
+        let due = |at: Instant| now.duration_since(at) >= LAUNCH_WAIT;
+        let Some(board) = self.tasks.as_mut() else {
+            return;
+        };
+        // The read has its own clock: another answer may end the board's wait
+        // while the read of the file never comes back.
+        let unread = board.relaunch.take_if(|r| due(r.at));
+        let late = board.launching.take_if(|(_, at)| due(*at));
+        let line = match (unread, late) {
+            (Some(r), _) => format!(
+                "tasks: reading the file for #{} timed out; no agent opened",
+                r.id.0
+            ),
+            (None, Some((id, _))) => {
+                format!("tasks: #{}'s agent has not printed anything yet", id.0)
+            }
+            (None, None) => return,
+        };
+        self.notice = Some(line);
+        self.dirty = true;
     }
 }
 
@@ -159,6 +166,19 @@ impl App {
     pub(super) fn live_pane(&self, id: TaskId) -> Option<PaneId> {
         let links = self.task_links.get(&id)?;
         (links.iter().map(|l| l.pane())).find(|p| self.panes.contains_key(p))
+    }
+
+    /// The first chat of `id` that is still open: `l` shows its loadout, not
+    /// that of a terminal agent that happens to come first.
+    pub(super) fn live_chat(&self, id: TaskId) -> Option<PaneId> {
+        let links = self.task_links.get(&id)?;
+        let chats = links.iter().filter_map(|l| match l {
+            Link::Chat(pane) => Some(*pane),
+            Link::Term(_) => None,
+        });
+        let mut open =
+            chats.filter(|p| self.panes.get(p).and_then(PaneState::chat_state).is_some());
+        open.next()
     }
 
     pub(super) fn on_pick_key(
@@ -336,12 +356,20 @@ impl App {
         // The file is read again first: a hand edit made while the board is
         // open decides what the agent gets.
         let cwd = board.cwd.clone();
-        board.relaunch = Some((id, path, choice));
+        self.launch_reads += 1;
+        let token = READ_TOKEN | self.launch_reads;
+        board.relaunch = Some(Relaunch {
+            id,
+            path,
+            choice,
+            token,
+            at: now,
+        });
         board.launching = Some((id, now));
         vec![Effect::LocalMemory(LocalCmd::TasksLoad {
             pane,
             cwd,
-            seq: board.seq,
+            seq: token,
         })]
     }
 

@@ -23,6 +23,19 @@ use crate::core::tasks::{
 /// Why a grant command does not apply: the loadout of the chat leaves it out.
 pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
 
+/// The answer of "is a user MCP server active" for each folder, kept while
+/// one draw asks it for every tile, so the servers are resolved once per
+/// folder and not once per tile.
+#[derive(Default)]
+pub(super) struct McpCache(HashMap<Option<PathBuf>, bool>);
+
+impl McpCache {
+    pub(super) fn get(&mut self, origin: Option<&Path>, compute: impl FnOnce() -> bool) -> bool {
+        let key = origin.map(Path::to_path_buf);
+        *self.0.entry(key).or_insert_with(compute)
+    }
+}
+
 impl App {
     /// The named loadout `name` of the user config. `[[ai.agent_kits]]` is
     /// read in P6; until then no name resolves.
@@ -90,17 +103,22 @@ impl App {
                 ..Loadout::default()
             }),
         };
-        table(self.menu_families(id), self.ai.local_only(), held.as_ref())
+        table(
+            self.unnarrowed_families(id),
+            self.ai.local_only(),
+            held.as_ref(),
+        )
     }
 
     /// The chip of chat `id`'s tile: what its next turn is offered.
-    pub(super) fn loadout_chip(&self, id: PaneId) -> String {
+    pub(super) fn loadout_chip(&self, id: PaneId, mcp: &mut McpCache) -> String {
         match self.chat_loadout(id) {
-            Ok(held) => chip(
-                self.offered_families(id),
-                held.as_ref(),
-                self.user_mcp_active(id),
-            ),
+            Ok(held) => {
+                let origin = (self.panes.get(&id).and_then(PaneState::chat_state))
+                    .and_then(ChatState::origin_cwd);
+                let active = mcp.get(origin, || self.user_mcp_active(origin));
+                chip(self.offered_families(id), held.as_ref(), active)
+            }
             Err(_) => "loadout missing".to_owned(),
         }
     }
@@ -109,9 +127,7 @@ impl App {
     /// `id`: enabled for its folder and, in local-only mode, declared local.
     /// The folder is the chat's own; a project entry matches only that exact
     /// path.
-    fn user_mcp_active(&self, id: PaneId) -> bool {
-        let chat = self.panes.get(&id).and_then(PaneState::chat_state);
-        let origin = chat.and_then(ChatState::origin_cwd);
+    fn user_mcp_active(&self, origin: Option<&Path>) -> bool {
         let active = resolve(self.ai.mcp_servers(), origin);
         active
             .iter()

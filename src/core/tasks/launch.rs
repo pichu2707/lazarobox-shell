@@ -828,10 +828,7 @@ mod tests {
     fn segment_text_ro_connector_files() {
         let saved = ch(0, Kit::Saved);
         let seg = pick_segment(Some(&inline()), saved);
-        assert_eq!(
-            seg.full,
-            "p: saved \u{b7} read, search \u{b7} 1 connector \u{b7} 2 files"
-        );
+        assert_eq!(seg.full, "p: saved \u{b7} read, search \u{b7} 1 connector");
         assert_eq!(seg.min, "p:saved");
         let none = pick_segment(Some(&inline()), ch(0, Kit::NoneChosen));
         assert_eq!(none.full, "p: none (full menu)");
