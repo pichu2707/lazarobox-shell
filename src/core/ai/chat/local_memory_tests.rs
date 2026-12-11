@@ -195,7 +195,7 @@ fn the_record_matches_the_block_after_the_sanitizing() {
 #[test]
 fn an_engine_that_cannot_carry_the_block_gets_no_local_block_and_no_line() {
     let mut state = rooted(vec![local("n-1", ".", Origin::Summary, "Axum")]);
-    assert_eq!(request_on(&mut state, "opencode", "hi").memory, None);
+    assert_eq!(request_on(&mut state, "nope", "hi").memory, None);
     assert_eq!(head(&state), None);
 }
 
@@ -371,7 +371,7 @@ fn an_engine_that_cannot_carry_memory_clears_the_record() {
     request_on(&mut state, "claude", "hi");
     let (turn, _) = state.local_injection().expect("a record");
     answer(&mut state, turn, "ok");
-    request_on(&mut state, "opencode", "again");
+    request_on(&mut state, "nope", "again");
     assert!(state.local_injection().is_none());
     assert_eq!(state.why_lines(NOW), ["no notes were injected"]);
 }

@@ -467,7 +467,7 @@ async fn a_turn_goes_to_the_configured_port_of_its_engine() {
 async fn an_engine_without_an_adapter_fails_the_turn_and_connects_nowhere() {
     let server = Recorder::start(reply("{\"done\":true}\n")).await;
     let mut req = request("m");
-    req.engine = "opencode".into();
+    req.engine = "nope".into();
     assert_eq!(run(server.port, req).await, [failed(NO_ADAPTER)]);
     assert_eq!(server.connections.load(Ordering::SeqCst), 0);
 }

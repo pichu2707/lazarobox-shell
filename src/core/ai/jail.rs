@@ -243,7 +243,7 @@ pub fn jail_policy(cli: Cli, os: Os) -> JailPolicy {
     match (cli, os) {
         (Cli::Claude, Os::Macos) => JailPolicy::Exempt,
         (Cli::Claude, _) => JailPolicy::Layered,
-        (Cli::Codex | Cli::Gemini, _) => JailPolicy::Required,
+        (Cli::Codex | Cli::Gemini | Cli::Opencode, _) => JailPolicy::Required,
     }
 }
 
@@ -722,6 +722,7 @@ pub enum Cli {
     Claude,
     Codex,
     Gemini,
+    Opencode,
 }
 
 /// What a script's first line names as its interpreter.
@@ -969,6 +970,10 @@ const SHARED_IN_HOME: &[&str] = &[
 /// Folders under `$HOME` (and everything below them) that hold another tool's
 /// credentials or state. A CLI may only be given its own one: codex gets
 /// `~/.codex`, never `~/.claude`.
+/// Where opencode keeps its login, its history and its database, under
+/// `$HOME` (its XDG data folder, default place).
+pub(crate) const OPENCODE_DATA: &str = ".local/share/opencode";
+
 pub(crate) const CREDENTIAL_DIRS: &[&str] = &[
     ".claude",
     ".gemini",
@@ -977,6 +982,7 @@ pub(crate) const CREDENTIAL_DIRS: &[&str] = &[
     ".kube",
     ".docker",
     ".password-store",
+    OPENCODE_DATA,
 ];
 
 /// [`SHARED_IN_HOME`] on macOS: `~/Library` and the folders in it that hold
@@ -1022,6 +1028,7 @@ impl Cli {
             Cli::Claude => ".claude",
             Cli::Codex => ".codex",
             Cli::Gemini => ".gemini",
+            Cli::Opencode => OPENCODE_DATA,
         }
     }
 }
@@ -1068,7 +1075,7 @@ fn too_broad(path: &Path, homes: &[&Path], cli: Cli, os: Os) -> bool {
 /// or a credential folder of any CLI. Linux rules; `homes` holds both
 /// spellings of `$HOME`.
 pub(crate) fn broad_place(path: &Path, homes: &[&Path]) -> bool {
-    [Cli::Claude, Cli::Codex, Cli::Gemini]
+    [Cli::Claude, Cli::Codex, Cli::Gemini, Cli::Opencode]
         .into_iter()
         .any(|cli| too_broad(path, homes, cli, Os::Linux))
 }
@@ -1354,6 +1361,7 @@ pub fn jail_spec_for(
                 .join(".gemini"),
             None,
         ),
+        Cli::Opencode => (layout.home.join(OPENCODE_DATA), None),
     };
     let state = resolved(state);
     // Only a real folder inside the state dir can be carved out: a link, or

@@ -953,38 +953,26 @@ fn a_model_that_was_not_downloaded_needs_a_download() {
 }
 
 #[test]
-fn opencode_is_not_supported_in_chat() {
+fn an_opencode_that_is_not_detected_is_not_ready() {
     let mut a = undetected_chat(assigned("opencode"));
     a.update(AppEvent::EnginesDetected(detection(&[])));
-    assert!(
-        guidance_of(&a)
-            .unwrap()
-            .contains("not supported in chat yet")
-    );
+    assert!(guidance_of(&a).is_some());
     assert_eq!(ask(&mut a, "hi"), vec![]);
 }
 
-#[test]
-fn a_cli_without_an_adapter_is_not_supported_in_chat_yet() {
-    let mut a = undetected_chat(assigned("opencode"));
-    a.update(AppEvent::EnginesDetected(Detection {
+fn opencode_detected(version: Option<&str>) -> AppEvent {
+    AppEvent::EnginesDetected(Detection {
         engines: vec![EngineState {
             binary: None,
             id: "opencode",
             status: Status::Available,
             models: vec![],
-            version: None,
+            version: version.map(str::to_owned),
             model_labels: Vec::new(),
             diagnostics: Default::default(),
         }],
         ..Default::default()
-    }));
-    assert_eq!(
-        guidance_of(&a).as_deref(),
-        Some("opencode: not supported in chat yet")
-    );
-    assert_eq!(ask(&mut a, "hi"), vec![]);
-    assert_eq!(composer(&a), "hi");
+    })
 }
 
 pub(super) fn cli_detected(id: &'static str) -> AppEvent {
@@ -1028,14 +1016,44 @@ fn claude_chats_with_or_without_a_jail() {
 }
 
 #[test]
-fn a_cli_without_an_adapter_stays_unsupported_even_with_a_jail() {
+fn opencode_two_chats_with_a_jail_and_sends_a_request_for_opencode() {
     let mut a = undetected_chat(assigned("opencode")).with_jail(working_jail());
-    a.update(cli_detected("opencode"));
-    assert_eq!(
-        guidance_of(&a).as_deref(),
-        Some("opencode: not supported in chat yet")
+    a.update(opencode_detected(Some("opencode v2.2.2")));
+    assert_eq!(guidance_of(&a), None);
+    let effects = ask(&mut a, "hello");
+    let [Effect::ChatSend { request, .. }] = effects.as_slice() else {
+        panic!("a send expected: {effects:?}");
+    };
+    assert_eq!(request.engine, "opencode");
+}
+
+#[test]
+fn opencode_without_a_jail_says_why_and_sends_nothing() {
+    let mut a = undetected_chat(assigned("opencode")).with_jail(
+        crate::core::ai::jail::JailSupport::Unavailable(crate::core::ai::jail::JailOff::NotProbed),
+    );
+    a.update(opencode_detected(Some("opencode v2.2.2")));
+    assert!(
+        guidance_of(&a)
+            .unwrap()
+            .starts_with("opencode: not available on this system yet")
     );
     assert_eq!(ask(&mut a, "hi"), vec![]);
+}
+
+#[test]
+fn an_opencode_of_another_major_is_refused_with_a_visible_notice() {
+    for (version, shown) in [(Some("1.17.13"), "opencode 1.17.13"), (None, "opencode")] {
+        let mut a = undetected_chat(assigned("opencode")).with_jail(working_jail());
+        a.update(opencode_detected(version));
+        let text = guidance_of(&a).unwrap();
+        assert!(
+            text.contains(shown) && text.contains("lazarobox needs opencode 2.x"),
+            "{text}"
+        );
+        assert_eq!(ask(&mut a, "hi"), vec![]);
+        assert_eq!(composer(&a), "hi");
+    }
 }
 
 #[test]

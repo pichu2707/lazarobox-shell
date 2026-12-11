@@ -22,8 +22,9 @@ use std::{
 
 use crate::{
     core::ai::{
+        chat::opencode,
         codex_install::codex_home_of,
-        jail::{Cli, broad_place, is_canonical_form},
+        jail::{Cli, OPENCODE_DATA, broad_place, is_canonical_form},
     },
     runtime::jail::resolve,
 };
@@ -111,7 +112,51 @@ pub(super) fn prepare_with(
         Cli::Claude => Ok(Prepared::default()),
         Cli::Codex => codex(env, tmp),
         Cli::Gemini => gemini(env, tmp, process_vars),
+        Cli::Opencode => opencode_home(env, tmp),
     }
+}
+
+/// The private XDG folders of an opencode turn, inside the turn's temp folder.
+/// opencode keeps its config (agents, MCP servers, plugins), its history and
+/// its login in `$XDG_*_HOME/opencode`; a turn sees none of the user's but the
+/// login, linked in.
+const OPENCODE_XDG: [&str; 4] = [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+];
+/// The login file opencode reads from its data folder.
+const OPENCODE_LOGIN: [&str; 1] = ["auth.json"];
+
+fn opencode_home(env: &CliEnv, tmp: &Path) -> io::Result<Prepared> {
+    let root = tmp.join("opencode-home");
+    let mut vars: Vec<(OsString, OsString)> = Vec::new();
+    for name in OPENCODE_XDG {
+        let dir = root.join(name.to_ascii_lowercase());
+        private_dir(&dir)?;
+        vars.push((name.into(), dir.into_os_string()));
+    }
+    // Only the data folder of the user's holds the login; its history and
+    // database stay where they are.
+    let real = env.home.as_ref().map(|home| home.join(OPENCODE_DATA));
+    let data = root.join("xdg_data_home/opencode");
+    private_dir(&data)?;
+    let linked = link_login(real.as_deref(), &data, &OPENCODE_LOGIN)?;
+    vars.push(("OPENCODE_CONFIG_CONTENT".into(), opencode::CONFIG.into()));
+    vars.extend(opencode::ENV.map(|(name, value)| (name.into(), value.into())));
+    let notice = (linked == 0).then(|| {
+        let at = real.map_or_else(
+            || format!("~/{OPENCODE_DATA}/auth.json"),
+            |dir| shown(&dir.join(OPENCODE_LOGIN[0]), env.home.as_deref()),
+        );
+        format!("opencode has no login at {at}; run opencode auth login")
+    });
+    Ok(Prepared {
+        vars,
+        notice,
+        ..Prepared::default()
+    })
 }
 
 fn codex(env: &CliEnv, tmp: &Path) -> io::Result<Prepared> {

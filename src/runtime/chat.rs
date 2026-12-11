@@ -60,6 +60,7 @@ use crate::core::{
                 locality, refused_by_local_only,
             },
             gemini::GeminiDecoder,
+            opencode::OpencodeDecoder,
             review::{Badge, BatchEvent},
             stream::{ERROR_CAP, NdjsonSplitter, SseParser, StreamDecoder},
         },
@@ -130,6 +131,7 @@ pub fn fresh_decoder(wire: Wire, wired: bool) -> Box<dyn StreamDecoder + Send> {
         Wire::CodexJsonl => Box::new(CodexDecoder::new()),
         Wire::GeminiStreamJson if wired => Box::new(GeminiDecoder::wired()),
         Wire::GeminiStreamJson => Box::new(GeminiDecoder::new()),
+        Wire::OpencodeJson => Box::new(OpencodeDecoder::new()),
     }
 }
 

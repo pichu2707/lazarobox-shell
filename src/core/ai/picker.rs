@@ -2352,31 +2352,6 @@ mod tests {
     }
 
     #[test]
-    fn a_detected_engine_without_a_chat_adapter_is_listed_but_not_selectable() {
-        let draft = AiConfig::default();
-        let d = detection(vec![
-            state("llamacpp", Status::Available, &["m"]),
-            state("opencode", Status::Available, &[]),
-        ]);
-        let rows = engine_rows(Target::Task(Task::Code), &draft, Some(&d));
-        assert_eq!(
-            compact(&rows[1..]),
-            [
-                (
-                    "llamacpp".to_owned(),
-                    Mark::Status("available · 1 model".to_owned()),
-                    true
-                ),
-                (
-                    "opencode".to_owned(),
-                    Mark::Status("detected · not in chat yet".to_owned()),
-                    false
-                ),
-            ]
-        );
-    }
-
-    #[test]
     fn the_unassign_entry_is_labelled_per_target() {
         let draft = AiConfig::default();
         let d = detection(Vec::new());

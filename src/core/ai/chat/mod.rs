@@ -37,6 +37,7 @@ pub mod model_profiles;
 pub mod next_step;
 pub mod note;
 pub mod notify;
+pub mod opencode;
 pub mod prompts;
 pub mod provider;
 pub mod review;

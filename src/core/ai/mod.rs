@@ -1499,7 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn a_detected_engine_without_a_chat_adapter_says_it_is_detected_only() {
+    fn every_catalog_engine_has_an_adapter_so_none_reads_detected_only() {
         let d = Detection {
             engines: CATALOG
                 .iter()
@@ -1511,19 +1511,11 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let (mut with, mut without) = (0, 0);
         for e in CATALOG {
+            assert!(chat::adapters::adapter_for(e.id).is_some(), "{}", e.id);
             let row = status_text(Some(&d), e.id);
-            if chat::adapters::adapter_for(e.id).is_some() {
-                with += 1;
-                assert!(!row.contains("not in chat"), "{}: {row}", e.id);
-            } else {
-                without += 1;
-                assert_eq!(row, "detected · not in chat yet", "{}", e.id);
-            }
+            assert!(!row.contains("not in chat"), "{}: {row}", e.id);
         }
-        // Both branches ran: the loop is not vacuous.
-        assert!(with > 0 && without > 0);
     }
 
     #[test]

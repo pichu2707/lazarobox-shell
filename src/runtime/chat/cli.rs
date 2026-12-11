@@ -181,6 +181,10 @@ const EXEMPT_REASON: &str =
 /// gemini turn sets it, so one inherited from the user's shell is dropped.
 const GEMINI_TRUST_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
 
+/// The variable that holds opencode's permissions; every turn sets it, so one
+/// inherited from the user's shell is dropped.
+const OPENCODE_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+
 /// Variables the child never inherits: the agents it could be talked into
 /// using (ssh, gpg, askpass helpers) and the state of an outer Claude Code
 /// session, which would make the CLI think it runs inside one. Settings
@@ -188,7 +192,7 @@ const GEMINI_TRUST_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
 /// address a keyring login needs) are kept. The API key variables
 /// (`GEMINI_API_KEY`, `GOOGLE_*`, `OPENAI_API_KEY`) pass through on purpose:
 /// they are how the user logs in to the CLI.
-const SCRUBBED: [&str; 13] = [
+const SCRUBBED: [&str; 19] = [
     GEMINI_TRUST_ENV,
     // Replace gemini's system prompt, or its settings and trusted folders,
     // with files of the user's.
@@ -196,6 +200,15 @@ const SCRUBBED: [&str; 13] = [
     "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
     "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
     "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
+    // Replace opencode's config, its database or its model catalog with files
+    // or a server of the user's. A turn sets `OPENCODE_CONFIG_CONTENT` itself,
+    // after this scrub.
+    "OPENCODE_CONFIG",
+    OPENCODE_CONTENT_ENV,
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_DB",
+    "OPENCODE_MODELS_PATH",
+    "OPENCODE_MODELS_URL",
     "SSH_AUTH_SOCK",
     "SSH_AGENT_PID",
     "SSH_ASKPASS",
@@ -1012,7 +1025,7 @@ fn jail_note_with(os: Os, env: &CliEnv, cli: Cli, binary: &Path) -> Option<JailN
                 short: JailRefusal::Unsupported(off).short(home),
                 full: off.text(),
             },
-            Cli::Codex | Cli::Gemini => JailNote {
+            Cli::Codex | Cli::Gemini | Cli::Opencode => JailNote {
                 short: off.short_required(),
                 full: off.text_required(),
             },
@@ -1103,7 +1116,7 @@ fn command(
     command.envs(
         inject
             .iter()
-            .filter(|(k, _)| k == GEMINI_TRUST_ENV)
+            .filter(|(k, _)| k == GEMINI_TRUST_ENV || k == OPENCODE_CONTENT_ENV)
             .map(|(k, v)| (k, v)),
     );
     // The jail ignores a relative `$CODEX_HOME`, so the child must not use it.
@@ -1268,6 +1281,8 @@ fn wire_mcp(env: &CliEnv, job: &Job, dirs: &Dirs) -> Option<Wired> {
     let shim = env.shim.as_deref()?;
     let mut cwd = None;
     let (args, drops, vars) = match job.cli {
+        // opencode's tools come later, over MCP: its jobs never carry a wire.
+        Cli::Opencode => return None,
         Cli::Claude => {
             let path = dirs.tmp.join("mcp.json");
             let wiring = wiring::claude(shim, &path, wire)?;
@@ -1373,6 +1388,7 @@ fn plan_for(env: &CliEnv, job: &Job, private: bool) -> Result<Plan, StreamEvent>
             Cli::Claude => 0,
             Cli::Codex => 1,
             Cli::Gemini => 2,
+            Cli::Opencode => 3,
         };
         // Counted as shown only once it is delivered (see `process_turn`).
         let notice = prepared

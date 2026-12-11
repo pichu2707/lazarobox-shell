@@ -114,6 +114,7 @@ fn only_claude_on_macos_is_exempt_from_the_jail() {
     for os in [Os::Linux, Os::Macos, Os::Other] {
         assert_eq!(jail_policy(Cli::Codex, os), JailPolicy::Required);
         assert_eq!(jail_policy(Cli::Gemini, os), JailPolicy::Required);
+        assert_eq!(jail_policy(Cli::Opencode, os), JailPolicy::Required);
     }
 }
 
@@ -3099,4 +3100,39 @@ fn the_umask_hint_appears_only_for_a_group_only_cause_the_user_can_fix() {
     // A path that cannot be quoted gets no chmod and no hint.
     let odd = shim_hint(&["/home/u/a\u{7}b"], &[], WriteCause::Group);
     assert!(!odd.contains("umask"), "{odd}");
+}
+
+fn home_opencode() -> CliLayout {
+    layout(Cli::Opencode, "/home/u/.opencode/bin/opencode", None)
+}
+
+#[test]
+fn opencode_may_write_only_its_own_data_folder() {
+    let spec = jail_spec(&home_opencode()).unwrap();
+    assert!(spec.rw.contains(&p("/home/u/.local/share/opencode")));
+    // Not the folders that hold the user's other tools, nor its own config.
+    for other in [
+        "/home/u",
+        "/home/u/.local/share",
+        "/home/u/.config/opencode",
+        "/home/u/.claude",
+        "/home/u/.codex",
+        "/home/u/.gemini",
+    ] {
+        assert!(!spec.rw.contains(&p(other)), "{other}");
+    }
+    // The install is read and run, never written.
+    assert!(spec.rx.contains(&p("/home/u/.opencode/bin")));
+    assert!(!spec.rw.iter().any(|w| w.starts_with("/home/u/.opencode")));
+}
+
+#[test]
+fn opencode_data_folder_is_never_granted_to_another_cli() {
+    let mut l = nvm_codex();
+    l.codex_home = Some(p("/home/u/.local/share/opencode"));
+    assert!(matches!(jail_spec(&l), Err(SpecError::RootTooBroad(_))));
+    assert!(broad_place(
+        &p("/home/u/.local/share/opencode"),
+        &[Path::new("/home/u")]
+    ));
 }
