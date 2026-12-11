@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.58.0] - 2026-12-11
+
 ### Added
 
 - **Effective-set view on the board (#974, P4b).** `l` opens a read-only table of every tool family and named connector with the menu, the loadout, the effective set and why an item is out. Any key closes it.
@@ -3486,7 +3488,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.58.0...HEAD
+[1.58.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...v1.58.0
 [1.57.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...v1.55.0
