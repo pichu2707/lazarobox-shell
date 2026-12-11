@@ -151,7 +151,14 @@ pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent 
     if scope.locality != Locality::Cloud && !scope.ollama_cloud {
         return Consent::Free;
     }
-    let (yes, no) = (format!("github:{slug}"), format!("github-denied:{slug}"));
+    // A project read is keyed by its owner: it names no repository.
+    let target = call
+        .project_owner(slug)
+        .map_or_else(|| slug.to_string(), |owner| owner.to_string());
+    let (yes, no) = (
+        format!("github:{target}"),
+        format!("github-denied:{target}"),
+    );
     {
         let allowed = lock_set(&scope.allowed);
         if allowed.contains(&no) {
@@ -164,7 +171,7 @@ pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent 
     match ask_for(&Call::Github(*call), Locality::Cloud) {
         Some(ApprovalAsk::GithubRead { what, .. }) => Consent::Ask(
             Box::new(ApprovalAsk::GithubRead {
-                repo: slug.to_string(),
+                repo: target,
                 what,
                 ollama_cloud,
             }),
@@ -242,11 +249,16 @@ async fn gh(
     timeout: Duration,
 ) -> std::io::Result<Split> {
     let path = host.gh.path();
+    let mut env = gh_env(std::env::vars_os(), &path);
+    // `project` takes no `--repo` to carry the host, so it is pinned here.
+    if argv.first().is_some_and(|word| word == "project") {
+        env.push(("GH_HOST".into(), "github.com".into()));
+    }
     let run = Run {
         program: planned.program.clone(),
         argv: argv.into_iter().map(OsString::from).collect(),
         cwd: PathBuf::from("/"),
-        env: gh_env(std::env::vars_os(), &path),
+        env,
         timeout,
     };
     spawn_capped(run, STDOUT_CAP).await
@@ -437,7 +449,7 @@ fn failure(split: &Split, call: &GhCall, slug: &Slug) -> Option<(String, Option<
     let stderr = String::from_utf8_lossy(&split.stderr);
     let number = match *call {
         GhCall::IssueView { number, .. } | GhCall::PrView { number } => Some(number),
-        GhCall::IssueList { .. } => None,
+        GhCall::IssueList { .. } | GhCall::ProjectList { .. } => None,
     };
     let mut notice = None;
     let sentence = if ended.timed_out {
@@ -496,7 +508,11 @@ pub(super) async fn run(
     }
     // From the next call on, the conversation's file reads ask on `*-cloud`.
     scope.github_read.store(true, Ordering::Relaxed);
-    let note = fork_note(host, &planned).await;
+    // A project read names no repository: there is no fork to note.
+    let note = match call {
+        GhCall::ProjectList { .. } => String::new(),
+        _ => fork_note(host, &planned).await,
+    };
     let split = match gh(
         host,
         &planned,

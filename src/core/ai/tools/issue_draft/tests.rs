@@ -238,6 +238,7 @@ fn with_every_family_on_no_tool_writes_to_github() {
             "gh_issue_list",
             "gh_issue_view",
             "gh_pr_view",
+            "gh_project_list",
             "gh_issue_draft"
         ]
     );

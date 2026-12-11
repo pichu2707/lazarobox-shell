@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **`gh_project_list` reads the GitHub Projects (v2) of an owner (#830, slice 1).** A new read-only GitHub tool lists the projects (number, title, open or closed, short description) of an `owner` login, by default the owner of `origin`. The login is validated character by character, the `gh` command is fixed and pinned to `github.com`, and the result is untrusted data like the other GitHub reads; with a cloud engine the first read of each owner in a turn asks for your `y`. A missing `read:project` scope shows the usual `gh auth refresh -s read:project` message.
+
 ### Fixed
 
 - **The tool-result wrapper nonce is no longer masked on cloud turns (#1021).** About 1 random wrapper nonce in 1600 read as an IBAN (rarely a card number): the guard replaced it with a placeholder, showed a "masked personal data" notice for a result with no personal data, and left the delimiter predictable. A nonce now always starts with a digit and holds a letter, so no detector can match it; it keeps about 63 random bits, and the guard still masks everything else, wrapper text included.

@@ -1255,3 +1255,72 @@ async fn a_github_call_asked_before_local_only_came_on_is_refused_at_the_send() 
     let (status, _) = result.expect("a visible result");
     assert_ne!(status, ToolStatus::Ok);
 }
+
+// --- projects, slice 1 ---
+
+const PROJECTS: &str = "cat \"$FIX/project-list.json\"";
+
+fn projects(owner: Option<&str>) -> Call {
+    Call::Github(GhCall::ProjectList {
+        owner: owner.map(|o| crate::core::ai::tools::github::Owner::new(o).unwrap()),
+    })
+}
+
+#[tokio::test]
+async fn a_project_list_runs_the_fixed_argv_pins_the_host_and_skips_the_fork_probe() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let (out, _) = one(&rig, projects(Some("acme"))).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(
+        out.text.contains("GitHub projects of acme, 2 shown:"),
+        "{}",
+        out.text
+    );
+    let calls = fs::read_to_string(rig.dir.join("calls")).unwrap();
+    assert_eq!(
+        calls.trim(),
+        "project list --owner acme --format json --limit 31"
+    );
+    let env = fs::read_to_string(rig.dir.join("env")).unwrap();
+    assert!(env.lines().any(|l| l == "GH_HOST=github.com"), "{env}");
+}
+
+#[tokio::test]
+async fn a_project_list_without_an_owner_reads_the_origin_owner() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let (out, _) = one(&rig, projects(None)).await;
+    assert!(!out.is_error, "{out:?}");
+    let calls = fs::read_to_string(rig.dir.join("calls")).unwrap();
+    assert!(calls.starts_with("project list --owner o "), "{calls}");
+}
+
+#[tokio::test]
+async fn a_cloud_engine_asks_once_per_owner_for_a_project_list() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Cloud, approver.clone());
+    for _ in 0..2 {
+        assert!(!dispatch.call(projects(Some("acme"))).await.is_error);
+    }
+    assert!(!dispatch.call(projects(Some("other"))).await.is_error);
+    let seen = approver.seen.lock().unwrap().clone();
+    let owners: Vec<&str> = seen
+        .iter()
+        .map(|(ask, _)| match ask {
+            ApprovalAsk::GithubRead { repo, .. } => repo.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(owners, ["acme", "other"]);
+}
+
+#[tokio::test]
+async fn a_declined_owner_is_not_asked_again_and_other_owners_still_are() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Cloud, approver.clone());
+    assert!(dispatch.call(projects(Some("acme"))).await.is_error);
+    assert!(dispatch.call(projects(Some("acme"))).await.is_error);
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+    assert!(!fs::exists(rig.dir.join("calls")).unwrap());
+}

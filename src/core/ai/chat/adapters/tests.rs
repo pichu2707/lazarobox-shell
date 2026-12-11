@@ -1631,9 +1631,9 @@ fn the_body_with_the_github_toggle_off_is_the_legacy_body() {
     let is_gh = |t: &Value| t["function"]["name"].as_str().unwrap().starts_with("gh_");
     let mut rest = on.clone();
     let tools = rest["tools"].as_array_mut().unwrap();
-    assert_eq!(tools.iter().filter(|t| is_gh(t)).count(), 3);
+    assert_eq!(tools.iter().filter(|t| is_gh(t)).count(), 4);
     tools.retain(|t| !is_gh(t));
-    assert_eq!(rest, off, "only the three gh_ tools differ");
+    assert_eq!(rest, off, "only the four gh_ tools differ");
 }
 
 // T.6: with nothing to offer, the `tools` key is left out of the body rather

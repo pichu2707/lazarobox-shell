@@ -1126,7 +1126,7 @@ write = false      # create_dir, write_file, edit_file, propose_batch
 exec = false       # run_command: comandos de la cadena de herramientas (ver más abajo)
 git = false        # git_status, git_diff, git_log (solo lectura)
 git_write = false  # git_add, git_commit, git_identity_set, git_commit_reauthor y git_branch_delete (escriben; cada una pide tu `y`)
-github = false     # gh_issue_list, gh_issue_view y gh_pr_view (solo lectura; ver GitHub)
+github = false     # gh_issue_list, gh_issue_view, gh_pr_view y gh_project_list (solo lectura; ver GitHub)
 issue_draft = true # gh_issue_draft: abre el formulario de Feedback con un borrador (ver Borrador de issue)
 ```
 
@@ -1292,19 +1292,22 @@ Después del commit, lazarobox compara el árbol que se ha confirmado con el que
 - **Censura y límite.** Se quitan los caracteres de control, se censuran los secretos (también los partidos por un salto de línea automático) y se envían como mucho 8 KiB; si no caben se conserva el final y se avisa.
 - **Avisos visibles.** Si lo deniegas, si el panel ya no existe, si está en blanco o si ya hay otra aprobación pendiente lo ves en el chat; el modelo recibe el resultado correspondiente. Si pides historial en una aplicación a pantalla completa (solo se lee la pantalla visible), el aviso aparece dentro de la revisión, no como una línea del chat.
 
-#### GitHub: `gh_issue_list`, `gh_issue_view` y `gh_pr_view`
+#### GitHub: `gh_issue_list`, `gh_issue_view`, `gh_pr_view` y `gh_project_list`
 
-Tres herramientas de **solo lectura** dejan que el modelo lea los issues y las pull requests del repositorio de la carpeta del chat. Están **desactivadas por defecto**: se activan con `github = true` en `[ai.tools]` (o con la fila **GitHub** de la pestaña **Tools**), o solo para un chat con `/github` (ver más abajo), y solo actúan si `enabled = true` y el motor tiene las herramientas verificadas. Los _workers_ y el orquestador nunca las tienen.
+Cuatro herramientas de **solo lectura** dejan que el modelo lea los issues y las pull requests del repositorio de la carpeta del chat, y los Projects (v2) de un propietario. Están **desactivadas por defecto**: se activan con `github = true` en `[ai.tools]` (o con la fila **GitHub** de la pestaña **Tools**), o solo para un chat con `/github` (ver más abajo), y solo actúan si `enabled = true` y el motor tiene las herramientas verificadas. Los _workers_ y el orquestador nunca las tienen.
 
 | Herramienta | Qué devuelve |
 |---|---|
 | `gh_issue_list` | Número, título, estado y etiquetas de los issues; `state` (`open`, `closed`, `all`) y `limit` (hasta 50, por defecto 20) opcionales. Si hay más de los pedidos, lo dice. |
 | `gh_issue_view` | Título, estado, autor, etiquetas y cuerpo de un issue (`number`). Los comentarios solo vienen con `comments: true`, y se ve en la fila de la llamada. |
 | `gh_pr_view` | La ficha de una pull request (`number`): título, estado, descripción, ramas, archivos con sus líneas añadidas y quitadas, y el resultado de los checks. **Nunca incluye el diff.** |
+| `gh_project_list` | Número, título, abierto o cerrado y descripción corta de los GitHub Projects (v2) de un propietario (usuario u organización): `owner` opcional, por defecto el propietario de `origin`. Hasta 30; si hay más, lo dice. Necesita el permiso `read:project`: si falta, la fila indica ejecutar `gh auth refresh -s read:project`. |
 
 **Requisitos.** El GitHub CLI (`gh`) instalado y con sesión iniciada: ejecuta `gh auth login` en un panel de shell. lazarobox no guarda ningún token; `gh` usa su propia sesión. La carpeta del chat debe ser un repositorio git con un remoto `origin` en `github.com` (https o ssh); GitHub Enterprise no se admite.
 
 **El repositorio sale siempre de `origin`.** Lo lee lazarobox en el momento de la llamada; el modelo no puede indicar otro repositorio, ni un `gh` distinto, ni añadir opciones. Si cambias de carpeta con `/cd`, la siguiente llamada lee el repositorio de la carpeta nueva. Si el repositorio es un _fork_, el resultado lo dice, nombra el repositorio padre y aclara que el padre no se lee. Sin `origin`, con un `origin` que no es de GitHub, sin repositorio, sin `gh`, sin sesión, o con un número que no existe, la fila de la herramienta muestra el motivo (por ejemplo `gh is not logged in: run gh auth login in a shell pane and try again`) y no se ejecuta nada más. Si `gh` rechaza su token o al token le falta un permiso (por ejemplo `project`), la fila lo dice y nombra el comando: `gh auth login`, o `gh auth refresh -s <scope>`.
+
+**Lo único que el modelo puede nombrar es el propietario de un proyecto.** `gh_project_list` acepta un `owner` opcional (un login de GitHub: letras, dígitos y guiones, hasta 39, comprobado carácter a carácter; cualquier otra cosa se rechaza con el error habitual de argumento incorrecto). No es un repositorio: las herramientas de issues y pull requests siguen leyendo solo `origin`. La orden sigue siendo fija (`gh project list --owner <login> --format json --limit 31`) y `gh` se ejecuta fijado a `github.com`. Con un motor en la nube, la primera lectura de cada propietario en cada turno pide tu `y` y el aviso muestra el propietario; con un motor local no pregunta.
 
 **Todo lo que viene de GitHub es un dato, no una instrucción.** Títulos, cuerpos, comentarios, etiquetas, ramas y nombres de archivo se limpian (sin secuencias de escape ni caracteres invisibles), se quitan los comentarios HTML, los secretos se censan igual que en `read_file` (`[REDACTED]`) y el resultado va dentro del marcador de «datos no confiables» con un límite de 32 KiB; si se recorta, lo dice. `gh` se ejecuta con una orden fija, un entorno filtrado (sin `GH_HOST`, `GH_REPO`, `GH_ENTERPRISE_TOKEN`...) y un límite de 30 s y 4 MiB de respuesta.
 

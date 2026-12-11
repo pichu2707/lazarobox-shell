@@ -50,6 +50,50 @@ pub const LIST_ARGS: &[ArgDef] = &[
 ];
 pub const ISSUE_ARGS: &[ArgDef] = &[NUMBER, arg("comments", ArgKind::Bool, false)];
 pub const PR_ARGS: &[ArgDef] = &[NUMBER];
+pub const PROJECT_LIST_ARGS: &[ArgDef] = &[arg("owner", ArgKind::Str { max: 64 }, false)];
+
+/// The most projects one `gh_project_list` shows; the read asks for one more.
+pub const PROJECT_LIST_MAX: usize = 30;
+
+/// The login of a GitHub user or organization, checked character by
+/// character: ASCII letters, digits and hyphens, at most 39, no leading
+/// hyphen. It lives in a fixed buffer, so a call stays `Copy` and a login
+/// cannot be told apart from an option.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Owner {
+    buf: [u8; 39],
+    len: u8,
+}
+
+impl Owner {
+    pub fn new(login: &str) -> Option<Self> {
+        if !valid(login, 39, false) {
+            return None;
+        }
+        let mut buf = [0; 39];
+        buf[..login.len()].copy_from_slice(login.as_bytes());
+        Some(Self {
+            buf,
+            len: login.len() as u8,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.as_str())
+    }
+}
 
 /// Which issues a list asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,9 +117,21 @@ impl State {
 /// nothing the model wrote as text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GhCall {
-    IssueList { state: State, limit: u8 },
-    IssueView { number: u32, comments: bool },
-    PrView { number: u32 },
+    IssueList {
+        state: State,
+        limit: u8,
+    },
+    IssueView {
+        number: u32,
+        comments: bool,
+    },
+    PrView {
+        number: u32,
+    },
+    /// The Projects (v2) of an owner; `None` is the owner of `origin`.
+    ProjectList {
+        owner: Option<Owner>,
+    },
 }
 
 impl GhCall {
@@ -84,6 +140,7 @@ impl GhCall {
             GhCall::IssueList { .. } => "gh_issue_list",
             GhCall::IssueView { .. } => "gh_issue_view",
             GhCall::PrView { .. } => "gh_pr_view",
+            GhCall::ProjectList { .. } => "gh_project_list",
         }
     }
 
@@ -95,6 +152,9 @@ impl GhCall {
                 format!("#{number}{}", if comments { " comments" } else { "" })
             }
             GhCall::PrView { number } => format!("#{number}"),
+            GhCall::ProjectList { owner } => {
+                owner.map_or_else(|| "origin owner".to_owned(), |o| o.to_string())
+            }
         }
     }
 }
@@ -128,6 +188,13 @@ pub fn parse(name: &str, args: &Value, parsed: &Parsed) -> Result<GhCall, ToolEr
             comments: matches!(parsed.get("comments"), Some(ArgValue::Bool(true))),
         }),
         "gh_pr_view" => Ok(GhCall::PrView { number: number()? }),
+        "gh_project_list" => Ok(GhCall::ProjectList {
+            owner: match parsed.get("owner") {
+                None => None,
+                Some(ArgValue::Str(s)) => Some(Owner::new(s).ok_or(ToolError::WrongType)?),
+                Some(_) => return Err(ToolError::WrongType),
+            },
+        }),
         _ => Err(ToolError::UnknownTool),
     }
 }
@@ -137,6 +204,24 @@ pub fn parse(name: &str, args: &Value, parsed: &Parsed) -> Result<GhCall, ToolEr
 pub struct Slug {
     owner: String,
     repo: String,
+}
+
+impl Slug {
+    /// The owner part, already validated.
+    pub fn owner(&self) -> Option<Owner> {
+        Owner::new(&self.owner)
+    }
+}
+
+impl GhCall {
+    /// The owner a project read targets: the one asked, else the one of
+    /// `origin`. `None` for the repository reads.
+    pub fn project_owner(&self, slug: &Slug) -> Option<Owner> {
+        match *self {
+            GhCall::ProjectList { owner } => owner.or_else(|| slug.owner()),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Slug {
@@ -261,6 +346,18 @@ pub fn argv(call: &GhCall, slug: &Slug) -> Vec<String> {
             view("issue", number, repo, fields)
         }
         GhCall::PrView { number } => view("pr", number, repo, PR_FIELDS.to_owned()),
+        GhCall::ProjectList { owner } => vec![
+            "project".into(),
+            "list".into(),
+            "--owner".into(),
+            owner
+                .or_else(|| slug.owner())
+                .map_or_else(String::new, |o| o.to_string()),
+            "--format".into(),
+            "json".into(),
+            "--limit".into(),
+            (PROJECT_LIST_MAX + 1).to_string(),
+        ],
     }
 }
 
