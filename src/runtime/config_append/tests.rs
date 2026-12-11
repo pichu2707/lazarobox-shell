@@ -763,3 +763,15 @@ fn the_notice_names_the_kit_and_the_backup_and_never_a_value() {
         )
     );
 }
+
+// The mode the file had stays after a kit is appended, whatever it was.
+#[test]
+fn a_kit_append_keeps_the_mode_the_file_had() {
+    for mode in [0o600, 0o640, 0o644] {
+        let lab = lab();
+        lab.put(&lab.config(), WITH_KIT, mode);
+        let done = save_kit_with(&RealFs, Some(&lab.config()), "reviewer", &reviewer());
+        assert_eq!(done, Ok(true), "{mode:o}");
+        assert_eq!(lab.mode(&lab.config()), mode, "{mode:o}");
+    }
+}

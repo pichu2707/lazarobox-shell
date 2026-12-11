@@ -2290,7 +2290,8 @@ fn y_confirms_then_appends() {
         ask.contains("reviewer") && ask.contains("config.toml"),
         "{ask}"
     );
-    assert!(ask.contains("read, search"), "{ask}");
+    assert!(ask.contains("families = [\"read\", \"search\"]"), "{ask}");
+    assert!(!ask.contains("context"), "{ask}");
     assert!(ask.contains("y saves"), "{ask}");
     assert!(!ask.contains("secret-token"), "{ask}");
     // A held y never decides.
@@ -2406,4 +2407,55 @@ fn a_loadout_that_changed_since_the_picker_is_not_saved() {
         "{:?}",
         a.notice()
     );
+}
+
+// Repo-chosen paths do not move into the user's file: the prompt names every
+// field that will be written and says what is left out, and the kit that is
+// asked for, and kept afterwards, holds none of it.
+#[test]
+fn the_prompt_shows_every_field_and_context_is_not_saved() {
+    let caps = caps(json!({
+        "families": ["read"], "connectors": ["gsc", "docs"], "context": ["a.md", "b.md"], "note": true
+    }));
+    let mut a = board(task_store("secret-token", Some(Saved::Ref(caps))));
+    step(&mut a, key('a'));
+    step(&mut a, key('s'));
+    type_name(&mut a, "wide");
+    step(&mut a, enter_key());
+    let ask = picker_line(&a);
+    assert!(ask.contains("families = [\"read\"]"), "{ask}");
+    assert!(ask.contains("connectors = [\"gsc\", \"docs\"]"), "{ask}");
+    assert!(ask.contains("note = true"), "{ask}");
+    assert!(ask.contains("context not saved (2 files)"), "{ask}");
+    assert!(
+        !ask.contains("a.md") && !ask.contains("secret-token"),
+        "{ask}"
+    );
+    let effects = step(&mut a, key('y'));
+    let kits = saved_kits(&effects);
+    assert_eq!(kits.len(), 1, "{effects:?}");
+    assert!(kits[0].loadout.context.is_empty());
+    assert!(kits[0].loadout.note);
+    assert_eq!(
+        kits[0].loadout.connectors,
+        Some(vec!["gsc".to_owned(), "docs".to_owned()])
+    );
+    a.update(AppEvent::KitSaved(kits[0].clone(), Ok("saved".to_owned())));
+    assert!(a.ai.kit("wide").is_some_and(|l| l.context.is_empty()));
+    // One file is said in the singular's place too.
+    let one = caps_of_one();
+    let mut a = board(task_store("a", Some(Saved::Ref(one))));
+    step(&mut a, key('a'));
+    step(&mut a, key('s'));
+    type_name(&mut a, "one");
+    step(&mut a, enter_key());
+    assert!(
+        picker_line(&a).contains("context not saved (1 file)"),
+        "{}",
+        picker_line(&a)
+    );
+}
+
+fn caps_of_one() -> LoadoutRef {
+    caps(json!({"families": ["read"], "context": ["a.md"]}))
 }

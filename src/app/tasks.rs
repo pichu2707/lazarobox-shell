@@ -9,9 +9,9 @@ use super::{agents::DrawnAsk, *};
 use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
-    loadout::view::summary as caps_of,
     memory::local::port::{Failure, LocalCmd, TasksReply},
 };
+use crate::core::config_append::shown;
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
@@ -124,8 +124,9 @@ enum Mode {
     /// The effective-set view of a chat, read-only: any key closes it.
     Loadout(Vec<String>),
     /// The confirmation of appending this kit to `[[ai.agent_kits]]` of the
-    /// user's config, for this task's picker.
-    Kit(TaskId, AgentKit),
+    /// user's config, for this task's picker, and how many context files it
+    /// leaves out.
+    Kit(TaskId, AgentKit, usize),
 }
 
 /// Why the agent of `tile` takes no text, when it does not.
@@ -441,8 +442,12 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Loadout(_) => return Some((LOADOUT_FOOTER.to_owned(), None)),
-            Mode::Kit(_, kit) => {
-                let caps = caps_of(&kit.loadout);
+            Mode::Kit(_, kit, left_out) => {
+                let mut caps = shown(&kit.loadout);
+                if *left_out > 0 {
+                    let files = if *left_out == 1 { "file" } else { "files" };
+                    caps += &format!(" \u{b7} context not saved ({left_out} {files})");
+                }
                 let line = format!(
                     "add loadout {} ({caps}) to [[ai.agent_kits]] of config.toml? y saves, any other key cancels",
                     kit.name
@@ -1130,7 +1135,7 @@ impl App {
             Mode::Early(id, choice) => self.on_early_key(id, choice, key, held),
             Mode::Result(id) => self.on_result_key(id, key, held),
             Mode::Loadout(lines) => self.on_loadout_key(lines, held),
-            Mode::Kit(id, kit) => self.on_kit_key(id, kit, key, held),
+            Mode::Kit(id, kit, left) => self.on_kit_key((id, kit, left), key, held),
         };
         effects.extend(self.offer_next());
         effects

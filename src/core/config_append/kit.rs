@@ -8,8 +8,9 @@ use super::{AppendRefusal, MAX_BYTES, joined};
 use crate::core::{
     ai::{
         config::AgentKit,
-        loadout::{Loadout, family_names},
+        loadout::{Loadout, family, family_names},
         mcp_secrets::{Refusal, line_of},
+        tools::registry::FamilySet,
     },
     config::Config,
 };
@@ -33,10 +34,7 @@ pub fn appended_kit(old: &str, name: &str, loadout: &Loadout) -> Result<String, 
     let after = Config::parse(&new).map_err(|_| AppendRefusal::WouldBreak)?;
     let want = AgentKit {
         name: name.to_owned(),
-        loadout: Loadout {
-            extra: Default::default(),
-            ..loadout.clone()
-        },
+        loadout: written(loadout),
     };
     let (old_kits, kits) = (before.ai.agent_kits(), after.ai.agent_kits());
     let kept = kits.len() == old_kits.len() + 1
@@ -57,29 +55,63 @@ fn taken(raw: &toml::Table, name: &str) -> bool {
     entries.any(|entry| entry.get("name").and_then(Value::as_str) == Some(name))
 }
 
-/// The text of the entry: its name, then the caps it holds.
+/// The text of the entry: its name, then the fields of [`lines`].
 fn entry(name: &str, loadout: &Loadout) -> String {
-    let quoted = |text: &str| Value::String(text.to_owned()).to_string();
+    let quoted = Value::String(name.to_owned()).to_string();
+    let mut text = format!("[[ai.agent_kits]]\nname = {quoted}\n");
+    for line in lines(loadout) {
+        text += &format!("{line}\n");
+    }
+    text
+}
+
+/// The `key = value` lines written for `loadout`: families, connectors and
+/// the note flag. `context` is never written: its paths come from the repo's
+/// task file, and the trusted file takes only what the user was shown.
+fn lines(loadout: &Loadout) -> Vec<String> {
     let list = |names: &[&str]| {
-        let quoted: Vec<String> = names.iter().map(|n| quoted(n)).collect();
+        let quoted: Vec<String> = (names.iter())
+            .map(|n| Value::String((*n).to_owned()).to_string())
+            .collect();
         format!("[{}]", quoted.join(", "))
     };
-    let mut text = format!("[[ai.agent_kits]]\nname = {}\n", quoted(name));
+    let mut out = Vec::new();
     if let Some(set) = loadout.families {
-        text += &format!("families = {}\n", list(&family_names(set)));
+        out.push(format!("families = {}", list(&family_names(set))));
     }
     if let Some(names) = &loadout.connectors {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        text += &format!("connectors = {}\n", list(&names));
-    }
-    if !loadout.context.is_empty() {
-        let paths: Vec<&str> = loadout.context.iter().map(String::as_str).collect();
-        text += &format!("context = {}\n", list(&paths));
+        out.push(format!("connectors = {}", list(&names)));
     }
     if loadout.note {
-        text += "note = true\n";
+        out.push("note = true".to_owned());
     }
-    text
+    out
+}
+
+/// The fields `appended_kit` writes for `loadout`, as the prompt shows them.
+pub fn shown(loadout: &Loadout) -> String {
+    let lines = lines(loadout);
+    if lines.is_empty() {
+        "no limits".to_owned()
+    } else {
+        lines.join(" \u{b7} ")
+    }
+}
+
+/// `loadout` as it reads back from what is written: families only as the
+/// table names them whole, no context, no unread keys.
+pub fn written(loadout: &Loadout) -> Loadout {
+    let whole = |set: FamilySet| {
+        let named = family_names(set).into_iter().filter_map(family);
+        named.fold(FamilySet::EMPTY, FamilySet::union)
+    };
+    Loadout {
+        families: loadout.families.map(whole),
+        context: Vec::new(),
+        extra: Default::default(),
+        ..loadout.clone()
+    }
 }
 
 #[cfg(test)]

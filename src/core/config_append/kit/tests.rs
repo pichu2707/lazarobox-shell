@@ -52,7 +52,7 @@ fn append_keeps_every_other_byte() {
 fn reparse_kits_grew_by_one() {
     let before = kits(OLD);
     let wide = loadout(serde_json::json!({
-        "families": ["read"], "connectors": ["gsc"], "context": ["docs/a.md"], "note": true
+        "families": ["read"], "connectors": ["gsc"], "note": true
     }));
     for (name, loadout) in [
         ("reviewer", read_search()),
@@ -140,4 +140,64 @@ fn the_notices_name_a_loadout_and_no_value() {
         "config.toml already has a loadout named reviewer"
     );
     assert!(AppendRefusal::KitsDiffer.notice().contains("loadouts"));
+}
+
+// Repo-chosen paths never move into the trusted file: `context` is not saved.
+#[test]
+fn context_paths_never_reach_config_toml() {
+    let l = loadout(serde_json::json!({
+        "families": ["read"], "context": ["docs/a.md", "secret/b.md"], "note": true
+    }));
+    let new = appended_kit(OLD, "a", &l).unwrap();
+    assert!(
+        !new.contains("context") && !new.contains("a.md") && !new.contains("b.md"),
+        "{new}"
+    );
+    let after = kits(&new);
+    assert!(after[1].loadout.context.is_empty());
+    assert!(after[1].loadout.note);
+    assert_eq!(after[1].loadout.families, family("read"));
+}
+
+// What the prompt shows is what is written, field by field.
+#[test]
+fn what_the_prompt_shows_is_what_is_written() {
+    let l = loadout(serde_json::json!({
+        "families": ["read", "search"], "connectors": ["gsc", "docs"], "context": ["a.md"], "note": true
+    }));
+    let shown = shown(&l);
+    assert_eq!(
+        shown,
+        "families = [\"read\", \"search\"] \u{b7} connectors = [\"gsc\", \"docs\"] \u{b7} note = true"
+    );
+    let new = appended_kit(OLD, "a", &l).unwrap();
+    for part in shown.split(" \u{b7} ") {
+        assert!(new[OLD.len()..].contains(&format!("{part}\n")), "{part}");
+    }
+    // Every line written after the name is shown.
+    let lines = new[OLD.len()..]
+        .lines()
+        .skip(3)
+        .filter(|l| !l.is_empty())
+        .count();
+    assert_eq!(lines, shown.split(" \u{b7} ").count());
+    assert_eq!(super::shown(&Loadout::default()), "no limits");
+    assert_eq!(
+        super::shown(&loadout(serde_json::json!({"families": []}))),
+        "families = []"
+    );
+}
+
+// A set the table cannot name whole writes narrower and still reads back as
+// what was written, not as a confusing mismatch.
+#[test]
+fn a_lone_pane_is_written_narrower_without_a_mismatch() {
+    use crate::core::ai::tools::registry::{Family, FamilySet};
+    let l = Loadout {
+        families: Some(FamilySet::EMPTY.with(Family::Pane)),
+        ..Loadout::default()
+    };
+    let new = appended_kit(OLD, "a", &l).unwrap();
+    assert_eq!(kits(&new)[1].loadout.families, Some(FamilySet::EMPTY));
+    assert_eq!(super::shown(&l), "families = []");
 }

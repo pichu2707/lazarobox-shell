@@ -11,6 +11,7 @@ use crate::core::ai::{
 };
 use crate::core::{
     ai::memory::local::port::LocalCmd,
+    config_append::written,
     pty::PtyEvent,
     tasks::{
         Launch,
@@ -302,23 +303,24 @@ impl App {
             self.notice = Some(format!("tasks: task #{} changed; reopen the picker", id.0));
             return Vec::new();
         };
+        // The user's file takes names and caps, not the repo's context paths.
+        let left_out = loadout.context.len();
         let kit = AgentKit {
             name: name.to_owned(),
-            loadout,
+            loadout: written(&loadout),
         };
-        self.keep(Mode::Kit(id, kit))
+        self.keep(Mode::Kit(id, kit, left_out))
     }
 
     /// Only `y` writes the kit; a held key keeps the question.
     pub(super) fn on_kit_key(
         &mut self,
-        id: TaskId,
-        kit: AgentKit,
+        (id, kit, left_out): (TaskId, AgentKit, usize),
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Kit(id, kit));
+            return self.keep(Mode::Kit(id, kit, left_out));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some("tasks: loadout not saved; nothing was written".to_owned());

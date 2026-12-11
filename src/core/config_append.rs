@@ -11,7 +11,7 @@ use toml::Value;
 mod approval;
 mod kit;
 pub use approval::edit_approval;
-pub use kit::appended_kit;
+pub use kit::{appended_kit, shown, written};
 
 use crate::core::{
     ai::{
