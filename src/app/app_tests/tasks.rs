@@ -5011,6 +5011,15 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
         let (mut a, _sent) = facts_out();
         a.update_settled(esc());
         assert_eq!(a.notice(), None);
+        // The answer of something else (another board's load) names nothing
+        // and leaves the save's ids for its own answer.
+        a.update(answer(
+            99,
+            PaneId::FIRST,
+            TasksReply::Failed(Failure::Io("other".into())),
+        ));
+        let other = a.notice().unwrap_or_default().to_owned();
+        assert!(!other.contains("no result"), "{other}");
         a.update(answer(0, PaneId::FIRST, reply));
         a.notice().map(str::to_owned).unwrap_or_default()
     };

@@ -586,14 +586,16 @@ fn whole(out: Out, sep: char) -> String {
 
 /// Where the base stood just before the merge commit that took `tip` into it
 /// (that commit's first parent), so a branch rebased onto the base and then
-/// merged does not count what the base already had. `None` when no merge
-/// commit did it (a fast-forward leaves no trace of where the branch began),
-/// and when that parent would drop work of the task that an earlier merge
-/// already took in: a branch merged twice keeps its start.
+/// merged does not count what the base already had. Used only when that
+/// parent is an ancestor of the tip, that is when the branch had the base's
+/// latest commit before the merge: then everything past it is the branch's
+/// own. Otherwise (the base moved on, an earlier merge or a fast-forward took
+/// part of the work in) the parent cannot be told from the task's own commits
+/// and the start stands. `None` also when no merge commit took the tip in.
 fn merge_parent(
     git: &Git,
     repo: &Path,
-    (tip, base, start): (&str, &str, &str),
+    (tip, base): (&str, &str),
     end: Instant,
 ) -> Result<Option<String>, FactsOutcome> {
     let range = format!("{tip}..{base}");
@@ -615,25 +617,7 @@ fn merge_parent(
         Err(FactsOutcome::Late) => return Err(FactsOutcome::Late),
         Err(_) => return Ok(None),
     };
-    if facts_ancestor(git, repo, (tip, &parent), end)? {
-        return Ok(None);
-    }
-    // The task's own commits are those of the branch the base's own line does
-    // not hold; if the oldest is already in the parent, an earlier merge took
-    // it and the parent would leave it out.
-    let line = |range: String| {
-        let rest = ["--first-parent", "--no-merges", "--reverse", &range, "--"];
-        facts_ask(git, repo, "rev-list", &rest, end).map(|out| out.text)
-    };
-    let (mine, base_line) = (
-        line(format!("{start}..{tip}"))?,
-        line(format!("{start}..{parent}"))?,
-    );
-    let base_line: Vec<&str> = base_line.lines().collect();
-    match mine.lines().find(|c| !base_line.contains(c)) {
-        Some(oldest) if facts_ancestor(git, repo, (oldest, &parent), end)? => Ok(None),
-        _ => Ok(Some(parent)),
-    }
+    Ok(facts_ancestor(git, repo, (&parent, tip), end)?.then_some(parent))
 }
 
 fn facts_range(
@@ -668,7 +652,7 @@ fn facts_range(
             };
             match (kept, merged, base) {
                 (false, true, Some(b)) => {
-                    merge_parent(git, repo, (&tip, b, s), end)?.unwrap_or_else(|| s.to_owned())
+                    merge_parent(git, repo, (&tip, b), end)?.unwrap_or_else(|| s.to_owned())
                 }
                 (true, ..) | (_, true, _) => s.to_owned(),
                 _ => fork.unwrap_or_else(|| s.to_owned()),
@@ -1660,6 +1644,28 @@ pub(crate) mod tests {
             );
             run(&repo, &["checkout", "-q", "task/7-x"]);
         }
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_fast_forward_first_and_a_merge_commit_later_count_both_batches() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        commit_files(&repo, &[("m2.rs", "1")], "m2");
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        commit_files(&repo, &[("b2.rs", "1")], "b2");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+        );
         let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
         let got = got[0].1.clone().unwrap();
         assert_eq!(got.files, ["b1.rs", "b2.rs"]);

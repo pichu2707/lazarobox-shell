@@ -696,11 +696,16 @@ impl App {
             }
         };
         let mut line = line;
-        // A save the board did not wait for that did not go through.
-        let unsaved = std::mem::take(&mut self.closed_writing);
-        if matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) && !unsaved.is_empty() {
-            let said = result::no_result_line(&unsaved);
-            line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
+        // The answer of the save the board did not wait for: a save answers
+        // with `seq` 0 (a load carries its board's) and the thread answers in
+        // order, so the first one is that save's. Said when it did not go
+        // through, forgotten when it did.
+        if seq == 0 {
+            let ids = std::mem::take(&mut self.closed_writing);
+            if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
+                let said = result::no_result_line(&ids);
+                line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
+            }
         }
         let mut retried_gone = None;
         if let Some((mark, disk)) = retry {
