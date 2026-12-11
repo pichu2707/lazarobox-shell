@@ -335,6 +335,14 @@ impl App {
                 if matches!(&result, Ok(p) if p.verdict == Verdict::Outside) {
                     self.outside_open.insert(id);
                 }
+                // Esc keeps this folder: it is the resolved one, or, when
+                // nothing resolved it, the chat is told so (it fails closed).
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                    match &result {
+                        Ok(p) => chat.adopt_resolved(p.path.clone()),
+                        Err(_) => chat.mark_unresolved(),
+                    }
+                }
                 // The folder the pane is in is offered first when the picker
                 // can accept it: `$HOME` today, never `/` or an outside one.
                 let current = result

@@ -196,7 +196,7 @@ fn the_rows_arrive_and_nothing_is_chosen() {
     );
     assert!(!picker.gathering());
     // No key was pressed: the folder is the one the pane had.
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn enter_probes_the_selected_row_and_the_answer_opens_the_chat_there() {
     let effects = a.update(enter());
     assert_eq!(probes(&effects), vec![(PathBuf::from("/w/b"), pick(&a))]);
     // Nothing changed yet: the folder is judged again first.
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
     let effects = answer_pick(&mut a, judged("/w/b", Verdict::Concrete));
     assert!(!picker_open(&a));
     assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/w/b")));
@@ -297,10 +297,8 @@ fn esc_keeps_the_folder_says_so_and_runs_the_steps() {
     broad(&mut a);
     let effects = a.update(key_code(KeyCode::Esc));
     assert!(!picker_open(&a));
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
-    assert!(systems(&a).contains(&format!(
-        "chat folder is {LAUNCH}; use /cd <folder> to change it"
-    )));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
+    assert!(systems(&a).contains(&"chat folder is /h; use /cd <folder> to change it".to_owned()));
     assert_eq!((prepares(&effects), lists(&effects)), (1, 1), "{effects:?}");
 }
 
@@ -313,7 +311,7 @@ fn a_late_answer_after_esc_changes_nothing() {
     let purpose = pick(&a);
     a.update(key_code(KeyCode::Esc));
     answer(&mut a, purpose, judged("/w/a", Verdict::Concrete));
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
 }
 
 #[test]
@@ -353,7 +351,7 @@ fn typed_system_folders_and_root_are_refused_and_the_picker_stays() {
         let picker = chat(&a, id2()).folder_picker().expect("picker stays");
         assert_eq!(picker.error(), Some(reason), "{text}");
         assert_eq!(picker.field().text(), text);
-        assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+        assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
     }
 }
 
@@ -633,7 +631,7 @@ fn a_busy_chat_keeps_the_picker_open_with_the_reason() {
     let effects = answer_pick(&mut a, judged("/w/a", Verdict::Concrete));
     let picker = chat(&a, id2()).folder_picker().expect("the pick is kept");
     assert_eq!(picker.error(), Some("a message is waiting to be sent"));
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
     assert_eq!((prepares(&effects), lists(&effects)), (0, 0), "{effects:?}");
     // The steps still wait: dropping the picker runs them.
     let effects = a.update(key_code(KeyCode::Esc));
@@ -788,7 +786,7 @@ fn the_current_row_is_first_and_preselected_instead_of_the_last_used_folder() {
     assert_eq!(picker.selected(), 0);
     // No key was pressed: nothing was chosen.
     assert!(picker_open(&a));
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
 }
 
 #[test]
@@ -814,7 +812,7 @@ fn a_held_enter_does_not_pick_the_current_row_and_esc_still_keeps_the_folder() {
     assert!(picker_open(&a));
     a.update(key_code(KeyCode::Esc));
     assert!(!picker_open(&a));
-    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new(LAUNCH)));
+    assert_eq!(chat(&a, id2()).origin_cwd(), Some(Path::new("/h")));
 }
 
 #[test]

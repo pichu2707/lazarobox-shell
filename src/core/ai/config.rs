@@ -556,6 +556,8 @@ pub enum LocalOnlySource {
     Project {
         root: String,
     },
+    /// The chat's folder could not be resolved while entries exist.
+    Unresolved,
 }
 
 impl LocalOnlySource {
@@ -564,6 +566,7 @@ impl LocalOnlySource {
         match self {
             Self::User => "the global switch".to_owned(),
             Self::Project { root } => format!("ai.projects root {root}"),
+            Self::Unresolved => "ai.projects (the folder could not be resolved)".to_owned(),
         }
     }
 }

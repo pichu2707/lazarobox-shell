@@ -440,6 +440,8 @@ struct ContextFill {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ChatState {
     origin_cwd: Option<PathBuf>,
+    /// The probe could not resolve the folder (no resolved path exists).
+    unresolved: bool,
     entries: Vec<Entry>,
     /// How many times each collapsing system line has come in this run.
     collapsed: std::collections::HashMap<String, u32>,
@@ -699,6 +701,7 @@ impl ChatState {
     pub fn new(origin_cwd: Option<PathBuf>) -> Self {
         Self {
             origin_cwd,
+            unresolved: false,
             entries: Vec::new(),
             collapsed: std::collections::HashMap::new(),
             collapse_tail: Vec::new(),
@@ -1904,6 +1907,17 @@ impl ChatState {
     /// and `..` followed): what a rule is matched against. No line, no event.
     pub fn adopt_resolved(&mut self, path: PathBuf) {
         self.origin_cwd = Some(path);
+        self.unresolved = false;
+    }
+
+    /// The probe of the folder failed: nothing resolved it.
+    pub fn mark_unresolved(&mut self) {
+        self.unresolved = true;
+    }
+
+    /// Whether the chat's folder could not be resolved.
+    pub fn unresolved(&self) -> bool {
+        self.unresolved
     }
 
     /// The cwd of the pane the chat was opened from.

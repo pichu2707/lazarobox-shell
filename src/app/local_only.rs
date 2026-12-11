@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::core::ai::chat::engine::{Availability, refused_by_local_only};
-use crate::core::ai::config::{LocalRule, local_rule, project_source};
+use crate::core::ai::config::{
+    LocalOnlySource, LocalRule, ProjectEntry, local_rule, project_source,
+};
 
 impl App {
     /// The local-only rule of chat `id`: the global switch, else the
@@ -15,7 +17,17 @@ impl App {
             .get(&id)
             .and_then(PaneState::chat_state)
             .and_then(ChatState::origin_cwd);
-        let project = folder.and_then(|folder| project_source(self.ai.projects(), folder));
+        let unresolved = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .is_some_and(ChatState::unresolved)
+            && self.ai.projects().iter().any(ProjectEntry::local_only);
+        let project = if unresolved {
+            Some(LocalOnlySource::Unresolved)
+        } else {
+            folder.and_then(|folder| project_source(self.ai.projects(), folder))
+        };
         local_rule(
             self.ai.local_only().then(|| self.ai.local_only_source()),
             project,

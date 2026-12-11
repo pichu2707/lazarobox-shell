@@ -248,6 +248,7 @@ impl ChatState {
     /// visible line and the once-only notice for the model.
     pub fn set_folder(&mut self, new: PathBuf) -> FolderChange {
         let old = self.origin_cwd.replace(new.clone());
+        self.unresolved = false;
         // A drive grant is for the folder it was given in only.
         self.drive_grant = None;
         self.drop_delegate();
@@ -296,6 +297,7 @@ impl ChatState {
     /// project of the chat has to be resolved again.
     pub fn restore_folder(&mut self, new: PathBuf) -> FolderChange {
         let old = self.origin_cwd.replace(new.clone());
+        self.unresolved = false;
         // A drive grant is for the folder it was given in only.
         self.drive_grant = None;
         self.drop_delegate();

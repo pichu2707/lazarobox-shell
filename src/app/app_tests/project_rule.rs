@@ -147,6 +147,10 @@ fn probed(path: &str) -> Probed {
 /// A chat opened from a pane whose raw cwd is `raw`, once the probe answered
 /// with `probed`.
 fn opened_from(raw: &str, answer: Probed, ai: AiConfig) -> App {
+    opened_with(raw, Ok(answer), ai)
+}
+
+fn opened_with(raw: &str, answer: Result<Probed, Refusal>, ai: AiConfig) -> App {
     let mut a = orch_app_with(ai);
     let effects = a.open_chat_in(Some(raw.into()), false);
     let pane = a.tab().focus;
@@ -159,7 +163,7 @@ fn opened_from(raw: &str, answer: Probed, ai: AiConfig) -> App {
     a.update(AppEvent::FolderProbed {
         pane,
         purpose: crate::core::ai::chat::folder::Purpose::Open,
-        result: Ok(answer),
+        result: answer,
     });
     a
 }
@@ -227,4 +231,45 @@ fn moving_into_a_marked_project_says_so_once_and_leaving_it_does_not() {
     );
     a.apply_folder(id, "/elsewhere".into());
     assert_eq!(lines(&a).iter().filter(|l| *l == said).count(), 1);
+}
+
+fn esc(a: &mut App) {
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+}
+
+// Review W1: a folder the picker refuses to accept still resolved; Esc keeps
+// the resolved folder, so the rule sees where the chat really is.
+#[test]
+fn esc_after_a_non_concrete_verdict_keeps_the_resolved_folder_and_its_rule() {
+    use crate::core::ai::chat::folder::Verdict;
+    for verdict in [Verdict::Outside, Verdict::Home] {
+        let answer = Probed {
+            verdict,
+            ..probed("/launch/acme")
+        };
+        let mut a = opened_from("/short", answer, config(MARKED));
+        let pane = a.tab().focus;
+        esc(&mut a);
+        assert!(a.chat_rule(pane).required(), "{verdict:?}");
+    }
+}
+
+// Review W1: with no resolved folder (HOME unusable) and a project rule in the
+// config, the chat is local only, with a visible reason.
+#[test]
+fn an_unresolved_folder_is_local_only_when_any_entry_exists() {
+    let mut a = opened_with("/short", Err(Refusal::NotAllowed), config(MARKED));
+    let pane = a.tab().focus;
+    esc(&mut a);
+    assert!(a.chat_rule(pane).required());
+    let text = a.chat_guidance(pane).unwrap_or_default();
+    assert!(
+        text.contains("local only by ai.projects (the folder could not be resolved)"),
+        "{text}"
+    );
+    let other = opened_with("/short", Err(Refusal::NotAllowed), config(""));
+    assert!(!other.chat_rule(other.tab().focus).required());
 }
