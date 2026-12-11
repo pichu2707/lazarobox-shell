@@ -6,7 +6,7 @@ use super::*;
 use crate::core::ai::{
     chat::ChatState,
     loadout::{
-        Loadout, LoadoutRef, Menu, Saved, effective,
+        Item, Loadout, LoadoutRef, Menu, Out, Saved, ServerFact, effective, server_facts,
         view::{chip, table},
     },
     tools::{
@@ -23,11 +23,11 @@ use crate::core::tasks::{
 /// Why a grant command does not apply: the loadout of the chat leaves it out.
 pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
 
-/// The answer of "is a user MCP server active" for each folder, kept while
-/// one draw asks it for every tile, so the servers are resolved once per
-/// folder and not once per tile.
+/// What the user's servers are for each folder, kept while one draw asks it
+/// for every tile, so the servers are resolved once per folder and not once
+/// per tile.
 #[derive(Default)]
-pub(super) struct McpCache(HashMap<Option<PathBuf>, bool>);
+pub(super) struct McpCache(HashMap<Option<PathBuf>, Vec<ServerFact>>);
 
 // How many times a draw asked for the user's servers (tests only).
 #[cfg(test)]
@@ -36,9 +36,13 @@ thread_local! {
 }
 
 impl McpCache {
-    pub(super) fn get(&mut self, origin: Option<&Path>, compute: impl FnOnce() -> bool) -> bool {
+    pub(super) fn get(
+        &mut self,
+        origin: Option<&Path>,
+        compute: impl FnOnce() -> Vec<ServerFact>,
+    ) -> &[ServerFact] {
         let key = origin.map(Path::to_path_buf);
-        *self.0.entry(key).or_insert_with(compute)
+        self.0.entry(key).or_insert_with(compute)
     }
 }
 
@@ -104,15 +108,19 @@ impl App {
     pub(super) fn loadout_view_lines(&self, id: PaneId) -> Vec<String> {
         let held = match self.chat_loadout(id) {
             Ok(held) => held,
+            // Fail closed: a gone named loadout offers no tool and no server.
             Err(_) => Some(Loadout {
                 families: Some(FamilySet::EMPTY),
+                connectors: Some(Vec::new()),
                 ..Loadout::default()
             }),
         };
+        let facts = self.server_facts_at(self.chat_origin(id).as_deref());
         table(
             self.unnarrowed_families(id),
             self.ai.local_only(),
             held.as_ref(),
+            &facts,
         )
     }
 
@@ -120,26 +128,94 @@ impl App {
     pub(super) fn loadout_chip(&self, id: PaneId, mcp: &mut McpCache) -> String {
         match self.chat_loadout(id) {
             Ok(held) => {
-                let origin = (self.panes.get(&id).and_then(PaneState::chat_state))
-                    .and_then(ChatState::origin_cwd);
-                let active = mcp.get(origin, || self.user_mcp_active(origin));
-                chip(self.offered_families(id), held.as_ref(), active)
+                let origin = self.chat_origin(id);
+                let facts = mcp.get(origin.as_deref(), || {
+                    self.server_facts_at(origin.as_deref())
+                });
+                let servers = self.start_servers(facts, held.as_ref()).len();
+                chip(self.offered_families(id), held.as_ref(), servers)
             }
             Err(_) => "loadout missing".to_owned(),
         }
     }
 
-    /// Whether a server of the user's `[[ai.mcp.servers]]` is active for chat
-    /// `id`: enabled for its folder and, in local-only mode, declared local.
-    /// The folder is the chat's own; a project entry matches only that exact
-    /// path.
-    fn user_mcp_active(&self, origin: Option<&Path>) -> bool {
+    /// The folder chat `id` was opened in.
+    fn chat_origin(&self, id: PaneId) -> Option<PathBuf> {
+        let chat = self.panes.get(&id).and_then(PaneState::chat_state);
+        chat.and_then(ChatState::origin_cwd).map(Path::to_path_buf)
+    }
+
+    /// What the user's servers are for a chat opened in `origin`: each name
+    /// with whether it is enabled, active for the folder, and local. A
+    /// project entry matches only that exact path.
+    pub(super) fn server_facts_at(&self, origin: Option<&Path>) -> Vec<ServerFact> {
         #[cfg(test)]
         MCP_ASKED.with(|n| n.set(n.get() + 1));
-        let active = resolve(self.ai.mcp_servers(), origin);
-        active
+        let list = self.ai.mcp_servers();
+        server_facts(list, &resolve(list, origin))
+    }
+
+    /// The servers the next turn of a chat holding `loadout` starts: the
+    /// same rule `Start::run` applies, from the same facts.
+    fn start_servers(&self, facts: &[ServerFact], loadout: Option<&Loadout>) -> Vec<String> {
+        let menu = Menu {
+            families: FamilySet::EMPTY,
+            local_only: self.ai.local_only(),
+            servers: facts,
+        };
+        effective(&menu, loadout).connectors
+    }
+
+    /// The connector names chat `id`'s next turn may start, `None` when its
+    /// loadout narrows none. A named loadout that is gone allows none.
+    pub(super) fn chat_connectors(&self, id: PaneId) -> Option<Vec<String>> {
+        match self.chat_loadout(id) {
+            Ok(held) => held.and_then(|l| l.connectors),
+            Err(_) => Some(Vec::new()),
+        }
+    }
+
+    /// The launch line that says which connectors of the loadout will not
+    /// start in `origin`, and why. Names and reasons only: no task text.
+    pub(super) fn connectors_notice(
+        &self,
+        id: TaskId,
+        loadout: Option<&LoadoutRef>,
+        origin: &Path,
+    ) -> Option<String> {
+        let held = match loadout? {
+            LoadoutRef::Inline(l) => l.clone(),
+            LoadoutRef::Named(name) => self.kit(name)?,
+        };
+        held.connectors.as_ref()?;
+        let facts = self.server_facts_at(Some(origin));
+        let menu = Menu {
+            families: FamilySet::EMPTY,
+            local_only: self.ai.local_only(),
+            servers: &facts,
+        };
+        let why = |out: Out| match out {
+            Out::Missing => Some("not configured"),
+            Out::Disabled => Some("disabled"),
+            Out::Rules => Some("not enabled for this folder"),
+            Out::LocalOnly => Some("local only is on"),
+            Out::Menu | Out::Loadout => None,
+        };
+        let out: Vec<String> = effective(&menu, Some(&held))
+            .rows
             .iter()
-            .any(|server| !self.ai.local_only() || server.local)
+            .filter_map(|(item, out)| match item {
+                Item::Connector(name) => why(*out).map(|why| format!("{name} ({why})")),
+                Item::Family(_) => None,
+            })
+            .collect();
+        (!out.is_empty()).then(|| {
+            format!(
+                "tasks: #{}: these connectors will not start: {}",
+                id.0,
+                out.join(", ")
+            )
+        })
     }
 
     /// Says why a request of chat `id` to its engine does not go (a named
@@ -173,8 +249,7 @@ impl App {
                         id.0
                     ));
                 };
-                return connectors_refusal(id, Some(&kit.name), &kit.loadout)
-                    .map_or_else(|| Ok(Some(LoadoutRef::Named(kit.name.clone()))), Err);
+                return Ok(Some(LoadoutRef::Named(kit.name.clone())));
             }
             Kit::Default | Kit::Saved => {}
         }
@@ -196,26 +271,9 @@ impl App {
                      [[ai.agent_kits]] or pick p: none or another with a; no agent opened",
                     id.0
                 )),
-                Some(kit) => match connectors_refusal(id, Some(name), &kit) {
-                    Some(line) => Err(line),
-                    None => Ok(Some(LoadoutRef::Named(name.clone()))),
-                },
+                Some(_) => Ok(Some(LoadoutRef::Named(name.clone()))),
             },
-            Some(Saved::Ref(LoadoutRef::Inline(l))) => match connectors_refusal(id, None, l) {
-                Some(line) => Err(line),
-                None => Ok(Some(LoadoutRef::Inline(l.clone()))),
-            },
+            Some(Saved::Ref(LoadoutRef::Inline(l))) => Ok(Some(LoadoutRef::Inline(l.clone()))),
         }
     }
-}
-
-/// Why `loadout` of task `id` cannot launch yet: no connector filter exists
-/// (P3), so a loadout that names connectors would start every server.
-fn connectors_refusal(id: TaskId, name: Option<&str>, loadout: &Loadout) -> Option<String> {
-    loadout.connectors.as_ref()?;
-    let whose = name.map_or_else(|| "loadout".to_owned(), |n| format!("loadout {n}"));
-    Some(format!(
-        "tasks: #{}'s {whose} names connectors, which are not applied yet; no agent opened",
-        id.0
-    ))
 }

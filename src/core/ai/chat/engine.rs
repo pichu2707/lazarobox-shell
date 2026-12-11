@@ -69,6 +69,11 @@ pub struct ChatRequest {
     /// reads it, to start just the `local = true` MCP servers; no adapter
     /// does, so the bytes an engine receives do not depend on it.
     pub local_only: bool,
+    /// The connector names the chat's loadout allows (agent-profiles P3):
+    /// `None` narrows nothing. Only the runtime reads it, to start no server
+    /// outside the list; no adapter does. It can only narrow: a name that is
+    /// not a configured, enabled, active server starts nothing.
+    pub connectors: Option<Vec<String>>,
     /// The Windows drive folder the user let this chat write in (openspec
     /// `wsl-drive-access`, D7): set by the app for every turn that offers
     /// tools, from the chat's grant. Only the runtime reads it, for the

@@ -292,6 +292,22 @@ pub fn mcp_refused_local_only(name: &str) -> String {
     )
 }
 
+/// The notice of a server a loadout names that is not in the user's config.
+pub fn mcp_not_configured(name: &str) -> String {
+    format!("{name}: MCP server not started: it is not in your config ([[ai.mcp.servers]])")
+}
+
+/// The notice of a server a loadout names that is turned off in the config.
+pub fn mcp_disabled(name: &str) -> String {
+    format!("{name}: MCP server not started: it is disabled in your config (enabled = false)")
+}
+
+/// The notice of a server a loadout names that its own entries do not enable
+/// for the chat's folder.
+pub fn mcp_not_for_folder(name: &str) -> String {
+    format!("{name}: MCP server not started: it is not enabled for this folder")
+}
+
 /// The exact problem of an unreadable `ai.tools.approval`.
 pub const APPROVAL_PROBLEM: &str = "ai.tools.approval: expected \"ask\" or \"run\"";
 
@@ -831,6 +847,12 @@ impl AiConfig {
         if self.kit(&kit.name).is_none() {
             self.agent_kits.push(kit);
         }
+    }
+
+    /// Replaces the user servers (tests).
+    #[cfg(test)]
+    pub fn set_mcp_servers(&mut self, servers: Vec<McpServer>) {
+        self.mcp_servers = servers;
     }
 
     /// Replaces the kits (tests).

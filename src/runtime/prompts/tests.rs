@@ -252,6 +252,7 @@ fn the_ollama_body_holds_the_block_when_on_and_not_when_off() {
         .text;
         let request = ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,

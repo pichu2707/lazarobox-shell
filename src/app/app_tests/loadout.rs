@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::chat_live::{ask, plain};
-use super::github_grant::{send, tools_app};
+use super::github_grant::{finish, send, tools_app};
 use super::orchestra_send::{orch_app, orchestrated, toggle};
 use super::run_pane::chat;
 use super::tasks::{
@@ -380,10 +380,10 @@ fn orch_coordinator_and_workers_follow_the_loadout_for_read() {
     );
 }
 
-// Review W2: a connector filter does not exist yet (P3): a loadout with
-// connectors does not launch a chat, and the notice says why.
+// P3: a loadout that names connectors launches the chat; what the filter
+// leaves out is told at the launch, and the notice holds no task text.
 #[test]
-fn a_loadout_with_connectors_refuses_the_launch_until_they_are_applied() {
+fn a_loadout_with_connectors_launches_the_chat() {
     for value in [
         json!({"connectors": ["gsc"]}),
         json!({"families": ["read"], "connectors": []}),
@@ -391,18 +391,46 @@ fn a_loadout_with_connectors_refuses_the_launch_until_they_are_applied() {
         let saved = Some(Saved::Ref(caps(value.clone())));
         let mut a = board(task_store("secret-token", saved));
         let effects = choose_chat(&mut a);
-        assert_eq!(a.tab_count(), 1, "{value}: no pane opened");
-        assert!(!opens_a_chat(&effects), "{effects:?}");
-        let notice = a.notice().expect("a notice").to_owned();
-        assert!(
-            notice.contains("#1") && notice.contains("connectors"),
-            "{notice}"
-        );
-        assert!(
-            notice.contains("not applied yet") && !notice.contains("secret-token"),
-            "{notice}"
-        );
+        assert_eq!(a.tab_count(), 2, "{value}: the pane opened");
+        assert!(opens_a_chat(&effects), "{effects:?}");
+        let pane = a.focused();
+        assert!(chat(&a, pane).loadout().is_some(), "{value}");
     }
+}
+
+#[test]
+fn connector_notices_hold_no_task_text() {
+    let toml = "[[ai.mcp.servers]]\nname = \"docs\"\ncommand = \"x\"\n\
+                [[ai.mcp.servers]]\nname = \"off\"\ncommand = \"x\"\nenabled = false\n";
+    let saved = Some(Saved::Ref(caps(
+        json!({"connectors": ["docs", "ghost", "off"]}),
+    )));
+    let mut a = board(task_store("secret-token", saved));
+    servers_in(&mut a, toml);
+    choose_chat(&mut a);
+    let notice = a.notice().expect("a notice").to_owned();
+    assert!(notice.contains("#1"), "{notice}");
+    assert!(
+        notice.contains("ghost") && notice.contains("not configured"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("off") && notice.contains("disabled"),
+        "{notice}"
+    );
+    assert!(!notice.contains("docs"), "docs starts: {notice}");
+    assert!(!notice.contains("secret-token"), "{notice}");
+    // Everything named is there: nothing to say.
+    let saved = Some(Saved::Ref(caps(json!({"connectors": ["docs"]}))));
+    let mut a = board(task_store("a", saved));
+    servers_in(&mut a, toml);
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 2);
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("docs")),
+        "{:?}",
+        a.notice()
+    );
 }
 
 // Review W3: a terminal agent is not narrowed, and the launch says so.
@@ -1219,6 +1247,7 @@ fn view_80x10_no_panic() {
 // ---- P4c: final-review fixes ------------------------------------------------------
 
 use crate::app::loadout::McpCache;
+use crate::core::ai::loadout::ServerFact;
 use crate::core::ai::{loadout::family_names, memory::local::port::LocalReply};
 use crate::core::tasks::launch::TaskGitCmd;
 
@@ -1525,9 +1554,17 @@ fn the_mcp_answer_is_asked_once_per_folder() {
         let path = (!origin.is_empty()).then(|| std::path::Path::new(origin));
         let answer = cache.get(path, || {
             asked.push(origin);
-            origin == "/b"
+            let live = origin == "/b";
+            live.then(|| ServerFact {
+                name: "docs".to_owned(),
+                enabled: true,
+                active: true,
+                local: false,
+            })
+            .into_iter()
+            .collect()
         });
-        assert_eq!(answer, origin == "/b", "{origin}");
+        assert_eq!(answer.len(), usize::from(origin == "/b"), "{origin}");
     }
     assert_eq!(asked, ["/a", "", "/b"]);
 }
@@ -2054,20 +2091,17 @@ fn p_walks_none_saved_and_kits_on_a_task_with_a_loadout() {
     );
 }
 
-// A kit that names connectors is refused until the filter exists (P3), like
-// an inline loadout that names them.
+// A kit that names connectors launches, like an inline loadout that names them.
 #[test]
-fn a_kit_that_names_connectors_refuses_the_launch() {
+fn a_kit_that_names_connectors_launches() {
     let text = "[[ai.agent_kits]]\nname = \"gsc-only\"\nconnectors = [\"gsc\"]\n";
     let mut a = board(task_store("a", Some(named("gsc-only"))));
     kits_in(&mut a, text);
     choose_chat(&mut a);
-    assert_eq!(a.tab_count(), 1);
-    assert!(
-        a.notice()
-            .is_some_and(|n| n.contains("gsc-only") && n.contains("not applied yet")),
-        "{:?}",
-        a.notice()
+    assert_eq!(a.tab_count(), 2);
+    assert_eq!(
+        chat(&a, a.focused()).loadout(),
+        Some(&LoadoutRef::Named("gsc-only".to_owned()))
     );
     // Picked in the picker, the same.
     let mut a = board(task_store("a", None));
@@ -2075,12 +2109,7 @@ fn a_kit_that_names_connectors_refuses_the_launch() {
     super::tasks::at(&mut a, 1_000, key('a'));
     super::tasks::at(&mut a, 2_000, key('p'));
     super::tasks::at(&mut a, 3_000, enter_key());
-    assert_eq!(a.tab_count(), 1);
-    assert!(
-        a.notice().is_some_and(|n| n.contains("not applied yet")),
-        "{:?}",
-        a.notice()
-    );
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
 }
 
 // The kit shown is the kit launched: one that left the config meanwhile
@@ -2458,4 +2487,116 @@ fn the_prompt_shows_every_field_and_context_is_not_saved() {
 
 fn caps_of_one() -> LoadoutRef {
     caps(json!({"families": ["read"], "context": ["a.md"]}))
+}
+
+// ---- P3: the connector filter -----------------------------------------------
+
+fn servers_in(a: &mut App, text: &str) {
+    let parsed = crate::core::config::Config::parse(text).unwrap();
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    a.ai.set_mcp_servers(parsed.ai.mcp_servers().to_vec());
+}
+
+const SERVERS: &str = "[[ai.mcp.servers]]\nname = \"a\"\ncommand = \"x\"\n\
+                       [[ai.mcp.servers]]\nname = \"b\"\ncommand = \"x\"\n\
+                       [[ai.mcp.servers]]\nname = \"off\"\ncommand = \"x\"\nenabled = false\n";
+
+// Design 13: the request carries the names, and only when a loadout names them.
+#[test]
+fn the_request_carries_the_connectors_of_the_loadout() {
+    let mut a = tools_app();
+    let (turn, request) = send(&mut a);
+    assert_eq!(request.connectors, None, "no loadout narrows nothing");
+    finish(&mut a, turn);
+    hold(&mut a, read_only());
+    let (turn, request) = send(&mut a);
+    assert_eq!(request.connectors, None, "a loadout without the field");
+    finish(&mut a, turn);
+    hold(&mut a, caps(json!({"connectors": ["a", "ghost"]})));
+    let (turn, request) = send(&mut a);
+    assert_eq!(
+        request.connectors,
+        Some(vec!["a".to_owned(), "ghost".to_owned()])
+    );
+    finish(&mut a, turn);
+    hold(&mut a, caps(json!({"connectors": []})));
+    let (_, request) = send(&mut a);
+    assert_eq!(
+        request.connectors,
+        Some(Vec::new()),
+        "an empty list starts none"
+    );
+}
+
+// Spec (re-evaluated every turn): a named loadout read again at each send.
+#[test]
+fn a_kit_is_read_again_at_each_turn() {
+    let mut a = tools_app();
+    kits_in(
+        &mut a,
+        "[[ai.agent_kits]]\nname = \"k\"\nconnectors = [\"a\"]\n",
+    );
+    hold(&mut a, LoadoutRef::Named("k".to_owned()));
+    let (turn, request) = send(&mut a);
+    assert_eq!(request.connectors, Some(vec!["a".to_owned()]));
+    finish(&mut a, turn);
+    kits_in(
+        &mut a,
+        "[[ai.agent_kits]]\nname = \"k\"\nconnectors = [\"b\"]\n",
+    );
+    let (_, request) = send(&mut a);
+    assert_eq!(request.connectors, Some(vec!["b".to_owned()]));
+}
+
+// Task 3.2a: the chip counts the servers that start, not the names held.
+#[test]
+fn the_chip_counts_the_servers_that_will_start() {
+    let cases = [
+        (
+            json!({"families": ["read"], "connectors": ["a", "ghost", "off"]}),
+            "ro +1 mcp",
+        ),
+        (
+            json!({"families": ["read"], "connectors": ["a", "b"]}),
+            "ro +2 mcp",
+        ),
+        (json!({"families": ["read"], "connectors": ["ghost"]}), "ro"),
+        (json!({"families": ["read"]}), "ro +mcp"),
+    ];
+    for (value, want) in cases {
+        let mut a = board(task_store("a", Some(Saved::Ref(caps(value.clone())))));
+        servers_in(&mut a, SERVERS);
+        choose_chat(&mut a);
+        let pane = a.focused();
+        probed(&mut a, pane, Verdict::Concrete);
+        assert_eq!(chip_of(&a, pane).as_deref(), Some(want), "{value}");
+    }
+}
+
+// Task 3.3: the view says why a connector is out, from the same result.
+#[test]
+fn view_shows_refusal_reason() {
+    let mut a = tools_app();
+    servers_in(&mut a, SERVERS);
+    hold(&mut a, caps(json!({"connectors": ["a", "ghost", "off"]})));
+    let lines = a.loadout_view_lines(id2());
+    let cells = |item: &str| {
+        let row = lines
+            .iter()
+            .find(|l| l.split_whitespace().next() == Some(item));
+        row.unwrap_or_else(|| panic!("no row for {item}: {lines:?}"))
+            .clone()
+    };
+    assert!(cells("ghost").ends_with("not configured"), "{lines:?}");
+    assert!(cells("off").ends_with("disabled"), "{lines:?}");
+    assert!(cells("b").ends_with("loadout"), "{lines:?}");
+    assert!(
+        cells("a").split_whitespace().eq(["a", "on", "on", "on"]),
+        "{lines:?}"
+    );
+    // Local-only wins over the name.
+    a.ai.set_local_only(true);
+    let lines = a.loadout_view_lines(id2());
+    let row = lines.iter().find(|l| l.starts_with("a ")).expect("a row");
+    assert!(row.ends_with("local-only"), "{row}");
 }

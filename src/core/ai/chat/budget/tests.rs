@@ -288,6 +288,7 @@ fn worker_request(system_chars: usize, prompt_chars: usize, num_ctx: Option<usiz
     use crate::core::ai::tools::registry::FamilySet;
     ChatRequest {
         local_only: false,
+        connectors: None,
         drive_grant: None,
         cache: Default::default(),
         github_read: false,

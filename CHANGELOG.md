@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **A loadout narrows the MCP servers of a chat (#974, P3).** The `connectors` list of a loadout (a task's or a named one) now limits the servers a turn starts: only those that are in the list, configured, enabled and active for the chat's folder (and `local = true` in local-only mode) start, so a loadout never adds a server, and `connectors = []` starts none. It is worked out again at every turn. A name that cannot start is told, never ignored: at launch (`#N: these connectors will not start: ghost (not configured)`), in the chat when its servers start, and in the `l` view row (`not configured`, `disabled`, `rules`, `local-only`). The tile chip's `+N mcp` counts the servers the next turn starts, and the `l` view lists every configured connector. A loadout or kit that names connectors no longer refuses the launch.
+
 ## [1.58.0] - 2026-12-11
 
 ### Added

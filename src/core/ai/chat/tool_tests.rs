@@ -282,6 +282,7 @@ fn the_locality_of_an_engine_comes_from_its_adapter_kind() {
     // model, or a CLI with a local-like one, keeps its engine's locality.
     let request = |engine: &str, model: &str| ChatRequest {
         local_only: false,
+        connectors: None,
         drive_grant: None,
         cache: Default::default(),
         families: crate::core::ai::tools::registry::FamilySet::LEGACY,

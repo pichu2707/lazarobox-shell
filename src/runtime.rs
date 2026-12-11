@@ -4505,6 +4505,7 @@ mod tests {
         let (mut panes, _rx, rec) = fake_panes(None);
         let request = ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,
@@ -5822,6 +5823,7 @@ mod tests {
     fn chat_request() -> ChatRequest {
         ChatRequest {
             local_only: false,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,

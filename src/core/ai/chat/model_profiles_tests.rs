@@ -32,6 +32,7 @@ fn exact(name: &'static str) -> ModelProfile {
 
 fn request(engine: &str, model: &str) -> ChatRequest {
     ChatRequest {
+        connectors: None,
         drive_grant: None,
         local_only: false,
         cache: Default::default(),

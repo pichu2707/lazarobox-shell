@@ -1,7 +1,7 @@
 //! The short texts that show a loadout: the picker's summary and the tile's
 //! chip. Pure, and never holding task text, paths or secrets.
 
-use super::{FAMILIES, Item, Loadout, Menu, Out, effective, family_names};
+use super::{FAMILIES, Item, Loadout, Menu, Out, ServerFact, effective, family_names};
 use crate::core::ai::tools::registry::{Family, FamilySet};
 
 /// What the picker says while a terminal agent is highlighted.
@@ -33,10 +33,11 @@ pub fn summary(loadout: &Loadout) -> String {
 
 /// The chip of a task chat's tile: `ro` or `rw` from the families the next
 /// turn offers (`+pane` when it may drive the other panes), then `+N mcp` for
-/// the connectors the loadout names, or `+mcp` when it names none and a user
-/// server is active; `no loadout` when it holds none. Context files are not
-/// applied until P5, so neither the chip nor the summary names them.
-pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, mcp_active: bool) -> String {
+/// the `servers` the next turn starts (the effective ones, not the names the
+/// loadout holds), or `+mcp` when it names none and a user server is active;
+/// `no loadout` when it holds none. Context files are not applied until P5,
+/// so neither the chip nor the summary names them.
+pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, servers: usize) -> String {
     let Some(loadout) = loadout else {
         return "no loadout".to_owned();
     };
@@ -52,10 +53,10 @@ pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, mcp_active: bool) -> 
         ""
     };
     let mut parts = vec![format!("{mode}{pane}")];
-    match &loadout.connectors {
-        Some(names) if !names.is_empty() => parts.push(format!("+{} mcp", names.len())),
-        None if mcp_active => parts.push("+mcp".to_owned()),
-        _ => {}
+    match (&loadout.connectors, servers) {
+        (_, 0) => {}
+        (Some(_), n) => parts.push(format!("+{n} mcp")),
+        (None, _) => parts.push("+mcp".to_owned()),
     }
     parts.join(" ")
 }
@@ -71,14 +72,19 @@ pub fn fit(text: &str, max: usize) -> String {
 }
 
 /// The lines of the effective-set view: a header, then every tool family and
-/// every named connector with the menu, the loadout and the effective set, and
-/// why an item is out. A connector is only named here: the servers are checked
-/// again when a chat starts.
-pub fn table(menu: FamilySet, local_only: bool, loadout: Option<&Loadout>) -> Vec<String> {
+/// every configured or named connector with the menu, the loadout and the
+/// effective set, and why an item is out. The connector rows come from the
+/// same [`effective`] result the chat's start uses, so they never disagree.
+pub fn table(
+    menu: FamilySet,
+    local_only: bool,
+    loadout: Option<&Loadout>,
+    servers: &[ServerFact],
+) -> Vec<String> {
     let facts = Menu {
         families: menu,
         local_only,
-        servers: &[],
+        servers,
     };
     let set = effective(&facts, loadout);
     let cap = loadout.and_then(|l| l.families);
@@ -100,9 +106,27 @@ pub fn table(menu: FamilySet, local_only: bool, loadout: Option<&Loadout>) -> Ve
         );
         if effective { &mut on_rows } else { &mut off }.push(row);
     }
-    let named = loadout.and_then(|l| l.connectors.as_deref()).unwrap_or(&[]);
-    for name in named {
-        off.push(line(name, "-", "on", "off", CHECKED_AT_START));
+    let named = loadout.and_then(|l| l.connectors.as_deref());
+    for fact in servers {
+        let wanted = named.is_none_or(|names| names.contains(&fact.name));
+        if set.connectors.contains(&fact.name) {
+            on_rows.push(line(&fact.name, "on", flag(wanted), "on", ""));
+            continue;
+        }
+        let why = set.rows.iter().find_map(|(item, out)| match item {
+            Item::Connector(n) if n == &fact.name => Some(*out),
+            _ => None,
+        });
+        // What the config and the folder give, before the loadout.
+        let given = fact.enabled && fact.active && (!local_only || fact.local);
+        let why = why.map_or("", connector_reason);
+        off.push(line(&fact.name, flag(given), flag(wanted), "off", why));
+    }
+    // A name the loadout holds that no server answers to.
+    for (item, out) in &set.rows {
+        if let (Item::Connector(name), Out::Missing) = (item, out) {
+            off.push(line(name, "-", "on", "off", connector_reason(*out)));
+        }
     }
     // Context files are read in P5: until then the row only says so.
     if let Some(files) = loadout.map(|l| l.context.len()).filter(|n| *n > 0) {
@@ -113,6 +137,14 @@ pub fn table(menu: FamilySet, local_only: bool, loadout: Option<&Loadout>) -> Ve
     lines.extend(off);
     lines.extend(on_rows);
     lines
+}
+
+/// Why a connector is out, as a row says it.
+fn connector_reason(out: Out) -> &'static str {
+    match out {
+        Out::Missing => "not configured",
+        other => reason(other),
+    }
 }
 
 /// `lines` as `height` rows show them: all of them when they fit, else the
@@ -131,9 +163,6 @@ pub fn rows(lines: &[String], height: usize) -> Vec<String> {
 
 /// What the context row says until the files are applied (P5).
 pub const CONTEXT_NOT_APPLIED: &str = "not applied yet";
-
-/// What a connector row says: the servers are read again when a chat starts.
-pub const CHECKED_AT_START: &str = "not applied yet; checked again at start";
 
 fn flag(on: bool) -> &'static str {
     if on { "on" } else { "off" }
