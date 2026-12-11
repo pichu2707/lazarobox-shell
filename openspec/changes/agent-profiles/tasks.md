@@ -42,15 +42,15 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## P1: Model, codec, rule (PR 1)
 
-- [ ] 1.1 Create `src/core/ai/loadout.rs` (+ `loadout/{parse,view}.rs`): types only; clippy shows no dead_code.
-- [ ] 1.2 RED `loadout/tests.rs`: `absent_field_narrows_nothing`, `unknown_family_is_unreadable`, `limits_16_connectors_8_paths`, `path_rules_no_dotdot_tilde_abs`, `engine_model_keys_kept_ignored`, `no_secret_or_content_in_encoding`.
-- [ ] 1.3 RED rule: `loadout_names_off_family_out_menu`, `each_excluded_item_one_reason`, `orchestra_clarify_never_capped`, property `effective_subset_menu_and_loadout` (2^10 x 2^10 x local_only), `context_text_never_changes_effective`.
-- [ ] 1.4 GREEN: `Loadout`, `LoadoutRef`, `Saved`, `EffectiveSet`, `Out`, `effective`; `FamilySet::intersect` in `src/core/ai/tools/registry.rs` (test `intersect_is_subset`).
-- [ ] 1.5 RED `core/tasks/store.rs`: `loadout_roundtrip`, `no_loadout_byte_identical`, `unknown_keys_in_loadout_kept`, `unreadable_kept_raw_and_refuses`, `launch_record_loadout_roundtrip`, `pre_p1_task_keys_fixture_keeps_loadout`, `loadout_survives_move_and_rename`.
-- [ ] 1.6 GREEN: `Task.loadout`, `Launch.loadout`, typed key in `TASK_KEYS` (`src/core/tasks/{mod,store}.rs`); `VERSION` stays 1.
-- [ ] 1.7 Rebase step: task-deps also adds `blocked_by` to `TASK_KEYS`; whichever lands second merges both keys (trivial) and re-runs 1.5.
-- [ ] 1.8 Docs: CHANGELOG `[Unreleased]` and a README.md + README.es.md line on the `loadout` task key; state plainly that older versions ignore the loadout and use the full menu.
-- [ ] 1.9 Live check (stub engine): a hand-edited `loadout` survives a board edit and restart.
+- [x] 1.1 Create `src/core/ai/loadout.rs` (+ `loadout/{parse,view}.rs`): types only; clippy shows no dead_code.
+- [x] 1.2 RED `loadout/tests.rs`: `absent_field_narrows_nothing`, `unknown_family_is_unreadable`, `limits_16_connectors_8_paths`, `path_rules_no_dotdot_tilde_abs`, `engine_model_keys_kept_ignored`, `no_secret_or_content_in_encoding`.
+- [x] 1.3 RED rule: `loadout_names_off_family_out_menu`, `each_excluded_item_one_reason`, `orchestra_clarify_never_capped`, property `effective_subset_menu_and_loadout` (2^10 x 2^10 x local_only), `context_text_never_changes_effective`.
+- [x] 1.4 GREEN: `Loadout`, `LoadoutRef`, `Saved`, `EffectiveSet`, `Out`, `effective`; `FamilySet::intersect` in `src/core/ai/tools/registry.rs` (test `intersect_is_subset`).
+- [x] 1.5 RED `core/tasks/store.rs`: `loadout_roundtrip`, `no_loadout_byte_identical`, `unknown_keys_in_loadout_kept`, `unreadable_kept_raw_and_refuses`, `launch_record_loadout_roundtrip`, `pre_p1_task_keys_fixture_keeps_loadout`, `loadout_survives_move_and_rename`.
+- [x] 1.6 GREEN: `Task.loadout`, `Launch.loadout`, typed key in `TASK_KEYS` (`src/core/tasks/{mod,store}.rs`); `VERSION` stays 1.
+- [x] 1.7 Rebase step: task-deps also adds `blocked_by` to `TASK_KEYS`; whichever lands second merges both keys (trivial) and re-runs 1.5. Done when P1 was rebased onto main with task-deps D1: `TASK_KEYS` is `[&str; 13]` and holds both keys; test `blocked_by_and_loadout_are_both_known_keys`.
+- [x] 1.8 Docs: CHANGELOG `[Unreleased]` and a README.md + README.es.md line on the `loadout` task key; state plainly that older versions ignore the loadout and use the full menu.
+- [x] 1.9 Live check (stub engine): a hand-edited `loadout` survives a board edit and restart. (Done on the real binary with an isolated home and a throwaway repo; no engine or agent was needed, the board edits are enough.)
 
 ## P2: Enforcement per turn (PR 2)
 

@@ -1511,6 +1511,8 @@ Limits: when reopening a conversation, the extra tags come out in alphabetical o
 
 ![Task board (Ctrl+Space B): nine agents work side by side in their tiles, an approval picked on the board is answered with y in its chat, and a line is typed to a tile with i](docs/assets/task-board.gif)
 
+**Loadout of a task (a task key, no screen yet).** A task in `.lzr/tasks.json` may carry a `loadout` key that narrows what its chat agent may use: `{"families": ["read", "search"], "connectors": ["gsc"], "context": ["docs/spec.md"], "note": true}`, or a string naming a loadout. The families are `read`, `search`, `write`, `exec`, `git`, `git_write`, `github`, `issue_draft`, `memory` and `pane`; a field left out narrows nothing, and a loadout never adds what the menu or the local-only rule refuses. `{}` is valid and narrows nothing. A value that cannot be read (an unknown family or key, a repeated name, too many names, `null`) is kept as written and the task stays on the board; only `engine` and `model` are tolerated as unknown keys, so a typo such as `family` is never read as "no limits". In this version the key is stored and checked but nothing enforces it yet: **older and current versions ignore the loadout and offer the full menu.** Hand-edit the key at your own risk until the next releases use it.
+
 ### AI usage: `/cost` (alpha)
 
 > **Alpha.** Engines report usage in formats that change: figures may be missing or may not match what the provider bills you, depending on the engine and the account. If you see something odd, open it as an issue on [GitHub](https://github.com/pichu2707/lazarobox-shell/issues) (if you work with an AI agent in this repository, its `report-lazarobox-issue` skill does it for you, with your permission).

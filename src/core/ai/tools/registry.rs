@@ -96,6 +96,16 @@ impl FamilySet {
         FamilySet(self.0 | 1 << family as u16 | extra)
     }
 
+    /// The families in either set.
+    pub const fn union(self, other: FamilySet) -> FamilySet {
+        FamilySet(self.0 | other.0)
+    }
+
+    /// The families in both sets.
+    pub const fn intersect(self, other: FamilySet) -> FamilySet {
+        FamilySet(self.0 & other.0)
+    }
+
     pub const fn contains(self, family: Family) -> bool {
         self.0 & (1 << family as u16) != 0
     }
@@ -490,6 +500,22 @@ mod tests {
         Family::Clarify,
         Family::Memory,
     ];
+
+    // Spec (agent-loadouts, effective set): the meet of two sets is in both.
+    #[test]
+    fn intersect_is_subset() {
+        let a = FamilySet::EMPTY.with(Family::Read).with(Family::Write);
+        let b = FamilySet::EMPTY.with(Family::Write).with(Family::Exec);
+        let both = a.intersect(b);
+        assert!(both.contains(Family::Write));
+        assert!(!both.contains(Family::Read) && !both.contains(Family::Exec));
+        assert_eq!(a.intersect(FamilySet::ALL), a);
+        assert_eq!(a.intersect(FamilySet::EMPTY), FamilySet::EMPTY);
+        for family in EVERY_FAMILY {
+            let meet = FamilySet::ALL.intersect(FamilySet::EMPTY.with(family));
+            assert_eq!(meet.contains(family), FamilySet::ALL.contains(family));
+        }
+    }
 
     // Spec (agent-tools, tool families): one bit per family, so the two git
     // toggles and the rest never alias each other.

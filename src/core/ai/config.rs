@@ -1530,7 +1530,7 @@ fn read_mcp_entry(entry: &Table, path: &str, problems: &mut Vec<String>) -> Opti
     })
 }
 
-fn valid_mcp_name(name: &str) -> bool {
+pub(crate) fn valid_mcp_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MCP_NAME_MAX
         && name
