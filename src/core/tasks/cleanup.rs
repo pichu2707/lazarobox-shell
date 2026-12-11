@@ -136,7 +136,8 @@ impl Reason {
             Self::Live => "an agent is running there",
             Self::Dependents(ids) => {
                 let names: Vec<String> = ids.iter().map(|id| format!("#{}", id.0)).collect();
-                return Cow::Owned(format!("tasks built on it: {}", names.join(", ")));
+                let names = names.join(", ");
+                return Cow::Owned(format!("tasks built on it: {names} (clean those first)"));
             }
         };
         Cow::Borrowed(text)
@@ -499,7 +500,7 @@ mod tests {
         assert_eq!(verdict(&facts), want);
         assert_eq!(
             want.refusal().as_deref(),
-            Some("tasks: not removed: tasks built on it: #7")
+            Some("tasks: not removed: tasks built on it: #7 (clean those first)")
         );
         let two = Facts {
             dependents: vec![TaskId(7), TaskId(9)],
@@ -507,7 +508,7 @@ mod tests {
         };
         assert_eq!(
             verdict(&two).refusal().as_deref(),
-            Some("tasks: not removed: tasks built on it: #7, #9")
+            Some("tasks: not removed: tasks built on it: #7, #9 (clean those first)")
         );
     }
 
@@ -523,7 +524,9 @@ mod tests {
         };
         assert_eq!(
             verdict(&facts).refusal().as_deref(),
-            Some("tasks: not removed: uncommitted changes, tasks built on it: #7")
+            Some(
+                "tasks: not removed: uncommitted changes, tasks built on it: #7 (clean those first)"
+            )
         );
         assert!(verdict(&facts).state().contains("tasks built on it: #7"));
     }

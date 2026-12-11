@@ -1038,6 +1038,7 @@ fn added() -> AppEvent {
         path: "/srv/app-task-3-c".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc123".to_owned(),
+        stacked_on: None,
     })
 }
 
@@ -1229,6 +1230,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
         path: "/srv/app-task-3-c".to_owned(),
         base: "main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     };
     a.update(AppEvent::TaskGit(gone));
     assert_eq!(a.notice(), Some(UNRECORDED));
@@ -1436,6 +1438,7 @@ fn first_launch_creates_worktree_and_tab() {
         path: "/launch-task-2-b".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     };
     let recorded = the_save(&a.update(AppEvent::TaskGit(made)));
     let mut disk = recorded;
@@ -1932,6 +1935,7 @@ fn two_added() -> AppEvent {
         path: "/launch-task-2-b".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     })
 }
 

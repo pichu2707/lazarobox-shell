@@ -1069,6 +1069,7 @@ impl App {
                 path,
                 base,
                 start,
+                stacked_on,
             } => {
                 let board = self.tasks.as_mut().filter(|b| b.seq == *seq);
                 let after = board.and_then(|b| {
@@ -1076,7 +1077,7 @@ impl App {
                     b.after.take()
                 });
                 let (b, p) = (branch.clone(), path.clone());
-                let (base, start) = (base.clone(), start.clone());
+                let (base, start, stacked_on) = (base.clone(), start.clone(), *stacked_on);
                 let has = self.tasks.as_ref().is_some_and(|board| {
                     board
                         .tasks()
@@ -1093,16 +1094,13 @@ impl App {
                 }
                 let task_id = *id;
                 let mut effects = self.save_with(move |store, now| {
-                    // A base that is another task's branch is a stack.
-                    let blocker = (store.tasks.iter())
-                        .find(|t| t.id != task_id && t.branch.as_deref() == Some(base.as_str()))
-                        .filter(|_| stack::is_task_branch(&base))
-                        .map(|t| t.id);
                     let task = store.tasks.iter_mut().find(|t| t.id == task_id);
                     let task = task.ok_or(GONE)?;
                     (task.branch, task.worktree, task.base) = (Some(b), Some(p), Some(base));
                     task.extra.insert("start".to_owned(), Value::String(start));
-                    if let Some(blocker) = blocker {
+                    // The reply says what was asked for, even if the blocker is
+                    // gone by now: ids are never reused.
+                    if let Some(blocker) = stacked_on {
                         let key = stack::STACKED_ON.to_owned();
                         task.extra.insert(key, Value::from(blocker.0));
                     }

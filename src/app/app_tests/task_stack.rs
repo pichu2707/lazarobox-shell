@@ -8,7 +8,7 @@ use super::tasks::{
     selected, settled, store, the_save,
 };
 use super::*;
-use crate::core::ai::memory::local::port::LocalCmd;
+use crate::core::ai::memory::local::port::{LocalCmd, TasksReply};
 use crate::core::tasks::{
     Task, TaskId, TaskState,
     cleanup::{Reason, Verdict as Clearance},
@@ -148,15 +148,27 @@ fn f_when_it_is_not_offered_cancels_like_any_other_key() {
 }
 
 #[test]
-fn a_held_f_never_creates() {
-    let mut a = starting(waiting_store());
-    let first = at(&mut a, 40_000, key('f'));
+fn a_held_or_repeated_f_never_creates() {
+    // The hold of the key that opened the prompt decides nothing, and a hold of
+    // `f` after the press that created acts on no one.
+    let mut a = launchable_with(waiting_store());
+    pick(&mut a, 2);
+    at(&mut a, 5_000, key('s'));
+    let held = at(&mut a, 5_010, key('s'));
+    assert!(
+        git_cmds(&held).is_empty() && prompt(&a).is_some(),
+        "{held:?}"
+    );
+    let first = at(&mut a, 9_000, key('f'));
     assert_eq!(git_cmds(&first).len(), 1, "a new press acts once");
-    let held = at(&mut a, 40_010, key('f'));
-    assert!(git_cmds(&held).is_empty(), "{held:?}");
+    for ms in [9_010, 9_020, 9_030] {
+        let held = at(&mut a, ms, key('f'));
+        assert!(git_cmds(&held).is_empty(), "{held:?}");
+    }
+    assert_eq!(prompt(&a), None);
 }
 
-fn added(base: &str) -> AppEvent {
+fn added(base: &str, stacked_on: Option<u32>) -> AppEvent {
     AppEvent::TaskGit(TaskGitReply::Added {
         seq: 1,
         id: TaskId(2),
@@ -164,6 +176,7 @@ fn added(base: &str) -> AppEvent {
         path: "/w/app-task-2-ui".to_owned(),
         base: base.to_owned(),
         start: "abc".to_owned(),
+        stacked_on: stacked_on.map(TaskId),
     })
 }
 
@@ -171,14 +184,14 @@ fn added(base: &str) -> AppEvent {
 fn a_stacked_creation_records_the_blockers_branch_and_id() {
     let mut a = starting(waiting_store());
     a.update_settled(key('f'));
-    let sent = the_save(&a.update(added("task/1-api")));
+    let sent = the_save(&a.update(added("task/1-api", Some(1))));
     let ui = sent.tasks.iter().find(|t| t.id == TaskId(2)).unwrap();
     assert_eq!(ui.base.as_deref(), Some("task/1-api"));
     assert_eq!(ui.extra.get("stacked_on"), Some(&serde_json::json!(1)));
     // A creation from the repo base records no stack.
     let mut a = starting(waiting_store());
     a.update_settled(key('y'));
-    let sent = the_save(&a.update(added("main")));
+    let sent = the_save(&a.update(added("main", None)));
     let ui = sent.tasks.iter().find(|t| t.id == TaskId(2)).unwrap();
     assert_eq!(ui.base.as_deref(), Some("main"));
     assert!(!ui.extra.contains_key("stacked_on"));
@@ -277,4 +290,47 @@ fn a_pr_merged_into_another_branch_says_which_base_and_moves_nothing() {
         Some("tasks: the PR of #1 was merged into another branch, not main")
     );
     assert!(cleanups(&effects).is_empty(), "no cleanup is offered");
+}
+
+#[test]
+fn stacked_on_comes_from_the_reply_not_from_a_branch_lookup() {
+    // The blocker was deleted between the prompt and the creation: the
+    // creation still records what it was asked for.
+    let mut a = starting(waiting_store());
+    a.update_settled(key('f'));
+    let mut gone = waiting_store();
+    gone.tasks.remove(0);
+    a.update(super::tasks::reply(PaneId::FIRST, TasksReply::Loaded(gone)));
+    let sent = the_save(&a.update(added("task/1-api", Some(1))));
+    let ui = sent.tasks.iter().find(|t| t.id == TaskId(2)).unwrap();
+    assert_eq!(ui.base.as_deref(), Some("task/1-api"));
+    assert_eq!(ui.extra.get("stacked_on"), Some(&serde_json::json!(1)));
+}
+
+#[test]
+fn a_branch_that_happens_to_match_the_base_is_no_stack_unless_the_reply_says() {
+    let mut a = starting(waiting_store());
+    a.update_settled(key('y'));
+    // #1's branch is `task/1-api`, and the reply names it as the base, but the
+    // creation was not stacked.
+    let sent = the_save(&a.update(added("task/1-api", None)));
+    let ui = sent.tasks.iter().find(|t| t.id == TaskId(2)).unwrap();
+    assert!(!ui.extra.contains_key("stacked_on"));
+}
+
+#[test]
+fn a_merge_read_from_the_local_refs_says_so() {
+    // What a merged PR with no base name falls back to: the refs decide, and
+    // the notice says they are as of the last fetch.
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let local = Found::Local {
+        tip: "bbb".to_owned(),
+        start: Some("aaa".to_owned()),
+        ancestor: true,
+    };
+    a.update(merged_reply(seq, local));
+    let line = a.notice().unwrap_or_default().to_owned();
+    assert!(line.contains("moving #1 to done"), "{line}");
+    assert!(line.contains("as of the last fetch"), "{line}");
 }

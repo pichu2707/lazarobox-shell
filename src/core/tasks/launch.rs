@@ -138,6 +138,8 @@ pub enum TaskGitReply {
         path: String,
         base: String,
         start: String,
+        /// The blocker the worktree was stacked on, when it was asked to be.
+        stacked_on: Option<TaskId>,
     },
     Agents {
         found: Vec<String>,

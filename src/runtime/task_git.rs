@@ -43,6 +43,60 @@ const FACTS_OUT: u64 = 4 << 20;
 const STACK_NOT_TASK: &str = "tasks: only a task branch can be built on";
 const STACK_GONE: &str = "tasks: the branch to build on is gone; nothing was created";
 
+const ADOPT_OTHER_BASE: &str =
+    "tasks: that task's worktree already exists on another base; it was not adopted";
+
+/// `base` as a pull request names it: a remote-tracking ref without its
+/// remote (`origin/main` and `upstream/main` are both `main`), a local branch
+/// as it is. Only a remote the repo has, with that branch, is stripped.
+fn local_base(git: &Git, repo: &Path, base: &str) -> String {
+    let remotes = git.run(repo, &["remote"]).unwrap_or_default();
+    let named = |r: &&str| {
+        base.strip_prefix(*r)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let remote = (remotes.lines().map(str::trim))
+        .filter(|r| !r.is_empty())
+        .filter(named)
+        .max_by_key(|r| r.len());
+    let tracking = format!("refs/remotes/{base}");
+    let known = git.run(repo, &["rev-parse", "--verify", "-q", &tracking]);
+    match remote {
+        Some(remote) if known.is_ok() => base[remote.len() + 1..].to_owned(),
+        _ => base.to_owned(),
+    }
+}
+
+/// Whether the worktree of an earlier try is on the base asked for now: its
+/// HEAD has the commit the base was at, and, for a creation from the repo's
+/// base, none of another task's commits. Otherwise adopting it would record a
+/// base it is not on.
+fn adoptable(
+    git: &Git,
+    (repo, path): (&Path, &Path),
+    (branch, start): (&str, &str),
+    stacked: bool,
+) -> Result<(), String> {
+    let other = || ADOPT_OTHER_BASE.to_owned();
+    let head = git.run(path, &["rev-parse", "HEAD"]).map_err(|_| other())?;
+    let within = |tip: &str, of: &str| git.run(repo, &["merge-base", "--is-ancestor", tip, of]);
+    within(start, &head).map_err(|_| other())?;
+    if stacked {
+        return Ok(());
+    }
+    let tips = ["for-each-ref", "--format=%(objectname) %(refname:short)"];
+    let tips = git.run(repo, &[&tips[..], &["refs/heads/task/"]].concat());
+    for line in tips.map_err(|_| other())?.lines() {
+        let Some((tip, name)) = line.split_once(' ') else {
+            continue;
+        };
+        if name != branch && within(tip, &head).is_ok() && within(tip, start).is_err() {
+            return Err(other());
+        }
+    }
+    Ok(())
+}
+
 /// The longest `gh` may take to answer for one branch.
 const GH_LIMIT: Duration = Duration::from_secs(20);
 
@@ -231,8 +285,10 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                 // Every task is checked against the repo's own base, never the
                 // one its record names: the record is a file anyone can edit.
                 let base = derived_base(git, &repo).filter(|b| refname_ok(b));
+                let named = base.as_ref().map(|b| local_base(git, &repo, b));
+                let base = base.as_deref().zip(named.as_deref());
                 let found = (probes.iter())
-                    .map(|p| (p.id, found_for(git, (&repo, base.as_deref()), &mut gh, p)))
+                    .map(|p| (p.id, found_for(git, (&repo, base), &mut gh, p)))
                     .collect();
                 TaskGitReply::Merged { seq, found }
             }
@@ -276,6 +332,7 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                 path,
                 base,
                 start,
+                stacked_on: from.map(|s| s.id),
             },
             Err(reason) => failed(seq, &reason),
         },
@@ -466,18 +523,19 @@ fn finish(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fa
 /// name, nothing is claimed. Read-only; never fetches.
 fn found_for(
     git: &Git,
-    (repo, base): (&Path, Option<&str>),
+    (repo, base): (&Path, Option<(&str, &str)>),
     gh: &mut Option<PathBuf>,
     probe: &Probe,
 ) -> Found {
-    let (Some(args), Some(base)) = (merge::gh_args(&probe.branch), base) else {
+    // The ref git compares with, and the name a pull request gives it.
+    let (Some(args), Some((base, name))) = (merge::gh_args(&probe.branch), base) else {
         return Found::Unread;
     };
     if let Some(bin) = gh.as_deref() {
         let answer = gh_text(bin, repo, &args);
-        match answer.as_deref().map(|t| (t, merge::parse_gh(t, base))) {
-            Some((text, Some(None))) if merge::merged_elsewhere(text, base) => {
-                return Found::Elsewhere(merge::base_name(base).to_owned());
+        match answer.as_deref().map(|t| (t, merge::parse_gh(t, name))) {
+            Some((text, Some(None))) if merge::merged_elsewhere(text, name) => {
+                return Found::Elsewhere(name.to_owned());
             }
             Some((_, Some(pr))) => return Found::Gh(pr),
             _ => *gh = None,
@@ -788,6 +846,7 @@ fn add(
     )?;
     // The worktree of an earlier try (its record failed, or a hook did): adopt.
     if registered(git, &repo, &path, &branch) {
+        adoptable(git, (&repo, &path), (&branch, &start), from.is_some())?;
         return Ok((branch, target, base, start));
     }
     launch::path_free(&path).map_err(|r| r.line().to_owned())?;
@@ -956,7 +1015,7 @@ fn inspect(
     {
         let text = gh_text(&gh, repo, &args);
         facts.merged_heads = text
-            .map(|t| merge::merged_heads(&t, base))
+            .map(|t| merge::merged_heads(&t, &local_base(git, repo, base)))
             .unwrap_or_default();
     }
     facts.running = running_in(&git.proc, path);
@@ -1224,7 +1283,6 @@ pub(crate) mod tests {
         assert_eq!(run(&repo, &["status", "--porcelain"]), "");
     }
 
-    /// Commits `files` (name, text) on the current branch of `repo`.
     #[test]
     fn found_for_uses_derived_base() {
         // #7's work is in `task/5-api` and not in `main`; its record says the
@@ -1277,6 +1335,78 @@ pub(crate) mod tests {
         assert_eq!(found[0].1, Found::Unread);
     }
 
+    #[test]
+    fn a_merged_pr_with_no_base_name_falls_back_to_the_local_refs() {
+        // `gh` answered, but a merge with no base to compare is no answer:
+        // the local refs decide, and the board says it is as of the last fetch.
+        let (dir, repo, start) = merged_rig();
+        for item in [
+            r#"{"number":8,"state":"MERGED"}"#,
+            r#"{"number":8,"state":"MERGED","baseRefName":null}"#,
+            r#"{"number":8,"state":"MERGED","baseRefName":3}"#,
+        ] {
+            let git = fake_gh(dir.path(), &format!("[{item}]"), 0);
+            let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+            assert!(
+                matches!(found[0].1, Found::Local { ancestor: true, .. }),
+                "{item}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_from_another_remote_is_compared_by_its_local_name() {
+        let (dir, repo, start) = merged_rig();
+        run(&repo, &["remote", "add", "upstream", "/nonexistent/none"]);
+        run(&repo, &["update-ref", "refs/remotes/upstream/main", "main"]);
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/upstream/main",
+            ],
+        );
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"main"}]"#;
+        let found = check(
+            &fake_gh(dir.path(), json, 0),
+            &repo,
+            vec![probe("task/7-x", &start)],
+        );
+        let pr = Pr {
+            number: 8,
+            state: PrState::Merged,
+        };
+        assert_eq!(found, vec![(TaskId(7), Found::Gh(Some(pr)))]);
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"task/5-api"}]"#;
+        let found = check(
+            &fake_gh(dir.path(), json, 0),
+            &repo,
+            vec![probe("task/7-x", &start)],
+        );
+        assert_eq!(found[0].1, Found::Elsewhere("main".to_owned()));
+    }
+
+    #[test]
+    fn only_a_remote_the_repo_has_is_stripped_from_a_base() {
+        let (_dir, repo) = rig();
+        run(&repo, &["remote", "add", "upstream", "/nonexistent/none"]);
+        run(&repo, &["update-ref", "refs/remotes/upstream/main", "main"]);
+        run(&repo, &["branch", "feature/x"]);
+        let git = Git::default();
+        for (base, want) in [
+            ("upstream/main", "main"),
+            ("main", "main"),
+            // A local branch whose first part is no remote stays whole.
+            ("feature/x", "feature/x"),
+            // A remote that has no such branch is not stripped either.
+            ("upstream/none", "upstream/none"),
+        ] {
+            assert_eq!(local_base(&git, &repo, base), want, "{base}");
+        }
+    }
+
+    /// Commits `files` (name, text) on the current branch of `repo`.
     fn commit_files(repo: &Path, files: &[(&str, &str)], subject: &str) {
         for (name, text) in files {
             fs::write(repo.join(name), text).unwrap();
@@ -1985,6 +2115,7 @@ pub(crate) mod tests {
             path,
             base,
             start,
+            ..
         } = add(&Git::default(), &repo, "Fix Login")
         else {
             panic!("not added");
@@ -2138,6 +2269,64 @@ pub(crate) mod tests {
             assert!(!used, "{verb}: {log}");
         }
         assert!(log.contains("worktree add"), "{log}");
+    }
+
+    #[test]
+    fn adopting_a_leftover_checks_that_it_is_on_the_requested_base() {
+        // `f` on a leftover made from the repo base: it is not on the blocker.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add(&Git::default(), &repo, "x"),
+            TaskGitReply::Added { .. }
+        ));
+        let got = reason(add_from(&Git::default(), &repo, "x", api()));
+        assert_eq!(got, ADOPT_OTHER_BASE);
+        // `y` on a leftover made from the blocker's branch: it holds its commits.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add_from(&Git::default(), &repo, "x", api()),
+            TaskGitReply::Added { .. }
+        ));
+        let got = reason(add(&Git::default(), &repo, "x"));
+        assert_eq!(got, ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn adopting_a_leftover_of_the_same_kind_still_works() {
+        let (_dir, repo, _) = api_rig();
+        let first = add_from(&Git::default(), &repo, "x", api());
+        assert_eq!(first, add_from(&Git::default(), &repo, "x", api()));
+        let (_dir, repo, _) = api_rig();
+        let first = add(&Git::default(), &repo, "x");
+        assert_eq!(first, add(&Git::default(), &repo, "x"));
+        // Work done in the leftover since keeps it adoptable.
+        let TaskGitReply::Added { path, .. } = &first else {
+            panic!("{first:?}");
+        };
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            Path::new(path),
+            &[&commit[..], &["--allow-empty", "-m", "more"]].concat(),
+        );
+        assert!(matches!(
+            add(&Git::default(), &repo, "x"),
+            TaskGitReply::Added { .. }
+        ));
+    }
+
+    #[test]
+    fn the_added_reply_carries_the_stack_it_was_asked_for() {
+        let (_dir, repo, _) = api_rig();
+        let TaskGitReply::Added { stacked_on, .. } = add_from(&Git::default(), &repo, "x", api())
+        else {
+            panic!("not added");
+        };
+        assert_eq!(stacked_on, Some(TaskId(5)));
+        let (_dir, repo, _) = api_rig();
+        let TaskGitReply::Added { stacked_on, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        assert_eq!(stacked_on, None);
     }
 
     #[test]

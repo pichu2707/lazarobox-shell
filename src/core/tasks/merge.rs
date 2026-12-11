@@ -155,11 +155,6 @@ pub fn gh_args(branch: &str) -> Option<Vec<String>> {
     })
 }
 
-/// A base as a pull request names it: `origin/` is not part of the name.
-pub fn base_name(base: &str) -> &str {
-    base.strip_prefix("origin/").unwrap_or(base)
-}
-
 /// The base a pull request of `item` merged into, when it says.
 fn merged_into(item: &Value) -> Option<&str> {
     let merged = item.get("state").and_then(Value::as_str) == Some("MERGED");
@@ -170,8 +165,11 @@ fn merged_into(item: &Value) -> Option<&str> {
 
 /// The pull request that counts in `gh`'s JSON: the newest one that is merged
 /// or open, else the newest closed. Only `state` says merged, and only a merge
-/// into `base` counts: one into another branch, as a stacked task's into its
-/// blocker's, is not the task's merge. `None` when the text is not the list.
+/// into `base` (a branch name as a pull request gives it, with no remote)
+/// counts: one into another branch, as a stacked task's into its blocker's, is
+/// not the task's merge. `None` when the text is not the list, and when a
+/// merged one does not name its base: that is no answer to trust, and the
+/// caller reads the local refs instead.
 pub fn parse_gh(json: &str, base: &str) -> Option<Option<Pr>> {
     let list: Value = serde_json::from_str(json).ok()?;
     let mut best: Option<Pr> = None;
@@ -183,8 +181,12 @@ pub fn parse_gh(json: &str, base: &str) -> Option<Option<Pr>> {
             "CLOSED" => PrState::Closed,
             _ => return None,
         };
-        if state == PrState::Merged && merged_into(item).map(base_name) != Some(base_name(base)) {
-            continue;
+        if state == PrState::Merged {
+            match merged_into(item) {
+                None => return None,
+                Some(into) if into != base => continue,
+                Some(_) => {}
+            }
         }
         let weight = |p: Pr| (p.state != PrState::Closed, p.number);
         let pr = Pr { number, state };
@@ -201,7 +203,7 @@ pub fn merged_elsewhere(json: &str, base: &str) -> bool {
     let Ok(Value::Array(list)) = serde_json::from_str(json) else {
         return false;
     };
-    let other = |p: &Value| merged_into(p).is_some_and(|b| base_name(b) != base_name(base));
+    let other = |p: &Value| merged_into(p).is_some_and(|b| b != base);
     list.iter().any(other)
 }
 
@@ -224,14 +226,13 @@ pub fn elsewhere_line(found: &[(TaskId, Found)]) -> Option<String> {
 }
 
 /// The head commits of the pull requests merged into `base` in `gh`'s JSON
-/// (`origin/` is not part of a pull request's base name): a branch whose HEAD
+/// (a branch name with no remote, as a pull request names it): a branch whose HEAD
 /// is one of them was squashed or rebased into the base. One merged into
 /// another branch, as a stacked one is, does not count.
 pub fn merged_heads(json: &str, base: &str) -> Vec<String> {
     let Ok(Value::Array(list)) = serde_json::from_str(json) else {
         return Vec::new();
     };
-    let base = base_name(base);
     let text = |p: &Value, key: &str| p.get(key).and_then(Value::as_str).map(str::to_owned);
     let merged = list.iter().filter(|p| {
         text(p, "state").as_deref() == Some("MERGED")
@@ -254,7 +255,6 @@ mod tests {
             {"number":5,"state":"MERGED","headRefOid":"eee"},
             {"number":6,"state":"MERGED","baseRefName":"main"}]"#;
         assert_eq!(merged_heads(json, "main"), ["aaa"]);
-        assert_eq!(merged_heads(json, "origin/main"), ["aaa"]);
         assert_eq!(merged_heads(json, "dev"), ["ddd"]);
         assert!(merged_heads("not json", "main").is_empty());
         assert!(merged_heads(r#"{"state":"MERGED"}"#, "main").is_empty());
@@ -477,12 +477,24 @@ mod tests {
             state: PrState::Merged,
         };
         assert_eq!(parse_gh(into_main, "main"), Some(Some(merged)));
-        // The base is named as the repo gives it, with or without `origin/`.
-        assert_eq!(parse_gh(into_main, "origin/main"), Some(Some(merged)));
-        assert_eq!(parse_gh(STACKED, "origin/main"), Some(None));
-        // A merge into a base the answer does not name is not trusted.
-        let unnamed = r#"[{"number":8,"state":"MERGED"}]"#;
-        assert_eq!(parse_gh(unnamed, "main"), Some(None));
+        // The base is compared as the name the pull request uses, exactly.
+        assert_eq!(parse_gh(into_main, "upstream/main"), Some(None));
+    }
+
+    #[test]
+    fn a_merged_pr_that_does_not_name_its_base_is_not_an_answer() {
+        // Not trusted and not dropped: the text is not the list, so the
+        // caller falls back to the local refs and says so.
+        for item in [
+            r#"{"number":8,"state":"MERGED"}"#,
+            r#"{"number":8,"state":"MERGED","baseRefName":null}"#,
+            r#"{"number":8,"state":"MERGED","baseRefName":5}"#,
+        ] {
+            assert_eq!(parse_gh(&format!("[{item}]"), "main"), None, "{item}");
+        }
+        // An open or closed one never needed it.
+        let open = r#"[{"number":8,"state":"OPEN"}]"#;
+        assert!(matches!(parse_gh(open, "main"), Some(Some(_))));
     }
 
     #[test]
@@ -506,7 +518,6 @@ mod tests {
     #[test]
     fn merged_elsewhere_says_only_a_merge_into_another_base() {
         assert!(merged_elsewhere(STACKED, "main"));
-        assert!(merged_elsewhere(STACKED, "origin/main"));
         let into_main = r#"[{"number":8,"state":"MERGED","baseRefName":"main"}]"#;
         assert!(!merged_elsewhere(into_main, "main"));
         let open = r#"[{"number":8,"state":"OPEN","baseRefName":"task/5-api"}]"#;
