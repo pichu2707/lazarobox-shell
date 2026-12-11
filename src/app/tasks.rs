@@ -629,9 +629,23 @@ impl App {
         // A save in flight goes on without the board; if it fails, these are
         // told then.
         let carried = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
-        for id in carried {
-            if !self.closed_writing.contains(&id) {
-                self.closed_writing.push(id);
+        let board_seq = self.tasks.as_ref().map_or(0, |b| b.seq);
+        if !carried.is_empty() {
+            let at = self
+                .closed_writing
+                .iter()
+                .position(|(s, _)| *s == board_seq);
+            let (_, ids) = match at {
+                Some(at) => &mut self.closed_writing[at],
+                None => {
+                    self.closed_writing.push((board_seq, Vec::new()));
+                    self.closed_writing.last_mut().expect("just pushed")
+                }
+            };
+            for id in carried {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
         self.tasks = None;
@@ -795,12 +809,11 @@ impl App {
             }
         };
         let mut line = line;
-        // The answer of the save the board did not wait for: a save answers
-        // with `seq` 0 (a load carries its board's) and the thread answers in
-        // order, so the first one is that save's. Said when it did not go
-        // through, forgotten when it did.
-        if seq == 0 {
-            let ids = std::mem::take(&mut self.closed_writing);
+        // The answer of the save a closed board did not wait for: it carries
+        // that board's number. Said when it did not go through, forgotten
+        // when it did.
+        if let Some(at) = self.closed_writing.iter().position(|(s, _)| *s == seq) {
+            let (_, ids) = self.closed_writing.remove(at);
             if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
                 let said = result::no_result_line(&ids);
                 line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));

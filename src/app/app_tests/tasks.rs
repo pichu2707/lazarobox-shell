@@ -5007,7 +5007,7 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
     // Facts whose save failed, and a read of another task still out.
     let (mut a, _sent) = facts_out();
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Failed(Failure::Io("disk full".into())),
     ));
@@ -5045,6 +5045,7 @@ fn closing_the_board_while_the_save_with_the_facts_runs_says_nothing() {
 fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
     let said = |reply: TasksReply| {
         let (mut a, _sent) = facts_out();
+        let closed = own(&a);
         a.update_settled(esc());
         assert_eq!(a.notice(), None);
         // The answer of something else (another board's load) names nothing
@@ -5056,7 +5057,7 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
         ));
         let other = a.notice().unwrap_or_default().to_owned();
         assert!(!other.contains("no result"), "{other}");
-        a.update(answer(0, PaneId::FIRST, reply));
+        a.update(answer(closed, PaneId::FIRST, reply));
         a.notice().map(str::to_owned).unwrap_or_default()
     };
     let failed = said(TasksReply::Failed(Failure::Io("disk full".into())));
@@ -5073,9 +5074,10 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
     );
     // A save that went through says nothing of the kind.
     let (mut a, sent) = facts_out();
+    let closed = own(&a);
     a.update_settled(esc());
     a.update(answer(
-        0,
+        closed,
         PaneId::FIRST,
         TasksReply::Saved {
             store: sent,
@@ -5088,15 +5090,40 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
 #[test]
 fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
     let (mut a, _sent) = facts_out();
+    let closed = own(&a);
     a.update_settled(esc());
     // Reopened and closed again while the first save is still out.
     press(&mut a, "B");
     a.update_settled(esc());
     a.update(answer(
-        0,
+        closed,
         PaneId::FIRST,
         TasksReply::Failed(Failure::Io("disk full".into())),
     ));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
+// Board 1 closes with #1 writing; board 2's own failed save names nothing of
+// it, and only the answer of board 1's save names #1.
+#[test]
+fn a_failed_save_of_another_board_does_not_name_the_closed_boards_tasks() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    let seq = load_seq(&press(&mut a, "B"));
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(branched())));
+    assert_ne!(seq, closed);
+    let failed = TasksReply::Failed(Failure::Io("other disk".into()));
+    a.update(answer(seq, PaneId::FIRST, failed));
+    let other = a.notice().unwrap_or_default().to_owned();
+    assert!(other.contains("other disk"), "{other}");
+    assert!(!other.contains("no result"), "{other}");
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(closed, PaneId::FIRST, failed));
     let said = a.notice().unwrap_or_default().to_owned();
     assert!(
         said.ends_with("#1 has no result yet; v then u reads it"),
