@@ -30,7 +30,7 @@ Although it was born optimized for workflows in **Software Development, SEO, CRO
 
 - **⚡ Zero-Latency Performance and Integrity:** Built 100% in Rust using `tokio` for async and `ratatui` + `crossterm` for fast, lightweight TUI rendering.
 - **🎯 Project-Centered Architecture:** Each tab groups a project's terminal panes and chat. Planned: basic dashboards in the shell and data reading, with analytics as the goal.
-- **🤖 Multi-Engine AI:** Chat with the `claude`, `codex` and `gemini` CLIs and, over local HTTP, with `Ollama`, `LM Studio`, `llama.cpp` and `vLLM`. The cloud OpenAI API and `opencode` do not have a chat adapter yet.
+- **🤖 Multi-Engine AI:** Chat with the `claude`, `codex`, `gemini` and `opencode` CLIs and, over local HTTP, with `Ollama`, `LM Studio`, `llama.cpp` and `vLLM`. The cloud OpenAI API does not have a chat adapter yet.
 - **🧩 Extensibility via MCP (Model Context Protocol):** lazarobox uses the MCP servers you configure and exposes its own tools to the CLIs.
 
 ---
@@ -554,7 +554,7 @@ After the task rows (the last two, `orchestrate` and `simple`, are the coordinat
 
 The Ollama model catalog is informational only and may be out of date. Catalog models that are not installed appear as `download required` and cannot be chosen. To use one, download it from the `download from Ollama…` row (see "Downloading models from Ollama") or install it yourself (`ollama pull <model>`), and press `r`. lazarobox only downloads three things, and only when you confirm: GGUF models from Hugging Face (see "Downloading models from Hugging Face"), Ollama models through your own Ollama server (see "Downloading models from Ollama") and, as the only exception to "lazarobox installs nothing", `llama-server` (see "Installing llama-server (the exception)"). No chat conversation ever asks a server to download a model.
 
-These engines are detected: `ollama`, `lmstudio`, `llamacpp` and `vllm` (local servers) and the CLIs `claude`, `codex`, `gemini` and `opencode`. Servers are queried on their usual port (or the one you set in `[ai.servers]`, see below) and CLIs are looked up in the `PATH`. The menu marks as `detected · not in chat yet` the detected engines that do not have a chat adapter yet (today only `opencode`), and does not let you choose them.
+These engines are detected: `ollama`, `lmstudio`, `llamacpp` and `vllm` (local servers) and the CLIs `claude`, `codex`, `gemini` and `opencode`. Servers are queried on their usual port (or the one you set in `[ai.servers]`, see below) and CLIs are looked up in the `PATH`. The menu marks as `detected · not in chat yet` the detected engines that do not have a chat adapter yet (none today), and does not let you choose them.
 
 **Tool marks.** In the Ollama model list, an installed model that declares tool support carries `🔧` next to `✓` (`llama3:8b ✓ 🔧`) when it has 3B parameters or more, and `tools: unreliable` if it is smaller, because small models tend to fail when calling tools. A model without support, with unknown support or of unknown size carries no mark. The mark is informational: it does not prevent choosing the model, and it is also shown with `[ai.tools] enabled = false`. On `TERM=linux` (the Linux console) or with a non-UTF-8 locale, `🔧` is written `tools`. To find out whether a model declares tools, detection sends a `POST /api/show` request per model to your Ollama server on `127.0.0.1` (at most 32 per detection, 4 at a time and 2 seconds in total; the result is remembered by digest while lazarobox is open). Nothing is sent anywhere else, and detection still does not touch `/api/pull`, `/api/delete` or `/api/push`.
 
@@ -822,7 +822,7 @@ compaction = "off"   # "auto" (default) | "off"
 
 Limits of this version:
 
-- `opencode` is detected, but does not have a chat adapter yet. The menu marks it `detected · not in chat yet` and does not let you choose it.
+- `opencode` chats as text only (see "opencode" below); its model list is not read yet, so pick a model by typing its `provider/model` name.
 - Chat with `llama.cpp` (`llama-server`) is tested with recorded responses from a real server; `lmstudio` and `vllm` use the same format (`/v1/chat/completions` with SSE) but have not yet been recorded or tested with a real server. None of the three shows reasoning; `lmstudio` and `vllm` also do not offer tools to the model (those of `llama.cpp` are described in "Tools with llama.cpp").
 - A conversation's extra tags come back in alphabetical order when it is reopened.
 
@@ -1114,6 +1114,17 @@ Every message below says why a CLI cannot be used. None of them changes what the
 | `claude runs without the jail here: <reason>` | claude is allowed to run with only its text-only flags; the reason is any row above. |
 | `<cli> does not know the option <flag>: this <cli> is older than lazarobox needs; update it ... and try again` / `this <cli> is older than lazarobox needs: it rejected an option; ...` | The installed CLI is too old to know an option lazarobox passes. The flag is named only when it is one lazarobox itself passes, also when the CLI reports it with its value (`--model=<name>` names `--model`, never the value); any other word is not repeated. Update the CLI the way it was installed (`claude update`, `npm i -g @anthropic-ai/claude-code`, `brew upgrade`, ...). lazarobox never drops the option: it is part of what keeps the CLI text-only. |
 | `claude <version> is too old for lazarobox (it needs 2.1.259 or newer); update it: claude update, brew upgrade claude-code, or npm i -g @anthropic-ai/claude-code@latest; then refresh from the menu (Ctrl+Space m, then r)` | The detected claude predates `--permission-prompts none` (2.1.259), so its turn is refused before anything starts. Update claude. In the engine list of the menu the row reads `available · update needed: 2.1.259+`. An unreadable version never blocks. |
+
+### opencode
+
+The chat can also talk to the **opencode** CLI (`opencode run`), version 2 only. It uses the login you already have (`opencode auth login`): lazarobox does not ask for or store API keys. It is chosen like any other engine, in the AI menu or in `[ai.tasks.chat]`; the model is a `provider/model` name (for example `ollama/llama3.2:3b`) and `default` leaves the choice to opencode.
+
+- **Version 2 only.** Detection reads `opencode --version`. Any other major version, or an unreadable one, is refused with `opencode <version> is not supported: lazarobox needs opencode 2.x` (tested with 2.2.2); update with `opencode upgrade`, then refresh from the menu.
+- **A private server.** Every turn runs `opencode run --standalone --format json` with the conversation on standard input. Without `--standalone` opencode would hand the turn to its shared background service, which runs outside the jail.
+- **Text only.** opencode starts with a configuration (`OPENCODE_CONFIG_CONTENT`) whose only permission rule denies every action, with project config, auto-update and Claude Code files switched off. Honest limit: opencode's docs do not say that this removes every built-in tool, and it has not been proven yet. If opencode starts a tool anyway, the turn ends with `opencode tried to use a tool`, and the jail is what stops it. lazarobox's own tools are not offered to opencode yet.
+- **The jail.** Like codex and gemini, opencode requires the jail: it may write only in its own data folder (`~/.local/share/opencode`) and a private temporary folder, and nothing else of your `$HOME`. The turn does not read your opencode config, plugins or history: its XDG folders are private and only your `auth.json` login is linked in. Variables such as `OPENCODE_CONFIG`, `OPENCODE_DB` and `OPENCODE_MODELS_URL` from your shell are dropped. Only the default data folder is supported (not a custom `$XDG_DATA_HOME`). The jail does not filter the network: opencode can reach whatever provider your login uses.
+- **Known limit.** On Linux, opencode 2.2.2's private server starts a copy of itself that needs read access to the whole of `/proc` (every process's files), which the jail does not grant. Until that is decided (#345), a real turn ends with `Standalone server exited before reporting readiness`; the adapter is tested with fake CLIs only.
+- **Cloud rules.** opencode counts as a cloud engine: the guard masks secrets before the text leaves and local-only mode refuses it, even if you pointed it at a local model.
 
 ### Search and write tools (`[ai.tools]`)
 
