@@ -4839,6 +4839,148 @@ fn a_done_task_without_a_result_is_not_read_when_the_board_opens_or_over_time() 
     assert_eq!(a.notice(), None, "nothing is said about it either");
 }
 
+// Spec (task-results, no polling): a board that stays open for ten minutes
+// with no key runs no git command and no read of any kind, on any timer.
+#[test]
+fn no_polling() {
+    let mut store = branched();
+    store.tasks[0].state = TaskState::Done;
+    store.tasks[1].state = TaskState::Done;
+    let (mut a, opening) = opened(store);
+    // Opening may check merges once; it reads no facts.
+    assert!(facts_cmds(&opening).is_empty(), "{opening:?}");
+    // Ten minutes in half-second steps; every kind of tick the app has.
+    for ms in (0..600_000).step_by(500) {
+        for tick in [AppEvent::AnimTick, AppEvent::MemoryTick, AppEvent::ProbeTick] {
+            let effects = at(&mut a, ms, tick);
+            assert!(git_cmds(&effects).is_empty(), "at {ms} ms: {effects:?}");
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::TaskGit(_))),
+                "at {ms} ms: {effects:?}"
+            );
+        }
+    }
+    assert_eq!(a.notice(), None);
+    // The read the user asks for is still there to be asked for.
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    assert_eq!(facts_cmds(&effects).len(), 1, "{effects:?}");
+}
+
+/// Every effect of `effects` that is a write to the memory of the project (a
+/// note) rather than to the task file.
+fn note_writes(effects: &[Effect]) -> Vec<&Effect> {
+    effects
+        .iter()
+        .filter(|e| match e {
+            Effect::LocalMemory(cmd) => !matches!(
+                cmd,
+                LocalCmd::TasksSave { .. } | LocalCmd::TasksLoad { .. }
+            ),
+            Effect::ChatNotes { .. } => true,
+            _ => false,
+        })
+        .collect()
+}
+
+// Spec (task-results, not in engram): reading the facts, setting the note and
+// every save of them write to the task file and to nothing else: no note of
+// the project's memory is saved, and no effect but the save of the task file
+// holds the text.
+#[test]
+fn result_text_is_not_in_engram() {
+    let secret = "secret-token";
+    let (mut a, opening) = opened(branched());
+    let mut every = opening;
+    // The facts: a subject and a file that hold the text.
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    let (seq, _) = facts_cmds(&effects).remove(0);
+    every.extend(effects);
+    let facts = ResultFacts {
+        files: vec![format!("src/{secret}.rs")],
+        files_total: 1,
+        commits: vec![format!("rotate {secret}")],
+        commits_total: 1,
+    };
+    let saved = a.update(facts_reply(seq, vec![(1, Some(facts))]));
+    let store = the_save(&saved);
+    every.extend(saved);
+    // The note, typed.
+    a.update_settled(key('e'));
+    typed(&mut a, secret);
+    let effects = a.update_settled(enter());
+    assert!(!saves(&effects).is_empty(), "the note is saved: {effects:?}");
+    every.extend(effects);
+    every.extend(settled(&mut a, store));
+    // The text did reach the task file, so the saves above are real...
+    let in_task_file = every.iter().any(|e| match e {
+        Effect::LocalMemory(LocalCmd::TasksSave { store, .. }) => {
+            format!("{store:?}").contains(secret)
+        }
+        _ => false,
+    });
+    assert!(in_task_file, "the task file holds the result");
+    // ...and nothing else holds it: no note, no other effect.
+    assert!(note_writes(&every).is_empty(), "{:?}", note_writes(&every));
+    for effect in &every {
+        if !matches!(effect, Effect::LocalMemory(LocalCmd::TasksSave { .. })) {
+            assert!(!format!("{effect:?}").contains(secret), "{effect:?}");
+        }
+    }
+}
+
+/// What of `path` comes before its test module.
+fn production_of(path: &str) -> String {
+    let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    let end = ["mod tests", "pub(crate) mod tests"]
+        .iter()
+        .filter_map(|m| text.find(&format!("#[cfg(test)]\n{m}")))
+        .min()
+        .unwrap_or(text.len());
+    text[..end].to_owned()
+}
+
+// Spec (task-results, not in logs): result text is never logged. The program
+// has no logging facility to capture (no log or tracing crate), so the seams
+// of the results are guarded as they stand: no code that writes a line to a
+// stream, no log call, no panic with a message, and no logging crate to call.
+#[test]
+fn result_text_is_not_logged() {
+    let manifest = std::fs::read_to_string(format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")));
+    let manifest = manifest.expect("Cargo.toml");
+    let deps = manifest.split("[dependencies]").nth(1).unwrap_or_default();
+    for logger in ["log ", "log=", "tracing", "env_logger", "slog", "fern", "syslog"] {
+        let held = deps
+            .lines()
+            .take_while(|l| !l.starts_with("[dev-dependencies]"))
+            .any(|l| l.trim_start().starts_with(logger));
+        assert!(
+            !held,
+            "{logger} is a dependency: capture the log in the result tests"
+        );
+    }
+    let banned = [
+        "println!", "print!", "eprintln!", "eprint!", "dbg!", "log::", "tracing::", "panic!",
+        "todo!", "unimplemented!", "assert!", "assert_eq!",
+    ];
+    for path in [
+        "src/core/tasks/result.rs",
+        "src/app/tasks/result.rs",
+        "src/runtime/task_git.rs",
+    ] {
+        let code = production_of(path);
+        for word in banned {
+            let found = code.lines().find(|l| {
+                let code = l.trim_start();
+                !code.starts_with("//") && l.contains(word) && !l.contains("debug_assert")
+            });
+            assert!(found.is_none(), "{path} has {word}: {found:?}");
+        }
+    }
+}
+
 #[test]
 fn a_task_being_cleaned_is_not_read() {
     let (mut a, _) = opened(done_store());
