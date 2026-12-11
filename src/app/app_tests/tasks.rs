@@ -4851,7 +4851,11 @@ fn no_polling() {
     assert!(facts_cmds(&opening).is_empty(), "{opening:?}");
     // Ten minutes in half-second steps; every kind of tick the app has.
     for ms in (0..600_000).step_by(500) {
-        for tick in [AppEvent::AnimTick, AppEvent::MemoryTick, AppEvent::ProbeTick] {
+        for tick in [
+            AppEvent::AnimTick,
+            AppEvent::MemoryTick,
+            AppEvent::ProbeTick,
+        ] {
             let effects = at(&mut a, ms, tick);
             assert!(git_cmds(&effects).is_empty(), "at {ms} ms: {effects:?}");
             assert!(
@@ -4873,10 +4877,9 @@ fn note_writes(effects: &[Effect]) -> Vec<&Effect> {
     effects
         .iter()
         .filter(|e| match e {
-            Effect::LocalMemory(cmd) => !matches!(
-                cmd,
-                LocalCmd::TasksSave { .. } | LocalCmd::TasksLoad { .. }
-            ),
+            Effect::LocalMemory(cmd) => {
+                !matches!(cmd, LocalCmd::TasksSave { .. } | LocalCmd::TasksLoad { .. })
+            }
             Effect::ChatNotes { .. } => true,
             _ => false,
         })
@@ -4910,7 +4913,10 @@ fn result_text_is_not_in_engram() {
     a.update_settled(key('e'));
     typed(&mut a, secret);
     let effects = a.update_settled(enter());
-    assert!(!saves(&effects).is_empty(), "the note is saved: {effects:?}");
+    assert!(
+        !saves(&effects).is_empty(),
+        "the note is saved: {effects:?}"
+    );
     every.extend(effects);
     every.extend(settled(&mut a, store));
     // The text did reach the task file, so the saves above are real...
@@ -4951,7 +4957,15 @@ fn result_text_is_not_logged() {
     let manifest = std::fs::read_to_string(format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")));
     let manifest = manifest.expect("Cargo.toml");
     let deps = manifest.split("[dependencies]").nth(1).unwrap_or_default();
-    for logger in ["log ", "log=", "tracing", "env_logger", "slog", "fern", "syslog"] {
+    for logger in [
+        "log ",
+        "log=",
+        "tracing",
+        "env_logger",
+        "slog",
+        "fern",
+        "syslog",
+    ] {
         let held = deps
             .lines()
             .take_while(|l| !l.starts_with("[dev-dependencies]"))
@@ -4962,8 +4976,18 @@ fn result_text_is_not_logged() {
         );
     }
     let banned = [
-        "println!", "print!", "eprintln!", "eprint!", "dbg!", "log::", "tracing::", "panic!",
-        "todo!", "unimplemented!", "assert!", "assert_eq!",
+        "println!",
+        "print!",
+        "eprintln!",
+        "eprint!",
+        "dbg!",
+        "log::",
+        "tracing::",
+        "panic!",
+        "todo!",
+        "unimplemented!",
+        "assert!",
+        "assert_eq!",
     ];
     for path in [
         "src/core/tasks/result.rs",

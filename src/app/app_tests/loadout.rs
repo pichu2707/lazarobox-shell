@@ -1255,7 +1255,11 @@ fn after_press(c: char, in_picker: bool) -> (Option<String>, Option<String>, boo
     step(&mut a, key(c));
     let b = a.board().expect("the board stays open");
     let prompt = b.prompt(200).map(|p| p.0);
-    (prompt, a.notice().map(str::to_owned), b.loadout_view().is_some())
+    (
+        prompt,
+        a.notice().map(str::to_owned),
+        b.loadout_view().is_some(),
+    )
 }
 
 // Task 4.1 (agent-profiles): the board keys and the picker keys do not collide
@@ -1267,7 +1271,10 @@ fn board_and_picker_keys_are_unique() {
     // "unknown key" line the unbound ones leave.
     let unbound = after_press('p', false);
     assert!(
-        unbound.1.as_deref().is_some_and(|n| n.starts_with("tasks: n new,")),
+        unbound
+            .1
+            .as_deref()
+            .is_some_and(|n| n.starts_with("tasks: n new,")),
         "{unbound:?}"
     );
     assert_eq!(after_press('f', false), unbound, "f is not a board key");
@@ -1283,7 +1290,10 @@ fn board_and_picker_keys_are_unique() {
     // unbound line; the board keys `l`, `b`, `f` fall through to it.
     let unbound = after_press('z', true);
     assert!(
-        unbound.1.as_deref().is_some_and(|n| n.contains("Up/Down choose, p loadout")),
+        unbound
+            .1
+            .as_deref()
+            .is_some_and(|n| n.contains("Up/Down choose, p loadout")),
         "{unbound:?}"
     );
     for c in ['l', 'b', 'f'] {
@@ -1305,7 +1315,10 @@ fn picker_screen(size: (u16, u16)) -> String {
     step(&mut a, key('a'));
     let text = super::tiles::screen(&a, size).join("\n");
     assert!(text.contains("agent for #1"), "{text}");
-    assert!(text.lines().all(|l| l.chars().count() <= usize::from(size.0)));
+    assert!(
+        text.lines()
+            .all(|l| l.chars().count() <= usize::from(size.0))
+    );
     text
 }
 
@@ -2062,7 +2075,10 @@ fn repo_cannot_define_kit() {
     assert!(a.ai.kit("wide").is_none(), "still no kit");
     // The config holds `wide` read-only: the file's wider `wide` is ignored.
     let mut a = board(task_file_with_a_kit());
-    kits_in(&mut a, "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\"]\n");
+    kits_in(
+        &mut a,
+        "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\"]\n",
+    );
     choose_chat(&mut a);
     assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
     let offered = a.narrow(a.focused(), FamilySet::ALL);
