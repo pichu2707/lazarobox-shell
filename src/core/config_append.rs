@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 use toml::Value;
 
 mod approval;
+mod kit;
 pub use approval::edit_approval;
+pub use kit::appended_kit;
 
 use crate::core::{
     ai::{
@@ -53,6 +55,10 @@ pub enum AppendRefusal {
     WouldProblem(String),
     /// The change would leave the text as it is.
     Unchanged,
+    /// An entry of `[[ai.agent_kits]]` already has this name.
+    KitTaken(String),
+    /// The kits read back would not be the old ones and the new one.
+    KitsDiffer,
     /// A check or a step of the write (the secrets writer's refusals).
     File(Refusal),
 }
@@ -86,6 +92,8 @@ impl AppendRefusal {
                 format!("the edit would add a config problem: {problem}; nothing was written")
             }
             Self::Unchanged => "the approval is already that; nothing was written".to_owned(),
+            Self::KitTaken(name) => format!("{FILE} already has a loadout named {name}"),
+            Self::KitsDiffer => format!("{FILE}: the entry would change its loadouts"),
             Self::File(Refusal::TooLarge) => {
                 format!("{FILE}: larger than {} KiB", MAX_BYTES / 1024)
             }
@@ -164,6 +172,21 @@ pub fn appended(old: &str, snippets: &str, names: &[&str]) -> Result<String, App
         return Err(AppendRefusal::Declared((*name).to_owned()));
     }
     let before = Config::parse(old).map_err(|_| AppendRefusal::NotToml(1))?;
+    let new = joined(old, snippets);
+    if new.len() as u64 > MAX_BYTES {
+        return Err(Refusal::TooLarge.into());
+    }
+    let after = Config::parse(&new).map_err(|_| AppendRefusal::WouldBreak)?;
+    if !grew_by(&before, &after, names) {
+        return Err(AppendRefusal::ServersDiffer);
+    }
+    Ok(new)
+}
+
+/// `old` and `snippets` after it, the old bytes a prefix: a newline is added
+/// when they do not end in one, and one empty line before the entries. The
+/// lines added are CRLF when the file's first line break is.
+fn joined(old: &str, snippets: &str) -> String {
     let crlf = old.find('\n').is_some_and(|at| old[..at].ends_with('\r'));
     let eol = if crlf { "\r\n" } else { "\n" };
     let body = old.strip_prefix('\u{feff}').unwrap_or(old);
@@ -181,14 +204,7 @@ pub fn appended(old: &str, snippets: &str, names: &[&str]) -> Result<String, App
     } else {
         snippets.to_owned()
     });
-    if new.len() as u64 > MAX_BYTES {
-        return Err(Refusal::TooLarge.into());
-    }
-    let after = Config::parse(&new).map_err(|_| AppendRefusal::WouldBreak)?;
-    if !grew_by(&before, &after, names) {
-        return Err(AppendRefusal::ServersDiffer);
-    }
-    Ok(new)
+    new
 }
 
 /// Whether an `ai.mcp.servers` entry of `raw` is named `name`, valid or not,

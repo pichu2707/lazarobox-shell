@@ -14,7 +14,7 @@ use crate::core::config::note_unknown_keys;
 
 mod kits;
 mod usage;
-pub use kits::AgentKit;
+pub use kits::{AgentKit, name_problem};
 pub use usage::UsageConfig;
 
 /// The fixed set of AI tasks, in display order.
@@ -824,6 +824,13 @@ impl AiConfig {
     /// user's file only.
     pub fn agent_kits(&self) -> &[AgentKit] {
         &self.agent_kits
+    }
+
+    /// Adds `kit`, unless one has its name.
+    pub fn push_kit(&mut self, kit: AgentKit) {
+        if self.kit(&kit.name).is_none() {
+            self.agent_kits.push(kit);
+        }
     }
 
     /// Replaces the kits (tests).

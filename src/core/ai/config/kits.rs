@@ -19,6 +19,15 @@ pub struct AgentKit {
 const NAME_PROBLEM: &str =
     "expected a name of lowercase letters, digits and - (1 to 24 characters)";
 
+/// Why `name` cannot name a kit, if it cannot.
+pub fn name_problem(name: &str) -> Option<String> {
+    if RESERVED.contains(&name) {
+        return Some(format!("{name} is reserved"));
+    }
+    let fits = valid_mcp_name(name) && valid_name(name);
+    (!fits).then(|| NAME_PROBLEM.to_owned())
+}
+
 /// What each key of an entry must hold, for the notice of one that does not.
 const FIELDS: [(&str, &str); 4] = [
     ("families", "an array of known family names"),
@@ -67,11 +76,13 @@ pub(super) fn read(ai: &Table, problems: &mut Vec<String>) -> Vec<AgentKit> {
 fn read_entry(entry: &Table, path: &str, problems: &mut Vec<String>) -> Option<AgentKit> {
     let before = problems.len();
     let name = match entry.get("name") {
-        Some(Value::String(name)) if RESERVED.contains(&name.as_str()) => {
-            problems.push(format!("{path}.name: {name} is reserved"));
-            None
-        }
-        Some(Value::String(name)) if valid_mcp_name(name) && valid_name(name) => Some(name.clone()),
+        Some(Value::String(name)) => name_problem(name).map_or_else(
+            || Some(name.clone()),
+            |why| {
+                problems.push(format!("{path}.name: {why}"));
+                None
+            },
+        ),
         _ => {
             problems.push(format!("{path}.name: {NAME_PROBLEM}"));
             None

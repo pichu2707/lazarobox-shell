@@ -5,7 +5,8 @@
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
 use crate::core::ai::{
-    loadout::{LoadoutRef, view::NOT_APPLIED},
+    config::{AgentKit, name_problem},
+    loadout::{Loadout, LoadoutRef, Saved, view::NOT_APPLIED},
     sanitize,
 };
 use crate::core::{
@@ -15,14 +16,17 @@ use crate::core::{
         Launch,
         launch::{
             Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, TERMINAL_AGENTS, Term, beside, end_of,
-            launch_notice,
+            fingerprint, launch_notice,
         },
         tail,
     },
 };
 
 pub(super) const LAUNCHING: &str = "tasks: an agent is launching; wait for it";
-const PICK_KEYS: &str = "tasks: Up/Down choose, Enter launches, Esc cancels";
+const PICK_KEYS: &str =
+    "tasks: Up/Down choose, p loadout, s saves it as a kit, Enter launches, Esc cancels";
+const SAVE_KIT_KEYS: &str =
+    "tasks: s saves the task's own caps as a kit: choose the chat row and p: saved first";
 const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
@@ -218,6 +222,7 @@ impl App {
                 self.keep(Mode::Pick(id, Choice { at, ..choice }))
             }
             KeyCode::Char('p') if plain && !held => self.cycle_loadout(id, choice),
+            KeyCode::Char('s') if plain && !held => self.begin_save_as(id, choice),
             KeyCode::Enter if plain && held => self.keep(Mode::Pick(id, choice)),
             KeyCode::Enter if plain => self.choose(id, choice),
             _ => {
@@ -250,6 +255,89 @@ impl App {
             ));
         }
         self.keep(Mode::Pick(id, next))
+    }
+
+    /// `s`: asks for the name to save the task's own caps as a kit, when the
+    /// picker is on the chat row with that loadout; says why not otherwise.
+    fn begin_save_as(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+        let on_saved = choice.at == 0 && matches!(choice.kit, Kit::Default | Kit::Saved);
+        if on_saved && self.own_caps(id).is_some() {
+            return self.keep(Mode::Field(Edit::KitName(id, choice), Field::new(""), true));
+        }
+        self.notice = Some(SAVE_KIT_KEYS.to_owned());
+        self.keep(Mode::Pick(id, choice))
+    }
+
+    /// The caps task `id` holds written inline, as the board has them.
+    fn own_caps(&self, id: TaskId) -> Option<Loadout> {
+        let store = self.tasks.as_ref().and_then(Board::store)?;
+        match store.tasks.iter().find(|t| t.id == id)?.loadout.as_ref()? {
+            Saved::Ref(LoadoutRef::Inline(loadout)) => Some(loadout.clone()),
+            _ => None,
+        }
+    }
+
+    /// The name typed: checked, then the user is asked before the file is
+    /// written. A name that does not fit keeps the field open and says why.
+    pub(super) fn name_kit(
+        &mut self,
+        id: TaskId,
+        choice: Choice,
+        (edit, field): (Edit, Field),
+        name: &str,
+    ) -> Vec<Effect> {
+        let problem = name_problem(name).or_else(|| {
+            self.ai
+                .kit(name)
+                .map(|_| format!("{name} is already a loadout in your config"))
+        });
+        if let Some(why) = problem {
+            self.notice = Some(format!("tasks: loadout name: {why}"));
+            return self.keep(Mode::Field(edit, field, false));
+        }
+        // What is saved is what the picker showed.
+        let task = self.tasks.as_ref().and_then(Board::store);
+        let shown = fingerprint(task.and_then(|s| s.tasks.iter().find(|t| t.id == id)));
+        let Some(loadout) = self.own_caps(id).filter(|_| shown == choice.seen) else {
+            self.notice = Some(format!("tasks: task #{} changed; reopen the picker", id.0));
+            return Vec::new();
+        };
+        let kit = AgentKit {
+            name: name.to_owned(),
+            loadout,
+        };
+        self.keep(Mode::Kit(id, kit))
+    }
+
+    /// Only `y` writes the kit; a held key keeps the question.
+    pub(super) fn on_kit_key(
+        &mut self,
+        id: TaskId,
+        kit: AgentKit,
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Kit(id, kit));
+        }
+        if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
+            self.notice = Some("tasks: loadout not saved; nothing was written".to_owned());
+            return Vec::new();
+        }
+        vec![Effect::SaveKit(kit)]
+    }
+
+    /// The write of a kit ended: the kit joins the config the app holds, so
+    /// the picker offers it at once, or the notice says why it did not.
+    pub(crate) fn on_kit_saved(&mut self, kit: AgentKit, reply: Result<String, String>) {
+        self.dirty = true;
+        self.notice = Some(match reply {
+            Ok(line) => {
+                self.ai.push_kit(kit);
+                line
+            }
+            Err(line) => line,
+        });
     }
 
     /// Whether task `id` holds a loadout, readable or not.

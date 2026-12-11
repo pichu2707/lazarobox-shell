@@ -9,6 +9,7 @@ use super::{agents::DrawnAsk, *};
 use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
+    loadout::view::summary as caps_of,
     memory::local::port::{Failure, LocalCmd, TasksReply},
 };
 use crate::core::keys::encode_paste;
@@ -122,6 +123,9 @@ enum Mode {
     Result(TaskId),
     /// The effective-set view of a chat, read-only: any key closes it.
     Loadout(Vec<String>),
+    /// The confirmation of appending this kit to `[[ai.agent_kits]]` of the
+    /// user's config, for this task's picker.
+    Kit(TaskId, AgentKit),
 }
 
 /// Why the agent of `tile` takes no text, when it does not.
@@ -147,6 +151,9 @@ enum Edit {
     Rename(TaskId),
     /// The note of this task's result.
     Note(TaskId),
+    /// The name of a kit to save the loadout of this task as, with the picker
+    /// choice that showed the loadout.
+    KitName(TaskId, Choice),
 }
 
 /// A launch that waits for its read of the tasks file: its task, its worktree
@@ -376,6 +383,7 @@ impl Board {
                 Edit::Create => ("new task: ".to_owned(), field),
                 Edit::Rename(id) => (format!("rename #{}: ", id.0), field),
                 Edit::Note(id) => (format!("note for #{}: ", id.0), field),
+                Edit::KitName(id, _) => (format!("save the loadout of #{} as: ", id.0), field),
             },
             Mode::Move(id) => {
                 let states = TaskState::ALL.iter().enumerate();
@@ -433,6 +441,14 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Loadout(_) => return Some((LOADOUT_FOOTER.to_owned(), None)),
+            Mode::Kit(_, kit) => {
+                let caps = caps_of(&kit.loadout);
+                let line = format!(
+                    "add loadout {} ({caps}) to [[ai.agent_kits]] of config.toml? y saves, any other key cancels",
+                    kit.name
+                );
+                return Some((line, None));
+            }
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -1114,6 +1130,7 @@ impl App {
             Mode::Early(id, choice) => self.on_early_key(id, choice, key, held),
             Mode::Result(id) => self.on_result_key(id, key, held),
             Mode::Loadout(lines) => self.on_loadout_key(lines, held),
+            Mode::Kit(id, kit) => self.on_kit_key(id, kit, key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -1265,7 +1282,7 @@ impl App {
             Outcome::Cancel => return Vec::new(),
             Outcome::Typing => {
                 // Said once, on the character that crosses the limit.
-                let title = !matches!(edit, Edit::Note(_));
+                let title = !matches!(edit, Edit::Note(_) | Edit::KitName(..));
                 let crossed = title && before <= TITLE_MAX && field.char_count() > TITLE_MAX;
                 self.notice = crossed.then(|| title_line(TitleError::TooLong).to_owned());
                 return self.keep(Mode::Field(edit, field, false));
@@ -1282,6 +1299,7 @@ impl App {
         };
         let rename = match edit {
             Edit::Note(id) => return self.save_note(id, &text),
+            Edit::KitName(id, choice) => return self.name_kit(id, choice, (edit, field), &text),
             Edit::Create => None,
             Edit::Rename(id) => Some(id),
         };
