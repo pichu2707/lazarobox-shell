@@ -9,12 +9,12 @@ Terms: "result" = the `TaskResult` of one task: facts derived from git plus an o
 ## ADDED Requirements
 
 ### Requirement: TaskResult is one pure struct (D3)
-`TaskResult` MUST live in `src/core/tasks/` as plain data with no IO, holding: `branch` (optional), `pr` (optional number), `files_changed` (at most 50 paths, plus the total count), `commit_subjects` (at most 20, newest first, each at most 120 characters, cut with `…`) and `note` (optional). It MUST be stored as `result` in the task record. A task with no result MUST store nothing. The shape MUST NOT hold diffs, file contents, full commit bodies, author names or emails, command output or paths outside the repo.
+`TaskResult` MUST live in `src/core/tasks/` as plain data with no IO, holding: `branch` (optional), `pr` (optional number), `files` (at most 40 paths, each at most 160 characters, plus the total count `files_total`), `commits` (subjects only, at most 20, newest first, each at most 120 characters, plus the total `commits_total`; longer text is cut with `…`), `note` (optional, at most 500 characters), `captured` (wall seconds of the last read; 0 until there is one, and a note never sets it; a read that found nothing still sets it) and the keys this version does not know, which are kept up to 64 KiB serialized (keys, quotes, colons and commas included), in key order; a key that does not fit is dropped and named to the caller, and the app says so with the task id only. A malformed value MUST read as no result and never hide its task. It MUST be stored as `result` in the task record. A task with no result MUST store nothing. The shape MUST NOT hold diffs, file contents, full commit bodies, author names or emails, command output or paths outside the repo.
 
 #### Scenario: Shape and caps [D3 · auto, unit]
 - GIVEN 70 changed files and 30 commits with 300-character subjects
 - WHEN a `TaskResult` is built
-- THEN it holds 50 paths and a total of 70, 20 subjects of at most 120 characters ending in `…`
+- THEN it holds 40 paths and a total of 70, 20 subjects of at most 120 characters ending in `…` and a commit total of 30
 
 #### Scenario: Round trip through the store [D3 · auto, unit]
 - GIVEN a task with a result
@@ -27,7 +27,7 @@ Terms: "result" = the `TaskResult` of one task: facts derived from git plus an o
 - THEN the task has no `result` key
 
 ### Requirement: Facts come from read-only git, off the UI thread (D3)
-The facts MUST be derived only on an explicit key (the result key) or just before a handoff, never by polling, and never while the board is closed. They MUST come from read-only queries on the task's recorded branch and base (log of commit subjects, names of changed files) run in `src/runtime/task_git.rs` off the UI thread. The branch MUST be passed as one argument, never through a shell. The queries MUST NOT fetch, push, check out, write refs, or touch the working tree, and MUST NOT call GitHub; the PR number is read from the task record. A task with no branch, or a branch that no longer exists, MUST show a notice and keep any earlier result unchanged. A failure MUST leave the previous result in place.
+The facts MUST be derived only on an explicit key (the result key) or just before a handoff, never by polling, and never while the board is closed. They MUST come from read-only queries on the task's recorded branch and base (log of commit subjects, names of changed files) run in `src/runtime/task_git.rs` off the UI thread. The range is the commits and files since the commit the task started at when one is recorded, else since the merge base with the recorded base; after a merge commit the first still shows the task's own work. Only the first-parent line of the branch counts and merge commits are not counted, so what a branch took from its base with a merge, and what it holds once it is merged, is never the task's work; the files are those its own commits touched, once each. A range that is empty because the branch is merged reads nothing and the previous facts stay. All the reads of one command end by one deadline (60 s); a read past it is late, as is a git that does not answer a read in time, and a base that cannot be read leaves only the recorded start to stand alone. The branch MUST be passed as one argument, never through a shell. The queries MUST NOT fetch, push, check out, write refs, or touch the working tree, and MUST NOT call GitHub; the PR number is read from the task record. A task with no branch, or a branch that no longer exists, MUST show a notice and keep any earlier result unchanged. A failure MUST leave the previous result in place.
 
 #### Scenario: Facts of a real branch [D3 · auto, integration with tempdir repos]
 - GIVEN a temp repo, a branch with two commits changing `a.rs` and `b.rs`
@@ -65,7 +65,7 @@ The facts MUST be derived only on an explicit key (the result key) or just befor
 - THEN no fact read ran
 
 ### Requirement: Result text is sanitized (D3)
-Every text in a result (subjects, file paths, note) MUST be sanitized before it is stored or shown: control characters, escape sequences, bidirectional overrides and line breaks removed or replaced by a space. A file name holding a newline MUST appear as one path. Result text is inert data: it MUST NOT trigger a tool, command, write or approval, and an instruction-like subject MUST be stored and shown as any other text.
+Every text in a result (subjects, file paths, note) MUST be sanitized before it is stored or shown: control characters, escape sequences, bidirectional overrides and line breaks removed or replaced by a space. A file name holding a newline MUST appear as one path. Characters that draw nothing (variation selectors, tag characters, the invisible fillers and the blank braille) MUST be removed from result text only, never from a task title. Commit subjects, which an agent wrote, MUST also have token-shaped secrets masked; file paths and the branch have a token of a known shape (AWS keys, GitHub, GitLab, Slack, Google, OpenAI-style, Stripe, npm, Hugging Face, PyPI and Shopify tokens, and JWTs) masked wherever it sits in a segment, at a word boundary and before the extension, and are otherwise left as they are. Result text is inert data: it MUST NOT trigger a tool, command, write or approval, and an instruction-like subject MUST be stored and shown as any other text.
 
 #### Scenario: Control characters removed [D3 · auto, unit]
 - GIVEN a subject with an escape sequence that moves the cursor, a bell and a right-to-left override
@@ -83,7 +83,7 @@ Every text in a result (subjects, file paths, note) MUST be sanitized before it 
 - THEN it is plain text and nothing runs
 
 ### Requirement: The user note (D3)
-The user MAY set a note on a task's result from a prompt line (not a tile input line). The note MUST be at most 1,000 characters; the rest is cut and the notice `tasks: result note cut to 1000 characters` shows. It MUST be sanitized, MUST be stored with the result, and an empty note MUST clear it. The note is data, like a task note.
+The user MAY set a note on a task's result from a prompt line (not a tile input line). The note MUST be at most 500 characters; the rest is cut and the notice `tasks: result note cut to 500 characters` shows. It MUST be sanitized, MUST be stored with the result, and an empty note MUST clear it. The note is data, like a task note.
 
 #### Scenario: Set and clear [D3 · auto, app test]
 - GIVEN a selected task
@@ -91,9 +91,9 @@ The user MAY set a note on a task's result from a prompt line (not a tile input 
 - THEN the note is stored, then cleared
 
 #### Scenario: Cap [D3 · auto, unit]
-- GIVEN a note of 1,200 characters
+- GIVEN a note of 600 characters
 - WHEN it is set
-- THEN 1,000 characters are stored and the cut notice shows
+- THEN 500 characters are stored and the cut notice shows
 
 #### Scenario: Note is sanitized [D3 · auto, unit]
 - GIVEN a note with a newline and an escape sequence

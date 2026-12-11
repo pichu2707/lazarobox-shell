@@ -418,6 +418,15 @@ mod tests {
     }
 
     #[test]
+    fn a_title_with_an_emoji_selector_survives_a_save_and_a_load() {
+        let mut store = sample();
+        store.tasks[1].title =
+            "\u{26a0}\u{fe0f} careful \u{2764}\u{fe0f} 1\u{fe0f}\u{20e3}".to_owned();
+        let back = decode(encode(&store).as_bytes()).unwrap();
+        assert_eq!(back.tasks[1].title, store.tasks[1].title);
+    }
+
+    #[test]
     fn version_newer_is_readonly() {
         let newer = br#"{"version":2,"rev":1,"next_id":1,"tasks":[]}"#;
         assert_eq!(decode(newer), Err(ReadOnly::Newer));

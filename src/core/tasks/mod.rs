@@ -10,6 +10,7 @@ pub mod deps;
 pub mod field;
 pub mod launch;
 pub mod merge;
+pub mod result;
 pub mod store;
 pub mod tail;
 pub mod tiles;
@@ -243,6 +244,21 @@ mod tests {
             clean_title("\u{200b}\u{202e} \u{feff}"),
             Err(TitleError::Empty)
         );
+    }
+
+    #[test]
+    fn a_title_keeps_its_emoji_selectors_and_flag_tags() {
+        // U+FE0F makes an emoji; the keycap and the England flag (a tag
+        // sequence) need their invisible parts too.
+        for title in [
+            "\u{26a0}\u{fe0f} careful",
+            "\u{2764}\u{fe0f} love",
+            "1\u{fe0f}\u{20e3} first",
+        ] {
+            assert_eq!(clean_title(title).as_deref(), Ok(title));
+        }
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} flag";
+        assert_eq!(clean_title(england).as_deref(), Ok(england));
     }
 
     #[test]

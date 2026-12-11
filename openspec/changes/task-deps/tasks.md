@@ -66,10 +66,12 @@ Every slice ends with `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, 
 
 ## D3: Results and facts (PR 3, after D2)
 
-- [ ] 3.1 RED `core/tasks/result.rs`: `result_roundtrip_in_extra`, `malformed_result_reads_none_task_visible`, `unknown_keys_kept`, `caps_files_40_160_commits_20_120_note_500`, `totals_kept`, `clean_line_applied`, `subjects_redacted_files_not`, `facts_of_parses_z_names_and_subjects`, `facts_of_caps`. Freeze `TaskResult` fields (#974 reuses them; no change after merge).
-- [ ] 3.2 GREEN `result.rs`: `TaskResult` read/write, `ResultFacts`, `facts_of`.
-- [ ] 3.3 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `facts_start_tip_after_merge_commit`, `facts_base_fallback_no_start`, `facts_caps`, `facts_hostile_branch_runs_nothing`, `facts_bad_refname_none`, `facts_changes_nothing_in_the_repo`.
-- [ ] 3.4 GREEN `TaskGitCmd::Facts`/`TaskGitReply::Facts` in `core/tasks/launch.rs`, `task_git.rs` (read-only, `GIT_ENV`, no fetch).
+D3 went past 400 production lines (about 440), so it is split: D3a is 3.1-3.4 (the value and the read-only git facts, no user-visible change) on `feat/task-deps-d3a`, D3b is 3.5-3.7 (the keys, the capture, the cleanup guard, docs) on `feat/task-deps-d3`, stacked on D3a.
+
+- [x] 3.1 RED `core/tasks/result.rs`: `result_roundtrip_in_extra`, `malformed_result_reads_none_task_visible`, `unknown_keys_kept`, `caps_files_40_160_commits_20_120_note_500`, `totals_kept`, `clean_line_applied`, `subjects_redacted_files_not`, `facts_of_parses_z_names_and_subjects`, `facts_of_caps`. Freeze `TaskResult` fields (#974 reuses them; no change after merge).
+- [x] 3.2 GREEN `result.rs`: `TaskResult` read/write, `ResultFacts`, `facts_of`.
+- [x] 3.3 RED `runtime/task_git.rs` (temp repo, non-`/tmp`): `facts_start_tip_after_merge_commit`, `facts_base_fallback_no_start`, `facts_caps`, `facts_hostile_branch_runs_nothing`, `facts_bad_refname_none`, `facts_changes_nothing_in_the_repo`.
+- [x] 3.4 GREEN `TaskGitCmd::Facts`/`TaskGitReply::Facts` in `core/tasks/launch.rs`, `task_git.rs` (read-only, `GIT_ENV`, no fetch).
 - [ ] 3.5 RED app: `done_with_branch_reads_facts_once_batched`, `facts_reply_saves_keeping_note`, `facts_while_save_running_notice`, `v_shows_counts_only`, `u_reads_again`, `e_edits_note_cap_500`, `no_notice_holds_result_text`, `cleanup_y_still_checking_while_reading` (named race guard: cleanup `y` vs in-flight facts, `reading` covers the task), `cleanup_y_ok_after_facts_reply`.
 - [ ] 3.6 GREEN `Saved`-arm capture, `board.reading`, `Mode::Result`, `Edit::Note`, cleanup guard in `src/app/tasks/cleanup.rs`; `v`/`u`/`e` in `KEYS_LINE`.
 - [ ] 3.7 Docs. Live check: finish a task on a temp repo, `v` shows counts.
