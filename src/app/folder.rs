@@ -246,8 +246,13 @@ impl App {
         if let Ok(probed) = &result {
             // Only added or updated: a probe that could not read the link
             // must not loosen a rule a better one established.
+            // Every repository read for a path is kept, so editing the `.git`
+            // file between probes cannot swap a covered one for another.
             if let Some(repo) = &probed.main_repo {
-                self.main_repos.insert(probed.path.clone(), repo.clone());
+                let known = self.main_repos.entry(probed.path.clone()).or_default();
+                if !known.contains(repo) {
+                    known.push(repo.clone());
+                }
             }
         }
         let busy = self.folder_busy(id);

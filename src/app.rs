@@ -1248,7 +1248,7 @@ pub struct App {
     follow_folders: HashMap<PaneId, PathBuf>,
     /// Probed folders that lie in a linked git worktree, with the main
     /// repository each belongs to (project-engine-policy).
-    main_repos: HashMap<PathBuf, PathBuf>,
+    main_repos: HashMap<PathBuf, Vec<PathBuf>>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder

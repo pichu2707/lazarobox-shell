@@ -319,6 +319,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
         path: "/launch".into(),
         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
         drive: false,
+        main_repo: None,
     };
     a.update(AppEvent::FoldersProbed {
         pane,
@@ -340,6 +341,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
             path: "/launch".into(),
             verdict: crate::core::ai::chat::folder::Verdict::Concrete,
             drive: false,
+            main_repo: None,
         }),
     });
     // Still local only, now by the entry that covers the resolved folder.
@@ -349,6 +351,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
             root: ROOT.to_owned()
         })
     );
+}
 
 // Review W2: a probe that cannot read the link never removes a mapping that
 // was read, so a transient error cannot loosen the rule.
@@ -364,6 +367,24 @@ fn a_later_probe_without_a_mapping_keeps_the_one_already_known() {
         pane,
         purpose: crate::core::ai::chat::folder::Purpose::Open,
         result: Ok(probed("/launch-task-3-x", None)),
+    });
+    assert!(a.chat_rule(pane).required());
+}
+
+// Delta review: editing the `.git` file between probes must not swap a covered
+// repository for an uncovered one; every mapping read stays.
+#[test]
+fn a_new_mapping_never_replaces_the_one_already_known_for_the_same_path() {
+    let mut a = opened_from(
+        "/launch-task-3-x",
+        probed("/launch-task-3-x", Some("/launch")),
+        config(MARKED),
+    );
+    let pane = a.tab().focus;
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose: crate::core::ai::chat::folder::Purpose::Open,
+        result: Ok(probed("/launch-task-3-x", Some("/uncovered"))),
     });
     assert!(a.chat_rule(pane).required());
 }

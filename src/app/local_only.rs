@@ -31,8 +31,10 @@ impl App {
                 project_source(self.ai.projects(), folder).or_else(|| {
                     // A task's worktree is a sibling of its repository: it
                     // takes the rule of the main repository.
-                    let repo = self.main_repos.get(folder)?;
-                    project_source(self.ai.projects(), repo)
+                    let repos = self.main_repos.get(folder)?;
+                    repos
+                        .iter()
+                        .find_map(|repo| project_source(self.ai.projects(), repo))
                 })
             })
         };
