@@ -224,11 +224,12 @@ impl Board {
         }
     }
 
-    /// The tasks whose facts are being read, waiting or being saved: ids, once
-    /// each, in order.
+    /// The tasks whose facts are being read or waiting to be saved: ids, once
+    /// each, in order. The facts of a save that is out are not among them: it
+    /// goes on without the board and any failure of it is told by itself.
     fn unsaved(&self) -> Vec<TaskId> {
         let reads = self.reading.iter().flat_map(|r| r.1.iter().copied());
-        let facts = self.held.iter().chain(&self.writing).map(|f| f.0);
+        let facts = self.held.iter().map(|f| f.0);
         let mut ids: Vec<TaskId> = reads.chain(facts).collect();
         ids.sort_by_key(|id| id.0);
         ids.dedup();

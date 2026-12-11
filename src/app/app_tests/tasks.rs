@@ -4997,6 +4997,15 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
 }
 
 #[test]
+fn closing_the_board_while_the_save_with_the_facts_runs_says_nothing() {
+    // The save is out and goes on without the board: the facts are not lost.
+    let (mut a, _sent) = facts_out();
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
 fn unknown_keys_that_do_not_fit_are_dropped_and_the_notice_has_the_id_only() {
     let mut store = branched();
     let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000), "note": "keep me"});

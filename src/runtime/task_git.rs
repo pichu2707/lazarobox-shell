@@ -559,7 +559,10 @@ fn facts_for(git: &Git, repo: &Path, probe: &Probe, end: Instant) -> FactsOutcom
 /// What every log of a fact read leaves out: signatures, notes, colour, an
 /// external diff, a text filter. Only the first-parent line of the branch is
 /// read and merge commits are not counted, so what a branch took from its base
-/// with a merge is never the task's work.
+/// with a merge is never the task's work. A merged branch is read from the first
+/// parent of the merge commit that took it; a fast-forward merge leaves no such
+/// commit, so its range starts at the recorded start and counts what the base
+/// gained before a rebase (it cannot be told from the base).
 const LOG_FLAGS: [&str; 8] = [
     "--no-color",
     "--no-show-signature",
@@ -579,6 +582,37 @@ fn whole(out: Out, sep: char) -> String {
     }
     let head = out.text.rsplit_once(sep).map(|(head, _)| head);
     head.map_or_else(String::new, |head| format!("{head}{sep}"))
+}
+
+/// Where the base stood just before the merge commit that took `tip` into it
+/// (that commit's first parent), so a branch rebased onto the base and then
+/// merged does not count what the base already had. `None` when no merge
+/// commit did it: a fast-forward leaves no trace of where the branch began.
+fn merge_parent(
+    git: &Git,
+    repo: &Path,
+    (tip, base): (&str, &str),
+    end: Instant,
+) -> Result<Option<String>, FactsOutcome> {
+    let range = format!("{tip}..{base}");
+    let args = ["--first-parent", "--ancestry-path", "--reverse"];
+    let first = facts_ask(
+        git,
+        repo,
+        "rev-list",
+        &[&args[..], &[&range, "--"]].concat(),
+        end,
+    )?
+    .text;
+    // The oldest commit past the tip on the first-parent line of the base.
+    let Some(first) = first.lines().next() else {
+        return Ok(None);
+    };
+    let parent = format!("{first}^");
+    let Ok(parent) = facts_ask(git, repo, "rev-parse", &["--verify", "-q", &parent], end) else {
+        return Ok(None);
+    };
+    Ok((!facts_ancestor(git, repo, (tip, &parent.text), end)?).then_some(parent.text))
 }
 
 fn facts_range(
@@ -611,10 +645,12 @@ fn facts_range(
                 Some(b) if !kept => ancestor(&tip, b)?,
                 _ => false,
             };
-            if kept || merged {
-                s.to_owned()
-            } else {
-                fork.unwrap_or_else(|| s.to_owned())
+            match (kept, merged, base) {
+                (false, true, Some(b)) => {
+                    merge_parent(git, repo, (&tip, b), end)?.unwrap_or_else(|| s.to_owned())
+                }
+                (true, ..) | (_, true, _) => s.to_owned(),
+                _ => fork.unwrap_or_else(|| s.to_owned()),
             }
         }
         (_, Some(fork)) => fork,
@@ -1563,6 +1599,51 @@ pub(crate) mod tests {
         );
     }
 
+    /// `forked_rig`, then `task/7-x` rebased onto `main` and merged into it.
+    fn rebased_and_merged(merge: &[&str]) -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo, start) = forked_rig();
+        git_as_t(&repo, &["rebase", "-q", "main"]);
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &[&["merge", "-q"][..], merge, &["task/7-x"]].concat(),
+        );
+        (dir, repo, start)
+    }
+
+    #[test]
+    fn a_rebased_branch_merged_with_a_merge_commit_counts_only_its_own_work() {
+        let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["w.rs"]);
+        assert_eq!(got.commits, ["w1"]);
+        assert_eq!((got.files_total, got.commits_total), (1, 1));
+    }
+
+    #[test]
+    fn the_merge_commit_is_found_after_the_base_moved_on() {
+        let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
+        commit_files(&repo, &[("later.rs", "1")], "later");
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files, got.commits),
+            (vec!["w.rs".to_owned()], vec!["w1".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_fast_forward_merge_cannot_be_told_from_the_base_so_it_keeps_the_start() {
+        // No merge commit says where the branch began: the commits the base
+        // gained before the rebase count, as documented in the spec.
+        let (_dir, repo, start) = rebased_and_merged(&["--ff-only"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.commits, ["w1", "m1"]);
+    }
+
     #[test]
     fn a_slow_merge_base_is_late_and_a_missing_base_needs_the_start() {
         let (dir, repo, start) = forked_rig();
@@ -1592,7 +1673,11 @@ pub(crate) mod tests {
     fn all_the_reads_of_a_command_share_one_deadline() {
         let (dir, repo, start) = facts_rig();
         let script = dir.path().join("each-takes-300ms");
-        let body = "#!/bin/sh\nsleep 0.3\nexec git \"$@\"\n";
+        let spawned = dir.path().join("spawned");
+        let body = format!(
+            "#!/bin/sh\necho x >> {}\nsleep 0.3\nexec git \"$@\"\n",
+            spawned.display()
+        );
         crate::runtime::test_script::write_executable(&script, body);
         let git = Git {
             prog: script.into_os_string(),
@@ -1608,10 +1693,17 @@ pub(crate) mod tests {
             started.elapsed()
         );
         assert_eq!(got.last().unwrap().1, FactsOutcome::Late, "{got:?}");
+        // One deadline of 700 ms lets git start at 0, 300 and 600 ms and no
+        // later; a deadline for each probe would let each of the four start
+        // its own.
+        let started_calls = fs::read_to_string(&spawned).unwrap().lines().count();
+        assert!(started_calls <= 3, "{started_calls} git calls");
         // A read that is still running at the deadline is cut there, not at
         // the limit of one read.
         let hang = dir.path().join("hangs");
-        crate::runtime::test_script::write_executable(&hang, "#!/bin/sh\nsleep 20\n");
+        let hung = dir.path().join("hung");
+        let body = format!("#!/bin/sh\necho x >> {}\nsleep 20\n", hung.display());
+        crate::runtime::test_script::write_executable(&hang, body);
         let git = Git {
             prog: hang.into_os_string(),
             facts_total: Duration::from_millis(300),
@@ -1620,6 +1712,17 @@ pub(crate) mod tests {
         let started = Instant::now();
         let got = outcomes(&git, &repo, vec![probe("task/7-x", &start)]);
         assert_eq!(got[0].1, FactsOutcome::Late);
+        let one = fs::read_to_string(&hung).unwrap().lines().count();
+        // Probes that come after the deadline are late without spawning git.
+        let probes = (0..3).map(|_| probe("task/7-x", &start)).collect();
+        let got = outcomes(&git, &repo, probes);
+        assert!(got.iter().all(|g| g.1 == FactsOutcome::Late), "{got:?}");
+        let all = fs::read_to_string(&hung).unwrap().lines().count();
+        assert_eq!(
+            all - one,
+            1,
+            "only the first probe of the second command spawned git"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
@@ -1697,10 +1800,13 @@ pub(crate) mod tests {
                 );
             }
         }
-        for call in calls
-            .iter()
-            .filter(|c| ["log", "rev-list"].contains(&verb_of(c).as_str()))
-        {
+        // The call that finds the merge commit of a merged branch looks for
+        // merges, so it is the one read without `--no-merges`.
+        let reads_work = |c: &&Vec<String>| {
+            ["log", "rev-list"].contains(&verb_of(c).as_str())
+                && !c.iter().any(|a| a == "--ancestry-path")
+        };
+        for call in calls.iter().filter(reads_work) {
             for flag in ["--first-parent", "--no-merges"] {
                 assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
             }
