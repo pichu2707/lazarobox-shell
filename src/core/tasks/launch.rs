@@ -11,6 +11,7 @@ use super::{
     TaskId,
     cleanup::{Clean, Done, Verdict},
     merge::Found,
+    result::ResultFacts,
     slug,
 };
 use crate::core::{layout::PaneId, pane::PaneSize, pty::SpawnSpec};
@@ -80,6 +81,12 @@ pub enum TaskGitCmd {
         live: bool,
         remove: bool,
     },
+    /// What these branches changed, read-only, in the repo of `cwd`.
+    Facts {
+        seq: u64,
+        cwd: String,
+        probes: Vec<Probe>,
+    },
 }
 
 /// A task the merge check looks at.
@@ -90,6 +97,16 @@ pub struct Probe {
     /// The ref the branch was made from, and the commit it started at.
     pub base: Option<String>,
     pub start: Option<String>,
+}
+
+/// What reading one branch gave.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FactsOutcome {
+    Read(ResultFacts),
+    /// The branch, the start or the base is not something git can read.
+    Unread,
+    /// Git did not finish in time.
+    Late,
 }
 
 /// What the git thread answers.
@@ -120,6 +137,11 @@ pub enum TaskGitReply {
         verdict: Verdict,
         /// What was removed; `None` for a look, or when the verdict refused.
         done: Option<Done>,
+    },
+    /// What was read of each probed task's branch.
+    Facts {
+        seq: u64,
+        found: Vec<(TaskId, FactsOutcome)>,
     },
     Failed {
         seq: u64,
