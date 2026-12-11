@@ -3070,6 +3070,36 @@ mod tests {
         )
     }
 
+    // Spec (configuration, repo file): kits come from the user's `config.toml`
+    // and no file of the repository the program starts in is read for them.
+    // Drives the real start-up read with the repository as the launch folder.
+    #[test]
+    fn repo_file_not_read() {
+        let kit = "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\", \"write\"]\n";
+        let repo = tempfile::tempdir().unwrap();
+        for file in [
+            "config.toml",
+            "lazarobox.toml",
+            ".lazarobox.toml",
+            ".lazarobox/config.toml",
+            ".config/lazarobox/config.toml",
+            "lazarobox/config.toml",
+        ] {
+            let path = repo.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, kit).unwrap();
+        }
+        let user = "[[ai.agent_kits]]\nname = \"mine\"\n";
+        let got = start_for(&[], Some(user), repo.path());
+        let kits = got.ai.agent_kits();
+        let names: Vec<&str> = kits.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["mine"]);
+        assert!(got.ai.kit("wide").is_none());
+        // With no user file at all there is no kit either.
+        let got = start_for(&[], None, repo.path());
+        assert!(got.ai.agent_kits().is_empty());
+    }
+
     fn start_with_file(text: &str) -> (Startup, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
