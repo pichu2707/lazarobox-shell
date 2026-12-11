@@ -1121,6 +1121,7 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     match github::consent(&scope, gh, &planned.slug) {
                         github::Consent::Free => {}
                         github::Consent::Declined => declined = Some(github::DECLINED),
+                        github::Consent::Refused(why) => checked = Err(why.into()),
                         github::Consent::Ask(question, yes, no) => {
                             ask = Some(*question);
                             github_keys = Some((yes, no));
@@ -1283,8 +1284,12 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                     // parallel call asked before it: the key is read again.
                     let mut decision = decision;
                     if let Some((yes, no)) = github_keys {
+                        let recheck = github::recheck_foreign(&scope, &yes, &no);
                         let mut allowed = files::lock_set(&scope.allowed);
                         match decision {
+                            Decision::Sent if recheck.is_some() => {
+                                decision = Decision::Denied(recheck.unwrap_or(github::DECLINED));
+                            }
                             Decision::Sent if allowed.contains(&no) => {
                                 decision = Decision::Denied(github::DECLINED);
                             }

@@ -141,30 +141,83 @@ pub(super) enum Consent {
     Ask(Box<ApprovalAsk>, String, String),
     /// The user declined this repository earlier in the turn.
     Declined,
+    /// Refused before asking, with a fixed reason the row shows.
+    Refused(&'static str),
 }
 
+/// The most project owners other than the one of `origin` that may be asked
+/// in one turn.
+const FOREIGN_OWNERS_MAX: usize = 3;
+/// What a call answers once the turn asked for [`FOREIGN_OWNERS_MAX`] owners.
+const TOO_MANY_OWNERS: &str = "too many project owners asked this turn";
+const FOREIGN_YES: &str = "github-owner:";
+const FOREIGN_NO: &str = "github-owner-denied:";
+const FOREIGN_ASKED: &str = "github-owner-asked:";
+/// What the ask says when the owner is not the one of `origin`.
+const FOREIGN_NOTE: &str = "(not this repo's owner)";
+
 /// Cloud consent, once per repository and turn: `github:<slug>` is an
-/// accepted one, `github-denied:<slug>` a declined one.
+/// accepted one, `github-denied:<slug>` a declined one. A project read of an
+/// owner other than the one of `origin` asks on every engine, local included,
+/// once per owner (`github-owner:<owner>`); one decline ends every such ask
+/// of the turn, and at most [`FOREIGN_OWNERS_MAX`] owners are asked.
 pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent {
+    let owner = call.project_owner(slug);
+    // GitHub logins are case-insensitive: keys and checks use the lowercase.
+    let login = owner.map(|o| o.as_str().to_ascii_lowercase());
+    let foreign = login.as_deref().is_some_and(|login| {
+        !slug
+            .owner()
+            .is_some_and(|o| o.as_str().eq_ignore_ascii_case(login))
+    });
     // An Ollama `*-cloud` model counts as cloud here, and says so.
-    let ollama_cloud = scope.locality != Locality::Cloud;
-    if scope.locality != Locality::Cloud && !scope.ollama_cloud {
+    let ollama_cloud = scope.locality != Locality::Cloud && scope.ollama_cloud;
+    if !foreign && scope.locality != Locality::Cloud && !scope.ollama_cloud {
         return Consent::Free;
     }
-    let (yes, no) = (format!("github:{slug}"), format!("github-denied:{slug}"));
+    // A project read is keyed by its owner: it names no repository.
+    let target = login.clone().unwrap_or_else(|| slug.to_string());
+    let (yes, no) = match (&login, foreign) {
+        (Some(login), true) => (
+            format!("{FOREIGN_YES}{login}"),
+            format!("{FOREIGN_NO}{login}"),
+        ),
+        _ => (
+            format!("github:{target}"),
+            format!("github-denied:{target}"),
+        ),
+    };
+    let asked = format!("{FOREIGN_ASKED}{target}");
     {
-        let allowed = lock_set(&scope.allowed);
-        if allowed.contains(&no) {
+        let mut allowed = lock_set(&scope.allowed);
+        if allowed.contains(&no) || (foreign && allowed.iter().any(|k| k.starts_with(FOREIGN_NO))) {
             return Consent::Declined;
         }
         if allowed.contains(&yes) {
             return Consent::Free;
         }
+        if foreign {
+            // The ask is reserved now, so parallel calls count it before it
+            // is answered.
+            let reserved = allowed
+                .iter()
+                .filter(|k| k.starts_with(FOREIGN_ASKED))
+                .count();
+            if !allowed.contains(&asked) && reserved >= FOREIGN_OWNERS_MAX {
+                return Consent::Refused(TOO_MANY_OWNERS);
+            }
+            allowed.insert(asked);
+        }
     }
+    let shown = match (&owner, foreign) {
+        (Some(owner), true) => format!("{owner} {FOREIGN_NOTE}"),
+        (Some(owner), false) => owner.to_string(),
+        _ => slug.to_string(),
+    };
     match ask_for(&Call::Github(*call), Locality::Cloud) {
         Some(ApprovalAsk::GithubRead { what, .. }) => Consent::Ask(
             Box::new(ApprovalAsk::GithubRead {
-                repo: slug.to_string(),
+                repo: shown,
                 what,
                 ollama_cloud,
             }),
@@ -173,6 +226,24 @@ pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent 
         ),
         _ => Consent::Free,
     }
+}
+
+/// The answer to a foreign-owner ask, read again when it comes: a decline of
+/// any owner stops the asks still open, and no more than
+/// [`FOREIGN_OWNERS_MAX`] owners are ever accepted.
+pub(super) fn recheck_foreign(scope: &TurnScope, yes: &str, no: &str) -> Option<&'static str> {
+    if !yes.starts_with(FOREIGN_YES) {
+        return None;
+    }
+    let allowed = lock_set(&scope.allowed);
+    if allowed.contains(no) || allowed.iter().any(|k| k.starts_with(FOREIGN_NO)) {
+        return Some(DECLINED);
+    }
+    let accepted = allowed
+        .iter()
+        .filter(|k| k.starts_with(FOREIGN_YES))
+        .count();
+    (!allowed.contains(yes) && accepted >= FOREIGN_OWNERS_MAX).then_some(TOO_MANY_OWNERS)
 }
 
 /// The environment of `gh`: the inherited one without what could point it at
@@ -240,13 +311,19 @@ async fn gh(
     planned: &Planned,
     argv: Vec<String>,
     timeout: Duration,
+    pin_host: bool,
 ) -> std::io::Result<Split> {
     let path = host.gh.path();
+    let mut env = gh_env(std::env::vars_os(), &path);
+    // `project` takes no `--repo` to carry the host, so it is pinned here.
+    if pin_host {
+        env.push(("GH_HOST".into(), "github.com".into()));
+    }
     let run = Run {
         program: planned.program.clone(),
         argv: argv.into_iter().map(OsString::from).collect(),
         cwd: PathBuf::from("/"),
-        env: gh_env(std::env::vars_os(), &path),
+        env,
         timeout,
     };
     spawn_capped(run, STDOUT_CAP).await
@@ -266,6 +343,7 @@ async fn fork_note(host: &ToolHost, planned: &Planned) -> String {
         planned,
         pure::fork_argv(&planned.slug),
         host.gh.probe_bound,
+        false,
     )
     .await
     else {
@@ -437,7 +515,7 @@ fn failure(split: &Split, call: &GhCall, slug: &Slug) -> Option<(String, Option<
     let stderr = String::from_utf8_lossy(&split.stderr);
     let number = match *call {
         GhCall::IssueView { number, .. } | GhCall::PrView { number } => Some(number),
-        GhCall::IssueList { .. } => None,
+        GhCall::IssueList { .. } | GhCall::ProjectList { .. } => None,
     };
     let mut notice = None;
     let sentence = if ended.timed_out {
@@ -496,12 +574,22 @@ pub(super) async fn run(
     }
     // From the next call on, the conversation's file reads ask on `*-cloud`.
     scope.github_read.store(true, Ordering::Relaxed);
-    let note = fork_note(host, &planned).await;
+    // A project read names no repository: there is no fork to note.
+    let note = match call {
+        GhCall::ProjectList { .. } => String::new(),
+        _ => fork_note(host, &planned).await,
+    };
+    let argv = pure::argv(call, &planned.slug);
+    // An empty vector is a call that could not be built: nothing runs.
+    if argv.is_empty() {
+        return ended(ToolStatus::Error, START_FAILED.to_owned(), START_FAILED);
+    }
     let split = match gh(
         host,
         &planned,
-        pure::argv(call, &planned.slug),
+        argv,
         host.gh.bound,
+        matches!(call, GhCall::ProjectList { .. }),
     )
     .await
     {

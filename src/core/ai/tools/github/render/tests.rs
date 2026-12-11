@@ -710,3 +710,64 @@ fn a_pr_card_lists_its_labels() {
         assert!(fixture.contains("\"labels\""), "the fixture carries labels");
     }
 }
+
+const PROJECTS: &str = r#"{"projects":[
+ {"number":3,"title":"Roadmap","shortDescription":"What ships next","closed":false,"public":true},
+ {"number":1,"title":"Old\nboard <!-- hidden -->","shortDescription":"","closed":true}
+],"totalCount":2}"#;
+
+#[test]
+fn the_project_list_shows_number_title_state_and_description_in_the_wrapper() {
+    let call = GhCall::ProjectList {
+        owner: crate::core::ai::tools::github::Owner::new("acme"),
+    };
+    let out = shown(call, PROJECTS);
+    assert!(
+        out.text
+            .contains("GitHub projects of acme, 2 shown:\n#3 [open] Roadmap: What ships next\n#1 [closed] Old board\n"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.ends_with(DATA_NOTE));
+    assert_eq!(out.summary, "2 projects");
+}
+
+#[test]
+fn a_project_list_without_an_owner_names_the_origin_owner_and_flags_more() {
+    let many: Vec<Value> = (1..=32)
+        .map(|n| json!({"number": n, "title": format!("p{n}"), "closed": false}))
+        .collect();
+    let json = json!({"projects": many, "totalCount": 32}).to_string();
+    let out = shown(GhCall::ProjectList { owner: None }, &json);
+    assert!(
+        out.text.contains("GitHub projects of o, 30 shown:\n"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text
+            .contains("[more projects exist beyond the limit of 30]")
+    );
+    assert_eq!(out.summary, "30 projects, more exist");
+}
+
+#[test]
+fn a_project_list_of_another_shape_is_unreadable() {
+    let call = GhCall::ProjectList { owner: None };
+    assert_eq!(render(NONCE, &call, &slug(), "", "[]"), Err(Unreadable));
+    assert_eq!(render(NONCE, &call, &slug(), "", "nope"), Err(Unreadable));
+}
+
+#[test]
+fn a_project_list_object_without_projects_is_unreadable_not_zero_shown() {
+    let call = GhCall::ProjectList { owner: None };
+    for json in ["{}", r#"{"totalCount":0}"#, r#"{"projects":"x"}"#] {
+        assert_eq!(
+            render(NONCE, &call, &slug(), "", json),
+            Err(Unreadable),
+            "{json}"
+        );
+    }
+    let empty = render(NONCE, &call, &slug(), "", r#"{"projects":[]}"#).unwrap();
+    assert!(empty.text.contains("0 shown"));
+}

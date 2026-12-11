@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-use super::{GhCall, Slug};
+use super::{GhCall, PROJECT_LIST_MAX, Slug};
 use crate::core::ai::{
     memory::redact::redact,
     sanitize::clean,
@@ -228,6 +228,45 @@ pub fn render(
             } else {
                 format!("issue #{number}, {} comments", all.len())
             }
+        }
+        GhCall::ProjectList { owner } => {
+            let all = parse(json, false)?;
+            if !all["projects"].is_array() {
+                return Err(Unreadable);
+            }
+            let all = list(&all, "projects");
+            let shown = all.len().min(PROJECT_LIST_MAX);
+            let who = owner.map_or_else(
+                || slug.owner().map(|o| o.to_string()).unwrap_or_default(),
+                |o| o.to_string(),
+            );
+            writeln!(out, "GitHub projects of {who}, {shown} shown:").ok();
+            for item in &all[..shown] {
+                let state = if item["closed"].as_bool().unwrap_or(false) {
+                    "closed"
+                } else {
+                    "open"
+                };
+                let (title, about) = (
+                    t.line(&text(item, "title")),
+                    t.line(&text(item, "shortDescription")),
+                );
+                let about = if about.is_empty() {
+                    about
+                } else {
+                    format!(": {about}")
+                };
+                writeln!(out, "#{} [{state}] {title}{about}", num(item, "number")).ok();
+            }
+            let more = all.len() > shown;
+            if more {
+                writeln!(
+                    out,
+                    "[more projects exist beyond the limit of {PROJECT_LIST_MAX}]"
+                )
+                .ok();
+            }
+            format!("{shown} projects{}", if more { ", more exist" } else { "" })
         }
         GhCall::PrView { number } => {
             let item = parse(json, false)?;

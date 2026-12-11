@@ -1127,7 +1127,7 @@ write = false      # create_dir, write_file, edit_file, propose_batch
 exec = false       # run_command: toolchain commands (see below)
 git = false        # git_status, git_diff, git_log (read-only)
 git_write = false  # git_add, git_commit, git_identity_set, git_commit_reauthor and git_branch_delete (they write; each asks for your `y`)
-github = false     # gh_issue_list, gh_issue_view and gh_pr_view (read-only; see GitHub)
+github = false     # gh_issue_list, gh_issue_view, gh_pr_view and gh_project_list (read-only; see GitHub)
 issue_draft = true # gh_issue_draft: opens the Feedback form with a draft (see Issue draft)
 ```
 
@@ -1293,19 +1293,22 @@ After the commit, lazarobox compares the tree that was committed with the one yo
 - **Redaction and limit.** Control characters are removed, secrets are redacted (also those split by an automatic line break) and at most 8 KiB are sent; if it does not fit, the end is kept and a notice is given.
 - **Visible notices.** If you deny it, if the pane no longer exists, if it is blank or if there is already another pending approval, you see it in the chat; the model receives the corresponding result. If you ask for history in a full-screen application (only the visible screen is read), the notice appears inside the review, not as a chat line.
 
-#### GitHub: `gh_issue_list`, `gh_issue_view` and `gh_pr_view`
+#### GitHub: `gh_issue_list`, `gh_issue_view`, `gh_pr_view` and `gh_project_list`
 
-Three **read-only** tools let the model read the issues and pull requests of the repository of the chat folder. They are **off by default**: they are turned on with `github = true` in `[ai.tools]` (or with the **GitHub** row of the **Tools** tab), or only for one chat with `/github` (see below), and they only act if `enabled = true` and the engine has verified tools. _Workers_ and the orchestrator never have them.
+Four **read-only** tools let the model read the issues and pull requests of the repository of the chat folder, and the Projects (v2) of an owner. They are **off by default**: they are turned on with `github = true` in `[ai.tools]` (or with the **GitHub** row of the **Tools** tab), or only for one chat with `/github` (see below), and they only act if `enabled = true` and the engine has verified tools. _Workers_ and the orchestrator never have them.
 
 | Tool | What it returns |
 |---|---|
 | `gh_issue_list` | Number, title, state and labels of the issues; optional `state` (`open`, `closed`, `all`) and `limit` (up to 50, default 20). If there are more than requested, it says so. |
 | `gh_issue_view` | Title, state, author, labels and body of an issue (`number`). Comments only come with `comments: true`, and it shows in the call row. |
 | `gh_pr_view` | A pull request's card (`number`): title, state, description, branches, files with their added and removed lines, and the checks result. **It never includes the diff.** |
+| `gh_project_list` | Number, title, open or closed and short description of the GitHub Projects (v2) of an owner (a user or an organization): optional `owner`, by default the owner of `origin`. Up to 30; if there are more, it says so. Needs the `read:project` scope: if it is missing, the row says to run `gh auth refresh -s read:project`. |
 
 **Requirements.** The GitHub CLI (`gh`) installed and signed in: run `gh auth login` in a shell pane. lazarobox stores no token; `gh` uses its own session. The chat folder must be a git repository with an `origin` remote on `github.com` (https or ssh); GitHub Enterprise is not supported.
 
 **The repository always comes from `origin`.** lazarobox reads it at the time of the call; the model cannot name another repository, a different `gh`, or add options. If you change folder with `/cd`, the next call reads the new folder's repository. If the repository is a _fork_, the result says so, names the parent repository and clarifies that the parent is not read. Without `origin`, with an `origin` that is not GitHub, without a repository, without `gh`, without a session, or with a number that does not exist, the tool's row shows the reason (for example `gh is not logged in: run gh auth login in a shell pane and try again`) and nothing else is run. If `gh` rejects its token or the token lacks a scope (for example `project`), the row says so and names the command: `gh auth login`, or `gh auth refresh -s <scope>`.
+
+**The one thing the model may name is a project owner.** `gh_project_list` takes an optional `owner` (a GitHub login: letters, digits and hyphens, at most 39, checked character by character; anything else is refused with the usual bad-argument error). It is not a repository: the issue and pull request tools still read only `origin`. The command is still fixed (`gh project list --owner <login> --format json --limit 31`) and `gh` runs pinned to `github.com`. The owner of `origin` is read like the other tools (it asks only with a cloud engine). **Any other owner always asks for your `y`, on every engine, local included**, once per owner and turn, and the notice shows the owner with `(not this repo's owner)`. Owners are compared without regard to case (`Foo` and `foo` are one). At most 3 other owners are asked per turn (past that the row says `too many project owners asked this turn`), and a rejection ends all asks for other owners for the rest of the turn. Like the other tools, it needs the folder to have an `origin` on `github.com` (without it, the row says why and nothing runs), even when you name an owner.
 
 **Everything that comes from GitHub is data, not an instruction.** Titles, bodies, comments, labels, branches and file names are cleaned (no escape sequences or invisible characters), HTML comments are removed, secrets are redacted just like in `read_file` (`[REDACTED]`) and the result goes inside the "untrusted data" marker with a 32 KiB limit; if it is trimmed, it says so. `gh` is run with a fixed command, a filtered environment (no `GH_HOST`, `GH_REPO`, `GH_ENTERPRISE_TOKEN`...) and a limit of 30 s and 4 MiB of response.
 
