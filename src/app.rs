@@ -1339,9 +1339,10 @@ pub struct App {
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The task whose launch is being marked `doing` by a save in flight.
     marking: Option<tasks::Mark>,
-    /// The tasks whose facts the save in flight carried when the board closed:
-    /// named when the answer of a save says it did not go through.
-    closed_writing: Vec<TaskId>,
+    /// The tasks whose facts a save in flight carried when its board closed,
+    /// with that board's number: named when the answer that carries the same
+    /// number says the save did not go through.
+    closed_writing: Vec<(u64, Vec<TaskId>)>,
     /// Worktree folders a launch found missing, until they are used again.
     gone_trees: HashSet<String>,
     /// The cleanups that remove, by request: their task, repo and worktree,

@@ -29,6 +29,12 @@ pub(super) const R_LOADOUT: &str = "this chat's loadout leaves it out";
 #[derive(Default)]
 pub(super) struct McpCache(HashMap<Option<PathBuf>, bool>);
 
+// How many times a draw asked for the user's servers (tests only).
+#[cfg(test)]
+thread_local! {
+    pub(super) static MCP_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl McpCache {
     pub(super) fn get(&mut self, origin: Option<&Path>, compute: impl FnOnce() -> bool) -> bool {
         let key = origin.map(Path::to_path_buf);
@@ -128,6 +134,8 @@ impl App {
     /// The folder is the chat's own; a project entry matches only that exact
     /// path.
     fn user_mcp_active(&self, origin: Option<&Path>) -> bool {
+        #[cfg(test)]
+        MCP_ASKED.with(|n| n.set(n.get() + 1));
         let active = resolve(self.ai.mcp_servers(), origin);
         active
             .iter()

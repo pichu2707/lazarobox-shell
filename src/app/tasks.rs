@@ -282,6 +282,12 @@ impl Board {
         }
     }
 
+    /// The number of this board.
+    #[cfg(test)]
+    pub(crate) fn own_seq(&self) -> u64 {
+        self.seq
+    }
+
     /// The token of the read a launch waits for.
     #[cfg(test)]
     pub(crate) fn read_token(&self) -> Option<u64> {
@@ -634,9 +640,23 @@ impl App {
         // A save in flight goes on without the board; if it fails, these are
         // told then.
         let carried = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
-        for id in carried {
-            if !self.closed_writing.contains(&id) {
-                self.closed_writing.push(id);
+        let board_seq = self.tasks.as_ref().map_or(0, |b| b.seq);
+        if !carried.is_empty() {
+            let at = self
+                .closed_writing
+                .iter()
+                .position(|(s, _)| *s == board_seq);
+            let (_, ids) = match at {
+                Some(at) => &mut self.closed_writing[at],
+                None => {
+                    self.closed_writing.push((board_seq, Vec::new()));
+                    self.closed_writing.last_mut().expect("just pushed")
+                }
+            };
+            for id in carried {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
         self.tasks = None;
@@ -647,8 +667,17 @@ impl App {
     /// needs a word is a notice; none is dropped.
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
+        // The read of a launch is told apart by its token; an answer to any
+        // other read, an older board's included, leaves the launch waiting.
+        let own = (self.tasks.as_ref())
+            .and_then(|b| b.relaunch.as_ref())
+            .is_some_and(|r| r.token == seq);
+        // An answer belongs to the board that asked: what an older board
+        // saved or read ends no wait of this one and shows no tasks on it.
+        let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         // Any answer but a load ends the save that waited for it.
-        let (focus, unrecorded, summary) = (!matches!(reply, TasksReply::Loaded(_)))
+        let ends_wait = mine && !matches!(reply, TasksReply::Loaded(_));
+        let (focus, unrecorded, summary) = ends_wait
             .then_some(self.tasks.as_mut())
             .flatten()
             .map(|board| {
@@ -662,14 +691,9 @@ impl App {
                 (focus, recording, board.merge_line.take())
             })
             .unwrap_or_default();
-        let after = (!matches!(reply, TasksReply::Loaded(_)))
+        let after = ends_wait
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
-        // The read of a launch is told apart by its token; an answer to any
-        // other read, an older board's included, leaves the launch waiting.
-        let own = (self.tasks.as_ref())
-            .and_then(|b| b.relaunch.as_ref())
-            .is_some_and(|r| r.token == seq);
         // A read that did not come back refuses the launch that waited for it.
         let dropped = (own
             && matches!(
@@ -679,11 +703,10 @@ impl App {
         .then(|| self.tasks.as_mut().and_then(|b| b.relaunch.take()))
         .flatten()
         .map(|r| format!("tasks: the launch of #{} was dropped", r.id.0));
+        // Only the answer that carries the mark's own number is the mark's.
         let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
-            .then(|| self.marking.take())
+            .then(|| self.marking.take_if(|m| m.seq == seq))
             .flatten();
-        // A load answers the board that asked; a late one changes nothing.
-        let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
         // A mark that met a changed file is tried once more on what is there.
         let (unmarked, retry) = match (unmarked, reply) {
@@ -700,7 +723,7 @@ impl App {
             (mark, _) => (mark, None),
         };
         // The launch waits while its mark is retried; any other end lands it.
-        let mut landed = (!matches!(reply, TasksReply::Loaded(_)) && retry.is_none())
+        let mut landed = (ends_wait && retry.is_none())
             .then(|| self.tasks.as_mut().and_then(Board::land))
             .flatten();
         let line = match reply {
@@ -743,13 +766,27 @@ impl App {
             }
             TasksReply::Conflict(disk) => {
                 let keep = self.tasks.as_ref().and_then(Board::selected_id);
-                self.reload(disk, keep);
-                let (held, said) = self.said_by(Self::apply_held);
-                effects = held;
+                let mut said = None;
+                if mine {
+                    self.reload(disk, keep);
+                    (effects, said) = self.said_by(Self::apply_held);
+                } else if let Some(board) = self.tasks.as_ref() {
+                    // Another board's save met the file: this board reads it
+                    // again, and nothing is saved on what it shows meanwhile.
+                    effects = vec![Effect::LocalMemory(LocalCmd::TasksLoad {
+                        pane: self.tab().focus,
+                        cwd: board.cwd.clone(),
+                        seq: board.seq,
+                    })];
+                }
                 // With the board closed, there is no "again" to show.
                 let open = self.tasks.is_some();
                 let line = [CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned();
                 Some(said.map_or(line.clone(), |said| join_notices(&line, &said)))
+            }
+            // Another board's save shows no tasks here; only its warning stays.
+            TasksReply::Saved { gitignore, .. } if !mine => {
+                gitignore.as_ref().and_then(|g| g.line())
             }
             TasksReply::Saved { store, gitignore } => {
                 let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
@@ -792,12 +829,14 @@ impl App {
             }
         };
         let mut line = line;
-        // The answer of the save the board did not wait for: a save answers
-        // with `seq` 0 (a load carries its board's) and the thread answers in
-        // order, so the first one is that save's. Said when it did not go
-        // through, forgotten when it did.
-        if seq == 0 {
-            let ids = std::mem::take(&mut self.closed_writing);
+        // The answer of the save a closed board did not wait for: it carries
+        // that board's number. Said when it did not go through, forgotten
+        // when it did.
+        let answers_a_save = !matches!(reply, TasksReply::Loaded(_));
+        if let Some(at) =
+            (self.closed_writing.iter().position(|(s, _)| *s == seq)).filter(|_| answers_a_save)
+        {
+            let (_, ids) = self.closed_writing.remove(at);
             if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
                 let said = result::no_result_line(&ids);
                 line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
@@ -809,7 +848,7 @@ impl App {
             let sent = self.mark_doing(mark, disk.clone());
             if sent.is_empty() {
                 // Nothing to wait for: the launch lands now.
-                landed = self.tasks.as_mut().and_then(Board::land);
+                landed = (mine.then(|| self.tasks.as_mut().and_then(Board::land))).flatten();
                 retried_gone = Some(id);
             } else {
                 line = Some(format!(
@@ -1476,14 +1515,15 @@ impl App {
         let (now, pane) = ((self.wall)(), self.tab().focus);
         match edit(&mut store, now) {
             Ok(focus) => {
+                let mut seq = 0;
                 if let Some(board) = self.tasks.as_mut() {
-                    board.saving = true;
-                    board.focus = focus;
+                    (board.saving, board.focus, seq) = (true, focus, board.seq);
                 }
                 vec![Effect::LocalMemory(LocalCmd::TasksSave {
                     pane,
                     cwd,
                     store,
+                    seq,
                 })]
             }
             Err(line) => {

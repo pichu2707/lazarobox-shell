@@ -60,6 +60,8 @@ pub(crate) struct Mark {
     pub(super) at: i64,
     pub(super) cwd: String,
     pub(super) retried: bool,
+    /// The board number its save carried: only that answer is the mark's.
+    pub(super) seq: u64,
 }
 
 fn not_beside(id: TaskId, path: &str) -> String {
@@ -160,6 +162,20 @@ impl App {
         (self.task_links.iter())
             .find(|(_, links)| linked(links))
             .map(|(id, _)| *id)
+    }
+
+    /// The line that says a loadout's context files are not applied yet (P5).
+    fn context_notice(&self, id: TaskId, loadout: Option<&LoadoutRef>) -> Option<String> {
+        let files = match loadout? {
+            LoadoutRef::Inline(l) => l.context.len(),
+            LoadoutRef::Named(name) => self.kit(name).map_or(0, |l| l.context.len()),
+        };
+        (files > 0).then(|| {
+            format!(
+                "tasks: #{}: this loadout's context files are not applied yet",
+                id.0
+            )
+        })
     }
 
     /// The first pane of `id` that is still open.
@@ -443,7 +459,12 @@ impl App {
             chat.set_loadout(loadout.clone());
         }
         let link = match program {
-            None => Link::Chat(pane),
+            None => {
+                if let Some(line) = self.context_notice(id, loadout.as_ref()) {
+                    self.notice = Some(line);
+                }
+                Link::Chat(pane)
+            }
             Some(program) => {
                 let tree = store.tasks.iter().find(|t| t.id == id);
                 self.notice = Some(launch_notice(
@@ -490,6 +511,7 @@ impl App {
             at: (self.wall)(),
             cwd: open.cwd,
             retried: false,
+            seq: 0,
         };
         // The board as it is now, when it is the one that launched.
         let board = self.tasks.as_ref().filter(|b| b.cwd == mark.cwd);
@@ -509,7 +531,8 @@ impl App {
 
     /// Saves `mark` on `store`: the task goes to `doing`, and the launch is
     /// recorded.
-    pub(super) fn mark_doing(&mut self, mark: Mark, store: Store) -> Vec<Effect> {
+    pub(super) fn mark_doing(&mut self, mut mark: Mark, store: Store) -> Vec<Effect> {
+        mark.seq = self.tasks.as_ref().map_or(0, |b| b.seq);
         let (id, kind, at) = (mark.id, mark.kind, mark.at);
         let loadout = mark.loadout.clone();
         let edit = Self::task_edit(id, move |task| {
