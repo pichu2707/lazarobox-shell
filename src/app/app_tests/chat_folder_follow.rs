@@ -87,6 +87,7 @@ fn concrete(path: &str) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict: Verdict::Concrete,
         drive: false,
+        main_repo: None,
     })
 }
 
@@ -276,6 +277,7 @@ fn a_refused_folder_never_asks_or_moves() {
         path: OTHER.into(),
         verdict: Verdict::Outside,
         drive: false,
+        main_repo: None,
     });
     for result in [
         refused(Refusal::NotAllowed),

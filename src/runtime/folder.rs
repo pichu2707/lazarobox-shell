@@ -274,9 +274,31 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
     let verdict = judge(&real, roots)?;
     Ok(Probed {
         drive: roots.on_drive(&real),
+        main_repo: main_repo_of(&real),
         path: real,
         verdict,
     })
+}
+
+/// The main repository a linked git worktree belongs to: the nearest `.git`
+/// at or above `folder` is a file naming the worktree's git dir, whose
+/// `commondir` is the main repository's `.git`. `None` for anything else or
+/// anything unreadable, so the caller falls back to the folder's own rule.
+pub fn main_repo_of(folder: &Path) -> Option<PathBuf> {
+    const CAP: u64 = 4096;
+    let dir = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
+    let link = super::bounded_read::read_regular(&dir.join(".git"), CAP).ok()?;
+    let text = String::from_utf8(link).ok()?;
+    let gitdir = Path::new(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+    let gitdir = std::fs::canonicalize(dir.join(gitdir)).ok()?;
+    let common = super::bounded_read::read_regular(&gitdir.join("commondir"), CAP).ok()?;
+    let common = String::from_utf8(common).ok()?;
+    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    (common.file_name()? == ".git")
+        .then(|| common.parent().map(Path::to_path_buf))
+        .flatten()
 }
 
 /// The git root that holds `start`: the nearest folder up from it with a

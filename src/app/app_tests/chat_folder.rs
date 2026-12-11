@@ -157,6 +157,7 @@ fn concrete(path: &str) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict: Verdict::Concrete,
         drive: false,
+        main_repo: None,
     })
 }
 
@@ -274,6 +275,7 @@ fn a_typed_outside_folder_is_not_allowed() {
             path: "/usr".into(),
             verdict: Verdict::Outside,
             drive: false,
+            main_repo: None,
         }),
     );
     assert!(lines(&a).contains(&"/cd refused: not allowed".to_owned()));
@@ -347,6 +349,7 @@ fn a_broad_folder_typed_by_the_user_is_confirmed_with_a_note() {
             path: "/h".into(),
             verdict: Verdict::Home,
             drive: false,
+            main_repo: None,
         }),
     );
     let Some(ApprovalAsk::Folder { note, .. }) = pending_ask(&a) else {
@@ -636,6 +639,7 @@ fn probed_as(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict,
         drive: false,
+        main_repo: None,
     })
 }
 
