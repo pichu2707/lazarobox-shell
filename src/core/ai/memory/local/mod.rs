@@ -6,6 +6,7 @@
 
 pub mod area;
 pub mod cleanup;
+pub mod conflict;
 pub mod gitignore;
 pub mod ledger;
 pub mod note;

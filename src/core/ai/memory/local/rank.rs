@@ -407,7 +407,7 @@ const STOPWORDS: [&str; 24] = [
 ];
 
 /// Lowercase words of at least 3 characters, without the stop words.
-fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
+pub(super) fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() >= 3)
         .map(str::to_lowercase)
