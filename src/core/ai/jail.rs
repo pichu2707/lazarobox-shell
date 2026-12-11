@@ -273,10 +273,11 @@ const ARG_UNKNOWN_FLAG: &str = "unknown flag";
 const ARG_RELATIVE_RULE: &str = "rule paths must be absolute";
 const ARG_NO_PROGRAM: &str = "no program after `--`";
 const ARG_RELATIVE_PROGRAM: &str = "the program must be an absolute path";
-const ARG_BAD_NET_BIND: &str = "--net-bind takes only `open`";
+const ARG_BAD_NET_BIND: &str = "--net-bind takes only `open` or `ephemeral`";
 const ARG_BAD_RLIMITS: &str = "--rlimits takes only `toolchain`";
 const ARG_BAD_ARG0: &str = "--arg0 takes a plain name";
-const ARG_REASONS: [&str; 10] = [
+const ARG_BAD_PROC: &str = "--proc takes only `private`";
+const ARG_REASONS: [&str; 11] = [
     ARG_NO_SEPARATOR,
     ARG_NO_VALUE,
     ARG_BAD_ABI,
@@ -287,6 +288,7 @@ const ARG_REASONS: [&str; 10] = [
     ARG_BAD_NET_BIND,
     ARG_BAD_RLIMITS,
     ARG_BAD_ARG0,
+    ARG_BAD_PROC,
 ];
 
 /// The macOS helper's other fixed texts (`runtime::jail::seatbelt`).
@@ -1209,6 +1211,13 @@ pub struct JailSpec {
     pub rw_except: Vec<PathBuf>,
     pub net_bind: NetBind,
     pub rlimits: Rlimits,
+    /// Linux: the program runs in its own PID namespace with a `/proc` of its
+    /// own, so it sees (and can read) only its own processes, never the
+    /// host's. Only opencode asks: its private server is a copy of itself,
+    /// which needs the `/proc` entry of its own pid, and a `/proc/self` rule
+    /// can name only the parent's. Seatbelt has no such rule: the renderer
+    /// refuses a spec that asks.
+    pub private_proc: bool,
 }
 
 /// Whether the jailed program may listen on TCP (Landlock ABI 4+; below that
@@ -1218,6 +1227,11 @@ pub enum NetBind {
     #[default]
     Closed,
     Open,
+    /// Only port 0: the kernel picks the port. Landlock's port 0 rule is
+    /// exactly that, so a program may start a loopback server for its own
+    /// children but cannot take a port of its choosing. opencode's private
+    /// server (`serve --stdio --port 0`) needs it.
+    Ephemeral,
 }
 
 /// The resource limits the helper sets before `exec`.
@@ -1389,6 +1403,14 @@ pub fn jail_spec_for(
     }
     if os != Os::Macos {
         spec.ro.extend(LINUX_RO.map(PathBuf::from));
+        if layout.cli == Cli::Opencode {
+            // Its own PID namespace: `/proc` there holds the turn's processes
+            // only, and each of them needs its own entry, not the parent's.
+            spec.private_proc = true;
+            spec.net_bind = NetBind::Ephemeral;
+            spec.ro.retain(|p| p != Path::new("/proc/self"));
+            spec.ro.push(PathBuf::from("/proc"));
+        }
     }
     push_unique(&mut spec.ro, layout.cwd.clone());
     // The interpreter's own library folders, read-only. A folder the system
@@ -1621,11 +1643,18 @@ impl JailArgs {
                 out.extend([OsString::from(flag), path.clone().into_os_string()]);
             }
         }
-        if self.spec.net_bind == NetBind::Open {
-            out.extend([OsString::from("--net-bind"), OsString::from("open")]);
+        match self.spec.net_bind {
+            NetBind::Closed => {}
+            NetBind::Open => out.extend([OsString::from("--net-bind"), OsString::from("open")]),
+            NetBind::Ephemeral => {
+                out.extend([OsString::from("--net-bind"), OsString::from("ephemeral")]);
+            }
         }
         if self.spec.rlimits == Rlimits::Toolchain {
             out.extend([OsString::from("--rlimits"), OsString::from("toolchain")]);
+        }
+        if self.spec.private_proc {
+            out.extend([OsString::from("--proc"), OsString::from("private")]);
         }
         out.extend([OsString::from("--"), self.program.clone().into_os_string()]);
         out.extend(self.argv.iter().cloned());
@@ -1662,7 +1691,15 @@ pub fn parse_args(args: &[OsString]) -> Result<JailArgs, ArgError> {
         if flag == "--net-bind" {
             match value.to_str() {
                 Some("open") => spec.net_bind = NetBind::Open,
+                Some("ephemeral") => spec.net_bind = NetBind::Ephemeral,
                 _ => return Err(ArgError(ARG_BAD_NET_BIND)),
+            }
+            continue;
+        }
+        if flag == "--proc" {
+            match value.to_str() {
+                Some("private") => spec.private_proc = true,
+                _ => return Err(ArgError(ARG_BAD_PROC)),
             }
             continue;
         }

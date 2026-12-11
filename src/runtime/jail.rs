@@ -123,8 +123,8 @@ mod imp {
     use std::process::Command;
 
     use landlock::{
-        ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd,
-        Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
+        ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, NetPort, PathBeneath,
+        PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
     };
 
     use super::Failure;
@@ -174,8 +174,107 @@ mod imp {
         }
         check_rwx(&job.spec).map_err(|_| Failure::NotEnforced(RWX_REASON.to_owned()))?;
         set_limits(&job.spec).map_err(Failure::NotEnforced)?;
+        if job.spec.private_proc {
+            private_proc().map_err(Failure::NotEnforced)?;
+        }
         enforce(&job.spec, abi).map_err(Failure::NotEnforced)?;
         launch(&job)
+    }
+
+    /// Puts the rest of this process in its own PID namespace with a fresh
+    /// `/proc`, so nothing it runs can see or read another process of the
+    /// host. The helper stays outside as a parent that waits and relays the
+    /// exit status; the child is PID 1 of the namespace and goes on. It never
+    /// returns in the parent. The user namespace maps the user to itself
+    /// (not to root), so the program that is exec'd later keeps no
+    /// capability. A failure here is a `NotEnforced`: no program starts.
+    fn private_proc() -> Result<(), String> {
+        let fail = |what: &str| format!("a private /proc could not be set up: {what}");
+        // SAFETY: plain syscalls; the helper is single-threaded here.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID;
+        // SAFETY: `unshare` takes only flags.
+        if unsafe { libc::unshare(flags) } != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(fail(&format!("no user namespace ({e})")));
+        }
+        for (file, text) in [
+            ("/proc/self/setgroups", "deny".to_owned()),
+            ("/proc/self/uid_map", format!("{uid} {uid} 1")),
+            ("/proc/self/gid_map", format!("{gid} {gid} 1")),
+        ] {
+            fs::write(file, text).map_err(|e| fail(&format!("{file}: {e}")))?;
+        }
+        // SAFETY: the process has one thread, so the child may go on freely.
+        match unsafe { libc::fork() } {
+            -1 => Err(fail("fork")),
+            0 => {
+                // SAFETY: both calls only take plain values.
+                unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+                mount_proc().map_err(|e| fail(&e))
+            }
+            child => relay_exit(child),
+        }
+    }
+
+    /// Mounts a new `/proc` of this namespace, in a mount namespace nobody
+    /// shares.
+    fn mount_proc() -> Result<(), String> {
+        let none = std::ptr::null::<libc::c_char>();
+        // SAFETY: the strings are NUL-terminated literals.
+        let private = unsafe {
+            libc::mount(
+                none,
+                c"/".as_ptr(),
+                none,
+                libc::MS_REC | libc::MS_PRIVATE,
+                std::ptr::null(),
+            )
+        };
+        if private != 0 {
+            return Err(format!("mount: {}", std::io::Error::last_os_error()));
+        }
+        // SAFETY: as above.
+        let proc = unsafe {
+            libc::mount(
+                c"proc".as_ptr(),
+                c"/proc".as_ptr(),
+                c"proc".as_ptr(),
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                std::ptr::null(),
+            )
+        };
+        if proc != 0 {
+            return Err(format!("proc: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    /// Waits for the namespace's PID 1 and ends as it ended: its exit code, or
+    /// the same signal. Never returns.
+    fn relay_exit(child: libc::pid_t) -> ! {
+        let mut status = 0;
+        loop {
+            // SAFETY: `status` is a valid int that outlives the call.
+            let got = unsafe { libc::waitpid(child, &mut status, 0) };
+            if got == child {
+                break;
+            }
+            if got < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                std::process::exit(super::EXEC_FAILED);
+            }
+        }
+        if libc::WIFSIGNALED(status) {
+            let sig = libc::WTERMSIG(status);
+            // SAFETY: default disposition, then the same signal on ourselves.
+            unsafe {
+                libc::signal(sig, libc::SIG_DFL);
+                libc::raise(sig);
+            }
+            std::process::exit(128 + sig);
+        }
+        std::process::exit(libc::WEXITSTATUS(status));
     }
 
     /// The `rwx` root must pass `check_exec` (with `$HOME` in both of its
@@ -254,10 +353,11 @@ mod imp {
                 .scope(Scope::from_all(abi_v))
                 .map_err(|e| e.to_string())?;
         }
-        if abi >= NET_ABI && spec.net_bind == NetBind::Closed {
+        if abi >= NET_ABI && spec.net_bind != NetBind::Open {
             // Handled with no rule at all: nothing may listen on TCP, while
             // outgoing connect (not handled) stays open for the CLIs' APIs.
-            // A toolchain run (`net_bind` open) leaves bind unhandled.
+            // A toolchain run (`net_bind` open) leaves bind unhandled; an
+            // ephemeral one gets only the port 0 rule below.
             ruleset = ruleset
                 .handle_access(AccessNet::BindTcp)
                 .map_err(|e| e.to_string())?;
@@ -267,6 +367,12 @@ mod imp {
             let fd = PathFd::new(&path).map_err(|e| e.to_string())?;
             created = created
                 .add_rule(PathBeneath::new(fd, access))
+                .map_err(|e| e.to_string())?;
+        }
+        if abi >= NET_ABI && spec.net_bind == NetBind::Ephemeral {
+            // Port 0 is the one bind rule: the kernel picks the port.
+            created = created
+                .add_rule(NetPort::new(0, AccessNet::BindTcp))
                 .map_err(|e| e.to_string())?;
         }
         let status = created.restrict_self().map_err(|e| e.to_string())?;

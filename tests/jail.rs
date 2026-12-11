@@ -1047,3 +1047,115 @@ fn a_self_contained_python3_reads_its_stdlib_in_the_toolchain_jail() {
         "{python:?} ran with no grant on its folder"
     );
 }
+
+/// A python that lists the numeric folders of `/proc` and tries to read the
+/// environment of process `argv[1]` (a process of the host).
+const PROC_PROBE: &str = "import os,sys\nprint('PIDS',sorted(int(n) for n in os.listdir('/proc') if n.isdigit()))\ntry:\n open('/proc/%s/environ'%sys.argv[1]).read()\n print('READ')\nexcept OSError as e:\n print('ERR',e.errno)\n";
+
+#[test]
+fn a_private_proc_shows_only_the_programs_own_processes_and_hides_the_hosts() {
+    if !jail_available() {
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let me = std::process::id().to_string();
+    let with = |private: bool| {
+        run(&job(python, &["-S", "-c", PROC_PROBE, &me], |spec| {
+            spec.ro.push(PathBuf::from("/proc"));
+            spec.private_proc = private;
+        }))
+    };
+    let host = with(false);
+    if !stdout(&host).contains(&me) {
+        eprintln!(
+            "skipped: the host /proc is not readable here: {}",
+            stderr(&host)
+        );
+        return;
+    }
+    let out = with(true);
+    if stderr(&out).contains("namespace") || stderr(&out).contains("EPERM") {
+        eprintln!("skipped: no user namespaces here: {}", stderr(&out));
+        return;
+    }
+    let text = stdout(&out);
+    assert!(text.starts_with("PIDS [1]"), "{text} {}", stderr(&out));
+    assert!(
+        text.contains("ERR 2"),
+        "the host's process is not there: {text}"
+    );
+}
+
+#[test]
+fn a_private_proc_keeps_the_exit_status_of_the_program() {
+    if !jail_available() {
+        return;
+    }
+    let out = run(&job("/bin/sh", &["-c", "exit 7"], |spec| {
+        spec.private_proc = true;
+    }));
+    if stderr(&out).contains("namespace") {
+        eprintln!("skipped: no user namespaces here");
+        return;
+    }
+    assert_eq!(out.status.code(), Some(7), "{}", stderr(&out));
+}
+
+#[test]
+fn a_private_proc_ends_when_its_helper_is_killed() {
+    if !jail_available() {
+        return;
+    }
+    let sleeper = job("/bin/sleep", &["30"], |spec| spec.private_proc = true);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(sleeper.render())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the helper starts");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let pid = child.id();
+    let kids =
+        || fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    let kid = kids();
+    if kid.trim().is_empty() {
+        eprintln!("skipped: no private proc here");
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
+    child.kill().unwrap();
+    let _ = child.wait();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let gone = kid
+        .split_whitespace()
+        .all(|k| !Path::new(&format!("/proc/{k}")).exists());
+    assert!(gone, "the program outlived its helper: {kid}");
+}
+
+#[test]
+fn an_ephemeral_bind_allows_port_zero_and_refuses_a_chosen_port() {
+    if !jail_available() || probe_abi() < 4 {
+        eprintln!("skipped: no TCP rules here");
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let probe = "import socket,sys\nfor port in (0, 45817):\n try:\n  socket.socket().bind(('127.0.0.1',port)); print(port,'BOUND')\n except OSError as e: print(port,'ERR',e.errno)\n";
+    let out = run(&job(python, &["-S", "-c", probe], |spec| {
+        spec.net_bind = NetBind::Ephemeral;
+    }));
+    assert_eq!(
+        stdout(&out).lines().collect::<Vec<_>>(),
+        ["0 BOUND", "45817 ERR 13"],
+        "{}",
+        stderr(&out)
+    );
+}
