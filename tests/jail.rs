@@ -1061,14 +1061,16 @@ fn is_userns_cause(stderr: &str) -> bool {
         && (stderr.contains("no user namespace")
             || ["setgroups", "uid_map", "gid_map"].iter().any(|f| {
                 stderr.contains(&format!("/proc/self/{f}: "))
-                    && stderr.contains("Operation not permitted")
+                    && ["Operation not permitted", "Permission denied"]
+                        .iter()
+                        .any(|why| stderr.contains(why))
             }))
 }
 
 /// Whether this machine lets an unprivileged process make a PID namespace:
 /// a trivial private-proc job either runs or fails for a user-namespace cause.
 /// Prints why when it skips. With `LAZAROBOX_REQUIRE_PRIVATE_PROC=1` (set in
-/// the CI jobs whose runner allows unprivileged user namespaces) a failure
+/// a CI job whose runner allows unprivileged user namespaces) a failure
 /// panics instead of skipping.
 fn private_proc_available() -> bool {
     if !jail_available() {
@@ -1094,6 +1096,10 @@ fn only_a_user_namespace_failure_may_skip_the_private_proc_tests() {
     assert!(is_userns_cause(&format!("{m}: no user namespace (EPERM)")));
     assert!(is_userns_cause(&format!(
         "{m}: /proc/self/uid_map: Operation not permitted (os error 1)"
+    )));
+    // What the GitHub runners print: AppArmor refuses the write with EACCES.
+    assert!(is_userns_cause(&format!(
+        "{m}: /proc/self/setgroups: Permission denied (os error 13)"
     )));
     assert!(!is_userns_cause(&format!(
         "{m}: proc (subset=pid needs Linux 5.8): EINVAL"

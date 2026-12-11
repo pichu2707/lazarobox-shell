@@ -70,8 +70,9 @@ jobs:
       # `LAZAROBOX_REQUIRE_PRIVATE_PROC=1` would make the private `/proc` tests
       # fail instead of skipping when unprivileged user namespaces do not work.
       # It is NOT set here: GitHub's Ubuntu 24.04 image turns on AppArmor's
-      # `apparmor_restrict_unprivileged_userns`, and neither runner's setting
-      # is verified. Set it for a job once a run shows its tests really ran.
+      # `apparmor_restrict_unprivileged_userns`, and both Linux runners
+      # refused it in CI (`/proc/self/setgroups: Permission denied`), so those
+      # tests skip there and run on a developer machine. Set it for a job once a run shows its tests really ran.
       - name: Test
         run: cargo test --locked
 
