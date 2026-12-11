@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.58.0] - 2026-12-11
+
 ### Added
 
 - **Named loadouts in your config (#974, P6).** `[[ai.agent_kits]]` in your `config.toml` gives a loadout a name (`name`, `families`, `connectors`, `context`, `note`), and a task names it (`"loadout": "reviewer"`) or the agent picker's `p` goes round `saved`, `none` and each kit (`p: reviewer · read, search`). Kits come only from your own config: a repo cannot define or widen one. `none` and `saved` are reserved; an entry that cannot be read, with an unknown key, a bad value or a repeated name, is skipped and reported at startup and a task that names it is refused, never launched with the full menu. A task whose named loadout is missing says to add it to `[[ai.agent_kits]]` or to pick `p: none`; a kit removed while a chat runs refuses its next turn. A kit that names connectors does not launch a chat yet. Older versions report `unknown key: ai.agent_kits` and ignore it. In the picker, `s` saves the task's own caps as a new kit after a name and a `y`: one entry is appended to your `config.toml` (every other byte kept, `config.toml.bak` written first, the result read back before it is kept) and the kit is offered at once. The prompt lists every line that will be written (families, connectors, note); `context` paths come from the repo's task file and are not saved (`context not saved (N files)`). Nothing is written without that `y`, and the task is not changed.
@@ -3487,7 +3489,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.58.0...HEAD
+[1.58.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...v1.58.0
 [1.57.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.54.0...v1.55.0
