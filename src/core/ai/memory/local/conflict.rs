@@ -1,5 +1,9 @@
 //! Whether a new note contradicts a saved one (D9). Pure and model-free: the
 //! heuristic only says "possible conflict"; the user decides.
+//!
+//! Not wired yet: nothing calls `check` until slice S3 of #926. The caller
+//! passes areas as `area_of` writes them; `overlaps` still tolerates a
+//! trailing `/` and a leading `./`.
 
 use std::collections::HashSet;
 
@@ -24,7 +28,9 @@ const DUPLICATE_AT: f64 = 0.9;
 const RELATED_FROM: f64 = 0.35;
 
 /// Words that turn a statement around.
-const NEGATIONS: [&str; 9] = [
+/// `sin` ("without") counts: a note that says `sin X` turns `con X` around;
+/// the same word on both sides is no signal, as with every other entry.
+const NEGATIONS: [&str; 17] = [
     "not",
     "never",
     "no",
@@ -34,6 +40,18 @@ const NEGATIONS: [&str; 9] = [
     "don't",
     "doesn't",
     "won't",
+    "isn't",
+    "can't",
+    "shouldn't",
+    "cannot",
+    "avoid",
+    "jamás",
+    "tampoco",
+    "sin",
+];
+/// Articles and determiners that are never the thing chosen.
+const DETERMINERS: [&str; 11] = [
+    "the", "a", "an", "this", "that", "el", "la", "los", "las", "un", "una",
 ];
 /// Words after which a choice follows: `use A`, `usa A`.
 const CHOOSERS: [&str; 6] = ["use", "using", "usa", "usar", "prefer", "prefiere"];
@@ -46,7 +64,7 @@ pub fn check(new: &NewNote, saved: &[LocalNote]) -> Verdict {
         return Verdict::Fresh;
     }
     let mine = terms(&new.text).collect::<HashSet<_>>();
-    let mut best: Option<(f64, &str)> = None;
+    let mut best: Option<(f64, i64, &str)> = None;
     for old in saved {
         if !in_family(old.kind) || !overlaps(&new.area, &old.area) {
             continue;
@@ -66,11 +84,15 @@ pub fn check(new: &NewNote, saved: &[LocalNote]) -> Verdict {
             }
             continue;
         }
-        if best.is_none_or(|(b, id)| (j, old.id.as_str()) > (b, id)) {
-            best = Some((j, &old.id));
+        // The closest note; on a tie the newest, then the greater id as text
+        // (ids are fixed-width hex, so that is also their numeric order).
+        if best.is_none_or(|b| (j, old.updated, old.id.as_str()) > b) {
+            best = Some((j, old.updated, &old.id));
         }
     }
-    best.map_or(Verdict::Fresh, |(_, id)| Verdict::Conflict(id.to_owned()))
+    best.map_or(Verdict::Fresh, |(_, _, id)| {
+        Verdict::Conflict(id.to_owned())
+    })
 }
 
 fn in_family(kind: MemKind) -> bool {
@@ -84,6 +106,13 @@ fn in_family(kind: MemKind) -> bool {
     )
 }
 
+/// An area without a leading `./` or a trailing `/`; empty means `.`.
+fn area(a: &str) -> &str {
+    let a = a.trim_end_matches('/');
+    let a = a.strip_prefix("./").unwrap_or(a);
+    if a.is_empty() { "." } else { a }
+}
+
 /// One area equals or contains the other (`.` is the whole repository).
 fn overlaps(a: &str, b: &str) -> bool {
     let inside = |outer: &str, inner: &str| {
@@ -92,6 +121,7 @@ fn overlaps(a: &str, b: &str) -> bool {
                 .strip_prefix(outer)
                 .is_some_and(|r| r.starts_with('/'))
     };
+    let (a, b) = (area(a), area(b));
     a == b || inside(a, b) || inside(b, a)
 }
 
@@ -99,12 +129,15 @@ fn overlaps(a: &str, b: &str) -> bool {
 /// `: ` stand alone so `size=10` and `size = 10` read the same.
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
+        .replace('\u{2019}', "'")
         .replace('=', " = ")
         .replace(": ", " : ")
         .split_whitespace()
-        .map(|w| {
-            w.trim_matches(|c| ",;()\"`".contains(c))
-                .trim_end_matches('.')
+        .map(|w| match w {
+            "=" | ":" => w,
+            _ => w
+                .trim_matches(|c| ",;:()\"`'!?\u{2026}\u{2018}\u{201c}\u{201d}".contains(c))
+                .trim_end_matches('.'),
         })
         .filter(|w| !w.is_empty())
         .map(str::to_owned)
@@ -125,7 +158,12 @@ fn pairs(words: &[String]) -> Vec<(&str, &str)> {
         match (prev, next) {
             (Some(k), Some(v)) if w == "=" || w == ":" => out.push((k.as_str(), v.as_str())),
             (Some(k), _) if version(w) => out.push((k.as_str(), w.as_str())),
-            (_, Some(v)) if CHOOSERS.contains(&w.as_str()) => out.push(("use", v.as_str())),
+            (_, _) if CHOOSERS.contains(&w.as_str()) => {
+                let chosen = words[i + 1..]
+                    .iter()
+                    .find(|v| !DETERMINERS.contains(&v.as_str()));
+                out.extend(chosen.map(|v| ("use", v.as_str())));
+            }
             _ => {}
         }
     }
@@ -140,9 +178,14 @@ fn opposed(new: &str, old: &str) -> bool {
         return true;
     }
     let (pa, pb) = (pairs(&a), pairs(&b));
-    pa.iter().any(|(k, v)| {
-        let theirs: Vec<_> = pb.iter().filter(|(k2, _)| k2 == k).collect();
-        !theirs.is_empty() && theirs.iter().all(|(_, v2)| v2 != v)
+    // A key both set, with no value in common: a note that only adds a value
+    // does not contradict.
+    fn values<'a>(p: &[(&'a str, &'a str)], key: &str) -> Vec<&'a str> {
+        p.iter().filter(|e| e.0 == key).map(|e| e.1).collect()
+    }
+    pa.iter().any(|(k, _)| {
+        let (mine, theirs) = (values(&pa, k), values(&pb, k));
+        !theirs.is_empty() && mine.iter().all(|v| !theirs.contains(v))
     })
 }
 
@@ -214,22 +257,71 @@ mod tests {
         assert_eq!(v, Verdict::Duplicate("n-1".into()));
     }
 
+    /// `n` distinct terms, each of at least 3 characters, named by `tag`.
+    fn terms_of(tag: &str, n: usize) -> String {
+        (0..n)
+            .map(|i| format!("{tag}q{i}x"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Two texts sharing `shared` terms, each with its own extra terms; `new`
+    /// gets `mark` in front (short words like `no` add no term).
+    fn pair_of(shared: usize, own_new: usize, own_old: usize, mark: &str) -> (String, String) {
+        let base = terms_of("s", shared);
+        (
+            format!("{mark} {base} {}", terms_of("n", own_new)),
+            format!("{base} {}", terms_of("o", own_old)),
+        )
+    }
+
+    fn pair_verdict(p: (String, String)) -> Verdict {
+        verdict(("decision", ".", &p.0), ("decision", ".", &p.1))
+    }
+
     #[test]
-    fn no_signal_or_unrelated_text_is_fresh() {
-        let same_topic = verdict(
-            (
-                "decision",
-                "backend",
-                "the http server also serves metrics on port nine",
-            ),
-            (
-                "decision",
-                "backend",
-                "the http server logs every request with tracing",
-            ),
+    fn related_text_without_a_signal_is_fresh() {
+        // J = 5/8, no polarity and no value.
+        assert_eq!(pair_verdict(pair_of(5, 1, 2, "")), Verdict::Fresh);
+    }
+
+    #[test]
+    fn unrelated_text_with_a_signal_is_fresh() {
+        // J = 1/8 with a negation on one side.
+        assert_eq!(pair_verdict(pair_of(1, 3, 4, "no")), Verdict::Fresh);
+    }
+
+    #[test]
+    fn the_related_boundary_is_inclusive_at_035() {
+        // inter 7, union 20 = 0.35 exactly; inter 7, union 21 is just under.
+        assert_eq!(
+            pair_verdict(pair_of(7, 6, 7, "no")),
+            Verdict::Conflict("n-1".into())
         );
-        assert_eq!(same_topic, Verdict::Fresh);
-        let unrelated = verdict(
+        assert_eq!(pair_verdict(pair_of(7, 7, 7, "no")), Verdict::Fresh);
+    }
+
+    #[test]
+    fn the_duplicate_boundary_is_inclusive_at_09() {
+        // inter 9, union 10 = 0.9 exactly; inter 8, union 9 is just under.
+        assert_eq!(
+            pair_verdict(pair_of(9, 1, 0, "")),
+            Verdict::Duplicate("n-1".into())
+        );
+        assert_eq!(pair_verdict(pair_of(8, 0, 1, "")), Verdict::Fresh);
+    }
+
+    #[test]
+    fn texts_without_terms_are_fresh() {
+        assert_eq!(
+            verdict(("decision", ".", "ok no"), ("decision", ".", "ok no")),
+            Verdict::Fresh
+        );
+    }
+
+    #[test]
+    fn unrelated_text_is_fresh() {
+        let v = verdict(
             (
                 "decision",
                 "backend",
@@ -237,7 +329,128 @@ mod tests {
             ),
             ("decision", "backend", "use Axum for the http server"),
         );
-        assert_eq!(unrelated, Verdict::Fresh);
+        assert_eq!(v, Verdict::Fresh);
+    }
+
+    #[test]
+    fn an_article_is_not_the_choice() {
+        let same = verdict(
+            ("decision", ".", "use the Axum framework for http"),
+            ("decision", ".", "use an axum framework for http"),
+        );
+        assert_eq!(same, Verdict::Duplicate("n-1".into()));
+        let other = verdict(
+            ("decision", ".", "use the Actix framework for http"),
+            ("decision", ".", "use an Axum framework for http"),
+        );
+        assert_eq!(other, Verdict::Conflict("n-1".into()));
+        let es = verdict(
+            ("decision", ".", "usa el framework axum para http"),
+            ("decision", ".", "usa un framework axum para http"),
+        );
+        assert_eq!(es, Verdict::Duplicate("n-1".into()));
+    }
+
+    #[test]
+    fn a_note_that_adds_a_choice_does_not_contradict() {
+        let v = verdict(
+            (
+                "decision",
+                ".",
+                "use axum for http; use tower for middleware",
+            ),
+            ("decision", ".", "use axum for http"),
+        );
+        assert_eq!(v, Verdict::Fresh);
+    }
+
+    #[test]
+    fn every_negation_word_turns_a_statement_around() {
+        for w in [
+            "not",
+            "never",
+            "no",
+            "nunca",
+            "instead",
+            "deprecated",
+            "don't",
+            "doesn't",
+            "won't",
+            "isn't",
+            "can't",
+            "shouldn't",
+            "cannot",
+            "avoid",
+            "jamás",
+            "tampoco",
+            "sin",
+            "don\u{2019}t",
+        ] {
+            let v = verdict(
+                (
+                    "decision",
+                    ".",
+                    &format!("{w} use axum for the http server"),
+                ),
+                ("decision", ".", "use axum for the http server"),
+            );
+            assert_eq!(v, Verdict::Conflict("n-1".into()), "{w}");
+        }
+    }
+
+    #[test]
+    fn a_negation_with_punctuation_still_counts() {
+        for text in [
+            "never! use axum for the http server",
+            "'never' use axum for the http server",
+            "use axum for the http server, never:",
+            "never: use axum for the http server",
+        ] {
+            let v = verdict(
+                ("decision", ".", text),
+                ("decision", ".", "use axum for the http server"),
+            );
+            assert_eq!(v, Verdict::Conflict("n-1".into()), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_same_negation_on_both_sides_is_no_signal() {
+        let v = verdict(
+            ("decision", ".", "sin redis para la cache de sesiones web"),
+            ("decision", ".", "sin redis para la cache de sesiones"),
+        );
+        assert_eq!(v, Verdict::Fresh);
+    }
+
+    #[test]
+    fn a_tie_names_the_newest_note_then_the_greater_id() {
+        let mut older = saved("n-b", "decision", ".", "use Axum for the http server");
+        older.updated = 5;
+        let mut newer = saved("n-a", "decision", ".", "use Axum for the http server");
+        newer.updated = 9;
+        let n = new("decision", ".", "use Actix for the http server");
+        assert_eq!(check(&n, &[older, newer]), Verdict::Conflict("n-a".into()));
+        // Same age: plain string order, so n-9 beats n-10 (real ids are
+        // fixed-width hex, where this is also numeric order).
+        let a = saved("n-9", "decision", ".", "use Axum for the http server");
+        let b = saved("n-10", "decision", ".", "use Axum for the http server");
+        assert_eq!(check(&n, &[b, a]), Verdict::Conflict("n-9".into()));
+    }
+
+    #[test]
+    fn an_area_is_compared_without_a_trailing_slash_or_dot_prefix() {
+        let at = |new_area, old_area| {
+            verdict(
+                ("decision", new_area, "use Actix for the http server"),
+                ("decision", old_area, "use Axum for the http server"),
+            )
+        };
+        let hit = Verdict::Conflict("n-1".into());
+        assert_eq!(at("backend/", "backend"), hit);
+        assert_eq!(at("./backend", "backend"), hit);
+        assert_eq!(at("./backend/api/", "backend"), hit);
+        assert_eq!(at("", "backend"), hit);
     }
 
     #[test]
