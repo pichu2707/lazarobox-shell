@@ -273,3 +273,53 @@ fn an_unresolved_folder_is_local_only_when_any_entry_exists() {
     let other = opened_with("/short", Err(Refusal::NotAllowed), config(""));
     assert!(!other.chat_rule(other.tab().focus).required());
 }
+
+// Delta review: picking the folder the chat is already in must clear the
+// unresolved flag a failed first probe left.
+#[test]
+fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
+    let mut a = opened_with("/launch", Err(Refusal::NotAllowed), config(MARKED));
+    let pane = a.tab().focus;
+    let picker = a
+        .panes
+        .get(&pane)
+        .and_then(PaneState::chat_state)
+        .and_then(|c| c.folder_picker())
+        .map(|p| p.id())
+        .expect("a picker");
+    assert!(a.chat_rule(pane).by() == Some(&LocalOnlySource::Unresolved));
+    let rows = Probed {
+        path: "/launch".into(),
+        verdict: crate::core::ai::chat::folder::Verdict::Concrete,
+        drive: false,
+    };
+    a.update(AppEvent::FoldersProbed {
+        pane,
+        id: picker,
+        busy: false,
+        found: vec![(
+            crate::core::ai::chat::folder_picker::Source::PaneRoot,
+            Ok(rows),
+        )],
+    });
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    a.update(AppEvent::FolderProbed {
+        pane,
+        purpose: crate::core::ai::chat::folder::Purpose::Pick(picker),
+        result: Ok(Probed {
+            path: "/launch".into(),
+            verdict: crate::core::ai::chat::folder::Verdict::Concrete,
+            drive: false,
+        }),
+    });
+    // Still local only, now by the entry that covers the resolved folder.
+    assert_eq!(
+        a.chat_rule(pane).by(),
+        Some(&LocalOnlySource::Project {
+            root: ROOT.to_owned()
+        })
+    );
+}

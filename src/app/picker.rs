@@ -381,6 +381,8 @@ impl App {
         chat.close_folder_picker();
         self.outside_open.remove(&id);
         let mut effects = if chat.origin_cwd() == Some(&probed.path) {
+            // Already there: no change, but the folder is resolved now.
+            chat.adopt_resolved(probed.path.clone());
             Vec::new()
         } else {
             self.apply_folder(id, probed.path.clone())
