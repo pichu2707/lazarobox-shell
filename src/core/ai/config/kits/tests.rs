@@ -109,6 +109,30 @@ fn kit_duplicate_name() {
     assert_eq!(problems, ["ai.agent_kits[1].name: duplicate name"]);
 }
 
+// A name taken by an entry that did not read still counts: the later one
+// cannot quietly take its place.
+#[test]
+fn kit_duplicate_counts_the_names_of_skipped_entries() {
+    let (kits, problems) = read_text(
+        "[[ai.agent_kits]]\nname = \"a\"\nfamilies = 3\n\
+         [[ai.agent_kits]]\nname = \"a\"\nfamilies = [\"read\"]\n",
+    );
+    assert!(kits.is_empty(), "{:?}", names(&kits));
+    assert_eq!(
+        problems,
+        [
+            "ai.agent_kits[0].families: expected an array of known family names",
+            "ai.agent_kits[1].name: duplicate name",
+        ]
+    );
+    // An unknown key skips the first the same way.
+    let (kits, _) = read_text(
+        "[[ai.agent_kits]]\nname = \"a\"\nfamily = [\"read\"]\n\
+         [[ai.agent_kits]]\nname = \"a\"\n[[ai.agent_kits]]\nname = \"b\"\n",
+    );
+    assert_eq!(names(&kits), ["b"]);
+}
+
 // Owner decision: `none` and `saved` stand for picker choices.
 #[test]
 fn kit_reserved_names_none_saved() {

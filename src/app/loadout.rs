@@ -167,7 +167,7 @@ impl App {
             Kit::NoneChosen => return Ok(None),
             // A kit picked in the picker: the one shown, or nothing.
             Kit::Named(n) => {
-                let Some(kit) = self.ai.agent_kits().get(n) else {
+                let Some(kit) = self.ai.agent_kits().iter().find(|k| k.name == n.as_str()) else {
                     return Err(format!(
                         "tasks: #{}: the loadout picked is not in your config any more; reopen the picker",
                         id.0

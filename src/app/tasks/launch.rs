@@ -235,9 +235,13 @@ impl App {
             self.notice = Some(NOT_APPLIED.to_owned());
             return self.keep(Mode::Pick(id, choice));
         }
-        let kits = self.tasks.as_ref().map_or(0, |b| b.kits.len());
-        let next = choice.cycled(has_saved, kits);
-        if !has_saved && kits == 0 {
+        let kits = self
+            .tasks
+            .as_ref()
+            .map(|b| b.kits.clone())
+            .unwrap_or_default();
+        let next = choice.cycled(has_saved, &kits);
+        if !has_saved && kits.is_empty() {
             self.notice = Some(format!("tasks: #{} has no other loadout to pick", id.0));
         } else if next.kit == Kit::NoneChosen {
             self.notice = Some(format!(

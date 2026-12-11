@@ -1862,8 +1862,14 @@ fn board_tiles_resolve_the_servers_once_per_folder() {
 
 // ---- P6: named loadouts of the config ----------------------------------------
 
-const KITS: &str = "[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\", \"search\"]\n\
-                    [[ai.agent_kits]]\nname = \"writer\"\nfamilies = [\"read\", \"write\"]\n";
+const KITS_REVIEWER: &str =
+    "[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\", \"search\"]\n";
+const KITS_WRITER: &str =
+    "[[ai.agent_kits]]\nname = \"writer\"\nfamilies = [\"read\", \"write\"]\n";
+const KITS: &str = concat!(
+    "[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\", \"search\"]\n",
+    "[[ai.agent_kits]]\nname = \"writer\"\nfamilies = [\"read\", \"write\"]\n"
+);
 
 /// `a` holds the kits `text` declares, as the config read at startup would.
 fn kits_in(a: &mut App, text: &str) {
@@ -2086,6 +2092,42 @@ fn a_picked_kit_that_left_the_config_refuses_the_launch() {
     super::tasks::at(&mut a, 1_000, key('a'));
     super::tasks::at(&mut a, 2_000, key('p'));
     a.ai.set_kits(Vec::new());
+    super::tasks::at(&mut a, 3_000, enter_key());
+    assert_eq!(a.tab_count(), 1);
+    assert!(
+        a.notice().is_some_and(|n| n.contains("reopen the picker")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// The kit shown is the kit launched even when the config's order changed
+// meanwhile: a kit is picked by its name, not by its place.
+#[test]
+fn a_picked_kit_is_resolved_by_name_when_the_config_is_reordered() {
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    assert!(
+        picker_line(&a).contains("p: reviewer"),
+        "{}",
+        picker_line(&a)
+    );
+    let reversed = [KITS_WRITER, KITS_REVIEWER].concat();
+    kits_in(&mut a, &reversed);
+    super::tasks::at(&mut a, 3_000, enter_key());
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    assert_eq!(
+        chat(&a, a.focused()).loadout(),
+        Some(&LoadoutRef::Named("reviewer".to_owned()))
+    );
+    // A name that is gone refuses, even when another kit took its place.
+    let mut a = board(task_store("a", None));
+    kits_in(&mut a, KITS);
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    kits_in(&mut a, KITS_WRITER);
     super::tasks::at(&mut a, 3_000, enter_key());
     assert_eq!(a.tab_count(), 1);
     assert!(

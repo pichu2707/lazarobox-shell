@@ -41,19 +41,24 @@ pub(super) fn read(ai: &Table, problems: &mut Vec<String>) -> Vec<AgentKit> {
         }
     };
     let mut kits: Vec<AgentKit> = Vec::new();
+    // Every name met so far, whether its entry was kept or skipped: a skipped
+    // entry still holds its name.
+    let mut seen: Vec<&str> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let Some(entry) = entry.as_table() else {
             continue;
         };
         let path = format!("ai.agent_kits[{index}]");
-        let Some(kit) = read_entry(entry, &path, problems) else {
-            continue;
-        };
-        if kits.iter().any(|kept| kept.name == kit.name) {
-            problems.push(format!("{path}.name: duplicate name"));
-            continue;
+        if let Some(name) = entry.get("name").and_then(Value::as_str) {
+            if seen.contains(&name) {
+                problems.push(format!("{path}.name: duplicate name"));
+                continue;
+            }
+            seen.push(name);
         }
-        kits.push(kit);
+        if let Some(kit) = read_entry(entry, &path, problems) {
+            kits.push(kit);
+        }
     }
     kits
 }

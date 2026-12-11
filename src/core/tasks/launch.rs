@@ -391,8 +391,35 @@ pub enum Kit {
     Saved,
     /// No loadout, chosen with `p`: the full menu, whatever the task holds.
     NoneChosen,
-    /// The kit at this place of `[[ai.agent_kits]]`, chosen with `p`.
-    Named(usize),
+    /// The kit of this name in `[[ai.agent_kits]]`, chosen with `p`. It is
+    /// looked up by name when it is launched, never by its place.
+    Named(KitName),
+}
+
+/// The name of a kit held by value, so that a [`Choice`] stays `Copy`: a name
+/// is at most 24 ASCII bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KitName {
+    len: u8,
+    bytes: [u8; 24],
+}
+
+impl KitName {
+    /// `name`, when it is short enough to be a kit's.
+    pub fn new(name: &str) -> Option<KitName> {
+        let mut bytes = [0; 24];
+        bytes
+            .get_mut(..name.len())?
+            .copy_from_slice(name.as_bytes());
+        Some(KitName {
+            len: u8::try_from(name.len()).ok()?,
+            bytes,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
 }
 
 /// What the picker has chosen: the row, the loadout and a fingerprint of the
@@ -429,21 +456,23 @@ impl Choice {
     /// holds one), none, then each of the `kits` of the config. A task with
     /// nothing saved and no kit has nothing to pick. A kit that is not there
     /// any more goes on to the start of the ring.
-    pub fn cycled(self, has_saved: bool, kits: usize) -> Choice {
+    pub fn cycled(self, has_saved: bool, kits: &[AgentKit]) -> Choice {
         let first = usize::from(has_saved);
-        let len = first + 1 + kits;
+        let len = first + 1 + kits.len();
         let at = match self.kit {
             Kit::Default | Kit::Saved => 0,
             Kit::NoneChosen => first,
-            Kit::Named(n) if n < kits => first + 1 + n,
-            Kit::Named(_) => len - 1,
+            Kit::Named(n) => {
+                let at = kits.iter().position(|k| k.name == n.as_str());
+                at.map_or(len - 1, |at| first + 1 + at)
+            }
         };
         let kit = match (at + 1) % len {
             _ if len == 1 => self.kit,
             0 if has_saved => Kit::Saved,
             0 => Kit::Default,
             n if n == first => Kit::NoneChosen,
-            n => Kit::Named(n - first - 1),
+            n => KitName::new(&kits[n - first - 1].name).map_or(self.kit, Kit::Named),
         };
         Choice { kit, ..self }
     }
@@ -471,7 +500,7 @@ pub fn pick_segment(task: Option<&Task>, choice: Choice, kits: &[AgentKit]) -> S
     }
     match (choice.kit, saved) {
         (Kit::NoneChosen, _) => one("p: none (full menu)".to_owned(), "p:none"),
-        (Kit::Named(n), _) => match kits.get(n) {
+        (Kit::Named(n), _) => match kits.iter().find(|k| k.name == n.as_str()) {
             Some(kit) => one(
                 format!("p: {} \u{b7} {}", kit.name, summary(&kit.loadout)),
                 "p:kit",
@@ -809,20 +838,20 @@ mod tests {
         let task = inline();
         let first = Choice::first(Some(&task));
         assert_eq!(first.kit, Kit::Default);
-        let none = first.cycled(true, 0);
+        let none = first.cycled(true, &[]);
         assert_eq!(none.kit, Kit::NoneChosen);
-        let saved = none.cycled(true, 0);
+        let saved = none.cycled(true, &[]);
         assert_eq!(saved.kit, Kit::Saved);
-        assert_eq!(saved.cycled(true, 0).kit, Kit::NoneChosen);
+        assert_eq!(saved.cycled(true, &[]).kit, Kit::NoneChosen);
         // A task with nothing saved has nothing to pick: only an explicit
         // choice skips a loadout.
         let bare = Choice::first(None);
         assert_eq!(
-            (bare.kit, bare.cycled(false, 0).kit),
+            (bare.kit, bare.cycled(false, &[]).kit),
             (Kit::Default, Kit::Default)
         );
         // The row does not move.
-        assert_eq!(ch(2, Kit::Saved).cycled(true, 0).at, 2);
+        assert_eq!(ch(2, Kit::Saved).cycled(true, &[]).at, 2);
     }
 
     fn kits(names: &[&str]) -> Vec<AgentKit> {
@@ -836,7 +865,11 @@ mod tests {
         names.iter().map(make).collect()
     }
 
-    fn walk(mut choice: Choice, has_saved: bool, kits: usize, steps: usize) -> Vec<Kit> {
+    fn named(name: &str) -> Kit {
+        Kit::Named(KitName::new(name).unwrap())
+    }
+
+    fn walk(mut choice: Choice, has_saved: bool, kits: &[AgentKit], steps: usize) -> Vec<Kit> {
         let mut seen = Vec::new();
         for _ in 0..steps {
             choice = choice.cycled(has_saved, kits);
@@ -849,46 +882,74 @@ mod tests {
     // kit of the config, in file order, and round again.
     #[test]
     fn p_walks_the_kits_of_the_config() {
-        let ring = walk(Choice::first(Some(&inline())), true, 2, 5);
+        let all = kits(&["reviewer", "writer"]);
+        let ring = walk(Choice::first(Some(&inline())), true, &all, 5);
         assert_eq!(
             ring,
             [
                 Kit::NoneChosen,
-                Kit::Named(0),
-                Kit::Named(1),
+                named("reviewer"),
+                named("writer"),
                 Kit::Saved,
                 Kit::NoneChosen
             ]
         );
         // A task with nothing saved has its plain menu, then the kits.
-        let ring = walk(Choice::first(None), false, 2, 4);
+        let ring = walk(Choice::first(None), false, &all, 4);
         assert_eq!(
             ring,
-            [Kit::Named(0), Kit::Named(1), Kit::Default, Kit::Named(0)]
+            [
+                named("reviewer"),
+                named("writer"),
+                Kit::Default,
+                named("reviewer")
+            ]
         );
         // The row stays.
-        assert_eq!(ch(2, Kit::Default).cycled(false, 1).at, 2);
+        assert_eq!(ch(2, Kit::Default).cycled(false, &all).at, 2);
+    }
+
+    // The place in the ring comes from the name: the same kit after a reorder
+    // goes on to the neighbour it has now.
+    #[test]
+    fn the_ring_follows_the_name_not_the_place() {
+        let reversed = kits(&["writer", "reviewer"]);
+        let at = ch(0, named("reviewer"));
+        assert_eq!(at.cycled(true, &reversed).kit, Kit::Saved);
+        assert_eq!(
+            ch(0, named("writer")).cycled(true, &reversed).kit,
+            named("reviewer")
+        );
     }
 
     #[test]
     fn a_kit_that_is_gone_goes_back_to_the_start_of_the_ring() {
-        assert_eq!(ch(0, Kit::Named(3)).cycled(true, 2).kit, Kit::Saved);
-        assert_eq!(ch(0, Kit::Named(3)).cycled(false, 2).kit, Kit::Default);
+        let all = kits(&["a", "b"]);
+        assert_eq!(ch(0, named("gone")).cycled(true, &all).kit, Kit::Saved);
+        assert_eq!(ch(0, named("gone")).cycled(false, &all).kit, Kit::Default);
+    }
+
+    #[test]
+    fn a_kit_name_is_held_whole_or_not_at_all() {
+        let longest = "a".repeat(24);
+        assert_eq!(KitName::new(&longest).unwrap().as_str(), longest);
+        assert_eq!(KitName::new("reviewer").unwrap().as_str(), "reviewer");
+        assert!(KitName::new(&"a".repeat(25)).is_none());
     }
 
     #[test]
     fn the_segment_of_a_kit_names_it_and_its_caps() {
         let all = kits(&["reviewer", "other"]);
-        let seg = pick_segment(Some(&task_with(None)), ch(0, Kit::Named(0)), &all);
+        let seg = pick_segment(Some(&task_with(None)), ch(0, named("reviewer")), &all);
         assert_eq!(seg.full, "p: reviewer \u{b7} read");
         assert_eq!(seg.min, "p:kit");
-        let seg = pick_segment(Some(&inline()), ch(0, Kit::Named(1)), &all);
+        let seg = pick_segment(Some(&inline()), ch(0, named("other")), &all);
         assert_eq!(seg.full, "p: other \u{b7} read");
         // A kit that is not there says so, and shows a cross.
-        let seg = pick_segment(Some(&inline()), ch(0, Kit::Named(7)), &all);
+        let seg = pick_segment(Some(&inline()), ch(0, named("gone")), &all);
         assert_eq!(seg.full, "p: kit \u{2717}");
         // A terminal row is not narrowed whatever was picked.
-        let seg = pick_segment(Some(&inline()), ch(1, Kit::Named(0)), &all);
+        let seg = pick_segment(Some(&inline()), ch(1, named("reviewer")), &all);
         assert_eq!(seg.full, NOT_APPLIED);
     }
 
