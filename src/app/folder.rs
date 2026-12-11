@@ -243,12 +243,6 @@ impl App {
         purpose: Purpose,
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
-        if let Ok(probed) = &result {
-            match &probed.main_repo {
-                Some(repo) => self.main_repos.insert(probed.path.clone(), repo.clone()),
-                None => self.main_repos.remove(&probed.path),
-            };
-        }
         let busy = self.folder_busy(id);
         let current = self.cd_requests.get(&id).map(|r| (r.token, r.arg.clone()));
         let confirming = self.cd_requests.get(&id).and_then(|r| r.confirm.clone());

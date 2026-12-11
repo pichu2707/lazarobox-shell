@@ -7,8 +7,7 @@ use crate::core::ai::config::{LocalRule, local_rule, project_source};
 
 impl App {
     /// The local-only rule of chat `id`: the global switch, else the
-    /// `[[ai.projects]]` entry that covers its folder, or the main repository
-    /// of the linked worktree it lies in. A chat with no folder yet has no
+    /// `[[ai.projects]]` entry that covers its folder. A chat with no folder yet has no
     /// project (it cannot send anyway).
     pub(super) fn chat_rule(&self, id: PaneId) -> LocalRule {
         let folder = self
@@ -16,12 +15,7 @@ impl App {
             .get(&id)
             .and_then(PaneState::chat_state)
             .and_then(ChatState::origin_cwd);
-        let project = folder.and_then(|folder| {
-            project_source(self.ai.projects(), folder).or_else(|| {
-                let repo = self.main_repos.get(folder)?;
-                project_source(self.ai.projects(), repo)
-            })
-        });
+        let project = folder.and_then(|folder| project_source(self.ai.projects(), folder));
         local_rule(
             self.ai.local_only().then(|| self.ai.local_only_source()),
             project,

@@ -10,7 +10,6 @@ fn found(source: Source, path: &str, verdict: Verdict) -> (Source, Result<Probed
             path: PathBuf::from(path),
             verdict,
             drive: false,
-            main_repo: None,
         }),
     )
 }
@@ -202,7 +201,6 @@ fn probed(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         path: PathBuf::from(path),
         verdict,
         drive: false,
-        main_repo: None,
     })
 }
 

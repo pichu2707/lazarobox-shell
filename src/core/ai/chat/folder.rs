@@ -20,11 +20,6 @@ pub struct Probed {
     /// Under WSL, the folder lies on a Windows drive: writes there need the
     /// user's grant (openspec `wsl-drive-access` D8).
     pub drive: bool,
-    /// When the folder lies in a linked git worktree, the main repository
-    /// it belongs to (project-engine-policy: a task's worktree is a sibling
-    /// of its repository). `None` when it is not one, or the link cannot be
-    /// read: the folder's own rule applies then, never a looser one.
-    pub main_repo: Option<PathBuf>,
 }
 
 /// Why a folder is being probed, so the answer reaches the right flow.

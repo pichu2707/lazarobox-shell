@@ -136,12 +136,11 @@ fn the_status_bar_flag_is_set_for_a_marked_chat_only() {
     assert!(!orch_app_with(both).status_project_local_only());
 }
 
-fn probed(path: &str, main_repo: Option<&str>) -> Probed {
+fn probed(path: &str) -> Probed {
     Probed {
         path: path.into(),
         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
         drive: false,
-        main_repo: main_repo.map(Into::into),
     }
 }
 
@@ -170,7 +169,7 @@ fn opened_from(raw: &str, answer: Probed, ai: AiConfig) -> App {
 #[test]
 fn a_raw_cwd_through_a_symlink_or_dots_is_matched_by_its_resolved_folder() {
     for raw in ["/short", "/elsewhere/../short", "/Launch"] {
-        let a = opened_from(raw, probed("/launch/acme", None), config(MARKED));
+        let a = opened_from(raw, probed("/launch/acme"), config(MARKED));
         let pane = a.tab().focus;
         assert_eq!(
             a.chat_availability(pane),
@@ -188,33 +187,7 @@ fn a_raw_cwd_through_a_symlink_or_dots_is_matched_by_its_resolved_folder() {
 
 #[test]
 fn a_resolved_folder_outside_every_entry_stays_unmarked_whatever_the_raw_cwd() {
-    let a = opened_from(
-        "/launch/looks-marked",
-        probed("/elsewhere", None),
-        config(MARKED),
-    );
-    assert!(!a.chat_rule(a.tab().focus).required());
-}
-
-// Review C2: a task worktree is a sibling of its repository; it takes the rule
-// of the main repository, and with no mapping only its own folder counts.
-#[test]
-fn a_linked_worktree_takes_the_rule_of_its_main_repository() {
-    let a = opened_from(
-        "/launch-task-3-x",
-        probed("/launch-task-3-x", Some("/launch")),
-        config(MARKED),
-    );
-    assert!(a.chat_rule(a.tab().focus).required());
-}
-
-#[test]
-fn an_unmapped_sibling_folder_gets_only_its_own_rule() {
-    let a = opened_from(
-        "/launch-task-3-x",
-        probed("/launch-task-3-x", None),
-        config(MARKED),
-    );
+    let a = opened_from("/launch/looks-marked", probed("/elsewhere"), config(MARKED));
     assert!(!a.chat_rule(a.tab().focus).required());
 }
 

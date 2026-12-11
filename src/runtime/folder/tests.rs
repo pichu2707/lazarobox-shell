@@ -108,7 +108,6 @@ async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
             path: PathBuf::from("/late"),
             verdict: Verdict::Concrete,
             drive: false,
-            main_repo: None,
         })
     };
     let started = std::time::Instant::now();
@@ -386,7 +385,6 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
                 Verdict::Home
             },
             drive: false,
-            main_repo: None,
         }))
     };
     let started = Instant::now();
@@ -564,7 +562,6 @@ fn slow_candidate(prober: &Prober, id: u64) {
                     path: path.to_path_buf(),
                     verdict: Verdict::Concrete,
                     drive: false,
-                    main_repo: None,
                 }))
             }
         },
@@ -685,66 +682,4 @@ async fn a_prober_reads_the_origin_off_the_loop_and_names_the_folder() {
     };
     assert_eq!((folder, dialog), (f.root.join("srv/x"), false));
     assert_eq!(repo, GhRepo::NoRepo);
-}
-
-// project-engine-policy: a linked worktree maps to its main repository, and
-// anything unreadable maps to nothing (the folder's own rule then applies).
-fn linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
-    let main = root.join("srv/acme");
-    let tree = root.join("srv/acme-task-3-x");
-    fs::create_dir_all(main.join(".git/worktrees/acme-task-3-x")).unwrap();
-    fs::create_dir_all(tree.join("src")).unwrap();
-    fs::write(
-        main.join(".git/worktrees/acme-task-3-x/commondir"),
-        "../..\n",
-    )
-    .unwrap();
-    fs::write(
-        tree.join(".git"),
-        format!(
-            "gitdir: {}\n",
-            main.join(".git/worktrees/acme-task-3-x").display()
-        ),
-    )
-    .unwrap();
-    (main, tree)
-}
-
-#[test]
-fn a_linked_worktree_maps_to_its_main_repository_from_any_depth() {
-    let f = fixture();
-    let (main, tree) = linked_worktree(&f.root);
-    assert_eq!(main_repo_of(&tree), Some(main.clone()));
-    assert_eq!(main_repo_of(&tree.join("src")), Some(main));
-}
-
-#[test]
-fn a_plain_repository_and_a_broken_link_map_to_nothing() {
-    let f = fixture();
-    let (main, tree) = linked_worktree(&f.root);
-    assert_eq!(main_repo_of(&main), None);
-    assert_eq!(main_repo_of(&f.root.join("srv/x")), None);
-    fs::write(tree.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
-    assert_eq!(main_repo_of(&tree), None);
-    fs::write(tree.join(".git"), "garbage").unwrap();
-    assert_eq!(main_repo_of(&tree), None);
-    fs::remove_file(main.join(".git/worktrees/acme-task-3-x/commondir")).unwrap();
-    fs::write(
-        tree.join(".git"),
-        format!(
-            "gitdir: {}\n",
-            main.join(".git/worktrees/acme-task-3-x").display()
-        ),
-    )
-    .unwrap();
-    assert_eq!(main_repo_of(&tree), None);
-}
-
-#[test]
-fn the_probe_carries_the_main_repository_of_a_task_worktree() {
-    let mut f = fixture();
-    let (main, tree) = linked_worktree(&f.root);
-    f.env.home = Some(f.root.clone().into_os_string());
-    let probed = probe(&f.env, &tree).unwrap();
-    assert_eq!(probed.main_repo, Some(main));
 }

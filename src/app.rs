@@ -1246,9 +1246,6 @@ pub struct App {
     /// The folder a model's `cd` left a chat's pane in, outside the chat's
     /// folder: asked about when the turn ends (chat-folder-follow).
     follow_folders: HashMap<PaneId, PathBuf>,
-    /// Probed folders that lie in a linked git worktree, with the main
-    /// repository each belongs to (project-engine-policy).
-    main_repos: HashMap<PathBuf, PathBuf>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder
@@ -1498,7 +1495,6 @@ impl App {
             outside_open: HashSet::new(),
             cd_requests: HashMap::new(),
             follow_folders: HashMap::new(),
-            main_repos: HashMap::new(),
             folder_seq: 0,
             hostname: None,
             dir_exists: |_| true,
@@ -2418,7 +2414,6 @@ impl App {
                         path,
                         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
                         drive: false,
-                        main_repo: None,
                     }),
                 })),
                 effect => settled.push(effect),
