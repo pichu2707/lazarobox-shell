@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **`gh_project_list` reads the GitHub Projects (v2) of an owner (#830, slice 1).** A new read-only GitHub tool lists the projects (number, title, open or closed, short description) of an `owner` login, by default the owner of `origin`. The login is validated character by character, the `gh` command is fixed and pinned to `github.com`, and the result is untrusted data like the other GitHub reads; with a cloud engine the first read of each owner in a turn asks for your `y`. A missing `read:project` scope shows the usual `gh auth refresh -s read:project` message.
+- **`gh_project_list` reads the GitHub Projects (v2) of an owner (#830, slice 1).** A new read-only GitHub tool lists the projects (number, title, open or closed, short description) of an `owner` login, by default the owner of `origin`. The login is validated character by character, the `gh` command is fixed and pinned to `github.com`, and the result is untrusted data like the other GitHub reads; the owner of `origin` asks only with a cloud engine, while any other owner always asks for your `y` on every engine, local included (once per owner and turn, at most 3 owners per turn, and a rejection ends the asks for other owners that turn). A missing `read:project` scope shows the usual `gh auth refresh -s read:project` message.
 
 ### Fixed
 

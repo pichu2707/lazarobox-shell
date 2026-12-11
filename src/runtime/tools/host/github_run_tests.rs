@@ -1324,3 +1324,99 @@ async fn a_declined_owner_is_not_asked_again_and_other_owners_still_are() {
     assert_eq!(approver.seen.lock().unwrap().len(), 1);
     assert!(!fs::exists(rig.dir.join("calls")).unwrap());
 }
+
+// --- projects: foreign owners always ask ---
+
+#[tokio::test]
+async fn a_local_engine_asks_for_a_foreign_owner_and_not_for_the_origin_owner() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(projects(None)).await.is_error);
+    assert!(!dispatch.call(projects(Some("o"))).await.is_error);
+    assert!(approver.seen.lock().unwrap().is_empty());
+    for _ in 0..2 {
+        assert!(!dispatch.call(projects(Some("acme"))).await.is_error);
+    }
+    let seen = approver.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        matches!(&seen[0], (ApprovalAsk::GithubRead { repo, ollama_cloud: false, .. }, _) if repo == "acme"),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_foreign_owner_ends_every_foreign_ask_of_the_turn() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(dispatch.call(projects(Some("acme"))).await.is_error);
+    let other = dispatch.call(projects(Some("other"))).await;
+    assert!(other.is_error);
+    assert!(
+        other.text.ends_with(super::github::DECLINED),
+        "{}",
+        other.text
+    );
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+    // The origin owner is not a foreign one.
+    assert!(!dispatch.call(projects(None)).await.is_error);
+}
+
+#[tokio::test]
+async fn foreign_owner_asks_are_capped_per_turn_with_a_visible_reason() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    for owner in ["a1", "a2", "a3"] {
+        assert!(!dispatch.call(projects(Some(owner))).await.is_error);
+    }
+    let fourth = dispatch.call(projects(Some("a4"))).await;
+    assert!(fourth.is_error);
+    assert_eq!(fourth.text, "too many project owners asked this turn");
+    assert_eq!(approver.seen.lock().unwrap().len(), 3);
+    // An owner already accepted still reads, and the next turn starts over.
+    assert!(!dispatch.call(projects(Some("a1"))).await.is_error);
+    let (next, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!next.call(projects(Some("a4"))).await.is_error);
+}
+
+#[tokio::test]
+async fn a_project_list_without_origin_is_refused_with_a_visible_reason() {
+    let rig = rig(None, PROJECTS);
+    let (out, _) = one(&rig, projects(Some("acme"))).await;
+    assert!(out.is_error);
+    assert_eq!(out.text, "this folder has no origin remote");
+    assert!(!fs::exists(rig.dir.join("calls")).unwrap());
+}
+
+#[tokio::test]
+async fn a_project_list_names_the_read_project_scope_when_it_is_missing() {
+    let script = "echo 'Your token has not been granted the required scopes to execute this query. Run: gh auth refresh -s read:project' >&2; exit 1";
+    let rig = rig(Some(ORIGIN), script);
+    let (out, _) = one(&rig, projects(None)).await;
+    assert!(out.is_error);
+    assert_eq!(
+        out.text,
+        "gh's token lacks the read:project scope: run gh auth refresh -s read:project in a shell pane and try again"
+    );
+}
+
+#[tokio::test]
+async fn gh_host_is_pinned_once_for_projects_and_never_for_issues_and_prs() {
+    let proj = rig(Some(ORIGIN), PROJECTS);
+    one(&proj, projects(None)).await;
+    let env = fs::read_to_string(proj.dir.join("env")).unwrap();
+    assert_eq!(env.lines().filter(|l| l.starts_with("GH_HOST=")).count(), 1);
+    for call in [
+        list(),
+        view(3, false),
+        Call::Github(GhCall::PrView { number: 3 }),
+    ] {
+        let issues = rig(Some(ORIGIN), LIST);
+        one(&issues, call).await;
+        let env = fs::read_to_string(issues.dir.join("env")).unwrap();
+        assert!(!env.lines().any(|l| l.starts_with("GH_HOST=")), "{env}");
+    }
+}

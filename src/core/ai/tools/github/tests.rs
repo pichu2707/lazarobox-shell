@@ -471,3 +471,17 @@ fn the_project_row_shows_the_owner_asked() {
         "origin owner"
     );
 }
+
+#[test]
+fn a_project_argv_never_carries_an_empty_owner() {
+    let broken = Slug {
+        owner: String::new(),
+        repo: "r".into(),
+    };
+    assert!(argv(&GhCall::ProjectList { owner: None }, &broken).is_empty());
+    // An owner asked needs no owner from the slug.
+    let call = GhCall::ProjectList {
+        owner: Owner::new("acme"),
+    };
+    assert!(argv(&call, &broken).join(" ").contains("--owner acme "));
+}

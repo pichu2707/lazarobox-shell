@@ -141,31 +141,60 @@ pub(super) enum Consent {
     Ask(Box<ApprovalAsk>, String, String),
     /// The user declined this repository earlier in the turn.
     Declined,
+    /// Refused before asking, with a fixed reason the row shows.
+    Refused(&'static str),
 }
 
+/// The most project owners other than the one of `origin` that may be asked
+/// in one turn.
+const FOREIGN_OWNERS_MAX: usize = 3;
+/// What a call answers once the turn asked for [`FOREIGN_OWNERS_MAX`] owners.
+const TOO_MANY_OWNERS: &str = "too many project owners asked this turn";
+const FOREIGN_YES: &str = "github-owner:";
+const FOREIGN_NO: &str = "github-owner-denied:";
+
 /// Cloud consent, once per repository and turn: `github:<slug>` is an
-/// accepted one, `github-denied:<slug>` a declined one.
+/// accepted one, `github-denied:<slug>` a declined one. A project read of an
+/// owner other than the one of `origin` asks on every engine, local included,
+/// once per owner (`github-owner:<owner>`); one decline ends every such ask
+/// of the turn, and at most [`FOREIGN_OWNERS_MAX`] owners are asked.
 pub(super) fn consent(scope: &TurnScope, call: &GhCall, slug: &Slug) -> Consent {
+    let owner = call.project_owner(slug);
+    let foreign = owner.is_some_and(|o| Some(o) != slug.owner());
     // An Ollama `*-cloud` model counts as cloud here, and says so.
-    let ollama_cloud = scope.locality != Locality::Cloud;
-    if scope.locality != Locality::Cloud && !scope.ollama_cloud {
+    let ollama_cloud = scope.locality != Locality::Cloud && scope.ollama_cloud;
+    if !foreign && scope.locality != Locality::Cloud && !scope.ollama_cloud {
         return Consent::Free;
     }
     // A project read is keyed by its owner: it names no repository.
-    let target = call
-        .project_owner(slug)
-        .map_or_else(|| slug.to_string(), |owner| owner.to_string());
-    let (yes, no) = (
-        format!("github:{target}"),
-        format!("github-denied:{target}"),
-    );
+    let target = owner.map_or_else(|| slug.to_string(), |owner| owner.to_string());
+    let (yes, no) = if foreign {
+        (
+            format!("{FOREIGN_YES}{target}"),
+            format!("{FOREIGN_NO}{target}"),
+        )
+    } else {
+        (
+            format!("github:{target}"),
+            format!("github-denied:{target}"),
+        )
+    };
     {
         let allowed = lock_set(&scope.allowed);
-        if allowed.contains(&no) {
+        if allowed.contains(&no) || (foreign && allowed.iter().any(|k| k.starts_with(FOREIGN_NO))) {
             return Consent::Declined;
         }
         if allowed.contains(&yes) {
             return Consent::Free;
+        }
+        if foreign
+            && allowed
+                .iter()
+                .filter(|k| k.starts_with(FOREIGN_YES))
+                .count()
+                >= FOREIGN_OWNERS_MAX
+        {
+            return Consent::Refused(TOO_MANY_OWNERS);
         }
     }
     match ask_for(&Call::Github(*call), Locality::Cloud) {
@@ -247,11 +276,12 @@ async fn gh(
     planned: &Planned,
     argv: Vec<String>,
     timeout: Duration,
+    pin_host: bool,
 ) -> std::io::Result<Split> {
     let path = host.gh.path();
     let mut env = gh_env(std::env::vars_os(), &path);
     // `project` takes no `--repo` to carry the host, so it is pinned here.
-    if argv.first().is_some_and(|word| word == "project") {
+    if pin_host {
         env.push(("GH_HOST".into(), "github.com".into()));
     }
     let run = Run {
@@ -278,6 +308,7 @@ async fn fork_note(host: &ToolHost, planned: &Planned) -> String {
         planned,
         pure::fork_argv(&planned.slug),
         host.gh.probe_bound,
+        false,
     )
     .await
     else {
@@ -513,11 +544,17 @@ pub(super) async fn run(
         GhCall::ProjectList { .. } => String::new(),
         _ => fork_note(host, &planned).await,
     };
+    let argv = pure::argv(call, &planned.slug);
+    // An empty vector is a call that could not be built: nothing runs.
+    if argv.is_empty() {
+        return ended(ToolStatus::Error, START_FAILED.to_owned(), START_FAILED);
+    }
     let split = match gh(
         host,
         &planned,
-        pure::argv(call, &planned.slug),
+        argv,
         host.gh.bound,
+        matches!(call, GhCall::ProjectList { .. }),
     )
     .await
     {

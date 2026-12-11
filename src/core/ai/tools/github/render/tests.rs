@@ -757,3 +757,17 @@ fn a_project_list_of_another_shape_is_unreadable() {
     assert_eq!(render(NONCE, &call, &slug(), "", "[]"), Err(Unreadable));
     assert_eq!(render(NONCE, &call, &slug(), "", "nope"), Err(Unreadable));
 }
+
+#[test]
+fn a_project_list_object_without_projects_is_unreadable_not_zero_shown() {
+    let call = GhCall::ProjectList { owner: None };
+    for json in ["{}", r#"{"totalCount":0}"#, r#"{"projects":"x"}"#] {
+        assert_eq!(
+            render(NONCE, &call, &slug(), "", json),
+            Err(Unreadable),
+            "{json}"
+        );
+    }
+    let empty = render(NONCE, &call, &slug(), "", r#"{"projects":[]}"#).unwrap();
+    assert!(empty.text.contains("0 shown"));
+}

@@ -231,6 +231,9 @@ pub fn render(
         }
         GhCall::ProjectList { owner } => {
             let all = parse(json, false)?;
+            if !all["projects"].is_array() {
+                return Err(Unreadable);
+            }
             let all = list(&all, "projects");
             let shown = all.len().min(PROJECT_LIST_MAX);
             let who = owner.map_or_else(

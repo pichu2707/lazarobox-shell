@@ -346,18 +346,20 @@ pub fn argv(call: &GhCall, slug: &Slug) -> Vec<String> {
             view("issue", number, repo, fields)
         }
         GhCall::PrView { number } => view("pr", number, repo, PR_FIELDS.to_owned()),
-        GhCall::ProjectList { owner } => vec![
-            "project".into(),
-            "list".into(),
-            "--owner".into(),
-            owner
-                .or_else(|| slug.owner())
-                .map_or_else(String::new, |o| o.to_string()),
-            "--format".into(),
-            "json".into(),
-            "--limit".into(),
-            (PROJECT_LIST_MAX + 1).to_string(),
-        ],
+        // No owner at all builds nothing: the caller refuses an empty vector.
+        GhCall::ProjectList { owner } => match owner.or_else(|| slug.owner()) {
+            Some(owner) => vec![
+                "project".into(),
+                "list".into(),
+                "--owner".into(),
+                owner.to_string(),
+                "--format".into(),
+                "json".into(),
+                "--limit".into(),
+                (PROJECT_LIST_MAX + 1).to_string(),
+            ],
+            None => Vec::new(),
+        },
     }
 }
 
