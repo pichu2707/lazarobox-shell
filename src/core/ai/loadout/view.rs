@@ -104,6 +104,11 @@ pub fn table(menu: FamilySet, local_only: bool, loadout: Option<&Loadout>) -> Ve
     for name in named {
         off.push(line(name, "-", "on", "off", CHECKED_AT_START));
     }
+    // Context files are read in P5: until then the row only says so.
+    if let Some(files) = loadout.map(|l| l.context.len()).filter(|n| *n > 0) {
+        let files = format!("{files} file{}", if files == 1 { "" } else { "s" });
+        off.push(line("context", "-", &files, "off", CONTEXT_NOT_APPLIED));
+    }
     let mut lines = vec![line("item", "menu", "loadout", "effective", "why")];
     lines.extend(off);
     lines.extend(on_rows);
@@ -123,6 +128,9 @@ pub fn rows(lines: &[String], height: usize) -> Vec<String> {
     out.push(format!("\u{2026} {} more", lines.len() - kept));
     out
 }
+
+/// What the context row says until the files are applied (P5).
+pub const CONTEXT_NOT_APPLIED: &str = "not applied yet";
 
 /// What a connector row says: the servers are read again when a chat starts.
 pub const CHECKED_AT_START: &str = "not applied yet; checked again at start";

@@ -26,6 +26,11 @@ pub(super) fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
         .collect()
 }
 
+/// The number of the open board: the answers of its own saves carry it.
+pub(super) fn own(a: &App) -> u64 {
+    a.board().map_or(0, |b| b.own_seq())
+}
+
 pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
@@ -553,7 +558,7 @@ fn settle(a: &mut App, mut store: Store) {
         store,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved));
+    a.update(answer(own(a), PaneId::FIRST, saved));
 }
 
 pub(super) fn the_save(effects: &[Effect]) -> Store {
@@ -680,7 +685,7 @@ fn save_conflict_notice_reloads() {
     a.update_settled(enter());
     let mut disk = store(&["z", "y", "x"]);
     disk.rev = 9;
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(a.board().map(|b| b.tasks().len()), Some(3));
     assert!(a.notice().is_some_and(|n| n.contains("changed")));
     a.update_settled(key('n'));
@@ -697,7 +702,7 @@ fn a_failed_save_says_so_and_unblocks() {
     typed(&mut a, "b");
     a.update_settled(enter());
     let failed = TasksReply::Failed(Failure::Io("disk full".into()));
-    a.update(answer(0, PaneId::FIRST, failed));
+    a.update(answer(own(&a), PaneId::FIRST, failed));
     assert!(a.notice().is_some_and(|n| n.contains("disk full")));
     assert_eq!(
         a.board().map(|b| b.tasks().len()),
@@ -821,7 +826,7 @@ fn a_conflict_after_the_board_closed_still_makes_sense() {
     a.update_settled(enter());
     a.update(esc());
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Conflict(store(&["z"])),
     ));
@@ -843,7 +848,7 @@ fn a_conflict_keeps_the_selected_task_by_id() {
     let mut disk = store(&["a", "b", "c"]);
     disk.tasks.remove(0);
     disk.rev = 9;
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(selected(&a), Some(TaskId(2)));
 }
 
@@ -1175,7 +1180,7 @@ fn a_late_added_for_a_task_with_a_worktree_is_ignored_with_a_notice() {
         store: sent,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved));
+    a.update(answer(own(&a), PaneId::FIRST, saved));
     let again = a.update(added());
     assert!(saves(&again).is_empty(), "{again:?}");
     assert!(
@@ -1234,7 +1239,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
         let mut a = confirming();
         a.update_settled(key('y'));
         a.update(added());
-        a.update(answer(0, PaneId::FIRST, lost));
+        a.update(answer(own(&a), PaneId::FIRST, lost));
         assert_eq!(a.notice(), Some(UNRECORDED));
     }
 }
@@ -1435,7 +1440,7 @@ fn first_launch_creates_worktree_and_tab() {
     let mut disk = recorded;
     disk.rev += 1;
     let effects = a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Saved {
             store: disk,
@@ -1784,6 +1789,92 @@ fn closing_the_board_while_launching_still_marks_the_task_doing() {
     assert_eq!(sent.rev, 7, "the CAS rev the launch started from");
 }
 
+// A late answer of another board's save is not the answer of this board's
+// mark: the mark stays in flight, and its own failure still says so.
+#[test]
+fn a_foreign_conflict_leaves_a_mark_in_flight_alone() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let mut other = sent;
+    other.rev += 3;
+    other.tasks[0].launches.clear();
+    let foreign = a.update(answer(
+        own(&a) + 40,
+        PaneId::FIRST,
+        TasksReply::Conflict(other),
+    ));
+    assert!(
+        saves(&foreign).is_empty(),
+        "no retry on A's disk: {foreign:?}"
+    );
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(own(&a), PaneId::FIRST, failed));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("#1 was not marked doing"), "{notice}");
+}
+
+// A foreign Conflict does not touch the open board, but the board is read
+// again so what it shows is not stale; nothing is saved on the stale store.
+#[test]
+fn a_foreign_conflict_makes_the_open_board_read_again() {
+    let (mut a, _sent) = facts_out();
+    let disk = done(&branched(), &[1]);
+    let foreign = a.update(answer(
+        own(&a) + 40,
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
+    let reads = loads(&foreign);
+    let [LocalCmd::TasksLoad { seq, .. }] = reads.as_slice() else {
+        panic!("one read expected: {foreign:?}");
+    };
+    assert_eq!(*seq, own(&a));
+    assert!(saves(&foreign).is_empty(), "{foreign:?}");
+    // The board's own conflict still saves the facts again, without a read.
+    let own_one = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(loads(&own_one).is_empty(), "{own_one:?}");
+    assert_eq!(saves(&own_one).len(), 1, "{own_one:?}");
+}
+
+// A foreign failure says its word but blocks nothing and ends no wait.
+#[test]
+fn a_foreign_failure_leaves_the_open_board_alone() {
+    let (mut a, sent) = facts_out();
+    let failed = TasksReply::Failed(Failure::Io("other disk".into()));
+    let effects = a.update(answer(own(&a) + 40, PaneId::FIRST, failed));
+    assert!(
+        saves(&effects).is_empty() && loads(&effects).is_empty(),
+        "{effects:?}"
+    );
+    assert!(a.board().is_some_and(|b| b.store().is_some()));
+    // Its own save is still out: when it goes through, the facts are not
+    // held again and saved a second time.
+    let next = settled(&mut a, sent);
+    assert!(saves(&next).is_empty(), "{next:?}");
+}
+
+// A read of the closed board's number is not the answer of its save.
+#[test]
+fn a_load_does_not_consume_the_ids_of_a_closed_boards_save() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    a.update(answer(
+        closed,
+        PaneId::FIRST,
+        TasksReply::Loaded(branched()),
+    ));
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(closed, PaneId::FIRST, failed));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     let mut a = launchable();
@@ -1795,9 +1886,13 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     disk.tasks[0].launches.clear();
     disk.tasks[0].state = TaskState::Todo;
     // The mark is retried once on what the disk has, then given up.
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    let retry = a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
     assert_eq!(saves(&retry).len(), 1, "{retry:?}");
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
         notice.contains("the agent opened but #1 was not marked doing")
@@ -1839,12 +1934,12 @@ fn two_added() -> AppEvent {
     })
 }
 
-fn saved_with_tree_for_two() -> AppEvent {
+fn saved_with_tree_for_two(own: u64) -> AppEvent {
     let mut disk = store(&["a", "b"]);
     disk.tasks[1].worktree = Some("/launch-task-2-b".to_owned());
     disk.rev = 9;
     answer(
-        0,
+        own,
         PaneId::FIRST,
         TasksReply::Saved {
             store: disk,
@@ -1861,14 +1956,14 @@ fn an_added_that_is_not_recorded_forgets_the_launch_that_waited() {
     has.tasks[1].worktree = Some("/launch-task-2-b".to_owned());
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(has)));
     a.update(two_added());
-    let effects = a.update(saved_with_tree_for_two());
+    let effects = a.update(saved_with_tree_for_two(own(&a)));
     assert!(probe_effects(&effects).is_empty(), "{effects:?}");
     assert_eq!(a.tab_count(), 1);
     // The task is gone when git answers: nothing can be recorded.
     let mut a = creating_for_two();
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     a.update(two_added());
-    let effects = a.update(saved_with_tree_for_two());
+    let effects = a.update(saved_with_tree_for_two(own(&a)));
     assert!(probe_effects(&effects).is_empty(), "{effects:?}");
     assert_eq!(a.tab_count(), 1);
 }
@@ -2479,7 +2574,7 @@ fn the_mark_is_saved_at_the_rev_the_board_has_now_and_retried_once() {
     newer.tasks[0].worktree = Some(TREE.to_owned());
     newer.rev = 9;
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Saved {
             store: newer,
@@ -2492,13 +2587,17 @@ fn the_mark_is_saved_at_the_rev_the_board_has_now_and_retried_once() {
     disk.rev += 3;
     disk.tasks[0].launches.clear();
     disk.tasks[0].state = TaskState::Todo;
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    let retry = a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
     let again = the_save(&retry);
     assert_eq!(again.rev, disk.rev);
     assert_eq!(again.tasks[0].state, TaskState::Doing);
     assert_eq!(again.tasks[0].launches.len(), 1);
     assert!(!a.notice().unwrap_or_default().contains("not marked"));
-    let last = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let last = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(saves(&last).is_empty(), "once");
     assert!(
         a.notice()
@@ -2608,7 +2707,7 @@ fn a_conflict_while_the_mark_is_retried_says_it_is_marking_again() {
     let (mut a, pane) = launching_claude();
     let sent = the_save(&first_output(&mut a, pane));
     let disk = changed_disk(&sent);
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let retry = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(saves(&retry).len(), 1, "{retry:?}");
     assert_eq!(
         a.notice(),
@@ -2624,7 +2723,7 @@ fn a_retry_that_cannot_be_built_says_the_task_is_gone_and_ends_the_wait() {
     let sent = the_save(&first_output(&mut a, pane));
     let mut disk = changed_disk(&sent);
     disk.tasks.clear();
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let retry = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(saves(&retry).is_empty(), "{retry:?}");
     assert_eq!(
         a.notice(),
@@ -2638,9 +2737,13 @@ fn the_wait_of_a_launch_ends_when_the_retried_mark_ends() {
     let (mut a, pane) = launching_claude();
     let sent = the_save(&first_output(&mut a, pane));
     let disk = changed_disk(&sent);
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
     assert!(a.launch_waiting());
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(!a.launch_waiting());
 }
 
@@ -2958,7 +3061,7 @@ fn settled(a: &mut App, mut store: Store) -> Vec<Effect> {
         store,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved))
+    a.update(answer(own(a), PaneId::FIRST, saved))
 }
 
 /// The cleanup commands: request, what, whether a pane is there, and whether
@@ -3815,7 +3918,7 @@ fn picker_save_meeting_a_changed_file_says_so_and_applies_nothing() {
     the_save(&a.update_settled(enter()));
     let mut disk = linked(&["a", "b", "c"], &[(1, 3)]);
     disk.rev = 9;
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(a.notice().is_some_and(|n| n.contains("changed on disk")));
     let board = a.board().unwrap();
     assert_eq!(
@@ -3837,7 +3940,7 @@ fn finish_one(a: &mut App) -> Vec<Effect> {
         store: saved,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved))
+    a.update(answer(own(a), PaneId::FIRST, saved))
 }
 
 #[test]
@@ -3900,7 +4003,7 @@ fn loaded_or_conflict_reload_says_nothing() {
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(done.clone())));
     assert_eq!(a.notice(), None);
     let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(done)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(done)));
     assert!(a.notice().is_some_and(|n| n.contains("changed on disk")));
 }
 
@@ -4130,7 +4233,7 @@ fn gitignore_merge_and_unblock_lines_are_all_kept() {
     let mut sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
     sent.rev += 1;
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Saved {
             store: sent,
@@ -4150,7 +4253,7 @@ fn the_merge_line_survives_a_gitignore_line_alone() {
     let mut sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
     sent.rev += 1;
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Saved {
             store: sent,
@@ -4951,7 +5054,7 @@ fn files_of(store: &Store, id: u32) -> Option<Vec<String>> {
 fn facts_whose_save_met_a_changed_file_are_saved_again() {
     let (mut a, _sent) = facts_out();
     let disk = done(&branched(), &[1]);
-    let again = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let again = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     let second = the_save(&again);
     assert_eq!(files_of(&second, 1), Some(vec!["z.rs".to_owned()]));
 }
@@ -4960,7 +5063,7 @@ fn facts_whose_save_met_a_changed_file_are_saved_again() {
 fn facts_whose_save_failed_wait_for_the_next_save_and_are_not_lost() {
     let (mut a, _sent) = facts_out();
     let failed = a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Failed(Failure::Io("disk full".into())),
     ));
@@ -4990,7 +5093,7 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
     // Facts whose save failed, and a read of another task still out.
     let (mut a, _sent) = facts_out();
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Failed(Failure::Io("disk full".into())),
     ));
@@ -5028,6 +5131,7 @@ fn closing_the_board_while_the_save_with_the_facts_runs_says_nothing() {
 fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
     let said = |reply: TasksReply| {
         let (mut a, _sent) = facts_out();
+        let closed = own(&a);
         a.update_settled(esc());
         assert_eq!(a.notice(), None);
         // The answer of something else (another board's load) names nothing
@@ -5039,7 +5143,7 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
         ));
         let other = a.notice().unwrap_or_default().to_owned();
         assert!(!other.contains("no result"), "{other}");
-        a.update(answer(0, PaneId::FIRST, reply));
+        a.update(answer(closed, PaneId::FIRST, reply));
         a.notice().map(str::to_owned).unwrap_or_default()
     };
     let failed = said(TasksReply::Failed(Failure::Io("disk full".into())));
@@ -5056,9 +5160,10 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
     );
     // A save that went through says nothing of the kind.
     let (mut a, sent) = facts_out();
+    let closed = own(&a);
     a.update_settled(esc());
     a.update(answer(
-        0,
+        closed,
         PaneId::FIRST,
         TasksReply::Saved {
             store: sent,
@@ -5071,15 +5176,40 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
 #[test]
 fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
     let (mut a, _sent) = facts_out();
+    let closed = own(&a);
     a.update_settled(esc());
     // Reopened and closed again while the first save is still out.
     press(&mut a, "B");
     a.update_settled(esc());
     a.update(answer(
-        0,
+        closed,
         PaneId::FIRST,
         TasksReply::Failed(Failure::Io("disk full".into())),
     ));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
+// Board 1 closes with #1 writing; board 2's own failed save names nothing of
+// it, and only the answer of board 1's save names #1.
+#[test]
+fn a_failed_save_of_another_board_does_not_name_the_closed_boards_tasks() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    let seq = load_seq(&press(&mut a, "B"));
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(branched())));
+    assert_ne!(seq, closed);
+    let failed = TasksReply::Failed(Failure::Io("other disk".into()));
+    a.update(answer(seq, PaneId::FIRST, failed));
+    let other = a.notice().unwrap_or_default().to_owned();
+    assert!(other.contains("other disk"), "{other}");
+    assert!(!other.contains("no result"), "{other}");
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(closed, PaneId::FIRST, failed));
     let said = a.notice().unwrap_or_default().to_owned();
     assert!(
         said.ends_with("#1 has no result yet; v then u reads it"),

@@ -123,6 +123,9 @@ pub enum LocalCmd {
         pane: PaneId,
         cwd: String,
         store: Store,
+        /// The board that saved (0 when none was open); the answer carries
+        /// it back, so a board only takes the answers to its own saves.
+        seq: u64,
     },
 }
 
@@ -329,9 +332,9 @@ impl LocalCmd {
                 seq: *seq,
                 reply: TasksReply::Failed(failure),
             },
-            Self::TasksSave { pane, .. } => LocalReply::Tasks {
+            Self::TasksSave { pane, seq, .. } => LocalReply::Tasks {
                 pane: *pane,
-                seq: 0,
+                seq: *seq,
                 reply: TasksReply::Failed(failure),
             },
             _ => LocalReply::Failed {
@@ -1016,12 +1019,13 @@ mod tests {
             pane: PaneId::FIRST,
             cwd: "/r".into(),
             store: Store::empty(),
+            seq: 6,
         };
         assert_eq!(
             save.failed(failure.clone()),
             LocalReply::Tasks {
                 pane: PaneId::FIRST,
-                seq: 0,
+                seq: 6,
                 reply: TasksReply::Failed(failure),
             }
         );
