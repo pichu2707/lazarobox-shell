@@ -244,11 +244,17 @@ impl Board {
         }
     }
 
-    /// The tasks whose facts are being read, waiting or being saved: ids, once
-    /// each, in order.
+    /// The tasks whose facts the save that runs carries.
+    fn writing_ids(&self) -> Vec<TaskId> {
+        self.writing.iter().map(|f| f.0).collect()
+    }
+
+    /// The tasks whose facts are being read or waiting to be saved: ids, once
+    /// each, in order. The facts of a save that is out are not among them: it
+    /// goes on without the board and any failure of it is told by itself.
     fn unsaved(&self) -> Vec<TaskId> {
         let reads = self.reading.iter().flat_map(|r| r.1.iter().copied());
-        let facts = self.held.iter().chain(&self.writing).map(|f| f.0);
+        let facts = self.held.iter().map(|f| f.0);
         let mut ids: Vec<TaskId> = reads.chain(facts).collect();
         ids.sort_by_key(|id| id.0);
         ids.dedup();
@@ -614,6 +620,14 @@ impl App {
         if !unsaved.is_empty() {
             self.say_too(result::no_result_line(&unsaved));
         }
+        // A save in flight goes on without the board; if it fails, these are
+        // told then.
+        let carried = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
+        for id in carried {
+            if !self.closed_writing.contains(&id) {
+                self.closed_writing.push(id);
+            }
+        }
         self.tasks = None;
         self.input = InputMode::Terminal;
     }
@@ -767,6 +781,17 @@ impl App {
             }
         };
         let mut line = line;
+        // The answer of the save the board did not wait for: a save answers
+        // with `seq` 0 (a load carries its board's) and the thread answers in
+        // order, so the first one is that save's. Said when it did not go
+        // through, forgotten when it did.
+        if seq == 0 {
+            let ids = std::mem::take(&mut self.closed_writing);
+            if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
+                let said = result::no_result_line(&ids);
+                line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
+            }
+        }
         let mut retried_gone = None;
         if let Some((mark, disk)) = retry {
             let id = mark.id;

@@ -80,7 +80,10 @@ fn cut(text: String, max: usize) -> String {
 }
 
 /// Characters that hide or blank out text and that the task title cleaner
-/// keeps (an emoji needs `FE0F`): dropped from result text only.
+/// keeps (an emoji needs `FE0F`): dropped from result text only. This includes
+/// U+FE0F, so an emoji in a subject or a path loses its emoji selector and
+/// shows in its text form. That is intended: the selector is also what hides
+/// text from a reader.
 fn invisible(c: char) -> bool {
     matches!(c,
         '\u{e0000}'..='\u{e007f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
@@ -159,13 +162,19 @@ const SHAPES: [Shape; 22] = [
     shape("ghs_", Set::Alnum, 36),
     shape("ghu_", Set::Alnum, 36),
     shape("ghr_", Set::Alnum, 36),
-    shape("github_pat_", Set::Word, 22),
+    Shape {
+        mixed: true,
+        ..shape("github_pat_", Set::Word, 22)
+    },
     shape("xoxa-", Set::AlnumDash, 10),
     shape("xoxb-", Set::AlnumDash, 10),
     shape("xoxp-", Set::AlnumDash, 10),
     shape("xoxr-", Set::AlnumDash, 10),
     shape("xoxs-", Set::AlnumDash, 10),
-    shape("glpat-", Set::WordDash, 20),
+    Shape {
+        mixed: true,
+        ..shape("glpat-", Set::WordDash, 20)
+    },
     shape("AIza", Set::WordDash, 35),
     Shape {
         mixed: true,
@@ -175,7 +184,10 @@ const SHAPES: [Shape; 22] = [
     shape("rk_live_", Set::Alnum, 24),
     shape("npm_", Set::Alnum, 36),
     shape("hf_", Set::Alnum, 34),
-    shape("pypi-", Set::WordDash, 50),
+    Shape {
+        mixed: true,
+        ..shape("pypi-", Set::WordDash, 50)
+    },
     shape("shpat_", Set::Hex, 32),
 ];
 
@@ -1012,6 +1024,9 @@ mod tests {
             "ASIA_PACIFIC_REGION_DATA.csv".to_owned(),
             "sk-something-long-name/main.rs".to_owned(),
             "github_pat_notes.md".to_owned(),
+            "glpat-rotation-guide-for-admins.md".to_owned(),
+            "github_pat_rotation_policy_for_service_accounts.md".to_owned(),
+            "pypi-publishing-guide-for-the-maintainers-of-this-project.md".to_owned(),
             "ghp_short.rs".to_owned(),
             "eyJ-no-dots-here-at-all-in-this-name.md".to_owned(),
             format!("{}.rs", fake("AKIA", 'A', 15)),
@@ -1024,6 +1039,13 @@ mod tests {
         for name in keep {
             assert_eq!(kept(&name), name);
         }
+    }
+
+    #[test]
+    fn an_emoji_selector_is_dropped_from_subjects_and_paths() {
+        let f = facts_of("docs/\u{2764}\u{fe0f}.md\0", "ship \u{2764}\u{fe0f}\n", 1);
+        assert_eq!(f.files, ["docs/\u{2764}.md"]);
+        assert_eq!(f.commits, ["ship \u{2764}"]);
     }
 
     #[test]

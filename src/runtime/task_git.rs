@@ -559,7 +559,11 @@ fn facts_for(git: &Git, repo: &Path, probe: &Probe, end: Instant) -> FactsOutcom
 /// What every log of a fact read leaves out: signatures, notes, colour, an
 /// external diff, a text filter. Only the first-parent line of the branch is
 /// read and merge commits are not counted, so what a branch took from its base
-/// with a merge is never the task's work.
+/// with a merge is never the task's work. A merged branch is read from its
+/// recorded start, so a branch rebased onto its base before the merge counts the
+/// base's commits it was rebased onto: from the graph they cannot be told from
+/// the task's own commits the base fast-forwarded to, and counting extra
+/// visible commits is better than losing the task's work.
 const LOG_FLAGS: [&str; 8] = [
     "--no-color",
     "--no-show-signature",
@@ -1563,6 +1567,117 @@ pub(crate) mod tests {
         );
     }
 
+    /// `forked_rig`, then `task/7-x` rebased onto `main` and merged into it.
+    fn rebased_and_merged(merge: &[&str]) -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo, start) = forked_rig();
+        git_as_t(&repo, &["rebase", "-q", "main"]);
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &[&["merge", "-q"][..], merge, &["task/7-x"]].concat(),
+        );
+        (dir, repo, start)
+    }
+
+    #[test]
+    fn a_rebased_branch_merged_with_a_merge_commit_counts_the_base_commits_it_was_rebased_onto() {
+        let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        // The documented limit: m1 is counted.
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.commits, ["w1", "m1"]);
+    }
+
+    #[test]
+    fn a_branch_merged_twice_counts_the_work_of_both_merges() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        for (batch, base_file) in [(None, "m1.rs"), (Some(("b2.rs", "b2")), "m2.rs")] {
+            if let Some((file, subject)) = batch {
+                commit_files(&repo, &[(file, "1")], subject);
+            }
+            run(&repo, &["checkout", "-q", "main"]);
+            commit_files(&repo, &[(base_file, "1")], base_file);
+            git_as_t(
+                &repo,
+                &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+            );
+            run(&repo, &["checkout", "-q", "task/7-x"]);
+        }
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_fast_forward_first_and_a_merge_commit_later_count_both_batches() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        commit_files(&repo, &[("m2.rs", "1")], "m2");
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        commit_files(&repo, &[("b2.rs", "1")], "b2");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+        );
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_fast_forward_first_and_a_merge_commit_with_nothing_between_count_both_batches() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        commit_files(&repo, &[("b2.rs", "1")], "b2");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+        );
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_read_without_time_left_is_late_before_git_is_spawned() {
+        let git = Git {
+            prog: "/nonexistent/git".into(),
+            ..Git::default()
+        };
+        let expired = Instant::now();
+        let got = git.read(Path::new("."), &["status"], expired);
+        assert!(matches!(got, Err(Fail::Late(0))), "late, not missing");
+    }
+
+    #[test]
+    fn a_fast_forward_merge_cannot_be_told_from_the_base_so_it_keeps_the_start() {
+        // No merge commit says where the branch began: the commits the base
+        // gained before the rebase count, as documented in the spec.
+        let (_dir, repo, start) = rebased_and_merged(&["--ff-only"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.commits, ["w1", "m1"]);
+    }
+
     #[test]
     fn a_slow_merge_base_is_late_and_a_missing_base_needs_the_start() {
         let (dir, repo, start) = forked_rig();
@@ -1592,7 +1707,11 @@ pub(crate) mod tests {
     fn all_the_reads_of_a_command_share_one_deadline() {
         let (dir, repo, start) = facts_rig();
         let script = dir.path().join("each-takes-300ms");
-        let body = "#!/bin/sh\nsleep 0.3\nexec git \"$@\"\n";
+        let spawned = dir.path().join("spawned");
+        let body = format!(
+            "#!/bin/sh\necho x >> {}\nsleep 0.3\nexec git \"$@\"\n",
+            spawned.display()
+        );
         crate::runtime::test_script::write_executable(&script, body);
         let git = Git {
             prog: script.into_os_string(),
@@ -1608,10 +1727,17 @@ pub(crate) mod tests {
             started.elapsed()
         );
         assert_eq!(got.last().unwrap().1, FactsOutcome::Late, "{got:?}");
+        // One deadline of 700 ms lets git start at 0, 300 and 600 ms and no
+        // later; a deadline for each probe would let each of the four start
+        // its own.
+        let started_calls = fs::read_to_string(&spawned).unwrap().lines().count();
+        assert!(started_calls <= 3, "{started_calls} git calls");
         // A read that is still running at the deadline is cut there, not at
         // the limit of one read.
         let hang = dir.path().join("hangs");
-        crate::runtime::test_script::write_executable(&hang, "#!/bin/sh\nsleep 20\n");
+        let hung = dir.path().join("hung");
+        let body = format!("#!/bin/sh\necho x >> {}\nsleep 20\n", hung.display());
+        crate::runtime::test_script::write_executable(&hang, body);
         let git = Git {
             prog: hang.into_os_string(),
             facts_total: Duration::from_millis(300),
@@ -1620,6 +1746,17 @@ pub(crate) mod tests {
         let started = Instant::now();
         let got = outcomes(&git, &repo, vec![probe("task/7-x", &start)]);
         assert_eq!(got[0].1, FactsOutcome::Late);
+        let one = fs::read_to_string(&hung).unwrap().lines().count();
+        // Probes that come after the deadline are late without spawning git.
+        let probes = (0..3).map(|_| probe("task/7-x", &start)).collect();
+        let got = outcomes(&git, &repo, probes);
+        assert!(got.iter().all(|g| g.1 == FactsOutcome::Late), "{got:?}");
+        let all = fs::read_to_string(&hung).unwrap().lines().count();
+        assert_eq!(
+            all - one,
+            1,
+            "only the first probe of the second command spawned git"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "{:?}",
@@ -1697,10 +1834,8 @@ pub(crate) mod tests {
                 );
             }
         }
-        for call in calls
-            .iter()
-            .filter(|c| ["log", "rev-list"].contains(&verb_of(c).as_str()))
-        {
+        let reads_work = |c: &&Vec<String>| ["log", "rev-list"].contains(&verb_of(c).as_str());
+        for call in calls.iter().filter(reads_work) {
             for flag in ["--first-parent", "--no-merges"] {
                 assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
             }

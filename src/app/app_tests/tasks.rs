@@ -5016,6 +5016,78 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
 }
 
 #[test]
+fn closing_the_board_while_the_save_with_the_facts_runs_says_nothing() {
+    // The save is out and goes on without the board: the facts are not lost.
+    let (mut a, _sent) = facts_out();
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
+    let said = |reply: TasksReply| {
+        let (mut a, _sent) = facts_out();
+        a.update_settled(esc());
+        assert_eq!(a.notice(), None);
+        // The answer of something else (another board's load) names nothing
+        // and leaves the save's ids for its own answer.
+        a.update(answer(
+            99,
+            PaneId::FIRST,
+            TasksReply::Failed(Failure::Io("other".into())),
+        ));
+        let other = a.notice().unwrap_or_default().to_owned();
+        assert!(!other.contains("no result"), "{other}");
+        a.update(answer(0, PaneId::FIRST, reply));
+        a.notice().map(str::to_owned).unwrap_or_default()
+    };
+    let failed = said(TasksReply::Failed(Failure::Io("disk full".into())));
+    assert!(failed.contains("disk full"), "{failed}");
+    assert!(
+        failed.ends_with("#1 has no result yet; v then u reads it"),
+        "{failed}"
+    );
+    let conflict = said(TasksReply::Conflict(done(&branched(), &[1])));
+    assert!(conflict.contains("the file changed on disk"), "{conflict}");
+    assert!(
+        conflict.ends_with("#1 has no result yet; v then u reads it"),
+        "{conflict}"
+    );
+    // A save that went through says nothing of the kind.
+    let (mut a, sent) = facts_out();
+    a.update_settled(esc());
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: sent,
+            gitignore: None,
+        },
+    ));
+    assert!(!a.notice().unwrap_or_default().contains("no result"));
+}
+
+#[test]
+fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
+    let (mut a, _sent) = facts_out();
+    a.update_settled(esc());
+    // Reopened and closed again while the first save is still out.
+    press(&mut a, "B");
+    a.update_settled(esc());
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
+#[test]
 fn unknown_keys_that_do_not_fit_are_dropped_and_the_notice_has_the_id_only() {
     let mut store = branched();
     let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000), "note": "keep me"});
