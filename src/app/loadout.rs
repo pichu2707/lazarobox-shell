@@ -5,7 +5,10 @@
 use super::*;
 use crate::core::ai::{
     chat::ChatState,
-    loadout::{Loadout, LoadoutRef, Menu, Saved, effective, view::chip},
+    loadout::{
+        Loadout, LoadoutRef, Menu, Saved, effective,
+        view::{chip, table},
+    },
     tools::{
         registry::{Family, FamilySet},
         servers::resolve,
@@ -76,6 +79,18 @@ impl App {
             "loadout {name} is not in your config, so this turn was not sent; \
              start a new agent with another loadout or none"
         ))
+    }
+
+    /// The lines of chat `id`'s effective-set view.
+    pub(super) fn loadout_view_lines(&self, id: PaneId) -> Vec<String> {
+        let held = match self.chat_loadout(id) {
+            Ok(held) => held,
+            Err(_) => Some(Loadout {
+                families: Some(FamilySet::EMPTY),
+                ..Loadout::default()
+            }),
+        };
+        table(self.menu_families(id), self.ai.local_only(), held.as_ref())
     }
 
     /// The chip of chat `id`'s tile: what its next turn is offered.

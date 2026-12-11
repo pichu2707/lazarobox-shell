@@ -1121,3 +1121,84 @@ fn p_and_l_do_nothing_on_the_board() {
         assert_eq!(a.input(), InputMode::Tasks);
     }
 }
+
+// ---- P4b: the `l` view ---------------------------------------------------------
+
+fn pick_tile(a: &mut App) {
+    super::tasks::at(a, 40_000, key('\t'));
+}
+
+#[test]
+fn l_opens_view_on_chat_tile() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    assert!(a.board().is_some(), "the board stays open after a launch");
+    pick_tile(&mut a);
+    super::tasks::at(&mut a, 41_000, key('l'));
+    let view = a
+        .board()
+        .and_then(|b| b.loadout_view())
+        .expect("the view opens");
+    let write = view
+        .iter()
+        .find(|l| l.starts_with("write"))
+        .expect("a write row");
+    assert!(write.contains("off"), "{write}");
+}
+
+#[test]
+fn l_on_unbound_row_notice() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    super::tasks::at(&mut a, 1_000, key('l'));
+    assert!(a.board().and_then(|b| b.loadout_view()).is_none());
+    assert!(
+        a.notice().is_some_and(|n| n.contains("no chat")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn any_key_closes() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    assert!(a.board().is_some(), "the board stays open after a launch");
+    pick_tile(&mut a);
+    super::tasks::at(&mut a, 41_000, key('l'));
+    assert!(a.board().and_then(|b| b.loadout_view()).is_some());
+    super::tasks::at(&mut a, 42_000, key('x'));
+    assert!(a.board().and_then(|b| b.loadout_view()).is_none());
+    assert!(a.board().is_some(), "only the view closed");
+}
+
+fn view_screen(size: (u16, u16)) -> String {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let pane = a.focused();
+    probed(&mut a, pane, Verdict::Concrete);
+    pick_tile(&mut a);
+    super::tasks::at(&mut a, 41_000, key('l'));
+    a.update(AppEvent::Resize {
+        cols: size.0,
+        rows: size.1,
+    });
+    super::tiles::screen(&a, size).join("\n")
+}
+
+#[test]
+fn view_80x24() {
+    let text = view_screen((80, 24));
+    assert!(text.contains("item"), "{text}");
+    insta::assert_snapshot!(text);
+}
+
+#[test]
+fn view_80x10_no_panic() {
+    let text = view_screen((80, 10));
+    assert!(text.lines().all(|l| l.chars().count() <= 80));
+    insta::assert_snapshot!(text);
+}

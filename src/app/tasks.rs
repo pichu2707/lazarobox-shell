@@ -53,6 +53,10 @@ const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
 const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
 const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with n or r";
+/// The footer while the effective-set view is open.
+const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key closes it";
+
+const NO_CHAT_FOR_VIEW: &str = "tasks: no chat to show; Tab picks a chat tile";
 const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
@@ -111,6 +115,8 @@ enum Mode {
     Early(TaskId, Choice),
     /// The line of the result of this task: counts, and the keys of `u`, `e`.
     Result(TaskId),
+    /// The effective-set view of a chat, read-only: any key closes it.
+    Loadout(Vec<String>),
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -254,6 +260,14 @@ impl Board {
         self.tiles_focus
     }
 
+    /// The lines of the effective-set view while it is open.
+    pub fn loadout_view(&self) -> Option<&[String]> {
+        match &self.mode {
+            Mode::Loadout(lines) => Some(lines),
+            _ => None,
+        }
+    }
+
     /// The tile picked with Tab.
     pub fn selected_tile(&self) -> Option<AgentKey> {
         self.tile
@@ -373,6 +387,7 @@ impl Board {
                 let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
                 return Some((line, None));
             }
+            Mode::Loadout(_) => return Some((LOADOUT_FOOTER.to_owned(), None)),
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -995,6 +1010,7 @@ impl App {
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
             Mode::Early(id, choice) => self.on_early_key(id, choice, key, held),
             Mode::Result(id) => self.on_result_key(id, key, held),
+            Mode::Loadout(lines) => self.on_loadout_key(lines, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -1009,6 +1025,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
             KeyCode::Tab if plain && !held => self.toggle_tiles(),
+            KeyCode::Char('l') if plain && !held => self.open_loadout_view(),
             KeyCode::Char('i') if plain && !held => self.begin_input(),
             // `n` creates a task while the column has the focus.
             KeyCode::Char('y' | 'n')
@@ -1543,6 +1560,42 @@ impl App {
             self.notice = Some(NO_TILE.to_owned());
         }
         tile
+    }
+
+    /// `l`: the effective-set view of the picked chat tile, or of the selected
+    /// task's live chat; a notice says why when there is none.
+    fn open_loadout_view(&mut self) {
+        let picked = self
+            .tasks
+            .as_ref()
+            .filter(|b| b.tiles_focus)
+            .and_then(|b| b.tile);
+        let pane = match picked {
+            Some(AgentKey::Chat(pane)) => Some(pane),
+            Some(AgentKey::Worker(..)) => None,
+            None => self
+                .tasks
+                .as_ref()
+                .and_then(|b| b.selected().map(|n| b.tasks()[n].id))
+                .and_then(|id| self.live_pane(id)),
+        };
+        let chat = pane.filter(|p| self.panes.get(p).and_then(PaneState::chat_state).is_some());
+        let Some(pane) = chat else {
+            self.notice = Some(NO_CHAT_FOR_VIEW.to_owned());
+            return;
+        };
+        let lines = self.loadout_view_lines(pane);
+        if let Some(board) = self.tasks.as_mut() {
+            board.mode = Mode::Loadout(lines);
+        }
+    }
+
+    /// Any key closes the view; a held one is ignored.
+    fn on_loadout_key(&mut self, lines: Vec<String>, held: bool) -> Vec<Effect> {
+        if held && let Some(board) = self.tasks.as_mut() {
+            board.mode = Mode::Loadout(lines);
+        }
+        Vec::new()
     }
 
     /// `i`: opens the line of the picked tile.

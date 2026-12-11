@@ -575,3 +575,57 @@ fn fit_cuts_with_an_ellipsis_and_never_drops() {
     assert_eq!(fit("rw +2 mcp", 1), "\u{2026}");
     assert_eq!(fit("rw +2 mcp", 0), "");
 }
+
+// ---- P4b: the effective-set view -------------------------------------------
+
+fn view_lines(loadout: Option<&Loadout>) -> Vec<String> {
+    super::view::table(FamilySet::ALL, false, loadout)
+}
+
+fn row<'a>(lines: &'a [String], item: &str) -> &'a str {
+    lines
+        .iter()
+        .find(|l| l.split_whitespace().next() == Some(item))
+        .unwrap_or_else(|| panic!("no row for {item}: {lines:?}"))
+}
+
+#[test]
+fn view_columns_item_menu_loadout_effective_why() {
+    let loadout = Loadout {
+        families: Some(family("read").unwrap().union(family("search").unwrap())),
+        ..Loadout::default()
+    };
+    let lines = view_lines(Some(&loadout));
+    let header: Vec<_> = lines[0].split_whitespace().collect();
+    assert_eq!(header, ["item", "menu", "loadout", "effective", "why"]);
+    let write: Vec<_> = row(&lines, "write").split_whitespace().collect();
+    assert_eq!(write, ["write", "on", "off", "off", "loadout"]);
+    let read: Vec<_> = row(&lines, "read").split_whitespace().collect();
+    assert_eq!(read, ["read", "on", "on", "on"]);
+}
+
+#[test]
+fn view_without_a_loadout_narrows_nothing_and_menu_off_says_menu() {
+    let all = view_lines(None);
+    let rest = all.iter().skip(1).filter(|l| !l.starts_with("memory"));
+    assert!(rest.into_iter().all(|l| !l.contains("off")), "{all:?}");
+    let menu = FamilySet::ALL.without(Family::Write);
+    let lines = super::view::table(menu, false, None);
+    let write: Vec<_> = row(&lines, "write").split_whitespace().collect();
+    assert_eq!(write, ["write", "off", "on", "off", "menu"]);
+    let lines = super::view::table(FamilySet::ALL, true, None);
+    let github: Vec<_> = row(&lines, "github").split_whitespace().collect();
+    assert_eq!(github.last(), Some(&"local-only"), "{github:?}");
+}
+
+#[test]
+fn connector_rows_marked_checked_at_start() {
+    let loadout = Loadout {
+        connectors: Some(vec!["gsc".to_owned()]),
+        ..Loadout::default()
+    };
+    let lines = view_lines(Some(&loadout));
+    let gsc = row(&lines, "gsc");
+    assert!(gsc.contains("checked again at start"), "{gsc}");
+    assert!(gsc.contains("off"), "{gsc}");
+}

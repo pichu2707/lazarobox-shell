@@ -1,7 +1,7 @@
 //! The short texts that show a loadout: the picker's summary and the tile's
 //! chip. Pure, and never holding task text, paths or secrets.
 
-use super::{Loadout, family_names};
+use super::{FAMILIES, Item, Loadout, Menu, Out, effective, family_names};
 use crate::core::ai::tools::registry::{Family, FamilySet};
 
 /// What the picker says while a terminal agent is highlighted.
@@ -73,4 +73,62 @@ pub fn fit(text: &str, max: usize) -> String {
     }
     let kept = text.chars().take(max.saturating_sub(1));
     kept.chain(max.checked_sub(1).map(|_| '\u{2026}')).collect()
+}
+
+/// The lines of the effective-set view: a header, then every tool family and
+/// every named connector with the menu, the loadout and the effective set, and
+/// why an item is out. A connector is only named here: the servers are checked
+/// again when a chat starts.
+pub fn table(menu: FamilySet, local_only: bool, loadout: Option<&Loadout>) -> Vec<String> {
+    let facts = Menu {
+        families: menu,
+        local_only,
+        servers: &[],
+    };
+    let set = effective(&facts, loadout);
+    let cap = loadout.and_then(|l| l.families);
+    let mut lines = vec![line("item", "menu", "loadout", "effective", "why")];
+    for (name, part) in FAMILIES.iter().copied() {
+        let on = |set: FamilySet| set.intersect(part) != FamilySet::EMPTY;
+        let why = set.rows.iter().find_map(|(item, out)| match item {
+            Item::Family(n) if n == &name => Some(reason(*out)),
+            _ => None,
+        });
+        lines.push(line(
+            name,
+            flag(on(menu)),
+            flag(cap.is_none_or(on)),
+            flag(on(set.families)),
+            why.unwrap_or_default(),
+        ));
+    }
+    let named = loadout.and_then(|l| l.connectors.as_deref()).unwrap_or(&[]);
+    for name in named {
+        lines.push(line(name, "-", "on", "off", CHECKED_AT_START));
+    }
+    lines
+}
+
+/// What a connector row says: the servers are read again when a chat starts.
+pub const CHECKED_AT_START: &str = "not applied yet; checked again at start";
+
+fn flag(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+fn reason(out: Out) -> &'static str {
+    match out {
+        Out::Menu => "menu",
+        Out::Loadout => "loadout",
+        Out::LocalOnly => "local-only",
+        Out::Rules => "rules",
+        Out::Missing => "missing",
+        Out::Disabled => "disabled",
+    }
+}
+
+fn line(item: &str, menu: &str, loadout: &str, effective: &str, why: &str) -> String {
+    format!("{item:<12} {menu:<5} {loadout:<8} {effective:<10} {why}")
+        .trim_end()
+        .to_owned()
 }

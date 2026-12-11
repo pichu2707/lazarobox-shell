@@ -62,14 +62,19 @@ impl App {
     /// orchestrated turn lets its workers have and of the tools a plain turn
     /// offers.
     pub(super) fn orch_ceiling(&self, id: PaneId) -> FamilySet {
+        self.narrow(id, self.menu_families(id))
+    }
+
+    /// The families the menu and the grants of chat `id` allow, before any
+    /// loadout narrows them.
+    pub(super) fn menu_families(&self, id: PaneId) -> FamilySet {
         let saved = self.ai.families();
         if !self.ai.tools_enabled() {
-            return self.narrow(id, saved);
+            return saved;
         }
-        let held = (GRANTS.into_iter())
+        (GRANTS.into_iter())
             .filter(|&toggle| self.tool_granted(id, toggle))
-            .fold(saved, |set, toggle| set.with(toggle.family()));
-        self.narrow(id, held)
+            .fold(saved, |set, toggle| set.with(toggle.family()))
     }
 
     /// Whether chat `id` holds the grant of `toggle`.
