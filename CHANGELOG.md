@@ -14,6 +14,10 @@ baseline.
 
 - **The tool-result wrapper nonce is no longer masked on cloud turns (#1021).** About 1 random wrapper nonce in 1600 read as an IBAN (rarely a card number): the guard replaced it with a placeholder, showed a "masked personal data" notice for a result with no personal data, and left the delimiter predictable. A nonce now always starts with a digit and holds a letter, so no detector can match it; it keeps about 63 random bits, and the guard still masks everything else, wrapper text included.
 
+### Added
+
+- **Local only for one project (#658, P1).** `[[ai.projects]]` entries in your `config.toml` (`root`, `local_only`) make the chats whose folder is the root or lies under it local only: cloud engines and Ollama cloud models are refused for chat, compaction, `Prefix s`, the orchestrator, its workers and a run resume, with a line that names the entry, and the status bar of the chat starts with `local only (project) · `. A chat moved with `/cd` follows its new folder, the global switch is never loosened and wins the text when both apply, a bad `root` is skipped and a bad `local_only` counts as `true`, both reported at start. The menu never writes it. Older versions report `unknown key: ai.projects` and ignore it.
+
 ## [1.59.0] - 2026-12-11
 
 ### Added
