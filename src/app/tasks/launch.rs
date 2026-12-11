@@ -207,7 +207,6 @@ impl App {
         (id, token): (TaskId, u64),
         made: Option<&(Option<String>, ContextReport)>,
     ) -> Vec<Effect> {
-        let asked = self.context_asked.remove(&pane);
         let Some((text, report)) = made else {
             self.notice = Some(format!(
                 "tasks: #{}: the context files were not read; the git thread is not running",
@@ -229,19 +228,34 @@ impl App {
         }
         // The answer is for the chat it was asked for, in the folder it was
         // asked in: anything else is dropped, and said.
+        let asked = self.context_asked.get(&pane).cloned();
         let linked = (self.task_links.get(&id)).is_some_and(|l| l.contains(&Link::Chat(pane)));
         let origin = self.chat_origin(pane);
-        let same = asked.is_some_and(|(task, tok, root)| {
-            task == id && tok == token && origin.as_deref() == Some(Path::new(&root))
+        let same = asked.as_ref().is_some_and(|(task, tok, root)| {
+            *task == id && *tok == token && origin.as_deref() == Some(Path::new(&root))
         });
         if !(linked && same) {
-            self.notice = Some(format!(
+            let line = format!(
                 "tasks: #{}: the context was dropped: that chat is not the one it was read for",
                 id.0
-            ));
+            );
+            self.notice = Some(match self.notice.take() {
+                Some(shown) => format!("{shown} \u{b7} {line}"),
+                None => line,
+            });
+            // Only the read that was asked for is spent: a stale answer
+            // leaves the newer one pending.
+            if asked.is_some_and(|(_, tok, _)| tok == token) {
+                self.context_asked.remove(&pane);
+            }
             return Vec::new();
         }
+        self.context_asked.remove(&pane);
         let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
+            self.notice = Some(format!(
+                "tasks: #{}: the chat closed before its context was ready",
+                id.0
+            ));
             return Vec::new();
         };
         let mut report = report.clone();

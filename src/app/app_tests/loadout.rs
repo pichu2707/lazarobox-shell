@@ -2993,6 +2993,47 @@ mod context {
         assert!(row.contains("did not fit"), "{row}");
     }
 
+    // What the input line drops (BOM, zero-width, a lone CR) does not make the
+    // block look cut: it is pasted whole and the report is as the reader made it.
+    #[test]
+    fn a_body_with_characters_the_line_drops_is_pasted_whole() {
+        let (mut a, pane, _) = launched_with(json!({"context": ["a.md"]}), "");
+        let file = ContextFile {
+            at: 1,
+            path: "a.md".to_owned(),
+            text: "x\u{feff}y\u{200b}z\rw".to_owned(),
+        };
+        let block = render_context(TaskId(1), None, &[file]).text;
+        answer_with(&mut a, pane, Some(&block), two_files());
+        assert_eq!(chat(&a, pane).composer().text(), block);
+        assert_eq!(chat(&a, pane).context(), Some(&two_files()));
+    }
+
+    // A stale answer leaves the entry of the newer read.
+    #[test]
+    fn a_stale_reply_leaves_the_pending_read() {
+        let (mut a, pane, _) = launched_with(json!({"context": ["a.md"]}), "");
+        let token = token_of(&a, pane);
+        reply_with(&mut a, pane, token + 1, Some("block"), two_files());
+        assert_eq!(token_of(&a, pane), token, "the read is still waited for");
+        answer_with(&mut a, pane, Some("block"), two_files());
+        assert_eq!(chat(&a, pane).composer().text(), "block");
+    }
+
+    // A dropped answer adds to the notice that was showing.
+    #[test]
+    fn a_dropped_reply_joins_the_notice_that_was_showing() {
+        let (mut a, pane, _) = launched_with(json!({"context": ["a.md"]}), "");
+        a.notice = Some("something else".to_owned());
+        let token = token_of(&a, pane) + 1;
+        reply_with(&mut a, pane, token, Some("block"), two_files());
+        let notice = a.notice().unwrap_or_default().to_owned();
+        assert!(
+            notice.starts_with("something else \u{b7} ") && notice.contains("dropped"),
+            "{notice}"
+        );
+    }
+
     // 4096 tabs, the most a file holds, fit the line whole.
     #[test]
     fn a_body_of_tabs_is_pasted_whole() {

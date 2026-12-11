@@ -2,6 +2,7 @@
 //! loadout, as data. Pure: the files are read elsewhere.
 
 use super::{TaskId, result::plain};
+use crate::core::ai::chat::composer::is_text;
 
 /// The most characters of a block. The chat's input line holds 8000, and a
 /// paste that does not fit would be cut without a word.
@@ -54,8 +55,13 @@ fn defang(body: &str) -> String {
 /// One file as a part of the block.
 fn part(file: &ContextFile) -> String {
     let size = file.text.len();
-    // The input line widens a tab to its stop: one space keeps what was measured.
-    let body = defang(&file.text.replace('\t', " "));
+    // The input line widens a tab to its stop and drops what is not text: do
+    // the same here, so what is measured is what is pasted.
+    let kept: String = (file.text.chars())
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|c| *c == '\n' || is_text(*c))
+        .collect();
+    let body = defang(&kept);
     format!(
         "--- file: {} ({size} B) ---\n{body}\n{FILE_END}",
         plain(&file.path)
@@ -227,5 +233,12 @@ mod tests {
             "{}",
             got.text
         );
+    }
+
+    #[test]
+    fn what_the_input_line_drops_is_dropped_before_measuring() {
+        let body = "a\u{feff}b\u{200b}c\rd\u{202e}e\u{200d}f";
+        let got = render_context(TaskId(1), None, &[file("a", body)]);
+        assert!(got.text.contains("\nabcde\u{200d}f\n"), "{:?}", got.text);
     }
 }
