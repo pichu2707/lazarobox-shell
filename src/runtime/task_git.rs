@@ -2094,7 +2094,10 @@ pub(crate) mod tests {
             prog: script.into_os_string(),
             ..Git::default()
         };
-        let out = git.read(&repo, &["rev-parse"], soon()).ok().unwrap();
+        // The assertion is about the cap, not the time: a slow runner must
+        // not reach the deadline before the 5 MB are written and cut.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let out = git.read(&repo, &["rev-parse"], deadline).ok().unwrap();
         assert_eq!(out.text.len() as u64, FACTS_OUT);
         assert!(out.capped);
     }
