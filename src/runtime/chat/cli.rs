@@ -17,7 +17,7 @@
 //!   read is the first bytes of the CLI itself (its shebang or ELF header).
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -48,6 +48,7 @@ use crate::{
             adapters::{Job, Wire},
             cli::{Exit, STDERR_CAP, verdict},
             engine::{ChatError, StreamEvent},
+            opencode,
             stream::StreamDecoder,
         },
         codex_install::{CodexInstall, codex_home_of},
@@ -184,9 +185,10 @@ const GEMINI_TRUST_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
 /// The variable that holds opencode's permissions; every turn sets it, so one
 /// inherited from the user's shell is dropped.
 const OPENCODE_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
-/// The second project-config switch: scrubbed from the user's shell, and set
-/// by the turn itself after the scrub.
-const OPENCODE_PROJECT_ENV: &str = "OPENCODE_CONFIG_PROJECT_DISABLE";
+/// Every variable with this prefix is dropped from the child's environment
+/// (a switch of a later opencode version too), then the turn's own pinned
+/// ones are set again.
+const OPENCODE_PREFIX: &str = "OPENCODE_";
 
 /// Variables the child never inherits: the agents it could be talked into
 /// using (ssh, gpg, askpass helpers) and the state of an outer Claude Code
@@ -195,7 +197,7 @@ const OPENCODE_PROJECT_ENV: &str = "OPENCODE_CONFIG_PROJECT_DISABLE";
 /// address a keyring login needs) are kept. The API key variables
 /// (`GEMINI_API_KEY`, `GOOGLE_*`, `OPENAI_API_KEY`) pass through on purpose:
 /// they are how the user logs in to the CLI.
-const SCRUBBED: [&str; 22] = [
+const SCRUBBED: [&str; 13] = [
     GEMINI_TRUST_ENV,
     // Replace gemini's system prompt, or its settings and trusted folders,
     // with files of the user's.
@@ -203,18 +205,6 @@ const SCRUBBED: [&str; 22] = [
     "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
     "GEMINI_CLI_SYSTEM_DEFAULTS_PATH",
     "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
-    // Replace opencode's config, its database or its model catalog with files
-    // or a server of the user's. A turn sets `OPENCODE_CONFIG_CONTENT` itself,
-    // after this scrub.
-    "OPENCODE_CONFIG",
-    OPENCODE_CONTENT_ENV,
-    "OPENCODE_CONFIG_DIR",
-    "OPENCODE_DB",
-    "OPENCODE_MODELS_PATH",
-    "OPENCODE_MODELS_URL",
-    "OPENCODE_CLI_CONFIG_CONTENT",
-    "OPENCODE_TEST_HOME",
-    OPENCODE_PROJECT_ENV,
     "SSH_AUTH_SOCK",
     "SSH_AGENT_PID",
     "SSH_ASKPASS",
@@ -1118,12 +1108,25 @@ fn command(
     for name in SCRUBBED {
         command.env_remove(name);
     }
+    // Any `OPENCODE_*` (opencode reads many, and new ones appear), inherited
+    // or injected, is dropped; the turn's pinned ones come back below.
+    let prefixed = |name: &OsStr| {
+        name.as_encoded_bytes()
+            .starts_with(OPENCODE_PREFIX.as_bytes())
+    };
+    for (name, _) in std::env::vars_os().chain(inject.iter().cloned()) {
+        if prefixed(&name) {
+            command.env_remove(name);
+        }
+    }
     // The wired turn's own value is set after the scrub, so it wins.
     command.envs(
         inject
             .iter()
             .filter(|(k, _)| {
-                k == GEMINI_TRUST_ENV || k == OPENCODE_CONTENT_ENV || k == OPENCODE_PROJECT_ENV
+                k == GEMINI_TRUST_ENV
+                    || k == OPENCODE_CONTENT_ENV
+                    || opencode::ENV.iter().any(|(pinned, _)| k == pinned)
             })
             .map(|(k, v)| (k, v)),
     );

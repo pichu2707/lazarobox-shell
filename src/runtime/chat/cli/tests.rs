@@ -5280,18 +5280,34 @@ async fn an_opencode_without_a_login_says_so_before_the_turn() {
 }
 
 #[test]
-fn every_opencode_file_variable_is_scrubbed() {
-    for name in [
-        "OPENCODE_CONFIG",
-        "OPENCODE_CONFIG_CONTENT",
-        "OPENCODE_CONFIG_DIR",
-        "OPENCODE_DB",
-        "OPENCODE_MODELS_PATH",
-        "OPENCODE_MODELS_URL",
-        "OPENCODE_CLI_CONFIG_CONTENT",
-        "OPENCODE_TEST_HOME",
-        "OPENCODE_CONFIG_PROJECT_DISABLE",
-    ] {
-        assert!(SCRUBBED.contains(&name), "{name}");
+fn every_inherited_opencode_variable_is_dropped_and_the_pinned_ones_are_set() {
+    let pinned = crate::core::ai::chat::opencode::ENV;
+    let mut inject: Vec<(OsString, OsString)> = vec![
+        ("OPENCODE_FOO".into(), "x".into()),
+        ("OPENCODE_DB".into(), "/home/u/x.db".into()),
+        ("OPENCODE_SOME_FUTURE_SWITCH".into(), "1".into()),
+    ];
+    inject.push((OPENCODE_CONTENT_ENV.into(), "{}".into()));
+    inject.extend(pinned.map(|(k, v)| (k.into(), v.into())));
+    let command = command(
+        Path::new("/bin/true"),
+        Vec::new(),
+        (Path::new("/data/cli-cwd"), Path::new("/data/cli-tmp/1-1")),
+        &inject,
+    );
+    let envs: Vec<_> = command
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| (k.to_owned(), v.map(OsString::from)))
+        .collect();
+    let has = |key: &str, value: Option<&str>| {
+        envs.contains(&(OsString::from(key), value.map(OsString::from)))
+    };
+    for name in ["OPENCODE_FOO", "OPENCODE_DB", "OPENCODE_SOME_FUTURE_SWITCH"] {
+        assert!(has(name, None), "{name} must not reach the turn");
+    }
+    assert!(has(OPENCODE_CONTENT_ENV, Some("{}")));
+    for (name, value) in pinned {
+        assert!(has(name, Some(value)), "{name}");
     }
 }
