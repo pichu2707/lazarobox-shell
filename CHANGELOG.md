@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.59.0] - 2026-12-11
+
 ### Added
 
 - **A loadout gives its chat context files (#974, P5).** The `context` paths of a loadout (and the task note, with `note`) are read when the chat is launched and put, as one block of data, in the chat's empty input line; nothing is sent until you press Enter, and on a cloud engine the guard masks secrets and personal data. The paths are untrusted (they come from the repo's `.lzr/tasks.json`): each must be relative, stay inside the task's worktree after links are followed and be a regular text file the chat's own read tool would read; a file is cut at 4096 bytes and the block at 7000 characters. A notice and the `l` row say how many files were given and which were not, by place and reason, never by path or content. This replaces the "context files are not applied yet" notice and row; the chip shows `ctx N` and the picker counts the files.
@@ -3495,7 +3497,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.58.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.59.0...HEAD
+[1.59.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...v1.58.0
 [1.57.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.55.0...v1.56.0
