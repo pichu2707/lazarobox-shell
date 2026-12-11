@@ -1052,9 +1052,24 @@ fn a_self_contained_python3_reads_its_stdlib_in_the_toolchain_jail() {
 /// (no user namespaces, or AppArmor's `apparmor_restrict_unprivileged_userns`).
 const PRIVATE_PROC_MARKER: &str = "a private /proc could not be set up";
 
+/// Whether the helper's refusal is the machine's: no user namespaces, or
+/// AppArmor's `apparmor_restrict_unprivileged_userns` (the namespace exists
+/// but the id maps cannot be written). A `subset=pid` mount error, the root
+/// refusal or anything else is a bug and never a reason to skip.
+fn is_userns_cause(stderr: &str) -> bool {
+    stderr.contains(PRIVATE_PROC_MARKER)
+        && (stderr.contains("no user namespace")
+            || ["setgroups", "uid_map", "gid_map"].iter().any(|f| {
+                stderr.contains(&format!("/proc/self/{f}: "))
+                    && stderr.contains("Operation not permitted")
+            }))
+}
+
 /// Whether this machine lets an unprivileged process make a PID namespace:
-/// a trivial private-proc job either runs or fails with the marker. Prints why
-/// when it skips.
+/// a trivial private-proc job either runs or fails for a user-namespace cause.
+/// Prints why when it skips. With `LAZAROBOX_REQUIRE_PRIVATE_PROC=1` (set in
+/// the CI jobs whose runner allows unprivileged user namespaces) a failure
+/// panics instead of skipping.
 fn private_proc_available() -> bool {
     if !jail_available() {
         return false;
@@ -1063,13 +1078,30 @@ fn private_proc_available() -> bool {
     if out.status.success() {
         return true;
     }
+    let text = stderr(&out);
+    assert!(is_userns_cause(&text), "an unexpected failure: {text}");
     assert!(
-        stderr(&out).contains(PRIVATE_PROC_MARKER),
-        "an unexpected failure: {}",
-        stderr(&out)
+        std::env::var_os("LAZAROBOX_REQUIRE_PRIVATE_PROC").is_none_or(|v| v != "1"),
+        "LAZAROBOX_REQUIRE_PRIVATE_PROC=1 but this system has no private /proc: {text}"
     );
-    eprintln!("skipped: no private /proc here: {}", stderr(&out));
+    eprintln!("skipped: no private /proc here: {text}");
     false
+}
+
+#[test]
+fn only_a_user_namespace_failure_may_skip_the_private_proc_tests() {
+    let m = PRIVATE_PROC_MARKER;
+    assert!(is_userns_cause(&format!("{m}: no user namespace (EPERM)")));
+    assert!(is_userns_cause(&format!(
+        "{m}: /proc/self/uid_map: Operation not permitted (os error 1)"
+    )));
+    assert!(!is_userns_cause(&format!(
+        "{m}: proc (subset=pid needs Linux 5.8): EINVAL"
+    )));
+    assert!(!is_userns_cause(&format!(
+        "{m}: refused for root, whose capabilities would be kept"
+    )));
+    assert!(!is_userns_cause("some other failure"));
 }
 
 /// A python that lists the numeric folders of `/proc` and tries to read the

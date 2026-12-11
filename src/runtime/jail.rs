@@ -128,20 +128,17 @@ mod imp {
     };
 
     use super::Failure;
-    use crate::core::ai::jail::JailSupport;
     use crate::core::ai::jail::{
         JailArgs, JailSpec, Limit, MIN_ABI, NetBind, Os, RLIMIT_REASON, RWX_REASON, parse_args,
         support_from_abi,
     };
+    use crate::core::ai::jail::{JailSupport, NET_RULES_ABI};
 
     /// `landlock_create_ruleset` has the same number on every architecture.
     const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
     const CREATE_RULESET_VERSION: libc::c_ulong = 1;
     /// The first ABI with `Scope` (abstract unix sockets and signals).
     const SCOPE_ABI: u32 = 6;
-    /// The first ABI with TCP rules (`AccessNet`).
-    const NET_ABI: u32 = 4;
-
     pub fn probe() -> JailSupport {
         support_from_abi(kernel_abi())
     }
@@ -200,8 +197,8 @@ mod imp {
     fn private_proc() -> Result<(), String> {
         let fail = |what: &str| format!("a private /proc could not be set up: {what}");
         // SAFETY: plain syscalls; the helper is single-threaded here.
-        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        if uid == 0 {
+        let (uid, gid, real_uid) = unsafe { (libc::geteuid(), libc::getegid(), libc::getuid()) };
+        if uid == 0 || real_uid == 0 {
             return Err(fail("refused for root, whose capabilities would be kept"));
         }
         // The parent's end stays open while it lives: the child sees the pipe
@@ -348,6 +345,10 @@ mod imp {
             // SAFETY: `status` is a valid int that outlives the call.
             let got = unsafe { libc::waitpid(child, &mut status, 0) };
             if got == child {
+                // Reaped: no signal may reach a pid that could be reused.
+                CHILD.store(0, std::sync::atomic::Ordering::Relaxed);
+                // SAFETY: `alarm` is async-signal-safe and takes a plain value.
+                unsafe { libc::alarm(0) };
                 break;
             }
             if got < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
@@ -443,7 +444,7 @@ mod imp {
                 .scope(Scope::from_all(abi_v))
                 .map_err(|e| e.to_string())?;
         }
-        if abi >= NET_ABI && spec.net_bind != NetBind::Open {
+        if abi >= NET_RULES_ABI && spec.net_bind != NetBind::Open {
             // Handled with no rule at all: nothing may listen on TCP, while
             // outgoing connect (not handled) stays open for the CLIs' APIs.
             // A toolchain run (`net_bind` open) leaves bind unhandled; an
@@ -459,7 +460,7 @@ mod imp {
                 .add_rule(PathBeneath::new(fd, access))
                 .map_err(|e| e.to_string())?;
         }
-        if abi >= NET_ABI && spec.net_bind == NetBind::Ephemeral {
+        if abi >= NET_RULES_ABI && spec.net_bind == NetBind::Ephemeral {
             // Port 0 is the one bind rule: the kernel picks the port.
             created = created
                 .add_rule(NetPort::new(0, AccessNet::BindTcp))
