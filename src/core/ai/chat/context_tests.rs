@@ -143,7 +143,7 @@ fn a_block_larger_than_the_cap_still_keeps_the_newest_message() {
 /// has none).
 fn cli() -> Availability {
     Availability::Ready {
-        engine: "opencode".into(),
+        engine: "nope".into(),
         model: None,
     }
 }

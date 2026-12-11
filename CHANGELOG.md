@@ -17,6 +17,9 @@ baseline.
 ### Fixed
 
 - **The tool-result wrapper nonce is no longer masked on cloud turns (#1021).** About 1 random wrapper nonce in 1600 read as an IBAN (rarely a card number): the guard replaced it with a placeholder, showed a "masked personal data" notice for a result with no personal data, and left the delimiter predictable. A nonce now always starts with a digit and holds a letter, so no detector can match it; it keeps about 63 random bits, and the guard still masks everything else, wrapper text included.
+### Added
+
+- **opencode can chat (#345, slice 1).** The chat runs `opencode run --standalone --format json` for opencode 2.x, as text only: a deny-all permissions config, a private XDG home with only your `auth.json` linked in, the jail required (it may write only `~/.local/share/opencode` and a private temp folder), and the cloud-engine rules. Any other opencode version is refused with a notice. Known limit: on Linux opencode 2.2.2's private server needs read access to `/proc`, which the jail does not grant, so a real turn fails with a notice until that is decided. Not yet: the model list, lazarobox's tools over MCP and a proof that deny-all removes every opencode tool. Only the legacy `auth.json` login is used, not a login kept in opencode's own database, and the notice says so; more opencode variables of the user's (`OPENCODE_CLI_CONFIG_CONTENT`, `OPENCODE_TEST_HOME`, `OPENCODE_CONFIG_PROJECT_DISABLE`) are dropped, and both project-config switches are set.
 
 ### Added
 

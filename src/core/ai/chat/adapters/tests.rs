@@ -52,7 +52,7 @@ fn http(invocation: Invocation) -> (Wire, u16, &'static str, Value) {
 }
 
 #[test]
-fn every_catalog_engine_but_opencode_has_an_adapter() {
+fn every_catalog_engine_has_an_adapter() {
     assert_eq!(adapter_for("ollama"), Some(Adapter::Ollama));
     assert_eq!(adapter_for("lmstudio"), Some(Adapter::Lmstudio));
     assert_eq!(adapter_for("llamacpp"), Some(Adapter::Llamacpp));
@@ -60,9 +60,8 @@ fn every_catalog_engine_but_opencode_has_an_adapter() {
     assert_eq!(adapter_for("claude"), Some(Adapter::Claude));
     assert_eq!(adapter_for("codex"), Some(Adapter::Codex));
     assert_eq!(adapter_for("gemini"), Some(Adapter::Gemini));
-    for id in ["opencode", "nope"] {
-        assert_eq!(adapter_for(id), None, "{id}");
-    }
+    assert_eq!(adapter_for("opencode"), Some(Adapter::Opencode));
+    assert_eq!(adapter_for("nope"), None);
 }
 
 #[test]
@@ -280,9 +279,9 @@ fn every_adapter_carries_the_memory_block() {
     assert!(carries_memory("codex"));
     assert!(Adapter::Gemini.carries_memory());
     assert!(carries_memory("gemini"));
-    for id in ["opencode", "nope"] {
-        assert!(!carries_memory(id), "{id}");
-    }
+    assert!(Adapter::Opencode.carries_memory());
+    assert!(carries_memory("opencode"));
+    assert!(!carries_memory("nope"));
 }
 
 #[test]
@@ -417,7 +416,9 @@ fn every_adapter_carries_the_policy_the_table_gives_its_cli() {
     let codex = process(Adapter::Codex.build(&Guarded::raw(&codex_request(Some("gpt-5")))));
     let gemini =
         process(Adapter::Gemini.build(&Guarded::raw(&gemini_request(Some("gemini-2.5-pro")))));
-    for job in [claude, codex, gemini] {
+    let opencode =
+        process(Adapter::Opencode.build(&Guarded::raw(&opencode_request(Some("ollama/m")))));
+    for job in [claude, codex, gemini, opencode] {
         assert_eq!(job.jail, jail_policy(job.cli, Os::CURRENT), "{:?}", job.cli);
     }
 }
@@ -987,7 +988,7 @@ fn a_gemini_message_cannot_forge_a_turn_boundary() {
 #[test]
 fn the_tools_flag_changes_no_invocation() {
     for engine in [
-        "ollama", "lmstudio", "llamacpp", "vllm", "claude", "codex", "gemini",
+        "ollama", "lmstudio", "llamacpp", "vllm", "claude", "codex", "gemini", "opencode",
     ] {
         let mut off = request("be brief");
         off.engine = engine.into();
@@ -2138,13 +2139,11 @@ fn a_reminder_round_sends_the_answer_then_the_reminder() {
 
 // D8: only the three CLI engines run in a private cwd.
 #[test]
-fn only_claude_codex_and_gemini_are_cli_engines() {
-    for id in ["claude", "codex", "gemini"] {
+fn only_claude_codex_gemini_and_opencode_are_cli_engines() {
+    for id in ["claude", "codex", "gemini", "opencode"] {
         assert!(is_cli_engine(id), "{id}");
     }
-    for id in [
-        "ollama", "lmstudio", "llamacpp", "vllm", "opencode", "unknown", "",
-    ] {
+    for id in ["ollama", "lmstudio", "llamacpp", "vllm", "unknown", ""] {
         assert!(!is_cli_engine(id), "{id}");
     }
 }
@@ -2340,4 +2339,113 @@ fn no_prompt_sent_to_gemini_with_tools_holds_a_raw_renamed_tool_name() {
     req.system = worker_system("be brief");
     let p = process(Adapter::Claude.build_with(&Guarded::raw(&req), &["claude"]));
     assert!(p.args.iter().any(|a| a.contains("write_file")) || p.stdin.contains("write_file"));
+}
+
+fn opencode_request(model: Option<&str>) -> ChatRequest {
+    let mut req = request("be brief");
+    req.engine = "opencode".into();
+    req.model = model.map(str::to_owned);
+    req
+}
+
+/// The argv every opencode turn has, up to the model flag. The message is on
+/// stdin, never in argv.
+fn opencode_argv(model: Option<&str>) -> Vec<String> {
+    let mut argv = strings(&["run", "--standalone", "--format", "json"]);
+    if let Some(model) = model {
+        argv.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    argv
+}
+
+#[test]
+fn opencode_runs_the_cli_jail_required_with_the_opencode_decoder() {
+    let p = process(
+        Adapter::Opencode.build(&Guarded::raw(&opencode_request(Some("ollama/llama3.2:3b")))),
+    );
+    assert_eq!(p.binary, "opencode");
+    assert_eq!(p.cli, Cli::Opencode);
+    assert_eq!(p.wire, Wire::OpencodeJson);
+    assert_eq!(p.jail, JailPolicy::Required);
+    assert!(p.tmp_files.is_empty());
+}
+
+#[test]
+fn the_opencode_argv_is_exactly_the_pinned_list() {
+    let p = process(
+        Adapter::Opencode.build(&Guarded::raw(&opencode_request(Some(
+            "ollama/llama3.2:3b#high",
+        )))),
+    );
+    assert_eq!(p.args, opencode_argv(Some("ollama/llama3.2:3b#high")));
+}
+
+#[test]
+fn opencode_always_runs_a_private_server_never_the_shared_service() {
+    for model in [None, Some("default"), Some("a/b")] {
+        let p = process(Adapter::Opencode.build(&Guarded::raw(&opencode_request(model))));
+        assert!(p.args.contains(&"--standalone".to_owned()), "{model:?}");
+        for widening in [
+            "--server",
+            "--auto",
+            "--continue",
+            "--session",
+            "--fork",
+            "--file",
+        ] {
+            assert!(!p.args.iter().any(|a| a == widening), "{widening}");
+        }
+    }
+}
+
+#[test]
+fn opencode_default_model_and_no_model_omit_the_flag() {
+    for model in [None, Some("default"), Some("")] {
+        let p = process(Adapter::Opencode.build(&Guarded::raw(&opencode_request(model))));
+        assert_eq!(p.args, opencode_argv(None), "{model:?}");
+    }
+}
+
+#[test]
+fn opencode_refuses_a_model_that_could_be_another_option() {
+    for model in ["-y", "--auto", "-", "a b", "a\nb"] {
+        let built = Adapter::Opencode.build(&Guarded::raw(&opencode_request(Some(model))));
+        assert_eq!(
+            built,
+            Invocation::Refused("invalid model name"),
+            "{model:?}"
+        );
+    }
+}
+
+#[test]
+fn opencode_reads_the_instructions_memory_and_history_on_stdin() {
+    let mut req = opencode_request(None);
+    req.memory = Some("MEMORY-BLOCK".into());
+    let p = process(Adapter::Opencode.build(&Guarded::raw(&req)));
+    assert!(
+        p.stdin.starts_with("Instructions:\nbe brief\n\n"),
+        "{}",
+        p.stdin
+    );
+    assert!(p.stdin.contains("MEMORY-BLOCK") && p.stdin.contains("and now?"));
+    assert!(
+        !p.args
+            .iter()
+            .any(|a| a.contains("be brief") || a.contains("hi"))
+    );
+}
+
+#[test]
+fn opencode_is_a_cli_engine_and_gets_no_tools_even_when_asked() {
+    assert!(is_cli_engine("opencode"));
+    let mut req = opencode_request(None);
+    req.tools = Tools::On {
+        origin: None,
+        external: Default::default(),
+        mcp: None,
+    };
+    let p = process(Adapter::Opencode.build_with(&Guarded::raw(&req), &["opencode"]));
+    assert_eq!(p.args, opencode_argv(None));
+    assert!(p.mcp.is_none() && p.tools.is_none());
 }

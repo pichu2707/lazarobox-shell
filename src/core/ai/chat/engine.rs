@@ -7,7 +7,7 @@ use std::{path::PathBuf, time::Duration};
 use super::{
     adapters::{self, adapter_for},
     approval::ApprovalAsk,
-    budget,
+    budget, opencode,
     usage::TurnUsage,
 };
 use crate::core::ai::{
@@ -508,6 +508,12 @@ pub enum Availability {
         engine: String,
         version: String,
     },
+    /// The CLI is not a version lazarobox drives (opencode needs major 2): the
+    /// turn never starts. `version` is the detected `x.y.z`, or `unknown`.
+    UnsupportedVersion {
+        engine: String,
+        version: String,
+    },
     NoModel {
         engine: String,
     },
@@ -611,7 +617,7 @@ pub fn global_rule(cfg: &AiConfig) -> LocalRule {
 const GATED_OFF: &[&str] = &[];
 
 /// CLIs that must never start without a working jail.
-pub(crate) const JAIL_REQUIRED: &[&str] = &["codex", "gemini"];
+pub(crate) const JAIL_REQUIRED: &[&str] = &["codex", "gemini", "opencode"];
 
 /// `availability` with an explicit list of CLIs whose manual check failed and
 /// the test that says which engines have an adapter (so the jail and gate
@@ -781,6 +787,11 @@ pub fn availability_for_with(
         && let Some(version) = adapters::claude_old_version(state.version.as_deref())
     {
         return Availability::Outdated { engine, version };
+    }
+    if engine == "opencode"
+        && let Some(version) = opencode::unsupported_version(state.version.as_deref())
+    {
+        return Availability::UnsupportedVersion { engine, version };
     }
     if let JailSupport::Unavailable(off) = jail
         && JAIL_REQUIRED.contains(&engine.as_str())

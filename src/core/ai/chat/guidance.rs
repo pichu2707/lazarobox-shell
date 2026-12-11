@@ -158,6 +158,17 @@ pub fn guidance(availability: &Availability) -> Option<String> {
              (Ctrl+Space m, then r)",
             adapters::claude_min_version_text()
         ),
+        Availability::UnsupportedVersion { engine, version } => {
+            let found = if version == "unknown" {
+                engine.clone()
+            } else {
+                format!("{engine} {version}")
+            };
+            format!(
+                "{found} is not supported: lazarobox needs opencode 2.x; install or update it \
+                 (opencode upgrade), then refresh from the menu (Ctrl+Space m, then r)"
+            )
+        }
         // Installed, stopped. With local files, picking a model lazarobox
         // starts can help; without any, only starting it by hand can.
         Availability::Stopped {
@@ -740,5 +751,21 @@ mod tests {
              npm i -g @anthropic-ai/claude-code@latest; then refresh from the menu \
              (Ctrl+Space m, then r)"
         );
+    }
+
+    #[test]
+    fn an_unsupported_opencode_version_says_what_is_needed_and_how_to_refresh() {
+        for (version, shown) in [("1.17.13", "opencode 1.17.13"), ("unknown", "opencode")] {
+            let text = guidance(&Availability::UnsupportedVersion {
+                engine: s("opencode"),
+                version: s(version),
+            })
+            .unwrap();
+            assert!(
+                text.contains("lazarobox needs opencode 2.x") && text.contains(shown),
+                "{text}"
+            );
+            assert!(text.contains("Ctrl+Space m, then r"), "{text}");
+        }
     }
 }

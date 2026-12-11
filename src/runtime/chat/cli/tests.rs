@@ -5147,3 +5147,167 @@ async fn a_claude_turn_that_falls_back_to_text_gets_the_plain_transcript() {
     assert_eq!(lab.recorded("stdin"), "hi");
     assert!(lab.args().iter().all(|a| a != "--input-format"));
 }
+
+const OPENCODE_PROBE: &str = r#"
+printf '%s\0' "$@" > "$REC/args"
+cat > "$REC/stdin"
+printf '%s' "$XDG_DATA_HOME" > "$REC/data"
+printf '%s' "$XDG_CONFIG_HOME" > "$REC/config"
+printf '%s' "$TMPDIR" > "$REC/tmpdir"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$REC/content"
+printf '%s' "${OPENCODE_CONFIG-unset}" > "$REC/config_file"
+printf '%s' "${OPENCODE_DB-unset}" > "$REC/db"
+printf '%s' "$OPENCODE_DISABLE_PROJECT_CONFIG" > "$REC/no_project"
+printf '%s' "$OPENCODE_CONFIG_PROJECT_DISABLE" > "$REC/no_project2"
+printf '%s' "${OPENCODE_TEST_HOME-unset}" > "$REC/test_home"
+printf '%s' "${OPENCODE_CLI_CONFIG_CONTENT-unset}" > "$REC/cli_content"
+printf '%s' "$OPENCODE_DISABLE_AUTOUPDATE" > "$REC/no_update"
+ls -A "$XDG_DATA_HOME/opencode" > "$REC/listing"
+readlink "$XDG_DATA_HOME/opencode/auth.json" > "$REC/auth_link"
+ls -A "$XDG_CONFIG_HOME" > "$REC/config_listing"
+printf '%s\n' '{"type":"step_start"}'
+printf '%s\n' '{"type":"text","part":{"type":"text","text":"ok"}}'
+"#;
+
+fn opencode_job() -> Job {
+    Job {
+        wire: Wire::OpencodeJson,
+        binary: "opencode",
+        cli: Cli::Opencode,
+        args: vec!["run".into(), "--standalone".into()],
+        stdin: b"hi".to_vec(),
+        jail: JailPolicy::Layered,
+        tmp_files: Vec::new(),
+        mcp: None,
+        tools: None,
+    }
+}
+
+/// The user's opencode data folder with a login and a history.
+fn user_opencode_folder(home: &Path) -> PathBuf {
+    let data = home.join(".local/share/opencode");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("auth.json"), "{}").unwrap();
+    fs::write(data.join("opencode.db"), "CANARY-HISTORY").unwrap();
+    data
+}
+
+#[tokio::test]
+async fn opencode_runs_in_a_private_data_folder_that_holds_only_a_login_link() {
+    let lab = lab();
+    script(&lab.bin.join("opencode"), &lab.rec, OPENCODE_PROBE);
+    let real = user_opencode_folder(&lab.home);
+    let mut env = lab.env();
+    env.inject
+        .push(("OPENCODE_DB".into(), "/home/u/x.db".into()));
+    env.inject
+        .push(("OPENCODE_CONFIG".into(), "/home/u/o.json".into()));
+    let events = run_job(&env, opencode_job()).await;
+    assert!(
+        events.contains(&StreamEvent::Delta("ok".into()))
+            && events.contains(&StreamEvent::Done(Finish::Stop)),
+        "{events:?}"
+    );
+    let tmp = lab.recorded("tmpdir");
+    for name in ["data", "config"] {
+        assert!(Path::new(&lab.recorded(name)).starts_with(&tmp), "{name}");
+    }
+    assert!(!Path::new(&lab.recorded("data")).starts_with(&lab.home));
+    assert_eq!(lab.recorded("listing").trim(), "auth.json");
+    assert_eq!(
+        lab.recorded("auth_link").trim(),
+        real.join("auth.json").to_str().unwrap()
+    );
+    assert_eq!(lab.recorded("config_listing"), "");
+    assert_eq!(
+        fs::read_to_string(real.join("opencode.db")).unwrap(),
+        "CANARY-HISTORY"
+    );
+}
+
+#[tokio::test]
+async fn opencode_gets_the_deny_all_config_and_none_of_the_users() {
+    let lab = lab();
+    script(&lab.bin.join("opencode"), &lab.rec, OPENCODE_PROBE);
+    user_opencode_folder(&lab.home);
+    let mut env = lab.env();
+    // What the user's shell exports must not reach the child.
+    env.inject
+        .push(("OPENCODE_CONFIG".into(), "/home/u/o.json".into()));
+    env.inject
+        .push(("OPENCODE_DB".into(), "/home/u/x.db".into()));
+    env.inject.push((
+        "OPENCODE_CONFIG_CONTENT".into(),
+        "{\"permissions\":[]}".into(),
+    ));
+    env.inject
+        .push(("OPENCODE_CLI_CONFIG_CONTENT".into(), "{}".into()));
+    env.inject
+        .push(("OPENCODE_TEST_HOME".into(), "/home/u/h".into()));
+    env.inject
+        .push(("OPENCODE_CONFIG_PROJECT_DISABLE".into(), "0".into()));
+    run_job(&env, opencode_job()).await;
+    assert_eq!(
+        lab.recorded("content"),
+        crate::core::ai::chat::opencode::CONFIG
+    );
+    assert_eq!(lab.recorded("config_file"), "unset");
+    assert_eq!(lab.recorded("db"), "unset");
+    assert_eq!(lab.recorded("no_project"), "1");
+    assert_eq!(lab.recorded("no_project2"), "1");
+    assert_eq!(lab.recorded("test_home"), "unset");
+    assert_eq!(lab.recorded("cli_content"), "unset");
+    assert_eq!(lab.recorded("no_update"), "1");
+}
+
+#[tokio::test]
+async fn an_opencode_without_a_login_says_so_before_the_turn() {
+    let lab = lab();
+    script(&lab.bin.join("opencode"), &lab.rec, OPENCODE_PROBE);
+    let events = run_job(&lab.env(), opencode_job()).await;
+    assert_eq!(
+        login_notices(&events),
+        [
+            "opencode has no login file at ~/.local/share/opencode/auth.json; \
+             logins kept in opencode's database are not used"
+        ]
+    );
+    assert!(
+        events.contains(&StreamEvent::Done(Finish::Stop)),
+        "{events:?}"
+    );
+    assert_eq!(lab.recorded("listing"), "");
+}
+
+#[test]
+fn every_inherited_opencode_variable_is_dropped_and_the_pinned_ones_are_set() {
+    let pinned = crate::core::ai::chat::opencode::ENV;
+    let mut inject: Vec<(OsString, OsString)> = vec![
+        ("OPENCODE_FOO".into(), "x".into()),
+        ("OPENCODE_DB".into(), "/home/u/x.db".into()),
+        ("OPENCODE_SOME_FUTURE_SWITCH".into(), "1".into()),
+    ];
+    inject.push((OPENCODE_CONTENT_ENV.into(), "{}".into()));
+    inject.extend(pinned.map(|(k, v)| (k.into(), v.into())));
+    let command = command(
+        Path::new("/bin/true"),
+        Vec::new(),
+        (Path::new("/data/cli-cwd"), Path::new("/data/cli-tmp/1-1")),
+        &inject,
+    );
+    let envs: Vec<_> = command
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| (k.to_owned(), v.map(OsString::from)))
+        .collect();
+    let has = |key: &str, value: Option<&str>| {
+        envs.contains(&(OsString::from(key), value.map(OsString::from)))
+    };
+    for name in ["OPENCODE_FOO", "OPENCODE_DB", "OPENCODE_SOME_FUTURE_SWITCH"] {
+        assert!(has(name, None), "{name} must not reach the turn");
+    }
+    assert!(has(OPENCODE_CONTENT_ENV, Some("{}")));
+    for (name, value) in pinned {
+        assert!(has(name, Some(value)), "{name}");
+    }
+}
