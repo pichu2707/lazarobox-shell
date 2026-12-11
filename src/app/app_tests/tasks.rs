@@ -5050,6 +5050,25 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
 }
 
 #[test]
+fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
+    let (mut a, _sent) = facts_out();
+    a.update_settled(esc());
+    // Reopened and closed again while the first save is still out.
+    press(&mut a, "B");
+    a.update_settled(esc());
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
+#[test]
 fn unknown_keys_that_do_not_fit_are_dropped_and_the_notice_has_the_id_only() {
     let mut store = branched();
     let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000), "note": "keep me"});

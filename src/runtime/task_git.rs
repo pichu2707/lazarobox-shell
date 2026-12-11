@@ -559,10 +559,11 @@ fn facts_for(git: &Git, repo: &Path, probe: &Probe, end: Instant) -> FactsOutcom
 /// What every log of a fact read leaves out: signatures, notes, colour, an
 /// external diff, a text filter. Only the first-parent line of the branch is
 /// read and merge commits are not counted, so what a branch took from its base
-/// with a merge is never the task's work. A merged branch is read from the first
-/// parent of the merge commit that took it; a fast-forward merge leaves no such
-/// commit, so its range starts at the recorded start and counts what the base
-/// gained before a rebase (it cannot be told from the base).
+/// with a merge is never the task's work. A merged branch is read from its
+/// recorded start, so a branch rebased onto its base before the merge counts the
+/// base's commits it was rebased onto: from the graph they cannot be told from
+/// the task's own commits the base fast-forwarded to, and counting extra
+/// visible commits is better than losing the task's work.
 const LOG_FLAGS: [&str; 8] = [
     "--no-color",
     "--no-show-signature",
@@ -582,42 +583,6 @@ fn whole(out: Out, sep: char) -> String {
     }
     let head = out.text.rsplit_once(sep).map(|(head, _)| head);
     head.map_or_else(String::new, |head| format!("{head}{sep}"))
-}
-
-/// Where the base stood just before the merge commit that took `tip` into it
-/// (that commit's first parent), so a branch rebased onto the base and then
-/// merged does not count what the base already had. Used only when that
-/// parent is an ancestor of the tip, that is when the branch had the base's
-/// latest commit before the merge: then everything past it is the branch's
-/// own. Otherwise (the base moved on, an earlier merge or a fast-forward took
-/// part of the work in) the parent cannot be told from the task's own commits
-/// and the start stands. `None` also when no merge commit took the tip in.
-fn merge_parent(
-    git: &Git,
-    repo: &Path,
-    (tip, base): (&str, &str),
-    end: Instant,
-) -> Result<Option<String>, FactsOutcome> {
-    let range = format!("{tip}..{base}");
-    let args = ["--first-parent", "--merges", "--ancestry-path", "--reverse"];
-    let found = facts_ask(
-        git,
-        repo,
-        "rev-list",
-        &[&args[..], &[&range, "--"]].concat(),
-        end,
-    )?;
-    // The oldest merge past the tip on the first-parent line of the base.
-    let Some(merge) = found.text.lines().next() else {
-        return Ok(None);
-    };
-    let parent = format!("{merge}^");
-    let parent = match facts_ask(git, repo, "rev-parse", &["--verify", "-q", &parent], end) {
-        Ok(out) => out.text,
-        Err(FactsOutcome::Late) => return Err(FactsOutcome::Late),
-        Err(_) => return Ok(None),
-    };
-    Ok(facts_ancestor(git, repo, (&parent, tip), end)?.then_some(parent))
 }
 
 fn facts_range(
@@ -650,12 +615,10 @@ fn facts_range(
                 Some(b) if !kept => ancestor(&tip, b)?,
                 _ => false,
             };
-            match (kept, merged, base) {
-                (false, true, Some(b)) => {
-                    merge_parent(git, repo, (&tip, b), end)?.unwrap_or_else(|| s.to_owned())
-                }
-                (true, ..) | (_, true, _) => s.to_owned(),
-                _ => fork.unwrap_or_else(|| s.to_owned()),
+            if kept || merged {
+                s.to_owned()
+            } else {
+                fork.unwrap_or_else(|| s.to_owned())
             }
         }
         (_, Some(fork)) => fork,
@@ -1617,13 +1580,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_rebased_branch_merged_with_a_merge_commit_counts_only_its_own_work() {
+    fn a_rebased_branch_merged_with_a_merge_commit_counts_the_base_commits_it_was_rebased_onto() {
         let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
         let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
         let got = got[0].1.clone().unwrap();
-        assert_eq!(got.files, ["w.rs"]);
-        assert_eq!(got.commits, ["w1"]);
-        assert_eq!((got.files_total, got.commits_total), (1, 1));
+        // The documented limit: m1 is counted.
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.commits, ["w1", "m1"]);
     }
 
     #[test]
@@ -1673,27 +1636,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_slow_parent_lookup_is_late_not_a_silent_fall_back() {
-        let (dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
-        let script = dir.path().join("slow-parent");
-        let body = "case \"$*\" in *'^'*) sleep 5;; esac; exec git \"$@\"";
-        crate::runtime::test_script::write_executable(&script, format!("#!/bin/sh\n{body}\n"));
-        let slow = Git {
-            prog: script.into_os_string(),
-            facts: Duration::from_millis(200),
-            ..Git::default()
-        };
-        let got = outcomes(&slow, &repo, vec![probe("task/7-x", &start)]);
-        assert_eq!(got[0].1, FactsOutcome::Late, "{got:?}");
-    }
-
-    #[test]
-    fn a_fast_forward_followed_by_plain_commits_still_keeps_the_start() {
-        let (_dir, repo, start) = rebased_and_merged(&["--ff-only"]);
-        commit_files(&repo, &[("later.rs", "1")], "later");
+    fn a_fast_forward_first_and_a_merge_commit_with_nothing_between_count_both_batches() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        commit_files(&repo, &[("b2.rs", "1")], "b2");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+        );
         let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
         let got = got[0].1.clone().unwrap();
-        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
     }
 
     #[test]
@@ -1705,18 +1665,6 @@ pub(crate) mod tests {
         let expired = Instant::now();
         let got = git.read(Path::new("."), &["status"], expired);
         assert!(matches!(got, Err(Fail::Late(0))), "late, not missing");
-    }
-
-    #[test]
-    fn the_merge_commit_is_found_after_the_base_moved_on() {
-        let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
-        commit_files(&repo, &[("later.rs", "1")], "later");
-        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
-        let got = got[0].1.clone().unwrap();
-        assert_eq!(
-            (got.files, got.commits),
-            (vec!["w.rs".to_owned()], vec!["w1".to_owned()])
-        );
     }
 
     #[test]
@@ -1886,22 +1834,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        // The call that finds the merge commit of a merged branch looks for
-        // merges, so it is the one read without `--no-merges`.
-        let reads_work = |c: &&Vec<String>| {
-            ["log", "rev-list"].contains(&verb_of(c).as_str())
-                && !c.iter().any(|a| a == "--ancestry-path")
-        };
-        let finds_merge = calls
-            .iter()
-            .find(|c| c.iter().any(|a| a == "--ancestry-path"))
-            .expect("the merge commit is looked for");
-        for flag in ["--first-parent", "--merges", "--"] {
-            assert!(
-                finds_merge.iter().any(|a| a == flag),
-                "{flag} in {finds_merge:?}"
-            );
-        }
+        let reads_work = |c: &&Vec<String>| ["log", "rev-list"].contains(&verb_of(c).as_str());
         for call in calls.iter().filter(reads_work) {
             for flag in ["--first-parent", "--no-merges"] {
                 assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");

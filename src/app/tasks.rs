@@ -569,7 +569,12 @@ impl App {
         }
         // A save in flight goes on without the board; if it fails, these are
         // told then.
-        self.closed_writing = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
+        let carried = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
+        for id in carried {
+            if !self.closed_writing.contains(&id) {
+                self.closed_writing.push(id);
+            }
+        }
         self.tasks = None;
         self.input = InputMode::Terminal;
     }
