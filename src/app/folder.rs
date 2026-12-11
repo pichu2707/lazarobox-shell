@@ -243,6 +243,18 @@ impl App {
         purpose: Purpose,
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
+        if let Ok(probed) = &result {
+            // Only added or updated: a probe that could not read the link
+            // must not loosen a rule a better one established.
+            // Every repository read for a path is kept, so editing the `.git`
+            // file between probes cannot swap a covered one for another.
+            if let Some(repo) = &probed.main_repo {
+                let known = self.main_repos.entry(probed.path.clone()).or_default();
+                if !known.contains(repo) {
+                    known.push(repo.clone());
+                }
+            }
+        }
         let busy = self.folder_busy(id);
         let current = self.cd_requests.get(&id).map(|r| (r.token, r.arg.clone()));
         let confirming = self.cd_requests.get(&id).and_then(|r| r.confirm.clone());

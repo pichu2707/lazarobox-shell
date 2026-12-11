@@ -1286,6 +1286,7 @@ pub(super) fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect>
             path: TREE.into(),
             verdict,
             drive: false,
+            main_repo: None,
         }),
     })
 }
@@ -1697,6 +1698,7 @@ fn probed_at(path: &str) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict: Verdict::Concrete,
         drive: false,
+        main_repo: None,
     })
 }
 
