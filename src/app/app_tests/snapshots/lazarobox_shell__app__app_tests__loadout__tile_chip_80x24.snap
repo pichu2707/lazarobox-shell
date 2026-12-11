@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/loadout.rs
+expression: text
+---
+ 1 launch  2 launch-task-1-a
+Supervise · 2 tasks · 1 agents · 1 live
+#1 todo ⎇ a               ┌ · idle · ro  t2 p2 ────────────────────────────────┐
+  t2 p2 chat idle · 0s ago│                                                    │
+#2 todo other             │                                                    │
+  no live agent           │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │idle · 0s ago                                       │
+                          └────────────────────────────────────────────────────┘
+2 tasks · 1 agents · 1 live · a agent · Tab tiles · n new · r rename · Esc close
+ ◐ TASKS  /launch-task-1-a                                         no engine

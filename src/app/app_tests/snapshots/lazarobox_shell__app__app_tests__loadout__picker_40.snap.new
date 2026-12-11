@@ -1,0 +1,29 @@
+---
+source: src/app/app_tests/loadout.rs
+assertion_line: 1321
+expression: "picker_screen((40, 24))"
+---
+Supervise · 2 tasks · 0 agents · 0 live
+#1 todo ⎇ a
+  no live agent
+#2 todo other
+  no live agent
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+agent for #1: [chat] … - p: saved · rea…
+ ◐ TASKS  /launch                zsh
