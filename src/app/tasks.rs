@@ -1031,6 +1031,9 @@ impl App {
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
             TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
+            TaskGitReply::Context { pane, id, made } => {
+                self.on_task_context(*pane, *id, made.as_ref())
+            }
             TaskGitReply::Cleaned {
                 seq,
                 id,

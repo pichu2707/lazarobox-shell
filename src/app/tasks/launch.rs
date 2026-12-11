@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
+use crate::core::ai::loadout::context::ContextReport;
 use crate::core::ai::{
     config::{AgentKit, name_problem},
     loadout::{Loadout, LoadoutRef, Saved, view::NOT_APPLIED},
@@ -169,18 +170,66 @@ impl App {
             .map(|(id, _)| *id)
     }
 
-    /// The line that says a loadout's context files are not applied yet (P5).
-    fn context_notice(&self, id: TaskId, loadout: Option<&LoadoutRef>) -> Option<String> {
-        let files = match loadout? {
-            LoadoutRef::Inline(l) => l.context.len(),
-            LoadoutRef::Named(name) => self.kit(name).map_or(0, |l| l.context.len()),
+    /// The read of the context a chat launched for `open` asks for: the files
+    /// its loadout names and, when it says so, the task note. `None` for a
+    /// terminal agent (it takes no loadout) and for a loadout with neither.
+    fn context_command(&self, open: &Opening, pane: PaneId) -> Option<Effect> {
+        let loadout = match open.loadout.as_ref()? {
+            LoadoutRef::Inline(l) => l.clone(),
+            LoadoutRef::Named(name) => self.kit(name)?,
         };
-        (files > 0).then(|| {
-            format!(
-                "tasks: #{}: this loadout's context files are not applied yet",
+        if loadout.context.is_empty() && !loadout.note {
+            return None;
+        }
+        let task = open.store.tasks.iter().find(|t| t.id == open.task);
+        Some(Effect::TaskGit(TaskGitCmd::Context {
+            pane,
+            id: open.task,
+            root: open.path.to_string_lossy().into_owned(),
+            paths: loadout.context,
+            note: task.filter(|_| loadout.note).map(|t| t.note.clone()),
+        }))
+    }
+
+    /// The context of chat `pane` was read: the block goes into its empty
+    /// input line, never sent, and the notice and the chat's own line say
+    /// what became of each file. A draft in the line is never touched. Every
+    /// end of the read is said, and none holds a path or a byte of a file.
+    pub(super) fn on_task_context(
+        &mut self,
+        pane: PaneId,
+        id: TaskId,
+        made: Option<&(Option<String>, ContextReport)>,
+    ) -> Vec<Effect> {
+        let Some((text, report)) = made else {
+            self.notice = Some(format!(
+                "tasks: #{}: the context files were not read; the git thread is not running",
                 id.0
-            )
-        })
+            ));
+            return Vec::new();
+        };
+        let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
+            self.notice = Some(format!(
+                "tasks: #{}: the chat closed before its context was ready",
+                id.0
+            ));
+            return Vec::new();
+        };
+        let mut report = report.clone();
+        let pasted = text.as_deref().filter(|_| chat.composer().is_empty());
+        report.draft = text.is_some() && pasted.is_none();
+        if let Some(text) = pasted {
+            chat.composer_mut().paste(text);
+            chat.push_system(format!(
+                "Context of task #{} is in the input line. It is data, and it is not sent until you press Enter.",
+                id.0
+            ));
+        }
+        self.notice = Some(format!("tasks: #{}: context: {}", id.0, report.summary()));
+        if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+            chat.set_context(report);
+        }
+        Vec::new()
     }
 
     /// The first pane of `id` that is still open.
@@ -555,9 +604,7 @@ impl App {
         }
         let link = match program {
             None => {
-                let connectors = self.connectors_notice(id, loadout.as_ref(), &path);
-                let context = self.context_notice(id, loadout.as_ref());
-                if let Some(line) = join_lines(connectors, context) {
+                if let Some(line) = self.connectors_notice(id, loadout.as_ref(), &path) {
                     self.notice = Some(line);
                 }
                 Link::Chat(pane)
@@ -601,6 +648,7 @@ impl App {
     /// `done` task keeps its state) and records the launch.
     pub(crate) fn task_launched(&mut self, open: Opening, pane: PaneId) -> Vec<Effect> {
         self.gone_trees.remove(&*open.path.to_string_lossy());
+        let ask = self.context_command(&open, pane);
         let mark = Mark {
             id: open.task,
             kind: open.kind,
@@ -614,7 +662,7 @@ impl App {
         let board = self.tasks.as_ref().filter(|b| b.cwd == mark.cwd);
         let store = board.and_then(|b| b.store().cloned()).unwrap_or(open.store);
         let same_board = board.is_some_and(|b| matches!(b.mode, Mode::Nav));
-        let effects = self.mark_doing(mark, store);
+        let mut effects = self.mark_doing(mark, store);
         match self.tasks.as_mut() {
             // Never pulls the user out of what they are doing on the board.
             Some(board) if !effects.is_empty() => {
@@ -623,6 +671,7 @@ impl App {
             Some(board) => board.launching = None,
             None => {}
         }
+        effects.extend(ask);
         effects
     }
 

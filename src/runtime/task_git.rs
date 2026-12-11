@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ai_detect::find_on_path, folder, tools::ToolEnv, workspace};
+use super::{ai_detect::find_on_path, folder, task_context, tools::ToolEnv, workspace};
 use crate::core::{
     ai::chat::folder::Verdict,
     pty::SpawnSpec,
@@ -242,6 +242,13 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
 
 /// The answer for a command with no thread to run it.
 pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
+    if let TaskGitCmd::Context { pane, id, .. } = cmd {
+        return TaskGitReply::Context {
+            pane: *pane,
+            id: *id,
+            made: None,
+        };
+    }
     failed(seq_of(cmd), "tasks: the git thread is not running")
 }
 
@@ -250,7 +257,7 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
         TaskGitCmd::Facts { seq, .. } => *seq,
-        TaskGitCmd::Agents => 0,
+        TaskGitCmd::Agents | TaskGitCmd::Context { .. } => 0,
     }
 }
 
@@ -337,6 +344,22 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                 }
             }
             Err(reason) => failed(seq, &reason),
+        },
+        TaskGitCmd::Context {
+            pane,
+            id,
+            root,
+            paths,
+            note,
+        } => TaskGitReply::Context {
+            pane,
+            id,
+            made: Some(task_context::give(
+                &task_context::env_in(Path::new(&root)),
+                id,
+                &paths,
+                note.as_deref(),
+            )),
         },
         TaskGitCmd::Agents => TaskGitReply::Agents {
             found: (launch::TERMINAL_AGENTS.into_iter())
@@ -1104,10 +1127,13 @@ pub(crate) mod tests {
     use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
-    use crate::core::tasks::{
-        merge::{Pr, PrState},
-        result::ResultFacts,
-        stack::Stack,
+    use crate::core::{
+        layout::PaneId,
+        tasks::{
+            merge::{Pr, PrState},
+            result::ResultFacts,
+            stack::Stack,
+        },
     };
 
     /// A repo `app` with one commit, in a folder that is not under `/tmp`.
@@ -3431,5 +3457,29 @@ pub(crate) mod tests {
         };
         let line = reason(handle(&Git::default(), cmd));
         assert!(line.contains("never use the project's own repo"), "{line}");
+    }
+
+    #[test]
+    fn a_context_command_answers_for_its_pane_and_task() {
+        let cmd = TaskGitCmd::Context {
+            pane: PaneId::FIRST,
+            id: TaskId(3),
+            root: "/nonexistent/worktree".to_owned(),
+            paths: vec!["a.md".to_owned(), "../b.md".to_owned()],
+            note: Some("keep".to_owned()),
+        };
+        let TaskGitReply::Context { pane, id, made } = handle(&Git::default(), cmd.clone()) else {
+            panic!("not a context answer");
+        };
+        assert_eq!((pane, id), (PaneId::FIRST, TaskId(3)));
+        let (text, report) = made.expect("the files were looked at");
+        // Nothing could be read, but the note was asked for: a block with it.
+        assert!(text.is_some_and(|t| t.contains("note: keep")));
+        assert_eq!(report.given, 0);
+        assert_eq!(report.left.len(), 2);
+        let TaskGitReply::Context { made, .. } = unavailable(&cmd) else {
+            panic!("not a context answer");
+        };
+        assert_eq!(made, None);
     }
 }

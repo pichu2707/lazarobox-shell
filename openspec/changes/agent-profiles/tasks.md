@@ -94,12 +94,14 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [x] 3.4 Docs: README x2, CHANGELOG.
 - [x] 3.5 Live check (stub engine, stub MCP server): a named missing connector gives a notice and no process.
 
-## P5: Context block (PR 6) - BLOCKED on task-deps D3+D4
+## P5: Context block (PR 6) - done (D3+D4 merged)
 
-- [ ] 5.0 BLOCKER: do not start until task-deps D3 and D4 (`TaskResult`, `render_block`, `clean_line`, `‹ ›` escape in `src/core/tasks/result.rs`; planned in `../lazarobox-shell-deps`) are merged to main. Rebase on main, confirm the helpers exist.
-- [ ] 5.1 RED `core/tasks/result.rs`: `render_context_block_shape`, `one_line_values_escaped`, `body_defangs_task_context_tags_any_case`, `body_line_starting_dashes_gets_space`, `note_included_only_when_flagged`.
-- [ ] 5.2 RED `runtime/task_context.rs`: `file_inside_worktree_masked`, `symlink_escape_refused`, `dotdot_refused`, `directory_refused`, `fifo_refused_before_open`, `unix_socket_refused`, `over_16kib_refused`, `total_cap_48kib`, `non_utf8_refused`, `token_AAAA_ZZZZ_masked`, `notice_names_path_only`.
-- [ ] 5.3 RED app: `block_pasted_in_empty_composer_not_sent`, `nonempty_composer_untouched_notice`, `system_line_says_not_sent`, `tasks_json_holds_path_only`, `injection_text_cannot_widen_effective` (property).
-- [ ] 5.4 GREEN: `TaskContext`, `ContextFile`, `render_context`; `Effect::TaskContext` at `task_launched` (`src/runtime/task_context.rs`); composer prefill.
-- [ ] 5.5 Docs: README x2, CHANGELOG.
-- [ ] 5.6 Live check (stub engine): launch with `context` paths, block appears in the composer, nothing is sent.
+- [x] 5.0 BLOCKER: do not start until task-deps D3 and D4 (`TaskResult`, `render_block`, `clean_line`, `‹ ›` escape in `src/core/tasks/result.rs`; planned in `../lazarobox-shell-deps`) are merged to main. Rebase on main, confirm the helpers exist.
+- [x] 5.1 RED `core/tasks/result.rs`: `render_context_block_shape`, `one_line_values_escaped`, `body_defangs_task_context_tags_any_case`, `body_line_starting_dashes_gets_space`, `note_included_only_when_flagged`.
+- [x] 5.2 RED `runtime/task_context.rs` (as built: `read`/`block` over the chat read tool with `Within::Root`): `file_inside_worktree_masked`, `symlink_escape_refused`, `dotdot_refused`, `directory_refused`, `fifo_refused_before_open`, `unix_socket_refused`, `over_16kib_refused`, `total_cap_48kib`, `non_utf8_refused`, `token_AAAA_ZZZZ_masked`, `notice_names_path_only`.
+- [x] 5.3 RED app: `block_pasted_in_empty_composer_not_sent`, `nonempty_composer_untouched_notice`, `system_line_says_not_sent`, `tasks_json_holds_path_only`, `injection_text_cannot_widen_effective` (property).
+- [x] 5.4 GREEN: `TaskContext`, `ContextFile`, `render_context`; `Effect::TaskContext` at `task_launched` (`src/runtime/task_context.rs`); composer prefill.
+- [x] 5.5 Docs: README x2, CHANGELOG.
+- [x] 5.6 Live check (stub engine): launch with `context` paths, block appears in the composer, nothing is sent.
+
+As built (P5): the block lives in `src/core/tasks/context.rs` (`render_context`, `ContextFile`), the report in `src/core/ai/loadout/context.rs` (`ContextReport`, `Left`), the read in `src/runtime/task_context.rs` on the task-git thread (`TaskGitCmd::Context` / `TaskGitReply::Context`), the app side in `App::context_command` and `on_task_context` (`src/app/tasks/launch.rs`). Caps: 4096 bytes a file, 7000 characters a block (the input line holds 8000, so the design's 16 KiB / 48 KiB could not be pasted). A refusal is told by its place in the loadout's list (`#3 missing`), never by path. The chip shows `ctx N` and the picker counts the files.

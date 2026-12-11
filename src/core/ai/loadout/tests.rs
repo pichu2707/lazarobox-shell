@@ -503,12 +503,14 @@ fn summary_lists_caps_in_the_order_families_connectors_files() {
         json!({"families": ["read", "search"], "connectors": ["gsc"],
         "context": ["a.md", "b.md"]}),
     );
-    // Context is not applied until P5, so the summary does not claim it.
-    assert_eq!(summary(&full), "read, search \u{b7} 1 connector");
+    assert_eq!(
+        summary(&full),
+        "read, search \u{b7} 1 connector \u{b7} 2 files"
+    );
     let some = inline(json!({"connectors": ["a", "b"], "context": ["a.md"]}));
-    assert_eq!(summary(&some), "2 connectors");
+    assert_eq!(summary(&some), "2 connectors \u{b7} 1 file");
     let only_files = inline(json!({"context": ["a.md", "b.md"]}));
-    assert_eq!(summary(&only_files), "no limits");
+    assert_eq!(summary(&only_files), "2 files");
     assert_eq!(summary(&inline(json!({"families": []}))), "no tools");
     assert_eq!(summary(&inline(json!({}))), "no limits");
 }
@@ -788,4 +790,49 @@ fn view_connector_rows_follow_the_servers_and_say_why() {
             .collect::<Vec<_>>()
     };
     assert_eq!(cells("a"), ["a", "off", "on", "off", "local-only"]);
+}
+
+// ---- P5: the context row ----------------------------------------------------
+
+fn said(row: String) -> String {
+    row.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_context_row_says_reading_until_the_answer_and_then_what_was_given() {
+    use super::context::{ContextReport, Left};
+    use super::view::context_row;
+    assert_eq!(said(context_row(3, None)), "context - 3 files off reading");
+    let report = ContextReport {
+        given: 2,
+        cut: 1,
+        left: vec![(3, Left::Outside)],
+        draft: false,
+    };
+    assert_eq!(
+        said(context_row(3, Some(&report))),
+        "context - 3 files on 2 files given (1 cut), 1 not given: #3 outside the worktree or hidden"
+    );
+    let none = ContextReport {
+        left: vec![(1, Left::Missing)],
+        ..ContextReport::default()
+    };
+    assert_eq!(
+        said(context_row(1, Some(&none))),
+        "context - 1 file off 0 files given, 1 not given: #1 missing"
+    );
+}
+
+#[test]
+fn the_table_no_longer_claims_the_context_is_not_applied() {
+    let loadout = Loadout {
+        context: vec!["a.md".to_owned()],
+        ..Loadout::default()
+    };
+    let lines = view_lines(Some(&loadout));
+    assert!(lines.iter().all(|l| !l.starts_with("context")), "{lines:?}");
+    assert!(
+        lines.iter().all(|l| !l.contains("not applied yet\n")),
+        "{lines:?}"
+    );
 }

@@ -7,7 +7,7 @@ use crate::core::ai::{
     chat::ChatState,
     loadout::{
         Item, Loadout, LoadoutRef, Menu, Out, Saved, ServerFact, effective, server_facts,
-        view::{chip, table},
+        view::{chip, context_row, table},
     },
     tools::registry::{Family, FamilySet},
 };
@@ -113,12 +113,19 @@ impl App {
             }),
         };
         let facts = self.server_facts_at(self.chat_origin(id).as_deref());
-        table(
+        let mut lines = table(
             self.unnarrowed_families(id),
             self.ai.local_only(),
             held.as_ref(),
             &facts,
-        )
+        );
+        // Off rows come first, and the context row is one of them when it is.
+        let files = held.as_ref().map_or(0, |l| l.context.len());
+        if files > 0 {
+            let report = self.panes.get(&id).and_then(PaneState::chat_state);
+            lines.insert(1, context_row(files, report.and_then(ChatState::context)));
+        }
+        lines
     }
 
     /// The chip of chat `id`'s tile: what its next turn is offered.
@@ -130,7 +137,14 @@ impl App {
                     self.server_facts_at(origin.as_deref())
                 });
                 let servers = self.start_servers(facts, held.as_ref()).len();
-                chip(self.offered_families(id), held.as_ref(), servers)
+                let chip = chip(self.offered_families(id), held.as_ref(), servers);
+                let given = (self.panes.get(&id).and_then(PaneState::chat_state))
+                    .and_then(ChatState::context)
+                    .map_or(0, |r| if r.draft { 0 } else { r.given });
+                match given {
+                    0 => chip,
+                    n => format!("{chip} ctx {n}"),
+                }
             }
             Err(_) => "loadout missing".to_owned(),
         }

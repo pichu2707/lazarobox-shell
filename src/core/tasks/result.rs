@@ -507,7 +507,7 @@ pub fn clock(secs: i64) -> String {
 
 /// `text` as one line that cannot open or close a block: line breaks and
 /// control characters go, and `<` and `>` become `‹` and `›`.
-fn plain(text: &str) -> String {
+pub(super) fn plain(text: &str) -> String {
     let text = clean_text(text);
     text.replace('<', "\u{2039}").replace('>', "\u{203a}")
 }
