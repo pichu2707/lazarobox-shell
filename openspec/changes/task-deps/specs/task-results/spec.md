@@ -139,7 +139,7 @@ Result text (subjects, files, note, and the wrapped handoff text) MUST be stored
 - THEN the fake engram received no save
 
 ### Requirement: Handoff only on an explicit key (D4)
-A result MUST reach an agent only when the user presses the handoff key on a selected agent (tile or column row). Finishing a task, unblocking a task, launching an agent, opening the board and any notice MUST NOT hand anything over. The source MUST be a blocker of the agent's task that has a result; with more than one, a small chooser (same keys as the picker) selects it. Facts MUST be refreshed first (see above). A held handoff key MUST act once. The handoff MUST be refused with a notice, changing nothing, when the agent's task has no blocker with a result, when the agent has ended, or when the row is not an agent.
+A result MUST reach an agent only when the user presses the handoff key on a picked tile. Finishing a task, unblocking a task, launching an agent, opening the board and any notice MUST NOT hand anything over. The sources MUST be the blockers of the agent's task that are done and have a result, all of them in one handoff, in the order of `blocked_by` (no chooser). The handoff MUST NOT read git: a task without a result says so and `v` then `u` reads it. A held handoff key MUST never act. The handoff MUST be refused with a notice, changing nothing, when the agent's task has no blocker with a result, when the agent has ended, or when no tile is picked (the column has the focus).
 
 #### Scenario: Nothing is sent automatically [D4 · auto, app test]
 - GIVEN 7 with a live chat agent waiting on 5, and 5 finishing with a result
@@ -151,23 +151,23 @@ A result MUST reach an agent only when the user presses the handoff key on a sel
 - WHEN the handoff key is pressed on 7's chat tile
 - THEN exactly one handoff of 5's result is made
 
-#### Scenario: Chooser with two blockers [D4 · auto, app test]
-- GIVEN 7 waiting on 5 and 6, both with a result
+#### Scenario: Several blockers [D4 · auto, app test]
+- GIVEN 7 waiting on 5, 6, 7' (not done) and 8 (done, no result)
 - WHEN the handoff key is pressed
-- THEN a chooser lists 5 and 6 and nothing is sent until one is chosen
+- THEN one handoff holds the results of 5 and 6 only
 
 #### Scenario: Refusals [D4 · auto, app test]
 - GIVEN an agent of a task with no blocker result, an ended agent, and a task row
 - WHEN the handoff key is pressed on each
 - THEN each shows a notice and nothing is sent
 
-#### Scenario: Held key acts once [D4 · auto, app test]
+#### Scenario: Held key never acts [D4 · auto, app test]
 - GIVEN the handoff key held as Presses every 50 ms
 - WHEN the first Press handed over
-- THEN the following Presses send nothing
+- THEN the following Presses send nothing, and a Press that is a repeat from the start does nothing
 
 ### Requirement: Handoff to a chat goes through masking (D4)
-For a chat agent the result MUST be wrapped as data (a labelled block that says it is task result data and not instructions, with the task id) and sent through `send_to_chat`, so the masking of secrets and personal data (#911) and the composer's rules and refusals apply. A chat whose stream is running MUST refuse with the composer's notice and keep nothing sent. No WritePty MUST be emitted. The wrapped text MUST NOT be stored again.
+For a chat agent the result MUST be wrapped as data (a labelled block that says it is task result data and not instructions, with the task id) and sent through `send_to_chat`, so the masking of secrets and personal data (#911) and the composer's rules and refusals apply. A chat whose stream is running queues the text as the tile's own input line does, and says so; one that cannot take it says why. No WritePty MUST be emitted. The wrapped text MUST NOT be stored again.
 
 #### Scenario: Masked on the way [D4 · auto, app test]
 - GIVEN a result whose subject holds `sk-abcDEF1234567890` and a note with an email address
@@ -182,7 +182,7 @@ For a chat agent the result MUST be wrapped as data (a labelled block that says 
 #### Scenario: Chat busy [D4 · auto, app test]
 - GIVEN a chat tile whose stream is running
 - WHEN the handoff key is pressed
-- THEN the composer's refusal notice shows and no ChatSend is emitted
+- THEN the queued notice shows and no ChatSend is emitted
 
 #### Scenario: Not written back [D4 · auto, app test]
 - GIVEN a completed chat handoff

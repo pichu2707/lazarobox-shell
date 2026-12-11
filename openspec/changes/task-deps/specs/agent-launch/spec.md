@@ -53,7 +53,7 @@ When the task is blocked (see task-dependencies, including `blocked · cycle`), 
 - THEN its text does not contain `secret-token`
 
 ### Requirement: A result handed to a terminal agent only prefills the input line (D4)
-For a terminal agent, the handoff key (see task-results) MUST only place the wrapped result text in the selected tile's input line. It MUST NOT write to the PTY, MUST NOT press Enter for the user, and the text MUST contain no line break, carriage return or control character, so nothing can run until the user presses Enter in input mode. Every handoff to a terminal agent MUST show the notice that lazarobox cannot mask what a terminal agent sends and that the result is in the input line, each time, never only the first time and never disabled. If the input line already holds text the handoff MUST be refused with a notice and the line left as it is. The prefilled text MUST NOT be stored if it is not sent. The user's Enter then writes the line to the PTY as typing in the pane would (see task-board).
+For a terminal agent, the handoff key (see task-results) MUST only place the wrapped result text in the selected tile's input line. It MUST NOT write to the PTY, MUST NOT press Enter for the user, and the text MUST contain no line break, carriage return or control character, so nothing can run until the user presses Enter in input mode. Every handoff to a terminal agent MUST show the notice that lazarobox cannot mask what a terminal agent sends and that the result is in the input line, each time, never only the first time and never disabled. The handoff key acts on the board, where the line is closed, so it never meets text already in the line. The prefilled text MUST NOT be stored if it is not sent. The user's Enter then writes the line to the PTY as typing in the pane would (see task-board).
 
 #### Scenario: Prefill only [D4 · auto, app test]
 - GIVEN a terminal agent tile with an empty input line and a source result
@@ -74,11 +74,6 @@ For a terminal agent, the handoff key (see task-results) MUST only place the wra
 - GIVEN two handoffs to terminal agents in one session
 - WHEN each is made
 - THEN the cannot-mask notice shows both times
-
-#### Scenario: Line already has text [D4 · auto, app test]
-- GIVEN an input line holding `yes`
-- WHEN the handoff key is pressed
-- THEN a notice refuses it and the line still reads `yes`
 
 #### Scenario: Unsent prefill is not stored [D4 · auto, app test]
 - GIVEN a prefilled line left unsent and the board closed

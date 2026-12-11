@@ -78,11 +78,11 @@ D3 went past 400 production lines (about 440), so it is split: D3a is 3.1-3.4 (t
 
 ## D4: Handoff (PR 4, after D3)
 
-- [ ] 4.1 RED `result.rs`: `render_block_one_line_values`, `render_block_cannot_forge_closing_tag`, `render_block_not_instruction_header`, `render_line_cut_to_cap_and_redacted`, `render_line_prefix`.
-- [ ] 4.2 GREEN `render_block`, `render_line`.
-- [ ] 4.3 RED app: `h_chat_tile_sends_block_masked`, `h_terminal_prefills_and_notices_each_time`, `h_held_never_sends`, `h_refuses_worker_ended_no_blocker_no_result`, `h_notice_has_ids_only`.
-- [ ] 4.4 GREEN `h` in the tile handler, `send_to_chat`, `Mode::Input` prefill; `KEYS_LINE`.
-- [ ] 4.5 Docs. Live check: stub engine chat tile and terminal agent.
+- [x] 4.1 RED `result.rs`: `render_block_one_line_values`, `render_block_cannot_forge_closing_tag`, `render_block_not_instruction_header`, `render_line_cut_to_cap_and_redacted`, `render_line_prefix`.
+- [x] 4.2 GREEN `render_block`, `render_line`.
+- [x] 4.3 RED app: `h_chat_tile_sends_block_masked`, `h_terminal_prefills_and_notices_each_time`, `h_held_never_sends`, `h_refuses_worker_ended_no_blocker_no_result`, `h_notice_has_ids_only`.
+- [x] 4.4 GREEN `h` in the tile handler, `send_to_chat`, `Mode::Input` prefill; `KEYS_LINE`.
+- [x] 4.5 Docs. Live check: stub engine chat tile and terminal agent. Done on the real binary: a stub ollama model named `stub-cloud` (cloud by name, so the guard masks) got `rotate [REDACTED] and mail [EMAIL_1]`; a fake `claude` (cat) got only the prefilled line, the cannot-mask notice twice, and the text after Enter.
 
 ## D5: Stacked branches (PR 5, after D4)
 
