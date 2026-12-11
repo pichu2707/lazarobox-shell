@@ -45,6 +45,8 @@ const STACK_GONE: &str = "tasks: the branch to build on is gone; nothing was cre
 
 const ADOPT_OTHER_BASE: &str =
     "tasks: that task's worktree already exists on another base; it was not adopted";
+const ADOPT_UNREADABLE: &str =
+    "tasks: that task's worktree already exists but git could not check it; it was not adopted";
 
 /// `base` as a pull request names it: a remote-tracking ref without its
 /// remote (`origin/main` and `upstream/main` are both `main`), a local branch
@@ -67,10 +69,24 @@ fn local_base(git: &Git, repo: &Path, base: &str) -> String {
     }
 }
 
-/// Whether the worktree of an earlier try is on the base asked for now: its
-/// HEAD has the commit the base was at, and, for a creation from the repo's
-/// base, none of another task's commits. Otherwise adopting it would record a
-/// base it is not on.
+/// Whether `tip` is an ancestor of `of`: `Ok(false)` is git's own no, any other
+/// failure is a read that did not work.
+fn ancestor(git: &Git, repo: &Path, tip: &str, of: &str) -> Result<bool, String> {
+    match git.run(repo, &["merge-base", "--is-ancestor", tip, of]) {
+        Ok(_) => Ok(true),
+        Err(Fail::Git(why)) if why.is_empty() => Ok(false),
+        Err(_) => Err(ADOPT_UNREADABLE.to_owned()),
+    }
+}
+
+/// Whether the worktree of an earlier try is on the base asked for now.
+///
+/// From the repo's base (`stacked` false): its HEAD grew from the base's
+/// first-parent line, so a base that moved since (a fetch, a merge) does not
+/// matter, and it holds none of another task's commits. Stacked: it holds the
+/// blocker's tip it is asked to be built on; a leftover made on an older tip of
+/// the blocker is refused, never given a base it is not on. A git read that
+/// fails is its own notice, not "another base".
 fn adoptable(
     git: &Git,
     (repo, path): (&Path, &Path),
@@ -78,19 +94,33 @@ fn adoptable(
     stacked: bool,
 ) -> Result<(), String> {
     let other = || ADOPT_OTHER_BASE.to_owned();
-    let head = git.run(path, &["rev-parse", "HEAD"]).map_err(|_| other())?;
-    let within = |tip: &str, of: &str| git.run(repo, &["merge-base", "--is-ancestor", tip, of]);
-    within(start, &head).map_err(|_| other())?;
+    let unread = |_| ADOPT_UNREADABLE.to_owned();
+    let head = git.run(path, &["rev-parse", "HEAD"]).map_err(unread)?;
     if stacked {
-        return Ok(());
+        return ancestor(git, repo, start, &head)?
+            .then_some(())
+            .ok_or_else(other);
     }
-    let tips = ["for-each-ref", "--format=%(objectname) %(refname:short)"];
+    // The commit it grew from must be on the first-parent line of the base:
+    // the oldest commit of `fork..start` then has `fork` as its first parent.
+    let fork = git
+        .run(repo, &["merge-base", &head, start])
+        .map_err(unread)?;
+    let line = ["rev-list", "--first-parent", "--parents"];
+    let line = git.run(repo, &[&line[..], &[&format!("{fork}..{start}")]].concat());
+    let oldest = line.map_err(unread)?;
+    let first_parent = oldest.lines().last().and_then(|l| l.split(' ').nth(1));
+    if first_parent.is_some_and(|p| p != fork) {
+        return Err(other());
+    }
+    let tips = ["for-each-ref", "--format=%(objectname) %(refname)"];
     let tips = git.run(repo, &[&tips[..], &["refs/heads/task/"]].concat());
-    for line in tips.map_err(|_| other())?.lines() {
+    let own = format!("refs/heads/{branch}");
+    for line in tips.map_err(unread)?.lines() {
         let Some((tip, name)) = line.split_once(' ') else {
             continue;
         };
-        if name != branch && within(tip, &head).is_ok() && within(tip, start).is_err() {
+        if name != own && ancestor(git, repo, tip, &head)? && !ancestor(git, repo, tip, start)? {
             return Err(other());
         }
     }
@@ -2289,6 +2319,119 @@ pub(crate) mod tests {
         ));
         let got = reason(add(&Git::default(), &repo, "x"));
         assert_eq!(got, ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn a_leftover_is_adopted_after_the_base_moved() {
+        // The base advanced since the leftover was made (a fetch, a merge): its
+        // HEAD no longer contains the base's tip, but it grew from the base.
+        let (_dir, repo) = rig();
+        let first = add(&Git::default(), &repo, "x");
+        assert!(matches!(first, TaskGitReply::Added { .. }), "{first:?}");
+        commit_files(&repo, &[("m.rs", "m")], "main moves");
+        let again = add(&Git::default(), &repo, "x");
+        let (TaskGitReply::Added { start: a, .. }, TaskGitReply::Added { start: b, .. }) =
+            (&first, &again)
+        else {
+            panic!("{again:?}");
+        };
+        assert_ne!(a, b, "the base moved");
+        // Work done in the leftover since, and a merge into the base, keep it.
+        let TaskGitReply::Added { path, .. } = &first else {
+            unreachable!()
+        };
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            Path::new(path),
+            &[&commit[..], &["--allow-empty", "-m", "more"]].concat(),
+        );
+        commit_files(&repo, &[("n.rs", "n")], "main moves again");
+        let again = add(&Git::default(), &repo, "x");
+        assert!(matches!(again, TaskGitReply::Added { .. }), "{again:?}");
+    }
+
+    #[test]
+    fn a_leftover_made_before_the_base_moved_still_refuses_another_tasks_commits() {
+        // Stack made from the blocker, base moved, then `y`: the blocker's
+        // commits are in the leftover, so it is not on the repo's base.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add_from(&Git::default(), &repo, "x", api()),
+            TaskGitReply::Added { .. }
+        ));
+        commit_files(&repo, &[("m.rs", "m")], "main moves");
+        assert_eq!(reason(add(&Git::default(), &repo, "x")), ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn a_leftover_that_grew_from_a_side_line_of_the_base_is_refused() {
+        // Its fork point is only reachable through a merge's second parent: the
+        // base was rewritten around it, so it is not on the base's line.
+        let (_dir, repo) = rig();
+        commit_files(&repo, &[("c.rs", "c")], "c1");
+        run(&repo, &["branch", "side"]);
+        assert!(matches!(
+            add(&Git::default(), &repo, "x"),
+            TaskGitReply::Added { .. }
+        ));
+        run(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        commit_files(&repo, &[("d.rs", "d")], "d");
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(
+            &repo,
+            &[&id[..], &["merge", "-q", "--no-ff", "-m", "m", "side"]].concat(),
+        );
+        assert_eq!(reason(add(&Git::default(), &repo, "x")), ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn a_leftover_git_cannot_read_says_so_and_not_another_base() {
+        let (_dir, repo) = rig();
+        let TaskGitReply::Added { path, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        // The folder is still registered, but git cannot read it any more.
+        fs::remove_file(Path::new(&path).join(".git")).unwrap();
+        assert_eq!(reason(add(&Git::default(), &repo, "x")), ADOPT_UNREADABLE);
+    }
+
+    #[test]
+    fn a_tag_named_like_the_branch_does_not_break_the_adoption() {
+        // `%(refname:short)` of a branch with a same-named tag is `heads/...`:
+        // the leftover would be seen as another task's.
+        let (_dir, repo) = rig();
+        let TaskGitReply::Added { path, branch, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            Path::new(&path),
+            &[&commit[..], &["--allow-empty", "-m", "more"]].concat(),
+        );
+        run(&repo, &["tag", &branch, "main"]);
+        let again = add(&Git::default(), &repo, "x");
+        assert!(matches!(again, TaskGitReply::Added { .. }), "{again:?}");
+    }
+
+    #[test]
+    fn a_stacked_leftover_whose_blocker_moved_is_refused_not_mislabelled() {
+        // Not adopted (the blocker's tip it was made on is not in it), and the
+        // record is never given a base it is not on.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add_from(&Git::default(), &repo, "x", api()),
+            TaskGitReply::Added { .. }
+        ));
+        let tree = repo.parent().unwrap().join("app-task-5-api");
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "api 2"]].concat(),
+        );
+        assert_eq!(
+            reason(add_from(&Git::default(), &repo, "x", api())),
+            ADOPT_OTHER_BASE
+        );
     }
 
     #[test]
