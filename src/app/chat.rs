@@ -7,7 +7,7 @@ use crate::core::ai::chat::{
     SendOutcome,
     adapters::tools_reserve_tokens,
     composer::COMPOSER_CAP,
-    engine::{Availability, Tools, availability, tools_for},
+    engine::{Availability, Tools, availability_under, tools_for},
     folder::{Command, Purpose, parse_command},
     guidance::guidance,
     memory::MemBadge,
@@ -251,7 +251,8 @@ impl App {
 
     /// How full the focused chat's context was at its last send, in percent.
     pub fn status_context(&self) -> Option<u8> {
-        let Availability::Ready { engine, model } = self.chat_availability().adopted() else {
+        let focus = self.tab().focus;
+        let Availability::Ready { engine, model } = self.chat_availability(focus).adopted() else {
             return None;
         };
         self.focused_state()
@@ -527,8 +528,14 @@ impl App {
     }
 
     /// The engine the `chat` task resolves to right now.
-    pub(super) fn chat_availability(&self) -> Availability {
-        availability(&self.ai, self.engines.as_ref(), self.jail)
+    pub(super) fn chat_availability(&self, id: PaneId) -> Availability {
+        availability_under(
+            Task::Chat,
+            &self.ai,
+            &self.chat_rule(id),
+            self.engines.as_ref(),
+            self.jail,
+        )
     }
 
     /// What a chat pane shows instead of a ready composer, when the engine

@@ -9,11 +9,11 @@ use crate::core::ai::tools::registry::Family;
 use crate::core::ai::{
     chat::{
         CloseOffer, Entry, GateOffer, OrchAlert, OrchNote,
-        engine::{Availability, OrchSend, Tools, availability_for, tools_for},
+        engine::{Availability, OrchSend, Tools, availability_under, tools_for},
         guidance::{close_blocked_hint, close_hint, delegate_hint, gates_hint, undelegated_hint},
         transcript::{kind_label, worker_label},
     },
-    config::Assignment,
+    config::{Assignment, LocalRule},
     orchestra::{
         Toolset, WorkerId, WorkerKey,
         changes::Disclosure,
@@ -896,13 +896,14 @@ impl App {
     /// saved. The menu part is read now: a menu save made during a run
     /// changes the rosters of later relaunches for the tasks the user did not
     /// override.
-    pub(super) fn roster(&self, config: &AiConfig) -> Roster {
+    pub(super) fn roster(&self, config: &AiConfig, rule: &LocalRule) -> Roster {
         Roster::new(
             Task::ALL
                 .iter()
                 .map(|&task| {
                     let engines = self.engines.as_ref();
-                    (task, availability_for(task, config, engines, self.jail))
+                    let ready = availability_under(task, config, rule, engines, self.jail);
+                    (task, ready)
                 })
                 .collect(),
         )
@@ -995,7 +996,8 @@ impl App {
             (chat.orch_overrides()).map_or_else(|| self.ai.clone(), |o| o.apply(&self.ai));
         config.set(task, assignment.clone());
         let engines = self.engines.as_ref();
-        let ready = availability_for(task, &config, engines, self.jail);
+        let rule = self.chat_rule(id);
+        let ready = availability_under(task, &config, &rule, engines, self.jail);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -1019,7 +1021,7 @@ impl App {
                 note.push_str("; saved as the llama.cpp model");
             }
         }
-        let choice = UserChoice::Relaunch(self.roster(&config));
+        let choice = UserChoice::Relaunch(self.roster(&config, &self.chat_rule(id)));
         effects.push(Effect::OrchDecide {
             pane: id,
             run,
@@ -1372,14 +1374,15 @@ impl App {
     /// replaced by another; the `chat` one everywhere else.
     pub(super) fn turn_availability(&self, id: PaneId) -> Availability {
         if self.orchestrating(id) {
-            availability_for(
+            availability_under(
                 Task::Orchestrate,
                 &self.ai,
+                &self.chat_rule(id),
                 self.engines.as_ref(),
                 self.jail,
             )
         } else {
-            self.chat_availability()
+            self.chat_availability(id)
         }
     }
 
@@ -1438,7 +1441,7 @@ impl App {
         // what the user picked in the old run's alert. Those overrides stay
         // with the old run, which lives on if this one cannot start; the new
         // run's first event ends them.
-        let roster = self.roster(&self.ai);
+        let roster = self.roster(&self.ai, &self.chat_rule(id));
         let deadline = Duration::from_secs(u64::from(self.ai.orchestrator.worker_timeout_secs));
         let limits = self.run_limits();
         // The goal is what the user typed; a continuation keeps the run's.

@@ -13,8 +13,11 @@ use super::{CATALOG, CacheOptions, KeepAlive, Kind, ServerPorts};
 use crate::core::config::note_unknown_keys;
 
 mod kits;
+mod projects;
 mod usage;
+
 pub use kits::{AgentKit, name_problem};
+pub use projects::{LocalRule, ProjectEntry, local_rule, project_source};
 pub use usage::UsageConfig;
 
 /// The fixed set of AI tasks, in display order.
@@ -546,9 +549,26 @@ impl ReviewAlways {
 }
 
 /// Who decides the value of `local_only`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LocalOnlySource {
     User,
+    /// An `[[ai.projects]]` entry; `root` is as the user wrote it.
+    Project {
+        root: String,
+    },
+    /// The chat's folder could not be resolved while entries exist.
+    Unresolved,
+}
+
+impl LocalOnlySource {
+    /// How a notice names the source.
+    pub fn label(&self) -> String {
+        match self {
+            Self::User => "the global switch".to_owned(),
+            Self::Project { root } => format!("ai.projects root {root}"),
+            Self::Unresolved => "ai.projects (the folder could not be resolved)".to_owned(),
+        }
+    }
 }
 
 /// The saved AI choice of every task. `None` means unset (a missing key or
@@ -570,6 +590,7 @@ pub struct AiConfig {
     compaction: CompactionMode,
     toggles: [bool; 7],
     mcp_servers: Vec<McpServer>,
+    projects: Vec<ProjectEntry>,
     agent_kits: Vec<AgentKit>,
     servers: ServerPorts,
     managed: Option<ManagedServer>,
@@ -691,6 +712,7 @@ impl Default for AiConfig {
             compaction: CompactionMode::Auto,
             toggles: ToolToggle::ALL.map(ToolToggle::default_on),
             mcp_servers: Vec::new(),
+            projects: Vec::new(),
             agent_kits: Vec::new(),
             servers: ServerPorts::default(),
             managed: None,
@@ -1235,6 +1257,7 @@ pub fn read_with_port_env(
     config.compaction = read_compaction(table, problems);
     config.toggles = read_toggles(table, problems);
     config.mcp_servers = read_mcp_servers(table, problems);
+    config.projects = projects::read(table, problems);
     config.agent_kits = table
         .get("ai")
         .and_then(Value::as_table)
@@ -1891,9 +1914,11 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
             "memory",
             "orchestrator",
             "agent_kits",
+            "projects",
         ],
         problems,
     );
+    projects::note_unknown(ai, problems);
     if let Some(tasks) = child(ai, "tasks") {
         let ids: Vec<&str> = Task::ALL[1..].iter().map(|task| task.id()).collect();
         note_unknown_keys(tasks, "ai.tasks", &ids, problems);

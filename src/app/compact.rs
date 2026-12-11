@@ -7,7 +7,7 @@ use super::*;
 use crate::core::ai::{
     chat::{
         compact::SUMMARY_NOTICE,
-        engine::{Availability, availability_for},
+        engine::{Availability, availability_under},
     },
     config::{CompactionMode, Task},
     memory::{
@@ -26,7 +26,7 @@ impl App {
         if self.loadout_refusal(id).is_some() || self.ai.compaction() == CompactionMode::Off {
             return Vec::new();
         }
-        let availability = self.side_availability();
+        let availability = self.side_availability(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -44,13 +44,14 @@ impl App {
     /// content only goes to the engine the user picked for it: the
     /// `summarize` task when set explicitly, the chat engine otherwise (never
     /// the `general` fallback of an unset `summarize`).
-    pub(super) fn side_availability(&self) -> Availability {
+    pub(super) fn side_availability(&self, id: PaneId) -> Availability {
         let task = if self.ai.get(Task::Summarize).engine.is_some() {
             Task::Summarize
         } else {
             Task::Chat
         };
-        availability_for(task, &self.ai, self.engines.as_ref(), self.jail)
+        let rule = self.chat_rule(id);
+        availability_under(task, &self.ai, &rule, self.engines.as_ref(), self.jail)
     }
 
     /// One event of a compaction run of chat `id`. A redraw only when the

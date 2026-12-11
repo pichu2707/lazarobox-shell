@@ -319,6 +319,10 @@ impl App {
         }
         match result {
             Ok(probed) if probed.verdict == Verdict::Concrete => {
+                // The rule is matched on the resolved folder, not the raw cwd.
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                    chat.adopt_resolved(probed.path.clone());
+                }
                 let mut effects = self.finish_open(id);
                 self.offer_drive_grant(id, &probed);
                 effects.extend(
@@ -330,6 +334,14 @@ impl App {
             result => {
                 if matches!(&result, Ok(p) if p.verdict == Verdict::Outside) {
                     self.outside_open.insert(id);
+                }
+                // Esc keeps this folder: it is the resolved one, or, when
+                // nothing resolved it, the chat is told so (it fails closed).
+                if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                    match &result {
+                        Ok(p) => chat.adopt_resolved(p.path.clone()),
+                        Err(_) => chat.mark_unresolved(),
+                    }
                 }
                 // The folder the pane is in is offered first when the picker
                 // can accept it: `$HOME` today, never `/` or an outside one.
@@ -369,6 +381,8 @@ impl App {
         chat.close_folder_picker();
         self.outside_open.remove(&id);
         let mut effects = if chat.origin_cwd() == Some(&probed.path) {
+            // Already there: no change, but the folder is resolved now.
+            chat.adopt_resolved(probed.path.clone());
             Vec::new()
         } else {
             self.apply_folder(id, probed.path.clone())

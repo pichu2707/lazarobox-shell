@@ -109,6 +109,7 @@ impl App {
         self.end_auto_apply(id, super::write::WHY_FOLDER);
         self.forget_github_repo(id);
         let history = self.history && !restore;
+        let was_local = self.chat_rule(id).required();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -132,6 +133,14 @@ impl App {
             chat.set_folder(new)
         };
         let session = chat.take_tool_session();
+        // Moving into a project that is local only says so, with its source.
+        let rule = self.chat_rule(id);
+        if !was_local && let Some(by) = rule.by() {
+            let line = format!("local only in this project ({})", by.label());
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                chat.push_system_line(line);
+            }
+        }
         let mut effects: Vec<Effect> = end.into_iter().chain(lowered).collect();
         if history {
             effects.extend(store.map(Effect::Store));

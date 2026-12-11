@@ -44,6 +44,8 @@ pub struct StatusLine<'a> {
     update: Option<&'a str>,
     download: Option<&'a str>,
     local_only: bool,
+    /// A project rule alone makes the focused chat local only.
+    local_project: bool,
 }
 
 impl<'a> StatusLine<'a> {
@@ -64,6 +66,7 @@ impl<'a> StatusLine<'a> {
             update: None,
             download: None,
             local_only: false,
+            local_project: false,
         }
     }
 
@@ -90,6 +93,7 @@ impl<'a> StatusLine<'a> {
             update: None,
             download: None,
             local_only: false,
+            local_project: false,
         }
     }
 
@@ -184,6 +188,23 @@ impl<'a> StatusLine<'a> {
         self
     }
 
+    /// A project entry, not the global switch, makes the focused chat local
+    /// only: the prefix reads `local only (project) · `. The global text wins
+    /// when both apply.
+    pub fn project_local_only(mut self, on: bool) -> Self {
+        self.local_project = on;
+        self
+    }
+
+    /// The prefix words of the active rule, if any.
+    fn local_words(&self) -> Option<&'static str> {
+        match (self.local_only, self.local_project) {
+            (true, _) => Some(" local only "),
+            (false, true) => Some(" local only (project) "),
+            (false, false) => None,
+        }
+    }
+
     /// The thinking indicator of the stream being shown, if any.
     pub fn thinking(mut self, view: Option<ThinkingView>) -> Self {
         self.thinking = view;
@@ -214,7 +235,7 @@ impl<'a> StatusLine<'a> {
         let mut plain = self.right_line(Marks::default());
         let mut plain_width = if fits(&plain) { plain.width() } else { 0 };
         // Local only keeps its prefix, alone, after the engine text is gone.
-        if plain_width == 0 && self.local_only {
+        if plain_width == 0 && self.local_words().is_some() {
             let alone = self.prefix_line();
             if fits(&alone) {
                 plain_width = alone.width();
@@ -299,7 +320,7 @@ impl<'a> StatusLine<'a> {
         Line::from(vec![
             Span::styled(SLANT_LEFT, Style::new().fg(t.bg_panel).bg(t.bg_base)),
             Span::styled(
-                " local only ",
+                self.local_words().unwrap_or_default(),
                 Style::new().fg(t.warning_orange).bg(t.bg_panel),
             ),
         ])
@@ -313,9 +334,9 @@ impl<'a> StatusLine<'a> {
             SLANT_LEFT,
             Style::new().fg(t.bg_panel).bg(t.bg_base),
         )];
-        if self.local_only {
+        if let Some(words) = self.local_words() {
             spans.push(Span::styled(
-                " local only \u{b7}",
+                format!("{words}\u{b7}"),
                 Style::new().fg(t.warning_orange).bg(t.bg_panel),
             ));
         }

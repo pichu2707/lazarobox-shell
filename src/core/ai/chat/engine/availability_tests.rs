@@ -762,6 +762,7 @@ fn refused(engine: &str) -> Availability {
     Availability::LocalOnly {
         engine: engine.to_owned(),
         model: None,
+        by: LocalOnlySource::User,
     }
 }
 
@@ -813,6 +814,7 @@ fn refused_model(model: &str) -> Availability {
     Availability::LocalOnly {
         engine: "ollama".to_owned(),
         model: Some(model.to_owned()),
+        by: LocalOnlySource::User,
     }
 }
 
@@ -1064,4 +1066,87 @@ fn a_managed_llamacpp_with_a_model_naming_another_gguf_is_not_ready() {
             "{same}"
         );
     }
+}
+
+fn project_rule(root: &str) -> LocalRule {
+    local_rule(
+        None,
+        Some(LocalOnlySource::Project {
+            root: root.to_owned(),
+        }),
+    )
+}
+
+// Spec (project-engine-policy, Project rule refuses cloud engines for that
+// chat): the same check, with the rule of the chat as input, naming its source.
+#[test]
+fn a_project_rule_refuses_a_cloud_cli_for_every_task_and_names_the_source() {
+    let rule = project_rule("/srv/acme");
+    for task in Task::ALL {
+        let c = cfg(task, Some("claude"), Some("m"));
+        assert_eq!(
+            availability_under(task, &c, &rule, None, JAIL),
+            Availability::LocalOnly {
+                engine: "claude".to_owned(),
+                model: None,
+                by: rule.by().cloned().unwrap(),
+            },
+            "{task:?}"
+        );
+    }
+}
+
+#[test]
+fn a_project_rule_refuses_an_ollama_cloud_model_and_leaves_local_engines() {
+    let rule = project_rule("/srv/acme");
+    let c = cfg(Task::Chat, Some("ollama"), Some("gpt-oss:120b-cloud"));
+    let d = detected(vec![state(
+        "ollama",
+        Status::Available,
+        &["gpt-oss:120b-cloud"],
+    )]);
+    assert!(matches!(
+        availability_under(Task::Chat, &c, &rule, Some(&d), JAIL),
+        Availability::LocalOnly { model: Some(_), .. }
+    ));
+    let c = cfg(Task::Chat, Some("ollama"), Some("llama3:8b"));
+    let d = detected(vec![state("ollama", Status::Available, &["llama3:8b"])]);
+    assert_eq!(
+        availability_under(Task::Chat, &c, &rule, Some(&d), JAIL),
+        ready("ollama", Some("llama3:8b"))
+    );
+}
+
+#[test]
+fn a_project_rule_keeps_unassigned_first_and_no_rule_changes_nothing() {
+    let rule = project_rule("/srv/acme");
+    let none = cfg(Task::Chat, None, None);
+    assert_eq!(
+        availability_under(Task::Chat, &none, &rule, None, JAIL),
+        Availability::Unassigned
+    );
+    let c = cfg(Task::Chat, Some("claude"), Some("m"));
+    assert_eq!(
+        availability_under(Task::Chat, &c, &LocalRule::off(), None, JAIL),
+        availability_for(Task::Chat, &c, None, JAIL)
+    );
+    assert!(matches!(
+        availability_for(Task::Chat, &c, None, JAIL),
+        Availability::Unsupported { .. } | Availability::Checking
+    ));
+}
+
+#[test]
+fn the_global_switch_wins_the_source_when_both_apply() {
+    let c = local_only_cfg(Task::Chat, Some("codex"), Some("m"));
+    let rule = local_rule(
+        Some(LocalOnlySource::User),
+        Some(LocalOnlySource::Project {
+            root: "/srv/acme".to_owned(),
+        }),
+    );
+    assert_eq!(
+        availability_under(Task::Chat, &c, &rule, None, JAIL),
+        refused("codex")
+    );
 }
