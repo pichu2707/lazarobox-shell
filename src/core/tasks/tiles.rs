@@ -10,6 +10,7 @@ use super::{
     Task, TaskId, TaskState,
     launch::{End, Term},
 };
+use crate::core::ai::loadout::view::TILE_NOT_APPLIED;
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
@@ -177,6 +178,9 @@ pub struct Tile {
     pub term: Option<&'static str>,
     /// The approval the agent waits on, as the agents panel knows it.
     pub ask: Option<TileAsk>,
+    /// The loadout chip of a task's agent: `ro · +1 mcp`, `no loadout`, or the
+    /// terminal notice; `None` for an agent of no task.
+    pub loadout: Option<String>,
 }
 
 /// The ask of a waiting tile: which one, whether it needs the chat's full
@@ -243,6 +247,7 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
             full_view: ask.full_view,
             summary: row.summary.clone(),
         }),
+        loadout: None,
     }
 }
 
@@ -266,6 +271,7 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         task: Some(task),
         term: Some(term.program),
         ask: None,
+        loadout: Some(TILE_NOT_APPLIED.to_owned()),
     }
 }
 

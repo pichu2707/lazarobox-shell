@@ -327,13 +327,13 @@ fn a_tab_that_changes_place_changes_the_row_and_the_border() {
     let mut a = two_tasks(2, 0, (140, 30));
     let text = screen(&a, (140, 30)).join("\n");
     assert!(
-        text.contains("  t1 p2 chat") && text.contains("┌ · idle  t2 p4"),
+        text.contains("  t1 p2 chat") && text.contains("┌ · idle · no loadout  t2 p4"),
         "{text}"
     );
     a.tabs.swap(0, 1);
     let text = screen(&a, (140, 30)).join("\n");
     assert!(
-        text.contains("  t1 p4 chat") && text.contains("┌ · idle  t2 p2"),
+        text.contains("  t1 p4 chat") && text.contains("┌ · idle · no loadout  t2 p2"),
         "{text}"
     );
     assert!(!text.contains("t1 p2") && !text.contains("t2 p4"), "{text}");

@@ -10,6 +10,7 @@ use super::tools::registry::{Family, FamilySet};
 pub mod parse;
 #[cfg(test)]
 mod tests;
+pub mod view;
 
 /// The most connector names a loadout may hold.
 pub const CONNECTORS_MAX: usize = 16;

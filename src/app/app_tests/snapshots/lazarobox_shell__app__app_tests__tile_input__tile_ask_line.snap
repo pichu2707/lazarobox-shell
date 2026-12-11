@@ -3,7 +3,7 @@ source: src/app/app_tests/tile_input.rs
 expression: text
 ---
 Supervise · 0 tasks · 1 agents · 1 live · 1 waiting
-no tasks · n creates one                ┏ ! waiting  t1 p2 · q ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ollama · llama3:8b ┓
+no tasks · n creates one                ┏ ! waiting · no loadout  t1 p2 · q ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ollama · llama3:8b ┓
                                         ┃› q                                                                                               ┃
                                         ┃hello                                                                                             ┃
                                         ┃› q                                                                                               ┃

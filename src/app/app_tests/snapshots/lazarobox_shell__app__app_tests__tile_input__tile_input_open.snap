@@ -3,7 +3,7 @@ source: src/app/app_tests/tile_input.rs
 expression: "screen(&a, (80, 25)).join(\"\\n\")"
 ---
 Supervise · 0 tasks · 1 agents · 1 live
-no tasks · n creates one  ┌ · idle  t1 p2 ─────────────────────────────────────┐
+no tasks · n creates one  ┌ · idle · no loadout  t1 p2 ────────────────────────┐
                           │                                                    │
                           │                                                    │
                           │                                                    │
