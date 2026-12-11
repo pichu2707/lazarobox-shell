@@ -185,6 +185,9 @@ pub struct Board {
     reading: Vec<(u64, Vec<TaskId>)>,
     /// Facts read while a save ran: saved on the next answer of the file.
     held: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
+    /// The facts the save that runs carries: gone once it is answered `Saved`,
+    /// back in `held` for any other answer.
+    writing: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
 }
 
 impl Board {
@@ -217,6 +220,28 @@ impl Board {
             merge_line: None,
             reading: Vec::new(),
             held: Vec::new(),
+            writing: Vec::new(),
+        }
+    }
+
+    /// The tasks whose facts are being read, waiting or being saved: ids, once
+    /// each, in order.
+    fn unsaved(&self) -> Vec<TaskId> {
+        let reads = self.reading.iter().flat_map(|r| r.1.iter().copied());
+        let facts = self.held.iter().chain(&self.writing).map(|f| f.0);
+        let mut ids: Vec<TaskId> = reads.chain(facts).collect();
+        ids.sort_by_key(|id| id.0);
+        ids.dedup();
+        ids
+    }
+
+    /// Puts facts that were not saved back among the held, unless newer facts
+    /// of the same task are there.
+    fn hold_again(&mut self, facts: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>) {
+        for (id, f) in facts {
+            if !self.held.iter().any(|h| h.0 == id) {
+                self.held.push((id, f));
+            }
         }
     }
 
@@ -430,6 +455,11 @@ impl Board {
     }
 }
 
+/// `a · b`, without the `tasks: ` that starts `b`.
+fn join_notices(a: &str, b: &str) -> String {
+    format!("{a} \u{b7} {}", b.strip_prefix("tasks: ").unwrap_or(b))
+}
+
 /// The two lines as one, when both have something to say.
 fn join_lines(first: Option<String>, second: Option<String>) -> Option<String> {
     match (first, second) {
@@ -524,7 +554,12 @@ impl App {
 
     fn close_board(&mut self) {
         if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
-            self.notice = Some(KEEPS_CREATING.to_owned());
+            self.say_too(KEEPS_CREATING.to_owned());
+        }
+        // Facts still being read or waiting to be saved are lost with the board.
+        let unsaved = self.tasks.as_ref().map(Board::unsaved).unwrap_or_default();
+        if !unsaved.is_empty() {
+            self.say_too(result::no_result_line(&unsaved));
         }
         self.tasks = None;
         self.input = InputMode::Terminal;
@@ -540,6 +575,11 @@ impl App {
             .flatten()
             .map(|board| {
                 board.saving = false;
+                // Only a save that went through has put the facts in the file.
+                let written = std::mem::take(&mut board.writing);
+                if !matches!(reply, TasksReply::Saved { .. }) {
+                    board.hold_again(written);
+                }
                 let (focus, recording) = (board.focus.take(), board.recording.take());
                 (focus, recording, board.merge_line.take())
             })
@@ -606,10 +646,12 @@ impl App {
             TasksReply::Conflict(disk) => {
                 let keep = self.tasks.as_ref().and_then(Board::selected_id);
                 self.reload(disk, keep);
-                effects = self.apply_held();
+                let (held, said) = self.said_by(Self::apply_held);
+                effects = held;
                 // With the board closed, there is no "again" to show.
                 let open = self.tasks.is_some();
-                Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
+                let line = [CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned();
+                Some(said.map_or(line.clone(), |said| join_notices(&line, &said)))
             }
             TasksReply::Saved { store, gitignore } => {
                 let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
@@ -623,10 +665,18 @@ impl App {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
                 effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
-                effects.extend(self.read_facts(&finished));
-                effects.extend(self.apply_held());
+                let (facts, said) = self.said_by(|app| {
+                    let mut effects = app.read_facts(&finished);
+                    effects.extend(app.apply_held());
+                    effects
+                });
+                effects.extend(facts);
                 effects.extend(self.offer_next());
-                join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()))
+                let line = join_lines(unblocked, gitignore.as_ref().and_then(|g| g.line()));
+                match (line, said) {
+                    (Some(line), Some(said)) => Some(join_notices(&line, &said)),
+                    (line, said) => line.or(said),
+                }
             }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
@@ -686,6 +736,23 @@ impl App {
             self.show_pane(pane);
         }
         effects
+    }
+
+    /// Runs `f` and gives back what it said, leaving the notice as it was.
+    fn said_by<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Option<String>) {
+        let shown = self.notice.take();
+        let out = f(self);
+        let said = std::mem::replace(&mut self.notice, shown);
+        (out, said)
+    }
+
+    /// Adds `line` after the notice that shows, as `a · b`, instead of
+    /// replacing it.
+    pub(super) fn say_too(&mut self, line: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(old) => join_notices(&old, &line),
+            None => line,
+        });
     }
 
     /// Selects the first of the `freed` tasks in column order and says which

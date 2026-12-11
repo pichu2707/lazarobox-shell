@@ -29,6 +29,29 @@ fn names(ids: &[TaskId]) -> String {
     ids.join(", ")
 }
 
+/// What the board says when it closes before these results were saved.
+pub(super) fn no_result_line(ids: &[TaskId]) -> String {
+    let verb = ["has", "have"][usize::from(ids.len() > 1)];
+    format!(
+        "tasks: {} {verb} no result yet; v then u reads it",
+        names(ids)
+    )
+}
+
+/// The unknown keys of a result that did not fit: said with ids only.
+fn dropped_line(ids: &[TaskId]) -> String {
+    format!(
+        "tasks: some unknown keys of the result of {} were too big to keep and were dropped",
+        names(ids)
+    )
+}
+
+/// `HH:MM UTC` of wall seconds.
+fn clock(secs: i64) -> String {
+    let day = secs.rem_euclid(86_400);
+    format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
+}
+
 impl Board {
     /// Whether the facts of `id` are being read.
     pub(super) fn is_reading(&self, id: TaskId) -> bool {
@@ -38,7 +61,13 @@ impl Board {
     /// The line of `v`: counts only, never a subject, a path or the note.
     pub(super) fn result_prompt(&self, id: TaskId) -> String {
         let task = (self.store()).and_then(|s| s.tasks.iter().find(|t| t.id == id));
-        let counts = task.and_then(TaskResult::read).map(|r| r.counts());
+        let counts = task.and_then(TaskResult::read).map(|r| match r.counts() {
+            // A read that found nothing is still a read.
+            c if c == "empty" && r.captured > 0 => {
+                format!("nothing changed (read {})", clock(r.captured))
+            }
+            c => c,
+        });
         let reading = ["", " \u{b7} reading\u{2026}"][usize::from(self.is_reading(id))];
         let counts = counts.unwrap_or_else(|| "none yet".to_owned());
         format!(
@@ -134,7 +163,7 @@ impl App {
 
     /// The submitted note of `id`: saved cleaned and cut, empty clears it.
     pub(super) fn save_note(&mut self, id: TaskId, text: &str) -> Vec<Effect> {
-        let (now, mut cut) = ((self.wall)(), false);
+        let (mut cut, mut dropped) = (false, false);
         let effects = self.change(id, |task| {
             if TaskResult::unreadable(task) {
                 return Err(UNREADABLE);
@@ -143,33 +172,52 @@ impl App {
             if old == clean_note(text).0 {
                 return Err(NOTE_SAME);
             }
-            cut = TaskResult::set_note(task, text, now) == Some(true);
+            let set = TaskResult::set_note(task, text).unwrap_or_default();
+            (cut, dropped) = (set.cut, !set.dropped.is_empty());
             Ok(())
         });
-        if cut && !effects.is_empty() {
-            self.notice = Some(NOTE_CUT.to_owned());
+        if !effects.is_empty() {
+            if cut {
+                self.say_too(NOTE_CUT.to_owned());
+            }
+            if dropped {
+                self.say_too(dropped_line(&[id]));
+            }
         }
         effects
     }
 
-    /// Asks the git thread for the facts of `ids`, one command for all.
+    /// Asks the git thread for the facts of `ids`, one command for all. A task
+    /// whose cleanup is asked about or running is not read (the read needs its
+    /// branch as it is) and the notice names it.
     pub(super) fn read_facts(&mut self, ids: &[TaskId]) -> Vec<Effect> {
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
-        let tasks = board.store().into_iter().flat_map(|s| &s.tasks);
-        // A cleanup that is asked about or running needs the branch as it is.
         let cleaning = board.cleaning.map(|c| c.1);
-        let probes: Vec<Probe> = tasks
+        let tasks = board.store().into_iter().flat_map(|s| &s.tasks);
+        let asked: Vec<&Task> = tasks.filter(|t| ids.contains(&t.id)).collect();
+        let skipped: Vec<TaskId> = (asked.iter())
+            .filter(|t| cleaning == Some(t.id))
+            .map(|t| t.id)
+            .collect();
+        let probes: Vec<Probe> = (asked.into_iter())
             .filter(|t| cleaning != Some(t.id))
-            .filter(|t| ids.contains(&t.id))
             .filter_map(probe_of)
             .collect();
+        let cwd = board.cwd.clone();
+        if !skipped.is_empty() {
+            let verb = ["is", "are"][usize::from(skipped.len() > 1)];
+            let who = names(&skipped);
+            self.say_too(format!(
+                "tasks: {who} {verb} being cleaned up; the result was not read"
+            ));
+        }
         if probes.is_empty() {
             return Vec::new();
         }
         self.board_seq += 1;
-        let (seq, cwd) = (self.board_seq, board.cwd.clone());
+        let seq = self.board_seq;
         let read: Vec<TaskId> = probes.iter().map(|p| p.id).collect();
         if let Some(board) = self.tasks.as_mut() {
             board.reading.push((seq, read));
@@ -208,8 +256,8 @@ impl App {
                 "tasks: could not read the branch of {who}; its result is unchanged"
             ));
         }
-        if !lines.is_empty() {
-            self.notice = Some(lines.join(" \u{b7} "));
+        for line in lines {
+            self.say_too(line);
         }
         for (id, outcome) in found {
             if let (FactsOutcome::Read(facts), Some(board)) = (outcome, self.tasks.as_mut()) {
@@ -221,7 +269,9 @@ impl App {
     }
 
     /// Saves the facts held, unless a save runs (the next answer of the file
-    /// does it). A result the file holds but cannot be read is left alone.
+    /// does it). A result the file holds but cannot be read is left alone. The
+    /// facts stay in the save's hands until it is answered `Saved`: any other
+    /// answer puts them back among the held.
     pub(super) fn apply_held(&mut self) -> Vec<Effect> {
         let Some(board) = self
             .tasks
@@ -242,20 +292,37 @@ impl App {
         held.retain(|h| !unreadable.contains(&h.0));
         if !unreadable.is_empty() {
             let who = names(&unreadable);
-            self.notice = Some(format!(
+            self.say_too(format!(
                 "tasks: {who}'s result in the file cannot be read; it was left as it is"
             ));
         }
         if held.is_empty() {
             return Vec::new();
         }
-        self.save_with(move |store, now| {
+        let sending = held.clone();
+        let mut dropped = Vec::new();
+        let effects = self.save_with(|store, now| {
             for (id, facts) in &held {
                 if let Some(task) = store.tasks.iter_mut().find(|t| t.id == *id) {
-                    TaskResult::capture(task, facts, now);
+                    let kept = TaskResult::capture(task, facts, now);
+                    if kept.is_some_and(|names| !names.is_empty()) {
+                        dropped.push(*id);
+                    }
                 }
             }
             Ok(None)
-        })
+        });
+        if let Some(board) = self.tasks.as_mut() {
+            if effects.is_empty() {
+                // Nothing was sent: the facts wait for the next chance.
+                board.hold_again(sending);
+            } else {
+                board.writing = sending;
+            }
+        }
+        if !dropped.is_empty() && !effects.is_empty() {
+            self.say_too(dropped_line(&dropped));
+        }
+        effects
     }
 }

@@ -4661,6 +4661,8 @@ fn a_task_being_cleaned_is_not_read() {
     settled(&mut a, back);
     let effects = settled(&mut a, done_store());
     assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
+    let notice = a.notice().unwrap_or_default();
+    assert!(notice.contains("#1 is being cleaned up"), "{notice}");
 }
 
 #[test]
@@ -4762,7 +4764,7 @@ fn u_reads_again_and_shows_it_is_reading() {
 #[test]
 fn u_without_a_branch_says_so() {
     let mut plain = store(&["a"]);
-    TaskResult::set_note(&mut plain.tasks[0], "keep", 1);
+    TaskResult::set_note(&mut plain.tasks[0], "keep");
     let (mut a, _) = opened(plain);
     a.update_settled(key('v'));
     let effects = a.update_settled(key('u'));
@@ -4906,4 +4908,173 @@ fn cleanup_y_ok_after_facts_reply() {
     let_go();
     let effects = a.update_settled(key('y'));
     assert!(cleanups(&effects)[0].3, "{effects:?}");
+}
+
+fn esc() -> AppEvent {
+    AppEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+}
+
+/// A save of the facts of #1 that is out: the board, and what it sent.
+fn facts_out() -> (App, Store) {
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let sent = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    (a, the_save(&sent))
+}
+
+fn files_of(store: &Store, id: u32) -> Option<Vec<String>> {
+    let task = store.tasks.iter().find(|t| t.id == TaskId(id))?;
+    TaskResult::read(task).map(|r| r.files)
+}
+
+#[test]
+fn facts_whose_save_met_a_changed_file_are_saved_again() {
+    let (mut a, _sent) = facts_out();
+    let disk = done(&branched(), &[1]);
+    let again = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let second = the_save(&again);
+    assert_eq!(files_of(&second, 1), Some(vec!["z.rs".to_owned()]));
+}
+
+#[test]
+fn facts_whose_save_failed_wait_for_the_next_save_and_are_not_lost() {
+    let (mut a, _sent) = facts_out();
+    let failed = a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    assert!(saves(&failed).is_empty(), "{failed:?}");
+    let next = settled(&mut a, done(&branched(), &[1]));
+    assert_eq!(files_of(&the_save(&next), 1), Some(vec!["z.rs".to_owned()]));
+}
+
+#[test]
+fn facts_whose_save_was_answered_saved_are_not_saved_twice() {
+    let (mut a, sent) = facts_out();
+    let next = settled(&mut a, sent);
+    assert!(saves(&next).is_empty(), "{next:?}");
+}
+
+#[test]
+fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
+    // A read still in flight.
+    let (mut a, _seq) = reading(branched());
+    a.update_settled(esc());
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 has no result yet; v then u reads it")
+    );
+    // Facts whose save failed, and a read of another task still out.
+    let (mut a, _sent) = facts_out();
+    a.update(answer(
+        0,
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 has no result yet; v then u reads it")
+    );
+    // Two tasks.
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1, 2]));
+    assert_eq!(facts_cmds(&sent).len(), 1);
+    a.update_settled(esc());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1, #2 have no result yet; v then u reads it")
+    );
+    // Nothing unsaved: nothing said.
+    let (mut a, _) = opened(branched());
+    a.update_settled(esc());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn unknown_keys_that_do_not_fit_are_dropped_and_the_notice_has_the_id_only() {
+    let mut store = branched();
+    let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000), "note": "keep me"});
+    store.tasks[0].extra.insert("result".to_owned(), raw);
+    let (mut a, _) = opened(store.clone());
+    let sent = settled(&mut a, done(&store, &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))])));
+    let result = &saved.tasks[0].extra["result"];
+    assert!(result.get("big_secret_key").is_none());
+    assert_eq!(result["note"], "keep me");
+    let notice = a.notice().unwrap();
+    assert!(
+        notice.contains("#1") && notice.contains("dropped"),
+        "{notice}"
+    );
+    assert!(
+        !notice.contains("big_secret_key") && !notice.contains("xxx"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn a_note_on_a_result_with_a_key_too_big_says_so_with_the_id_only() {
+    let mut store = branched();
+    let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000)});
+    store.tasks[0].extra.insert("result".to_owned(), raw);
+    let (mut a, _) = opened(store);
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, "n");
+    let saved = the_save(&a.update_settled(enter()));
+    assert!(
+        saved.tasks[0].extra["result"]
+            .get("big_secret_key")
+            .is_none()
+    );
+    let notice = a.notice().unwrap();
+    assert!(
+        notice.contains("#1") && notice.contains("dropped"),
+        "{notice}"
+    );
+    assert!(!notice.contains("big_secret_key"), "{notice}");
+}
+
+#[test]
+fn a_read_that_found_nothing_shows_when_it_was_read() {
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(ResultFacts::default()))])));
+    settled(&mut a, saved);
+    a.update_settled(key('j'));
+    a.update_settled(key('v'));
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("nothing changed (read "), "{line}");
+    assert!(!line.contains("empty"), "{line}");
+}
+
+#[test]
+fn what_a_read_says_is_joined_not_replaced() {
+    let mut store = branched();
+    store.tasks[1]
+        .extra
+        .insert("result".to_owned(), "garbage".into());
+    let (mut a, _) = opened(store.clone());
+    let sent = settled(&mut a, done(&store, &[1, 2]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let found = vec![
+        (TaskId(1), FactsOutcome::Late),
+        (TaskId(2), FactsOutcome::Read(read_facts(&["z.rs"]))),
+    ];
+    a.update(AppEvent::TaskGit(TaskGitReply::Facts { seq, found }));
+    let notice = a.notice().unwrap();
+    assert!(notice.contains("#1's branch took too long"), "{notice}");
+    assert!(
+        notice.contains("#2's result in the file cannot be read"),
+        "{notice}"
+    );
+    assert!(notice.contains(" \u{b7} "), "{notice}");
 }

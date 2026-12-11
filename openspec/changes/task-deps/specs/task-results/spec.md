@@ -69,6 +69,16 @@ The facts MUST be derived only on an explicit key (the result key) or just befor
 - WHEN the save is answered
 - THEN the facts are saved then, and two quick moves to `done` both end with a result
 
+#### Scenario: Facts that were not saved are not lost [D3 · auto, app test]
+- GIVEN facts sent in a save
+- WHEN the save is answered with a changed file or a failure
+- THEN the facts are held again (saved again at once after a changed file, with the next save after a failure), and only an answer of `Saved` drops them
+
+#### Scenario: Closing with facts unread or unsaved [D3 · auto, app test]
+- GIVEN reads in flight or facts held
+- WHEN the board closes
+- THEN a notice names the task ids (`tasks: #3, #5 have no result yet; v then u reads it`) and nothing else
+
 #### Scenario: No polling [D3 · auto, app test]
 - GIVEN the board open for ten minutes with no key
 - WHEN commands run are counted
