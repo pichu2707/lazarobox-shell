@@ -48,8 +48,9 @@ pub const CONFIG: &str = r#"{"permissions":[{"action":"*","resource":"*","effect
 /// not read (the folder is the private one anyway), no update check runs and
 /// the user's Claude Code files are not read. The names come from the opencode
 /// binary; `opencode debug config` only proves `OPENCODE_CONFIG_CONTENT`.
-pub const ENV: [(&str, &str); 4] = [
+pub const ENV: [(&str, &str); 5] = [
     ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
+    ("OPENCODE_CONFIG_PROJECT_DISABLE", "1"),
     ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
     ("OPENCODE_DISABLE_CLAUDE_CODE", "1"),
     ("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "1"),

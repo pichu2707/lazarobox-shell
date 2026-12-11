@@ -5158,6 +5158,9 @@ printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$REC/content"
 printf '%s' "${OPENCODE_CONFIG-unset}" > "$REC/config_file"
 printf '%s' "${OPENCODE_DB-unset}" > "$REC/db"
 printf '%s' "$OPENCODE_DISABLE_PROJECT_CONFIG" > "$REC/no_project"
+printf '%s' "$OPENCODE_CONFIG_PROJECT_DISABLE" > "$REC/no_project2"
+printf '%s' "${OPENCODE_TEST_HOME-unset}" > "$REC/test_home"
+printf '%s' "${OPENCODE_CLI_CONFIG_CONTENT-unset}" > "$REC/cli_content"
 printf '%s' "$OPENCODE_DISABLE_AUTOUPDATE" > "$REC/no_update"
 ls -A "$XDG_DATA_HOME/opencode" > "$REC/listing"
 readlink "$XDG_DATA_HOME/opencode/auth.json" > "$REC/auth_link"
@@ -5237,6 +5240,12 @@ async fn opencode_gets_the_deny_all_config_and_none_of_the_users() {
         "OPENCODE_CONFIG_CONTENT".into(),
         "{\"permissions\":[]}".into(),
     ));
+    env.inject
+        .push(("OPENCODE_CLI_CONFIG_CONTENT".into(), "{}".into()));
+    env.inject
+        .push(("OPENCODE_TEST_HOME".into(), "/home/u/h".into()));
+    env.inject
+        .push(("OPENCODE_CONFIG_PROJECT_DISABLE".into(), "0".into()));
     run_job(&env, opencode_job()).await;
     assert_eq!(
         lab.recorded("content"),
@@ -5245,6 +5254,9 @@ async fn opencode_gets_the_deny_all_config_and_none_of_the_users() {
     assert_eq!(lab.recorded("config_file"), "unset");
     assert_eq!(lab.recorded("db"), "unset");
     assert_eq!(lab.recorded("no_project"), "1");
+    assert_eq!(lab.recorded("no_project2"), "1");
+    assert_eq!(lab.recorded("test_home"), "unset");
+    assert_eq!(lab.recorded("cli_content"), "unset");
     assert_eq!(lab.recorded("no_update"), "1");
 }
 
@@ -5255,7 +5267,10 @@ async fn an_opencode_without_a_login_says_so_before_the_turn() {
     let events = run_job(&lab.env(), opencode_job()).await;
     assert_eq!(
         login_notices(&events),
-        ["opencode has no login at ~/.local/share/opencode/auth.json; run opencode auth login"]
+        [
+            "opencode has no login file at ~/.local/share/opencode/auth.json; \
+             logins kept in opencode's database are not used"
+        ]
     );
     assert!(
         events.contains(&StreamEvent::Done(Finish::Stop)),
@@ -5273,6 +5288,9 @@ fn every_opencode_file_variable_is_scrubbed() {
         "OPENCODE_DB",
         "OPENCODE_MODELS_PATH",
         "OPENCODE_MODELS_URL",
+        "OPENCODE_CLI_CONFIG_CONTENT",
+        "OPENCODE_TEST_HOME",
+        "OPENCODE_CONFIG_PROJECT_DISABLE",
     ] {
         assert!(SCRUBBED.contains(&name), "{name}");
     }

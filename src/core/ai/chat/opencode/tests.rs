@@ -158,6 +158,7 @@ fn the_pinned_variables_turn_off_project_config_and_autoupdate() {
     let names: Vec<&str> = ENV.iter().map(|(name, _)| *name).collect();
     for name in [
         "OPENCODE_DISABLE_PROJECT_CONFIG",
+        "OPENCODE_CONFIG_PROJECT_DISABLE",
         "OPENCODE_DISABLE_AUTOUPDATE",
     ] {
         assert!(names.contains(&name), "{name}");

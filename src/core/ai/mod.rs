@@ -595,9 +595,6 @@ fn server_state(
     }
 }
 
-/// The row text of a detected engine that has no chat adapter yet.
-const DETECTED_ONLY: &str = "detected · not in chat yet";
-
 /// Start of the row text of a CLI the jail will refuse to start.
 pub const REFUSED: &str = "refused · ";
 
@@ -629,11 +626,6 @@ pub fn status_text(detection: Option<&Detection>, id: &str) -> String {
     match (state.status, engine.kind) {
         (Status::NotRunning, _) => "not running".to_string(),
         (Status::NotInstalled, _) => "not installed".to_string(),
-        // Detected, but chat refuses it: say so instead of reading as usable.
-        // Asked of the adapter table, so the note goes away with the adapter.
-        (Status::Available, _) if chat::adapters::adapter_for(id).is_none() => {
-            DETECTED_ONLY.to_string()
-        }
         (Status::Available, Kind::Server { .. }) => match state.models.len() {
             1 => "available · 1 model".to_string(),
             n => format!("available · {n} models"),
@@ -1499,22 +1491,9 @@ mod tests {
     }
 
     #[test]
-    fn every_catalog_engine_has_an_adapter_so_none_reads_detected_only() {
-        let d = Detection {
-            engines: CATALOG
-                .iter()
-                .map(|e| EngineState {
-                    models: vec!["m".to_owned()],
-                    version: Some("1.19.0".to_owned()),
-                    ..bare(e.id, Status::Available)
-                })
-                .collect(),
-            ..Default::default()
-        };
+    fn every_catalog_engine_has_a_chat_adapter() {
         for e in CATALOG {
             assert!(chat::adapters::adapter_for(e.id).is_some(), "{}", e.id);
-            let row = status_text(Some(&d), e.id);
-            assert!(!row.contains("not in chat"), "{}: {row}", e.id);
         }
     }
 

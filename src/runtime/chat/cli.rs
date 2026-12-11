@@ -184,6 +184,9 @@ const GEMINI_TRUST_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
 /// The variable that holds opencode's permissions; every turn sets it, so one
 /// inherited from the user's shell is dropped.
 const OPENCODE_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+/// The second project-config switch: scrubbed from the user's shell, and set
+/// by the turn itself after the scrub.
+const OPENCODE_PROJECT_ENV: &str = "OPENCODE_CONFIG_PROJECT_DISABLE";
 
 /// Variables the child never inherits: the agents it could be talked into
 /// using (ssh, gpg, askpass helpers) and the state of an outer Claude Code
@@ -192,7 +195,7 @@ const OPENCODE_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 /// address a keyring login needs) are kept. The API key variables
 /// (`GEMINI_API_KEY`, `GOOGLE_*`, `OPENAI_API_KEY`) pass through on purpose:
 /// they are how the user logs in to the CLI.
-const SCRUBBED: [&str; 19] = [
+const SCRUBBED: [&str; 22] = [
     GEMINI_TRUST_ENV,
     // Replace gemini's system prompt, or its settings and trusted folders,
     // with files of the user's.
@@ -209,6 +212,9 @@ const SCRUBBED: [&str; 19] = [
     "OPENCODE_DB",
     "OPENCODE_MODELS_PATH",
     "OPENCODE_MODELS_URL",
+    "OPENCODE_CLI_CONFIG_CONTENT",
+    "OPENCODE_TEST_HOME",
+    OPENCODE_PROJECT_ENV,
     "SSH_AUTH_SOCK",
     "SSH_AGENT_PID",
     "SSH_ASKPASS",
@@ -1116,7 +1122,9 @@ fn command(
     command.envs(
         inject
             .iter()
-            .filter(|(k, _)| k == GEMINI_TRUST_ENV || k == OPENCODE_CONTENT_ENV)
+            .filter(|(k, _)| {
+                k == GEMINI_TRUST_ENV || k == OPENCODE_CONTENT_ENV || k == OPENCODE_PROJECT_ENV
+            })
             .map(|(k, v)| (k, v)),
     );
     // The jail ignores a relative `$CODEX_HOME`, so the child must not use it.

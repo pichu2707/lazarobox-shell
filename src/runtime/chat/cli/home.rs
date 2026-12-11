@@ -137,8 +137,12 @@ fn opencode_home(env: &CliEnv, tmp: &Path) -> io::Result<Prepared> {
         private_dir(&dir)?;
         vars.push((name.into(), dir.into_os_string()));
     }
-    // Only the data folder of the user's holds the login; its history and
-    // database stay where they are.
+    // Only the legacy `auth.json` of the user's data folder is linked; its
+    // history and database stay where they are. opencode 2 reads that file
+    // once, into the turn's own fresh database, and never writes it back (the
+    // file's date and the `import_legacy_credentials` migration show it), so
+    // a link is enough: a refreshed token lives and dies with the turn, and a
+    // login made only in opencode's own database is not used.
     let real = env.home.as_ref().map(|home| home.join(OPENCODE_DATA));
     let data = root.join("xdg_data_home/opencode");
     private_dir(&data)?;
@@ -150,7 +154,9 @@ fn opencode_home(env: &CliEnv, tmp: &Path) -> io::Result<Prepared> {
             || format!("~/{OPENCODE_DATA}/auth.json"),
             |dir| shown(&dir.join(OPENCODE_LOGIN[0]), env.home.as_deref()),
         );
-        format!("opencode has no login at {at}; run opencode auth login")
+        format!(
+            "opencode has no login file at {at}; logins kept in opencode's database are not used"
+        )
     });
     Ok(Prepared {
         vars,
