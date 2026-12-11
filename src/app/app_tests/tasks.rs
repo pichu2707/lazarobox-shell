@@ -2148,6 +2148,66 @@ fn terminal_agent_spawns_in_the_worktree() {
     assert_eq!(term_of(&a, 1).program, "claude");
 }
 
+/// #1 waits on #2, which is done with a result whose every text holds
+/// `MARKER`, and `claude` is on the PATH.
+const MARKER: &str = "HANDOFF-MARKER-7431";
+
+fn blocked_on_a_result() -> App {
+    let mut store = store(&["Use the login", &format!("Fix {MARKER}")]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store.tasks[0].blocked_by = vec![TaskId(2)];
+    store.tasks[0].note = format!("note {MARKER}");
+    store.tasks[1].state = TaskState::Done;
+    store.tasks[1].branch = Some(format!("task/2-{MARKER}"));
+    let result = TaskResult {
+        branch: Some(format!("task/2-{MARKER}")),
+        pr: Some(88),
+        files: vec![format!("src/{MARKER}.rs")],
+        files_total: 1,
+        commits: vec![format!("commit {MARKER}")],
+        commits_total: 1,
+        note: format!("note {MARKER}"),
+        captured: 99,
+        ..TaskResult::default()
+    };
+    result.write(&mut store.tasks[1]);
+    found(launchable_with(store), &["claude", "codex"])
+}
+
+// Spec (agent-launch, terminal agents get no task text at spawn; scenario
+// "Spawn carries nothing"): a task with a blocker that has a result spawns
+// the very process a task with none does, and nothing is written to its PTY
+// at spawn or when it first speaks.
+#[test]
+fn spawn_carries_nothing() {
+    let mut a = blocked_on_a_result();
+    let effects = choose_row(&mut a, 1, 1_000);
+    let [(pane, spec)] = spawns(&effects).try_into().unwrap();
+    assert!(spec.args.is_empty(), "{:?}", spec.args);
+    assert!(
+        !format!("{spec:?}").contains(MARKER),
+        "no text of the blocker in the spawn: {spec:?}"
+    );
+    // The same launch of a task with no blocker: the same spec, byte for byte.
+    let [(_, plain)] = spawns(&choose_row(&mut launchable(), 1, 1_000))
+        .try_into()
+        .unwrap();
+    assert_eq!(spec, plain);
+    // Not one byte reaches the PTY, nor a chat, at spawn or at first output.
+    let later = first_output(&mut a, pane);
+    for effect in effects.iter().chain(&later) {
+        assert!(
+            !matches!(effect, Effect::WritePty(..) | Effect::ChatSend { .. }),
+            "{effect:?}"
+        );
+        // The save of the task file holds the store, as it should: only what
+        // reaches the process counts.
+        if matches!(effect, Effect::SpawnPane(..)) {
+            assert!(!format!("{effect:?}").contains(MARKER), "{effect:?}");
+        }
+    }
+}
+
 #[test]
 fn the_task_is_marked_when_the_process_first_speaks() {
     let mut a = launchable();
