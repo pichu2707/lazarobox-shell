@@ -80,10 +80,10 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 - [x] 6.2 GREEN: `[[ai.agent_kits]]` read from the user file only (TOML to `serde_json::Value` to the same parser as the JSON codec); `App::agent_kits()`.
 - [x] 6.3 RED app: `missing_named_loadout_refuses_launch_notice_names_fix`, `fix_by_picking_none`, `removed_from_config_refuses_next_turn`, `repo_file_not_read`.
 - [x] 6.4 GREEN: resolve names at launch and per turn; picker lists kits.
-- [ ] 6.5 RED `src/core/config_append/kit.rs`: `append_keeps_every_other_byte`, `reparse_kits_grew_by_one`, `bak_written`, `duplicate_name_refused`. GREEN: pure append + runtime append (precedent: `google-connect`).
-- [ ] 6.6 RED app: `s_on_inline_choice_opens_name_field`, `y_confirms_then_appends`, `declined_noop`. GREEN: picker `s` name field.
-- [ ] 6.7 Docs: README x2 (`[[ai.agent_kits]]` incl. `note`, save as), CHANGELOG; older builds report `unknown key: ai.agent_kits`.
-- [ ] 6.8 Live check (stub engine, isolated home): save an inline choice as `reviewer`, relaunch with it; delete it from the config and see the refusal.
+- [x] 6.5 RED `src/core/config_append/kit.rs`: `append_keeps_every_other_byte`, `reparse_kits_grew_by_one`, `bak_written`, `duplicate_name_refused`. GREEN: pure append + runtime append (precedent: `google-connect`).
+- [x] 6.6 RED app: `s_on_inline_choice_opens_name_field`, `y_confirms_then_appends`, `declined_noop`. GREEN: picker `s` name field.
+- [x] 6.7 Docs: README x2 (`[[ai.agent_kits]]` incl. `note`, save as), CHANGELOG; older builds report `unknown key: ai.agent_kits`.
+- [x] 6.8 Live check (no stub engine exists; isolated home, repo inside it, no engine assigned): save an inline choice as `reviewer`, relaunch with it; delete it from the config and see the refusal.
 
 ## P3: Connector filter (PR 5)
 

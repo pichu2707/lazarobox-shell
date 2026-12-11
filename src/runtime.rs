@@ -2697,6 +2697,11 @@ impl Panes {
                         writer.edit_approval(name, level, expected);
                     }
                 }
+                Effect::SaveKit(kit) => {
+                    if let Some(writer) = self.secrets.as_ref() {
+                        writer.save_kit(kit);
+                    }
+                }
                 Effect::PlanGoogle(ask) => {
                     if let Some(writer) = self.secrets.as_ref() {
                         writer.plan(ask);

@@ -380,6 +380,8 @@ pub enum AppEvent {
     BackupDeleted(Result<String, String>),
     /// What became of `Effect::EditApproval`: its one-line notice.
     ApprovalSet(Result<String, String>),
+    /// What became of `Effect::SaveKit`: the kit asked for, and its one-line notice.
+    KitSaved(crate::core::ai::config::AgentKit, Result<String, String>),
     /// What became of `Effect::ConnectGoogle`: its one-line notice, which
     /// never holds a value.
     GoogleConnected(crate::core::config_append::Connected),
@@ -501,6 +503,9 @@ pub enum Effect {
         level: crate::core::ai::config::McpApproval,
         expected: Option<[u8; 32]>,
     },
+    /// Append one kit to `[[ai.agent_kits]]` of `config.toml` after the user's
+    /// `y` (the picker's "save as"). The answer is one `AppEvent::KitSaved`.
+    SaveKit(crate::core::ai::config::AgentKit),
     /// Read the client file, `config.toml` and `secrets.toml` with the
     /// writer's checks and plan Connect Google (nothing is written); the
     /// answer is one `AppEvent::GooglePlan`.
@@ -2573,6 +2578,10 @@ impl App {
                         Vec::new()
                     }
                 }
+            }
+            AppEvent::KitSaved(kit, reply) => {
+                self.on_kit_saved(kit, reply);
+                Vec::new()
             }
             AppEvent::GoogleConnected(done) => {
                 self.dirty = true;

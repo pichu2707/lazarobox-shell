@@ -2146,3 +2146,316 @@ fn a_held_p_does_not_walk_the_kits() {
     super::tasks::at(&mut a, 1_030, repeat('p'));
     assert!(picker_line(&a).contains("p: none"), "{}", picker_line(&a));
 }
+
+// ---- P6: save as -------------------------------------------------------------
+
+thread_local! {
+    static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(10_000) };
+}
+
+/// `ev` half a second after the last one: a key twice in a row is a held key
+/// when it comes at the same instant.
+fn step(a: &mut App, ev: AppEvent) -> Vec<Effect> {
+    let ms = CLOCK.with(|c| {
+        c.set(c.get() + 500);
+        c.get()
+    });
+    super::tasks::at(a, ms, ev)
+}
+
+fn type_name(a: &mut App, name: &str) {
+    for c in name.chars() {
+        step(a, key(c));
+    }
+}
+
+fn saved_kits(effects: &[Effect]) -> Vec<crate::core::ai::config::AgentKit> {
+    let all = effects.iter().filter_map(|e| match e {
+        Effect::SaveKit(kit) => Some(kit.clone()),
+        _ => None,
+    });
+    all.collect()
+}
+
+/// The picker of a task that holds `read_only()`, with `s` pressed.
+fn save_as_open() -> App {
+    let mut a = board(task_store("secret-token", Some(Saved::Ref(read_only()))));
+    step(&mut a, key('a'));
+    step(&mut a, key('s'));
+    a
+}
+
+// Spec: `s` on the task's own caps asks for a name.
+#[test]
+fn s_on_inline_choice_opens_name_field() {
+    let a = save_as_open();
+    let prompt = picker_line(&a);
+    assert!(
+        prompt.starts_with("save the loadout of #1 as: "),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("secret-token"), "{prompt}");
+    // The same after `p` came back round to the saved one.
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    step(&mut a, key('a'));
+    step(&mut a, key('p'));
+    step(&mut a, key('p'));
+    step(&mut a, key('s'));
+    assert!(
+        picker_line(&a).starts_with("save the loadout"),
+        "{}",
+        picker_line(&a)
+    );
+}
+
+// `s` anywhere else says why it does nothing, and the picker stays.
+#[test]
+fn s_where_there_is_nothing_to_save_says_so() {
+    let named = Some(named("reviewer"));
+    let bad = Some(Saved::Unreadable(json!({"family": []})));
+    let cases: Vec<(Option<Saved>, &str, usize)> = vec![
+        (None, "", 0),
+        (named, "", 0),
+        (bad, "", 0),
+        (Some(Saved::Ref(read_only())), "p", 0),
+        (Some(Saved::Ref(read_only())), "", 1),
+    ];
+    for (n, (saved, presses, row)) in cases.into_iter().enumerate() {
+        let mut a = board(task_store("a", saved));
+        step(&mut a, key('a'));
+        for _ in 0..row {
+            step(&mut a, key('j'));
+        }
+        for c in presses.chars() {
+            step(&mut a, key(c));
+        }
+        step(&mut a, key('s'));
+        assert!(
+            a.notice().is_some_and(|n| n.contains("s saves")),
+            "{n}: {:?}",
+            a.notice()
+        );
+        assert!(
+            picker_line(&a).contains("agent for #1"),
+            "{n}: {}",
+            picker_line(&a)
+        );
+    }
+}
+
+// Spec: the name is checked before any question about the file.
+#[test]
+fn a_bad_name_is_refused_with_a_notice_and_the_field_stays() {
+    for (name, word) in [
+        ("none", "reserved"),
+        ("saved", "reserved"),
+        ("Bad", "lowercase"),
+        ("", "lowercase"),
+        ("a b", "lowercase"),
+        ("abcdefghijklmnopqrstuvwxy", "lowercase"),
+    ] {
+        let mut a = save_as_open();
+        type_name(&mut a, name);
+        step(&mut a, enter_key());
+        assert!(
+            a.notice().is_some_and(|n| n.contains(word)),
+            "{name:?}: {:?}",
+            a.notice()
+        );
+        assert!(picker_line(&a).starts_with("save the loadout"), "{name:?}");
+    }
+    // A name the config already has.
+    let mut a = save_as_open();
+    kits_in(&mut a, KITS);
+    type_name(&mut a, "reviewer");
+    step(&mut a, enter_key());
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("reviewer") && n.contains("already")),
+        "{:?}",
+        a.notice()
+    );
+    assert!(picker_line(&a).starts_with("save the loadout"));
+}
+
+// Spec: only `y` writes; the effect holds the name and the caps the picker showed.
+#[test]
+fn y_confirms_then_appends() {
+    let mut a = save_as_open();
+    type_name(&mut a, "reviewer");
+    let effects = step(&mut a, enter_key());
+    assert!(saved_kits(&effects).is_empty(), "no write before the y");
+    let ask = picker_line(&a);
+    assert!(
+        ask.contains("reviewer") && ask.contains("config.toml"),
+        "{ask}"
+    );
+    assert!(ask.contains("families = [\"read\", \"search\"]"), "{ask}");
+    assert!(!ask.contains("context"), "{ask}");
+    assert!(ask.contains("y saves"), "{ask}");
+    assert!(!ask.contains("secret-token"), "{ask}");
+    // A held y never decides.
+    let held = step(&mut a, repeat('y'));
+    assert!(saved_kits(&held).is_empty());
+    assert!(picker_line(&a).contains("y saves"));
+    let effects = step(&mut a, key('y'));
+    let kits = saved_kits(&effects);
+    assert_eq!(kits.len(), 1, "{effects:?}");
+    assert_eq!(kits[0].name, "reviewer");
+    let want = match read_only() {
+        LoadoutRef::Inline(l) => l,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(kits[0].loadout, want);
+    assert!(
+        a.ai.agent_kits().is_empty(),
+        "the config is the writer's until it answers"
+    );
+    assert!(picker_line(&a).is_empty() || !picker_line(&a).contains("y saves"));
+}
+
+// The answer that says it was written makes the kit available at once; one
+// that says it was not changes nothing and says why.
+#[test]
+fn the_answer_of_the_write_adds_the_kit_or_says_why_not() {
+    let kit = crate::core::ai::config::AgentKit {
+        name: "reviewer".to_owned(),
+        loadout: match read_only() {
+            LoadoutRef::Inline(l) => l,
+            other => panic!("{other:?}"),
+        },
+    };
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    a.update(AppEvent::KitSaved(
+        kit.clone(),
+        Err("loadout: config.toml is read-only; nothing was written".to_owned()),
+    ));
+    assert!(a.ai.agent_kits().is_empty());
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("nothing was written"))
+    );
+    a.update(AppEvent::KitSaved(
+        kit.clone(),
+        Ok("loadout: saved reviewer to config.toml".to_owned()),
+    ));
+    assert_eq!(a.ai.agent_kits(), std::slice::from_ref(&kit));
+    assert!(a.notice().is_some_and(|n| n.contains("saved reviewer")));
+    // A second answer for the same name does not add it twice.
+    a.update(AppEvent::KitSaved(kit.clone(), Ok("again".to_owned())));
+    assert_eq!(a.ai.agent_kits().len(), 1);
+    // The picker of the next launch lists it and launches with it.
+    super::tasks::at(&mut a, 1_000, key('a'));
+    super::tasks::at(&mut a, 2_000, key('p'));
+    super::tasks::at(&mut a, 3_000, key('p'));
+    assert!(
+        picker_line(&a).contains("p: reviewer"),
+        "{}",
+        picker_line(&a)
+    );
+    super::tasks::at(&mut a, 4_000, enter_key());
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+    assert_eq!(
+        chat(&a, a.focused()).loadout(),
+        Some(&LoadoutRef::Named("reviewer".to_owned()))
+    );
+}
+
+// Spec: any other key declines, nothing is written.
+#[test]
+fn declined_noop() {
+    for decline in [key('n'), plain(KeyCode::Esc), key('Y')] {
+        let mut a = save_as_open();
+        type_name(&mut a, "reviewer");
+        step(&mut a, enter_key());
+        let effects = step(&mut a, decline);
+        assert!(saved_kits(&effects).is_empty(), "{effects:?}");
+        assert!(a.ai.agent_kits().is_empty());
+        assert!(
+            a.notice()
+                .is_some_and(|n| n.contains("nothing was written")),
+            "{:?}",
+            a.notice()
+        );
+        assert!(!picker_line(&a).contains("y saves"));
+    }
+    // Esc in the name field cancels too.
+    let mut a = save_as_open();
+    type_name(&mut a, "rev");
+    let effects = step(&mut a, plain(KeyCode::Esc));
+    assert!(saved_kits(&effects).is_empty());
+}
+
+// The loadout asked for is the one the picker showed: a file that changed
+// since refuses, and nothing is asked of the config.
+#[test]
+fn a_loadout_that_changed_since_the_picker_is_not_saved() {
+    let mut a = save_as_open();
+    type_name(&mut a, "reviewer");
+    let changed = task_store(
+        "a",
+        Some(Saved::Ref(caps(json!({"families": ["read", "write"]})))),
+    );
+    a.update(super::tasks::reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(changed),
+    ));
+    let effects = step(&mut a, enter_key());
+    assert!(saved_kits(&effects).is_empty());
+    assert!(
+        a.notice().is_some_and(|n| n.contains("changed")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// Repo-chosen paths do not move into the user's file: the prompt names every
+// field that will be written and says what is left out, and the kit that is
+// asked for, and kept afterwards, holds none of it.
+#[test]
+fn the_prompt_shows_every_field_and_context_is_not_saved() {
+    let caps = caps(json!({
+        "families": ["read"], "connectors": ["gsc", "docs"], "context": ["a.md", "b.md"], "note": true
+    }));
+    let mut a = board(task_store("secret-token", Some(Saved::Ref(caps))));
+    step(&mut a, key('a'));
+    step(&mut a, key('s'));
+    type_name(&mut a, "wide");
+    step(&mut a, enter_key());
+    let ask = picker_line(&a);
+    assert!(ask.contains("families = [\"read\"]"), "{ask}");
+    assert!(ask.contains("connectors = [\"gsc\", \"docs\"]"), "{ask}");
+    assert!(ask.contains("note = true"), "{ask}");
+    assert!(ask.contains("context not saved (2 files)"), "{ask}");
+    assert!(
+        !ask.contains("a.md") && !ask.contains("secret-token"),
+        "{ask}"
+    );
+    let effects = step(&mut a, key('y'));
+    let kits = saved_kits(&effects);
+    assert_eq!(kits.len(), 1, "{effects:?}");
+    assert!(kits[0].loadout.context.is_empty());
+    assert!(kits[0].loadout.note);
+    assert_eq!(
+        kits[0].loadout.connectors,
+        Some(vec!["gsc".to_owned(), "docs".to_owned()])
+    );
+    a.update(AppEvent::KitSaved(kits[0].clone(), Ok("saved".to_owned())));
+    assert!(a.ai.kit("wide").is_some_and(|l| l.context.is_empty()));
+    // One file is said in the singular's place too.
+    let one = caps_of_one();
+    let mut a = board(task_store("a", Some(Saved::Ref(one))));
+    step(&mut a, key('a'));
+    step(&mut a, key('s'));
+    type_name(&mut a, "one");
+    step(&mut a, enter_key());
+    assert!(
+        picker_line(&a).contains("context not saved (1 file)"),
+        "{}",
+        picker_line(&a)
+    );
+}
+
+fn caps_of_one() -> LoadoutRef {
+    caps(json!({"families": ["read"], "context": ["a.md"]}))
+}

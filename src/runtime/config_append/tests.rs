@@ -674,3 +674,104 @@ fn a_failing_write_fsync_or_rename_leaves_the_original() {
         );
     }
 }
+
+// P6 "save as": the entry is appended to what the file holds now, the old
+// bytes are backed up and the mode is kept.
+fn reviewer() -> Loadout {
+    let json = serde_json::json!({"families": ["read", "search"]});
+    match crate::core::ai::loadout::parse::decode(&json) {
+        crate::core::ai::loadout::Saved::Ref(crate::core::ai::loadout::LoadoutRef::Inline(l)) => l,
+        other => panic!("{other:?}"),
+    }
+}
+
+const WITH_KIT: &str = "# mine\nmouse = false # keep\n";
+
+#[test]
+fn a_kit_is_appended_with_a_backup_and_the_mode_kept() {
+    let lab = lab();
+    lab.put(&lab.config(), WITH_KIT, 0o644);
+    let done = save_kit_with(&RealFs, Some(&lab.config()), "reviewer", &reviewer());
+    assert_eq!(done, Ok(true));
+    assert_eq!(
+        lab.read("config.toml"),
+        format!(
+            "{WITH_KIT}\n[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\", \"search\"]\n"
+        )
+    );
+    assert_eq!(lab.read("config.toml.bak"), WITH_KIT);
+    assert_eq!(lab.mode(&lab.config()), 0o644);
+    assert_eq!(lab.names(), ["config.toml", "config.toml.bak"]);
+}
+
+#[test]
+fn a_kit_in_a_missing_file_makes_it_0600_without_a_backup() {
+    let lab = lab();
+    let done = save_kit_with(&RealFs, Some(&lab.config()), "reviewer", &reviewer());
+    assert_eq!(done, Ok(false));
+    assert!(
+        lab.read("config.toml")
+            .starts_with("[[ai.agent_kits]]\nname = \"reviewer\"")
+    );
+    assert_eq!(lab.mode(&lab.config()), 0o600);
+    assert_eq!(lab.names(), ["config.toml"]);
+}
+
+#[test]
+fn a_taken_name_or_a_symlinked_file_writes_nothing() {
+    let lab = lab();
+    let once = "[[ai.agent_kits]]\nname = \"reviewer\"\n";
+    lab.put(&lab.config(), once, 0o644);
+    let done = save_kit_with(&RealFs, Some(&lab.config()), "reviewer", &reviewer());
+    assert_eq!(done, Err(AppendRefusal::KitTaken("reviewer".to_owned())));
+    lab.assert_untouched(once);
+    let real = lab._root.path().join("elsewhere.toml");
+    lab.put(&real, WITH_KIT, 0o644);
+    fs::remove_file(lab.config()).unwrap();
+    symlink(&real, lab.config()).unwrap();
+    let done = save_kit_with(&RealFs, Some(&lab.config()), "reviewer", &reviewer());
+    assert_eq!(done, Err(AppendRefusal::File(Refusal::FileSymlink)));
+    assert_eq!(fs::read_to_string(&real).unwrap(), WITH_KIT);
+    // No config folder at all.
+    assert_eq!(
+        save_kit_with(&RealFs, None, "reviewer", &reviewer()),
+        Err(AppendRefusal::File(Refusal::NoFolder))
+    );
+}
+
+#[test]
+fn the_notice_names_the_kit_and_the_backup_and_never_a_value() {
+    let ok = kit_notice("reviewer", Ok(true)).unwrap();
+    assert!(
+        ok.contains("reviewer") && ok.contains("config.toml.bak"),
+        "{ok}"
+    );
+    let fresh = kit_notice("reviewer", Ok(false)).unwrap();
+    assert!(
+        fresh.contains("reviewer") && !fresh.contains(".bak"),
+        "{fresh}"
+    );
+    let no = kit_notice(
+        "reviewer",
+        Err(AppendRefusal::KitTaken("reviewer".to_owned())),
+    );
+    assert_eq!(
+        no,
+        Err(
+            "loadout: config.toml already has a loadout named reviewer; nothing was written"
+                .to_owned()
+        )
+    );
+}
+
+// The mode the file had stays after a kit is appended, whatever it was.
+#[test]
+fn a_kit_append_keeps_the_mode_the_file_had() {
+    for mode in [0o600, 0o640, 0o644] {
+        let lab = lab();
+        lab.put(&lab.config(), WITH_KIT, mode);
+        let done = save_kit_with(&RealFs, Some(&lab.config()), "reviewer", &reviewer());
+        assert_eq!(done, Ok(true), "{mode:o}");
+        assert_eq!(lab.mode(&lab.config()), mode, "{mode:o}");
+    }
+}

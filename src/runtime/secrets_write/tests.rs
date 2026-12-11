@@ -9,6 +9,7 @@ use std::{
 };
 
 use super::*;
+use crate::core::ai::{config::AgentKit, loadout::Loadout};
 
 const OLD: &str =
     "# mine\n[ga4]\nGOOGLE_CLOUD_PROJECT = \"p1\" # mine\n\n[clarity]\nCLARITY_API_TOKEN = \"a\"\n";
@@ -1099,4 +1100,71 @@ fn identical_existing_bytes_skip_the_write() {
         (second.ino(), second.mtime_nsec())
     );
     assert_eq!(lab.names(), ["lazarobox-google-client.json"]);
+}
+
+// P6 "save as": the writer appends the kit to the `config.toml` next to
+// `secrets.toml` and answers with the kit it was asked for.
+fn a_kit() -> AgentKit {
+    AgentKit {
+        name: "reviewer".to_owned(),
+        loadout: Loadout {
+            families: crate::core::ai::loadout::family("read"),
+            ..Loadout::default()
+        },
+    }
+}
+
+#[tokio::test]
+async fn the_writer_appends_a_kit_and_answers_with_the_kit_and_the_notice() {
+    let lab = lab();
+    let config = lab.path().with_file_name("config.toml");
+    fs::write(&config, "mouse = false\n").unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+    let (tx, mut rx) = mpsc::channel(4);
+    Writer::new(Some(lab.path()), tx).save_kit(a_kit());
+    let said = "loadout: saved reviewer to config.toml \u{b7} config.toml.bak";
+    assert_eq!(
+        answer(&mut rx).await,
+        AppEvent::KitSaved(a_kit(), Ok(said.to_owned()))
+    );
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(
+        text.ends_with("[[ai.agent_kits]]\nname = \"reviewer\"\nfamilies = [\"read\"]\n"),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(lab.path().with_file_name("config.toml.bak")).unwrap(),
+        "mouse = false\n"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_kit_write_answers_with_the_refusal_and_changes_nothing() {
+    let lab = lab();
+    let config = lab.path().with_file_name("config.toml");
+    let once = "[[ai.agent_kits]]\nname = \"reviewer\"\n";
+    fs::write(&config, once).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+    let (tx, mut rx) = mpsc::channel(4);
+    Writer::new(Some(lab.path()), tx).save_kit(a_kit());
+    let AppEvent::KitSaved(kit, Err(notice)) = answer(&mut rx).await else {
+        panic!("a refusal")
+    };
+    assert_eq!(kit, a_kit());
+    assert!(
+        notice.contains("already has a loadout named reviewer")
+            && notice.contains("nothing was written"),
+        "{notice}"
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), once);
+    // No config folder at all: still an answer, never silence.
+    let (tx, mut rx) = mpsc::channel(4);
+    Writer::new(None, tx).save_kit(a_kit());
+    let AppEvent::KitSaved(_, Err(notice)) = answer(&mut rx).await else {
+        panic!("a refusal")
+    };
+    assert!(
+        notice.starts_with("loadout: ") && notice.contains("nothing was written"),
+        "{notice}"
+    );
 }

@@ -22,7 +22,9 @@ use std::{
 
 use tokio::sync::mpsc;
 
-use super::config_append::{approval_notice, connect_with, edit_approval_with};
+use super::config_append::{
+    approval_notice, connect_with, edit_approval_with, kit_notice, save_kit_with,
+};
 use crate::{
     app::AppEvent,
     core::{
@@ -30,7 +32,10 @@ use crate::{
             BACKUP, CACHE_FILE, CLIENT_BACKUP, CLIENT_FILE, CLIENT_MAX, FILE, MAX_BYTES, Refusal,
             SecretText, client_json, edit, edit_all, line_of,
         },
-        ai::{config::McpApproval, mcp_catalog::connect::Ask},
+        ai::{
+            config::{AgentKit, McpApproval},
+            mcp_catalog::connect::Ask,
+        },
         config_append::{Connect, Connected, FILE as CONFIG_FILE},
     },
 };
@@ -392,6 +397,27 @@ impl Writer {
                 Err("approval: nothing was written (the task failed)".to_owned())
             });
             let _ = events.send(AppEvent::ApprovalSet(reply)).await;
+        });
+    }
+
+    /// One kit appended to `config.toml` next to `secrets.toml` (`Effect::SaveKit`),
+    /// in the writer's turn; the answer is one `AppEvent::KitSaved`.
+    pub fn save_kit(&self, kit: AgentKit) {
+        let (secrets, events) = (self.secrets.clone(), self.events.clone());
+        let turn = Arc::clone(&self.turn);
+        tokio::spawn(async move {
+            let asked = kit.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+                let config = secrets.map(|path| path.with_file_name(CONFIG_FILE));
+                let done = save_kit_with(&RealFs, config.as_deref(), &kit.name, &kit.loadout);
+                kit_notice(&kit.name, done)
+            })
+            .await;
+            let reply = done.unwrap_or_else(|_| {
+                Err("loadout: nothing was written (the task failed)".to_owned())
+            });
+            let _ = events.send(AppEvent::KitSaved(asked, reply)).await;
         });
     }
 
