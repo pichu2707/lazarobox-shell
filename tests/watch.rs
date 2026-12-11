@@ -12,11 +12,20 @@ use lazarobox_shell::runtime::{proc::start_time, watch::SUBCOMMAND};
 
 #[test]
 fn the_watcher_stops_the_listed_group_once_lazarobox_closes_its_stdin() {
-    let mut group = Command::new("sleep")
-        .arg("30")
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut group = Command::new("sleep");
+    group.arg("30").process_group(0);
+    // `nohup` (or `trap '' HUP`) leaves SIGHUP ignored, and an ignored signal
+    // survives `exec`: the group would then outlive the HUP and end on the
+    // TERM that follows. The test is about the HUP, so it starts from the
+    // default disposition, whatever way the test run was started.
+    // SAFETY: `signal` is async-signal-safe, so it is fine between fork and exec.
+    unsafe {
+        group.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut group = group.spawn().unwrap();
     let pgid = group.id() as libc::pid_t;
     let mut watcher = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
         .arg(SUBCOMMAND)
