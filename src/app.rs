@@ -1335,6 +1335,9 @@ pub struct App {
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The task whose launch is being marked `doing` by a save in flight.
     marking: Option<tasks::Mark>,
+    /// The tasks whose facts were in the save in flight when the board closed:
+    /// named if that save does not go through.
+    closed_writing: Vec<TaskId>,
     /// Worktree folders a launch found missing, until they are used again.
     gone_trees: HashSet<String>,
     /// The cleanups that remove, by request: their task, repo and worktree,
@@ -1445,6 +1448,7 @@ impl App {
             task_links: HashMap::new(),
             task_opening: HashMap::new(),
             marking: None,
+            closed_writing: Vec::new(),
             gone_trees: HashSet::new(),
             removals: HashMap::new(),
             installed: None,

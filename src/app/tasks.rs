@@ -224,6 +224,11 @@ impl Board {
         }
     }
 
+    /// The tasks whose facts the save that runs carries.
+    fn writing_ids(&self) -> Vec<TaskId> {
+        self.writing.iter().map(|f| f.0).collect()
+    }
+
     /// The tasks whose facts are being read or waiting to be saved: ids, once
     /// each, in order. The facts of a save that is out are not among them: it
     /// goes on without the board and any failure of it is told by itself.
@@ -562,6 +567,9 @@ impl App {
         if !unsaved.is_empty() {
             self.say_too(result::no_result_line(&unsaved));
         }
+        // A save in flight goes on without the board; if it fails, these are
+        // told then.
+        self.closed_writing = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
         self.tasks = None;
         self.input = InputMode::Terminal;
     }
@@ -688,6 +696,12 @@ impl App {
             }
         };
         let mut line = line;
+        // A save the board did not wait for that did not go through.
+        let unsaved = std::mem::take(&mut self.closed_writing);
+        if matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) && !unsaved.is_empty() {
+            let said = result::no_result_line(&unsaved);
+            line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
+        }
         let mut retried_gone = None;
         if let Some((mark, disk)) = retry {
             let id = mark.id;

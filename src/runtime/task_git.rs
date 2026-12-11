@@ -587,32 +587,53 @@ fn whole(out: Out, sep: char) -> String {
 /// Where the base stood just before the merge commit that took `tip` into it
 /// (that commit's first parent), so a branch rebased onto the base and then
 /// merged does not count what the base already had. `None` when no merge
-/// commit did it: a fast-forward leaves no trace of where the branch began.
+/// commit did it (a fast-forward leaves no trace of where the branch began),
+/// and when that parent would drop work of the task that an earlier merge
+/// already took in: a branch merged twice keeps its start.
 fn merge_parent(
     git: &Git,
     repo: &Path,
-    (tip, base): (&str, &str),
+    (tip, base, start): (&str, &str, &str),
     end: Instant,
 ) -> Result<Option<String>, FactsOutcome> {
     let range = format!("{tip}..{base}");
-    let args = ["--first-parent", "--ancestry-path", "--reverse"];
-    let first = facts_ask(
+    let args = ["--first-parent", "--merges", "--ancestry-path", "--reverse"];
+    let found = facts_ask(
         git,
         repo,
         "rev-list",
         &[&args[..], &[&range, "--"]].concat(),
         end,
-    )?
-    .text;
-    // The oldest commit past the tip on the first-parent line of the base.
-    let Some(first) = first.lines().next() else {
+    )?;
+    // The oldest merge past the tip on the first-parent line of the base.
+    let Some(merge) = found.text.lines().next() else {
         return Ok(None);
     };
-    let parent = format!("{first}^");
-    let Ok(parent) = facts_ask(git, repo, "rev-parse", &["--verify", "-q", &parent], end) else {
-        return Ok(None);
+    let parent = format!("{merge}^");
+    let parent = match facts_ask(git, repo, "rev-parse", &["--verify", "-q", &parent], end) {
+        Ok(out) => out.text,
+        Err(FactsOutcome::Late) => return Err(FactsOutcome::Late),
+        Err(_) => return Ok(None),
     };
-    Ok((!facts_ancestor(git, repo, (tip, &parent.text), end)?).then_some(parent.text))
+    if facts_ancestor(git, repo, (tip, &parent), end)? {
+        return Ok(None);
+    }
+    // The task's own commits are those of the branch the base's own line does
+    // not hold; if the oldest is already in the parent, an earlier merge took
+    // it and the parent would leave it out.
+    let line = |range: String| {
+        let rest = ["--first-parent", "--no-merges", "--reverse", &range, "--"];
+        facts_ask(git, repo, "rev-list", &rest, end).map(|out| out.text)
+    };
+    let (mine, base_line) = (
+        line(format!("{start}..{tip}"))?,
+        line(format!("{start}..{parent}"))?,
+    );
+    let base_line: Vec<&str> = base_line.lines().collect();
+    match mine.lines().find(|c| !base_line.contains(c)) {
+        Some(oldest) if facts_ancestor(git, repo, (oldest, &parent), end)? => Ok(None),
+        _ => Ok(Some(parent)),
+    }
 }
 
 fn facts_range(
@@ -647,7 +668,7 @@ fn facts_range(
             };
             match (kept, merged, base) {
                 (false, true, Some(b)) => {
-                    merge_parent(git, repo, (&tip, b), end)?.unwrap_or_else(|| s.to_owned())
+                    merge_parent(git, repo, (&tip, b, s), end)?.unwrap_or_else(|| s.to_owned())
                 }
                 (true, ..) | (_, true, _) => s.to_owned(),
                 _ => fork.unwrap_or_else(|| s.to_owned()),
@@ -1622,6 +1643,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_branch_merged_twice_counts_the_work_of_both_merges() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        for (batch, base_file) in [(None, "m1.rs"), (Some(("b2.rs", "b2")), "m2.rs")] {
+            if let Some((file, subject)) = batch {
+                commit_files(&repo, &[(file, "1")], subject);
+            }
+            run(&repo, &["checkout", "-q", "main"]);
+            commit_files(&repo, &[(base_file, "1")], base_file);
+            git_as_t(
+                &repo,
+                &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+            );
+            run(&repo, &["checkout", "-q", "task/7-x"]);
+        }
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_slow_parent_lookup_is_late_not_a_silent_fall_back() {
+        let (dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
+        let script = dir.path().join("slow-parent");
+        let body = "case \"$*\" in *'^'*) sleep 5;; esac; exec git \"$@\"";
+        crate::runtime::test_script::write_executable(&script, format!("#!/bin/sh\n{body}\n"));
+        let slow = Git {
+            prog: script.into_os_string(),
+            facts: Duration::from_millis(200),
+            ..Git::default()
+        };
+        let got = outcomes(&slow, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late, "{got:?}");
+    }
+
+    #[test]
+    fn a_fast_forward_followed_by_plain_commits_still_keeps_the_start() {
+        let (_dir, repo, start) = rebased_and_merged(&["--ff-only"]);
+        commit_files(&repo, &[("later.rs", "1")], "later");
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+    }
+
+    #[test]
+    fn a_read_without_time_left_is_late_before_git_is_spawned() {
+        let git = Git {
+            prog: "/nonexistent/git".into(),
+            ..Git::default()
+        };
+        let expired = Instant::now();
+        let got = git.read(Path::new("."), &["status"], expired);
+        assert!(matches!(got, Err(Fail::Late(0))), "late, not missing");
+    }
+
+    #[test]
     fn the_merge_commit_is_found_after_the_base_moved_on() {
         let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
         commit_files(&repo, &[("later.rs", "1")], "later");
@@ -1806,6 +1886,16 @@ pub(crate) mod tests {
             ["log", "rev-list"].contains(&verb_of(c).as_str())
                 && !c.iter().any(|a| a == "--ancestry-path")
         };
+        let finds_merge = calls
+            .iter()
+            .find(|c| c.iter().any(|a| a == "--ancestry-path"))
+            .expect("the merge commit is looked for");
+        for flag in ["--first-parent", "--merges", "--"] {
+            assert!(
+                finds_merge.iter().any(|a| a == flag),
+                "{flag} in {finds_merge:?}"
+            );
+        }
         for call in calls.iter().filter(reads_work) {
             for flag in ["--first-parent", "--no-merges"] {
                 assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
