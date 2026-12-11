@@ -11,7 +11,8 @@ use super::github_grant::{send, tools_app};
 use super::orchestra_send::{orch_app, orchestrated, toggle};
 use super::run_pane::chat;
 use super::tasks::{
-    TREE, answer, at, choose_chat, found, launchable_with, loads, probed, reply, store, the_save,
+    TREE, answer, at, choose_chat, found, launchable_with, loads, own, probed, reply, store,
+    the_save,
 };
 use super::write_grant::{lines, submit};
 use super::*;
@@ -654,9 +655,9 @@ fn start_launch(a: &mut App, row: usize) -> Vec<Effect> {
     a.update_settled(enter_key())
 }
 
-/// The answer of the read a launch waits for (the board's own when none does).
+/// The answer of the read a launch waits for; none pending is a test bug.
 fn loaded(a: &mut App, st: Store) -> Vec<Effect> {
-    let token = a.board().and_then(|b| b.read_token()).unwrap_or(1);
+    let token = (a.board().and_then(|b| b.read_token())).expect("a launch read is pending");
     a.update(answer(token, PaneId::FIRST, TasksReply::Loaded(st)))
 }
 
@@ -769,7 +770,8 @@ fn every_end_of_the_read_clears_the_waiting_launch() {
         a.update(answer(token, PaneId::FIRST, end.clone()));
         assert_eq!(a.tab_count(), 1);
         // A later load of the same board launches nothing.
-        let effects = loaded(&mut a, task_store("a", None));
+        let load = TasksReply::Loaded(task_store("a", None));
+        let effects = a.update(reply(PaneId::FIRST, load));
         assert_eq!(a.tab_count(), 1, "{end:?}: {effects:?}");
     }
 }
@@ -779,7 +781,7 @@ fn a_launch_whose_read_never_comes_back_times_out_and_is_dropped() {
     let mut a = board(task_store("a", None));
     at(&mut a, 1_000, key('a'));
     let effects = a.update(enter_key());
-    assert_eq!(loads(&effects).len(), 1);
+    let token = token_of(&effects);
     at(&mut a, 40_000, AppEvent::MemoryTick);
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
@@ -787,7 +789,8 @@ fn a_launch_whose_read_never_comes_back_times_out_and_is_dropped() {
         "{notice}"
     );
     // The late read decides nothing.
-    loaded(&mut a, task_store("a", None));
+    let late = TasksReply::Loaded(task_store("a", None));
+    a.update(answer(token, PaneId::FIRST, late));
     assert_eq!(
         a.tab_count(),
         1,
@@ -798,7 +801,7 @@ fn a_launch_whose_read_never_comes_back_times_out_and_is_dropped() {
 #[test]
 fn closing_the_board_while_the_read_waits_drops_the_launch_with_a_notice() {
     let mut a = board(task_store("a", None));
-    start_launch(&mut a, 0);
+    let token = token_of(&start_launch(&mut a, 0));
     a.update_settled(AppEvent::Key(KeyEvent::new(
         KeyCode::Esc,
         KeyModifiers::NONE,
@@ -810,7 +813,8 @@ fn closing_the_board_while_the_read_waits_drops_the_launch_with_a_notice() {
         "{notice}"
     );
     // A late read finds nobody waiting.
-    loaded(&mut a, task_store("a", None));
+    let late = TasksReply::Loaded(task_store("a", None));
+    a.update(answer(token, PaneId::FIRST, late));
     assert_eq!(a.tab_count(), 1);
 }
 
@@ -1413,7 +1417,7 @@ fn a_pending_read_times_out_after_an_unrelated_save_ended_the_wait() {
         store: task_store("a", None),
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved));
+    a.update(answer(own(&a), PaneId::FIRST, saved));
     assert!(
         a.launch_waiting(),
         "the read is still awaited, so the timer runs"
@@ -1600,4 +1604,258 @@ fn a_chat_without_a_loadout_shows_the_menu_and_no_cap() {
     for family in ["read", "write", "exec", "search"] {
         assert!(on.contains(&family.to_owned()), "{family}: {on:?}");
     }
+}
+
+// ---- P4d: the Early question carries the whole Choice ----
+
+/// `a`, the keys in `presses`, Enter on a task that waits: the Early question
+/// is open and nothing is read yet.
+fn ask_early(a: &mut App, presses: &[char]) {
+    a.update_settled(key('a'));
+    for c in presses {
+        a.update_settled(key(*c));
+    }
+    let effects = a.update_settled(enter_key());
+    assert!(loads(&effects).is_empty(), "the question comes first");
+    assert!(
+        picker_line(a).contains("#1 waits on #2"),
+        "{}",
+        picker_line(a)
+    );
+}
+
+// `p` to none, Enter, `y`: the chat opens with no loadout and the task keeps
+// its own. Rebuilding the choice at the `y` would launch it with the loadout.
+#[test]
+fn the_early_question_carries_p_none_to_the_launch() {
+    let mut a = blocked_with(Saved::Ref(read_only()));
+    ask_early(&mut a, &['p']);
+    let effects = a.update_settled(key('y'));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+    loaded(&mut a, edited(Saved::Ref(read_only())));
+    let pane = a.focused();
+    assert_eq!(chat(&a, pane).loadout(), None);
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    assert_eq!(sent.tasks[0].launches[0].loadout, None);
+    assert_eq!(sent.tasks[0].loadout, Some(Saved::Ref(read_only())));
+}
+
+// Row 1 (a terminal agent), Enter, `y`: a terminal opens, not a chat.
+#[test]
+fn the_early_question_carries_the_terminal_row_to_the_launch() {
+    let mut a = blocked_with(Saved::Ref(read_only()));
+    ask_early(&mut a, &['j']);
+    let effects = a.update_settled(key('y'));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+    let effects = loaded(&mut a, edited(Saved::Ref(read_only())));
+    let [(_, spec)] = super::tasks::spawns(&effects)
+        .try_into()
+        .expect("a terminal");
+    assert_eq!(spec.program, PathBuf::from("claude"));
+    assert!(!opens_a_chat(&effects), "no chat folder probe: {effects:?}");
+    assert_eq!(a.tab_count(), 2);
+}
+
+// The file changes after the picker and before the `y`: the board reloads it,
+// and the launch is still refused because what the picker showed is stale.
+// A choice rebuilt at the `y` would take the reloaded loadout as shown.
+#[test]
+fn the_early_question_keeps_what_the_picker_showed() {
+    let wide = Saved::Ref(caps(json!({"families": ["read", "search", "write"]})));
+    let mut a = blocked_with(wide);
+    ask_early(&mut a, &[]);
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(edited(Saved::Ref(read_only()))),
+    ));
+    let effects = a.update_settled(key('y'));
+    assert_eq!(loads(&effects).len(), 1, "{effects:?}");
+    loaded(&mut a, edited(Saved::Ref(read_only())));
+    assert_eq!(a.tab_count(), 1, "nothing opens");
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("task #1 changed; reopen the picker")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// ---- P4d: a reply belongs to the board that asked ----
+
+fn esc_key() -> AppEvent {
+    AppEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+}
+
+// Board 1 closes with a save in flight; board 2 opens and waits to launch
+// once its worktree is recorded. The late answer of board 1 neither takes
+// that wait nor replaces the tasks board 2 shows.
+#[test]
+fn a_late_save_of_an_older_board_leaves_the_next_board_alone() {
+    use crate::core::tasks::launch::{TaskGitCmd, TaskGitReply};
+    let mut a = found(launchable_with(store(&["a", "b"])), &["claude"]);
+    a.update_settled(esc_key());
+    let seq = token_of(&super::press(&mut a, "B"));
+    a.update(answer(
+        seq,
+        PaneId::FIRST,
+        TasksReply::Loaded(store(&["a", "b"])),
+    ));
+    let mut a = found(a, &["claude"]);
+    a.update_settled(key('a'));
+    a.update_settled(enter_key());
+    let effects = a.update_settled(key('y'));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::TaskGit(TaskGitCmd::Add { seq: s, .. }) if *s == seq)),
+        "{effects:?}"
+    );
+    let added = TaskGitReply::Added {
+        seq,
+        id: TaskId(1),
+        branch: "task/1-a".to_owned(),
+        path: TREE.to_owned(),
+        base: "main".to_owned(),
+        start: "abc".to_owned(),
+    };
+    let mut recorded = the_save(&a.update(AppEvent::TaskGit(added)));
+    // The save of board 1 answers now: it carries board 1's number.
+    let mut old = store(&["old", "b"]);
+    old.rev = 9;
+    let late = TasksReply::Saved {
+        store: old,
+        gitignore: None,
+    };
+    a.update(answer(1, PaneId::FIRST, late));
+    let titles = |a: &App| -> Vec<String> {
+        let tasks = a.board().and_then(|b| b.store()).map(|s| s.tasks.clone());
+        tasks
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.title)
+            .collect()
+    };
+    assert_eq!(titles(&a), ["a", "b"], "the late answer replaced the tasks");
+    assert_eq!(a.tab_count(), 1);
+    // Board 2's own answer still launches what it waited for.
+    recorded.rev += 1;
+    let own = TasksReply::Saved {
+        store: recorded,
+        gitignore: None,
+    };
+    a.update(answer(seq, PaneId::FIRST, own));
+    assert_eq!(a.tab_count(), 2, "{:?}", a.notice());
+}
+
+// ---- P4d: context files are not applied until P5, and it says so ----
+
+const CONTEXT_LINE: &str = "#1: this loadout's context files are not applied yet";
+
+fn with_context() -> LoadoutRef {
+    caps(json!({"families": ["read"], "context": ["a.md", "b.md"]}))
+}
+
+// A chat launched with a loadout that names context files says once that they
+// are not applied; one without any says nothing of the kind.
+#[test]
+fn a_chat_launch_says_context_files_are_not_applied_yet() {
+    let mut a = board(task_store("a", Some(Saved::Ref(with_context()))));
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 2);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert_eq!(notice.matches(CONTEXT_LINE).count(), 1, "{notice}");
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    assert_eq!(a.tab_count(), 2);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(!notice.contains("context"), "{notice}");
+    // A terminal agent takes no loadout, so no context either.
+    let mut a = board(task_store("a", Some(Saved::Ref(with_context()))));
+    start_launch(&mut a, 1);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(!notice.contains("not applied yet"), "{notice}");
+}
+
+// `p: none` launches no loadout, so there is nothing to say about its context.
+#[test]
+fn a_chat_launched_with_p_none_says_nothing_of_context() {
+    let mut a = board(task_store("a", Some(Saved::Ref(with_context()))));
+    a.update_settled(key('a'));
+    a.update_settled(key('p'));
+    launch_row(&mut a, &[]);
+    assert_eq!(a.tab_count(), 2);
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(!notice.contains("context files"), "{notice}");
+}
+
+// The `l` view has a row for the context files, off and not applied yet.
+#[test]
+fn the_view_has_a_context_row_that_is_not_applied_yet() {
+    let mut a = tools_app();
+    hold(&mut a, with_context());
+    let lines = a.loadout_view_lines(id2());
+    let row = lines.iter().find(|l| l.starts_with("context"));
+    let row = row.expect("a context row");
+    let cells: Vec<&str> = row.split_whitespace().collect();
+    assert_eq!(cells[..3], ["context", "-", "2"], "{row}");
+    assert!(
+        row.contains("files") && row.ends_with("not applied yet"),
+        "{row}"
+    );
+    hold(
+        &mut a,
+        caps(json!({"families": ["read"], "context": ["a.md"]})),
+    );
+    let lines = a.loadout_view_lines(id2());
+    let row = lines.iter().find(|l| l.starts_with("context"));
+    assert!(row.is_some_and(|r| r.contains("1 file ")), "{row:?}");
+    hold(&mut a, read_only());
+    let lines = a.loadout_view_lines(id2());
+    assert!(!lines.iter().any(|l| l.starts_with("context")), "{lines:?}");
+}
+
+// ---- P4d: the tiles ask for the user's servers once per folder ----
+
+use crate::app::loadout::MCP_ASKED;
+
+/// The question the tiles asked for the user's servers while drawing.
+fn asked_by_the_tiles(a: &App) -> (usize, usize) {
+    MCP_ASKED.with(|n| n.set(0));
+    let chats = a
+        .board_tiles()
+        .iter()
+        .filter(|t| t.loadout.is_some())
+        .count();
+    (chats, MCP_ASKED.with(std::cell::Cell::get))
+}
+
+// Two chats of the same folder: two chips, one question. The tiles of two
+// folders ask twice.
+#[test]
+fn board_tiles_resolve_the_servers_once_per_folder() {
+    let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
+    choose_chat(&mut a);
+    let first = a.focused();
+    let mut sent = the_save(&probed(&mut a, first, Verdict::Concrete));
+    sent.rev += 1;
+    let saved = TasksReply::Saved {
+        store: sent.clone(),
+        gitignore: None,
+    };
+    a.update(reply(PaneId::FIRST, saved));
+    // The landing closed the board: it opens again over the same file.
+    let seq = token_of(&super::press(&mut a, "B"));
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(sent)));
+    let mut a = found(a, &["claude"]);
+    at(&mut a, 50_000, key('a'));
+    at(&mut a, 51_000, enter_key());
+    at(&mut a, 52_000, key('y'));
+    let second = a.focused();
+    assert_ne!(first, second);
+    probed(&mut a, second, Verdict::Concrete);
+    assert_eq!(asked_by_the_tiles(&a), (2, 1));
+    // Another folder is another question.
+    let other = std::path::PathBuf::from("/launch-task-2-b");
+    a.apply_folder(second, other);
+    assert_eq!(asked_by_the_tiles(&a), (2, 2));
 }

@@ -162,6 +162,20 @@ impl App {
             .map(|(id, _)| *id)
     }
 
+    /// The line that says a loadout's context files are not applied yet (P5).
+    fn context_notice(&self, id: TaskId, loadout: Option<&LoadoutRef>) -> Option<String> {
+        let files = match loadout? {
+            LoadoutRef::Inline(l) => l.context.len(),
+            LoadoutRef::Named(name) => self.kit(name).map_or(0, |l| l.context.len()),
+        };
+        (files > 0).then(|| {
+            format!(
+                "tasks: #{}: this loadout's context files are not applied yet",
+                id.0
+            )
+        })
+    }
+
     /// The first pane of `id` that is still open.
     pub(super) fn live_pane(&self, id: TaskId) -> Option<PaneId> {
         let links = self.task_links.get(&id)?;
@@ -443,7 +457,12 @@ impl App {
             chat.set_loadout(loadout.clone());
         }
         let link = match program {
-            None => Link::Chat(pane),
+            None => {
+                if let Some(line) = self.context_notice(id, loadout.as_ref()) {
+                    self.notice = Some(line);
+                }
+                Link::Chat(pane)
+            }
             Some(program) => {
                 let tree = store.tasks.iter().find(|t| t.id == id);
                 self.notice = Some(launch_notice(
