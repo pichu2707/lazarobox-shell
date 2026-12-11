@@ -16,7 +16,7 @@ const KEYS: [&str; 4] = ["families", "connectors", "context", "note"];
 const TOLERATED: [&str; 2] = ["engine", "model"];
 /// Names a task may not give a loadout: they stand for "no loadout" and "the
 /// task's own" in the picker.
-const RESERVED: [&str; 2] = ["none", "saved"];
+pub(crate) const RESERVED: [&str; 2] = ["none", "saved"];
 /// The longest name of a named loadout, in characters.
 const NAME_MAX: usize = 32;
 
@@ -108,7 +108,7 @@ fn strings(value: &Value, max: usize, keep: fn(&str) -> bool) -> Option<Vec<Stri
 
 /// A name of a named loadout: 1 to [`NAME_MAX`] of `[a-z0-9_-]`, starting
 /// with a letter or a digit, and not a [`RESERVED`] one.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
     (1..=NAME_MAX).contains(&name.chars().count())
         && name.chars().all(ok)

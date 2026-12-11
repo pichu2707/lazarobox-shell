@@ -5,13 +5,16 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use super::loadout::Loadout;
 use super::marks::GlyphMode;
 use super::tools::glob::Glob;
 use super::tools::registry::{Family, FamilySet};
 use super::{CATALOG, CacheOptions, KeepAlive, Kind, ServerPorts};
 use crate::core::config::note_unknown_keys;
 
+mod kits;
 mod usage;
+pub use kits::AgentKit;
 pub use usage::UsageConfig;
 
 /// The fixed set of AI tasks, in display order.
@@ -551,6 +554,7 @@ pub struct AiConfig {
     compaction: CompactionMode,
     toggles: [bool; 7],
     mcp_servers: Vec<McpServer>,
+    agent_kits: Vec<AgentKit>,
     servers: ServerPorts,
     managed: Option<ManagedServer>,
     managed_options: ManagedOptions,
@@ -671,6 +675,7 @@ impl Default for AiConfig {
             compaction: CompactionMode::Auto,
             toggles: ToolToggle::ALL.map(ToolToggle::default_on),
             mcp_servers: Vec::new(),
+            agent_kits: Vec::new(),
             servers: ServerPorts::default(),
             managed: None,
             managed_options: ManagedOptions::default(),
@@ -813,6 +818,24 @@ impl AiConfig {
     /// order. Read once at startup; the menu never writes them.
     pub fn mcp_servers(&self) -> &[McpServer] {
         &self.mcp_servers
+    }
+
+    /// The named loadouts of `[[ai.agent_kits]]`, in file order. Read from the
+    /// user's file only.
+    pub fn agent_kits(&self) -> &[AgentKit] {
+        &self.agent_kits
+    }
+
+    /// Replaces the kits (tests).
+    #[cfg(test)]
+    pub fn set_kits(&mut self, kits: Vec<AgentKit>) {
+        self.agent_kits = kits;
+    }
+
+    /// The loadout of the kit called `name`.
+    pub fn kit(&self, name: &str) -> Option<&Loadout> {
+        let kit = self.agent_kits.iter().find(|k| k.name == name);
+        kit.map(|k| &k.loadout)
     }
 
     /// The loopback port of each server engine (`[ai.servers.<id>] port`).
@@ -1183,6 +1206,11 @@ pub fn read_with_port_env(
     config.compaction = read_compaction(table, problems);
     config.toggles = read_toggles(table, problems);
     config.mcp_servers = read_mcp_servers(table, problems);
+    config.agent_kits = table
+        .get("ai")
+        .and_then(Value::as_table)
+        .map(|ai| kits::read(ai, problems))
+        .unwrap_or_default();
     (
         config.servers,
         config.managed,
@@ -1833,6 +1861,7 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
             "servers",
             "memory",
             "orchestrator",
+            "agent_kits",
         ],
         problems,
     );

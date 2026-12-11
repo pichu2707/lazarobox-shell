@@ -43,10 +43,10 @@ impl McpCache {
 }
 
 impl App {
-    /// The named loadout `name` of the user config. `[[ai.agent_kits]]` is
-    /// read in P6; until then no name resolves.
-    pub(super) fn kit(&self, _name: &str) -> Option<Loadout> {
-        None
+    /// The named loadout `name` of the user config: `[[ai.agent_kits]]` is
+    /// the only place one is defined.
+    pub(super) fn kit(&self, name: &str) -> Option<Loadout> {
+        self.ai.kit(name).cloned()
     }
 
     /// The loadout chat `id` holds, resolved now. A named one that is not in
@@ -163,8 +163,20 @@ impl App {
         id: TaskId,
         choice: Choice,
     ) -> Result<Option<LoadoutRef>, String> {
-        if choice.kit == Kit::NoneChosen {
-            return Ok(None);
+        match choice.kit {
+            Kit::NoneChosen => return Ok(None),
+            // A kit picked in the picker: the one shown, or nothing.
+            Kit::Named(n) => {
+                let Some(kit) = self.ai.agent_kits().get(n) else {
+                    return Err(format!(
+                        "tasks: #{}: the loadout picked is not in your config any more; reopen the picker",
+                        id.0
+                    ));
+                };
+                return connectors_refusal(id, Some(&kit.name), &kit.loadout)
+                    .map_or_else(|| Ok(Some(LoadoutRef::Named(kit.name.clone()))), Err);
+            }
+            Kit::Default | Kit::Saved => {}
         }
         let saved = store.tasks.iter().find(|t| t.id == id);
         // What the picker showed is what the launch takes: a loadout that
@@ -178,17 +190,32 @@ impl App {
                 "tasks: #{}'s loadout cannot be read; fix it in .lzr/tasks.json, no agent opened",
                 id.0
             )),
-            Some(Saved::Ref(LoadoutRef::Named(name))) if self.kit(name).is_none() => Err(format!(
-                "tasks: #{} names loadout {name}, which is not in your config; no agent opened",
-                id.0
-            )),
-            // No connector filter exists yet (P3): a loadout that names
-            // connectors would start every server, so it does not launch.
-            Some(Saved::Ref(LoadoutRef::Inline(l))) if l.connectors.is_some() => Err(format!(
-                "tasks: #{}'s loadout names connectors, which are not applied yet; no agent opened",
-                id.0
-            )),
-            Some(Saved::Ref(loadout)) => Ok(Some(loadout.clone())),
+            Some(Saved::Ref(LoadoutRef::Named(name))) => match self.kit(name) {
+                None => Err(format!(
+                    "tasks: #{} names loadout {name}, which is not in your config; add it to \
+                     [[ai.agent_kits]] or pick p: none or another with a; no agent opened",
+                    id.0
+                )),
+                Some(kit) => match connectors_refusal(id, Some(name), &kit) {
+                    Some(line) => Err(line),
+                    None => Ok(Some(LoadoutRef::Named(name.clone()))),
+                },
+            },
+            Some(Saved::Ref(LoadoutRef::Inline(l))) => match connectors_refusal(id, None, l) {
+                Some(line) => Err(line),
+                None => Ok(Some(LoadoutRef::Inline(l.clone()))),
+            },
         }
     }
+}
+
+/// Why `loadout` of task `id` cannot launch yet: no connector filter exists
+/// (P3), so a loadout that names connectors would start every server.
+fn connectors_refusal(id: TaskId, name: Option<&str>, loadout: &Loadout) -> Option<String> {
+    loadout.connectors.as_ref()?;
+    let whose = name.map_or_else(|| "loadout".to_owned(), |n| format!("loadout {n}"));
+    Some(format!(
+        "tasks: #{}'s {whose} names connectors, which are not applied yet; no agent opened",
+        id.0
+    ))
 }

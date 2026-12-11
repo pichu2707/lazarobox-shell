@@ -76,10 +76,10 @@ Every slice ends with: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
 
 ## P6: Named loadouts and save as (PR 4)
 
-- [ ] 6.1 RED `src/core/ai/config.rs` (spec scenarios): `kits_default_none`, `kit_entry_parsed`, `kit_invalid_skipped_notice_exact`, `kit_duplicate_name`, `kit_reserved_names_none_saved`, `kit_note_bool_parsed`, `kit_note_not_bool_notice`, `kit_unknown_key_reported`, `repo_cannot_define_kit`.
-- [ ] 6.2 GREEN: `[[ai.agent_kits]]` read from the user file only (TOML to `serde_json::Value` to the same parser as the JSON codec); `App::agent_kits()`.
-- [ ] 6.3 RED app: `missing_named_loadout_refuses_launch_notice_names_fix`, `fix_by_picking_none`, `removed_from_config_refuses_next_turn`, `repo_file_not_read`.
-- [ ] 6.4 GREEN: resolve names at launch and per turn; picker lists kits.
+- [x] 6.1 RED `src/core/ai/config.rs` (spec scenarios): `kits_default_none`, `kit_entry_parsed`, `kit_invalid_skipped_notice_exact`, `kit_duplicate_name`, `kit_reserved_names_none_saved`, `kit_note_bool_parsed`, `kit_note_not_bool_notice`, `kit_unknown_key_reported`, `repo_cannot_define_kit`.
+- [x] 6.2 GREEN: `[[ai.agent_kits]]` read from the user file only (TOML to `serde_json::Value` to the same parser as the JSON codec); `App::agent_kits()`.
+- [x] 6.3 RED app: `missing_named_loadout_refuses_launch_notice_names_fix`, `fix_by_picking_none`, `removed_from_config_refuses_next_turn`, `repo_file_not_read`.
+- [x] 6.4 GREEN: resolve names at launch and per turn; picker lists kits.
 - [ ] 6.5 RED `src/core/config_append/kit.rs`: `append_keeps_every_other_byte`, `reparse_kits_grew_by_one`, `bak_written`, `duplicate_name_refused`. GREEN: pure append + runtime append (precedent: `google-connect`).
 - [ ] 6.6 RED app: `s_on_inline_choice_opens_name_field`, `y_confirms_then_appends`, `declined_noop`. GREEN: picker `s` name field.
 - [ ] 6.7 Docs: README x2 (`[[ai.agent_kits]]` incl. `note`, save as), CHANGELOG; older builds report `unknown key: ai.agent_kits`.

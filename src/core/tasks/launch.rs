@@ -15,10 +15,13 @@ use super::{
     slug,
 };
 use crate::core::{
-    ai::loadout::{
-        LoadoutRef, Saved,
-        parse::encode,
-        view::{NOT_APPLIED, summary},
+    ai::{
+        config::AgentKit,
+        loadout::{
+            LoadoutRef, Saved,
+            parse::encode,
+            view::{NOT_APPLIED, summary},
+        },
     },
     layout::PaneId,
     pane::PaneSize,
@@ -388,6 +391,8 @@ pub enum Kit {
     Saved,
     /// No loadout, chosen with `p`: the full menu, whatever the task holds.
     NoneChosen,
+    /// The kit at this place of `[[ai.agent_kits]]`, chosen with `p`.
+    Named(usize),
 }
 
 /// What the picker has chosen: the row, the loadout and a fingerprint of the
@@ -420,13 +425,25 @@ impl Choice {
         }
     }
 
-    /// The choice after `p`: none, then saved, and so on. A task with no
-    /// loadout has nothing to pick.
-    pub fn cycled(self, has_saved: bool) -> Choice {
-        let kit = match self.kit {
-            _ if !has_saved => self.kit,
-            Kit::Default | Kit::Saved => Kit::NoneChosen,
-            Kit::NoneChosen => Kit::Saved,
+    /// The choice after `p`, round a ring: the task's own loadout (when it
+    /// holds one), none, then each of the `kits` of the config. A task with
+    /// nothing saved and no kit has nothing to pick. A kit that is not there
+    /// any more goes on to the start of the ring.
+    pub fn cycled(self, has_saved: bool, kits: usize) -> Choice {
+        let first = usize::from(has_saved);
+        let len = first + 1 + kits;
+        let at = match self.kit {
+            Kit::Default | Kit::Saved => 0,
+            Kit::NoneChosen => first,
+            Kit::Named(n) if n < kits => first + 1 + n,
+            Kit::Named(_) => len - 1,
+        };
+        let kit = match (at + 1) % len {
+            _ if len == 1 => self.kit,
+            0 if has_saved => Kit::Saved,
+            0 => Kit::Default,
+            n if n == first => Kit::NoneChosen,
+            n => Kit::Named(n - first - 1),
         };
         Choice { kit, ..self }
     }
@@ -443,7 +460,7 @@ pub struct Segment {
 /// The part of the picker line that tells the loadout: `p: saved · read, search`
 /// while the chat is highlighted, the not-applied notice on a terminal agent
 /// of a task with a loadout, nothing otherwise.
-pub fn pick_segment(task: Option<&Task>, choice: Choice) -> Segment {
+pub fn pick_segment(task: Option<&Task>, choice: Choice, kits: &[AgentKit]) -> Segment {
     let saved = task.and_then(|t| t.loadout.as_ref());
     let one = |full: String, min: &str| Segment {
         full,
@@ -454,6 +471,13 @@ pub fn pick_segment(task: Option<&Task>, choice: Choice) -> Segment {
     }
     match (choice.kit, saved) {
         (Kit::NoneChosen, _) => one("p: none (full menu)".to_owned(), "p:none"),
+        (Kit::Named(n), _) => match kits.get(n) {
+            Some(kit) => one(
+                format!("p: {} \u{b7} {}", kit.name, summary(&kit.loadout)),
+                "p:kit",
+            ),
+            None => one("p: kit \u{2717}".to_owned(), "p:kit"),
+        },
         // Nothing saved, nothing chosen: the plain menu, said shortly.
         (Kit::Default | Kit::Saved, None) => one("p: none".to_owned(), "p:none"),
         (_, Some(Saved::Ref(LoadoutRef::Inline(l)))) => {
@@ -592,6 +616,7 @@ pub fn beside(cwd: &Path, id: TaskId, path: &Path) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ai::loadout::Loadout;
 
     #[test]
     fn branch_name_task_id_slug() {
@@ -784,20 +809,87 @@ mod tests {
         let task = inline();
         let first = Choice::first(Some(&task));
         assert_eq!(first.kit, Kit::Default);
-        let none = first.cycled(true);
+        let none = first.cycled(true, 0);
         assert_eq!(none.kit, Kit::NoneChosen);
-        let saved = none.cycled(true);
+        let saved = none.cycled(true, 0);
         assert_eq!(saved.kit, Kit::Saved);
-        assert_eq!(saved.cycled(true).kit, Kit::NoneChosen);
+        assert_eq!(saved.cycled(true, 0).kit, Kit::NoneChosen);
         // A task with nothing saved has nothing to pick: only an explicit
         // choice skips a loadout.
         let bare = Choice::first(None);
         assert_eq!(
-            (bare.kit, bare.cycled(false).kit),
+            (bare.kit, bare.cycled(false, 0).kit),
             (Kit::Default, Kit::Default)
         );
         // The row does not move.
-        assert_eq!(ch(2, Kit::Saved).cycled(true).at, 2);
+        assert_eq!(ch(2, Kit::Saved).cycled(true, 0).at, 2);
+    }
+
+    fn kits(names: &[&str]) -> Vec<AgentKit> {
+        let make = |name: &&str| AgentKit {
+            name: (*name).to_owned(),
+            loadout: Loadout {
+                families: crate::core::ai::loadout::family("read"),
+                ..Loadout::default()
+            },
+        };
+        names.iter().map(make).collect()
+    }
+
+    fn walk(mut choice: Choice, has_saved: bool, kits: usize, steps: usize) -> Vec<Kit> {
+        let mut seen = Vec::new();
+        for _ in 0..steps {
+            choice = choice.cycled(has_saved, kits);
+            seen.push(choice.kit);
+        }
+        seen
+    }
+
+    // Spec (P6): `p` goes through none, the task's own loadout and then each
+    // kit of the config, in file order, and round again.
+    #[test]
+    fn p_walks_the_kits_of_the_config() {
+        let ring = walk(Choice::first(Some(&inline())), true, 2, 5);
+        assert_eq!(
+            ring,
+            [
+                Kit::NoneChosen,
+                Kit::Named(0),
+                Kit::Named(1),
+                Kit::Saved,
+                Kit::NoneChosen
+            ]
+        );
+        // A task with nothing saved has its plain menu, then the kits.
+        let ring = walk(Choice::first(None), false, 2, 4);
+        assert_eq!(
+            ring,
+            [Kit::Named(0), Kit::Named(1), Kit::Default, Kit::Named(0)]
+        );
+        // The row stays.
+        assert_eq!(ch(2, Kit::Default).cycled(false, 1).at, 2);
+    }
+
+    #[test]
+    fn a_kit_that_is_gone_goes_back_to_the_start_of_the_ring() {
+        assert_eq!(ch(0, Kit::Named(3)).cycled(true, 2).kit, Kit::Saved);
+        assert_eq!(ch(0, Kit::Named(3)).cycled(false, 2).kit, Kit::Default);
+    }
+
+    #[test]
+    fn the_segment_of_a_kit_names_it_and_its_caps() {
+        let all = kits(&["reviewer", "other"]);
+        let seg = pick_segment(Some(&task_with(None)), ch(0, Kit::Named(0)), &all);
+        assert_eq!(seg.full, "p: reviewer \u{b7} read");
+        assert_eq!(seg.min, "p:kit");
+        let seg = pick_segment(Some(&inline()), ch(0, Kit::Named(1)), &all);
+        assert_eq!(seg.full, "p: other \u{b7} read");
+        // A kit that is not there says so, and shows a cross.
+        let seg = pick_segment(Some(&inline()), ch(0, Kit::Named(7)), &all);
+        assert_eq!(seg.full, "p: kit \u{2717}");
+        // A terminal row is not narrowed whatever was picked.
+        let seg = pick_segment(Some(&inline()), ch(1, Kit::Named(0)), &all);
+        assert_eq!(seg.full, NOT_APPLIED);
     }
 
     // Review W2: the fingerprint tells a changed loadout from the same one.
@@ -827,28 +919,28 @@ mod tests {
     #[test]
     fn segment_text_ro_connector_files() {
         let saved = ch(0, Kit::Saved);
-        let seg = pick_segment(Some(&inline()), saved);
+        let seg = pick_segment(Some(&inline()), saved, &[]);
         assert_eq!(seg.full, "p: saved \u{b7} read, search \u{b7} 1 connector");
         assert_eq!(seg.min, "p:saved");
-        let none = pick_segment(Some(&inline()), ch(0, Kit::NoneChosen));
+        let none = pick_segment(Some(&inline()), ch(0, Kit::NoneChosen), &[]);
         assert_eq!(none.full, "p: none (full menu)");
         assert_eq!(none.min, "p:none");
-        let bare = pick_segment(Some(&task_with(None)), ch(0, Kit::Default));
+        let bare = pick_segment(Some(&task_with(None)), ch(0, Kit::Default), &[]);
         assert_eq!(bare.full, "p: none");
         let named = task_with(Some(serde_json::json!("reviewer")));
         assert_eq!(
-            pick_segment(Some(&named), saved).full,
+            pick_segment(Some(&named), saved, &[]).full,
             "p: saved \u{b7} reviewer"
         );
         // Opening the picker on a task with a loadout shows it.
-        let opened = pick_segment(Some(&inline()), ch(0, Kit::Default));
+        let opened = pick_segment(Some(&inline()), ch(0, Kit::Default), &[]);
         assert!(opened.full.starts_with("p: saved"), "{opened:?}");
     }
 
     #[test]
     fn missing_or_unreadable_shows_x() {
         let bad = task_with(Some(serde_json::json!({"family": ["read"]})));
-        let seg = pick_segment(Some(&bad), ch(0, Kit::Saved));
+        let seg = pick_segment(Some(&bad), ch(0, Kit::Saved), &[]);
         assert_eq!(seg.full, "p: saved \u{2717}");
         assert_eq!(seg.min, "p:saved");
     }
@@ -857,13 +949,13 @@ mod tests {
     // with a loadout, and not for one without.
     #[test]
     fn terminal_row_says_not_applied_only_with_a_loadout() {
-        let seg = pick_segment(Some(&inline()), ch(1, Kit::Default));
+        let seg = pick_segment(Some(&inline()), ch(1, Kit::Default), &[]);
         assert_eq!(seg.full, crate::core::ai::loadout::view::NOT_APPLIED);
         assert_eq!(seg.min, "n/a");
-        let none = pick_segment(Some(&task_with(None)), ch(1, Kit::Default));
+        let none = pick_segment(Some(&task_with(None)), ch(1, Kit::Default), &[]);
         assert_eq!(none, Segment::default());
         // A task with a loadout says it even when `none` is chosen.
-        let chosen = pick_segment(Some(&inline()), ch(1, Kit::NoneChosen));
+        let chosen = pick_segment(Some(&inline()), ch(1, Kit::NoneChosen), &[]);
         assert_eq!(chosen.full, crate::core::ai::loadout::view::NOT_APPLIED);
     }
 
@@ -873,7 +965,7 @@ mod tests {
     fn segment_cut_order_keeps_p() {
         let found = ["claude".to_owned()];
         let saved = ch(0, Kit::Saved);
-        let seg = pick_segment(Some(&inline()), saved);
+        let seg = pick_segment(Some(&inline()), saved, &[]);
         let wide = pick_line(TaskId(1), saved, &found, 120, &seg);
         assert!(wide.ends_with(&seg.full), "{wide}");
         for width in [80, 60, 40, 30] {
@@ -889,7 +981,7 @@ mod tests {
         assert!(narrow.ends_with('\u{2026}'), "{narrow}");
         // On a terminal row the notice survives, cut when it must be.
         let row = ch(1, Kit::Default);
-        let seg = pick_segment(Some(&inline()), row);
+        let seg = pick_segment(Some(&inline()), row, &[]);
         let line = pick_line(TaskId(1), row, &found, 80, &seg);
         assert!(line.contains("loadout not applied"), "{line}");
         assert!(line.chars().count() <= 80);
@@ -905,7 +997,7 @@ mod tests {
             for kit in [Kit::Default, Kit::Saved, Kit::NoneChosen] {
                 for width in 10..=80 {
                     let choice = ch(0, kit);
-                    let seg = pick_segment(Some(task), choice);
+                    let seg = pick_segment(Some(task), choice, &[]);
                     let line = pick_line(TaskId(123), choice, &found, width, &seg);
                     let saved_shown = line.contains("p:saved") || line.contains("p: saved");
                     let none_shown = line.contains("p:none") || line.contains("p: none");
@@ -928,7 +1020,7 @@ mod tests {
         for at_row in 1..5 {
             for width in 10..=80 {
                 let choice = ch(at_row, Kit::Default);
-                let seg = pick_segment(Some(&task), choice);
+                let seg = pick_segment(Some(&task), choice, &[]);
                 let line = pick_line(TaskId(123), choice, &found, width, &seg);
                 assert!(
                     line.contains("n/a") || line.contains("loadout"),
