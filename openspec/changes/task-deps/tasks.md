@@ -86,8 +86,10 @@ D3 went past 400 production lines (about 440), so it is split: D3a is 3.1-3.4 (t
 
 ## D5: Stacked branches (PR 5, after D4)
 
-- [ ] 5.1 RED `launch.rs`/`task_git.rs`: `add_from_task_branch_records_base_and_stacked_on`, `from_non_task_refused`, `from_bad_refname_refused`, `from_missing_branch_refused`, `start_is_from_tip`.
-- [ ] 5.2 RED `cleanup.rs`: `base_ok_accepts_stacked`, `dependents_refuse_cleanup`. RED `merge.rs`: `parse_gh_other_base_not_merged`, `found_for_uses_derived_base`.
-- [ ] 5.3 RED app: `f_offered_only_one_open_blocker_with_branch`, `squash_notice_for_stacked_dependents`.
-- [ ] 5.4 GREEN `Add.from`, `Clean.stacked`, `Reason::Dependents`, `parse_gh(json, base)`, notice, `f` in the Start prompt.
-- [ ] 5.5 Docs. Live check: stack two tasks on a throwaway repo.
+- [x] 5.1 RED `launch.rs`/`task_git.rs`: `add_from_task_branch_records_base_and_stacked_on`, `from_non_task_refused`, `from_bad_refname_refused`, `from_missing_branch_refused`, `start_is_from_tip`.
+- [x] 5.2 RED `cleanup.rs`: `base_ok_accepts_stacked`, `dependents_refuse_cleanup`. RED `merge.rs`: `parse_gh_other_base_not_merged`, `found_for_uses_derived_base`.
+- [x] 5.3 RED app: `f_offered_only_one_open_blocker_with_branch`, `squash_notice_for_stacked_dependents`.
+- [x] 5.4 GREEN `Add.from`, `Clean.stacked`, `Reason::Dependents`, `parse_gh(json, base)`, notice, `f` in the Start prompt.
+- [x] 5.5 Docs. Live check: stack two tasks on a throwaway repo.
+
+D5 is one PR (about 230 production lines). Deviations from the design, all small: `f` is a second creating key in the Start prompt (the spec's off-by-default toggle was replaced, spec text updated); `Clean` carries both `stacked` and `dependents` (a list of ids, so the notice can name them) and `Reason::Dependents(Vec<TaskId>)` is no longer `Copy`; the merge check answers `Found::Elsewhere(base)` so the notice can name the base it checked, and with no readable base it answers `Unread` even when `gh` is there; the facts reader is unchanged (it reads `start..tip` and never uses the recorded base unless `start` is missing, where it already requires a valid ref).

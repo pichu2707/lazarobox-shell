@@ -5,7 +5,7 @@ Slice D5 (opt-in stacked worktrees, last in the chain). Tags: `[D5 · kind]` for
 ## ADDED Requirements
 
 ### Requirement: Stacked worktree creation is opt-in (D5)
-When a task has a blocker that has a recorded branch, the creation confirmation (see Disk warning before creating) MUST offer, off by default, to base the new worktree on that blocker's branch instead of the repo base; with several such blockers the user picks one. Without the choice, creation MUST be exactly as today. With it, creation MUST run `git worktree add -b task/<id>-<slug> <path> <blocker-branch>` with the same sibling path and slug rules, and the task MUST record that branch as its `base`. The offer MUST be made on every creation and MUST NOT be remembered or add a config key. It MUST NOT be offered when no blocker has a branch. A blocker branch that no longer exists MUST refuse creation with a fixed notice and change nothing. Choosing stacked MUST NOT run `git push`, `git fetch` or `git checkout`, and `y` remains the only key that creates.
+When a task has a blocker that has a recorded branch, the creation confirmation (see Disk warning before creating) MUST offer, as a second key `f` beside `y`, to base the new worktree on that blocker's branch instead of the repo base; `y` creates from the repo base as today, and with several such open blockers nothing is offered (owner design decision 14: one open blocker with a `task/` branch). Without the choice, creation MUST be exactly as today. With it, creation MUST run `git worktree add -b task/<id>-<slug> <path> <blocker-branch>` with the same sibling path and slug rules, and the task MUST record that branch as its `base`. The offer MUST be made on every creation and MUST NOT be remembered or add a config key. It MUST NOT be offered when no blocker has a branch. A blocker branch that no longer exists MUST refuse creation with a fixed notice and change nothing. Choosing stacked MUST NOT run `git push`, `git fetch` or `git checkout`, and only an unmodified `y` or `f` that is not a held key creates; any other key cancels.
 
 #### Scenario: Default is the repo base [D5 · auto, integration with tempdir repos]
 - GIVEN task 7 waiting on task 5 that has branch `task/5-api`
@@ -17,10 +17,10 @@ When a task has a blocker that has a recorded branch, the creation confirmation 
 - WHEN the creation is confirmed
 - THEN the new branch starts at `task/5-api`'s tip and 7 records `base` = `task/5-api`
 
-#### Scenario: Offer shown, off by default [D5 · auto, insta]
+#### Scenario: Offer shown, `y` keeps the default [D5 · auto, app test]
 - GIVEN the creation confirmation for 7
 - WHEN rendered
-- THEN it shows the stacked choice unselected next to the count and size
+- THEN it shows `y creates, f creates it from #5's branch` after the count and size, and `y` creates from the repo base
 
 #### Scenario: Not offered without a blocker branch [D5 · auto, app test]
 - GIVEN a task whose blockers have no branch, and a task with no blockers
@@ -28,9 +28,9 @@ When a task has a blocker that has a recorded branch, the creation confirmation 
 - THEN neither offers the stacked choice
 
 #### Scenario: Offered again every time [D5 · auto, app test]
-- GIVEN stacked chosen once for task 7
+- GIVEN `f` pressed once for task 7
 - WHEN task 8 with the same blocker is created
-- THEN the choice is unselected again
+- THEN `y` still creates from the repo base and `f` is offered again
 
 #### Scenario: Vanished blocker branch [D5 · auto, integration with tempdir repos]
 - GIVEN stacked chosen and the blocker branch deleted

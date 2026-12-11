@@ -59,7 +59,7 @@ fn open(titles: &[&str]) -> App {
     a
 }
 
-fn selected(a: &App) -> Option<TaskId> {
+pub(super) fn selected(a: &App) -> Option<TaskId> {
     let board = a.board()?;
     Some(board.tasks()[board.selected()?].id)
 }
@@ -567,7 +567,7 @@ pub(super) fn the_save(effects: &[Effect]) -> Store {
     all.remove(0)
 }
 
-fn prompt(a: &App) -> Option<String> {
+pub(super) fn prompt(a: &App) -> Option<String> {
     Some(a.board()?.prompt(80)?.0)
 }
 
@@ -882,7 +882,7 @@ fn open_trees() -> (App, Vec<Effect>) {
     (a, effects)
 }
 
-fn git_cmds(effects: &[Effect]) -> Vec<TaskGitCmd> {
+pub(super) fn git_cmds(effects: &[Effect]) -> Vec<TaskGitCmd> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -968,6 +968,7 @@ fn y_starts_the_creation_and_the_board_stays_live() {
         cwd: "/launch".to_owned(),
         id: TaskId(3),
         title: "c".to_owned(),
+        from: None,
     };
     assert_eq!(git_cmds(&effects), vec![want], "{effects:?}");
     assert_eq!(prompt(&a), None);
@@ -2766,14 +2767,14 @@ fn merge_store() -> Store {
     store
 }
 
-fn open_merge() -> (App, Vec<Effect>) {
+pub(super) fn open_merge() -> (App, Vec<Effect>) {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(merge_store())));
     (a, effects)
 }
 
-fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
+pub(super) fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
     let mut found = Vec::new();
     for cmd in git_cmds(effects) {
         if let TaskGitCmd::Merge { seq, probes, .. } = cmd {
@@ -2783,7 +2784,7 @@ fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
     found
 }
 
-fn merged_reply(seq: u64, found: Found) -> AppEvent {
+pub(super) fn merged_reply(seq: u64, found: Found) -> AppEvent {
     let found = vec![(TaskId(1), found)];
     AppEvent::TaskGit(TaskGitReply::Merged { seq, found })
 }
@@ -3055,7 +3056,7 @@ fn the_quiet_check_keeps_the_notice_on_screen() {
 use crate::core::tasks::cleanup::{Clean, Done, Reason, Verdict as Clearance};
 
 /// What the `.lzr` thread answers to a save, with the effects it causes.
-fn settled(a: &mut App, mut store: Store) -> Vec<Effect> {
+pub(super) fn settled(a: &mut App, mut store: Store) -> Vec<Effect> {
     store.rev += 1;
     let saved = TasksReply::Saved {
         store,
@@ -3066,7 +3067,7 @@ fn settled(a: &mut App, mut store: Store) -> Vec<Effect> {
 
 /// The cleanup commands: request, what, whether a pane is there, and whether
 /// it removes.
-fn cleanups(effects: &[Effect]) -> Vec<(u64, Clean, bool, bool)> {
+pub(super) fn cleanups(effects: &[Effect]) -> Vec<(u64, Clean, bool, bool)> {
     let mut found = Vec::new();
     for cmd in git_cmds(effects) {
         if let TaskGitCmd::Cleanup {
@@ -3083,7 +3084,7 @@ fn cleanups(effects: &[Effect]) -> Vec<(u64, Clean, bool, bool)> {
     found
 }
 
-fn cleaned(seq: u64, id: u32, verdict: Clearance, done: Option<Done>) -> AppEvent {
+pub(super) fn cleaned(seq: u64, id: u32, verdict: Clearance, done: Option<Done>) -> AppEvent {
     let id = TaskId(id);
     AppEvent::TaskGit(TaskGitReply::Cleaned {
         seq,
@@ -3122,7 +3123,7 @@ fn asking() -> (App, u64) {
 }
 
 /// Time passes: a prompt that just opened is armed.
-fn arm() {
+pub(super) fn arm() {
     NOW_MS.with(|n| n.set(n.get() + 900));
 }
 

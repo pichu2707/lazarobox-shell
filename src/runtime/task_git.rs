@@ -25,8 +25,9 @@ use crate::core::{
             self, FactsOutcome, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name,
             refname_ok, validate, worktree_path,
         },
-        merge::{self, Found, Pr},
+        merge::{self, Found},
         result::{self, ResultFacts},
+        stack::{self, Stack},
     },
 };
 
@@ -36,6 +37,11 @@ const SIZE_CAP: Duration = Duration::from_secs(5);
 
 /// The most bytes of one fact read kept; the rest is dropped.
 const FACTS_OUT: u64 = 4 << 20;
+
+/// Why a stacked creation is refused: the branch is not one of a task, or it
+/// is gone.
+const STACK_NOT_TASK: &str = "tasks: only a task branch can be built on";
+const STACK_GONE: &str = "tasks: the branch to build on is gone; nothing was created";
 
 /// The longest `gh` may take to answer for one branch.
 const GH_LIMIT: Duration = Duration::from_secs(20);
@@ -222,8 +228,11 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
         TaskGitCmd::Merge { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
             Ok(repo) => {
                 let mut gh = find_on_path("gh", &git.path);
+                // Every task is checked against the repo's own base, never the
+                // one its record names: the record is a file anyone can edit.
+                let base = derived_base(git, &repo).filter(|b| refname_ok(b));
                 let found = (probes.iter())
-                    .map(|p| (p.id, found_for(git, &repo, &mut gh, p)))
+                    .map(|p| (p.id, found_for(git, (&repo, base.as_deref()), &mut gh, p)))
                     .collect();
                 TaskGitReply::Merged { seq, found }
             }
@@ -258,7 +267,8 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             cwd,
             id,
             title,
-        } => match add(git, &cwd, id, &title) {
+            from,
+        } => match add(git, &cwd, id, &title, from.as_ref()) {
             Ok((branch, path, base, start)) => TaskGitReply::Added {
                 seq,
                 id,
@@ -452,21 +462,29 @@ fn finish(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fa
 
 /// What the merge check finds for one task: `gh`'s answer, or, when `gh` is
 /// absent, not logged in or failing (it is not tried again then), the local
-/// refs. Read-only; never fetches.
-fn found_for(git: &Git, repo: &Path, gh: &mut Option<PathBuf>, probe: &Probe) -> Found {
-    let Some(args) = merge::gh_args(&probe.branch) else {
+/// refs. Both are about the repo's `base` and nothing else; with no base to
+/// name, nothing is claimed. Read-only; never fetches.
+fn found_for(
+    git: &Git,
+    (repo, base): (&Path, Option<&str>),
+    gh: &mut Option<PathBuf>,
+    probe: &Probe,
+) -> Found {
+    let (Some(args), Some(base)) = (merge::gh_args(&probe.branch), base) else {
         return Found::Unread;
     };
     if let Some(bin) = gh.as_deref() {
-        match gh_prs(bin, repo, &args) {
-            Some(pr) => return Found::Gh(pr),
-            None => *gh = None,
+        let answer = gh_text(bin, repo, &args);
+        match answer.as_deref().map(|t| (t, merge::parse_gh(t, base))) {
+            Some((text, Some(None))) if merge::merged_elsewhere(text, base) => {
+                return Found::Elsewhere(merge::base_name(base).to_owned());
+            }
+            Some((_, Some(pr))) => return Found::Gh(pr),
+            _ => *gh = None,
         }
     }
-    let base = probe.base.as_deref().filter(|b| refname_ok(b));
     let branch = format!("refs/heads/{}", probe.branch);
-    let tip = git.run(repo, &["rev-parse", "--verify", "-q", &branch]);
-    let (Some(base), Ok(tip)) = (base, tip) else {
+    let Ok(tip) = git.run(repo, &["rev-parse", "--verify", "-q", &branch]) else {
         return Found::Unread;
     };
     let ancestor = match git.run(repo, &["merge-base", "--is-ancestor", &tip, base]) {
@@ -664,12 +682,6 @@ fn facts_range(
     Ok(facts)
 }
 
-/// The pull request `gh` lists for the branch, `None` when `gh` fails or
-/// answers something else. Never asks a question or writes.
-fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
-    merge::parse_gh(&gh_text(gh, repo, args)?)
-}
-
 /// What `gh` prints for `args`, `None` when it fails.
 fn gh_text(gh: &Path, repo: &Path, args: &[String]) -> Option<String> {
     let mut cmd = Command::new(gh);
@@ -717,14 +729,32 @@ fn repo_of(cwd: &Path) -> Result<PathBuf, String> {
     Ok(repo)
 }
 
+/// The branch a stacked creation builds on, when it can: a task branch git
+/// accepts that exists.
+fn stack_base(git: &Git, repo: &Path, from: &Stack) -> Result<String, String> {
+    if !from.branch.starts_with(stack::PREFIX) {
+        return Err(STACK_NOT_TASK.to_owned());
+    }
+    if !stack::is_task_branch(&from.branch) {
+        return Err(launch::Refusal::BadBase.line().to_owned());
+    }
+    let name = format!("refs/heads/{}", from.branch);
+    let there = git.run(repo, &["rev-parse", "--verify", "-q", &name]);
+    there
+        .map(|_| from.branch.clone())
+        .map_err(|_| STACK_GONE.to_owned())
+}
+
 /// Creates the worktree and branch of task `id`: `(branch, path, base,
-/// start)`. Every value is checked before the first git call that changes
-/// anything; a failure leaves nothing behind.
+/// start)`, from the repo's base or, with `from`, from a blocker's branch.
+/// Every value is checked before the first git call that changes anything; a
+/// failure leaves nothing behind.
 fn add(
     git: &Git,
     cwd: &str,
     id: TaskId,
     title: &str,
+    from: Option<&Stack>,
 ) -> Result<(String, String, String, String), String> {
     let repo = repo_of(Path::new(cwd))?;
     let branch = branch_name(id, title);
@@ -739,13 +769,21 @@ fn add(
         &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
     );
     let main = git.run(&repo, &["symbolic-ref", "--short", "-q", "HEAD"]);
-    let base =
-        base_ref(origin.ok().as_deref(), main.ok().as_deref()).map_err(|r| r.line().to_owned())?;
+    let base = match from {
+        Some(from) => stack_base(git, &repo, from)?,
+        None => base_ref(origin.ok().as_deref(), main.ok().as_deref())
+            .map_err(|r| r.line().to_owned())?,
+    };
     validate(&repo, &branch, &path, &base).map_err(|r| r.line().to_owned())?;
     let target = path.to_string_lossy().into_owned();
+    // A branch is read as its own ref, so a tag of the same name cannot stand in.
+    let rev = match from {
+        Some(_) => format!("refs/heads/{base}^{{commit}}"),
+        None => format!("{base}^{{commit}}"),
+    };
     let start = git.ask(
         &repo,
-        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        &["rev-parse", "--verify", &rev],
         "the base cannot be read",
     )?;
     // The worktree of an earlier try (its record failed, or a hook did): adopt.
@@ -771,7 +809,8 @@ fn add(
             "-b",
             &branch,
             &target,
-            &base,
+            // The commit read above: the blocker's branch may move meanwhile.
+            [&base, &start][usize::from(from.is_some())],
         ],
         "git could not create the worktree",
     );
@@ -857,6 +896,7 @@ fn inspect(
         merged_heads: Vec::new(),
         running: Running::No,
         live,
+        dependents: Vec::new(),
     };
     let Some(canon) = canon.filter(|_| facts.in_pattern) else {
         return (facts, None);
@@ -882,8 +922,15 @@ fn inspect(
     let derived = derived_base(git, repo);
     let base = derived.as_deref();
     let recorded = task.base.as_deref();
-    facts.base_ok = recorded == base
-        && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != task.branch.as_deref());
+    let own = task.branch.as_deref();
+    // The repo's base, or, when the app says it is another task's branch, that.
+    let stacked = recorded.is_some_and(|b| {
+        task.stacked.as_deref() == Some(b) && stack::is_task_branch(b) && Some(b) != own
+    });
+    facts.base_ok = stacked
+        || (recorded == base
+            && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != own));
+    facts.dependents.clone_from(&task.dependents);
     let local = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
     let held = local.map(|l| format!("refs/heads/{l}"));
     facts.base_branch = branch.is_some() && branch == held;
@@ -968,7 +1015,11 @@ pub(crate) mod tests {
     use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
-    use crate::core::tasks::{merge::PrState, result::ResultFacts};
+    use crate::core::tasks::{
+        merge::{Pr, PrState},
+        result::ResultFacts,
+        stack::Stack,
+    };
 
     /// A repo `app` with one commit, in a folder that is not under `/tmp`.
     fn rig() -> (tempfile::TempDir, PathBuf) {
@@ -995,11 +1046,16 @@ pub(crate) mod tests {
     }
 
     fn add(git: &Git, repo: &Path, title: &str) -> TaskGitReply {
+        add_from(git, repo, title, None)
+    }
+
+    fn add_from(git: &Git, repo: &Path, title: &str, from: Option<Stack>) -> TaskGitReply {
         let cmd = TaskGitCmd::Add {
             seq: 3,
             cwd: repo.to_string_lossy().into_owned(),
             id: TaskId(7),
             title: title.to_owned(),
+            from,
         };
         handle(git, cmd)
     }
@@ -1169,6 +1225,58 @@ pub(crate) mod tests {
     }
 
     /// Commits `files` (name, text) on the current branch of `repo`.
+    #[test]
+    fn found_for_uses_derived_base() {
+        // #7's work is in `task/5-api` and not in `main`; its record says the
+        // blocker's branch is its base. The check still asks about `main`.
+        let (_dir, repo, _tree) = stacked_tree();
+        let tip = run(&repo, &["rev-parse", "task/7-x"]);
+        let mut stacked = probe("task/7-x", &tip);
+        stacked.base = Some("task/5-api".to_owned());
+        let found = check(&Git::default(), &repo, vec![stacked.clone()]);
+        let want = Found::Local {
+            tip: tip.clone(),
+            start: Some(tip.clone()),
+            ancestor: false,
+        };
+        assert_eq!(found, vec![(TaskId(7), want)]);
+        // Once it is in the repo base it counts, whatever the record says.
+        run(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        let found = check(&Git::default(), &repo, vec![stacked]);
+        assert!(matches!(found[0].1, Found::Local { ancestor: true, .. }));
+    }
+
+    #[test]
+    fn a_pr_merged_into_the_blockers_branch_is_named_and_does_not_count() {
+        let (dir, repo, start) = merged_rig();
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"task/5-api"}]"#;
+        let git = fake_gh(dir.path(), json, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(
+            found,
+            vec![(TaskId(7), Found::Elsewhere("main".to_owned()))]
+        );
+        // The same PR merged into the repo base is a merge.
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"main"}]"#;
+        let git = fake_gh(dir.path(), json, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        let pr = Pr {
+            number: 8,
+            state: PrState::Merged,
+        };
+        assert_eq!(found, vec![(TaskId(7), Found::Gh(Some(pr)))]);
+    }
+
+    #[test]
+    fn a_merge_check_without_a_base_to_name_reads_nothing() {
+        // A detached main checkout and no `origin/HEAD`: no base to check against.
+        let (dir, repo, start) = merged_rig();
+        run(&repo, &["checkout", "-q", "--detach"]);
+        let git = fake_gh(dir.path(), r#"[{"number":8,"state":"OPEN"}]"#, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(found[0].1, Found::Unread);
+    }
+
     fn commit_files(repo: &Path, files: &[(&str, &str)], subject: &str) {
         for (name, text) in files {
             fs::write(repo.join(name), text).unwrap();
@@ -1894,6 +2002,144 @@ pub(crate) mod tests {
         );
     }
 
+    /// `task/5-api` with one commit of its own, and the repo's `main` behind it.
+    fn api_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        run(&repo, &["branch", "task/5-api"]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        let tree = repo.parent().unwrap().join("app-task-5-api");
+        let target = tree.to_string_lossy().into_owned();
+        run(&repo, &["worktree", "add", "-q", &target, "task/5-api"]);
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "api"]].concat(),
+        );
+        let tip = run(&repo, &["rev-parse", "task/5-api"]);
+        (dir, repo, tip)
+    }
+
+    fn api() -> Option<Stack> {
+        Some(Stack {
+            id: TaskId(5),
+            branch: "task/5-api".to_owned(),
+        })
+    }
+
+    /// Nothing was made for #7: no folder, no branch.
+    fn nothing_made(repo: &Path) {
+        assert!(!repo.parent().unwrap().join("app-task-7-x").exists());
+        assert!(!branches(repo).contains("task/7-x"), "{}", branches(repo));
+    }
+
+    #[test]
+    fn add_from_task_branch_records_base_and_stacked_on() {
+        let (_dir, repo, tip) = api_rig();
+        let main = run(&repo, &["rev-parse", "main"]);
+        assert_ne!(tip, main, "the blocker is ahead of the repo base");
+        let TaskGitReply::Added {
+            branch,
+            path,
+            base,
+            start,
+            ..
+        } = add_from(&Git::default(), &repo, "x", api())
+        else {
+            panic!("not added");
+        };
+        // The base is the blocker's branch, not the repo base.
+        assert_eq!((branch.as_str(), base.as_str()), ("task/7-x", "task/5-api"));
+        assert_eq!(run(Path::new(&path), &["rev-parse", "HEAD"]), tip);
+        assert_eq!(start, tip);
+        // Without the choice it is the repo base, as always.
+        let (_dir, repo, _) = api_rig();
+        let TaskGitReply::Added { base, start, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        assert_eq!(base, "main");
+        assert_eq!(start, run(&repo, &["rev-parse", "main"]));
+    }
+
+    #[test]
+    fn start_is_from_tip() {
+        let (_dir, repo, tip) = api_rig();
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        let tree = repo.parent().unwrap().join("app-task-5-api");
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "later"]].concat(),
+        );
+        let newer = run(&repo, &["rev-parse", "task/5-api"]);
+        assert_ne!(tip, newer);
+        let TaskGitReply::Added { start, .. } = add_from(&Git::default(), &repo, "x", api()) else {
+            panic!("not added");
+        };
+        assert_eq!(start, newer, "the tip when it was created");
+    }
+
+    #[test]
+    fn from_non_task_refused() {
+        let (_dir, repo, _) = api_rig();
+        for name in ["main", "origin/main", "HEAD", "feature/5-api"] {
+            let from = Some(Stack {
+                id: TaskId(5),
+                branch: name.to_owned(),
+            });
+            let got = reason(add_from(&Git::default(), &repo, "x", from));
+            assert!(got.contains("task branch"), "{name}: {got}");
+            nothing_made(&repo);
+        }
+    }
+
+    #[test]
+    fn from_bad_refname_refused() {
+        let (_dir, repo, _) = api_rig();
+        for name in [
+            "task/5-x; rm -rf ~",
+            "task/-x",
+            "task/../main",
+            "task/a b",
+            "task/",
+        ] {
+            let from = Some(Stack {
+                id: TaskId(5),
+                branch: name.to_owned(),
+            });
+            let got = reason(add_from(&Git::default(), &repo, "x", from));
+            assert!(got.starts_with("tasks: "), "{name}: {got}");
+            nothing_made(&repo);
+        }
+    }
+
+    #[test]
+    fn from_missing_branch_refused() {
+        let (_dir, repo, _) = api_rig();
+        let from = Some(Stack {
+            id: TaskId(5),
+            branch: "task/5-gone".to_owned(),
+        });
+        let got = reason(add_from(&Git::default(), &repo, "x", from));
+        assert_eq!(
+            got,
+            "tasks: the branch to build on is gone; nothing was created"
+        );
+        nothing_made(&repo);
+        assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_stacked_add_never_pushes_fetches_or_checks_out() {
+        let (dir, repo, _) = api_rig();
+        let git = logging_git(dir.path(), Path::new(""));
+        let got = add_from(&git, &repo, "x", api());
+        assert!(matches!(got, TaskGitReply::Added { .. }), "{got:?}");
+        let log = fs::read_to_string(dir.path().join("git.log")).unwrap();
+        for verb in ["push", "fetch", "checkout", "pull"] {
+            let used = log.lines().any(|l| l.split(' ').any(|w| w == verb));
+            assert!(!used, "{verb}: {log}");
+        }
+        assert!(log.contains("worktree add"), "{log}");
+    }
+
     #[test]
     fn linked_worktree_origin_is_the_main_checkout() {
         let (_dir, repo) = rig();
@@ -2355,6 +2601,8 @@ pub(crate) mod tests {
             branch: Some("task/7-x".to_owned()),
             path: tree.to_string_lossy().into_owned(),
             base: Some("main".to_owned()),
+            stacked: None,
+            dependents: Vec::new(),
         }
     }
 
@@ -2563,6 +2811,101 @@ pub(crate) mod tests {
         none.base = None;
         let (verdict, _) = cleanup(&Git::default(), &repo, none, true);
         assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]));
+    }
+
+    /// The tree of #7 with one commit that `task/5-api` has and `main` has not.
+    fn stacked_tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let (dir, repo, tree) = tree_rig();
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "on api"]].concat(),
+        );
+        run(&repo, &["branch", "task/5-api", "task/7-x"]);
+        (dir, repo, tree)
+    }
+
+    fn on_api(tree: &Path) -> Clean {
+        Clean {
+            base: Some("task/5-api".to_owned()),
+            stacked: Some("task/5-api".to_owned()),
+            ..clean_of(tree)
+        }
+    }
+
+    #[test]
+    fn base_ok_accepts_stacked() {
+        let (_dir, repo, tree) = tree_rig();
+        // The app names the recorded base because it is another task's branch.
+        run(&repo, &["branch", "task/5-api", "main"]);
+        let (verdict, _) = cleanup(&Git::default(), &repo, on_api(&tree), false);
+        assert!(removes(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_stacked_base_the_app_did_not_name_is_refused() {
+        let (_dir, repo, tree) = tree_rig();
+        run(&repo, &["branch", "task/5-api", "main"]);
+        let task = Clean {
+            stacked: None,
+            ..on_api(&tree)
+        };
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]));
+        assert!(tree.exists(), "nothing was removed");
+    }
+
+    #[test]
+    fn a_named_stack_must_be_the_recorded_task_branch_of_another_task() {
+        let (_dir, repo, tree) = tree_rig();
+        for bad in ["../../etc", "task/7-x", "task/5-x; rm -rf ~", "-x"] {
+            let task = Clean {
+                base: Some(bad.to_owned()),
+                stacked: Some(bad.to_owned()),
+                ..clean_of(&tree)
+            };
+            let (verdict, _) = cleanup(&Git::default(), &repo, task, true);
+            assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]), "{bad}");
+        }
+        // A name that is not the recorded one changes nothing: the repo's own
+        // base is still a base.
+        let task = Clean {
+            stacked: Some("task/5-api".to_owned()),
+            ..clean_of(&tree)
+        };
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, false);
+        assert!(removes(&verdict), "{verdict:?}");
+        // And a name that is not a task branch never stands in for one.
+        let task = Clean {
+            base: Some("main".to_owned()),
+            stacked: Some("main".to_owned()),
+            ..clean_of(&tree)
+        };
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, false);
+        assert!(removes(&verdict), "{verdict:?}");
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn dependents_refuse_cleanup() {
+        let (_dir, repo, tree) = tree_rig();
+        let task = Clean {
+            dependents: vec![TaskId(8)],
+            ..clean_of(&tree)
+        };
+        let (verdict, done) = cleanup(&Git::default(), &repo, task, true);
+        let want = Reason::Dependents(vec![TaskId(8)]);
+        assert_eq!(verdict, Verdict::Refuse(vec![want]));
+        assert!(done.is_none() && tree.exists());
+        assert!(branches(&repo).contains("task/7-x"));
+    }
+
+    #[test]
+    fn a_stacked_task_needs_the_repo_base() {
+        let (_dir, repo, tree) = stacked_tree();
+        let (verdict, _) = cleanup(&Git::default(), &repo, on_api(&tree), true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::NotMerged]));
+        assert!(tree.exists());
     }
 
     #[test]

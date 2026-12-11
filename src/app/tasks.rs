@@ -17,6 +17,7 @@ use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
     launch::{Choice, Link, Size, TaskGitCmd, TaskGitReply, pick_line, pick_segment, total_label},
+    stack,
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
     tiles::{self, Chip, Pager, Tile},
@@ -407,10 +408,14 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Start(id) => {
+                let from = (self.store())
+                    .and_then(|store| stack::stackable(store, *id))
+                    .map(|s| format!(", f creates it from #{}'s branch", s.id.0));
                 let line = format!(
-                    "worktree for #{}? {} · y creates, other keys cancel",
+                    "worktree for #{}? {} · y creates{}, other keys cancel",
                     id.0,
-                    self.disk()
+                    self.disk(),
+                    from.unwrap_or_default()
                 );
                 return Some((line, None));
             }
@@ -822,6 +827,12 @@ impl App {
                     (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
                 let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
                 let unblocked = self.announce_unblocked(store, &freed, summary);
+                // A squash merge of a blocker leaves what is built on it behind.
+                let squash = stack::squash_line(store, &finished).map(|l| format!("tasks: {l}"));
+                let unblocked = match (unblocked, squash) {
+                    (Some(first), Some(then)) => Some(join_notices(&first, &then)),
+                    (first, then) => first.or(then),
+                };
                 // A deleted task keeps no agent link.
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
@@ -1080,10 +1091,23 @@ impl App {
                     ));
                     return Vec::new();
                 }
-                let mut effects = self.change(*id, move |task| {
+                let task_id = *id;
+                let mut effects = self.save_with(move |store, now| {
+                    // A base that is another task's branch is a stack.
+                    let blocker = (store.tasks.iter())
+                        .find(|t| t.id != task_id && t.branch.as_deref() == Some(base.as_str()))
+                        .filter(|_| stack::is_task_branch(&base))
+                        .map(|t| t.id);
+                    let task = store.tasks.iter_mut().find(|t| t.id == task_id);
+                    let task = task.ok_or(GONE)?;
                     (task.branch, task.worktree, task.base) = (Some(b), Some(p), Some(base));
                     task.extra.insert("start".to_owned(), Value::String(start));
-                    Ok(())
+                    if let Some(blocker) = blocker {
+                        let key = stack::STACKED_ON.to_owned();
+                        task.extra.insert(key, Value::from(blocker.0));
+                    }
+                    task.updated = now;
+                    Ok(Some(task_id))
                 });
                 let lost = format!(
                     "tasks: worktree {path} (branch {branch}) was created but not recorded; press s on the task to record it"
@@ -1448,6 +1472,7 @@ impl App {
         self.change(id, |task| {
             (task.branch, task.worktree, task.base) = (None, None, None);
             task.extra.remove("start");
+            task.extra.remove(stack::STACKED_ON);
             Ok(())
         })
     }
@@ -1459,20 +1484,20 @@ impl App {
         }
         let launch = self.tasks.as_mut().and_then(|b| b.after.take());
         let task = self.tasks.as_ref().and_then(|b| {
-            let task = b.store()?.tasks.iter().find(|t| t.id == id)?;
+            let store = b.store()?;
+            let task = store.tasks.iter().find(|t| t.id == id)?;
+            // Only what the prompt offered: `f` is any other key without it.
+            let from = stack::stackable(store, id);
             Some((
-                b.seq,
-                b.cwd.clone(),
-                task.title.clone(),
+                (b.seq, b.cwd.clone(), task.title.clone()),
                 task.worktree.is_some(),
+                from,
             ))
         });
-        let (seq, cwd, title, has) = match task {
-            Some(found)
-                if (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE) =>
-            {
-                found
-            }
+        let plain = |c| (key.code, key.modifiers) == (KeyCode::Char(c), KeyModifiers::NONE);
+        let ((seq, cwd, title), has, from) = match task {
+            Some((found, has, _)) if plain('y') => (found, has, None),
+            Some((found, has, from @ Some(_))) if plain('f') => (found, has, from),
             Some(_) => {
                 self.notice = Some(NOT_CREATED.to_owned());
                 return Vec::new();
@@ -1495,6 +1520,7 @@ impl App {
             cwd,
             id,
             title,
+            from,
         })]
     }
 

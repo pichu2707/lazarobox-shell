@@ -6,7 +6,10 @@
 use super::*;
 use crate::core::{
     ai::chat::approval::ASK_ARM_DELAY,
-    tasks::cleanup::{Clean, Done, Verdict},
+    tasks::{
+        cleanup::{Clean, Done, Verdict},
+        stack,
+    },
 };
 
 const NOT_DONE: &str = "tasks: cleanup is only for done tasks";
@@ -113,8 +116,9 @@ impl App {
     /// The command that looks at the worktree of `id`, or removes it.
     fn clean_cmd(&mut self, id: TaskId, remove: bool) -> Vec<Effect> {
         let board = self.tasks.as_ref();
-        let task = board.and_then(|b| b.store()?.tasks.iter().find(|t| t.id == id));
-        let (Some(board), Some(task)) = (board, task) else {
+        let store = board.and_then(|b| b.store());
+        let task = store.and_then(|s| s.tasks.iter().find(|t| t.id == id));
+        let (Some(board), Some(store), Some(task)) = (board, store, task) else {
             return Vec::new();
         };
         let Some(path) = task.worktree.clone() else {
@@ -126,6 +130,8 @@ impl App {
             branch: task.branch.clone(),
             path: path.clone(),
             base: task.base.clone(),
+            stacked: stack::stacked_base(store, id),
+            dependents: stack::built_on(store, id),
         };
         self.board_seq += 1;
         let seq = self.board_seq;
@@ -245,6 +251,7 @@ impl App {
         let effects = self.change(id, move |task| {
             (task.worktree, task.base) = (None, None);
             task.extra.remove("start");
+            task.extra.remove(stack::STACKED_ON);
             task.branch = task.branch.take().filter(|_| keep_branch);
             Ok(())
         });

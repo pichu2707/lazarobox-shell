@@ -11,6 +11,7 @@ pub mod field;
 pub mod launch;
 pub mod merge;
 pub mod result;
+pub mod stack;
 pub mod store;
 pub mod tail;
 pub mod tiles;
