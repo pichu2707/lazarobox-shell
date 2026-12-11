@@ -6,6 +6,7 @@
 use serde_json::Value;
 
 use super::{agents::DrawnAsk, *};
+use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
 use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
@@ -26,7 +27,7 @@ mod result;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -68,6 +69,7 @@ const NOTHING: &str = "tasks: nothing to send";
 const NO_SLASH: &str = "tasks: a line starting with / is not sent from here";
 const DRAFT: &str = "tasks: that chat has a draft in its composer; clear it first";
 const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter goes there";
+const QUEUE_FULL: &str = "tasks: that chat's queue is full; wait for the answer or press Esc there";
 const NOT_SENT: &str = "tasks: not sent; the chat could not take it now";
 const CHAT_BUSY: &str = "tasks: that chat is waiting for an answer or a folder; Enter goes there";
 const TERM_NO_ASK: &str =
@@ -117,6 +119,15 @@ enum Mode {
     Result(TaskId),
     /// The effective-set view of a chat, read-only: any key closes it.
     Loadout(Vec<String>),
+}
+
+/// Why the agent of `tile` takes no text, when it does not.
+fn refuses_text(tile: &Tile) -> Option<&'static str> {
+    match tile.chip {
+        _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
+        Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
+        _ => None,
+    }
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -1123,6 +1134,7 @@ impl App {
             }
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
             KeyCode::Char('v') if plain && !held => self.open_result(),
+            KeyCode::Char('h') if plain && !held => return self.hand_over(),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
@@ -1694,12 +1706,7 @@ impl App {
         let Some(tile) = self.picked_tile() else {
             return;
         };
-        let refusal = match tile.chip {
-            _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
-            Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
-            _ => None,
-        };
-        match (refusal, self.tasks.as_mut()) {
+        match (refuses_text(&tile), self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
             (None, Some(board)) => {
                 let aim = Aim {
@@ -1775,6 +1782,12 @@ impl App {
         }
         if !chat.conversation_shown() {
             return Err(NOT_SHOWN);
+        }
+        // The chat refuses a text its queue cannot hold with a line in its own
+        // pane: here the board says it.
+        let running = chat.phase() != Phase::Idle && !chat.summarizing();
+        if running && chat.queued_chars_with(text.trim_end()) > COMPOSER_CAP {
+            return Err(QUEUE_FULL);
         }
         let waiting = chat.queued().len();
         chat.composer_mut().paste(text);
