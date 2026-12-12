@@ -142,6 +142,57 @@ pub(super) fn finish_with(ended: &mut bool, mut out: Vec<StreamEvent>) -> Vec<St
     out
 }
 
+/// The plumbing the four CLI decoders share: JSONL lines in, events out. An
+/// engine gives its line buffer and `ended` flag (`state`) and maps one line to
+/// events (`line`); buffering, the end of the stream and the line cap are here.
+pub(super) trait JsonlDecoder {
+    fn state(&mut self) -> (&mut Lines, &mut bool);
+
+    /// Events of one line (one not over the cap).
+    fn decode_line(&mut self, line: &[u8]) -> Vec<StreamEvent>;
+
+    fn lines_events(&mut self, lines: Vec<Result<Vec<u8>, TooLong>>) -> Vec<StreamEvent> {
+        let mut out = Vec::new();
+        for line in lines {
+            if *self.state().1 {
+                break;
+            }
+            let events = line.map_or_else(|TooLong| vec![too_long()], |l| self.decode_line(&l));
+            emit(self.state().1, &mut out, events);
+        }
+        out
+    }
+
+    /// For `StreamDecoder::feed`: nothing once the stream ended.
+    fn feed_lines(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
+        if *self.state().1 {
+            return Vec::new();
+        }
+        let lines = self.state().0.feed(bytes);
+        self.lines_events(lines)
+    }
+
+    /// For `StreamDecoder::finish`: the last line, when it has no newline.
+    fn finish_lines(&mut self) -> Vec<StreamEvent> {
+        if *self.state().1 {
+            return Vec::new();
+        }
+        let rest = self.state().0.rest();
+        self.lines_events(vec![rest])
+    }
+}
+
+/// The JSON object of a line. Only a line that starts like one is an event:
+/// anything else (a warning a wrapper or runtime prints on stdout) is noise,
+/// and an object that does not parse is `malformed`. `Err` holds the events
+/// to return.
+pub(super) fn json_object(line: &[u8]) -> Result<Value, Vec<StreamEvent>> {
+    if line.trim_ascii_start().first() != Some(&b'{') {
+        return Err(vec![]);
+    }
+    serde_json::from_str(&String::from_utf8_lossy(line)).map_err(|_| vec![malformed()])
+}
+
 fn finish_reason(reason: Option<&str>) -> Finish {
     if reason == Some("length") {
         Finish::Length
