@@ -24,7 +24,7 @@ fn passwd_home_grows_its_buffer_on_erange_and_stops_at_the_cap() {
 
 /// A user ssh config with `text` in a sandbox passwd home (`~/.ssh/config`).
 /// Returns the config file and the passwd home.
-fn user_ssh(fx: &Fx, text: &str) -> (PathBuf, PathBuf) {
+pub(super) fn user_ssh(fx: &Fx, text: &str) -> (PathBuf, PathBuf) {
     let home = fx.sb.path("pw-home");
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     let file = home.join(".ssh/config");

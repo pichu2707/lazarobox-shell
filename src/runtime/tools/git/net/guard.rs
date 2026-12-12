@@ -116,12 +116,13 @@ fn split_words(args: &str) -> Option<Vec<String>> {
 }
 
 /// The path an `Include` word means: `~/` is the passwd home, a relative path
-/// is read against `~/.ssh`. A token (`%`, `$`), `~user`, a backslash or a
-/// glob in a folder name cannot be expanded here, so the word is refused.
+/// is read against `~/.ssh`. A token (`%`, `$`), `~user`, a backslash, a quote
+/// (ssh reads one as the start of a quoted word, we as a letter) or a glob in
+/// a folder name cannot be expanded here, so the word is refused.
 fn include_path(word: &str, home: Option<&Path>) -> Result<PathBuf, NetFault> {
     let refuse = || NetFault::Config(PathBuf::from(word));
     let (dirs, name) = word.rsplit_once('/').unwrap_or(("", word));
-    if word.contains(['%', '$', '\\', '[']) || dirs.contains(['*', '?']) {
+    if word.contains(['%', '$', '\\', '[', '\'', '"']) || dirs.contains(['*', '?']) {
         return Err(refuse());
     }
     if let Some(rest) = word.strip_prefix("~/") {

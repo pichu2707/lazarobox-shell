@@ -68,3 +68,17 @@ fn a_skip_prints_off_ci_and_fails_in_ci() {
         .unwrap_or_default();
     assert!(text.contains("no such thing here"), "{text}");
 }
+
+// --- 10. ssh reads a quote in a path differently from us ---
+
+#[test]
+fn an_include_word_with_a_quote_is_refused() {
+    let fx = fx();
+    // A single quote in a word, bare or inside double quotes; an unclosed
+    // double quote.
+    for text in ["Include a'b\n", "Include 'a'\n", "Include \"it's\"\n", "Include x/\"y\n"] {
+        let (file, home) = s1h::user_ssh(&fx, text);
+        let r = ssh_config_files(Some(&file), Some(&home));
+        assert!(matches!(r, Err(NetFault::Config(_))), "{text:?}: {r:?}");
+    }
+}
