@@ -1265,3 +1265,54 @@ fn dropping_the_folder_state_forgets_the_pane_policy_and_unused_previews() {
     assert!(!a.probed_policies.contains_key(Path::new("/gone")));
     assert!(a.probed_policies.contains_key(Path::new("/w/a")));
 }
+
+// project-engine-policy, Resumed conversations: a conversation stored in a
+// marked folder, resumed from a pane in an unmarked one, is local only; the
+// stored rows are the ones that were stored.
+#[test]
+fn a_conversation_stored_in_a_marked_folder_resumes_local_only() {
+    use crate::core::ai::chat::engine::Availability;
+    let mut a = resuming();
+    let table: toml::Table = "[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n"
+        .parse()
+        .unwrap();
+    let parsed = crate::core::ai::config::read_with_port_env(&table, &mut Vec::new(), None);
+    a.ai.set_projects(parsed.projects().to_vec());
+    a.ai.set(
+        crate::core::ai::config::Task::Chat,
+        crate::core::ai::config::Assignment {
+            engine: Some("claude".into()),
+            model: Some("sonnet".into()),
+        },
+    );
+    assert!(!a.chat_rule(id2()).required(), "the pane's folder is /w/a");
+    a.update(resumed_in(Some("/w/acme/sub")));
+    let rows = super::run_pane::chat(&a, id2()).entries().len();
+    resume_probed(&mut a, probed_as("/w/acme/sub", Verdict::Concrete));
+    assert_eq!(folder_of(&a), Some(PathBuf::from("/w/acme/sub")));
+    assert!(a.chat_rule(id2()).required());
+    assert!(matches!(
+        a.chat_availability(id2()),
+        Availability::LocalOnly { .. }
+    ));
+    let stored = super::run_pane::chat(&a, id2())
+        .entries()
+        .iter()
+        .filter(|e| matches!(e, crate::core::ai::chat::Entry::Message(_)))
+        .count();
+    assert_eq!(stored, 4, "the stored messages are kept");
+    assert!(super::run_pane::chat(&a, id2()).entries().len() >= rows);
+}
+
+#[test]
+fn a_conversation_stored_in_an_unmarked_folder_resumes_as_before() {
+    let mut a = resuming();
+    let table: toml::Table = "[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n"
+        .parse()
+        .unwrap();
+    let parsed = crate::core::ai::config::read_with_port_env(&table, &mut Vec::new(), None);
+    a.ai.set_projects(parsed.projects().to_vec());
+    a.update(resumed_in(Some("/w/stored")));
+    resume_probed(&mut a, probed_as("/w/stored", Verdict::Concrete));
+    assert!(!a.chat_rule(id2()).required());
+}

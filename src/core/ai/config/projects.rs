@@ -83,6 +83,12 @@ impl LocalRule {
     pub fn by(&self) -> Option<&LocalOnlySource> {
         self.by.as_ref()
     }
+
+    /// The stricter of two rules: `self` if it requires local, else `other`.
+    /// Never looser than either (a run keeps what it started with).
+    pub fn or(self, other: &LocalRule) -> LocalRule {
+        if self.required() { self } else { other.clone() }
+    }
 }
 
 /// The rule of a chat from the global switch and its project, in the order

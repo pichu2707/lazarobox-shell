@@ -2217,9 +2217,10 @@ impl Panes {
                     pane,
                     roster,
                     policy,
+                    project,
                 } => {
                     if let Some(chats) = self.chats.as_ref() {
-                        chats.local_only_on(pane, roster, *policy);
+                        chats.local_only_on(pane, roster, *policy, project);
                     }
                 }
                 // Both return at once; the answer lands on a waiting call, or

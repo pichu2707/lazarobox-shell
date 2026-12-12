@@ -109,7 +109,8 @@ impl App {
         self.end_auto_apply(id, super::write::WHY_FOLDER);
         self.forget_github_repo(id);
         let history = self.history && !restore;
-        let was_local = self.chat_rule(id).required();
+        let before = self.chat_rule(id);
+        let was_local = before.required();
         self.commit_repo_policy(id, &new);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
@@ -153,6 +154,7 @@ impl App {
         if session {
             effects.push(Effect::EndToolSession(id));
         }
+        effects.extend(self.tighten_run(id, &before));
         effects.extend(self.begin_memory(id));
         effects.extend(self.begin_local_memory(id));
         effects.extend(self.probe_hint(id));
@@ -481,6 +483,7 @@ impl App {
     /// The pane is gone: nothing it asked about is answered any more.
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
         self.repo_policies.remove(&id);
+        self.run_rules.remove(&id);
         // A staged folder is always probed again right before it is used, so
         // those no chat is in are not kept.
         let in_use: Vec<&Path> = self
