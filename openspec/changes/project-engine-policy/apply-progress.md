@@ -60,3 +60,12 @@ Final run: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked --
 | S1 | `a_regular_file_named_lzr_is_no_rule`, `a_file_or_folder_that_cannot_be_read_fails_closed` (skipped as root, drop guard restores modes), `the_probe_reads_the_repository_file_of_the_folder` (real probe) | pass with the existing code (coverage gaps, not behaviour changes) | file and folder permission denied |
 
 Production change: about 45 added lines. fmt, clippy `-D warnings` and `cargo test --locked` (14843 lib tests) pass. W4 (README version) is left for the release PR.
+
+### P3 follow-up 2 (delta verify W5, S8)
+
+| Item | RED | GREEN |
+|---|---|---|
+| W5 resume to the same folder | `a_resume_to_the_same_folder_applies_a_file_added_since` (src/app/app_tests/chat_folder.rs) failed: the chat was not local only after the resume | the same-folder branch of `on_resume_probed` calls `commit_repo_policy` and `say_policy_problem` (line once) |
+| S8 cleanup | `dropping_the_folder_state_forgets_the_pane_policy_and_unused_previews` failed: the pane's policy and an unused staged folder stayed | `drop_folder_state` removes the pane's `repo_policies` entry and keeps only staged folders some chat is in (a staged folder is probed again right before it is used) |
+
+About 18 production lines. fmt, clippy `-D warnings` and `cargo test --locked` (14845 lib tests) pass.

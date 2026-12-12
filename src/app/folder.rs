@@ -450,6 +450,9 @@ impl App {
             Ok(probed) if probed.verdict == Verdict::Concrete => {
                 // The grant of a drive folder is asked again on every resume.
                 if chat.origin_cwd() == Some(&probed.path) {
+                    // The file is read again, so one added since applies.
+                    self.commit_repo_policy(id, &probed.path);
+                    self.say_policy_problem(id);
                     self.offer_drive_grant(id, &probed);
                     return Vec::new();
                 }
@@ -477,6 +480,17 @@ impl App {
 
     /// The pane is gone: nothing it asked about is answered any more.
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
+        self.repo_policies.remove(&id);
+        // A staged folder is always probed again right before it is used, so
+        // those no chat is in are not kept.
+        let in_use: Vec<&Path> = self
+            .panes
+            .values()
+            .filter_map(PaneState::chat_state)
+            .filter_map(ChatState::origin_cwd)
+            .collect();
+        self.probed_policies
+            .retain(|folder, _| in_use.contains(&folder.as_path()));
         self.resume_folders.remove(&id);
         self.cd_requests.remove(&id);
         self.follow_folders.remove(&id);

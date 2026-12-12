@@ -1217,3 +1217,51 @@ fn a_resumed_chat_without_a_stored_folder_offers_no_current_row() {
     let picker = super::run_pane::chat(&a, id2()).folder_picker();
     assert_eq!(picker.map(|p| p.current()), Some(None));
 }
+
+fn with_policy(path: &str, policy: crate::core::ai::config::RepoPolicy) -> Result<Probed, Refusal> {
+    Ok(Probed {
+        policy: Some(policy),
+        ..probed_as(path, Verdict::Concrete).unwrap()
+    })
+}
+
+// Review W5: a resume to the folder the chat is in still reads the file, so one
+// added since the chat's last folder set applies, with its line once.
+#[test]
+fn a_resume_to_the_same_folder_applies_a_file_added_since() {
+    use crate::core::ai::config::RepoPolicy;
+    let mut a = resuming();
+    assert!(!a.chat_local(id2()));
+    a.update(resumed_in(Some("/w/a")));
+    let file = PathBuf::from("/w/a/.lzr/policy.toml");
+    resume_probed(
+        &mut a,
+        with_policy("/w/a", RepoPolicy::failed(file, "not valid TOML")),
+    );
+    assert!(a.chat_local(id2()));
+    let said = lines(&a)
+        .iter()
+        .filter(|l| l.ends_with("(this project is local only until this is fixed)"))
+        .count();
+    assert_eq!(said, 1, "{:?}", lines(&a));
+}
+
+// Review S8: a closed pane leaves no policy behind, nor staged folders no chat is in.
+#[test]
+fn dropping_the_folder_state_forgets_the_pane_policy_and_unused_previews() {
+    use crate::core::ai::config::RepoPolicy;
+    let mut a = resuming();
+    let local = |p: &str| RepoPolicy::local(PathBuf::from(p).join(".lzr/policy.toml"));
+    a.on_folder_probed(id2(), Purpose::Pick(0), with_policy("/w/a", local("/w/a")));
+    a.on_folder_probed(
+        id2(),
+        Purpose::Pick(0),
+        with_policy("/gone", local("/gone")),
+    );
+    a.commit_repo_policy(id2(), Path::new("/w/a"));
+    assert!(a.repo_policies.contains_key(&id2()));
+    a.drop_folder_state(id2());
+    assert!(!a.repo_policies.contains_key(&id2()));
+    assert!(!a.probed_policies.contains_key(Path::new("/gone")));
+    assert!(a.probed_policies.contains_key(Path::new("/w/a")));
+}
