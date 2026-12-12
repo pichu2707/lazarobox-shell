@@ -118,77 +118,131 @@ fn glob(pattern: &[u8], name: &[u8]) -> bool {
     }
 }
 
+/// Splits the arguments of an `Include` line like ssh does: on blanks, with a
+/// double-quoted word keeping its blanks. `None` for an unclosed quote.
+fn split_words(args: &str) -> Option<Vec<String>> {
+    let (mut words, mut word) = (Vec::new(), String::new());
+    let (mut quoted, mut open) = (false, false);
+    for c in args.chars() {
+        match c {
+            '"' => (quoted, open) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if std::mem::take(&mut open) {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => {
+                word.push(c);
+                open = true;
+            }
+        }
+    }
+    if open {
+        words.push(word);
+    }
+    (!quoted).then_some(words)
+}
+
+/// The path an `Include` word means: `~/` is the passwd home, a relative path
+/// is read against `~/.ssh`. A token (`%`, `$`), `~user`, a backslash or a
+/// glob in a folder name cannot be expanded here, so the word is refused.
+fn include_path(word: &str, home: Option<&Path>) -> Result<PathBuf, NetFault> {
+    let refuse = || NetFault::Config(PathBuf::from(word));
+    let (dirs, name) = word.rsplit_once('/').unwrap_or(("", word));
+    if word.contains(['%', '$', '\\', '[']) || dirs.contains(['*', '?']) {
+        return Err(refuse());
+    }
+    if let Some(rest) = word.strip_prefix("~/") {
+        Ok(home.ok_or_else(refuse)?.join(rest))
+    } else if word.starts_with('~') || name.is_empty() {
+        Err(refuse())
+    } else if word.starts_with('/') {
+        Ok(PathBuf::from(word))
+    } else {
+        Ok(home.ok_or_else(refuse)?.join(".ssh").join(word))
+    }
+}
+
 /// The files an `Include` line names: a literal path is kept even when it
-/// does not exist (it could be planted), a pattern gives what it matches now.
-fn includes(text: &str, base: &Path) -> Vec<PathBuf> {
+/// does not exist (it could be planted), a pattern gives what it matches now
+/// and its folder, which is judged as well. A pattern that cannot be listed
+/// or a word that cannot be expanded is an error.
+fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
     let mut found = Vec::new();
     for line in text.lines().map(str::trim) {
         let rest = line.get(..7).filter(|k| k.eq_ignore_ascii_case("include"));
         let args = rest
             .and_then(|_| line.get(7..))
             .filter(|a| a.starts_with(char::is_whitespace) || a.starts_with('='));
-        for word in args
-            .iter()
-            .flat_map(|a| a.trim_start_matches(['=', ' ', '\t']).split_whitespace())
-        {
-            let word = word.trim_matches('"');
-            let path = match word.strip_prefix("~/") {
-                Some(rest) => base.parent().unwrap_or(base).join(rest),
-                None => base.join(word),
-            };
-            let name = path
-                .file_name()
-                .map(|n| n.as_bytes().to_vec())
-                .unwrap_or_default();
-            if name.contains(&b'*') || name.contains(&b'?') {
-                let dir = path.parent().unwrap_or(base);
-                let mut hits: Vec<PathBuf> = std::fs::read_dir(dir)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter(|e| glob(&name, e.file_name().as_bytes()))
-                    .map(|e| e.path())
-                    .collect();
-                hits.sort();
-                found.extend(hits);
-            } else {
+        let Some(args) = args.map(|a| a.trim_start_matches(['=', ' ', '\t'])) else {
+            continue;
+        };
+        let words = split_words(args).ok_or_else(|| NetFault::Config(PathBuf::from(args)))?;
+        for word in words {
+            let path = include_path(&word, home)?;
+            let name = path.file_name().map(|n| n.as_bytes().to_vec());
+            let name = name.unwrap_or_default();
+            if !name.contains(&b'*') && !name.contains(&b'?') {
                 found.push(path);
+                continue;
+            }
+            let dir = path.parent().unwrap_or(Path::new("/"));
+            found.push(dir.to_path_buf());
+            match std::fs::read_dir(dir) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(NetFault::Config(dir.to_path_buf())),
+                Ok(entries) => {
+                    let mut hits = Vec::new();
+                    for entry in entries {
+                        let entry = entry.map_err(|_| NetFault::Config(dir.to_path_buf()))?;
+                        if glob(&name, entry.file_name().as_bytes()) {
+                            hits.push(entry.path());
+                        }
+                    }
+                    hits.sort();
+                    found.extend(hits);
+                }
             }
         }
     }
-    found
+    Ok(found)
 }
 
-/// Every file ssh would read for this user and system: the user config
-/// (when there is one), the system config, and each `Include`, followed to a
-/// bounded depth. Missing files stay in the list.
-pub fn ssh_config_files(user: Option<&Path>, system: &Path) -> Vec<PathBuf> {
-    let mut queue: Vec<(PathBuf, PathBuf, usize)> =
-        vec![(system.join("ssh_config"), system.to_path_buf(), 0)];
-    if let Some(user) = user {
-        queue.push((
-            user.to_path_buf(),
-            user.parent().unwrap_or(Path::new("/")).to_path_buf(),
-            0,
-        ));
-    }
+/// Every file ssh would read through `-F <user config>`: that file (when there
+/// is one) and each `Include`, followed to a bounded depth. Missing files stay
+/// in the list; the system config is not read with `-F` (ssh(1)), so it is
+/// not listed. It fails closed: past the caps, an unreadable or non-UTF-8
+/// file, or an include that cannot be expanded is a [`NetFault::Config`].
+pub fn ssh_config_files(
+    user: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<Vec<PathBuf>, NetFault> {
+    let mut queue: Vec<(PathBuf, usize)> = user.map(|u| (u.to_path_buf(), 0)).into_iter().collect();
     let (mut seen, mut files) = (HashSet::new(), Vec::new());
-    while let Some((file, base, depth)) = queue.pop() {
-        if files.len() >= MAX_FILES || !seen.insert(file.clone()) {
+    while let Some((file, depth)) = queue.pop() {
+        if !seen.insert(file.clone()) {
             continue;
         }
-        if depth < MAX_DEPTH
-            && let Ok(text) = std::fs::read_to_string(&file)
-        {
-            queue.extend(
-                includes(&text, &base)
-                    .into_iter()
-                    .map(|f| (f, base.clone(), depth + 1)),
-            );
+        if files.len() >= MAX_FILES {
+            return Err(NetFault::Config(file));
+        }
+        let bad = || NetFault::Config(file.clone());
+        match std::fs::metadata(&file) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                let text = std::fs::read_to_string(&file).map_err(|_| bad())?;
+                let found = includes(&text, home)?;
+                if depth >= MAX_DEPTH && !found.is_empty() {
+                    return Err(bad());
+                }
+                queue.extend(found.into_iter().map(|f| (f, depth + 1)));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(bad()),
         }
         files.push(file);
     }
-    files
+    Ok(files)
 }
 
 /// The global git config places: `~/.gitconfig`, the XDG one (or
@@ -224,20 +278,33 @@ pub fn check_ssh_g(text: &str) -> Result<(), NetFault> {
     Ok(())
 }
 
-/// The absolute files `ssh -G` names: known-hosts files and the agent socket.
-pub fn files_named_by(text: &str) -> Vec<PathBuf> {
+/// The files `ssh -G` names (known-hosts files and the agent socket): an
+/// absolute path as it is, `~/` against the passwd `home`. A token, `~user`
+/// or a `~/` without a home cannot be judged, so it is refused.
+pub fn files_named_by(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
     const KEYS: [&str; 3] = [
         "userknownhostsfile",
         "globalknownhostsfile",
         "identityagent",
     ];
-    text.lines()
+    let mut files = Vec::new();
+    for (_, value) in text
+        .lines()
         .filter_map(|l| l.split_once(' '))
         .filter(|(key, _)| KEYS.contains(key))
-        .flat_map(|(_, value)| value.split_whitespace())
-        .filter(|v| v.starts_with('/'))
-        .map(PathBuf::from)
-        .collect()
+    {
+        for word in value.split_whitespace() {
+            let refuse = || NetFault::Config(PathBuf::from(word));
+            if word.contains(['%', '$']) || (word.starts_with('~') && !word.starts_with("~/")) {
+                return Err(refuse());
+            } else if let Some(rest) = word.strip_prefix("~/") {
+                files.push(home.ok_or_else(refuse)?.join(rest));
+            } else if word.starts_with('/') {
+                files.push(PathBuf::from(word));
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// The scratch parent: a real directory (not a link) of this user, with no

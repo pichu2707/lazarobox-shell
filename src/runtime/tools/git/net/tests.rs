@@ -1130,14 +1130,10 @@ fn vet_files_refuses_places_a_worker_can_write() {
 }
 
 #[test]
-fn ssh_config_files_follow_includes_and_the_system_dir() {
+fn ssh_config_files_follow_includes_under_the_ssh_dir() {
     let fx = fx();
     let home = fx.sb.path("pw-home/.ssh");
     std::fs::create_dir_all(home.join("conf.d")).unwrap();
-    let system = fx.sb.path("etc-ssh");
-    std::fs::create_dir_all(system.join("ssh_config.d")).unwrap();
-    std::fs::write(system.join("ssh_config"), "Include ssh_config.d/*.conf\n").unwrap();
-    std::fs::write(system.join("ssh_config.d/10.conf"), "").unwrap();
     let main = home.join("config");
     std::fs::write(
         &main,
@@ -1146,11 +1142,11 @@ fn ssh_config_files_follow_includes_and_the_system_dir() {
     .unwrap();
     std::fs::write(home.join("conf.d/a"), "Include deeper\n").unwrap();
     std::fs::write(home.join("conf.d/deeper"), "").unwrap();
-    let files = ssh_config_files(Some(&main), &system);
+    let pw_home = fx.sb.path("pw-home");
+    let files = ssh_config_files(Some(&main), Some(&pw_home)).unwrap();
     let has = |p: PathBuf| assert!(files.contains(&p), "{p:?} missing in {files:?}");
     has(main.clone());
-    has(system.join("ssh_config"));
-    has(system.join("ssh_config.d/10.conf"));
+    has(pw_home.join("other"));
     has(home.join("conf.d/a"));
     has(home.join("conf.d/deeper"));
     has(PathBuf::from("/abs/extra.cfg"));
@@ -1158,7 +1154,10 @@ fn ssh_config_files_follow_includes_and_the_system_dir() {
     let loop_cfg = home.join("loop");
     std::fs::write(&loop_cfg, "Include loop\n").unwrap();
     assert!(
-        ssh_config_files(Some(&loop_cfg), &system).len() < 20,
+        ssh_config_files(Some(&loop_cfg), Some(&pw_home))
+            .unwrap()
+            .len()
+            < 20,
         "an include loop is bounded"
     );
 }
@@ -1201,7 +1200,7 @@ fn check_ssh_g_refuses_commands_and_providers() {
 #[test]
 fn files_named_by_ssh_g_are_collected() {
     let text = "hostname h\nuserknownhostsfile /a/known /b/known2\nglobalknownhostsfile /etc/ssh/ssh_known_hosts\nidentityagent /run/user/1/agent.sock\nidentityagent none\nidentityfile ~/.ssh/id\n";
-    let files = files_named_by(text);
+    let files = files_named_by(text, None).unwrap();
     for want in [
         "/a/known",
         "/b/known2",

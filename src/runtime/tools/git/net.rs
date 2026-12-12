@@ -50,7 +50,8 @@ pub struct NetSetup {
     pub ssh: PathBuf,
     /// Whether `ssh -V` said OpenSSH 8.5 or later ([`ssh_known_hosts_command`]).
     pub known_hosts_command: bool,
-    /// The vetted ssh config file (`-F`); `None` reads `/dev/null`.
+    /// The vetted ssh config file (`-F`); `None` reads `/dev/null`, and the
+    /// user is told so (`notice::NO_SSH_CONFIG`). The system config is never read.
     pub ssh_config: Option<PathBuf>,
     /// Where the stores live (private, outside any worker grant).
     pub store_parent: PathBuf,
@@ -423,11 +424,9 @@ async fn ssh_g(
     url: &RemoteUrl,
     target: Option<&Target>,
 ) -> Result<String, NetFault> {
-    let system = Path::new("/etc/ssh");
-    vet_files(
-        &ssh_config_files(ctx.ssh_config.as_deref(), system),
-        &ctx.writable,
-    )?;
+    let home = ctx.passwd_home.clone().or_else(passwd_home);
+    let config = ssh_config_files(ctx.ssh_config.as_deref(), home.as_deref())?;
+    vet_files(&config, &ctx.writable)?;
     let ip = target.map(|t| t.ip.to_string());
     let pin = match (target, &ip) {
         (Some(t), Some(ip)) => Some(SshPin {
@@ -451,7 +450,7 @@ async fn ssh_g(
     let done = exec(ctx, read, &ctx.ssh, argv, store.path(), None).await?;
     let text = output(&done)?;
     check_ssh_g(&text)?;
-    vet_files(&files_named_by(&text), &ctx.writable)?;
+    vet_files(&files_named_by(&text, home.as_deref())?, &ctx.writable)?;
     Ok(text)
 }
 

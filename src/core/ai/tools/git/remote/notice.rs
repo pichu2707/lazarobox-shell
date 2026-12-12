@@ -11,6 +11,9 @@ use crate::core::ai::tools::label;
 
 /// The most remote text a result carries, in bytes.
 const REMOTE_CAP: usize = 2048;
+/// What to tell the user when the network step runs ssh without a config file
+/// of the user (`-F /dev/null`).
+pub const NO_SSH_CONFIG: &str = "your ssh Host blocks are not used (ssh runs with -F /dev/null)";
 /// Exit status of a process ended by SIGXFSZ (`RLIMIT_FSIZE`), as a shell
 /// reports it.
 const EXIT_SIGXFSZ: i32 = 128 + 25;
@@ -492,6 +495,18 @@ mod tests {
             assert!(text.contains(&format!("{secs} s")), "{text}");
             assert!(!text.contains("120 s"), "{text}");
         }
+    }
+
+    // S1h: with `-F` ssh does not read `/etc/ssh/ssh_config` either, so the
+    // user must hear that their Host blocks do not apply.
+    #[test]
+    fn the_no_ssh_config_notice_says_the_host_blocks_are_not_used() {
+        assert!(
+            NO_SSH_CONFIG.contains("Host blocks are not used"),
+            "{NO_SSH_CONFIG}"
+        );
+        assert!(NO_SSH_CONFIG.contains("-F /dev/null"), "{NO_SSH_CONFIG}");
+        assert!(!NO_SSH_CONFIG.contains('\n'));
     }
 
     #[test]
