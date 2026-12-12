@@ -28,3 +28,4 @@ pub mod star;
 pub mod start;
 pub mod tasks;
 pub mod update;
+pub mod width;

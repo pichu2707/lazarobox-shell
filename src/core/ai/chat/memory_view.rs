@@ -13,6 +13,7 @@ use crate::core::ai::memory::local::{
     screen::{FLAG_INSTRUCTION, Loaded},
     why::age,
 };
+use crate::core::width::cut;
 
 /// Shown on an empty store.
 pub const NO_NOTES: &str = "no notes yet";
@@ -144,27 +145,6 @@ pub struct MemoryView {
     empty: &'static str,
     /// The note being written, while the editor is open.
     draft: Option<Composer>,
-}
-
-/// `text` cut to `room` columns of display width, ending in `…` when cut.
-fn cut(text: &str, room: usize) -> String {
-    if text.width() <= room {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w + 1 > room {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    if room > 0 {
-        out.push('…');
-    }
-    out
 }
 
 impl MemoryView {

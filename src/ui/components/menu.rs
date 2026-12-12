@@ -224,6 +224,8 @@ const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
 const EDIT_LABEL: &str = "Edit";
 
 /// The last `room` cells of `value`, with a `…` in front when it was cut.
+// Not `core::width::last`: this one keeps `room - 1` chars, so a wide char can
+// overflow the row. Kept as is so the output does not change.
 fn tail(value: &str, room: usize) -> String {
     if cells(value) <= room {
         return value.to_owned();

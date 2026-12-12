@@ -8,7 +8,7 @@ use ratatui::{
     widgets::Widget,
 };
 
-use crate::ui::theme::LazaroboxTheme;
+use crate::{core::width, ui::theme::LazaroboxTheme};
 
 /// Draws `labels` side by side, one padded cell block per tab.
 ///
@@ -76,25 +76,12 @@ impl Widget for TabBar<'_> {
     }
 }
 
-/// `text` cut to `width` cells, ending in `…` when it had to be cut.
+/// `text` cut to `width` cells, ending in `…` when it had to be cut. Each char
+/// is measured as a string, so a control char counts 1 here.
 pub(super) fn clip(text: &str, width: usize) -> String {
-    if cells(text) <= width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = cells(c.encode_utf8(&mut [0; 4]));
-        if used + w + 1 > width {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    if width > 0 {
-        out.push('…');
-    }
-    out
+    width::cut_chars(text, width, cells(text), |c| {
+        cells(c.encode_utf8(&mut [0; 4]))
+    })
 }
 
 #[cfg(test)]

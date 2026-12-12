@@ -15,6 +15,7 @@ use ratatui::{
 };
 
 use super::{chat::fill, tab_bar::cells};
+use crate::core::width::last;
 use crate::{
     core::ai::chat::{
         review::{LineKind, WARN_TRUNCATED},
@@ -77,24 +78,6 @@ const FOLDER_MIN: usize = 8;
 /// What `headed` adds around the folder: the ` · ` after it.
 const FOLDER_SEP: usize = 3;
 
-/// `path` cut from the front to `room` cells: the end is where the project is.
-fn tail(path: &str, room: usize) -> String {
-    if cells(path) <= room {
-        return path.to_owned();
-    }
-    let (mut kept, mut used) = (Vec::new(), 1);
-    for c in path.chars().rev() {
-        let width = cells(c.encode_utf8(&mut [0; 4]));
-        if used + width > room {
-            break;
-        }
-        kept.push(c);
-        used += width;
-    }
-    kept.reverse();
-    format!("…{}", kept.into_iter().collect::<String>())
-}
-
 /// `text` headed by the folder the batch lands in, so the destination is read
 /// before `y`. The folder gets only the room the counter and the gate leave
 /// and keeps its end; with less than [`FOLDER_MIN`] cells left it is left out,
@@ -102,7 +85,7 @@ fn tail(path: &str, room: usize) -> String {
 fn headed(folder: Option<&str>, text: String, width: usize) -> String {
     let room = width.saturating_sub(cells(&text) + FOLDER_SEP);
     match folder {
-        Some(folder) if room >= FOLDER_MIN => format!("{} · {text}", tail(folder, room)),
+        Some(folder) if room >= FOLDER_MIN => format!("{} · {text}", last(folder, room)),
         _ => text,
     }
 }
@@ -562,7 +545,7 @@ mod width_golden {
     #[test]
     fn output_is_pinned() {
         for (text, room, want) in CASES {
-            assert_eq!(tail(text, *room), *want, "{text:?} in {room}");
+            assert_eq!(last(text, *room), *want, "{text:?} in {room}");
         }
     }
 }

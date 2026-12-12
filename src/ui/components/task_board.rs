@@ -10,8 +10,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, Widget},
 };
 
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use crate::core::width::cut_graphemes;
 
 use crate::{
     app::{App, Board, PaneView},
@@ -175,7 +174,7 @@ impl<'a> TaskBoard<'a> {
                 Some(title) => format!("{} · {title}", tile.place),
                 None => tile.place.clone(),
             };
-            let text = format!("  {} ", cut(&name, avail));
+            let text = format!("  {} ", cut_graphemes(&name, avail));
             let at = x + u16::try_from(chip_w).unwrap_or(0);
             let mut style = base.fg(self.theme.neutral);
             if picked {
@@ -213,7 +212,7 @@ impl<'a> TaskBoard<'a> {
         let body = inner.height - 1;
         let ended = matches!(tile.chip, Chip::Failed | Chip::Done | Chip::Cancelled);
         if ended && src.tail.is_empty() && body > 0 {
-            let text = cut(&tile.status, width);
+            let text = cut_graphemes(&tile.status, width);
             let pad = u16::try_from(width.saturating_sub(text_width(&text)) / 2).unwrap_or(0);
             let (x, y) = (inner.x + pad, inner.y + body / 2);
             buf.set_stringn(x, y, &text, width, base.fg(self.chip_color(tile.chip)));
@@ -257,7 +256,13 @@ impl<'a> TaskBoard<'a> {
                 .add_modifier(Modifier::BOLD),
             _ => base.fg(self.theme.text_muted),
         };
-        buf.set_stringn(inner.x, inner.y + body, cut(&text, width), width, style);
+        buf.set_stringn(
+            inner.x,
+            inner.y + body,
+            cut_graphemes(&text, width),
+            width,
+            style,
+        );
     }
 
     /// The tiles of one page, each in its cell.
@@ -448,7 +453,7 @@ impl<'a> TaskBoard<'a> {
                     let mark = self.board.worktree_mark(task);
                     let head = format!("#{} {}{mark} ", task.id.0, task.state.label());
                     let room = width.saturating_sub(text_width(&head));
-                    let title = cut(&task.title, room);
+                    let title = cut_graphemes(&task.title, room);
                     let style = match *n == marked {
                         true => base.add_modifier(Modifier::REVERSED),
                         false => base,
@@ -464,7 +469,7 @@ impl<'a> TaskBoard<'a> {
                     if self.board.marks(tile.key) {
                         style = style.add_modifier(Modifier::REVERSED);
                     }
-                    buf.set_stringn(area.x, y, cut(&text, width), width, style);
+                    buf.set_stringn(area.x, y, cut_graphemes(&text, width), width, style);
                 }
                 Line::NoAgent => {
                     let muted = base.fg(self.theme.text_muted);
@@ -641,27 +646,7 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> Strin
         let pad = width - text_width(&text);
         return format!("{text}{MODE:>pad$}");
     }
-    cut(&text, width)
-}
-
-/// `text` cut to `room` display columns, with `…` where it was cut.
-fn cut(text: &str, room: usize) -> String {
-    if text_width(text) <= room {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for g in text.graphemes(true) {
-        used += UnicodeWidthStr::width(g);
-        if used >= room {
-            break;
-        }
-        out.push_str(g);
-    }
-    if room > 0 {
-        out.push('…');
-    }
-    out
+    cut_graphemes(&text, width)
 }
 
 impl Widget for TaskBoard<'_> {
@@ -848,10 +833,10 @@ mod tests {
     fn wide_titles_are_cut_by_display_width() {
         let title = "日本語のタイトルですよ";
         let room = 24 - "#1 todo ".len();
-        let cut = cut(title, room);
+        let cut = cut_graphemes(title, room);
         assert!(text_width(&cut) <= room, "{cut:?}");
         assert!(cut.ends_with('…'), "{cut:?}");
-        assert_eq!(super::cut("short", room), "short");
+        assert_eq!(super::cut_graphemes("short", room), "short");
         let rows = screen((24, 6), Some(store(&[(title, TaskState::Todo, false)])));
         assert!(rows[1].contains('…'), "{:?}", rows[1]);
     }
@@ -1812,7 +1797,7 @@ mod width_golden {
     #[test]
     fn output_is_pinned() {
         for (text, room, want) in CASES {
-            assert_eq!(cut(text, *room), *want, "{text:?} in {room}");
+            assert_eq!(cut_graphemes(text, *room), *want, "{text:?} in {room}");
         }
     }
 }

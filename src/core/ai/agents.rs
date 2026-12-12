@@ -14,7 +14,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{chat::wrap::text_width, orchestra::WorkerKey, sanitize};
-use crate::core::{layout::PaneId, tasks::TaskId};
+use crate::core::{layout::PaneId, tasks::TaskId, width};
 
 /// Who an agent is: a chat pane, or one worker of a run that a chat pane
 /// started.
@@ -215,25 +215,10 @@ fn cols(text: &str) -> usize {
     text.chars().filter_map(UnicodeWidthChar::width).sum()
 }
 
-/// `text` in at most `room` columns; a cut ends with `…`.
+/// `text` in at most `room` columns; a cut ends with `…`. The whole text is
+/// measured as the sum of its chars, not as a string (a `❤` with U+FE0F is 1).
 fn cut(text: &str, room: usize) -> String {
-    if cols(text) <= room {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w + 1 > room {
-            break;
-        }
-        used += w;
-        out.push(c);
-    }
-    if room > 0 {
-        out.push('…');
-    }
-    out
+    width::cut_chars(text, room, cols(text), |c| c.width().unwrap_or(0))
 }
 
 /// The row as one line of at most `width` columns. What does not fit goes in

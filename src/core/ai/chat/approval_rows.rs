@@ -7,9 +7,8 @@
 //! and `y` does nothing until the pane is enlarged; `n`, Esc and Ctrl+C still
 //! deny.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
 use super::{BlockWhy, ChatState, approval::ApprovalPrompt, wrap::wrap_ranges};
+use crate::core::width::cut;
 
 /// The most rows of the command drawn.
 pub const MAX_COMMAND_ROWS: usize = 6;
@@ -57,27 +56,6 @@ pub(crate) fn command_rows(command: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// `text` cut to `width` display columns with an ellipsis.
-pub fn clip(text: &str, width: usize) -> String {
-    if text.width() <= width {
-        return text.to_owned();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut used = 0;
-    let mut kept = String::new();
-    for c in text.chars() {
-        used += c.width().unwrap_or(0);
-        if used + 1 > width {
-            break;
-        }
-        kept.push(c);
-    }
-    kept.push('…');
-    kept
-}
-
 /// Whether `why` is a reason of the GitHub block.
 fn is_block(why: &str) -> bool {
     [BlockWhy::Marker, BlockWhy::NewerRows]
@@ -112,14 +90,14 @@ fn full_rows(prompt: &ApprovalPrompt, width: usize, height: usize) -> Option<Vec
             // The reason of the GitHub block must not vanish in a short pane:
             // with no spare row it leads the head row, ahead of the target.
             let head = match prompt.why.as_deref().filter(|why| !spare && is_block(why)) {
-                Some(why) => Part::Head(clip(&format!("{why} - {}", prompt.target), width)),
+                Some(why) => Part::Head(cut(&format!("{why} - {}", prompt.target), width)),
                 None => head,
             };
             let mut out = vec![head];
             out.extend(rows.into_iter().map(Part::Command));
             out.extend(notes.into_iter().map(Part::Notice));
             if let Some(why) = prompt.why.as_deref().filter(|_| spare) {
-                out.push(Part::Why(clip(why, width)));
+                out.push(Part::Why(cut(why, width)));
             }
             let keys = if prompt.armed { prompt.keys } else { NOT_ARMED };
             out.push(Part::Keys(keys.to_owned()));
@@ -175,6 +153,8 @@ pub fn fits(prompt: &ApprovalPrompt, width: usize, pane_height: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use unicode_width::UnicodeWidthStr;
+
     use super::*;
     use crate::core::ai::chat::approval::{READ_KEYS, RUN_KEYS};
 
@@ -384,7 +364,7 @@ mod tests {
             ("aあ", 2, "a…"),
             ("abc", 0, ""),
         ] {
-            let got = clip(text, width);
+            let got = cut(text, width);
             assert_eq!(got, want, "{text:?} {width}");
             assert!(got.width() <= width, "{text:?} {width}");
         }
@@ -610,7 +590,7 @@ mod width_golden {
     #[test]
     fn output_is_pinned() {
         for (text, room, want) in CASES {
-            assert_eq!(clip(text, *room), *want, "{text:?} in {room}");
+            assert_eq!(cut(text, *room), *want, "{text:?} in {room}");
         }
     }
 }
