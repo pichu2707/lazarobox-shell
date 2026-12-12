@@ -183,25 +183,25 @@ const SPAWN_LIBC_ALLOWED: &[&str] = &[
     "rlim_t",
 ];
 
-/// The git network file: it writes the files of its scratch repo (by hand,
-/// so `git init` never reads a template) and sweeps the stale ones of dead
-/// processes. It starts nothing: `runner.rs` does.
-const MAY_NET: &[&str] = &["git/net.rs", "git/net/guard.rs"];
+/// The git network files: `git/net/store.rs` writes the files of the store (by
+/// hand, so `git init` never reads a template), through a temp file and a
+/// rename, and sweeps the stores unused for 30 days. They start nothing:
+/// `runner.rs` does.
+const MAY_NET: &[&str] = &["git/net.rs", "git/net/guard.rs", "git/net/store.rs"];
 
 /// The only `FS_WRITE` names (and `fs::` calls) `git/net.rs` may use.
 const NET_WRITE: &[&str] = &[
     "create_dir_all",
+    "DirBuilder",
     "File",
     "create_new",
     "write_all",
     "remove_dir_all",
+    "rename",
 ];
 
-/// The only `libc::` names `git/net.rs` may use: a signal 0 asks whether a
-/// pid is alive.
-const NET_LIBC_ALLOWED: &[&str] = &[
-    "kill", "ESRCH", "getpid", "pid_t", "flock", "LOCK_EX", "LOCK_NB", "geteuid", "getpwuid",
-];
+/// The only `libc::` names `git/net.rs` may use: the lock of a store.
+const NET_LIBC_ALLOWED: &[&str] = &["flock", "LOCK_EX", "LOCK_NB", "geteuid", "getpwuid"];
 
 /// What one file may do.
 pub struct Allow {
@@ -967,13 +967,16 @@ mod tests {
         assert!(!file_problems("search.rs", "fn f() { DirBuilder::new(); }").is_empty());
     }
 
-    // Remote git (#973): the network file writes the files of its scratch repo
-    // and sweeps stale ones; the runner may start a new session and cap file size.
+    // Remote git (#973): the network files write the files of the store and sweep
+    // old ones; the runner may start a new session and cap file size.
     #[test]
-    fn the_net_file_may_write_its_scratch_files_and_signal_a_pid_and_no_more() {
-        let good = "fn f() { std::fs::create_dir_all(p); File::create_new(p); f.write_all(b); \
-                    std::fs::remove_dir_all(p); libc::kill(pid, 0); libc::ESRCH; libc::getpid(); }";
-        assert_eq!(planted(&[("git/net.rs", good)]), Vec::<String>::new());
+    fn the_net_files_may_write_the_store_and_lock_it_and_no_more() {
+        let good = "fn f() { std::fs::create_dir_all(p); DirBuilder::new(); File::create_new(p); \
+                    f.write_all(b); std::fs::remove_dir_all(p); std::fs::rename(a, b); \
+                    libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB); }";
+        for file in ["git/net.rs", "git/net/store.rs"] {
+            assert_eq!(planted(&[(file, good)]), Vec::<String>::new(), "{file}");
+        }
         for bad in [
             "fn f() { std::fs::write(p, b) }",
             "fn f() { std::fs::remove_file(p) }",
@@ -982,6 +985,7 @@ mod tests {
             "fn f() { let _ = OpenOptions::new(); }",
             "fn f() { libc::unlinkat(a, p, 0) }",
             "fn f() { libc::setsid() }",
+            "fn f() { libc::kill(pid, 0) }",
             "fn f() { Command::new(\"git\") }",
         ] {
             assert!(!file_problems("git/net.rs", bad).is_empty(), "{bad}");

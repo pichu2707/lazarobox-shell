@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use super::RemoteOp;
 use super::url::RemoteUrl;
-use super::{OBJECTS_WALK_MAX, RemoteOp};
 use crate::core::ai::memory::redact::redact;
 use crate::core::ai::sanitize::clean;
 use crate::core::ai::tools::label;
@@ -31,8 +31,6 @@ pub enum NetFailure {
     Fsck,
     NoSpace,
     Timeout,
-    /// Too many entries under `objects/` to check them for links.
-    ObjectsTooMany,
     /// An https proxy is set: it resolves the name, so the pin means nothing.
     ProxySet,
     /// The lookup of the host name did not finish: nothing was sent.
@@ -150,9 +148,6 @@ impl NetFailure {
                 "{host} did not answer in {secs} s; the push may or may not have reached it: run git_fetch to check"
             ),
             Self::Timeout => format!("{host} did not answer in {secs} s; nothing changed locally"),
-            Self::ObjectsTooMany => format!(
-                "the object store of this repository has more than {OBJECTS_WALK_MAX} entries, more than remote git can check for links: remote git refuses it"
-            ),
             Self::ProxySet => {
                 "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it"
                     .to_owned()
@@ -484,9 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn walk_cap_proxy_and_lookup_notices() {
-        let cap = NetFailure::ObjectsTooMany.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
-        assert!(cap.contains(&OBJECTS_WALK_MAX.to_string()), "{cap}");
+    fn proxy_and_lookup_notices() {
         let proxy = NetFailure::ProxySet.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
         assert!(proxy.contains("https proxy is set"), "{proxy}");
         // A lookup that timed out sent nothing, whatever the operation.

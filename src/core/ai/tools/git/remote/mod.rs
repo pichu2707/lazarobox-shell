@@ -14,13 +14,12 @@ pub mod notice;
 pub mod resolve;
 pub mod url;
 
-/// Most entries looked at under `objects/` for a link.
-pub const OBJECTS_WALK_MAX: usize = 500_000;
-
-/// The name of the remote in the scratch repo.
+/// The name of the remote in the store.
 pub const REMOTE: &str = "lbx";
-/// Where the network fetch lands in the scratch repo.
+/// Where the network fetch lands in the store.
 const INCOMING: &str = "refs/lbx/in";
+/// Where the store keeps the tip of each fetched branch.
+const TIPS: &str = "refs/lbx/tip";
 
 /// What a remote tool does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,14 +45,14 @@ impl Refusal {
             Self::Branch => "not a plain branch name for a remote call",
             Self::Sha => "not a full commit id",
             Self::Protected => "the branch is protected: push from another branch",
-            Self::Path => "invalid scratch path",
+            Self::Path => "invalid store path",
         }
     }
 }
 
 /// An absolute path that git cannot read as an option or a transport: UTF-8,
-/// no control character, no `..`, no `::`, not starting with `-`. The scratch
-/// and the object store go into argv and files only as this.
+/// no control character, no `..`, no `::`, not starting with `-`. The store
+/// goes into argv and files only as this.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SafePath(String);
 
@@ -93,7 +92,7 @@ impl PushBranch {
 
 /// The `-c` settings in front of every unjailed call. They come after the
 /// global config, so they win. `credential.helper` is deliberately not reset:
-/// the scratch has none, so only the system and global helpers apply, which is
+/// the store has none, so only the system and global helpers apply, which is
 /// how the user's credentials reach the remote. The cost: a helper that is
 /// configured globally runs with the user's rights on every network step.
 pub const NET_HARDENING: [&str; 31] = [
@@ -130,14 +129,14 @@ pub const NET_HARDENING: [&str; 31] = [
     "transfer.unpackLimit=1",
 ];
 
-/// The start of every unjailed argv: the hardening, no pager, the scratch.
-pub fn net_base(scratch: &SafePath) -> Vec<String> {
+/// The start of every unjailed argv: the hardening, no pager, the store.
+pub fn net_base(store: &SafePath) -> Vec<String> {
     let mut argv = Vec::new();
     for setting in NET_HARDENING {
         argv.extend(["-c".to_owned(), setting.to_owned()]);
     }
     argv.push("--no-pager".to_owned());
-    argv.push(format!("--git-dir={}", scratch.as_str()));
+    argv.push(format!("--git-dir={}", store.as_str()));
     argv
 }
 
@@ -186,36 +185,36 @@ pub fn check_push_branch(name: &str, known: &[&str]) -> Result<PushBranch, Refus
     }
 }
 
-/// The config files and command line the scratch repo reads.
-pub fn origins_argv(scratch: &SafePath) -> Vec<String> {
+/// The config files and command line the store reads.
+pub fn origins_argv(store: &SafePath) -> Vec<String> {
     join(
-        net_base(scratch),
+        net_base(store),
         &["config", "--show-origin", "-z", "--list"],
     )
 }
 
 /// The URL the run will use, after the global `insteadOf`; with `push` the
 /// push URL (exactly one value is expected).
-pub fn get_url_argv(scratch: &SafePath, push: bool) -> Vec<String> {
+pub fn get_url_argv(store: &SafePath, push: bool) -> Vec<String> {
     let mut words = vec!["remote", "get-url"];
     if push {
         words.push("--push");
     }
     words.extend(["--all", REMOTE]);
-    join(net_base(scratch), &words)
+    join(net_base(store), &words)
 }
 
 /// The `http.proxy` git would use for `url` (`http.<url>.proxy` included):
 /// exit 1 and no text when there is none.
-pub fn proxy_argv(scratch: &SafePath, url: &RemoteUrl) -> Vec<String> {
+pub fn proxy_argv(store: &SafePath, url: &RemoteUrl) -> Vec<String> {
     join(
-        net_base(scratch),
+        net_base(store),
         &["config", "--get-urlmatch", "http.proxy", url.as_str()],
     )
 }
 
-/// The network fetch of one branch into the scratch repo.
-pub fn fetch_argv(scratch: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
+/// The network fetch of one branch into the store.
+pub fn fetch_argv(store: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
     check_name(branch)?;
     let spec = format!("+refs/heads/{branch}:{INCOMING}");
     let words = [
@@ -227,32 +226,25 @@ pub fn fetch_argv(scratch: &SafePath, branch: &str) -> Result<Vec<String>, Refus
         REMOTE,
         &spec,
     ];
-    Ok(join(net_base(scratch), &words))
+    Ok(join(net_base(store), &words))
 }
 
 /// The commit the network fetch brought.
-pub fn fetched_sha_argv(scratch: &SafePath) -> Vec<String> {
+pub fn fetched_sha_argv(store: &SafePath) -> Vec<String> {
     let rev = format!("{INCOMING}^{{commit}}");
-    join(
-        net_base(scratch),
-        &["rev-parse", "--verify", "--quiet", &rev],
-    )
+    join(net_base(store), &["rev-parse", "--verify", "--quiet", &rev])
 }
 
 /// The branch the server calls its default.
-pub fn ls_remote_argv(scratch: &SafePath) -> Vec<String> {
+pub fn ls_remote_argv(store: &SafePath) -> Vec<String> {
     join(
-        net_base(scratch),
+        net_base(store),
         &["ls-remote", "--symref", "--end-of-options", REMOTE, "HEAD"],
     )
 }
 
 /// Pushes one commit to one branch: no `+`, no tags, no delete.
-pub fn push_argv(
-    scratch: &SafePath,
-    sha: &str,
-    branch: &PushBranch,
-) -> Result<Vec<String>, Refusal> {
+pub fn push_argv(store: &SafePath, sha: &str, branch: &PushBranch) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
     let spec = format!("{sha}:refs/heads/{}", branch.as_str());
     let words = [
@@ -266,15 +258,15 @@ pub fn push_argv(
         REMOTE,
         &spec,
     ];
-    Ok(join(net_base(scratch), &words))
+    Ok(join(net_base(store), &words))
 }
 
-/// The jailed fetch from the scratch repo into `refs/remotes/origin/<branch>`.
+/// The jailed fetch from the store into `refs/remotes/origin/<branch>`.
 /// `protocol.file` is allowed for this call only.
-pub fn import_argv(dir: &GitDir, scratch: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
+pub fn import_argv(dir: &GitDir, store: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
     check_name(branch)?;
     let (from, spec) = (
-        scratch.as_str().to_owned(),
+        store.as_str().to_owned(),
         format!("+{INCOMING}:refs/remotes/origin/{branch}"),
     );
     let words = [
@@ -306,24 +298,15 @@ pub fn merge_argv(dir: &GitDir, sha: &str) -> Result<Vec<String>, Refusal> {
     Ok(join(base(dir), &words))
 }
 
-/// The files of the scratch repo, by relative path: lazarobox writes them
-/// byte by byte, so `git init` never reads a template or the global config.
-/// `objects` is the real, canonical object store, read through alternates;
-/// `haves` are the commits already known, seeded as `refs/lbx/have-N`.
-pub fn scratch_files(
+/// The files of the store that lazarobox rewrites on every operation: `HEAD`
+/// and `config` (the only place of the URLs), by hand, so `git init` never
+/// reads a template or the global config. There is no alternates file and no
+/// seeded ref: the store's own `refs/lbx/tip/*` are what a fetch negotiates with.
+pub fn store_files(
     url: &RemoteUrl,
     push_url: Option<&RemoteUrl>,
-    objects: &SafePath,
     sha256: bool,
-    haves: &[String],
-) -> Result<Vec<(PathBuf, String)>, Refusal> {
-    let len = if sha256 { 64 } else { 40 };
-    for sha in haves {
-        check_sha(sha)?;
-        if sha.len() != len {
-            return Err(Refusal::Sha);
-        }
-    }
+) -> Vec<(PathBuf, String)> {
     let version = u8::from(sha256);
     let mut config = format!("[core]\n\trepositoryformatversion = {version}\n\tbare = true\n");
     if sha256 {
@@ -336,24 +319,28 @@ pub fn scratch_files(
     if let Some(push) = push_url {
         config.push_str(&format!("\tpushurl = \"{}\"\n", push.as_str()));
     }
-    let mut files = vec![
+    vec![
         (PathBuf::from("HEAD"), format!("ref: refs/heads/{REMOTE}\n")),
         (PathBuf::from("config"), config),
-        (
-            PathBuf::from("objects/info/alternates"),
-            format!("{}\n", objects.as_str()),
-        ),
-    ];
-    for (n, sha) in haves.iter().enumerate() {
-        files.push((
-            PathBuf::from(format!("refs/lbx/have-{n}")),
-            format!("{sha}\n"),
-        ));
-    }
-    Ok(files)
+    ]
 }
 
-/// Why the config of the scratch repo is not safe to use.
+/// Packs the store together (it keeps one pack per fetch). Reads only the
+/// store and opens no connection.
+pub fn repack_argv(store: &SafePath) -> Vec<String> {
+    join(net_base(store), &["repack", "-a", "-d", "-q"])
+}
+
+/// Records the commit a vetted fetch brought as the tip of `branch`: the ref
+/// the next fetch negotiates with.
+pub fn set_tip_argv(store: &SafePath, branch: &str, sha: &str) -> Result<Vec<String>, Refusal> {
+    check_name(branch)?;
+    check_sha(sha)?;
+    let tip = format!("{TIPS}/{branch}");
+    Ok(join(net_base(store), &["update-ref", &tip, sha]))
+}
+
+/// Why the config of the store is not safe to use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OriginError {
     /// The listing is empty or not `origin NUL entry NUL` pairs.
@@ -797,15 +784,12 @@ mod tests {
             .1
     }
 
-    fn objects() -> SafePath {
-        SafePath::new(Path::new("/r/.git/objects")).unwrap()
-    }
-
     #[test]
-    fn scratch_files_quoted_values() {
+    fn store_files_have_no_alternates_and_no_haves() {
         let push = check_url("git@example.com:o/r.git").unwrap();
-        let haves = vec![SHA.to_owned(), "f".repeat(40)];
-        let files = scratch_files(&url(), Some(&push), &objects(), false, &haves).unwrap();
+        let files = store_files(&url(), Some(&push), false);
+        let names: Vec<&Path> = files.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(names, [Path::new("HEAD"), Path::new("config")]);
         assert_eq!(file(&files, "HEAD"), "ref: refs/heads/lbx\n");
         let config = file(&files, "config");
         assert!(
@@ -820,43 +804,43 @@ mod tests {
             config.contains("\tpushurl = \"git@example.com:o/r.git\"\n"),
             "{config}"
         );
-        assert!(!config.contains("objectformat"));
-        assert_eq!(file(&files, "objects/info/alternates"), "/r/.git/objects\n");
-        assert_eq!(file(&files, "refs/lbx/have-0"), format!("{SHA}\n"));
-        assert_eq!(
-            file(&files, "refs/lbx/have-1"),
-            format!("{}\n", "f".repeat(40))
-        );
-        let bare = scratch_files(&url(), None, &objects(), false, &[]).unwrap();
+        assert!(!config.contains("objectformat") && !config.contains("alternate"));
+        let bare = store_files(&url(), None, false);
         assert!(!file(&bare, "config").contains("pushurl"));
-        assert_eq!(bare.len(), 3);
-        let r = scratch_files(&url(), None, &objects(), false, &["zz".to_owned()]);
-        assert_eq!(r, Err(Refusal::Sha));
-    }
-
-    // Review W9: a have must be as long as the object format says.
-    #[test]
-    fn haves_match_the_object_format() {
-        let (long, short) = ("a".repeat(64), "a".repeat(40));
-        let sha1_long = scratch_files(&url(), None, &objects(), false, std::slice::from_ref(&long));
-        assert_eq!(sha1_long, Err(Refusal::Sha));
-        let sha256_short =
-            scratch_files(&url(), None, &objects(), true, std::slice::from_ref(&short));
-        assert_eq!(sha256_short, Err(Refusal::Sha));
-        assert!(scratch_files(&url(), None, &objects(), true, &[long]).is_ok());
-        assert!(scratch_files(&url(), None, &objects(), false, &[short]).is_ok());
     }
 
     #[test]
-    fn scratch_files_sha256_format() {
-        let files = scratch_files(&url(), None, &objects(), true, &[]).unwrap();
+    fn repack_runs_in_the_store_under_the_hardened_base_and_opens_no_connection() {
+        let store = SafePath::new(Path::new("/s/abc")).unwrap();
+        let argv = repack_argv(&store);
+        assert_eq!(argv[argv.len() - 4..], ["repack", "-a", "-d", "-q"]);
+        assert_eq!(argv[..argv.len() - 4], net_base(&store));
+        assert!(argv.contains(&"protocol.allow=never".to_owned()));
+        assert!(argv.contains(&"--git-dir=/s/abc".to_owned()));
+    }
+
+    #[test]
+    fn store_files_sha256_format() {
+        let files = store_files(&url(), None, true);
         let config = file(&files, "config");
         assert!(config.contains("repositoryformatversion = 1"), "{config}");
         assert!(
             config.contains("[extensions]\n\tobjectformat = sha256\n"),
             "{config}"
         );
-        let sha1 = scratch_files(&url(), None, &objects(), false, &[]).unwrap();
+        let sha1 = store_files(&url(), None, false);
         assert!(!file(&sha1, "config").contains("extensions"));
+    }
+
+    #[test]
+    fn set_tip_argv_updates_only_the_tip_ref_of_a_checked_branch() {
+        let store = SafePath::new(Path::new("/s/abc")).unwrap();
+        let argv = set_tip_argv(&store, "feat/x", SHA).unwrap();
+        let tail = &argv[argv.len() - 3..];
+        assert_eq!(tail, ["update-ref", "refs/lbx/tip/feat/x", SHA]);
+        assert!(argv.contains(&"--git-dir=/s/abc".to_owned()));
+        assert_eq!(set_tip_argv(&store, "-x", SHA), Err(Refusal::Branch));
+        assert_eq!(set_tip_argv(&store, "main", "zz"), Err(Refusal::Sha));
+        assert_eq!(set_tip_argv(&store, "a..b", SHA), Err(Refusal::Branch));
     }
 }

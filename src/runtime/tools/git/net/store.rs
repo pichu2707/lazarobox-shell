@@ -1,0 +1,179 @@
+//! The store of remote git (#973, design section 11): one bare repo per repo
+//! and URL, written byte by byte by lazarobox and read by no one else. The
+//! unjailed git runs only in it, so it never opens a path a worker can write.
+
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Write as _};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use sha2::{Digest, Sha256};
+
+use super::guard::{check_parent, vet_files};
+use super::{NetFault, Read};
+use crate::core::ai::tools::git::remote::url::RemoteUrl;
+use crate::core::ai::tools::git::remote::{SafePath, store_files};
+use crate::runtime::engram::serve::state_dir;
+
+/// Stores swept per call, and how long one may go unused.
+const SWEEP_MAX: usize = 8;
+const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 3600);
+/// The folders a bare repo needs, empty (no hook can be in `hooks`).
+const EMPTY_DIRS: [&str; 4] = ["hooks", "refs/heads", "refs/lbx/tip", "objects/pack"];
+
+/// Where the stores live: `$XDG_STATE_HOME/lazarobox/remote-git`, else
+/// `$HOME/.local/state/lazarobox/remote-git`. Not `$XDG_RUNTIME_DIR` (RAM,
+/// emptied at logout).
+pub fn store_parent(read: Read<'_>) -> Option<PathBuf> {
+    state_dir(read("XDG_STATE_HOME"), read("HOME")).map(|dir| dir.join("remote-git"))
+}
+
+/// The folder name of a store: the first 32 hex characters of
+/// `sha256(common dir, NUL, fetch URL)`, so a new URL starts a new store.
+fn key(common: &SafePath, url: &RemoteUrl) -> String {
+    let mut hash = Sha256::new();
+    hash.update(common.as_str().as_bytes());
+    hash.update([0]);
+    hash.update(url.as_str().as_bytes());
+    format!("{:x}", hash.finalize())[..32].to_owned()
+}
+
+/// Takes the lock of a folder without waiting.
+pub(super) fn lock(file: &File) -> bool {
+    // SAFETY: flock on a descriptor this process owns.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// A store, locked while this lives (one operation at a time per repo).
+#[derive(Debug)]
+pub struct NetStore {
+    dir: PathBuf,
+    safe: SafePath,
+    _lock: File,
+    created: bool,
+}
+
+impl NetStore {
+    /// Opens (or makes) the store of `common` (the canonical common git dir,
+    /// only ever used as a name: it is never opened) and `url`, under
+    /// `parent`, which must be private to us and outside every `writable`
+    /// place. Locks it, refuses (and removes) one that holds an alternates
+    /// file, and rewrites `HEAD`, `config` and `used` from scratch, so nothing
+    /// written between two operations survives.
+    pub fn open(
+        parent: &Path,
+        writable: &[PathBuf],
+        common: &Path,
+        sha256: bool,
+        url: &RemoteUrl,
+        push_url: Option<&RemoteUrl>,
+    ) -> Result<Self, NetFault> {
+        let common = SafePath::new(common).map_err(NetFault::Path)?;
+        vet_files(&[parent.to_path_buf()], writable)?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+        check_parent(parent)?;
+        sweep_stores(parent);
+        let dir = parent.join(key(&common, url));
+        let created = match DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        };
+        check_parent(&dir)?;
+        let guard = File::open(&dir)?;
+        if !lock(&guard) {
+            return Err(NetFault::Busy);
+        }
+        match fs::symlink_metadata(dir.join("objects/info/alternates")) {
+            Ok(_) => {
+                fs::remove_dir_all(&dir)?;
+                return Err(NetFault::StoreAlternates);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        for rel in EMPTY_DIRS {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir.join(rel))?;
+        }
+        let mut files = store_files(url, push_url, sha256);
+        files.push((PathBuf::from("used"), String::new()));
+        for (rel, body) in files {
+            replace(&dir, &rel, &body)?;
+        }
+        let dir = fs::canonicalize(&dir)?;
+        let safe = SafePath::new(&dir).map_err(NetFault::Path)?;
+        Ok(Self {
+            dir,
+            safe,
+            _lock: guard,
+            created,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn safe(&self) -> &SafePath {
+        &self.safe
+    }
+
+    /// The one-time notice of a store that was just made.
+    pub fn first_use(&self) -> Option<String> {
+        self.created.then(|| {
+            format!(
+                "remote git keeps a copy of origin's history for this repo in {}",
+                self.dir.display()
+            )
+        })
+    }
+}
+
+/// Writes `body` to `rel` in `dir` through a temp file and a rename.
+fn replace(dir: &Path, rel: &Path, body: &str) -> io::Result<()> {
+    let mut name = rel.as_os_str().to_owned();
+    name.push(".new");
+    let tmp = dir.join(name);
+    File::create(&tmp)?.write_all(body.as_bytes())?;
+    fs::rename(tmp, dir.join(rel))
+}
+
+/// Removes the stores that were not used for 30 days and are not locked: at
+/// most [`SWEEP_MAX`] per call; returns how many. Only real folders named as a
+/// store are touched.
+pub fn sweep_stores(parent: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let named = name.to_str().is_some_and(|n| {
+            n.len() == 32 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+        if removed == SWEEP_MAX || !named || !entry.file_type().is_ok_and(|k| k.is_dir()) {
+            continue;
+        }
+        let used = fs::metadata(entry.path().join("used"))
+            .or_else(|_| entry.metadata())
+            .and_then(|m| m.modified());
+        let old = used.is_ok_and(|t| {
+            SystemTime::now()
+                .duration_since(t)
+                .is_ok_and(|age| age > STALE_AFTER)
+        });
+        let held = File::open(entry.path());
+        if old && held.as_ref().is_ok_and(lock) && fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
