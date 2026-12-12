@@ -102,13 +102,15 @@ Split note: the isolation alone is over ~400 changed lines once the removals cou
 
 ## S1f: Object-store isolation, fetch side (stacked on S1e; design 11.2-11.4, 11.6)
 
-- [ ] 10.1 RED `net/tests.rs`: `store_has_no_alternates_and_refuses_one`, `store_config_rewritten_each_op`, `store_same_path_per_repo_and_url_new_for_new_url`, `store_parent_link_foreign_or_0755_refused`, `store_busy_lock_notice`, `sweep_stores_30_days_unlocked_max_8`, `fetch_negotiates_with_store_tips_second_fetch_incremental` (A21), `jailed_import_reads_store_ro_incremental` (A22), `unjailed_step_never_opens_a_path_outside_store` (the real repo's `objects` is mode 000 during the network step; fetch still succeeds).
-- [ ] 10.2 RED jail: `no_jail_grant_reaches_the_store_root` (every spec kind; import lists it as `ro` only).
-- [ ] 10.3 GREEN `src/runtime/tools/git/net/store.rs` (new): `NetStore::open` (key, create or reuse, `check_parent`, `vet_files`, flock, `config` temp+rename, empty `hooks`, `used` touch, alternates refusal), `sweep_stores`, `set_tip`, and `repack` past 50 packs.
-- [ ] 10.4 GREEN `remote/mod.rs`: `scratch_files` -> `store_files` (no alternates, no haves).
-- [ ] 10.5 GREEN `net.rs`: steps run in the store; `import` gets `Dirs.ro = [store]`; `fetch` sets `refs/lbx/tip/<b>` after `fetched_sha`.
-- [ ] 10.6 REMOVE: `identity_of`, `walk_objects`, `gone`, `Stat`, `Identity`, `inodes`, `verify`, `verify_since`, `walk`, `Vetted.window`, `OBJECTS_WALK_MAX`, `NetFault::{ChainedAlternates, SymlinkedObjects, ObjectsOutside, ObjectsChanged}`, `NetFailure::ObjectsTooMany`, the pid-based `sweep_stale`, and their tests: `refuses_chained_alternates_notice`, `refuses_symlinked_objects`, `refuses_objects_outside_common`, `walk_past_the_cap_*`, the root-safe 000 walk test, `objects_changed_after_vet_is_refused_and_push_walks_again` (closes the debt of its vacuous `info` half), and `scratch_removed_on_drop`. A4 is rewritten for the store.
-- [ ] 10.7 design.md section 3 and 10, README draft notes: the chained-alternates refusal is gone.
+- [x] 10.1 RED `net/tests.rs`: `store_has_no_alternates_and_refuses_one`, `store_config_rewritten_each_op`, `store_same_path_per_repo_and_url_new_for_new_url`, `store_parent_link_foreign_or_0755_refused`, `store_busy_lock_notice`, `sweep_stores_30_days_unlocked_max_8`, `fetch_negotiates_with_store_tips_second_fetch_incremental` (A21), `jailed_import_reads_store_ro_incremental` (A22), `unjailed_step_never_opens_a_path_outside_store` (the real repo's `objects` is mode 000 during the network step; fetch still succeeds).
+- [x] 10.2 RED jail: `no_jail_grant_reaches_the_store_root` (every spec kind; import lists it as `ro` only).
+- [x] 10.3 GREEN `src/runtime/tools/git/net/store.rs` (new): `NetStore::open` (key, create or reuse, `check_parent`, `vet_files`, flock, `config` temp+rename, empty `hooks`, `used` touch, alternates refusal), `sweep_stores`, `set_tip`, and `repack` past 50 packs.
+- [x] 10.4 GREEN `remote/mod.rs`: `scratch_files` -> `store_files` (no alternates, no haves).
+- [x] 10.5 GREEN `net.rs`: steps run in the store; `import` gets `Dirs.ro = [store]`; `fetch` sets `refs/lbx/tip/<b>` after `fetched_sha`.
+- [x] 10.6 REMOVE: `identity_of`, `walk_objects`, `gone`, `Stat`, `Identity`, `inodes`, `verify`, `verify_since`, `walk`, `Vetted.window`, `OBJECTS_WALK_MAX`, `NetFault::{ChainedAlternates, SymlinkedObjects, ObjectsOutside, ObjectsChanged}`, `NetFailure::ObjectsTooMany`, the pid-based `sweep_stale`, and their tests: `refuses_chained_alternates_notice`, `refuses_symlinked_objects`, `refuses_objects_outside_common`, `walk_past_the_cap_*`, the root-safe 000 walk test, `objects_changed_after_vet_is_refused_and_push_walks_again` (closes the debt of its vacuous `info` half), and `scratch_removed_on_drop`. A4 is rewritten for the store.
+- [x] 10.7 design.md section 3 and 10, README draft notes: the chained-alternates refusal is gone. (Section 3 carries a superseded note; there is no README text yet, S2 writes it without the refusal. "S1f notes" at the end of design.md.)
+
+S1f done (strict TDD; see `apply-progress.md`). Deviations: `NetStore::open` takes `(parent, writable, common, sha256, url, push_url)`; `set_tip` and `repack` are free functions in `net.rs`; the `real_store_planted_during_the_network_step_has_no_effect` test (fetch and push of what the store holds) is pulled forward from 11.2; A18-A20 are real-git tests in `remote/assume.rs`, written here and passing.
 
 ## S1g: Object-store isolation, push side (stacked on S1f; design 11.4-11.5)
 

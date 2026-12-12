@@ -78,9 +78,11 @@ Dropped: every other `GIT_*` (`GIT_DIR`, `GIT_CONFIG_*`, `GIT_EXEC_PATH`, `GIT_S
 
 ## 3. Scratch lifecycle
 
+> **Superseded by section 11 (S1f).** The per-call scratch, its alternates, its seeded haves, the refusals of the real object store and the pid sweep are gone. What replaces them: section 11.3 and the "S1f notes" at the end.
+
 - **Where**: `Scratch::unique(scratch_parent(host), "gitnet")` gives `$XDG_RUNTIME_DIR/lazarobox-run/gitnet-<pid>-<n>-<nanos>` (0700; parent 0700). A worker's jail grants only its own run dir, so it never reaches a sibling.
-- **Contents** (written by `scratch_files`): `HEAD` (`ref: refs/heads/lbx`), `config` (`[core] repositoryformatversion, bare = true`; `[extensions] objectformat` for sha256; `[remote "lbx"] url = "<url>"` plus an optional `pushurl`), `objects/info/alternates` (the canonical real `<common>/objects`), `refs/lbx/have-N`. Values are quoted; the validator refuses `"`, `\` and controls.
-- **Refusals**: the real repo has its own `objects/info/alternates` (a chained alternate could reach another repo's objects); a symlinked `objects` dir; an objects dir outside the vouched common dir. Each gets its own notice.
+- **Contents** (written by `store_files`): `HEAD` (`ref: refs/heads/lbx`), `config` (`[core] repositoryformatversion, bare = true`; `[extensions] objectformat` for sha256; `[remote "lbx"] url = "<url>"` plus an optional `pushurl`). ~~`objects/info/alternates` and `refs/lbx/have-N`~~: the store has no alternates and no seeded refs. Values are quoted; the validator refuses `"`, `\` and controls.
+- ~~**Refusals**: chained alternates, a symlinked `objects` dir, an objects dir outside the common dir.~~ Gone: the unjailed git never opens the real object store (D18).
 - **Cleanup**: `Drop`/`finish` (existing). After a crash or kill, `sweep_stale(parent)` runs before every net op. It removes `gitnet-<pid>-*` when `kill(pid, 0)` says ESRCH, or when the dir is older than 24 h; at most 64 entries. `XDG_RUNTIME_DIR` is also emptied at logout.
 - **Disk caps**: `RLIMIT_FSIZE` 1 GiB per file, the network timeout, and ENOSPC/SIGXFSZ mapped to a notice **[A16]**. The haves keep the usual fetch small.
 - **Jailed import**: `jailed()` with `Dirs { ro: [scratch], rw: repo.dirs.rw }`, argv `base(dir)` + `-c protocol.file.allow=always` (only this call **[A6]**) + `fetch … <scratch> +refs/lbx/in:refs/remotes/origin/<b>`. `upload-pack` runs in the jail and reads only the scratch config (ours) **[A17]**.
@@ -168,13 +170,13 @@ The prompt is one line, e.g. `push 1a2b3c4 to github.com: origin/feat-x (3 commi
 | fsck error | "the remote sent objects that failed the integrity check; nothing was imported" |
 | ENOSPC / SIGXFSZ | "not enough space for the download" |
 | timeout | fetch/pull: "<host> did not answer in 120 s; nothing changed locally". push: "… the push may or may not have reached it: run git_fetch to check" |
-| local: dirty tree / not ff / protected / detached / chained alternates / unsafe config origin | each has its own fixed refusal text |
+| local: dirty tree / not ff / protected / detached / store busy / unsafe config origin | each has its own fixed refusal text |
 
 ## 8. Test seam and canary tests (no network)
 
 - **Seam**: `NetCtx` takes `git`, `ssh` and `read`. The test `ssh` is a script that records its argv and env to a file, then runs `sh -c "$last_arg"` locally, so `git-upload-pack '/tmp/x/remote.git'` serves a temp bare "remote". Fetch and push then run end to end over ssh with no network. A second script prints `Host key verification failed.` and exits 255, for the notice tests. `HOME` is a temp dir with its own `.gitconfig`.
 - **Canary**: the real repo gets a `.git/config` with `core.sshCommand`, `credential.helper=!canary`, `core.fsmonitor`, `core.askPass`, `url.<x>.insteadOf`, `include.path`, `core.alternateRefsCommand`, `uploadpack.packObjectsHook`, plus `pre-push`/`post-merge`/`reference-transaction` hooks. Each canary writes to an absolute path **outside every jail grant**: a marker there proves the canary ran unjailed. Run fetch, pull and push, then assert there is no marker. Jailed hook runs inside the root are allowed.
-- **Per assumption**: one test each for [A1]–[A17], e.g. a global `core.sshCommand` loses to the env; a global `includeIf gitdir:<root>/` does not match the scratch **[A3]**; after a fetch the scratch alternates file is unchanged and the real objects dir gained nothing **[A4]**; a recording `alternateRefsCommand` proves the default would start a child **[A5]**.
+- **Per assumption**: one test each for [A1]–[A17], e.g. a global `core.sshCommand` loses to the env; a global `includeIf gitdir:<root>/` does not match the scratch **[A3]**; after a fetch the store has no alternates file and the real repo's files are unchanged **[A4, for the store]**; a recording `alternateRefsCommand` proves the default would start a child **[A5]**.
 - Pure tests cover the URL table (`ext::`, `-oProxyCommand`, `https://tok@`, `git://`, `file:`, `http://`, a trailing `#`), the env allowlist, the argv shape and `classify`.
 
 ## 9. Slices (auto-chain, stacked-to-main; production lines only)
@@ -342,3 +344,17 @@ Net effect: about 240 lines of race-narrowing code removed. The remaining checks
 - A20: `push` from a store without alternates that holds the remote tip sends only H − tip.
 - A21: a fetch into the store uses its own refs as haves (no `have-N` refs needed).
 - A22: the jailed import (upload-pack on a read-only store) is incremental.
+
+## S1f notes (store and fetch side)
+
+- `NetStore::open(parent, writable, common, sha256, url, push_url)` (in `net/store.rs`) is the only maker of a store. `common` is only a name for the key (sha256 of `common`, NUL, the fetch URL, first 32 hex): it is never opened or canonicalized, so no worker path is touched. The caller passes the canonical common dir.
+- Order: `vet_files(parent)` against the writable places, then make the parent (0700, recursive), `check_parent`, `sweep_stores`, make `<key>` (0700), `check_parent(<key>)`, `flock` (a second opener gets `NetFault::Busy`, "remote git is busy for this repo"), then the alternates check. An `objects/info/alternates` file (any entry that is not "not found") removes the whole store and ends with `NetFault::StoreAlternates`; the next open makes a clean one. This reconciles 11.3 ("refused and recreated") with the spec ("refused with a notice, no network step runs").
+- `HEAD`, `config` and `used` are rewritten on every open through a temp file and a rename, so a key planted between two operations is gone. `hooks/` is created empty and never read (`core.hooksPath=/dev/null` is forced too).
+- `store_parent(read)` gives `$XDG_STATE_HOME/lazarobox/remote-git`, else `$HOME/.local/state/lazarobox/remote-git` (the engram `state_dir` rule). `SHARED_IN_HOME` refuses `.local/state` as a grant by itself; the test `no_jail_grant_reaches_the_store_root` shows that no engine (Claude, Codex, Gemini), toolchain, or git spec lists the store root or any folder above or below it, and the import lists one store in `ro` only.
+- `sweep_stores` removes `<32 hex>` folders unused for 30 days and not locked, at most 8 per call, from `open`. `used` is the clock, the folder time when it is missing.
+- `set_tip(vetted, branch, sha)` is `update-ref refs/lbx/tip/<b> <sha>` (unjailed, in the store, no network) and needs the token of the same store. `repack` runs `repack -a -d -q` past 50 packs (every fetch keeps one pack: `fetch.unpackLimit=1`). The host (S2) calls both after `fetched_sha`; a failed `set_tip` is a visible notice, never silent.
+- Known limit: `refs/lbx/tip/<b>` is a file tree, so branches `feat` and `feat/x` cannot both have a tip (git's directory/file conflict). `set_tip` for the second one fails visibly and the next fetch of it is simply less incremental. Encoding the branch in the ref name would remove it; not done here.
+- `first_use()` returns the one-time notice naming the store path (only the open that made the store); showing it is S2's.
+- The audit: `git/net/store.rs` joins `MAY_NET`; the net allowlist gains `DirBuilder` and `rename`, and loses `kill`, `ESRCH`, `pid_t`, `getpid` (the pid sweep is gone).
+- Deleted: the objects walk, identities, window and their faults, the pid sweep, and the A10 test (a bare repo pushing from alternates; A20 replaces it in S1g). The planted-during-the-step scenario is covered here for fetch and for a push of what the store holds (`real_store_planted_during_the_network_step_has_no_effect`); S1g repeats it with the jailed export.
+- Assumption tests: A21 and A22 run against the store; A18, A19 and A20 (real git, `remote/assume.rs`) pass, so the S1g design needs no change.
