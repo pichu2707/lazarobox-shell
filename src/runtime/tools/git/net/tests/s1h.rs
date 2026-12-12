@@ -439,3 +439,36 @@ async fn is_own_is_asked_only_for_the_pinned_address() {
     assert!(matches!(r, Err(NetFault::LocalHost(_))), "{r:?}");
     assert_eq!(*probe.asked_own.lock().unwrap(), [v4]);
 }
+
+// --- 12.8 the real-ssh tests do not skip quietly in CI ---
+
+/// The real ssh at `path`. When it is missing the test skips with a message,
+/// except in CI (`ci`), where a missing ssh fails the run: a skip there would
+/// let the Match-block check pass without ever running.
+pub(super) fn real_ssh_at(path: &Path, ci: bool) -> Option<PathBuf> {
+    if path.exists() {
+        return Some(path.to_path_buf());
+    }
+    assert!(
+        !ci,
+        "CI must have {}: its tests do not skip there",
+        path.display()
+    );
+    eprintln!("SKIP: no {}", path.display());
+    None
+}
+
+pub(super) fn real_ssh() -> Option<PathBuf> {
+    real_ssh_at(Path::new("/usr/bin/ssh"), std::env::var_os("CI").is_some())
+}
+
+#[test]
+fn the_real_ssh_tests_skip_off_ci_and_fail_in_ci_when_ssh_is_missing() {
+    let here = Path::new("/bin/sh");
+    assert_eq!(real_ssh_at(here, true), Some(here.to_path_buf()));
+    assert_eq!(real_ssh_at(here, false), Some(here.to_path_buf()));
+    let missing = Path::new("/nonexistent/ssh");
+    assert_eq!(real_ssh_at(missing, false), None);
+    let in_ci = std::panic::catch_unwind(|| real_ssh_at(missing, true));
+    assert!(in_ci.is_err(), "a missing ssh in CI must fail the run");
+}

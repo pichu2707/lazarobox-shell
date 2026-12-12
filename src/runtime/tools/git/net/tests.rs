@@ -484,11 +484,8 @@ fn real_ssh_args(fx: &Fx, config: &str) -> Vec<String> {
 // unresolvable host ends fast with no prompt. It reads a sandbox config only.
 #[tokio::test]
 async fn a11_batchmode_strict_unknown_host_fails_fast() {
-    let ssh = Path::new("/usr/bin/ssh");
-    if !ssh.exists() {
-        eprintln!("SKIP: no /usr/bin/ssh");
-        return;
-    }
+    let Some(ssh) = s1h::real_ssh() else { return };
+    let ssh = ssh.as_path();
     let fx = fx();
     let mut args = real_ssh_args(&fx, "");
     assert!(args.iter().any(|a| a == "-F") && args.iter().any(|a| a == "ProxyCommand=none"));
@@ -802,11 +799,7 @@ async fn ssh_g_public_name_accepted() {
 // The real ssh -G reads the user's config: an alias to a local address is caught.
 #[tokio::test]
 async fn real_ssh_g_reads_config_alias() {
-    let ssh = PathBuf::from("/usr/bin/ssh");
-    if !ssh.exists() {
-        eprintln!("SKIP: no /usr/bin/ssh");
-        return;
-    }
+    let Some(ssh) = s1h::real_ssh() else { return };
     let fx = fx();
     // ssh reads the config of the passwd home, not $HOME: the context names a
     // sandbox file, which becomes `-F` of both `ssh -G` and the connection.
@@ -1780,11 +1773,7 @@ async fn vet_runs_ssh_g_again_with_the_pin_options() {
 
 #[tokio::test]
 async fn vet_refuses_a_match_block_that_only_fires_for_the_pinned_address() {
-    let ssh = PathBuf::from("/usr/bin/ssh");
-    if !ssh.exists() {
-        eprintln!("SKIP: no /usr/bin/ssh");
-        return;
-    }
+    let Some(ssh) = s1h::real_ssh() else { return };
     let fx = fx();
     let config = fx.sb.path("ssh_config");
     std::fs::write(
