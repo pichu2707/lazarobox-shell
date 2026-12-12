@@ -8,9 +8,10 @@
 //! the executable's own list is read: the search paths of the libraries it
 //! loads are not (Homebrew sets the same one on all of them).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::{Os, le_u16, le_u32, le_u64};
+use crate::core::ai::tools::paths::normalize;
 
 /// The longest search path read.
 pub const RPATH_MAX: usize = 16 * 1024;
@@ -123,25 +124,9 @@ fn expand(list: &str, origin: &Path) -> Vec<PathBuf> {
             None if entry.starts_with('/') && !entry.contains('$') => PathBuf::from(&entry),
             None => continue,
         };
-        let path = lexical(&path);
+        let path = normalize(&path);
         if !out.contains(&path) {
             out.push(path);
-        }
-    }
-    out
-}
-
-/// `path` without its `.` and `..` segments (`$ORIGIN/../lib` is `<up>/lib`).
-/// Lexical only: the caller resolves symlinks.
-fn lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
         }
     }
     out

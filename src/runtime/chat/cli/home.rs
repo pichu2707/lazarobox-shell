@@ -29,7 +29,7 @@ use crate::{
     runtime::jail::resolve,
 };
 
-use super::{CliEnv, write_private};
+use super::{CliEnv, OPENCODE_CONTENT_ENV, write_private};
 
 /// The private `CODEX_HOME`, inside the turn's temp folder.
 const CODEX_HOME_DIR: &str = "codex-home";
@@ -147,7 +147,7 @@ fn opencode_home(env: &CliEnv, tmp: &Path) -> io::Result<Prepared> {
     let data = root.join("xdg_data_home/opencode");
     private_dir(&data)?;
     let linked = link_login(real.as_deref(), &data, &OPENCODE_LOGIN)?;
-    vars.push(("OPENCODE_CONFIG_CONTENT".into(), opencode::CONFIG.into()));
+    vars.push((OPENCODE_CONTENT_ENV.into(), opencode::CONFIG.into()));
     vars.extend(opencode::ENV.map(|(name, value)| (name.into(), value.into())));
     let notice = (linked == 0).then(|| {
         let at = real.map_or_else(

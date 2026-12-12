@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::{Task, TaskId, clean_line};
+use super::{Task, TaskId, clean_line, cut_with_ellipsis};
 use crate::core::ai::sanitize::{is_filler, redact_tokens};
 
 /// The most file paths kept, and the longest, in characters.
@@ -69,14 +69,6 @@ pub struct ResultFacts {
     pub files_total: u64,
     pub commits: Vec<String>,
     pub commits_total: u64,
-}
-
-/// `text` cut to `max` characters, ending in `…` when it was longer.
-fn cut(text: String, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text;
-    }
-    text.chars().take(max - 1).chain(['…']).collect()
 }
 
 /// Characters that hide or blank out text and that the task title cleaner
@@ -251,13 +243,13 @@ fn mask_path(path: &str) -> String {
 }
 
 fn tidy_files<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let clean = names.map(|n| cut(mask_path(&clean_text(n)), FILE_CHARS));
+    let clean = names.map(|n| cut_with_ellipsis(&mask_path(&clean_text(n)), FILE_CHARS));
     clean.filter(|n| !n.is_empty()).take(FILES_MAX).collect()
 }
 
 /// Subjects are text an agent wrote: tokens are masked.
 fn tidy_subjects<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let clean = lines.map(|s| cut(redact_tokens(&clean_text(s)), SUBJECT_CHARS));
+    let clean = lines.map(|s| cut_with_ellipsis(&redact_tokens(&clean_text(s)), SUBJECT_CHARS));
     clean.filter(|s| !s.is_empty()).take(COMMITS_MAX).collect()
 }
 
@@ -366,7 +358,7 @@ impl TaskResult {
         let (extra, dropped) = fit_extra(&self.extra);
         let this = TaskResult {
             branch: branch
-                .map(|b| cut(b, BRANCH_CHARS))
+                .map(|b| cut_with_ellipsis(&b, BRANCH_CHARS))
                 .filter(|b| !b.is_empty()),
             pr: self.pr,
             files_total: total(self.files_total, files.len()),
@@ -537,7 +529,10 @@ fn fields(source: &Source) -> Vec<String> {
     ];
     let place: Vec<String> = place.into_iter().flatten().collect();
     let lines = [
-        Some(format!("title: {}", cut(plain(source.title), TITLE_SHOWN))),
+        Some(format!(
+            "title: {}",
+            cut_with_ellipsis(&plain(source.title), TITLE_SHOWN)
+        )),
         (!place.is_empty()).then(|| format!("branch: {}", place.join(" \u{b7} "))),
         listing("files", &r.files, r.files_total, FILES_SHOWN, ", "),
         listing("commits", &r.commits, r.commits_total, COMMITS_SHOWN, "; "),
@@ -620,7 +615,7 @@ pub fn render_line(sources: &[Source]) -> Rendered {
         if joined.chars().count() <= cap {
             (text, kept) = (joined, [kept, vec![s.id]].concat());
         } else if kept.is_empty() {
-            (text, kept, clipped) = (cut(part, cap), vec![s.id], true);
+            (text, kept, clipped) = (cut_with_ellipsis(&part, cap), vec![s.id], true);
             break;
         } else {
             break;

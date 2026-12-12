@@ -4,7 +4,7 @@
 use std::{cell::OnceCell, collections::HashMap};
 
 use super::{
-    Task, TaskId, TaskState,
+    Task, TaskId, TaskState, cut_with_ellipsis,
     merge::{PrState, pr_seen},
     store::Store,
     tiles,
@@ -296,16 +296,6 @@ pub fn items(store: &Store, id: TaskId) -> Vec<Item> {
     rows
 }
 
-/// `text` cut to `room` characters, with `…` where it was cut.
-fn cut(text: &str, room: usize) -> String {
-    if text.chars().count() <= room {
-        return text.to_owned();
-    }
-    let keep = room.saturating_sub(1);
-    let head: String = text.chars().take(keep).collect();
-    if room > 0 { head + "\u{2026}" } else { head }
-}
-
 /// The picker as one line of `width` columns: the rows around the cursor
 /// `at`, which sits between brackets, the chosen ones marked with `x`.
 pub fn picker_line(
@@ -328,7 +318,7 @@ pub fn picker_line(
         .collect();
     let head = format!("#{} waits on: ", id.0);
     let Some(last) = cells.len().checked_sub(1) else {
-        return cut(&format!("{head}no other task"), width);
+        return cut_with_ellipsis(&format!("{head}no other task"), width);
     };
     let at = at.min(last);
     let text = |lo: usize, hi: usize| {
@@ -354,7 +344,7 @@ pub fn picker_line(
             break;
         }
     }
-    cut(&(head + &text(lo, hi)), width)
+    cut_with_ellipsis(&(head + &text(lo, hi)), width)
 }
 
 /// The blockers as ids with their mark: `#5`, `#7 (deleted)`, `#9 (closed)`.
@@ -372,7 +362,7 @@ pub fn names(blockers: &[Blocker]) -> Vec<String> {
 pub fn waiting_text(wait: &Wait, width: usize) -> Option<String> {
     let blockers = match wait {
         Wait::Free => return None,
-        Wait::Cycle => return Some(cut("  blocked \u{b7} cycle", width)),
+        Wait::Cycle => return Some(cut_with_ellipsis("  blocked \u{b7} cycle", width)),
         Wait::Waiting(blockers) => blockers,
     };
     let names = names(blockers);
@@ -388,7 +378,10 @@ pub fn waiting_text(wait: &Wait, width: usize) -> Option<String> {
             return Some(text);
         }
     }
-    Some(cut(&format!("  waiting on {}", names.len()), width))
+    Some(cut_with_ellipsis(
+        &format!("  waiting on {}", names.len()),
+        width,
+    ))
 }
 
 #[cfg(test)]
