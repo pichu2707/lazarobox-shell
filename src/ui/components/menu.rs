@@ -224,6 +224,8 @@ const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
 const EDIT_LABEL: &str = "Edit";
 
 /// The last `room` cells of `value`, with a `…` in front when it was cut.
+// Not `core::width::last`: this one keeps `room - 1` chars, so a wide char can
+// overflow the row. Kept as is so the output does not change.
 fn tail(value: &str, room: usize) -> String {
     if cells(value) <= room {
         return value.to_owned();
@@ -2649,6 +2651,78 @@ mod tab_line_tests {
             let text = joined(&line(&TWO, 0, width, None));
             assert_eq!(text, " Settings │ AI ", "W {width}");
             assert!(!text.contains('⇥'));
+        }
+    }
+}
+
+#[cfg(test)]
+mod width_golden {
+    //! Golden output of `tail`, which counts chars, not cells.
+    use super::*;
+
+    const CASES: &[(&str, usize, &str)] = &[
+        ("hello world", 0, "…"),
+        ("hello world", 1, "…"),
+        ("hello world", 2, "…d"),
+        ("hello world", 3, "…ld"),
+        ("hello world", 5, "…orld"),
+        ("hello world", 7, "… world"),
+        ("hello world", 20, "hello world"),
+        ("日本語テキスト", 0, "…"),
+        ("日本語テキスト", 1, "…"),
+        ("日本語テキスト", 2, "…ト"),
+        ("日本語テキスト", 3, "…スト"),
+        ("日本語テキスト", 5, "…テキスト"),
+        ("日本語テキスト", 7, "…本語テキスト"),
+        ("日本語テキスト", 20, "日本語テキスト"),
+        ("a日本b", 0, "…"),
+        ("a日本b", 1, "…"),
+        ("a日本b", 2, "…b"),
+        ("a日本b", 3, "…本b"),
+        ("a日本b", 5, "…a日本b"),
+        ("a日本b", 7, "a日本b"),
+        ("a日本b", 20, "a日本b"),
+        ("abcde", 0, "…"),
+        ("abcde", 1, "…"),
+        ("abcde", 2, "…e"),
+        ("abcde", 3, "…de"),
+        ("abcde", 5, "abcde"),
+        ("abcde", 7, "abcde"),
+        ("abcde", 20, "abcde"),
+        ("👨\u{200d}👩\u{200d}👧 x", 0, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 1, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 2, "…x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 3, "… x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 5, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 7, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 20, "👨\u{200d}👩\u{200d}👧 x"),
+        ("❤\u{fe0f} ab", 0, "…"),
+        ("❤\u{fe0f} ab", 1, "…"),
+        ("❤\u{fe0f} ab", 2, "…b"),
+        ("❤\u{fe0f} ab", 3, "…ab"),
+        ("❤\u{fe0f} ab", 5, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 7, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 20, "❤\u{fe0f} ab"),
+        ("e\u{301}cole", 0, "…"),
+        ("e\u{301}cole", 1, "…"),
+        ("e\u{301}cole", 2, "…e"),
+        ("e\u{301}cole", 3, "…le"),
+        ("e\u{301}cole", 5, "e\u{301}cole"),
+        ("e\u{301}cole", 7, "e\u{301}cole"),
+        ("e\u{301}cole", 20, "e\u{301}cole"),
+        ("a\u{1}b\tc", 0, "…"),
+        ("a\u{1}b\tc", 1, "…"),
+        ("a\u{1}b\tc", 2, "…c"),
+        ("a\u{1}b\tc", 3, "…\tc"),
+        ("a\u{1}b\tc", 5, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 7, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 20, "a\u{1}b\tc"),
+    ];
+
+    #[test]
+    fn output_is_pinned() {
+        for (text, room, want) in CASES {
+            assert_eq!(tail(text, *room), *want, "{text:?} in {room}");
         }
     }
 }

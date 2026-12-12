@@ -21,12 +21,10 @@ use super::{
     files::lock,
     gate::{CHAT_BUSY, RunGate},
 };
+use crate::core::width::cut;
 use crate::{
     core::ai::{
-        chat::{
-            approval::{ApprovalAsk, script_line},
-            approval_rows::clip,
-        },
+        chat::approval::{ApprovalAsk, script_line},
         jail::JailSupport,
         orchestra::commands::{Ran, RanEnd},
         sanitize::clean,
@@ -237,7 +235,7 @@ pub(super) fn earlier_note(changes: &[Change]) -> Option<String> {
                 Kind::Removed => "removed",
                 _ => return "could not verify git hooks and config".to_owned(),
             };
-            let path = clip(&clean(&change.path.display().to_string()), PATH_COLUMNS);
+            let path = cut(&clean(&change.path.display().to_string()), PATH_COLUMNS);
             format!("{what} {path}")
         })
         .collect();
@@ -252,7 +250,7 @@ pub(super) fn earlier_note(changes: &[Change]) -> Option<String> {
         "{count} {places} under .git {was} touched by a cancelled run (not reverted): {}",
         parts.join(", ")
     );
-    Some(clip(&line, EARLIER_COLUMNS))
+    Some(cut(&line, EARLIER_COLUMNS))
 }
 
 /// The refusal of a command or git verb when the chat's folder is HOME, a
