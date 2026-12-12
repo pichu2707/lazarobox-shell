@@ -396,13 +396,13 @@ pub fn runner_with(port: Option<u16>, cli: CliEnv, tools: Option<Arc<ToolHost>>)
 /// [`runner_with`] with the port of each server engine given: a turn goes to
 /// the port its engine was detected on (`[ai.servers.<id>] port`, else the
 /// catalog port).
-pub fn runner_with_ports(ports: ServerPorts, cli: CliEnv, tools: Option<Arc<ToolHost>>) -> Runner {
+fn runner_with_ports(ports: ServerPorts, cli: CliEnv, tools: Option<Arc<ToolHost>>) -> Runner {
     runner_managed(ports, None, cli, tools)
 }
 
 /// [`runner_with_ports`] with the llama-server lazarobox manages, if any: a
 /// llamacpp turn starts it first, and fails with its reason when it cannot.
-pub fn runner_managed(
+fn runner_managed(
     ports: ServerPorts,
     managed: Option<Arc<Managed>>,
     cli: CliEnv,
@@ -411,7 +411,7 @@ pub fn runner_managed(
     runner_live(LiveServers::new(ports, managed), cli, tools)
 }
 
-/// [`runner_managed`] reading the ports, the managed llama-server and the
+/// `runner_managed` reading the ports, the managed llama-server and the
 /// prompt-cache options when each turn starts, so a server the menu turns on
 /// is used at once.
 pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>) -> Runner {

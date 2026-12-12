@@ -80,7 +80,7 @@ impl<'a> Graph<'a> {
 
     /// Whether `id` is on a cycle of edges whose blocker is not done: a done
     /// blocker does not block, so it cannot hold a task in a cycle.
-    pub fn on_cycle(&self, id: TaskId) -> bool {
+    fn on_cycle(&self, id: TaskId) -> bool {
         let cyclic = self.cyclic.get_or_init(|| self.cycles());
         self.at.get(&id).is_some_and(|n| cyclic[*n])
     }
@@ -171,6 +171,7 @@ pub fn would_cycle(store: &Store, task: TaskId, blocker: TaskId) -> bool {
 }
 
 /// [`Graph::on_cycle`] on a store read once.
+#[cfg(test)]
 pub fn on_cycle(store: &Store, id: TaskId) -> bool {
     Graph::new(store).on_cycle(id)
 }

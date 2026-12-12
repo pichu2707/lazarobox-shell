@@ -83,7 +83,7 @@ pub async fn run(call: Call, env: ToolEnv, limits: Limits) -> Result<String, Fai
 }
 
 /// [`run`] that also shows the staged changes of `view`, marked as pending.
-pub async fn run_over(
+async fn run_over(
     call: Call,
     env: ToolEnv,
     limits: Limits,
@@ -92,7 +92,7 @@ pub async fn run_over(
     run_within(call, env, limits, view, fs::Within::Anywhere).await
 }
 
-/// [`run_over`] with a `read_file` kept [`Within`](fs::Within) a bound.
+/// `run_over` with a `read_file` kept [`Within`](fs::Within) a bound.
 pub async fn run_within(
     call: Call,
     env: ToolEnv,

@@ -707,11 +707,12 @@ pub type Target = Engine;
 
 /// Probes every target concurrently and classifies the facts. `path` is the
 /// PATH value, read once by the caller.
+#[cfg(test)]
 pub async fn detect_with(targets: &[Target], path: &OsStr) -> Detection {
     detect_in(targets, path, None).await
 }
 
-/// Like [`detect_with`]; with a `lister`, the codex and claude model lists
+/// Like `detect_with`; with a `lister`, the codex and claude model lists
 /// are read through the jail its env describes (its `path` is replaced by `path`), reusing the
 /// cache unless the lister forces a fresh read.
 pub async fn detect_in(targets: &[Target], path: &OsStr, lister: Option<Lister<'_>>) -> Detection {

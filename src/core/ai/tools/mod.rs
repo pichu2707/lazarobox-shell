@@ -34,12 +34,11 @@ use std::borrow::Cow;
 
 use serde_json::{Map, Value};
 
-use super::orchestra::{
-    Toolset,
-    tools::{
-        BRIEF_KEYS, MAX_BRIEF_FILES, MAX_BRIEF_PATH, MAX_BRIEF_TEXT, MAX_PROMPT_BYTES,
-        MAX_WAIT_IDS, OrchCall, WAIT_MAX_SECS, parse as parse_orchestra,
-    },
+#[cfg(test)]
+use super::orchestra::Toolset;
+use super::orchestra::tools::{
+    BRIEF_KEYS, MAX_BRIEF_FILES, MAX_BRIEF_PATH, MAX_BRIEF_TEXT, MAX_PROMPT_BYTES, MAX_WAIT_IDS,
+    OrchCall, WAIT_MAX_SECS, parse as parse_orchestra,
 };
 use registry::{ArgDef, ArgKind, ArgValue, Family, FamilySet, ToolDef, parse_args, schema};
 
@@ -1247,6 +1246,7 @@ pub fn registry(external: &[ExternalTool]) -> Vec<ToolSpec> {
 
 /// The tools a role is offered: its families' built-ins and no user server
 /// tool. The same family set gates the parse (`parse_call_in`).
+#[cfg(test)]
 pub fn registry_for(toolset: Toolset) -> Vec<ToolSpec> {
     registry_with(&[], toolset.families())
 }
@@ -1298,6 +1298,7 @@ pub const MAX_ARG_BYTES: usize = 4096;
 /// collapsed them to the last one. They are rejected at the raw wire layer by
 /// [`mcp::Frame::parse`] (slice 2c) on the MCP path; any other entry point
 /// (slice 2e) MUST do the same before the arguments become a `Value`.
+#[cfg(test)]
 pub fn parse_call(name: &str, args: &Value) -> Result<Call, ToolError> {
     parse_built_in(name, args, FamilySet::LEGACY)
 }
@@ -1491,6 +1492,7 @@ pub const MAX_EXTERNAL_ARGS: usize = 4 * 1024;
 /// `external` (a lookup, never a split on `__`); its arguments must be an
 /// object of at most [`MAX_EXTERNAL_ARGS`] bytes. The server validates their
 /// shape: the call is a write that needs the user's `y` first.
+#[cfg(test)]
 pub fn parse_call_with(
     name: &str,
     args: &Value,
@@ -1499,7 +1501,7 @@ pub fn parse_call_with(
     parse_call_in(name, args, external, FamilySet::LEGACY)
 }
 
-/// [`parse_call_with`] gated by `set`: a built-in outside the set is refused
+/// `parse_call_with` gated by `set`: a built-in outside the set is refused
 /// as an unknown tool, so a model cannot call what was not offered.
 pub fn parse_call_in(
     name: &str,

@@ -228,19 +228,17 @@ impl Settle {
     }
 
     /// Whether the user typed to a program during the run.
-    #[allow(dead_code)] // S1c
+    #[cfg(test)]
     pub fn attended(&self) -> bool {
         self.ext.attended
     }
 
     /// A key was typed while the cursor was hidden: nothing may be read.
-    #[allow(dead_code)] // S1c
     pub fn withheld(&self) -> bool {
         self.ext.withheld
     }
 
     /// The absolute lines that hold what the user typed, closed or not.
-    #[allow(dead_code)] // S1c
     pub fn hidden(&self) -> Vec<RangeInclusive<usize>> {
         self.ext
             .hidden
@@ -252,13 +250,11 @@ impl Settle {
     }
 
     /// Whether the run is waiting for input now.
-    #[allow(dead_code)] // S1c
     pub fn waiting(&self) -> bool {
         self.ext.waiting.is_some()
     }
 
     /// `true` once, when the waiting phase began.
-    #[allow(dead_code)] // S1c
     pub fn take_waiting(&mut self) -> bool {
         std::mem::take(&mut self.ext.waiting_entered)
     }

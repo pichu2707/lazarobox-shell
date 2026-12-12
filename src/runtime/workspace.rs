@@ -129,6 +129,7 @@ fn linked_main(work: &Path) -> Option<PathBuf> {
 /// repository. User MCP servers declared for a project apply to this root only.
 /// The first `.git` found wins (a nested repository over an outer one), which
 /// matters only when it equals a configured project.
+#[cfg(test)]
 pub fn origin_root(cwd: &Path) -> Option<PathBuf> {
     find_repo(cwd).map(|repo| repo.root)
 }

@@ -23,7 +23,7 @@ pub use branch::{
     Current, FIXED_BASES, MAX_BRANCH_BYTES, Worktrees, base_branch_argv, branch_delete_argv,
     branch_tip_argv, check_branch, current_branch_argv, default_branch_argv, is_protected,
     lost_count_argv, parse_base, parse_count, parse_current, parse_worktrees, reason_line,
-    short_id, worktrees_argv,
+    worktrees_argv,
 };
 pub use identity::{identity_get_argv, identity_set_argvs, only_identity_changed};
 use parse::tidy;
@@ -563,11 +563,12 @@ pub fn tree_diff_argv(dir: &GitDir, before: &str, after: &str) -> Option<Vec<Str
 /// user, from the `-z` listing of [`tree_diff_argv`], and whether a secret
 /// path was committed. Names are one clean line and a secret name is masked.
 /// The commit is never undone: the way back is only suggested.
+#[cfg(test)]
 pub fn drift_notice(listing: &str) -> (String, bool) {
     drift_notice_for(listing, false)
 }
 
-/// [`drift_notice`] for a commit or, with `amend`, for the re-author of HEAD,
+/// `drift_notice` for a commit or, with `amend`, for the re-author of HEAD,
 /// whose way back is the HEAD before it (`HEAD@{1}`), not its parent.
 pub fn drift_notice_for(listing: &str, amend: bool) -> (String, bool) {
     let names: Vec<&str> = listing.split('\0').filter(|n| !n.is_empty()).collect();
