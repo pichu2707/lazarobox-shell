@@ -85,6 +85,16 @@ Follow-ups (not implemented in S1a): show a host in punycode in the ask; give th
 - [ ] 8.5a Git config relative `include.path` is resolved against the including file's directory (confirmed by git-config(1)); today it is refused as `Relative`.
 - [ ] 8.5b `ssh -F` makes ssh ignore `/etc/ssh/ssh_config` (confirmed by ssh(1)): stop vetting it, fix design.md line 220 and the notice for `ssh_config: None`. The doc comment in `env.rs` is already fixed.
 
+## S1e: Judgment-day round 2 fixes (stacked on S1d)
+
+- [x] 9.1 https proxy: `vet` refuses an https target when `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy` is set, or git reports `http.proxy` / `http.<url>.proxy` (`NetFailure::ProxySet`); `http.<url>.followRedirects=false` is set for the URL so scoped config cannot override it.
+- [x] 9.2 `ssh -G` runs again with the pin options after the address is vetted; the final output is vetted and its hostname must be the pinned address.
+- [x] 9.3 The host key alias keeps the port: `[host]:port` on a port other than 22 unless the config sets an alias; `[`, `]`, `:` allowed and quoted.
+- [x] 9.4 Objects window: mtimes and inodes of `objects/`, `objects/pack` and `objects/info` recorded at the walk and compared before every step (`NetFault::ObjectsChanged`); `push` walks again.
+- [x] 9.5 `walk_objects` ignores a vanished entry; a lookup timeout is `NetFailure::LookupTimeout`; the Timeout notice uses the real limit and the cap notice the real cap; `is_local` adds 192.0.0.0/24, 198.18/15, 240/4, fec0::/10, 64:ff9b:1::/48, 6to4 and Teredo; `is_own` fails closed and is asked only of the pinned address; `NetFault::LocalHost` names the offending host.
+- [x] 9.6 Tests: root-safe 000 walk test, NoPin, pins in every step argv, ObjectsTooMany through `vet`, sweep retry comment.
+- [ ] S1f (next): `getpwuid_r`, fail-closed ssh `Include`, relative `include.path`, stop vetting `/etc/ssh/ssh_config`.
+
 ## GATE: Security review (blocks S2)
 
 - [ ] G.1 All 17 tests A1-A17 (1.6, 2.3) and canaries (2.5) green on CI and locally.
