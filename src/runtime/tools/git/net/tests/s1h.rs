@@ -151,7 +151,7 @@ fn files_named_by_ssh_g_resolve_tilde_against_the_passwd_home_and_refuse_the_res
 #[tokio::test]
 async fn ssh_g_refuses_a_tilde_known_hosts_file_in_a_writable_passwd_home() {
     let fx = fx();
-    let s = fx.scratch();
+    let s = fx.store();
     let g = format!("{}.g", fx.ssh.display());
     std::fs::write(&g, "userknownhostsfile ~/.ssh/known_hosts\n").unwrap();
     let mut ctx = fx.ctx();
@@ -176,7 +176,7 @@ fn global_config(fx: &Fx, text: &str) {
 #[tokio::test]
 async fn a_remote_proxy_is_refused_at_vet() {
     let fx = fx();
-    let (s, ctx) = (fx.scratch(), fx.ctx());
+    let (s, ctx) = (fx.store(), fx.ctx());
     let https = "[url \"https://pull.example.com/\"]\n\tinsteadOf = ssh://git@scratch.invalid/\n";
     global_config(&fx, &format!("{https}[remote \"lbx\"]\n\tproxy =\n"));
     let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
@@ -194,7 +194,7 @@ async fn a_remote_proxy_is_refused_at_vet() {
 
 /// What real git says `key` is for `url`, run with the argv of an https step.
 async fn step_value(fx: &Fx, url: &str, words: Vec<&str>) -> String {
-    let s = fx.scratch();
+    let s = fx.store();
     let target = Target {
         url: check_url(url).unwrap(),
         host: "example.com".to_owned(),
