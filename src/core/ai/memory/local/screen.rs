@@ -691,29 +691,27 @@ mod tests {
         assert_eq!(refused(&one_long), Refusal::CommandOutput);
     }
 
-    /// Hostile inputs of `n` repeats of their unit: each is a shape that
-    /// once made a pass of the screen quadratic.
-    fn hostile(n: usize) -> Vec<String> {
+    /// Hostile inputs of `n` repeats of their unit, by name: each is a shape
+    /// that once made a pass of the screen quadratic.
+    fn hostile(n: usize) -> Vec<(&'static str, String)> {
         vec![
-            "ignore ".repeat(2 * n),
-            "ignore all ".repeat(n),
-            "token=".repeat(2 * n),
-            "a@b.co ".repeat(3 * n / 2),
-            "you ".repeat(3 * n),
-            "$ ls\nplain\n".repeat(n),
-            "```\na\n```\n".repeat(n),
-            "~~~\na\n~~~\n".repeat(n),
+            ("ignore", "ignore ".repeat(2 * n)),
+            ("ignore all", "ignore all ".repeat(n)),
+            ("token=", "token=".repeat(2 * n)),
+            ("email", "a@b.co ".repeat(3 * n / 2)),
+            ("you", "you ".repeat(3 * n)),
+            ("many lines", "$ ls\nplain\n".repeat(n)),
+            ("backtick fences", "```\na\n```\n".repeat(n)),
+            ("tilde fences", "~~~\na\n~~~\n".repeat(n)),
         ]
     }
 
     /// The best of a few runs, so a pause on a loaded machine does not count.
-    fn best_of_runs(inputs: &[String]) -> std::time::Duration {
+    fn best_of_runs(input: &str) -> std::time::Duration {
         (0..3)
             .map(|_| {
                 let start = std::time::Instant::now();
-                for big in inputs {
-                    let _ = screen(big, TEXT_CAP);
-                }
+                let _ = screen(input, TEXT_CAP);
                 start.elapsed()
             })
             .min()
@@ -722,17 +720,28 @@ mod tests {
 
     // The bound is on growth, not on a deadline: a slow runner takes longer at
     // both sizes and the ratio stays. Four times the input costs about four
-    // times the time when linear and about sixteen when quadratic.
+    // times the time when linear and about sixteen when quadratic. Each input
+    // has its own ratio, so one quadratic shape is not diluted by the others.
     #[test]
     fn screening_hostile_input_takes_linear_time() {
         let small = hostile(10_000);
         let large = hostile(40_000);
-        let _ = best_of_runs(&small[..1]); // warm up the allocator and caches
-        let (t_small, t_large) = (best_of_runs(&small), best_of_runs(&large));
-        let ratio = t_large.as_secs_f64() / t_small.as_secs_f64().max(1e-4);
+        let _ = best_of_runs(&small[0].1); // warm up the allocator and caches
+        let (worst, ratio, times) = small
+            .iter()
+            .zip(&large)
+            .map(|((name, little), (_, big))| {
+                let (t_small, t_large) = (best_of_runs(little), best_of_runs(big));
+                let floor = t_small.as_secs_f64().max(1e-3);
+                (*name, t_large.as_secs_f64() / floor, (t_small, t_large))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
         assert!(
             ratio < 8.0,
-            "4x the input took {ratio:.1}x the time ({t_small:?} -> {t_large:?})"
+            "{worst}: 4x the input took {ratio:.1}x the time ({:?} -> {:?})",
+            times.0,
+            times.1
         );
     }
 

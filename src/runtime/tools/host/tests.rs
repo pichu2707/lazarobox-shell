@@ -980,6 +980,12 @@ async fn a_cloud_read_of_a_path_that_cannot_be_shown_safely_is_refused_unasked()
         assert_eq!(out.text, "path cannot be shown safely");
         assert!(approver.asked.lock().unwrap().is_empty(), "{path:?}");
         let seen = events(&mut rx);
+        // `pair` ignores `Masked`, so this stays an explicit guarantee: a path
+        // refused before it is shown is never masked, nor even looked at.
+        assert!(
+            !seen.iter().any(|e| matches!(e, StreamEvent::Masked { .. })),
+            "{path:?}: {seen:?}"
+        );
         let (_, ask, status, summary) = pair(&seen);
         assert_eq!((ask, status), (None, ToolStatus::Error));
         assert!(!summary.contains("aaaa"));
