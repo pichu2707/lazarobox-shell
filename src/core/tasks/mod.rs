@@ -177,6 +177,16 @@ pub fn slug(title: &str) -> String {
     if slug.is_empty() { "task" } else { slug }.to_owned()
 }
 
+/// `text` cut to `max` characters, the last one `\u{2026}` when it was cut.
+/// Never longer than `max`: `0` gives an empty text and `1` just `\u{2026}`.
+pub(crate) fn cut_with_ellipsis(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept = text.chars().take(max.saturating_sub(1));
+    kept.chain(max.checked_sub(1).map(|_| '\u{2026}')).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +229,15 @@ mod tests {
             clean_title("\u{1f3f4}\u{e0067}\u{e0062}").as_deref(),
             Ok("\u{1f3f4}")
         );
+    }
+
+    #[test]
+    fn cut_with_ellipsis_handles_tiny_limits() {
+        assert_eq!(cut_with_ellipsis("abc", 0), "");
+        assert_eq!(cut_with_ellipsis("abc", 1), "\u{2026}");
+        assert_eq!(cut_with_ellipsis("abc", 2), "a\u{2026}");
+        assert_eq!(cut_with_ellipsis("abc", 3), "abc");
+        assert_eq!(cut_with_ellipsis("", 0), "");
     }
 
     #[test]
