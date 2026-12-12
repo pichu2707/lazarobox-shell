@@ -197,11 +197,21 @@ const NET_WRITE: &[&str] = &[
     "create_new",
     "write_all",
     "remove_dir_all",
+    "remove_file",
     "rename",
+    "OpenOptions",
 ];
 
-/// The only `libc::` names `git/net.rs` may use: the lock of a store.
-const NET_LIBC_ALLOWED: &[&str] = &["flock", "LOCK_EX", "LOCK_NB", "geteuid", "getpwuid"];
+/// The only `libc::` names `git/net.rs` may use: the lock of a store, and the
+/// no-follow flag of the export file.
+const NET_LIBC_ALLOWED: &[&str] = &[
+    "flock",
+    "LOCK_EX",
+    "LOCK_NB",
+    "geteuid",
+    "getpwuid",
+    "O_NOFOLLOW",
+];
 
 /// What one file may do.
 pub struct Allow {
@@ -973,16 +983,17 @@ mod tests {
     fn the_net_files_may_write_the_store_and_lock_it_and_no_more() {
         let good = "fn f() { std::fs::create_dir_all(p); DirBuilder::new(); File::create_new(p); \
                     f.write_all(b); std::fs::remove_dir_all(p); std::fs::rename(a, b); \
+                    std::fs::remove_file(p); OpenOptions::new(); libc::O_NOFOLLOW; \
                     libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB); }";
         for file in ["git/net.rs", "git/net/store.rs"] {
             assert_eq!(planted(&[(file, good)]), Vec::<String>::new(), "{file}");
         }
         for bad in [
             "fn f() { std::fs::write(p, b) }",
-            "fn f() { std::fs::remove_file(p) }",
             "fn f() { std::fs::create_dir(p) }",
             "fn f() { std::fs::set_permissions(p, m) }",
-            "fn f() { let _ = OpenOptions::new(); }",
+            "fn f() { std::fs::hard_link(a, b) }",
+            "fn f() { libc::O_TRUNC }",
             "fn f() { libc::unlinkat(a, p, 0) }",
             "fn f() { libc::setsid() }",
             "fn f() { libc::kill(pid, 0) }",

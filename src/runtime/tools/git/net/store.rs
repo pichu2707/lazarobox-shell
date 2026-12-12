@@ -2,11 +2,12 @@
 //! and URL, written byte by byte by lazarobox and read by no one else. The
 //! unjailed git runs only in it, so it never opens a path a worker can write.
 
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -21,7 +22,13 @@ use crate::runtime::engram::serve::state_dir;
 const SWEEP_MAX: usize = 8;
 const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 3600);
 /// The folders a bare repo needs, empty (no hook can be in `hooks`).
-const EMPTY_DIRS: [&str; 4] = ["hooks", "refs/heads", "refs/lbx/tip", "objects/pack"];
+const EMPTY_DIRS: [&str; 5] = [
+    "hooks",
+    "refs/heads",
+    "refs/lbx/tip",
+    "objects/pack",
+    "incoming",
+];
 
 /// Where the stores live: `$XDG_STATE_HOME/lazarobox/remote-git`, else
 /// `$HOME/.local/state/lazarobox/remote-git`. Not `$XDG_RUNTIME_DIR` (RAM,
@@ -103,6 +110,7 @@ impl NetStore {
                 .mode(0o700)
                 .create(dir.join(rel))?;
         }
+        sweep_incoming(&dir.join("incoming"));
         let mut files = store_files(url, push_url, sha256);
         files.push((PathBuf::from("used"), String::new()));
         for (rel, body) in files {
@@ -137,6 +145,59 @@ impl NetStore {
     }
 }
 
+/// A file in `incoming/` of the store, removed when this drops unless it was
+/// installed: the `.pack` an export is streamed into, its `.idx` and `.rev`.
+#[derive(Debug)]
+pub struct Incoming {
+    pack: PathBuf,
+}
+
+impl Incoming {
+    pub fn pack(&self) -> &Path {
+        &self.pack
+    }
+
+    pub fn idx(&self) -> PathBuf {
+        self.pack.with_extension("idx")
+    }
+}
+
+impl NetStore {
+    /// A new file for an export in `incoming/`, exclusive and private.
+    pub fn new_export(&self) -> io::Result<(Incoming, File)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let pack = self.dir.join(format!("incoming/export-{n}.pack"));
+        let file = create_private(&pack)?;
+        Ok((Incoming { pack }, file))
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        // What an install moved away is not here any more: nothing to remove.
+        // `index-pack` also writes a reverse index that the store never uses.
+        for name in [
+            self.pack.clone(),
+            self.idx(),
+            self.pack.with_extension("rev"),
+        ] {
+            let _ = fs::remove_file(name);
+        }
+    }
+}
+
+/// Makes `path` for writing: exclusive create (so no link is followed at the
+/// end either, and the no-follow flag says it twice), mode `0600`.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
 /// Writes `body` to `rel` in `dir` through a temp file and a rename.
 fn replace(dir: &Path, rel: &Path, body: &str) -> io::Result<()> {
     let mut name = rel.as_os_str().to_owned();
@@ -144,6 +205,22 @@ fn replace(dir: &Path, rel: &Path, body: &str) -> io::Result<()> {
     let tmp = dir.join(name);
     File::create(&tmp)?.write_all(body.as_bytes())?;
     fs::rename(tmp, dir.join(rel))
+}
+
+/// Empties `incoming/`: the store is locked, so what is there is what a run
+/// that died left half written. Links are removed, never followed.
+fn sweep_incoming(incoming: &Path) {
+    let Ok(entries) = fs::read_dir(incoming) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let real_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let _ = if real_dir {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+    }
 }
 
 /// Removes the stores that were not used for 30 days and are not locked: at

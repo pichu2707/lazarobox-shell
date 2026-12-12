@@ -35,6 +35,12 @@ pub enum NetFailure {
     ProxySet,
     /// The lookup of the host name did not finish: nothing was sent.
     LookupTimeout,
+    /// The jailed export went past its size cap: it was killed and dropped.
+    ExportTooBig,
+    /// The export failed, or what it made did not pass the unjailed checks.
+    ExportBroken,
+    /// The real repo lacks a commit the store holds as a tip of the branch.
+    ExportNeedsFetch,
     Other,
 }
 
@@ -153,6 +159,16 @@ impl NetFailure {
                     .to_owned()
             }
             Self::LookupTimeout => format!("looking up {host} timed out; nothing was sent"),
+            Self::ExportTooBig => {
+                "the export of your commit was too big: nothing was pushed".to_owned()
+            }
+            Self::ExportBroken => {
+                "the export of your commit failed verification: nothing was pushed".to_owned()
+            }
+            Self::ExportNeedsFetch => {
+                "your repo lacks commits that remote git already holds for this branch: run git_fetch first, then push again; nothing was pushed"
+                    .to_owned()
+            }
             Self::Other => "the remote step failed for a reason this tool does not know".to_owned(),
         }
     }
@@ -515,5 +531,30 @@ mod tests {
             classify(denied, Some(128), false),
             NetFailure::NoCredentials
         );
+    }
+
+    #[test]
+    fn export_failures_say_nothing_was_pushed_and_what_to_do() {
+        let big = say(NetFailure::ExportTooBig);
+        assert!(
+            big.contains("too big") && big.contains("nothing was pushed"),
+            "{big}"
+        );
+        let broken = say(NetFailure::ExportBroken);
+        assert!(
+            broken.contains("failed verification") && broken.contains("nothing was pushed"),
+            "{broken}"
+        );
+        let fetch = say(NetFailure::ExportNeedsFetch);
+        assert!(
+            fetch.contains("git_fetch") && fetch.contains("nothing was pushed"),
+            "{fetch}"
+        );
+        assert_ne!(big, broken);
+        assert_ne!(broken, fetch);
+        // None of them blames the host: they happen before any connection.
+        for text in [&big, &broken, &fetch] {
+            assert!(!text.contains(HOST), "{text}");
+        }
     }
 }

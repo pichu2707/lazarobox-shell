@@ -50,3 +50,41 @@ A18, A19, A20, A21, A22 all hold with the git on this host. None failed.
 ### Not done (by design)
 
 The push side is S1g (`export`, `install_export`, `ls_remote_argv` gains `refs/heads/<b>`, runner stdin and file output). The S1h items were left alone, and `guard.rs` and `env.rs` are untouched.
+
+## S1g (stacked on S1f, PR against `feat/remote-git-s1f`): jailed push export and its verification
+
+Mode: Strict TDD. Tasks 11.1 to 11.4 done. Inert: nothing calls `export`, `install_export` or `ensure_tip` before S2.
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED (seen failing at runtime) | GREEN | TRIANGULATE | REFACTOR |
+|------|-----------|-------|------------|-------------------------------|-------|-------------|----------|
+| 11.1/11.3 `spawn_streaming` | `runner/tests.rs` | Integration (sh scripts) | 25 runner tests | 4 failed against a stub returning `Err("not written yet")` (3 on the error, 1 on the message) | 4/4 | stdin 3 inputs incl. 300 kB (larger than the pipe buffer), stderr kept apart, over the cap (kills the group, the sink got exactly the cap) and exactly at the cap, failing sink | `write_all` replaced by `io::copy` (the audit bans the name in the runner) |
+| 11.4 argv (`ls_remote_argv(branch)`, `remote_tip`, `tips_argv`, `parse_tips`, `export_argv`, `export_input`, `index_pack_argv`, `rev_parse_commit_argv`, `closure_argv`) | `remote/mod.rs` | Unit | 16/16 policy tests | 9 failed against empty stubs (2 existing tests too, through the new `ls_remote_argv`) | 25/25 | two branches, prefix branch `feat/xy`, forged sha, no tips vs tips, sha256-length names via `check_sha` | clean |
+| 11.4 notices | `remote/notice.rs` | Unit | 1 | 1 failed against empty text | 1/1 | three variants differ, none names the host | clean |
+| 11.2 store file and sweep (`create_private`, `new_export`, `Incoming`, `sweep_incoming`) | `net/tests.rs` | Integration | 71 net tests | 2 failed against stubs | 2/2 | file, link to a file, dangling link, second create; names unique, drop removes, sweep of a file, a link (target untouched) and a folder | `.rev` removed with the pack |
+| 11.2 export and install (over cap, corrupt, missing parent, other commit, closure incomplete, pinned non-commit, tip missing, bad sha, C locale) | `net/tests.rs` | Integration (fake jail helper) | 71 | 15 failed against stubs (`export` and `install_export` returned `Failed(Other)`) | 15/15 | cap +/- 1; each refusal also asserts the store packs and `incoming/` are as before and the remote tree is unchanged | `read` wrapped in `in_c` for the locale |
+| 11.2 push (only new objects, tip from ls-remote, tip set only after success, tip not kept, planted, secret blob) | `net/tests.rs` | Integration | same | same run | same | `push_sends_only_new_objects` compares pack contents with `rev-list`; `ensure_tip` for absent branch, current, moved; secret blob reaches the store (control) and not the remote | clean |
+
+Mutation checks (each fails a test, then reverted): no `rev-parse` check -> `export_of_other_commit_refused`; no closure walk -> `export_leaving_the_pinned_closure_incomplete_is_refused` (the first version of that test did not reach the walk: `index-pack file` does not install the pack, it needed `--stdin`); no tip after push -> 2 tests; no `over` check -> `export_over_cap_removed_notice`.
+
+### Findings
+
+- `index-pack --strict` already refuses a missing link (commit to parent, tree to blob), so the closure walk is a second wall. It matters only for a store that is already damaged (the pinned commit there, its tree missing); that is the test that needs it.
+- `index-pack -o` also writes `<name>.rev`. The store never installs it (`pack.readReverseIndex=false`); `Incoming` removes it.
+- `pack-objects` says `fatal: bad object <sha>` for a `--not` commit the repo lacks, and that string is not translated by git here. The export still runs with `LC_ALL=C` and without `LANG`/`LANGUAGE`: a version that translates it would turn "run git_fetch first" into the generic broken notice. Test: the helper writes the locale it saw.
+- `tokio::io::copy` for the stdin write: the audit forbids the name `write_all` in the runner.
+- The audit grows by `OpenOptions`, `remove_file` (net write names) and `libc::O_NOFOLLOW` (net libc names). `File::create_new` cannot set mode `0600` and `set_permissions` is banned, so `OpenOptions` is the one way.
+- Export tests need the repo under `$HOME` (the jail refuses `/tmp` roots): `Sandbox::in_home()`.
+
+### Test summary
+
+- `cargo test --locked`: all green (see the PR). `cargo fmt --all -- --check` and `cargo clippy --all-targets --locked -- -D warnings` clean.
+
+### Risks and not done
+
+- Size: the slice is about 450 production lines (the runner stream alone about 120), over the 400 line budget; it is one coherent unit (the stream, the store file and the checks cannot be tested apart).
+- The real `__jail-exec` helper was not run in these tests (fake helper that execs the program, like the git tests). The helper `exec`s the program with the inherited stdin, so the stdin pipe reaches it; an end-to-end check belongs to the S2 smoke test.
+- The host (S2) must call, per push: `vet(Push)`, `ensure_tip`, `export`, `install_export`, `push` (which sets the tip). A `TipNotKept` or `ExportNeedsFetch` is shown as its notice.
+- A branch pair `feat` and `feat/x` still cannot both have a tip (S1f limit); after a push this is `TipNotKept`.
+- `jailed_with` for the export runs with `watch=false` (a read-only verb): no watched-place changes are reported for it.

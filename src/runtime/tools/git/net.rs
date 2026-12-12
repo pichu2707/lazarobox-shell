@@ -9,30 +9,33 @@ pub mod guard;
 pub mod store;
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Write as _};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Ctx, Dirs, Fault, Ran, Repo, jailed};
+use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
 use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
-use crate::core::ai::tools::git::remote::notice::{NetFailure, classify};
+use crate::core::ai::tools::git::remote::notice::{
+    NetFailure, PushResult, classify, parse_push_porcelain,
+};
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
 use crate::core::ai::tools::git::remote::{
-    OriginError, PushBranch, Refusal, RemoteOp, check_origins, fetch_argv, fetched_sha_argv,
-    get_url_argv, import_argv, ls_remote_argv, origins_argv, proxy_argv, push_argv, repack_argv,
-    set_tip_argv,
+    OriginError, PushBranch, Refusal, RemoteOp, SafePath, check_origins, check_sha, closure_argv,
+    export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv, import_argv,
+    index_pack_argv, ls_remote_argv, origins_argv, parse_tips, proxy_argv, push_argv, remote_tip,
+    repack_argv, rev_parse_commit_argv, set_tip_argv, tips_argv,
 };
-use crate::runtime::tools::runner::{Done, Run, spawn_net};
+use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
     check_ssh_g, files_named_by, git_config_files, git_version, passwd_home, ssh_config_files,
     vet_files,
 };
-pub use store::{NetStore, store_parent, sweep_stores};
+pub use store::{Incoming, NetStore, create_private, store_parent, sweep_stores};
 
 type Read<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
 
@@ -120,6 +123,8 @@ pub enum NetFault {
     LocalHost(String),
     /// Another lazarobox holds the store of this repo.
     Busy,
+    /// A push went out, but the store could not record the new tip.
+    TipNotKept,
     /// The store held an `objects/info/alternates` file: it was removed.
     StoreAlternates,
     Failed(NetFailure),
@@ -137,6 +142,9 @@ impl NetFault {
             }
             Self::Busy => {
                 "remote git is busy for this repo: another lazarobox is using its store, try again in a moment"
+            }
+            Self::TipNotKept => {
+                "the push went out, but the local copy of origin's history was not updated: run git_fetch before the next push"
             }
             Self::StoreAlternates => {
                 "the remote git store of this repo held an objects/info/alternates file: it was removed, ask again"
@@ -666,7 +674,19 @@ pub async fn push(
     branch: &PushBranch,
 ) -> Result<Done, NetFault> {
     let argv = push_argv(store.safe(), sha, branch).map_err(NetFault::Path)?;
-    step(ctx, read, store, vetted, true, argv).await
+    let done = step(ctx, read, store, vetted, true, argv).await?;
+    // The remote has it: the next export leaves its closure out. The push went
+    // out whatever happens here, so a failure is its own visible fault.
+    let took = matches!(
+        parse_push_porcelain(&raw(&done)),
+        Some(PushResult::Pushed | PushResult::UpToDate)
+    );
+    if succeeded(&done) && took {
+        set_tip(ctx, read, store, vetted, branch.as_str(), sha)
+            .await
+            .map_err(|_| NetFault::TipNotKept)?;
+    }
+    Ok(done)
 }
 
 /// Whether `ssh -V` names OpenSSH 8.5 or later (`KnownHostsCommand`). Any
@@ -713,6 +733,155 @@ pub async fn repack(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<bo
     }
     output(&net_run(ctx, read, store, repack_argv(store.safe())).await?)?;
     Ok(true)
+}
+
+/// The tips the store holds (the commits it got from origin or pushed).
+pub async fn tips(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<Vec<String>, NetFault> {
+    let done = net_run(ctx, read, store, tips_argv(store.safe())).await?;
+    parse_tips(&output(&done)?).map_err(NetFault::Path)
+}
+
+/// Whether the jailed export said the real repo lacks a commit it was told
+/// to leave out (a store tip it never fetched).
+fn lacks_a_tip(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    ["bad object", "bad revision", "not a valid object"]
+        .iter()
+        .any(|sign| text.contains(sign))
+}
+
+/// The jailed export of `sha` over the store tips: `pack-objects` in the real
+/// repo's jail, its stdout streamed into a file of the store's `incoming/`
+/// that lazarobox made (the jail never gets a path into the store). Past the
+/// cap (`net.fsize`) the export is killed and dropped. The file is removed
+/// on every way out but success.
+pub async fn export(
+    net: &NetCtx,
+    ctx: &Ctx,
+    repo: &Repo,
+    store: &NetStore,
+    sha: &str,
+    read: Read<'_>,
+) -> Result<Incoming, NetFault> {
+    check_sha(sha).map_err(NetFault::Path)?;
+    let input = export_input(sha, &tips(net, read, store).await?).map_err(NetFault::Path)?;
+    let (incoming, mut file) = store.new_export()?;
+    let cap = net.fsize;
+    // Its stderr is read for one sign: in the C locale, whatever the user's.
+    let in_c = |name: &str| match name {
+        "LC_ALL" => Some(OsString::from("C")),
+        "LANG" | "LANGUAGE" => None,
+        _ => read(name),
+    };
+    let start = |run| spawn_streaming(run, input, cap, move |chunk| file.write_all(chunk));
+    let (done, ..) = jailed_with(
+        ctx,
+        &repo.dirs,
+        export_argv(&repo.dir),
+        true,
+        &in_c,
+        false,
+        start,
+    )
+    .await
+    .map_err(NetFault::Jail)?;
+    let ended = &done.ended;
+    if done.over {
+        return Err(NetFault::Failed(NetFailure::ExportTooBig));
+    }
+    if ended.exit != Some(0) || ended.timed_out {
+        let failure = if lacks_a_tip(&done.stderr) {
+            NetFailure::ExportNeedsFetch
+        } else {
+            NetFailure::ExportBroken
+        };
+        return Err(NetFault::Failed(failure));
+    }
+    Ok(incoming)
+}
+
+/// Verifies an export in the store, unjailed: `index-pack --strict`, the
+/// pack and its index moved into `objects/pack`, the pinned `sha` a commit
+/// there, and its closure above the tips complete. A failure removes what it
+/// installed (a pack the store already had stays) and ends with
+/// [`NetFailure::ExportBroken`].
+pub async fn install_export(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    export: Incoming,
+    sha: &str,
+) -> Result<(), NetFault> {
+    let broken = || NetFault::Failed(NetFailure::ExportBroken);
+    check_sha(sha).map_err(NetFault::Path)?;
+    let tips = tips(ctx, read, store).await?;
+    let (pack, idx) = (export.pack(), export.idx());
+    let (pack_arg, idx_arg) = (
+        SafePath::new(pack).map_err(NetFault::Path)?,
+        SafePath::new(&idx).map_err(NetFault::Path)?,
+    );
+    let indexed = net_run(
+        ctx,
+        read,
+        store,
+        index_pack_argv(store.safe(), &idx_arg, &pack_arg),
+    );
+    let indexed = indexed.await?;
+    if !succeeded(&indexed) {
+        return Err(broken());
+    }
+    // The name comes from index-pack's own output, and must be a hash.
+    let printed = raw(&indexed);
+    let hash = printed.trim().trim_start_matches("pack\t");
+    check_sha(hash).map_err(|_| broken())?;
+    let name = store
+        .path()
+        .join("objects/pack")
+        .join(format!("pack-{hash}"));
+    let existed = name.with_extension("pack").exists();
+    std::fs::rename(pack, name.with_extension("pack"))?;
+    std::fs::rename(&idx, name.with_extension("idx"))?;
+    let checked = async {
+        let rev = rev_parse_commit_argv(store.safe(), sha).map_err(NetFault::Path)?;
+        let found = net_run(ctx, read, store, rev).await?;
+        if !succeeded(&found) || raw(&found).trim() != sha {
+            return Err(broken());
+        }
+        let walk = closure_argv(store.safe(), sha, &tips).map_err(NetFault::Path)?;
+        if !succeeded(&net_run(ctx, read, store, walk).await?) {
+            return Err(broken());
+        }
+        Ok(())
+    };
+    let result = checked.await;
+    if result.is_err() && !existed {
+        let _ = std::fs::remove_file(name.with_extension("idx"));
+        let _ = std::fs::remove_file(name.with_extension("pack"));
+    }
+    result
+}
+
+/// Makes sure the store holds what the remote's `branch` points at as a tip:
+/// asks the remote where `branch` is, and fetches it when no store tip is
+/// that commit (so the next export leaves its closure out). A branch the
+/// remote does not have needs nothing.
+pub async fn ensure_tip(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    vetted: &Vetted,
+    branch: &str,
+) -> Result<(), NetFault> {
+    let listed = ls_remote(ctx, read, store, vetted, branch).await?;
+    let Some(remote) = remote_tip(&output(&listed)?, branch) else {
+        return Ok(());
+    };
+    if tips(ctx, read, store).await?.contains(&remote) {
+        return Ok(());
+    }
+    output(&fetch(ctx, read, store, vetted, branch).await?)?;
+    let got = output(&fetched_sha(ctx, read, store, vetted).await?)?;
+    set_tip(ctx, read, store, vetted, branch, got.trim()).await
 }
 
 /// The jailed import: fetches the store into

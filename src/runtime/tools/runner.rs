@@ -19,7 +19,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::Command;
 
@@ -645,7 +645,7 @@ pub async fn spawn_streaming(
     // The write ends with the program (a broken pipe) or when it is done.
     if let Some(mut pipe) = child.stdin.take() {
         tokio::spawn(async move {
-            let _ = pipe.write_all(&stdin).await;
+            let _ = tokio::io::copy(&mut stdin.as_slice(), &mut pipe).await;
         });
     }
     let pid = child.id().and_then(|id| libc::pid_t::try_from(id).ok());
