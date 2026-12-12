@@ -869,6 +869,22 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
+    fn normalize_edge_cases() {
+        for (input, want) in [
+            ("", ""),
+            ("/", "/"),
+            ("/a/b/", "/a/b"),
+            ("/a/./b", "/a/b"),
+            ("/a/../..", "/"),
+            ("/../a", "/a"),
+            ("a/..", ""),
+            ("../a", "a"),
+        ] {
+            assert_eq!(normalize(Path::new(input)), Path::new(want), "{input}");
+        }
+    }
+
+    #[test]
     fn git_config_is_a_config_file_below_a_dot_git_folder() {
         for yes in [
             "/h/p/.git/config",
