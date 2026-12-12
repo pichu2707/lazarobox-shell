@@ -10,6 +10,7 @@ use std::{
 use super::{
     Task, TaskId,
     cleanup::{Clean, Done, Verdict},
+    cut_with_ellipsis,
     merge::Found,
     result::ResultFacts,
     slug,
@@ -631,16 +632,6 @@ pub fn pick_line(
         format!(" \u{b7} {segment}")
     };
     head + &options + &notice.unwrap_or_default() + &tail
-}
-
-/// `text` cut to `max` characters, the last one `…` when it was cut.
-fn cut_with_ellipsis(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_owned()
-    } else {
-        let kept = text.chars().take(max.saturating_sub(1));
-        kept.chain(max.checked_sub(1).map(|_| '\u{2026}')).collect()
-    }
 }
 
 /// Whether the worktree `path` recorded for task `id` is still where this
