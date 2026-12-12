@@ -444,7 +444,9 @@ pub enum OriginError {
 /// Includes are listed with their own origin, so a loaded include is covered;
 /// an include that names a file that does not exist yet is skipped by git, so
 /// the VALUE of every `include.path` and `includeIf.*.path` is judged too: it
-/// must be absolute (`~/` is read against `home`) and outside every place.
+/// must be absolute (`~/` is read against `home`; a relative one is read
+/// against the directory of the file that holds it, as git does) and outside
+/// every place.
 ///
 /// Limits: this is a check at one moment. A worker can still write a file
 /// between the check and the run, in a place the sandbox grants it; the
@@ -475,15 +477,27 @@ pub fn check_origins(
         (true, false) => Ok(()),
     };
     for pair in parts.chunks(2) {
-        if pair[0] != "command line:" {
-            let file = pair[0].strip_prefix("file:").ok_or(OriginError::Source)?;
-            judge(Path::new(file))?;
+        let from = match pair[0].strip_prefix("file:") {
+            Some(file) => Some(Path::new(file)),
+            None if pair[0] == "command line:" => None,
+            None => return Err(OriginError::Source),
+        };
+        if let Some(file) = from {
+            judge(file)?;
         }
         let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], ""));
         let key = key.to_ascii_lowercase();
         if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
             let path = match value.strip_prefix("~/") {
                 Some(rest) => home.map(|h| h.join(rest)).unwrap_or_default(),
+                // Relative to the directory of the file that holds the line;
+                // `..` and `~user` cannot be judged, so they stay refused.
+                None if value.starts_with('~') || value.contains("..") => PathBuf::new(),
+                None if Path::new(value).is_relative() => from
+                    .and_then(Path::parent)
+                    .filter(|_| !value.is_empty())
+                    .map(|dir| dir.join(value))
+                    .unwrap_or_default(),
                 None => PathBuf::from(value),
             };
             judge(&path)?;
@@ -861,6 +875,34 @@ mod tests {
         assert_eq!(in_work, Err(OriginError::Writable));
         assert_eq!(check("core.pathish", "rel", None), Ok(()));
         assert_eq!(check("include.pathx", "rel", None), Ok(()));
+    }
+
+    // S1h (design 11.7): git reads a relative `include.path` against the
+    // directory of the file that holds it. It is judged there like any path.
+    #[test]
+    fn a_relative_include_path_is_judged_against_the_including_files_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(home.join("sub")).unwrap();
+        std::fs::write(work.join("x.cfg"), "").unwrap();
+        std::os::unix::fs::symlink(&work, home.join("link")).unwrap();
+        let writable = [work.clone()];
+        let from = format!("file:{}", home.join(".gitconfig").display());
+        let check = |origin: &str, key: &str, value: &str| {
+            check_origins(&entry(origin, key, Some(value)), &writable, Some(&home))
+        };
+        for key in ["include.path", "includeIf.gitdir:/x/.path"] {
+            assert_eq!(check(&from, key, "extra.inc"), Ok(()), "{key}");
+            assert_eq!(check(&from, key, "sub/extra.inc"), Ok(()), "{key}");
+            assert_eq!(check(&from, key, "link/x.cfg"), Err(OriginError::Writable));
+            for bad in ["../work/x.cfg", "~bob/x", ""] {
+                assert_eq!(check(&from, key, bad), Err(OriginError::Relative), "{bad}");
+            }
+        }
+        // a command-line include has no file to be relative to
+        let cli = check("command line:", "include.path", "extra.inc");
+        assert_eq!(cli, Err(OriginError::Relative));
     }
 
     fn file<'a>(files: &'a [(PathBuf, String)], name: &str) -> &'a str {
