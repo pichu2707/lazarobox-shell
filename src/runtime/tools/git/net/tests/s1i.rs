@@ -117,3 +117,32 @@ fn a_lock_on_a_folder_that_was_swept_is_retried_once_then_busy() {
     store::lock_dir(&dir, |_| tries.set(tries.get() + 1)).unwrap();
     assert_eq!(tries.get(), 1);
 }
+
+// --- 6. an install that fails halfway leaves no orphan pack ---
+
+#[tokio::test]
+async fn an_idx_rename_that_fails_after_the_pack_rename_leaves_no_orphan_pack() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1"]);
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    // The name the install will use: index-pack on a copy of the export.
+    let copy = fx.sb.path("copy.pack");
+    std::fs::copy(out.pack(), &copy).unwrap();
+    let said = fx.sb.git(
+        &fx.work,
+        &["index-pack", "-o", fx.sb.path("copy.idx").to_str().unwrap(), copy.to_str().unwrap()],
+    );
+    let hash = said.trim().trim_start_matches("pack\t").to_owned();
+    // A folder with a file in it where the idx goes: `rename` cannot replace it.
+    let blocker = s.path().join(format!("objects/pack/pack-{hash}.idx"));
+    std::fs::create_dir_all(&blocker).unwrap();
+    std::fs::write(blocker.join("stray"), "").unwrap();
+    let before = pack_names(s.path());
+    let r = install_export(&net, &read, &s, out, &h).await;
+    assert!(r.is_err(), "the idx cannot be put in place: {r:?}");
+    assert_eq!(pack_names(s.path()), before, "no orphan pack-{hash}.pack");
+    assert!(incoming_files(&s).is_empty(), "{:?}", incoming_files(&s));
+}

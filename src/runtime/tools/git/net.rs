@@ -901,9 +901,14 @@ pub async fn install_export(
         .path()
         .join("objects/pack")
         .join(format!("pack-{hash}"));
-    let existed = name.with_extension("pack").exists();
-    std::fs::rename(pack, name.with_extension("pack"))?;
-    std::fs::rename(&idx, name.with_extension("idx"))?;
+    // From the first rename on, what was moved is removed on any way out but
+    // success (a pack the store already had stays).
+    let mut moved = Moved {
+        files: [name.with_extension("pack"), name.with_extension("idx")],
+        armed: !name.with_extension("pack").exists(),
+    };
+    std::fs::rename(pack, &moved.files[0])?;
+    std::fs::rename(&idx, &moved.files[1])?;
     let checked = async {
         let rev = rev_parse_commit_argv(store.safe(), sha).map_err(NetFault::Path)?;
         let found = net_run(ctx, read, store, rev).await?;
@@ -917,11 +922,25 @@ pub async fn install_export(
         Ok(())
     };
     let result = checked.await;
-    if result.is_err() && !existed {
-        let _ = std::fs::remove_file(name.with_extension("idx"));
-        let _ = std::fs::remove_file(name.with_extension("pack"));
-    }
+    moved.armed &= result.is_err();
     result
+}
+
+/// The pack and index an install moved into `objects/pack`: removed when this
+/// drops while `armed`, so no way out of the install leaves an orphan.
+struct Moved {
+    files: [PathBuf; 2],
+    armed: bool,
+}
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        if self.armed {
+            for file in &self.files {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
 }
 
 /// Makes sure the store holds what the remote's `branch` points at as a tip:
