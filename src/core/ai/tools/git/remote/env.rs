@@ -69,8 +69,21 @@ pub struct Ssh<'a> {
     /// option is left out, no other one.
     pub known_hosts_command: bool,
     /// The one config file ssh reads (`-F`), already vetted by the caller;
-    /// `None` reads `/dev/null`. The system config stays in force.
+    /// `None` reads `/dev/null`. With `-F` ssh ignores `/etc/ssh/ssh_config`
+    /// (ssh(1)), so the system config is not read either way, and with `None`
+    /// no `Host` block of the user applies.
     pub config: Option<&'a Path>,
+    /// The vetted address of the host, so ssh connects there and not to
+    /// whatever the name leads to a moment later.
+    pub pin: Option<SshPin<'a>>,
+}
+
+/// `-o HostName=<ip> -o HostKeyAlias=<alias>`: connect to `ip`, look the host
+/// key up under the name the user knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshPin<'a> {
+    pub ip: &'a str,
+    pub alias: &'a str,
 }
 
 impl<'a> From<&'a Path> for Ssh<'a> {
@@ -79,6 +92,7 @@ impl<'a> From<&'a Path> for Ssh<'a> {
             path,
             known_hosts_command: true,
             config: None,
+            pin: None,
         }
     }
 }
@@ -109,6 +123,7 @@ fn ssh_command(ssh: Ssh) -> Result<OsString, String> {
         ""
     };
     let config = config_arg(ssh)?;
+    let pin = pin_options(ssh)?;
     let quote = |text: &str| text.replace('\'', "'\\''");
     let config = if config == "/dev/null" {
         config
@@ -116,10 +131,32 @@ fn ssh_command(ssh: Ssh) -> Result<OsString, String> {
         format!("'{}'", quote(&config))
     };
     Ok(format!(
-        "'{}' -F {config} {SSH_OPTIONS}{extra}{NO_PROXY}",
+        "'{}' -F {config} {SSH_OPTIONS}{extra}{NO_PROXY}{pin}",
         quote(program)
     )
     .into())
+}
+
+/// The pin options, or nothing. The address and the alias are plain text a
+/// shell reads as one word each.
+fn pin_options(ssh: Ssh) -> Result<String, String> {
+    let Some(pin) = ssh.pin else {
+        return Ok(String::new());
+    };
+    let plain = |text: &str, extra: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    if plain(pin.ip, ".:") && plain(pin.alias, ".-") {
+        Ok(format!(
+            " -o HostName={} -o HostKeyAlias={}",
+            pin.ip, pin.alias
+        ))
+    } else {
+        Err(SSH_COMMAND.to_owned())
+    }
 }
 
 /// The path after `-F`: absolute, UTF-8, no control character.
@@ -375,6 +412,7 @@ mod tests {
             path: ssh(),
             known_hosts_command: true,
             config: Some(cfg),
+            pin: None,
         };
         let cmd = net_env(&|_| None, ssh, &[]).unwrap();
         let cmd = get(&cmd, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
@@ -388,6 +426,7 @@ mod tests {
         );
         let odd = Ssh {
             config: Some(Path::new("/h/it's/config")),
+            pin: None,
             ..ssh
         };
         assert!(
@@ -398,6 +437,7 @@ mod tests {
         );
         let relative = Ssh {
             config: Some(Path::new("config")),
+            pin: None,
             ..ssh
         };
         assert!(net_env(&|_| None, relative, &[]).is_err());
@@ -411,6 +451,7 @@ mod tests {
             path: ssh(),
             known_hosts_command: true,
             config: Some(Path::new("/c")),
+            pin: None,
         };
         let args = ssh_g_args(ssh);
         assert_eq!(&args[..3], ["-F", "/c", "-o"]);
@@ -629,11 +670,13 @@ mod tests {
             path: ssh(),
             known_hosts_command: false,
             config: None,
+            pin: None,
         };
         let modern = Ssh {
             path: ssh(),
             known_hosts_command: true,
             config: None,
+            pin: None,
         };
         let env = net_env(&|_| None, old, &[]).unwrap();
         let cmd = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
@@ -649,6 +692,40 @@ mod tests {
             check_net_env(&env, modern),
             Err("GIT_SSH_COMMAND".to_owned())
         );
+    }
+
+    // Review (judgment day): the connection goes to the vetted address, and the
+    // host key is looked up under the name the user knows.
+    #[test]
+    fn ssh_pin_adds_hostname_and_hostkeyalias_and_refuses_odd_values() {
+        let pin = |ip, alias| Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+            config: None,
+            pin: Some(SshPin { ip, alias }),
+        };
+        let env = net_env(&|_| None, pin("203.0.113.7", "git.example.com"), &[]).unwrap();
+        let command = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(
+            command.ends_with(" -o HostName=203.0.113.7 -o HostKeyAlias=git.example.com"),
+            "{command}"
+        );
+        assert!(check_net_env(&env, pin("203.0.113.7", "git.example.com")).is_ok());
+        assert!(check_net_env(&env, pin("203.0.113.8", "git.example.com")).is_err());
+        for (ip, alias) in [
+            ("1.2.3.4; id", "h.example"),
+            ("1.2.3.4", "a b"),
+            ("", "h"),
+            ("::1", "$h"),
+        ] {
+            assert!(
+                net_env(&|_| None, pin(ip, alias), &[]).is_err(),
+                "{ip} {alias}"
+            );
+        }
+        let plain = net_env(&|_| None, ssh(), &[]).unwrap();
+        let plain = get(&plain, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(!plain.contains("HostName"), "{plain}");
     }
 
     #[test]

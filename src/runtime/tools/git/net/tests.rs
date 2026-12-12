@@ -11,6 +11,7 @@ use super::*;
 use crate::core::ai::tools::git::remote::assume::Sandbox;
 use crate::core::ai::tools::git::remote::env::{Ssh, ssh_g_args};
 use crate::core::ai::tools::git::remote::notice::{NetFailure, PushResult, parse_push_porcelain};
+use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver};
 use crate::core::ai::tools::git::remote::url::{UrlError, check_url};
 use crate::core::ai::tools::git::remote::{
     OriginError, check_push_branch, fetch_argv, fetched_sha_argv, get_url_argv, ls_remote_argv,
@@ -36,6 +37,40 @@ esac; done
 for last; do :; done
 exec sh -c "$last"
 "#;
+
+/// A resolver that never touches DNS: every host leads to `ips` unless a
+/// name is listed, and `own` are the addresses of "this machine".
+#[derive(Debug)]
+struct Fake {
+    named: Vec<(String, Vec<Ip>)>,
+    default: Vec<Ip>,
+    own: Vec<Ip>,
+}
+
+impl Fake {
+    fn public() -> Self {
+        Self::all(&["203.0.113.7"])
+    }
+
+    fn all(ips: &[&str]) -> Self {
+        Self {
+            named: Vec::new(),
+            default: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+            own: Vec::new(),
+        }
+    }
+}
+
+impl Resolver for Fake {
+    fn lookup(&self, host: &str) -> io::Result<Vec<Ip>> {
+        let named = self.named.iter().find(|(name, _)| name == host);
+        Ok(named.map_or(&self.default, |(_, ips)| ips).clone())
+    }
+
+    fn is_own(&self, ip: Ip) -> bool {
+        self.own.contains(&ip)
+    }
+}
 
 struct Fx {
     sb: Sandbox,
@@ -77,7 +112,7 @@ fn fx() -> Fx {
 
 impl Fx {
     fn ctx(&self) -> NetCtx {
-        NetCtx {
+        NetCtx::new(NetSetup {
             git: git_path(),
             ssh: self.ssh.clone(),
             known_hosts_command: true,
@@ -87,7 +122,9 @@ impl Fx {
             timeout: Duration::from_secs(60),
             fsize: 64 * 1024 * 1024,
             writable: vec![self.work.clone()],
-        }
+            resolver: Arc::new(Fake::public()),
+        })
+        .unwrap()
     }
 
     fn read(&self) -> impl Fn(&str) -> Option<OsString> + Sync + use<> {
@@ -114,6 +151,7 @@ impl Fx {
         let common = self.work.join(".git");
         NetScratch::create(
             &self.ctx().scratch_parent,
+            &self.ctx().writable,
             &common,
             false,
             &self.url(),
@@ -265,6 +303,7 @@ fn refuses_chained_alternates_notice() {
     std::fs::write(info.join("alternates"), "/elsewhere/objects\n").unwrap();
     let r = NetScratch::create(
         &fx.ctx().scratch_parent,
+        &fx.ctx().writable,
         &fx.work.join(".git"),
         false,
         &fx.url(),
@@ -289,6 +328,7 @@ fn refuses_symlinked_objects() {
     std::os::unix::fs::symlink(&moved, &objects).unwrap();
     let r = NetScratch::create(
         &fx.ctx().scratch_parent,
+        &fx.ctx().writable,
         &fx.work.join(".git"),
         false,
         &fx.url(),
@@ -308,6 +348,7 @@ fn refuses_objects_outside_common() {
     std::os::unix::fs::symlink(fx.work.join(".git"), &common).unwrap();
     let ok = NetScratch::create(
         &fx.ctx().scratch_parent,
+        &fx.ctx().writable,
         &common,
         false,
         &fx.url(),
@@ -320,6 +361,7 @@ fn refuses_objects_outside_common() {
     );
     let missing = NetScratch::create(
         &fx.ctx().scratch_parent,
+        &fx.ctx().writable,
         &real.join("nope"),
         false,
         &fx.url(),
@@ -329,6 +371,7 @@ fn refuses_objects_outside_common() {
     assert!(matches!(missing.err().unwrap(), NetFault::ObjectsOutside));
     let r = NetScratch::create(
         &fx.ctx().scratch_parent,
+        &fx.ctx().writable,
         Path::new("rel/.git"),
         false,
         &fx.url(),
@@ -602,7 +645,7 @@ async fn a16_fsize_error_recognizable() {
     .unwrap();
     std::fs::write(&big, bytes).unwrap();
     let mut ctx = fx.ctx();
-    ctx.fsize = 64 * 1024;
+    ctx.setup.fsize = 64 * 1024;
     let mut argv = net_base(s.safe());
     argv.extend(["hash-object", "-w", big.to_str().unwrap()].map(String::from));
     let done = net_run(&ctx, &fx.read(), &s, argv).await.unwrap();
@@ -626,6 +669,7 @@ fn real_ssh_args(fx: &Fx, config: &str) -> Vec<String> {
         path: Path::new("/usr/bin/ssh"),
         known_hosts_command: true,
         config: Some(&file),
+        pin: None,
     };
     let mut args = ssh_g_args(ssh);
     args.extend(["-o", "ProxyCommand=none", "-o", "ProxyJump=none"].map(String::from));
@@ -762,7 +806,7 @@ async fn no_prompt_stdin_null_timeout_notice() {
     )
     .unwrap();
     let mut ctx = fx.ctx();
-    ctx.timeout = Duration::from_millis(2500);
+    ctx.setup.timeout = Duration::from_millis(2500);
     let s = fx.scratch();
     let done = net_run(&ctx, &fx.read(), &s, fetch_argv(s.safe(), "main").unwrap())
         .await
@@ -964,8 +1008,8 @@ async fn real_ssh_g_reads_config_alias() {
     let config = fx.sb.path("ssh_config");
     std::fs::write(&config, "Host evil.example.com\n\tHostName 127.0.0.1\nHost fine.example.com\n\tHostName real.example.net\n").unwrap();
     let mut ctx = fx.ctx();
-    ctx.ssh = ssh;
-    ctx.ssh_config = Some(config);
+    ctx.setup.ssh = ssh;
+    ctx.setup.ssh_config = Some(config);
     let s = fx.scratch();
     let evil = check_url("ssh://git@evil.example.com/o/r.git").unwrap();
     let r = check_resolved_host(&ctx, &fx.read(), &s, &evil).await;
@@ -1134,7 +1178,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
     )
     .unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let net = NetCtx {
+    let net = NetCtx::new(NetSetup {
         git: git_path(),
         ssh,
         known_hosts_command: true,
@@ -1144,7 +1188,9 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
         timeout: Duration::from_secs(60),
         fsize: 64 * 1024 * 1024,
         writable: vec![root.clone()],
-    };
+        resolver: Arc::new(Fake::public()),
+    })
+    .unwrap();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let read = |name: &str| match name {
         "HOME" => Some(home.clone().into_os_string()),
@@ -1154,6 +1200,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
     let url = check_url(&format!("ssh://git@scratch.invalid{}", remote.display())).unwrap();
     let scratch = NetScratch::create(
         &net.scratch_parent,
+        &net.writable,
         &root.join(".git"),
         false,
         &url,
@@ -1376,8 +1423,8 @@ async fn ssh_config_link_into_worker_dir_with_proxycommand_is_refused() {
     let cfg = fx.sb.path("pw-home/.ssh/config");
     link(&planted, &cfg);
     let mut ctx = fx.ctx();
-    ctx.ssh_config = Some(cfg);
-    ctx.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    ctx.setup.ssh_config = Some(cfg);
+    ctx.setup.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
     let s = fx.scratch();
     let before = fx.log();
     let r = check_resolved_host(&ctx, &fx.read(), &s, &fx.url()).await;
@@ -1392,7 +1439,7 @@ async fn ssh_g_output_with_a_proxy_or_a_writable_known_hosts_is_refused() {
     let s = fx.scratch();
     let g = format!("{}.g", fx.ssh.display());
     let mut ctx = fx.ctx();
-    ctx.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    ctx.setup.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
     std::fs::write(&g, "proxycommand sh -c id\n").unwrap();
     let r = check_resolved_host(&ctx, &fx.read(), &s, &fx.url()).await;
     assert!(matches!(r, Err(NetFault::SshOption(_))), "{r:?}");
@@ -1418,14 +1465,14 @@ async fn origins_ok_refuses_a_writable_global_git_config_place() {
     let fx = fx();
     let s = fx.scratch();
     let mut ctx = fx.ctx();
-    ctx.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
-    ctx.passwd_home = Some(fx.sb.home());
+    ctx.setup.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    ctx.setup.passwd_home = Some(fx.sb.home());
     assert!(
         origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home()))
             .await
             .is_ok()
     );
-    ctx.passwd_home = Some(ctx.writable[0].clone());
+    ctx.setup.passwd_home = Some(ctx.setup.writable[0].clone());
     let r = origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home())).await;
     assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
 }
@@ -1443,7 +1490,7 @@ fn git_version_gate() {
         ("hello", false),
         ("", false),
     ] {
-        assert_eq!(git_version_ok(text), want, "{text}");
+        assert_eq!(git_version(text).is_some(), want, "{text}");
     }
 }
 
@@ -1455,7 +1502,7 @@ async fn check_git_version_runs_git_and_refuses_an_old_one() {
     std::fs::write(&old, "#!/bin/sh\necho 'git version 2.20.1'\n").unwrap();
     std::fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut ctx = fx.ctx();
-    ctx.git = old;
+    ctx.setup.git = old;
     assert!(matches!(
         check_git_version(&ctx, &fx.read()).await,
         Err(NetFault::GitTooOld)
@@ -1473,13 +1520,16 @@ async fn net_run_rechecks_alternates_objects_identity_and_links() {
         "control"
     );
     let objects = fx.work.join(".git/objects");
-    // a link planted inside objects
-    link(&fx.sb.path("elsewhere"), &objects.join("ab-link"));
+    // the pack folder swapped for a link
+    let pack = objects.join("pack");
+    std::fs::rename(&pack, fx.sb.path("old-pack")).unwrap();
+    link(&fx.sb.path("elsewhere"), &pack);
     assert!(matches!(
         net_run(&fx.ctx(), &fx.read(), &s, argv()).await,
         Err(NetFault::SymlinkedObjects)
     ));
-    std::fs::remove_file(objects.join("ab-link")).unwrap();
+    std::fs::remove_file(&pack).unwrap();
+    std::fs::rename(fx.sb.path("old-pack"), &pack).unwrap();
     // an alternates file of its own
     std::fs::create_dir_all(objects.join("info")).unwrap();
     std::fs::write(objects.join("info/alternates"), "/x\n").unwrap();
@@ -1526,6 +1576,7 @@ fn scratch_parent_must_be_a_private_real_directory_of_ours() {
     // create makes the parent when it is missing, private, and refuses a loose one.
     let made = NetScratch::create(
         &fx.sb.path("fresh"),
+        &fx.ctx().writable,
         &fx.work.join(".git"),
         false,
         &fx.url(),
@@ -1542,7 +1593,15 @@ fn scratch_parent_must_be_a_private_real_directory_of_ours() {
         0o700
     );
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let loose = NetScratch::create(&parent, &fx.work.join(".git"), false, &fx.url(), None, &[]);
+    let loose = NetScratch::create(
+        &parent,
+        &fx.ctx().writable,
+        &fx.work.join(".git"),
+        false,
+        &fx.url(),
+        None,
+        &[],
+    );
     assert!(matches!(loose.err().unwrap(), NetFault::Parent));
 }
 
@@ -1562,7 +1621,13 @@ fn sweep_leaves_a_locked_scratch_alone() {
     );
     assert!(stale.exists());
     drop(held);
-    assert_eq!(sweep_stale(&parent), 1);
+    // A process forked by a parallel test can hold the lock until it execs.
+    let swept = (0..100).find_map(|_| {
+        let n = sweep_stale(&parent);
+        std::thread::sleep(Duration::from_millis(20));
+        (n > 0).then_some(n)
+    });
+    assert_eq!(swept, Some(1));
     assert!(s.path().exists(), "the live scratch is untouched");
 }
 
@@ -1603,8 +1668,8 @@ async fn scratch_parent_is_outside_every_jail_grant_and_origins_ok_passes() {
         "{granted:?}"
     );
     let mut ctx = fx.ctx();
-    ctx.writable = granted;
-    ctx.passwd_home = Some(fx.sb.home());
+    ctx.setup.writable = granted;
+    ctx.setup.passwd_home = Some(fx.sb.home());
     assert!(
         origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home()))
             .await
@@ -1619,7 +1684,7 @@ async fn env_paths_inside_a_writable_place_are_refused() {
     let s = fx.scratch();
     let work = std::fs::canonicalize(&fx.work).unwrap();
     let mut ctx = fx.ctx();
-    ctx.writable = vec![work.clone()];
+    ctx.setup.writable = vec![work.clone()];
     for (name, value) in [
         ("XDG_CONFIG_HOME", work.display().to_string()),
         (
@@ -1654,4 +1719,259 @@ fn hold_lock(dir: &Path) -> std::fs::File {
     let file = std::fs::File::open(dir).unwrap();
     assert!(lock(&file), "the lock was already held");
     file
+}
+
+// --- the vetted API, the resolved address and the objects walk (S1d) ---
+
+fn with_resolver(fx: &Fx, resolver: Fake) -> NetCtx {
+    let mut ctx = fx.ctx();
+    ctx.setup.resolver = Arc::new(resolver);
+    ctx
+}
+
+#[test]
+fn ctx_new_refuses_an_empty_writable_list_and_a_zero_size_cap() {
+    let fx = fx();
+    let mut setup = fx.ctx().setup.clone();
+    setup.writable = Vec::new();
+    assert!(matches!(NetCtx::new(setup), Err(NetFault::Env(_))));
+    let mut setup = fx.ctx().setup.clone();
+    setup.fsize = 0;
+    assert!(matches!(NetCtx::new(setup), Err(NetFault::Env(_))));
+}
+
+#[tokio::test]
+async fn vet_pins_ssh_to_the_resolved_address_under_the_known_name() {
+    let fx = fx();
+    let s = fx.scratch();
+    let (ctx, read) = (fx.ctx(), fx.read());
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Fetch, None).await.unwrap();
+    assert_eq!(vetted.fetch_url().host(), "scratch.invalid");
+    assert!(vetted.push_url().is_none());
+    let done = fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
+    assert!(succeeded(&done), "{}", text(&done));
+    let log = fx.log();
+    assert!(log.contains("HostName=203.0.113.7"), "{log}");
+    assert!(log.contains("HostKeyAlias=scratch.invalid"), "{log}");
+}
+
+#[tokio::test]
+async fn vet_refuses_a_host_that_resolves_to_this_machine_or_its_network() {
+    let fx = fx();
+    let s = fx.scratch();
+    for ip in [
+        "127.0.0.1",
+        "0.0.0.0",
+        "10.1.2.3",
+        "172.16.0.9",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "::1",
+        "::",
+        "fe80::1",
+        "fd00::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+    ] {
+        let ctx = with_resolver(&fx, Fake::all(&[ip]));
+        let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+        assert!(
+            matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))),
+            "{ip}: {r:?}"
+        );
+    }
+    // an address of this machine's own interfaces, public as it looks
+    let mut own = Fake::all(&["198.51.100.20"]);
+    own.own = vec!["198.51.100.20".parse().unwrap()];
+    let r = vet(
+        &with_resolver(&fx, own),
+        &fx.read(),
+        &s,
+        RemoteOp::Fetch,
+        None,
+    )
+    .await;
+    assert!(matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))));
+    // one local address among public ones refuses the host
+    let mixed = Fake::all(&["203.0.113.7", "10.0.0.1"]);
+    let r = vet(
+        &with_resolver(&fx, mixed),
+        &fx.read(),
+        &s,
+        RemoteOp::Fetch,
+        None,
+    )
+    .await;
+    assert!(matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))));
+    let notice = NetFailure::LocalAddress.notice(&fx.url(), RemoteOp::Fetch, "main");
+    assert!(
+        notice.contains("scratch.invalid") && notice.contains("private"),
+        "{notice}"
+    );
+}
+
+#[tokio::test]
+async fn vet_a_push_vets_the_push_url_too() {
+    let fx = fx();
+    let s = fx.scratch();
+    std::fs::write(
+        fx.sb.home().join(".gitconfig"),
+        "[url \"https://push.example.com/\"]\n\tpushInsteadOf = ssh://git@scratch.invalid/\n",
+    )
+    .unwrap();
+    let mut resolver = Fake::public();
+    resolver.named.push((
+        "push.example.com".to_owned(),
+        vec!["10.0.0.1".parse().unwrap()],
+    ));
+    let ctx = with_resolver(&fx, resolver);
+    assert!(
+        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
+            .await
+            .is_ok()
+    );
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await;
+    assert!(
+        matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))),
+        "{r:?}"
+    );
+    let ok = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Push, None)
+        .await
+        .unwrap();
+    assert_eq!(ok.push_url().unwrap().host(), "push.example.com");
+}
+
+#[tokio::test]
+async fn a_step_needs_a_token_of_its_own_scratch_and_a_push_token_to_push() {
+    let fx = fx();
+    let (a, b) = (fx.scratch(), fx.scratch());
+    let (ctx, read) = (fx.ctx(), fx.read());
+    let vetted = vet(&ctx, &read, &a, RemoteOp::Fetch, None).await.unwrap();
+    let r = fetch(&ctx, &read, &b, &vetted, "main").await;
+    assert!(matches!(r, Err(NetFault::NotVetted)), "{r:?}");
+    let branch = check_push_branch("feat/x", &[]).unwrap();
+    let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    let r = push(&ctx, &read, &a, &vetted, sha, &branch).await;
+    assert!(matches!(r, Err(NetFault::NotVetted)), "{r:?}");
+}
+
+#[test]
+fn an_https_target_is_pinned_with_curloptresolve() {
+    let target = |url: &str, ip: &str| Target {
+        url: check_url(url).unwrap(),
+        host: "example.com".to_owned(),
+        alias: "example.com".to_owned(),
+        ip: ip.parse().unwrap(),
+    };
+    let argv = || vec!["fetch".to_owned()];
+    let v4 = pinned(
+        argv(),
+        &target("https://example.com/o/r.git", "203.0.113.7"),
+    );
+    assert_eq!(
+        v4[..2],
+        ["-c", "http.curloptResolve=example.com:443:203.0.113.7"]
+    );
+    let v6 = pinned(
+        argv(),
+        &target("https://example.com:8443/o/r.git", "2001:db8::1"),
+    );
+    assert_eq!(v6[1], "http.curloptResolve=example.com:8443:[2001:db8::1]");
+    let ssh = pinned(
+        argv(),
+        &target("ssh://git@example.com/o/r.git", "203.0.113.7"),
+    );
+    assert_eq!(ssh, argv(), "an ssh target is pinned in the ssh command");
+}
+
+#[test]
+fn walk_past_the_cap_has_its_own_failure_and_entry_errors_are_not_skipped() {
+    let fx = fx();
+    let objects = fx.work.join(".git/objects");
+    let r = walk_objects(&objects, 2);
+    assert!(
+        matches!(r, Err(NetFault::Failed(NetFailure::ObjectsTooMany))),
+        "{r:?}"
+    );
+    let notice =
+        NetFault::Failed(NetFailure::ObjectsTooMany).notice(&fx.url(), RemoteOp::Fetch, "main");
+    assert!(
+        notice.contains("object store") && !notice.contains("too long"),
+        "{notice}"
+    );
+    assert!(walk_objects(&objects, 500_000).is_ok());
+    // a folder that cannot be listed is an error, not an empty one
+    let locked = objects.join("zz");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let readable = std::fs::read_dir(&locked).is_ok();
+    let r = walk_objects(&objects, 500_000);
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(readable || matches!(r, Err(NetFault::Io(_))), "{r:?}");
+}
+
+#[test]
+fn an_alternates_path_that_cannot_be_read_is_not_taken_as_absent() {
+    let fx = fx();
+    let objects = fx.work.join(".git/objects");
+    std::fs::remove_dir_all(objects.join("info")).unwrap();
+    std::fs::write(objects.join("info"), "a file where a folder should be").unwrap();
+    let r = identity_of(&objects);
+    assert!(matches!(r, Err(NetFault::Io(_))), "{r:?}");
+}
+
+#[tokio::test]
+async fn vet_walks_objects_for_links_once() {
+    let fx = fx();
+    let s = fx.scratch();
+    link(
+        &fx.sb.path("elsewhere"),
+        &fx.work.join(".git/objects/ab-link"),
+    );
+    let r = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Fetch, None).await;
+    assert!(matches!(r, Err(NetFault::SymlinkedObjects)), "{r:?}");
+}
+
+#[tokio::test]
+async fn exec_refuses_git_ssh_and_ssh_config_in_a_writable_place() {
+    let fx = fx();
+    let s = fx.scratch();
+    let planted = fx.work.join("tool");
+    std::fs::write(&planted, "#!/bin/sh\necho 'git version 2.47.3'\n").unwrap();
+    std::fs::set_permissions(
+        &planted,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let mut ctx = fx.ctx();
+    ctx.setup.git = planted.clone();
+    assert!(matches!(
+        check_git_version(&ctx, &fx.read()).await,
+        Err(NetFault::Config(_))
+    ));
+    let mut ctx = fx.ctx();
+    ctx.setup.ssh = planted.clone();
+    let r = check_resolved_host(&ctx, &fx.read(), &s, &fx.url()).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+    let mut ctx = fx.ctx();
+    ctx.setup.ssh_config = Some(planted);
+    let r = net_run(&ctx, &fx.read(), &s, fetched_sha_argv(s.safe())).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+}
+
+#[test]
+fn create_refuses_a_scratch_parent_in_a_writable_place() {
+    let fx = fx();
+    let parent = fx.work.join("scratches");
+    let r = NetScratch::create(
+        &parent,
+        &fx.ctx().writable,
+        &fx.work.join(".git"),
+        false,
+        &fx.url(),
+        None,
+        &[],
+    );
+    assert!(matches!(r, Err(NetFault::Config(_))), "{:?}", r.err());
 }

@@ -225,11 +225,15 @@ pub fn check_parent(parent: &Path) -> Result<(), NetFault> {
     }
 }
 
-/// Whether `git --version` names a git the design was checked on.
-pub fn git_version_ok(text: &str) -> bool {
-    let version = text.trim().strip_prefix("git version ").unwrap_or("");
+/// The `(major, minor)` of `git --version`, when it is one the design was
+/// checked on.
+pub fn git_version(text: &str) -> Option<(u32, u32)> {
+    let version = text.trim().strip_prefix("git version ")?;
     let mut parts = version
         .split(|c: char| !c.is_ascii_digit())
         .map(|n| n.parse::<u32>());
-    matches!((parts.next(), parts.next()), (Some(Ok(a)), Some(Ok(b))) if (a, b) >= GIT_MIN)
+    match (parts.next(), parts.next()) {
+        (Some(Ok(a)), Some(Ok(b))) if (a, b) >= GIT_MIN => Some((a, b)),
+        _ => None,
+    }
 }

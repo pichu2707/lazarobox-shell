@@ -29,6 +29,10 @@ pub enum NetFailure {
     Fsck,
     NoSpace,
     Timeout,
+    /// The host name leads to an address on this machine or its network.
+    LocalAddress,
+    /// Too many entries under `objects/` to check them for links.
+    ObjectsTooMany,
     Other,
 }
 
@@ -141,6 +145,13 @@ impl NetFailure {
                 "{host} did not answer in 120 s; the push may or may not have reached it: run git_fetch to check"
             ),
             Self::Timeout => format!("{host} did not answer in 120 s; nothing changed locally"),
+            Self::LocalAddress => format!(
+                "{host}, the host of this repo's origin, resolves to an address of this machine or its own network (loopback, private, link-local): remote git refuses it"
+            ),
+            Self::ObjectsTooMany => {
+                "the object store of this repository has more entries than remote git can check for links (500000): remote git refuses it"
+                    .to_owned()
+            }
             Self::Other => "the remote step failed for a reason this tool does not know".to_owned(),
         }
     }

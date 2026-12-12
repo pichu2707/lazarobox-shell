@@ -11,6 +11,7 @@ use url::RemoteUrl;
 pub(crate) mod assume;
 pub mod env;
 pub mod notice;
+pub mod resolve;
 pub mod url;
 
 /// The name of the remote in the scratch repo.
@@ -92,7 +93,7 @@ impl PushBranch {
 /// the scratch has none, so only the system and global helpers apply, which is
 /// how the user's credentials reach the remote. The cost: a helper that is
 /// configured globally runs with the user's rights on every network step.
-pub const NET_HARDENING: [&str; 30] = [
+pub const NET_HARDENING: [&str; 31] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
@@ -102,6 +103,7 @@ pub const NET_HARDENING: [&str; 30] = [
     "protocol.https.allow=always",
     "protocol.ssh.allow=always",
     "transfer.fsckObjects=true",
+    "fetch.fsckObjects=true",
     "gc.auto=0",
     "maintenance.auto=false",
     "fetch.writeCommitGraph=false",
@@ -547,7 +549,7 @@ mod tests {
     #[test]
     fn net_base_has_every_forced_c() {
         let base = net_base(&scratch());
-        assert_eq!(NET_HARDENING.len(), 30);
+        assert_eq!(NET_HARDENING.len(), 31);
         for setting in NET_HARDENING {
             assert!(
                 base.windows(2).any(|w| w[0] == "-c" && w[1] == setting),
