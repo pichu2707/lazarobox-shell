@@ -15,6 +15,7 @@ use ratatui::{
 };
 
 use super::{chat::fill, tab_bar::cells};
+use crate::core::width::last;
 use crate::{
     core::ai::chat::{
         review::{LineKind, WARN_TRUNCATED},
@@ -77,24 +78,6 @@ const FOLDER_MIN: usize = 8;
 /// What `headed` adds around the folder: the ` · ` after it.
 const FOLDER_SEP: usize = 3;
 
-/// `path` cut from the front to `room` cells: the end is where the project is.
-fn tail(path: &str, room: usize) -> String {
-    if cells(path) <= room {
-        return path.to_owned();
-    }
-    let (mut kept, mut used) = (Vec::new(), 1);
-    for c in path.chars().rev() {
-        let width = cells(c.encode_utf8(&mut [0; 4]));
-        if used + width > room {
-            break;
-        }
-        kept.push(c);
-        used += width;
-    }
-    kept.reverse();
-    format!("…{}", kept.into_iter().collect::<String>())
-}
-
 /// `text` headed by the folder the batch lands in, so the destination is read
 /// before `y`. The folder gets only the room the counter and the gate leave
 /// and keeps its end; with less than [`FOLDER_MIN`] cells left it is left out,
@@ -102,7 +85,7 @@ fn tail(path: &str, room: usize) -> String {
 fn headed(folder: Option<&str>, text: String, width: usize) -> String {
     let room = width.saturating_sub(cells(&text) + FOLDER_SEP);
     match folder {
-        Some(folder) if room >= FOLDER_MIN => format!("{} · {text}", tail(folder, room)),
+        Some(folder) if room >= FOLDER_MIN => format!("{} · {text}", last(folder, room)),
         _ => text,
     }
 }
@@ -492,5 +475,77 @@ mod label_tests {
         }
         // With room, the label is whole.
         assert!(draw(&view, 200, later).starts_with("1/3 code gemini>gemini-3.5-flash-lite"));
+    }
+}
+
+#[cfg(test)]
+mod width_golden {
+    //! Golden output of the front-cutting `tail` in this file.
+    use super::*;
+
+    const CASES: &[(&str, usize, &str)] = &[
+        ("hello world", 0, "…"),
+        ("hello world", 1, "…"),
+        ("hello world", 2, "…d"),
+        ("hello world", 3, "…ld"),
+        ("hello world", 5, "…orld"),
+        ("hello world", 7, "… world"),
+        ("hello world", 20, "hello world"),
+        ("日本語テキスト", 0, "…"),
+        ("日本語テキスト", 1, "…"),
+        ("日本語テキスト", 2, "…"),
+        ("日本語テキスト", 3, "…ト"),
+        ("日本語テキスト", 5, "…スト"),
+        ("日本語テキスト", 7, "…キスト"),
+        ("日本語テキスト", 20, "日本語テキスト"),
+        ("a日本b", 0, "…"),
+        ("a日本b", 1, "…"),
+        ("a日本b", 2, "…b"),
+        ("a日本b", 3, "…b"),
+        ("a日本b", 5, "…本b"),
+        ("a日本b", 7, "a日本b"),
+        ("a日本b", 20, "a日本b"),
+        ("abcde", 0, "…"),
+        ("abcde", 1, "…"),
+        ("abcde", 2, "…e"),
+        ("abcde", 3, "…de"),
+        ("abcde", 5, "abcde"),
+        ("abcde", 7, "abcde"),
+        ("abcde", 20, "abcde"),
+        ("👨\u{200d}👩\u{200d}👧 x", 0, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 1, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 2, "…x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 3, "… x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 5, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 7, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 20, "👨\u{200d}👩\u{200d}👧 x"),
+        ("❤\u{fe0f} ab", 0, "…"),
+        ("❤\u{fe0f} ab", 1, "…"),
+        ("❤\u{fe0f} ab", 2, "…b"),
+        ("❤\u{fe0f} ab", 3, "…ab"),
+        ("❤\u{fe0f} ab", 5, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 7, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 20, "❤\u{fe0f} ab"),
+        ("e\u{301}cole", 0, "…"),
+        ("e\u{301}cole", 1, "…"),
+        ("e\u{301}cole", 2, "…e"),
+        ("e\u{301}cole", 3, "…le"),
+        ("e\u{301}cole", 5, "e\u{301}cole"),
+        ("e\u{301}cole", 7, "e\u{301}cole"),
+        ("e\u{301}cole", 20, "e\u{301}cole"),
+        ("a\u{1}b\tc", 0, "…"),
+        ("a\u{1}b\tc", 1, "…"),
+        ("a\u{1}b\tc", 2, "…c"),
+        ("a\u{1}b\tc", 3, "…\tc"),
+        ("a\u{1}b\tc", 5, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 7, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 20, "a\u{1}b\tc"),
+    ];
+
+    #[test]
+    fn output_is_pinned() {
+        for (text, room, want) in CASES {
+            assert_eq!(last(text, *room), *want, "{text:?} in {room}");
+        }
     }
 }

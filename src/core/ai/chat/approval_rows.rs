@@ -7,9 +7,8 @@
 //! and `y` does nothing until the pane is enlarged; `n`, Esc and Ctrl+C still
 //! deny.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
 use super::{BlockWhy, ChatState, approval::ApprovalPrompt, wrap::wrap_ranges};
+use crate::core::width::cut;
 
 /// The most rows of the command drawn.
 pub const MAX_COMMAND_ROWS: usize = 6;
@@ -57,27 +56,6 @@ pub(crate) fn command_rows(command: &str, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// `text` cut to `width` display columns with an ellipsis.
-pub fn clip(text: &str, width: usize) -> String {
-    if text.width() <= width {
-        return text.to_owned();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut used = 0;
-    let mut kept = String::new();
-    for c in text.chars() {
-        used += c.width().unwrap_or(0);
-        if used + 1 > width {
-            break;
-        }
-        kept.push(c);
-    }
-    kept.push('…');
-    kept
-}
-
 /// Whether `why` is a reason of the GitHub block.
 fn is_block(why: &str) -> bool {
     [BlockWhy::Marker, BlockWhy::NewerRows]
@@ -112,14 +90,14 @@ fn full_rows(prompt: &ApprovalPrompt, width: usize, height: usize) -> Option<Vec
             // The reason of the GitHub block must not vanish in a short pane:
             // with no spare row it leads the head row, ahead of the target.
             let head = match prompt.why.as_deref().filter(|why| !spare && is_block(why)) {
-                Some(why) => Part::Head(clip(&format!("{why} - {}", prompt.target), width)),
+                Some(why) => Part::Head(cut(&format!("{why} - {}", prompt.target), width)),
                 None => head,
             };
             let mut out = vec![head];
             out.extend(rows.into_iter().map(Part::Command));
             out.extend(notes.into_iter().map(Part::Notice));
             if let Some(why) = prompt.why.as_deref().filter(|_| spare) {
-                out.push(Part::Why(clip(why, width)));
+                out.push(Part::Why(cut(why, width)));
             }
             let keys = if prompt.armed { prompt.keys } else { NOT_ARMED };
             out.push(Part::Keys(keys.to_owned()));
@@ -175,6 +153,8 @@ pub fn fits(prompt: &ApprovalPrompt, width: usize, pane_height: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use unicode_width::UnicodeWidthStr;
+
     use super::*;
     use crate::core::ai::chat::approval::{READ_KEYS, RUN_KEYS};
 
@@ -384,7 +364,7 @@ mod tests {
             ("aあ", 2, "a…"),
             ("abc", 0, ""),
         ] {
-            let got = clip(text, width);
+            let got = cut(text, width);
             assert_eq!(got, want, "{text:?} {width}");
             assert!(got.width() <= width, "{text:?} {width}");
         }
@@ -540,5 +520,77 @@ mod tests {
     fn a_reason_wider_than_the_pane_is_cut_with_an_ellipsis() {
         let rows = parts(&explained("ls"), 12, 8);
         assert!(rows.contains(&Part::Why("shell metac…".into())), "{rows:?}");
+    }
+}
+
+#[cfg(test)]
+mod width_golden {
+    //! Golden output of the width-aware `clip` in this file, before it was shared.
+    use super::*;
+
+    const CASES: &[(&str, usize, &str)] = &[
+        ("hello world", 0, ""),
+        ("hello world", 1, "…"),
+        ("hello world", 2, "h…"),
+        ("hello world", 3, "he…"),
+        ("hello world", 5, "hell…"),
+        ("hello world", 7, "hello …"),
+        ("hello world", 20, "hello world"),
+        ("日本語テキスト", 0, ""),
+        ("日本語テキスト", 1, "…"),
+        ("日本語テキスト", 2, "…"),
+        ("日本語テキスト", 3, "日…"),
+        ("日本語テキスト", 5, "日本…"),
+        ("日本語テキスト", 7, "日本語…"),
+        ("日本語テキスト", 20, "日本語テキスト"),
+        ("a日本b", 0, ""),
+        ("a日本b", 1, "…"),
+        ("a日本b", 2, "a…"),
+        ("a日本b", 3, "a…"),
+        ("a日本b", 5, "a日…"),
+        ("a日本b", 7, "a日本b"),
+        ("a日本b", 20, "a日本b"),
+        ("abcde", 0, ""),
+        ("abcde", 1, "…"),
+        ("abcde", 2, "a…"),
+        ("abcde", 3, "ab…"),
+        ("abcde", 5, "abcde"),
+        ("abcde", 7, "abcde"),
+        ("abcde", 20, "abcde"),
+        ("👨\u{200d}👩\u{200d}👧 x", 0, ""),
+        ("👨\u{200d}👩\u{200d}👧 x", 1, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 2, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 3, "👨\u{200d}…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 5, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 7, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 20, "👨\u{200d}👩\u{200d}👧 x"),
+        ("❤\u{fe0f} ab", 0, ""),
+        ("❤\u{fe0f} ab", 1, "…"),
+        ("❤\u{fe0f} ab", 2, "❤\u{fe0f}…"),
+        ("❤\u{fe0f} ab", 3, "❤\u{fe0f} …"),
+        ("❤\u{fe0f} ab", 5, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 7, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 20, "❤\u{fe0f} ab"),
+        ("e\u{301}cole", 0, ""),
+        ("e\u{301}cole", 1, "…"),
+        ("e\u{301}cole", 2, "e\u{301}…"),
+        ("e\u{301}cole", 3, "e\u{301}c…"),
+        ("e\u{301}cole", 5, "e\u{301}cole"),
+        ("e\u{301}cole", 7, "e\u{301}cole"),
+        ("e\u{301}cole", 20, "e\u{301}cole"),
+        ("a\u{1}b\tc", 0, ""),
+        ("a\u{1}b\tc", 1, "…"),
+        ("a\u{1}b\tc", 2, "a\u{1}…"),
+        ("a\u{1}b\tc", 3, "a\u{1}b\t…"),
+        ("a\u{1}b\tc", 5, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 7, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 20, "a\u{1}b\tc"),
+    ];
+
+    #[test]
+    fn output_is_pinned() {
+        for (text, room, want) in CASES {
+            assert_eq!(cut(text, *room), *want, "{text:?} in {room}");
+        }
     }
 }
