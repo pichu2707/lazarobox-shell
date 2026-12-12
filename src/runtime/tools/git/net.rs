@@ -25,10 +25,10 @@ use crate::core::ai::tools::git::remote::notice::{
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
 use crate::core::ai::tools::git::remote::{
-    OriginError, PushBranch, Refusal, RemoteOp, SafePath, check_origins, check_sha, closure_argv,
-    export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv, import_argv,
-    index_pack_argv, ls_remote_argv, origins_argv, parse_tips, proxy_argv, push_argv, remote_tip,
-    repack_argv, rev_parse_commit_argv, set_tip_argv, tips_argv,
+    OriginError, PushBranch, REMOTE, Refusal, RemoteOp, SafePath, check_origins, check_sha,
+    closure_argv, export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv,
+    import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips, proxy_argv, push_argv,
+    remote_proxy_argv, remote_tip, repack_argv, rev_parse_commit_argv, set_tip_argv, tips_argv,
 };
 use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
@@ -259,13 +259,21 @@ fn pinned(argv: Vec<String>, target: &Target) -> Vec<String> {
     } else {
         target.ip.to_string()
     };
-    // `http.<url>.followRedirects` beats a plain `-c`, so it is set for the URL.
-    let mut out = vec![
-        "-c".to_owned(),
-        format!("http.curloptResolve={}:{port}:{ip}", target.host),
-        "-c".to_owned(),
-        format!("http.{}.followRedirects=false", target.url.as_str()),
-    ];
+    // A `http.<url>.*` setting beats a plain `-c`, so each one is set for the
+    // URL as well. A proxy added after the vetting is cleared here, and a
+    // scoped `curloptResolve` of the user cannot beat the pin.
+    let (url, resolve) = (target.url.as_str(), format!("{}:{port}:{ip}", target.host));
+    let mut out: Vec<String> = [
+        format!("http.curloptResolve={resolve}"),
+        format!("http.{url}.curloptResolve={resolve}"),
+        format!("http.{url}.followRedirects=false"),
+        "http.proxy=".to_owned(),
+        format!("http.{url}.proxy="),
+        format!("remote.{REMOTE}.proxy="),
+    ]
+    .into_iter()
+    .flat_map(|setting| ["-c".to_owned(), setting])
+    .collect();
     out.extend(argv);
     out
 }
@@ -545,14 +553,21 @@ async fn check_no_proxy(
     {
         return Err(NetFault::Failed(NetFailure::ProxySet));
     }
-    let done = net_run(ctx, read, store, proxy_argv(store.safe(), url)).await?;
-    match (done.ended.exit, done.ended.timed_out) {
-        (Some(0), false) if !raw(&done).trim().is_empty() => {
-            Err(NetFault::Failed(NetFailure::ProxySet))
+    // `http.proxy` (and `http.<url>.proxy`), then `remote.<name>.proxy`.
+    for argv in [
+        proxy_argv(store.safe(), url),
+        remote_proxy_argv(store.safe()),
+    ] {
+        let done = net_run(ctx, read, store, argv).await?;
+        match (done.ended.exit, done.ended.timed_out) {
+            (Some(0), false) if !raw(&done).trim().is_empty() => {
+                return Err(NetFault::Failed(NetFailure::ProxySet));
+            }
+            (Some(0 | 1), false) => {}
+            _ => return Err(NetFault::Failed(failure_of(&done))),
         }
-        (Some(0 | 1), false) => Ok(()),
-        _ => Err(NetFault::Failed(failure_of(&done))),
     }
+    Ok(())
 }
 
 /// One effective URL, checked and pinned. For ssh the final `ssh -G`, with the

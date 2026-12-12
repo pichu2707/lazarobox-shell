@@ -213,6 +213,13 @@ pub fn proxy_argv(store: &SafePath, url: &RemoteUrl) -> Vec<String> {
     )
 }
 
+/// The `remote.<name>.proxy` of the store's remote (git does not read it
+/// through `http.proxy`): exit 1 and no text when there is none.
+pub fn remote_proxy_argv(store: &SafePath) -> Vec<String> {
+    let key = format!("remote.{REMOTE}.proxy");
+    join(net_base(store), &["config", "--get", &key])
+}
+
 /// The network fetch of one branch into the store.
 pub fn fetch_argv(store: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
     check_name(branch)?;

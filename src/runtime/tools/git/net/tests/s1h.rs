@@ -163,3 +163,88 @@ async fn ssh_g_refuses_a_tilde_known_hosts_file_in_a_writable_passwd_home() {
             .is_ok()
     );
 }
+
+// --- 12.5 proxy ---
+
+fn global_config(fx: &Fx, text: &str) {
+    std::fs::write(fx.sb.home().join(".gitconfig"), text).unwrap();
+}
+
+#[tokio::test]
+async fn a_remote_proxy_is_refused_at_vet() {
+    let fx = fx();
+    let (s, ctx) = (fx.scratch(), fx.ctx());
+    let https = "[url \"https://pull.example.com/\"]\n\tinsteadOf = ssh://git@scratch.invalid/\n";
+    global_config(&fx, &format!("{https}[remote \"lbx\"]\n\tproxy =\n"));
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    assert!(r.is_ok(), "an empty remote proxy means none: {r:?}");
+    global_config(
+        &fx,
+        &format!("{https}[remote \"lbx\"]\n\tproxy = http://p.invalid:3128\n"),
+    );
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    assert!(
+        matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
+        "{r:?}"
+    );
+}
+
+/// What real git says `key` is for `url`, run with the argv of an https step.
+async fn step_value(fx: &Fx, url: &str, words: Vec<&str>) -> String {
+    let s = fx.scratch();
+    let target = Target {
+        url: check_url(url).unwrap(),
+        host: "example.com".to_owned(),
+        alias: "example.com".to_owned(),
+        ip: "203.0.113.7".parse().unwrap(),
+    };
+    let mut argv = net_base(s.safe());
+    argv.extend(words.into_iter().map(str::to_owned));
+    let ctx = fx.ctx();
+    let done = exec(
+        &ctx,
+        &fx.read(),
+        &ctx.git,
+        pinned(argv, &target),
+        s.path(),
+        None,
+    )
+    .await;
+    text(&done.unwrap()).trim().to_owned()
+}
+
+// A proxy added between the vetting and the step, in any of the three places
+// git looks, has no effect: the argv of the step clears it. A scoped
+// `http.<url>.curloptResolve` of the user does not beat the pin either.
+#[tokio::test]
+async fn the_step_argv_clears_a_proxy_and_a_scoped_resolve_set_after_vetting() {
+    let fx = fx();
+    let url = "https://example.com/o/r.git";
+    global_config(
+        &fx,
+        "[http]\n\tproxy = http://a.invalid:3128\n\
+         [http \"https://example.com/o/r.git\"]\n\tproxy = http://b.invalid:3128\n\
+         \tcurloptResolve = example.com:443:10.0.0.1\n\
+         [remote \"lbx\"]\n\tproxy = http://c.invalid:3128\n",
+    );
+    assert_eq!(
+        step_value(
+            &fx,
+            url,
+            vec!["config", "--get-urlmatch", "http.proxy", url]
+        )
+        .await,
+        ""
+    );
+    assert_eq!(
+        step_value(&fx, url, vec!["config", "--get", "remote.lbx.proxy"]).await,
+        ""
+    );
+    let resolve = step_value(
+        &fx,
+        url,
+        vec!["config", "--get-urlmatch", "http.curloptResolve", url],
+    )
+    .await;
+    assert_eq!(resolve, "example.com:443:203.0.113.7");
+}
