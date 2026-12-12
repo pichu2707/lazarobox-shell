@@ -111,7 +111,9 @@ const SERVED_ID_CHARS: usize = 48;
 fn local_reason(by: &LocalOnlySource) -> String {
     match by {
         LocalOnlySource::User => "while local only is on".to_owned(),
-        LocalOnlySource::Project { .. } | LocalOnlySource::Unresolved => {
+        LocalOnlySource::Project { .. }
+        | LocalOnlySource::Unresolved
+        | LocalOnlySource::RepoFile { .. } => {
             format!("in this project (local only by {})", by.label())
         }
     }

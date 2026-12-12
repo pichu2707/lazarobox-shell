@@ -275,6 +275,7 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
     Ok(Probed {
         drive: roots.on_drive(&real),
         main_repo: main_repo_of(&real),
+        policy: super::repo_policy::find(&real),
         path: real,
         verdict,
     })

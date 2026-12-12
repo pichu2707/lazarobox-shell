@@ -24,13 +24,13 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## P3 Repository file `.lzr/policy.toml` (Q1, Q5) — 150-240 lines (needs #668 S1)
 
-- [ ] 3.1 RED/GREEN: parse `[ai] local_only`: true is a rule, false or missing is none, wrong type, unknown key, not TOML each fail closed with the problems of design D5 (project-engine-policy, A repository file can only tighten).
-- [ ] 3.2 RED/GREEN: search from the chat folder up to and including the git root (`git_root`, src/runtime/workspace.rs:95-97), chat folder only outside a repository; nearest local file named.
-- [ ] 3.3 RED/GREEN: `read_regular` with a 4 KiB cap (src/runtime/bounded_read.rs:23-27); a symlinked `.lzr` or `policy.toml`, a FIFO, a directory, a file over the cap: fail closed, never block.
-- [ ] 3.4 RED/GREEN: the system line `{path}: {problem} (this project is local only until this is fixed)` once per folder set; refusal and status name the file.
-- [ ] 3.5 RED/GREEN: a file with `local_only = false` under a user entry or the global switch changes nothing; a cloned repository cannot enable any engine, tool, server or call.
-- [ ] 3.6 Coordinate with #431: `.lzr/` private files and the committed `policy.toml` (ignore rule documented).
-- [ ] 3.7 Docs: README: the file, that older builds ignore it in silence, that deleting it removes the rule (choice, not lock), that it is read at folder set; remove #658 from "Planificado". CHANGELOG.
+- [x] 3.1 RED/GREEN: parse `[ai] local_only`: true is a rule, false or missing is none, wrong type, unknown key, not TOML each fail closed with the problems of design D5 (project-engine-policy, A repository file can only tighten).
+- [x] 3.2 RED/GREEN: search from the chat folder up to and including the git root (`git_root`, src/runtime/workspace.rs:95-97), chat folder only outside a repository; nearest local file named.
+- [x] 3.3 RED/GREEN: `read_regular` with a 4 KiB cap (src/runtime/bounded_read.rs:23-27); a symlinked `.lzr` or `policy.toml`, a FIFO, a directory, a file over the cap: fail closed, never block.
+- [x] 3.4 RED/GREEN: the system line `{path}: {problem} (this project is local only until this is fixed)` once per folder set; refusal and status name the file.
+- [x] 3.5 RED/GREEN: a file with `local_only = false` under a user entry or the global switch changes nothing; a cloned repository cannot enable any engine, tool, server or call.
+- [x] 3.6 Coordinate with #431: `.lzr/` private files and the committed `policy.toml` (ignore rule documented).
+- [x] 3.7 Docs: README: the file, that older builds ignore it in silence, that deleting it removes the rule (choice, not lock), that it is read at folder set; remove #658 from "Planificado". CHANGELOG.
 
 ## P4 Orchestrator runs, folder changes, resume — 100-170 lines (needs #668 S1, S4)
 

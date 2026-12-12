@@ -133,6 +133,7 @@ impl App {
             chat.set_folder(new)
         };
         let session = chat.take_tool_session();
+        self.say_policy_problem(id);
         // Moving into a project that is local only says so, with its source.
         let rule = self.chat_rule(id);
         if !was_local && let Some(by) = rule.by() {
@@ -244,6 +245,13 @@ impl App {
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
         if let Ok(probed) = &result {
+            // Replaced by every probe: deleting or fixing the file lifts it.
+            match &probed.policy {
+                Some(policy) => self
+                    .repo_policies
+                    .insert(probed.path.clone(), policy.clone()),
+                None => self.repo_policies.remove(&probed.path),
+            };
             // Only added or updated: a probe that could not read the link
             // must not loosen a rule a better one established.
             // Every repository read for a path is kept, so editing the `.git`

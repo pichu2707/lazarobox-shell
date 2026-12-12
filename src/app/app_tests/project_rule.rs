@@ -142,6 +142,7 @@ fn probed(path: &str, main_repo: Option<&str>) -> Probed {
         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
         drive: false,
         main_repo: main_repo.map(Into::into),
+        policy: None,
     }
 }
 
@@ -320,6 +321,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
         drive: false,
         main_repo: None,
+        policy: None,
     };
     a.update(AppEvent::FoldersProbed {
         pane,
@@ -342,6 +344,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
             verdict: crate::core::ai::chat::folder::Verdict::Concrete,
             drive: false,
             main_repo: None,
+            policy: None,
         }),
     });
     // Still local only, now by the entry that covers the resolved folder.

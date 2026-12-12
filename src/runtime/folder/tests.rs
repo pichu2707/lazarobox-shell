@@ -109,6 +109,7 @@ async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
             verdict: Verdict::Concrete,
             drive: false,
             main_repo: None,
+            policy: None,
         })
     };
     let started = std::time::Instant::now();
@@ -387,6 +388,7 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
             },
             drive: false,
             main_repo: None,
+            policy: None,
         }))
     };
     let started = Instant::now();
@@ -565,6 +567,7 @@ fn slow_candidate(prober: &Prober, id: u64) {
                     verdict: Verdict::Concrete,
                     drive: false,
                     main_repo: None,
+                    policy: None,
                 }))
             }
         },

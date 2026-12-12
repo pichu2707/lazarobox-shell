@@ -14,10 +14,12 @@ use crate::core::config::note_unknown_keys;
 
 mod kits;
 mod projects;
+mod repo_policy;
 mod usage;
 
 pub use kits::{AgentKit, name_problem};
 pub use projects::{LocalRule, ProjectEntry, local_rule, project_source};
+pub use repo_policy::{POLICY_CAP, RepoPolicy, parse_policy};
 pub use usage::UsageConfig;
 
 /// The fixed set of AI tasks, in display order.
@@ -558,6 +560,10 @@ pub enum LocalOnlySource {
     },
     /// The chat's folder could not be resolved while entries exist.
     Unresolved,
+    /// The repository file `.lzr/policy.toml`, by its absolute path.
+    RepoFile {
+        path: String,
+    },
 }
 
 impl LocalOnlySource {
@@ -567,6 +573,7 @@ impl LocalOnlySource {
             Self::User => "the global switch".to_owned(),
             Self::Project { root } => format!("ai.projects root {root}"),
             Self::Unresolved => "ai.projects (the folder could not be resolved)".to_owned(),
+            Self::RepoFile { path } => path.clone(),
         }
     }
 }

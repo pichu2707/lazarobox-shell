@@ -1287,6 +1287,7 @@ pub(super) fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect>
             verdict,
             drive: false,
             main_repo: None,
+            policy: None,
         }),
     })
 }
@@ -1699,6 +1700,7 @@ fn probed_at(path: &str) -> Result<Probed, Refusal> {
         verdict: Verdict::Concrete,
         drive: false,
         main_repo: None,
+        policy: None,
     })
 }
 

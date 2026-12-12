@@ -7,6 +7,7 @@ use std::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 
 use crate::core::{
+    ai::config::RepoPolicy,
     ai::{
         Detection,
         agents::{AgentClock, AgentKey},
@@ -1249,6 +1250,9 @@ pub struct App {
     /// Probed folders that lie in a linked git worktree, with the main
     /// repository each belongs to (project-engine-policy).
     main_repos: HashMap<PathBuf, Vec<PathBuf>>,
+    /// The repository file that makes a probed folder local only, by the
+    /// resolved folder: replaced by every probe, so deleting the file lifts it.
+    repo_policies: HashMap<PathBuf, RepoPolicy>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder
@@ -1499,6 +1503,7 @@ impl App {
             cd_requests: HashMap::new(),
             follow_folders: HashMap::new(),
             main_repos: HashMap::new(),
+            repo_policies: HashMap::new(),
             folder_seq: 0,
             hostname: None,
             dir_exists: |_| true,
@@ -2419,6 +2424,7 @@ impl App {
                         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
                         drive: false,
                         main_repo: None,
+                        policy: None,
                     }),
                 })),
                 effect => settled.push(effect),
@@ -9992,6 +9998,7 @@ mod app_tests {
 
     /// A project entry makes one chat local only (project-engine-policy).
     mod project_rule;
+    mod repo_policy;
 
     /// The Feedback row of the Settings tab (config-menu).
     mod feedback;

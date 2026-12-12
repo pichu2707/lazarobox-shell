@@ -323,6 +323,7 @@ impl App {
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                     chat.adopt_resolved(probed.path.clone());
                 }
+                self.say_policy_problem(id);
                 let mut effects = self.finish_open(id);
                 self.offer_drive_grant(id, &probed);
                 effects.extend(

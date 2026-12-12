@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{ChatState, Phase, folder_picker::FolderPicker, store::StoreCmd};
 use crate::core::ai::{
+    config::RepoPolicy,
     sanitize::clean,
     tools::paths::{SecretRoots, normalize},
 };
@@ -25,6 +26,9 @@ pub struct Probed {
     /// of its repository). `None` when it is not one, or the link cannot be
     /// read: the folder's own rule applies then, never a looser one.
     pub main_repo: Option<PathBuf>,
+    /// The repository file that makes the folder local only, when one does
+    /// (project-engine-policy, A repository file can only tighten).
+    pub policy: Option<RepoPolicy>,
 }
 
 /// Why a folder is being probed, so the answer reaches the right flow.
