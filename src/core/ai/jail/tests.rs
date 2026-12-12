@@ -3136,3 +3136,139 @@ fn opencode_data_folder_is_never_granted_to_another_cli() {
         &[Path::new("/home/u")]
     ));
 }
+
+#[test]
+fn helper_args_carry_the_private_proc_flag_and_leave_it_out_by_default() {
+    let job = JailArgs {
+        min_abi: None,
+        arg0: None,
+        spec: JailSpec {
+            rx: paths(&["/usr/bin/x"]),
+            private_proc: true,
+            ..JailSpec::default()
+        },
+        program: p("/usr/bin/x"),
+        argv: Vec::new(),
+    };
+    let rendered = job.render();
+    let text: Vec<_> = rendered.iter().map(|a| a.to_str().unwrap()).collect();
+    assert_eq!(
+        text,
+        [
+            "__jail-exec",
+            "--rx",
+            "/usr/bin/x",
+            "--proc",
+            "private",
+            "--",
+            "/usr/bin/x"
+        ]
+    );
+    assert_eq!(parse_args(&rendered[1..]).unwrap(), job);
+    let plain = JailArgs {
+        spec: JailSpec::default(),
+        ..job
+    };
+    assert!(!plain.render().iter().any(|a| a == "--proc"));
+}
+
+#[test]
+fn helper_args_refuse_a_bad_proc_value() {
+    for bad in ["host", "Private", ""] {
+        let err = parse_args(&args(&["--proc", bad, "--", "/bin/x"])).unwrap_err();
+        assert!(ARG_REASONS.contains(&err.0), "{bad}: {err:?}");
+    }
+}
+
+#[test]
+fn only_opencode_gets_a_private_proc_and_a_proc_folder_of_its_own() {
+    for cli in [Cli::Claude, Cli::Codex, Cli::Gemini] {
+        let mut l = home_opencode();
+        l.cli = cli;
+        l.codex_home = None;
+        let spec = jail_spec_for(Os::Linux, &l, &|path| Some(path.to_path_buf())).unwrap();
+        assert!(!spec.private_proc, "{cli:?}");
+        assert!(spec.ro.contains(&p("/proc/self")), "{cli:?}");
+        assert!(!spec.ro.contains(&p("/proc")), "{cli:?}");
+    }
+    let spec = jail_spec_for(Os::Linux, &home_opencode(), &|path| {
+        Some(path.to_path_buf())
+    })
+    .unwrap();
+    assert!(spec.private_proc);
+    // The whole of the private /proc, which holds the turn's own processes
+    // only; never the host's, and not a `/proc/self` that names one pid.
+    assert!(spec.ro.contains(&p("/proc")));
+    assert!(!spec.ro.contains(&p("/proc/self")));
+}
+
+#[test]
+fn opencode_on_macos_has_no_private_proc_because_seatbelt_has_no_proc_rules() {
+    let spec = jail_spec_for(Os::Macos, &home_opencode(), &|path| {
+        Some(path.to_path_buf())
+    })
+    .unwrap();
+    assert!(!spec.private_proc);
+    assert!(!spec.ro.iter().any(|d| d.starts_with("/proc")));
+}
+
+#[test]
+fn helper_args_carry_an_ephemeral_bind_and_refuse_other_values() {
+    let job = JailArgs {
+        min_abi: None,
+        arg0: None,
+        spec: JailSpec {
+            net_bind: NetBind::Ephemeral,
+            ..JailSpec::default()
+        },
+        program: p("/usr/bin/x"),
+        argv: Vec::new(),
+    };
+    let rendered = job.render();
+    let text: Vec<_> = rendered.iter().map(|a| a.to_str().unwrap()).collect();
+    assert_eq!(
+        text,
+        ["__jail-exec", "--net-bind", "ephemeral", "--", "/usr/bin/x"]
+    );
+    assert_eq!(parse_args(&rendered[1..]).unwrap(), job);
+}
+
+#[test]
+fn only_opencode_may_bind_an_ephemeral_port_and_only_on_linux() {
+    let id = |path: &Path| Some(path.to_path_buf());
+    for cli in [Cli::Claude, Cli::Codex, Cli::Gemini] {
+        let mut l = home_opencode();
+        l.cli = cli;
+        let spec = jail_spec_for(Os::Linux, &l, &id).unwrap();
+        assert_eq!(spec.net_bind, NetBind::Closed, "{cli:?}");
+    }
+    let spec = jail_spec_for(Os::Linux, &home_opencode(), &id).unwrap();
+    assert_eq!(spec.net_bind, NetBind::Ephemeral);
+    let spec = jail_spec_for(Os::Macos, &home_opencode(), &id).unwrap();
+    assert_eq!(spec.net_bind, NetBind::Closed);
+}
+
+#[test]
+fn only_an_ephemeral_bind_needs_the_tcp_abi() {
+    let spec = |net_bind| JailSpec {
+        net_bind,
+        ..JailSpec::default()
+    };
+    assert_eq!(spec(NetBind::Ephemeral).min_landlock_abi(), 4);
+    assert_eq!(spec(NetBind::Closed).min_landlock_abi(), MIN_ABI);
+    assert_eq!(spec(NetBind::Open).min_landlock_abi(), MIN_ABI);
+}
+
+#[test]
+fn a_private_proc_is_not_granted_the_host_wide_proc_files() {
+    let id = |path: &Path| Some(path.to_path_buf());
+    let spec = jail_spec_for(Os::Linux, &home_opencode(), &id).unwrap();
+    assert!(spec.private_proc);
+    for file in LINUX_RO_FILES {
+        assert!(!spec.ro_files.contains(&PathBuf::from(file)), "{file}");
+    }
+    let mut other = home_opencode();
+    other.cli = Cli::Codex;
+    let spec = jail_spec_for(Os::Linux, &other, &id).unwrap();
+    assert!(spec.ro_files.contains(&PathBuf::from("/proc/cpuinfo")));
+}
