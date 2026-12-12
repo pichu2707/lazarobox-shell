@@ -16,3 +16,8 @@ Mode: Strict TDD. Tasks 2.1-2.4 done.
 
 Deviations: none. The #668 S2 dependency (menu task rows with the global mark) is present, so 2.3 is done. The `Set all tasks` aggregate row is not marked (the spec names task rows only).
 Draw order: LOCAL is drawn after the batch badge and takes only the room left of ORCH/mode and right of the batch badge, so it never displaces any of them.
+
+### P2 follow-up (verify W2, S2)
+
+- W2: the open menu's project mark went stale after a focus move, pane exit or `/cd`. RED: `the_open_menu_mark_follows_the_focus_and_the_folder` (src/app/app_tests/project_rule.rs) failed on the shell-focus step. GREEN: `App::update` recomputes the mark on the open menu after every event (`MenuState::set_project_local`).
+- S2: the spec now says the mark is for cloud CLI task rows only, never `Set all tasks`, and that it follows the focused chat.
