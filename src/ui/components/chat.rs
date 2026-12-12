@@ -71,6 +71,7 @@ pub struct ChatView<'a> {
     now: Option<Instant>,
     copy: Option<ChatMarks>,
     orchestrating: bool,
+    local: bool,
     quiet_guidance: bool,
     folder: Option<&'a str>,
 }
@@ -86,6 +87,7 @@ impl<'a> ChatView<'a> {
             now: None,
             copy: None,
             orchestrating: false,
+            local: false,
             folder: None,
         }
     }
@@ -101,6 +103,13 @@ impl<'a> ChatView<'a> {
     /// on): it then wears the ORCH badge beside the mode badge.
     pub fn orchestrating(mut self, on: bool) -> Self {
         self.orchestrating = on;
+        self
+    }
+
+    /// Whether the chat's rule requires local engines, from any source: it
+    /// then wears the ` LOCAL ` badge left of the ORCH and mode badges.
+    pub fn local(mut self, on: bool) -> Self {
+        self.local = on;
         self
     }
 
@@ -292,15 +301,23 @@ impl Widget for ChatView<'_> {
             right = self.draw_mode_badge(mode, area, buf);
         }
         if self.orchestrating && !self.review_shown() {
-            self.draw_orch_badge(area, right, buf);
+            right = self.draw_orch_badge(area, right, buf).unwrap_or(right);
         }
         // The conversation draws it only in the row it reserved.
         let reserved = self.plan(area).0.transcript.y > area.y;
+        let mut left = area.x;
         if let Some(badge) = self.chat.batch_badge()
             && !self.review_shown()
             && (reserved || !self.chat.conversation_shown())
         {
-            self.draw_batch_badge(badge, area, buf);
+            left = self.draw_batch_badge(badge, area, buf);
+        }
+        // The last to draw: it takes only what the others leave free.
+        if self.local && !self.review_shown() {
+            self.draw_local_badge(
+                Rect::new(left, area.y, right.saturating_sub(left), area.height),
+                buf,
+            );
         }
     }
 }
@@ -331,9 +348,15 @@ impl ChatView<'_> {
     /// ` ORCH ` (purple) just left of the mode badge, whose cells start at
     /// `right`, or `O` when only one column is left: drawn in every view of
     /// an orchestrating pane, as the mode badge.
-    fn draw_orch_badge(&self, area: Rect, right: u16, buf: &mut Buffer) {
+    fn draw_orch_badge(&self, area: Rect, right: u16, buf: &mut Buffer) -> Option<u16> {
         let room = Rect::new(area.x, area.y, right - area.x, area.height);
-        self.draw_badge(" ORCH ", "O", self.theme.ai_purple, room, buf);
+        self.draw_badge(" ORCH ", "O", self.theme.ai_purple, room, buf)
+    }
+
+    /// ` LOCAL ` (blue) at the right end of `room`, `L` when only one column
+    /// is left, nothing when not even that fits: the other badges are drawn.
+    fn draw_local_badge(&self, room: Rect, buf: &mut Buffer) {
+        self.draw_badge(" LOCAL ", "L", self.theme.info_blue, room, buf);
     }
 
     /// A badge, `text` or else `short`, over the top-right cells of `area`;
@@ -363,7 +386,8 @@ impl ChatView<'_> {
     /// conversation reserves that row for it, the other views are drawn over.
     /// The mode and scroll badges own the right side, so it leaves their room
     /// and gets shorter before it would meet them.
-    fn draw_batch_badge(&self, badge: Badge, area: Rect, buf: &mut Buffer) {
+    /// Returns the column after the badge, `area.x` when none fits.
+    fn draw_batch_badge(&self, badge: Badge, area: Rect, buf: &mut Buffer) -> u16 {
         let orch = if self.orchestrating {
             ORCH_BADGE_ROOM
         } else {
@@ -371,7 +395,7 @@ impl ChatView<'_> {
         };
         let room = usize::from(area.width).saturating_sub(BATCH_BADGE_ROOM + orch);
         let Some(text) = badge.text(room) else {
-            return;
+            return area.x;
         };
         let colour = match badge {
             Badge::Staged(_) => self.theme.info_blue,
@@ -381,7 +405,8 @@ impl ChatView<'_> {
             .fg(self.theme.bg_base)
             .bg(colour)
             .add_modifier(Modifier::BOLD);
-        buf.set_stringn(area.x, area.y, text, room, style);
+        buf.set_stringn(area.x, area.y, &text, room, style);
+        area.x + u16::try_from(text.chars().count()).unwrap_or(0)
     }
 
     /// Whether the batch review is the view drawn: the tag editor, the list,
@@ -535,6 +560,8 @@ mod guidance_tests;
 mod list;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod local_tests;
 mod memory;
 #[cfg(test)]
 mod memory_panel_tests;

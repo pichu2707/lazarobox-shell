@@ -388,3 +388,80 @@ fn a_new_mapping_never_replaces_the_one_already_known_for_the_same_path() {
     });
     assert!(a.chat_rule(pane).required());
 }
+
+// Spec (chat-pane, Local badge): the badge follows the chat's rule from any
+// source, and goes with a folder change.
+#[test]
+fn the_local_badge_flag_follows_the_rule_and_the_folder() {
+    assert!(orch_app_with(config(MARKED)).chat_local(chat_id()));
+    assert!(!orch_app_with(config("")).chat_local(chat_id()));
+    let mut global = config("");
+    global.set_local_only(true);
+    assert!(orch_app_with(global).chat_local(chat_id()));
+    let mut a = orch_app_with(config(MARKED));
+    a.apply_folder(chat_id(), "/elsewhere".into());
+    assert!(!a.chat_local(chat_id()));
+    a.apply_folder(chat_id(), "/launch/sub".into());
+    assert!(a.chat_local(chat_id()));
+}
+
+// Spec (project-engine-policy, Menu task-row mark): the menu opened over a
+// marked chat marks the refused rows.
+#[test]
+fn the_menu_opened_over_a_marked_chat_marks_a_cloud_row() {
+    let general = |a: &App| {
+        a.menu()
+            .unwrap()
+            .all_rows(&a.config)
+            .iter()
+            .find_map(|row| match row {
+                crate::core::menu::Row::Item {
+                    label: "chat",
+                    value,
+                    ..
+                } => value.as_deref().map(str::to_owned),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut marked = orch_app_with(config(MARKED));
+    marked.open_menu();
+    assert_eq!(general(&marked), "claude › sonnet · off in this project");
+    let mut open = orch_app_with(config(""));
+    open.open_menu();
+    assert_eq!(general(&open), "claude › sonnet");
+}
+
+// An open menu keeps the mark of the chat that is focused now: a focus move
+// and a folder change update it.
+#[test]
+fn the_open_menu_mark_follows_the_focus_and_the_folder() {
+    let mark = |a: &App| {
+        a.menu()
+            .unwrap()
+            .all_rows(&a.config)
+            .iter()
+            .find_map(|row| match row {
+                crate::core::menu::Row::Item {
+                    label: "chat",
+                    value,
+                    ..
+                } => value.as_deref().map(str::to_owned),
+                _ => None,
+            })
+            .unwrap()
+    };
+    const MARKED_ROW: &str = "claude › sonnet · off in this project";
+    let mut a = orch_app_with(config(MARKED));
+    a.open_menu();
+    assert_eq!(mark(&a), MARKED_ROW);
+    a.set_focus(PaneId::FIRST);
+    a.update(AppEvent::AnimTick);
+    assert_eq!(mark(&a), "claude › sonnet", "focus on a shell pane");
+    a.set_focus(chat_id());
+    a.update(AppEvent::AnimTick);
+    assert_eq!(mark(&a), MARKED_ROW, "back on the marked chat");
+    a.apply_folder(chat_id(), "/elsewhere".into());
+    a.update(AppEvent::AnimTick);
+    assert_eq!(mark(&a), "claude › sonnet", "the chat moved out");
+}

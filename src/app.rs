@@ -2685,6 +2685,12 @@ impl App {
         self.debug_assert_copy_on_shell();
         effects.extend(self.usage_read_effects());
         effects.extend(self.release_held());
+        // The menu survives a focus move, a pane exit and a `/cd`: its mark
+        // follows the chat that is focused now.
+        let project_local = self.menu.is_some() && self.status_project_local_only();
+        if let Some(menu) = self.menu.as_mut() {
+            menu.set_project_local(project_local);
+        }
         if observes {
             effects.extend(self.observe_agents());
         }
@@ -2791,6 +2797,7 @@ impl App {
         self.menu = Some(
             MenuState::open(&self.config)
                 .with_ai(self.ai.clone(), self.engines.clone())
+                .with_project_local(self.status_project_local_only())
                 .with_update(self.update.clone())
                 .with_installed(self.installed.clone())
                 .with_download(self.download.clone())

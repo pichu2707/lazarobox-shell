@@ -1,0 +1,10 @@
+---
+source: src/ui/components/chat/local_tests.rs
+expression: "rows.join(\"\\n\")"
+---
+ S3   L ORCH  RUN+A 
+ staged 3  LOCAL  ORCH  RUN+A 
+ staged 3            LOCAL  ORCH  RUN+A 
+ staged 3                                LOCAL  ORCH  RUN+A 
+ staged 3                                                    LOCAL  ORCH  RUN+A 
+ staged 3                                                                                            LOCAL  ORCH  RUN+A

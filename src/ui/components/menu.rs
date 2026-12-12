@@ -219,6 +219,7 @@ const REQUIRED_MARK: &str = " · download required";
 const NOT_RECOMMENDED_MARK: &str = " · not recommended";
 const NOT_SERVED_MARK: &str = " · not served";
 const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
+const OFF_PROJECT_MARK: &str = " · off in this project";
 
 /// The label a limit being typed gives way to when its value needs the room.
 const EDIT_LABEL: &str = "Edit";
@@ -235,6 +236,7 @@ fn fit(value: &str, room: usize) -> String {
         REQUIRED_MARK,
         NOT_SERVED_MARK,
         OFF_LOCAL_ONLY_MARK,
+        OFF_PROJECT_MARK,
     ] {
         head = head.strip_suffix(mark).unwrap_or(head);
     }

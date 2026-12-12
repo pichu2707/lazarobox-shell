@@ -63,7 +63,7 @@ The chat's rule MUST be computed when the chat's folder is set (open, `/cd` conf
 - THEN after the first change the transcript has `local only in this project (ai.projects root /w/acme)`, the first send is refused naming the entry, and the second runs on claude
 
 ### Requirement: Menu task-row mark [P2]
-While the menu is open over a focused chat whose rule requires local because of a project source only, a task row whose effective engine that chat would refuse MUST end with the mark ` · off in this project`, like the other marks a row may carry; the row stays selectable and the assignment is unchanged. When the global switch is on, the mark of local-only-mode (` · off: local only`) is shown instead. The pickers are not filtered by a project rule: the menu edits the global assignments, used by chats in every folder.
+While the menu is open over a focused chat whose rule requires local because of a project source only, a task row whose effective engine that chat would refuse MUST end with the mark ` · off in this project`, like the other marks a row may carry; the row stays selectable and the assignment is unchanged. When the global switch is on, the mark of local-only-mode (` · off: local only`) is shown instead. The mark applies to task rows whose effective engine is a cloud CLI only; the `Set all tasks` row never carries it. The mark follows the chat that is focused now: while the menu is open it updates with a focus move, a pane exit and a `/cd`. The pickers are not filtered by a project rule: the menu edits the global assignments, used by chats in every folder.
 
 #### Scenario: Mark for a marked chat [auto]
 - GIVEN local-only mode off, a focused chat in a marked project and `general` `claude` / `sonnet`
