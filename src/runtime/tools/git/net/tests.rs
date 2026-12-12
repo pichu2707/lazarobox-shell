@@ -3363,3 +3363,5 @@ async fn secret_blob_of_second_repo_never_reaches_remote() {
     assert!(!seen.status.success(), "the blob reached the remote");
     assert_eq!(fx.sb.git(&fx.remote, &["rev-parse", "refs/heads/feat"]), h);
 }
+
+mod s1h;

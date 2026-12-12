@@ -202,14 +202,18 @@ const NET_WRITE: &[&str] = &[
     "OpenOptions",
 ];
 
-/// The only `libc::` names `git/net.rs` may use: the lock of a store, and the
-/// no-follow flag of the export file.
+/// The only `libc::` names `git/net.rs` may use: the lock of a store, the
+/// no-follow flag of the export file and the password database
+/// (`getpwuid_r`) for the home of the user.
 const NET_LIBC_ALLOWED: &[&str] = &[
     "flock",
     "LOCK_EX",
     "LOCK_NB",
     "geteuid",
-    "getpwuid",
+    "getpwuid_r",
+    "passwd",
+    "ERANGE",
+    "uid_t",
     "O_NOFOLLOW",
 ];
 
@@ -984,7 +988,9 @@ mod tests {
         let good = "fn f() { std::fs::create_dir_all(p); DirBuilder::new(); File::create_new(p); \
                     f.write_all(b); std::fs::remove_dir_all(p); std::fs::rename(a, b); \
                     std::fs::remove_file(p); OpenOptions::new(); libc::O_NOFOLLOW; \
-                    libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB); }";
+                    libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB); \
+                    let mut e: libc::passwd = zeroed(); libc::getpwuid_r(u, &mut e, b, n, &mut f); \
+                    libc::ERANGE; let u: libc::uid_t = libc::geteuid(); }";
         for file in ["git/net.rs", "git/net/store.rs"] {
             assert_eq!(planted(&[(file, good)]), Vec::<String>::new(), "{file}");
         }
@@ -997,6 +1003,7 @@ mod tests {
             "fn f() { libc::unlinkat(a, p, 0) }",
             "fn f() { libc::setsid() }",
             "fn f() { libc::kill(pid, 0) }",
+            "fn f() { libc::getpwuid(1) }",
             "fn f() { Command::new(\"git\") }",
         ] {
             assert!(!file_problems("git/net.rs", bad).is_empty(), "{bad}");

@@ -62,18 +62,46 @@ pub fn vet_files(files: &[PathBuf], writable: &[PathBuf]) -> Result<(), NetFault
     Ok(())
 }
 
+/// Where `getpwuid_r` starts and stops growing its buffer.
+pub(super) const PW_START: usize = 1024;
+pub(super) const PW_MAX: usize = 64 * 1024;
+
 /// The home directory of the user, as the password database says (ssh reads
 /// `~/.ssh/config` there, whatever `$HOME` holds).
 pub fn passwd_home() -> Option<PathBuf> {
-    // SAFETY: getpwuid returns null or a record in static storage, which is
-    // read at once and not kept.
-    unsafe {
-        let record = libc::getpwuid(libc::geteuid());
-        if record.is_null() || (*record).pw_dir.is_null() {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    home_of(unsafe { libc::geteuid() }, PW_START, PW_MAX)
+}
+
+/// The home of `uid`: `getpwuid_r` with a buffer that starts at `start` bytes
+/// and doubles on `ERANGE` up to `max`. `None` when it is not found.
+pub(super) fn home_of(uid: libc::uid_t, start: usize, max: usize) -> Option<PathBuf> {
+    let mut buf = vec![0u8; start];
+    loop {
+        // SAFETY: an all-zero `passwd` is a valid out-parameter.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: `entry`, `buf` and `found` outlive the call, and the length
+        // given is the buffer's own.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                &mut entry,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < max {
+            buf.resize((buf.len() * 2).clamp(1, max), 0);
+            continue;
+        }
+        if rc != 0 || found.is_null() || entry.pw_dir.is_null() {
             return None;
         }
-        let dir = std::ffi::CStr::from_ptr((*record).pw_dir).to_bytes();
-        Some(PathBuf::from(OsStr::from_bytes(dir)))
+        // SAFETY: on success `pw_dir` is a NUL-terminated string in `buf`.
+        let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+        return Some(PathBuf::from(OsStr::from_bytes(dir.to_bytes())));
     }
 }
 
