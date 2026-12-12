@@ -110,6 +110,8 @@ The global text wins when both apply (D1 order). As in #668 D4, no text tells th
 - the chat's MCP set (src/runtime/chat/external.rs:215) starts only `local = true` servers, with #668's notice ending `(local only by {source})`.
 
 App-wide calls (update checks, CLI model listings in detection) carry no project data and follow only the global switch (#668 S5).
+- The menu's MCP probe and Google link (`refuses_mcp_server`) are explicit user actions of the app-wide menu, not a chat call: they follow only the global switch, by decision.
+- Invariant: a chat's project rule changes only when its folder is set, and a busy chat (answering, an approval pending, a command running, a parked send) cannot set it (`folder_busy`). So the tool host's late refusals, which read only the global flag, never see the rule move under a running turn. P6 6.3 (recompute after a menu save) MUST defer a busy chat's recompute, or move the host's late refusals to the per-chat rule first.
 
 ## D9 How #659 can lock it later
 

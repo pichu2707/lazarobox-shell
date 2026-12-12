@@ -758,6 +758,7 @@ impl App {
     pub(super) fn offer_tools(&mut self, id: PaneId, request: &mut ChatRequest) {
         let families = self.offered_families(id);
         let connectors = self.chat_connectors(id);
+        // The run's rule (never looser than the chat's) sources the MCP set; the families use the chat's.
         let rule = self.run_rule(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return;

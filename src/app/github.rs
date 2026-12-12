@@ -189,7 +189,7 @@ impl App {
     /// Why `/github` does not apply to chat `id` now, or `None`: tools off,
     /// an orchestrating chat (its turns never offer the family), an engine
     /// that offers no tools, or the tools already on.
-    fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
+    pub(super) fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
         let granted = (self.panes.get(&id).and_then(PaneState::chat_state))
             .is_some_and(ChatState::github_granted);
         if self.github_off(id).is_some() {

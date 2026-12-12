@@ -142,3 +142,12 @@ Production lines: about 75 added, 20 changed (tests, fixtures and docs excluded)
 - None from the spec. The host's late refusals (a turn that started before the rule changed) stay on the global flag: a chat's rule only changes with its folder, and `/cd` ends the GitHub grant and restarts the MCP set, so no turn lists the family or a cloud server under a project rule.
 - The CLI model listings of detection (`ai_detect`) were read, not changed: they follow `live.local_only()` (the global switch) as the spec asks.
 
+
+### P5 follow-up (verify W1-W3, S1, S2)
+
+| Item | Test | RED / mutation |
+|---|---|---|
+| W1 invariant | `a_busy_chat_cannot_take_a_folder_so_its_rule_stays` (project_calls.rs) | no code change; mutation: dropping the busy refusal in `cd_submit` fails it. Design D8 says P6 6.3 must defer a busy chat or move the host's late refusals to the per-chat rule |
+| W2 chip | `the_chip_counts_only_the_servers_a_project_rule_lets_start` (loadout.rs) | real RED: `ro +2 mcp` where `ro` was expected; `start_servers` takes the pane and reads `chat_rule` |
+| W3 move path | `a_chat_moved_into_a_marked_project_loses_github_and_refuses_the_command` | mutation M7 (`github_blocker` reading `ai.local_only()`) fails it; `github_blocker` is `pub(super)` for the test; the move is `apply_folder` (the confirm step of `/cd` is covered by chat_folder tests) |
+| S1, S2 | n/a | comment at `offer_tools`; D8 note on the menu probe and Google link |

@@ -49,7 +49,7 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 - [ ] 6.1 Decide Q6 (b); spec the row, its place and its texts before code.
 - [ ] 6.2 RED/GREEN: the row toggles an entry for the focused chat's git root; save adds or removes only that `[[ai.projects]]` entry, every other byte kept (config-persistence).
-- [ ] 6.3 RED/GREEN: after the save, every open chat's rule is recomputed (design D4).
+- [ ] 6.3 RED/GREEN: after the save, every open chat's rule is recomputed (design D4); a busy chat is deferred until it is idle, or the host's late refusals take the per-chat rule first (design D8).
 
 ## Later (other changes)
 
