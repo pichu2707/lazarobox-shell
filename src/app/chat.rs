@@ -532,7 +532,7 @@ impl App {
         availability_under(
             Task::Chat,
             &self.ai,
-            &self.chat_rule(id),
+            &self.run_rule(id),
             self.engines.as_ref(),
             self.jail,
         )

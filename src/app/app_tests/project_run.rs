@@ -322,3 +322,70 @@ fn the_start_rule_goes_when_the_run_ends() {
     }));
     assert!(!a.run_rules.contains_key(&chat_id()));
 }
+
+/// A run with a cloud `chat` task, moved into a marked folder and out again.
+fn cloud_chat_after_round_trip() -> App {
+    let mut ai = config(ACME);
+    assign(&mut ai, Task::Chat, "claude", Some("sonnet"));
+    let mut a = orch_app_with(ai);
+    toggle(&mut a);
+    ask(&mut a, "plan it");
+    a.update(worker(1, "ollama", "llama3:8b"));
+    round_trip(&mut a);
+    a
+}
+
+// Compaction, the digest and the summary draft send the conversation, worker
+// results included: they follow the run's rule while it is live.
+#[test]
+fn side_runs_and_the_summary_of_a_live_run_stay_local_after_the_chat_left_the_project() {
+    let a = cloud_chat_after_round_trip();
+    for availability in [
+        a.side_availability(chat_id()),
+        a.chat_availability(chat_id()),
+    ] {
+        assert!(
+            matches!(&availability, Availability::LocalOnly { by, .. } if *by == acme()),
+            "{availability:?}"
+        );
+    }
+}
+
+#[test]
+fn side_runs_and_the_summary_without_a_run_follow_the_chat_rule() {
+    let mut ai = config(ACME);
+    assign(&mut ai, Task::Chat, "claude", Some("sonnet"));
+    let mut a = orch_app_with(ai);
+    a.apply_folder(chat_id(), "/w/acme".into());
+    a.apply_folder(chat_id(), "/elsewhere".into());
+    for availability in [
+        a.side_availability(chat_id()),
+        a.chat_availability(chat_id()),
+    ] {
+        assert!(
+            matches!(availability, Availability::Ready { .. }),
+            "{availability:?}"
+        );
+    }
+}
+
+// The refusal line of a live run is for runs only: a plain chat refused by
+// the rule shows the guidance on screen and adds nothing to the transcript.
+#[test]
+fn a_refused_send_without_a_run_adds_no_system_line() {
+    let mut ai = config(ACME);
+    assign(&mut ai, Task::Chat, "claude", Some("sonnet"));
+    let mut a = orch_app_with(ai);
+    a.apply_folder(chat_id(), "/w/acme".into());
+    settle_prompt(&mut a);
+    let before = super::chat_live::chat_of(&a).entries().len();
+    let effects = ask(&mut a, "hello");
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::ChatSend { .. } | Effect::OrchestrateSend { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(super::chat_live::chat_of(&a).entries().len(), before);
+    assert_eq!(composer(&a), "hello");
+}

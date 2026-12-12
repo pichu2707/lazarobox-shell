@@ -111,3 +111,13 @@ Mutation evidence (each mutation applied, the tests run, the mutation reverted):
 | S1 | `the_start_rule_goes_when_the_run_ends` | real RED (entry stayed); removing the `run_rules.remove` on `Ended` fails it |
 
 Docs: spec (run-end line, worker line, coordinator-turn rule, new scenario `Coordinator turn after moving out`), design D6 (coordinator turns), README en/es and CHANGELOG (coordinator included; the stored-folder exception named).
+
+### P4 follow-up 2 (delta verify W6, W7, S6)
+
+| Item | Test (`src/app/app_tests/project_run.rs`) | Evidence |
+|---|---|---|
+| W6 side runs and summary | `side_runs_and_the_summary_of_a_live_run_stay_local_after_the_chat_left_the_project`; `side_runs_and_the_summary_without_a_run_follow_the_chat_rule` | RED at runtime (both availabilities were `Ready` on claude); `side_availability` and `chat_availability` now take `run_rule` (which is `chat_rule` with no live run) |
+| W7 guard | `a_refused_send_without_a_run_adds_no_system_line` | mutating the `orch_run().is_some()` guard in `chat_submit` to `true` fails it; reverted |
+| S6 | n/a | README (both languages) names the `run ended: ...` line |
+
+Visible notice: the summary draft already gives `cannot_summarize` with the guidance; a refused compaction or digest sends nothing and adds no line, as under the global switch (they are not user actions, and the turn itself is refused visibly).
