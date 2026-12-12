@@ -11,6 +11,7 @@ pub mod cloud;
 pub mod codex_install;
 pub mod config;
 pub mod cpu_run;
+#[cfg(test)]
 pub mod eval;
 pub mod gguf;
 pub mod guard;
