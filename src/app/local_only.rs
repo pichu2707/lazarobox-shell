@@ -44,6 +44,12 @@ impl App {
         )
     }
 
+    /// Whether chat `id`'s rule requires local engines, from any source: the
+    /// chat wears the `LOCAL` badge.
+    pub fn chat_local(&self, id: PaneId) -> bool {
+        self.chat_rule(id).required()
+    }
+
     /// Whether a project entry, and not the global switch, makes the focused
     /// chat local only: the status bar says so. A shell pane never.
     pub fn status_project_local_only(&self) -> bool {

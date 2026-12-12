@@ -1,0 +1,7 @@
+---
+source: src/ui/components/chat/local_tests.rs
+expression: shot_of(&buf)
+---
+› question                                                     LOCAL  ORCH  RUN
+
+an answer

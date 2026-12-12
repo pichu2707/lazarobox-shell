@@ -17,10 +17,10 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## P2 Badge and menu mark — 80-140 lines (needs #668 S1; S2 for the task-row mark)
 
-- [ ] 2.1 RED/GREEN: ` LOCAL ` badge (short `L`) on the chat's top row, left of the ORCH badge, while the chat's rule requires local, from any source; absent otherwise; never displaces the mode badge (chat-pane, Local badge).
-- [ ] 2.2 RED/GREEN: TestBackend + insta at 20-120 columns with ORCH, AUTO and the batch badge (src/ui/components/chat.rs:34-35, 277-291).
-- [ ] 2.3 RED/GREEN: task-row mark ` · off in this project` for the focused chat when only a project rule refuses the effective engine (`task_label`, src/core/ai/picker.rs:650-656); the global mark of #668 wins.
-- [ ] 2.4 Docs: README names the badge.
+- [x] 2.1 RED/GREEN: ` LOCAL ` badge (short `L`) on the chat's top row, left of the ORCH badge, while the chat's rule requires local, from any source; absent otherwise; never displaces the mode badge (chat-pane, Local badge).
+- [x] 2.2 RED/GREEN: TestBackend + insta at 20-120 columns with ORCH, AUTO and the batch badge (src/ui/components/chat.rs:34-35, 277-291).
+- [x] 2.3 RED/GREEN: task-row mark ` · off in this project` for the focused chat when only a project rule refuses the effective engine (`task_label`, src/core/ai/picker.rs:650-656); the global mark of #668 wins.
+- [x] 2.4 Docs: README names the badge.
 
 ## P3 Repository file `.lzr/policy.toml` (Q1, Q5) — 150-240 lines (needs #668 S1)
 

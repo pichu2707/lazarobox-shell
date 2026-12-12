@@ -2791,6 +2791,7 @@ impl App {
         self.menu = Some(
             MenuState::open(&self.config)
                 .with_ai(self.ai.clone(), self.engines.clone())
+                .with_project_local(self.status_project_local_only())
                 .with_update(self.update.clone())
                 .with_installed(self.installed.clone())
                 .with_download(self.download.clone())

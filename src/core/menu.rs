@@ -2188,6 +2188,15 @@ impl MenuState {
         self
     }
 
+    /// Tells the menu that the focused chat is local only by a project rule
+    /// alone: the task rows its rule refuses are marked `off in this project`.
+    pub fn with_project_local(mut self, on: bool) -> Self {
+        if let Some(ai) = &mut self.ai {
+            ai.set_project_local(on);
+        }
+        self
+    }
+
     /// Marks a detection run as in flight (the `refreshing…` cue).
     pub fn set_checking(&mut self, on: bool) {
         self.checking = on;

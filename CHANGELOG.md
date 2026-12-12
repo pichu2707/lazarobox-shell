@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **`LOCAL` badge and menu mark for the project rule (#658, P2).** A chat whose rule requires local engines, from any source (a `[[ai.projects]]` entry or the global switch), wears a ` LOCAL ` badge (`L` in a narrow pane) on its top row, left of the `ORCH` badge or the mode badge, and never displaces them or the batch badge; it goes when `/cd` moves the chat to an unmarked folder. With the menu open over a chat that is local only by a project rule alone, a task row on a cloud engine ends with ` · off in this project`; the assignment and the picker are unchanged, and the global ` · off: local only` mark wins when that switch is on.
+
 ### Fixed
 
 - **A menu value being edited no longer overflows its row when it has wide characters (#1039).** The tail of an edited value was cut by characters, not by cells, so CJK text or emoji could run past the row. It is now cut to the cells the row has.

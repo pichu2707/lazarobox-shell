@@ -12,7 +12,7 @@ use super::{
     ollama_lib,
     picker::{
         DeleteAsk, InUse, InstallReply, Outcome, PickRow, Picker, Running, Target, Wizard,
-        task_label,
+        task_label_in,
     },
 };
 
@@ -29,6 +29,8 @@ pub struct AiMenu {
     download: Option<Running>,
     /// `(engine, model)` of the chat turns running now, as last told.
     turns: Vec<(String, String)>,
+    /// The focused chat is local only by a project rule alone.
+    project_local: bool,
 }
 
 impl AiMenu {
@@ -41,7 +43,12 @@ impl AiMenu {
             warning: false,
             download: None,
             turns: Vec::new(),
+            project_local: false,
         }
+    }
+
+    pub fn set_project_local(&mut self, on: bool) {
+        self.project_local = on;
     }
 
     pub fn draft(&self) -> &AiConfig {
@@ -396,7 +403,9 @@ impl AiMenu {
     /// tasks` (`None`): the shared assignment or `(mixed)`.
     pub fn value(&self, task: Option<Task>) -> String {
         match task {
-            Some(task) => task_label(&self.draft, task, self.engines.as_ref()),
+            Some(task) => {
+                task_label_in(&self.draft, task, self.engines.as_ref(), self.project_local)
+            }
             None => super::picker::aggregate_label(&self.draft),
         }
     }
