@@ -1860,7 +1860,7 @@ async fn a_dns_timeout_is_its_own_failure_and_never_says_a_push_may_have_gone_ou
     let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await;
     let Err(fault) = r else { panic!("{r:?}") };
     assert!(
-        matches!(fault, NetFault::Failed(NetFailure::LookupTimeout)),
+        matches!(fault, NetFault::Failed(NetFailure::LookupTimeout(_))),
         "{fault:?}"
     );
     let notice = fault.notice(&fx.url(), RemoteOp::Push, "main", ctx.timeout);

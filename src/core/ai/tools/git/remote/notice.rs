@@ -19,7 +19,7 @@ pub const NO_SSH_CONFIG: &str = "your ssh Host blocks are not used (ssh runs wit
 const EXIT_SIGXFSZ: i32 = 128 + 25;
 
 /// Why a network step failed, as far as its text tells.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum NetFailure {
     HostKey,
     HostKeyChanged,
@@ -30,14 +30,17 @@ pub enum NetFailure {
     NonFastForward,
     Declined,
     NoRemoteRef,
-    Unreachable,
+    /// The host could not be reached: the one that was looked up (`None`:
+    /// the host of the URL, as the error text of the step says).
+    Unreachable(Option<String>),
     Fsck,
     NoSpace,
     Timeout,
     /// An https proxy is set: it resolves the name, so the pin means nothing.
     ProxySet,
-    /// The lookup of the host name did not finish: nothing was sent.
-    LookupTimeout,
+    /// The lookup of this host name did not finish: nothing was sent. The host
+    /// is the one looked up, which an ssh alias can make differ from the URL's.
+    LookupTimeout(String),
     /// The jailed export went past its size cap: it was killed and dropped.
     ExportTooBig,
     /// The export failed, or what it made did not pass the unjailed checks.
@@ -100,7 +103,7 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
                 "connection timed out",
                 "network is unreachable",
             ],
-            NetFailure::Unreachable,
+            NetFailure::Unreachable(None),
         ),
         (&["fsck"], NetFailure::Fsck),
         (
@@ -112,13 +115,13 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
         return NetFailure::NoSpace;
     }
     let hit = table.iter().find(|(signs, _)| any(signs));
-    hit.map_or(NetFailure::Other, |(_, failure)| *failure)
+    hit.map_or(NetFailure::Other, |(_, failure)| failure.clone())
 }
 
 impl NetFailure {
     /// The notice for the user and the model. The URL and the branch were
     /// validated, so they are safe to show.
-    pub fn notice(self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
+    pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
         let (host, hint) = (url.host(), url.ssh_hint());
         let secs = limit.as_secs_f64().ceil() as u64;
         match self {
@@ -147,7 +150,9 @@ impl NetFailure {
                 "the remote refused the push (a protected branch or a server rule)".to_owned()
             }
             Self::NoRemoteRef => format!("origin has no branch {branch}"),
-            Self::Unreachable => format!("cannot reach {host}"),
+            Self::Unreachable(named) => {
+                format!("cannot reach {}", named.as_deref().unwrap_or(&host))
+            }
             Self::Fsck => {
                 "the remote sent objects that failed the integrity check; nothing was imported"
                     .to_owned()
@@ -161,7 +166,9 @@ impl NetFailure {
                 "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it"
                     .to_owned()
             }
-            Self::LookupTimeout => format!("looking up {host} timed out; nothing was sent"),
+            Self::LookupTimeout(name) => {
+                format!("looking up {name} timed out; nothing was sent")
+            }
             Self::ExportTooBig => {
                 "the export of your commit was too big: nothing was pushed".to_owned()
             }
@@ -178,7 +185,7 @@ impl NetFailure {
 }
 
 /// What `push --porcelain` said about the one ref.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PushResult {
     Pushed,
     UpToDate,
@@ -276,7 +283,7 @@ mod tests {
                    git@h: Permission denied (publickey).";
         let failure = classify(err, Some(128), false);
         assert_eq!(failure, NetFailure::Fido);
-        assert!(say(failure).contains("touch"), "{}", say(failure));
+        assert!(say(failure.clone()).contains("touch"), "{}", say(failure));
     }
 
     #[test]
@@ -305,11 +312,14 @@ mod tests {
         ] {
             assert_eq!(
                 classify(err, Some(128), false),
-                NetFailure::Unreachable,
+                NetFailure::Unreachable(None),
                 "{err}"
             );
         }
-        assert_eq!(say(NetFailure::Unreachable), "cannot reach example.com");
+        assert_eq!(
+            say(NetFailure::Unreachable(None)),
+            "cannot reach example.com"
+        );
     }
 
     #[test]
@@ -335,7 +345,7 @@ mod tests {
         let failure = classify(err, Some(128), false);
         assert_eq!(failure, NetFailure::Fsck);
         assert!(
-            say(failure).contains("nothing was imported"),
+            say(failure.clone()).contains("nothing was imported"),
             "{}",
             say(failure)
         );
@@ -448,7 +458,10 @@ mod tests {
         let spoof = "remote: Host key verification failed\nremote: Permission denied (publickey)";
         assert_eq!(classify(spoof, Some(128), false), NetFailure::Other);
         let mixed = "remote: Authentication failed\nfatal: Could not resolve host: x";
-        assert_eq!(classify(mixed, Some(128), false), NetFailure::Unreachable);
+        assert_eq!(
+            classify(mixed, Some(128), false),
+            NetFailure::Unreachable(None)
+        );
         let indented = "  Remote: no space left on device";
         assert_eq!(classify(indented, Some(1), false), NetFailure::Other);
     }
@@ -482,7 +495,7 @@ mod tests {
             let text = failure.notice(&url, RemoteOp::Fetch, "b", LIMIT);
             assert!(text.contains("`ssh -p 2222 -T git@example.com`"), "{text}");
         }
-        let text = NetFailure::Unreachable.notice(&url, RemoteOp::Fetch, "b", LIMIT);
+        let text = NetFailure::Unreachable(None).notice(&url, RemoteOp::Fetch, "b", LIMIT);
         assert_eq!(text, "cannot reach example.com:2222");
     }
 
@@ -514,7 +527,8 @@ mod tests {
         let proxy = NetFailure::ProxySet.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
         assert!(proxy.contains("https proxy is set"), "{proxy}");
         // A lookup that timed out sent nothing, whatever the operation.
-        let lookup = NetFailure::LookupTimeout.notice(&url(), RemoteOp::Push, "b", LIMIT);
+        let lookup =
+            NetFailure::LookupTimeout(HOST.to_owned()).notice(&url(), RemoteOp::Push, "b", LIMIT);
         assert!(
             lookup.contains(HOST) && lookup.contains("nothing was sent"),
             "{lookup}"

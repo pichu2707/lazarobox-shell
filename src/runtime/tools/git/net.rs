@@ -13,6 +13,7 @@ use std::io::{self, Write as _};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
@@ -498,37 +499,85 @@ fn pick(ips: &[Ip]) -> Option<Ip> {
     ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).copied()
 }
 
+/// How long one lookup may take: a budget of its own, never past the timeout
+/// of the step.
+const LOOKUP_BUDGET: Duration = Duration::from_secs(10);
+/// Lookups that may be running at once, process-wide.
+const LOOKUPS_MAX: usize = 4;
+/// Lookups running now. A lookup that timed out keeps its thread until the
+/// resolver returns, so it is counted until then, not until the timeout.
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn lookup_budget(timeout: Duration) -> Duration {
+    timeout.min(LOOKUP_BUDGET)
+}
+
+fn unreachable(host: &str) -> NetFault {
+    NetFault::Failed(NetFailure::Unreachable(Some(host.to_owned())))
+}
+
+/// Frees a lookup slot when the lookup's thread ends.
+struct Slot(&'static AtomicUsize);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Looks `host` up with the injected resolver, off the async threads, and
 /// refuses it when any address is local (loopback, private, link-local,
 /// CGNAT, reserved) or the one it pins is one of this machine's own. Pins the
 /// first IPv4 address (the first one when there is none): the connection goes
-/// there, not to a second lookup.
+/// there, not to a second lookup. Only the pinned address is asked about
+/// `is_own`: the others are never connected to.
 async fn pin_target(
+    ctx: &NetCtx,
+    url: RemoteUrl,
+    names: (String, String),
+    version: (u32, u32),
+) -> Result<Target, NetFault> {
+    pin_gated(ctx, url, names, version, (&LOOKUPS, LOOKUPS_MAX)).await
+}
+
+/// [`pin_target`] with its own lookup gate: the counter and its cap.
+async fn pin_gated(
     ctx: &NetCtx,
     url: RemoteUrl,
     (host, alias): (String, String),
     version: (u32, u32),
+    (gate, cap): (&'static AtomicUsize, usize),
 ) -> Result<Target, NetFault> {
     if url.scheme() == Scheme::Https && version < (2, 37) {
         return Err(NetFault::NoPin);
     }
+    let timed_out = || NetFault::Failed(NetFailure::LookupTimeout(host.clone()));
+    // Over the cap the lookup is not started: it counts as late.
+    let taken = gate.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        (n < cap).then_some(n + 1)
+    });
+    if taken.is_err() {
+        return Err(timed_out());
+    }
+    let slot = Slot(gate);
     let (resolver, name) = (Arc::clone(&ctx.resolver), host.clone());
     let lookup = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let ips = resolver.lookup(&name)?;
         let ip = pick(&ips);
         let local = ips.iter().any(|ip| is_local(*ip)) || ip.is_some_and(|ip| resolver.is_own(ip));
         io::Result::Ok((ip, local))
     });
-    let (ip, local) = match tokio::time::timeout(ctx.timeout, lookup).await {
-        Err(_) => return Err(NetFault::Failed(NetFailure::LookupTimeout)),
+    let (ip, local) = match tokio::time::timeout(lookup_budget(ctx.timeout), lookup).await {
+        Err(_) => return Err(timed_out()),
         Ok(Err(e)) => return Err(io::Error::other(e).into()),
-        Ok(Ok(Err(_))) => return Err(NetFault::Failed(NetFailure::Unreachable)),
+        Ok(Ok(Err(_))) => return Err(unreachable(&host)),
         Ok(Ok(Ok(found))) => found,
     };
     if local {
         return Err(NetFault::LocalHost(host));
     }
-    let ip = ip.ok_or(NetFault::Failed(NetFailure::Unreachable))?;
+    let ip = ip.ok_or_else(|| unreachable(&host))?;
     Ok(Target {
         url,
         host,
