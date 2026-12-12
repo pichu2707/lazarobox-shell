@@ -272,9 +272,15 @@ fn resolve(path: &Path) -> Result<PathBuf, Refusal> {
 
 fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
     let verdict = judge(&real, roots)?;
+    let main_repo = main_repo_of(&real);
+    // A linked worktree also honors its main repository's file (it only
+    // tightens); its own file is nearer and is named first.
+    let policy = super::repo_policy::find(&real)
+        .or_else(|| main_repo.as_deref().and_then(super::repo_policy::find));
     Ok(Probed {
         drive: roots.on_drive(&real),
-        main_repo: main_repo_of(&real),
+        main_repo,
+        policy,
         path: real,
         verdict,
     })

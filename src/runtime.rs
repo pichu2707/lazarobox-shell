@@ -56,6 +56,7 @@ pub mod proc;
 pub mod prompts;
 #[cfg(test)]
 pub(crate) mod refused_port;
+pub mod repo_policy;
 mod run_check;
 pub mod secrets_write;
 pub mod star;

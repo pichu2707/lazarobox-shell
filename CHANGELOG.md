@@ -12,6 +12,7 @@ baseline.
 
 ### Added
 
+- **Repository file `.lzr/policy.toml` makes a project local only (#658, P3).** A repository may carry `[ai]` with `local_only = true`; every chat whose folder is in it, found from the chat folder up to and including the git root, is local only, with the refusals of the project entry and the file named in the guidance. It can only tighten (`false` or no key adds no rule, no source is loosened) and it fails closed: a file that cannot be read, is a symlink, a FIFO or a directory, is over 4 KiB, is not valid TOML, has a non-boolean `local_only` or any other key makes the chat local only until it is fixed, with the system line `<file>: <problem> (this project is local only until this is fixed)` once per folder set. Builds before this one ignore the file in silence. To commit it where `.lzr/` is ignored, use `.lzr/*` and `!.lzr/policy.toml`.
 - **`LOCAL` badge and menu mark for the project rule (#658, P2).** A chat whose rule requires local engines, from any source (a `[[ai.projects]]` entry or the global switch), wears a ` LOCAL ` badge (`L` in a narrow pane) on its top row, left of the `ORCH` badge or the mode badge, and never displaces them or the batch badge; it goes when `/cd` moves the chat to an unmarked folder. With the menu open over a chat that is local only by a project rule alone, a task row on a cloud engine ends with ` · off in this project`; the assignment and the picker are unchanged, and the global ` · off: local only` mark wins when that switch is on.
 
 ### Fixed

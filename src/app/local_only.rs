@@ -2,9 +2,12 @@
 //! stops cloud work in flight [S4]).
 
 use super::*;
-use crate::core::ai::chat::engine::{Availability, refused_by_local_only};
 use crate::core::ai::config::{
-    LocalOnlySource, LocalRule, ProjectEntry, local_rule, project_source,
+    LocalOnlySource, LocalRule, ProjectEntry, RepoPolicy, local_rule, project_source,
+};
+use crate::core::ai::{
+    chat::engine::{Availability, refused_by_local_only},
+    sanitize::clean,
 };
 
 impl App {
@@ -28,20 +31,54 @@ impl App {
             Some(LocalOnlySource::Unresolved)
         } else {
             folder.and_then(|folder| {
-                project_source(self.ai.projects(), folder).or_else(|| {
-                    // A task's worktree is a sibling of its repository: it
-                    // takes the rule of the main repository.
-                    let repos = self.main_repos.get(folder)?;
-                    repos
-                        .iter()
-                        .find_map(|repo| project_source(self.ai.projects(), repo))
-                })
+                project_source(self.ai.projects(), folder)
+                    .or_else(|| {
+                        // A task's worktree is a sibling of its repository: it
+                        // takes the rule of the main repository.
+                        let repos = self.main_repos.get(folder)?;
+                        repos
+                            .iter()
+                            .find_map(|repo| project_source(self.ai.projects(), repo))
+                    })
+                    // The repository file comes last, and only tightens.
+                    .or_else(|| {
+                        self.repo_policies
+                            .get(&id)
+                            .map(|policy| LocalOnlySource::RepoFile {
+                                path: clean(&policy.path().to_string_lossy()),
+                            })
+                    })
             })
         };
         local_rule(
             self.ai.local_only().then(|| self.ai.local_only_source()),
             project,
         )
+    }
+
+    /// The chat's own folder was set: its rule takes what the latest probe of
+    /// that folder found (a deleted or fixed file lifts it here, and only here).
+    pub(super) fn commit_repo_policy(&mut self, id: PaneId, folder: &Path) {
+        match self.probed_policies.get(folder).cloned().flatten() {
+            Some(policy) => self.repo_policies.insert(id, policy),
+            None => self.repo_policies.remove(&id),
+        };
+    }
+
+    /// A repository file that fails closed says so in the transcript, once per
+    /// folder set (project-engine-policy, A repository file can only tighten).
+    pub(super) fn say_policy_problem(&mut self, id: PaneId) {
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return;
+        };
+        let line = chat
+            .origin_cwd()
+            .and_then(|_| self.repo_policies.get(&id))
+            .and_then(RepoPolicy::notice);
+        if let Some(line) = line {
+            chat.push_system_line(line);
+            self.dirty = true;
+        }
     }
 
     /// Whether chat `id`'s rule requires local engines, from any source: the

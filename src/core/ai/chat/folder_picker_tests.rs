@@ -11,6 +11,7 @@ fn found(source: Source, path: &str, verdict: Verdict) -> (Source, Result<Probed
             verdict,
             drive: false,
             main_repo: None,
+            policy: None,
         }),
     )
 }
@@ -203,6 +204,7 @@ fn probed(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         verdict,
         drive: false,
         main_repo: None,
+        policy: None,
     })
 }
 

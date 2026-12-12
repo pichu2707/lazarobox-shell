@@ -21,3 +21,51 @@ Draw order: LOCAL is drawn after the batch badge and takes only the room left of
 
 - W2: the open menu's project mark went stale after a focus move, pane exit or `/cd`. RED: `the_open_menu_mark_follows_the_focus_and_the_folder` (src/app/app_tests/project_rule.rs) failed on the shell-focus step. GREEN: `App::update` recomputes the mark on the open menu after every event (`MenuState::set_project_local`).
 - S2: the spec now says the mark is for cloud CLI task rows only, never `Set all tasks`, and that it follows the focused chat.
+
+## P3 Repository file `.lzr/policy.toml` (PR feat/project-policy-p3, stacked on P2)
+
+Mode: Strict TDD (`cargo test --locked`). Tasks 3.1-3.7 done. Production lines: about 211 added, 11 changed (tests, fixtures and docs excluded).
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED | GREEN | Triangulation | Refactor |
+|---|---|---|---|---|---|---|---|
+| 3.1 parse | `src/core/ai/config/repo_policy/tests.rs` | Unit (pure) | n/a (new file) | Compile failure: `parse_policy`, `RepoPolicy` missing | `parse_policy`, `RepoPolicy` (3/3) | true / false / no key / empty, plus 9 failing shapes (type, unknown key at root and in `[ai]`, `ai` not a table, not TOML) | none needed |
+| 3.2 search | `src/runtime/repo_policy/tests.rs` | Integration (temp dirs) | n/a (new file) | Compile failure: `find` missing | `find` walks to and including the git root, folder only outside git | git root hit from a subfolder, stops after the root, outside git, nearest wins, `false` goes on up | `failed` closure takes `&str` |
+| 3.3 read | `src/runtime/repo_policy/tests.rs` | Integration | n/a | same compile failure | `read_in` over `read_regular` (4 KiB cap) | symlinked file, symlinked `.lzr`, FIFO, directory, 4097 bytes, invalid UTF-8, 4000-byte comment accepted | none |
+| 3.4 notice | `repo_policy/tests.rs` (core), `src/app/app_tests/repo_policy.rs` | Unit + App | 14836 lib tests green at P2 base | Compile failure: `Probed::policy`, `notice` missing | `RepoPolicy::notice`, `say_policy_problem` at open and in `change_folder`; guidance names the file via `LocalOnlySource::RepoFile` | open, `/cd`-style folder set twice (two lines), a fixed file clears it | none |
+| 3.5 only tightens | `src/app/app_tests/repo_policy.rs` | App | same | same compile failure | `chat_rule` takes the file last (global, then entry, then file) | file under an entry, under the global switch, `None` and local; availability stays `LocalOnly`, never selects an engine | none |
+| 3.6 #431 | n/a | docs | n/a | n/a | README ignore rule `.lzr/*` + `!.lzr/policy.toml` (issue 431 introduced the private `.lzr/` folder; this repo's `.gitignore` ignores all of it and is untouched) | n/a | n/a |
+| 3.7 docs | n/a | docs | n/a | n/a | README.md and README.es.md (same order), #658 out of "Planned", CHANGELOG | n/a | n/a |
+
+Final run: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` (14836 lib tests passed, 3 ignored) all pass; no `.snap.new`.
+
+### Design notes
+
+- The file is read in the folder probe (`Probed::policy`, `src/runtime/folder.rs`) and kept in `App::repo_policies` keyed by the resolved folder; each probe replaces the entry, so deleting or fixing the file lifts the rule at the next folder set. `chat_rule` stays pure. Same shape as P1's `main_repos`, except an absent file removes the entry (a rule that is gone must not stay).
+- The system line is added where a folder is set: open (`on_open_probed`) and `change_folder` (`/cd`, pick, resume), before the P1 line `local only in this project (...)`.
+- The source order is global, entry, file (spec); the file's label is its absolute path.
+
+### Deviations
+
+- None from the spec. Open point: the README says builds before this one ignore the file, without a version number (the release is not decided yet).
+
+### P3 follow-up (verify W1-W3, S1)
+
+| Item | RED | GREEN | Triangulation |
+|---|---|---|---|
+| W1 untrusted key in the notice | `repo_policy/tests.rs`: `a_hostile_key_reaches_the_notice_without_control_or_format_characters` and `a_long_key_is_cut_in_the_notice` failed (ESC, newline, U+202E and BEL reached the line; 500-char key shown whole) | `notice` passes the whole line through `clean`, `drop_format` and a control-to-space map; `shown` cuts a key to 40 characters | ESC + newline + BEL + bidi in one key; long key |
+| W2 policy only at the chat's own folder set | `a_preview_or_another_chats_probe_does_not_lift_the_rule_of_a_chat` failed (a preview or another chat's probe lifted the rule) | probes fill `probed_policies`; `commit_repo_policy` moves it into `repo_policies` (by pane) at open, pick, `/cd`, resume | Cd, Confirm, Pick, Open previews from the chat and from another chat; the chat's own `apply_folder` then lifts it |
+| W3 linked worktree | `a_linked_worktree_takes_the_file_of_its_main_repository` failed (`policy` was `None`); spec scenario added | `judged` falls back to `find(main_repo)` | main repo's file; worktree's own file wins |
+| S1 | `a_regular_file_named_lzr_is_no_rule`, `a_file_or_folder_that_cannot_be_read_fails_closed` (skipped as root, drop guard restores modes), `the_probe_reads_the_repository_file_of_the_folder` (real probe) | pass with the existing code (coverage gaps, not behaviour changes) | file and folder permission denied |
+
+Production change: about 45 added lines. fmt, clippy `-D warnings` and `cargo test --locked` (14843 lib tests) pass. W4 (README version) is left for the release PR.
+
+### P3 follow-up 2 (delta verify W5, S8)
+
+| Item | RED | GREEN |
+|---|---|---|
+| W5 resume to the same folder | `a_resume_to_the_same_folder_applies_a_file_added_since` (src/app/app_tests/chat_folder.rs) failed: the chat was not local only after the resume | the same-folder branch of `on_resume_probed` calls `commit_repo_policy` and `say_policy_problem` (line once) |
+| S8 cleanup | `dropping_the_folder_state_forgets_the_pane_policy_and_unused_previews` failed: the pane's policy and an unused staged folder stayed | `drop_folder_state` removes the pane's `repo_policies` entry and keeps only staged folders some chat is in (a staged folder is probed again right before it is used) |
+
+About 18 production lines. fmt, clippy `-D warnings` and `cargo test --locked` (14845 lib tests) pass.

@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Purpose, Verdict};
+use crate::core::ai::config::RepoPolicy;
 use crate::runtime::tools::ToolEnv;
 use std::{
     fs,
@@ -109,6 +110,7 @@ async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
             verdict: Verdict::Concrete,
             drive: false,
             main_repo: None,
+            policy: None,
         })
     };
     let started = std::time::Instant::now();
@@ -387,6 +389,7 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
             },
             drive: false,
             main_repo: None,
+            policy: None,
         }))
     };
     let started = Instant::now();
@@ -565,6 +568,7 @@ fn slow_candidate(prober: &Prober, id: u64) {
                     verdict: Verdict::Concrete,
                     drive: false,
                     main_repo: None,
+                    policy: None,
                 }))
             }
         },
@@ -886,4 +890,39 @@ fn a_worktree_made_by_git_maps_to_its_main_repository() {
         &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "wt"],
     );
     assert_eq!(main_repo_of(&tree), Some(main));
+}
+
+// Review S1: the real probe fills `Probed::policy`.
+#[test]
+fn the_probe_reads_the_repository_file_of_the_folder() {
+    let f = fixture();
+    let project = f.root.join("home/project");
+    assert_eq!(probe(&f.env, &project).unwrap().policy, None);
+    fs::create_dir_all(project.join(".git")).unwrap();
+    fs::create_dir_all(project.join(".lzr")).unwrap();
+    let file = project.join(".lzr/policy.toml");
+    fs::write(&file, "[ai]\nlocal_only = true\n").unwrap();
+    let got = probe(&f.env, &project.join("src")).unwrap();
+    assert_eq!(got.policy, Some(RepoPolicy::local(file)));
+}
+
+// Review W3: a linked worktree without the file honors its main repository's.
+#[test]
+fn a_linked_worktree_takes_the_file_of_its_main_repository() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root.join("home"));
+    assert_eq!(probe(&f.env, &tree).unwrap().policy, None);
+    fs::create_dir_all(main.join(".lzr")).unwrap();
+    let file = main.join(".lzr/policy.toml");
+    fs::write(&file, "[ai]\nlocal_only = true\n").unwrap();
+    let got = probe(&f.env, &tree.join("src")).unwrap();
+    assert_eq!(got.policy, Some(RepoPolicy::local(file)));
+    // Its own file is nearer and is the one named.
+    fs::create_dir_all(tree.join(".lzr")).unwrap();
+    let own = tree.join(".lzr/policy.toml");
+    fs::write(&own, "[ai]\nlocal_only = true\n").unwrap();
+    assert_eq!(
+        probe(&f.env, &tree).unwrap().policy,
+        Some(RepoPolicy::local(own))
+    );
 }
