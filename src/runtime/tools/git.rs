@@ -98,8 +98,6 @@ pub struct Repo {
 #[derive(Debug)]
 pub struct Ran {
     pub done: Done,
-    /// What of the private folder could not be removed.
-    pub leftovers: Vec<PathBuf>,
     /// The watched places (hooks, config) the run changed, in the root and in
     /// a linked worktree's git dirs (absolute paths there). X-c3 semantics,
     /// as in the runner's `Ran`; empty for the read-only preflight calls.
@@ -363,11 +361,8 @@ async fn jailed(
         }
         None => Vec::new(),
     };
-    Ok(Ran {
-        done,
-        leftovers: scratch.finish(),
-        changes,
-    })
+    scratch.finish();
+    Ok(Ran { done, changes })
 }
 
 /// Runs one git call (an argv from `core/ai/tools/git`) in the repo's jail.
