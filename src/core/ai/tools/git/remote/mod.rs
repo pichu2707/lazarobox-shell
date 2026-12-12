@@ -2,7 +2,8 @@
 //! environment the one unjailed network step may use, and how its failures
 //! read. Nothing here spawns a process or reads a file.
 
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 use super::{FIXED_BASES, GitDir, base, check_branch};
 use url::RemoteUrl;
@@ -439,6 +440,36 @@ pub fn tip_ref(branch: &str) -> Result<String, Refusal> {
     Ok(format!("{TIPS}/{hex}"))
 }
 
+/// Where `path` really is: its longest existing ancestor, canonical, with the
+/// part that does not exist yet put back. A path that is relative, has `..`,
+/// or ends in a dangling link is an error.
+pub fn nearest_real(path: &Path) -> io::Result<PathBuf> {
+    let bad = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(bad(()));
+    }
+    let (mut at, mut tail) = (path.to_path_buf(), Vec::new());
+    loop {
+        match std::fs::canonicalize(&at) {
+            Ok(mut real) => {
+                real.extend(tail.iter().rev());
+                return Ok(real);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(&at).is_ok() {
+                    return Err(e);
+                }
+                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                    return Err(e);
+                };
+                tail.push(name.to_owned());
+                at = parent.to_path_buf();
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Why the config of the store is not safe to use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OriginError {
@@ -450,6 +481,9 @@ pub enum OriginError {
     Relative,
     /// A config file or include path in a place a worker can write.
     Writable,
+    /// A path whose real place cannot be found (a dangling link, a loop, a
+    /// `..`): it could be made to lead anywhere later.
+    Unresolved,
 }
 
 /// Checks the output of [`origins_argv`] (`config --show-origin -z --list`):
@@ -477,18 +511,23 @@ pub fn check_origins(
     if !parts.len().is_multiple_of(2) {
         return Err(OriginError::Malformed);
     }
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // The places themselves are ours: one that cannot be resolved is kept as
+    // it is. A judged path that cannot be resolved is refused.
+    let real = |p: &Path| nearest_real(p).unwrap_or_else(|_| p.to_path_buf());
     let places: Vec<PathBuf> = writable.iter().flat_map(|w| [w.clone(), real(w)]).collect();
-    let under = |p: &Path| {
-        let resolved = real(p);
-        places
+    let judge = |path: &Path| {
+        if !path.is_absolute() {
+            return Err(OriginError::Relative);
+        }
+        let resolved = nearest_real(path).map_err(|_| OriginError::Unresolved)?;
+        let under = places
             .iter()
-            .any(|w| p.starts_with(w) || resolved.starts_with(w))
-    };
-    let judge = |path: &Path| match (path.is_absolute(), under(path)) {
-        (false, _) => Err(OriginError::Relative),
-        (true, true) => Err(OriginError::Writable),
-        (true, false) => Ok(()),
+            .any(|w| path.starts_with(w) || resolved.starts_with(w));
+        if under {
+            Err(OriginError::Writable)
+        } else {
+            Ok(())
+        }
     };
     for pair in parts.chunks(2) {
         let from = match pair[0].strip_prefix("file:") {
@@ -503,6 +542,10 @@ pub fn check_origins(
         let key = key.to_ascii_lowercase();
         if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
             let path = match value.strip_prefix("~/") {
+                // `..` could leave the home for any place: refused unjudged.
+                Some(rest) if Path::new(rest).components().any(|c| c == Component::ParentDir) => {
+                    PathBuf::new()
+                }
                 Some(rest) => home.map(|h| h.join(rest)).unwrap_or_default(),
                 // Relative to the directory of the file that holds the line;
                 // `..` and `~user` cannot be judged, so they stay refused.
@@ -917,6 +960,54 @@ mod tests {
         // a command-line include has no file to be relative to
         let cli = check("command line:", "include.path", "extra.inc");
         assert_eq!(cli, Err(OriginError::Relative));
+    }
+
+    // S1i (judgment day round 4): a path that cannot be resolved is refused,
+    // not taken as it is, and a `~/` include cannot climb out of the home.
+    #[test]
+    fn a_path_that_cannot_be_resolved_is_refused_not_taken_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let writable = [work.clone()];
+        let line = |p: &Path| entry(&format!("file:{}", p.display()), "core.x", Some("v"));
+        // A link to a file a worker can create later, in its own place.
+        std::os::unix::fs::symlink(work.join("later"), home.join("dangling")).unwrap();
+        let r = check_origins(&line(&home.join("dangling")), &writable, None);
+        assert_eq!(r, Err(OriginError::Unresolved), "dangling link");
+        // A link loop.
+        std::os::unix::fs::symlink(home.join("b"), home.join("a")).unwrap();
+        std::os::unix::fs::symlink(home.join("a"), home.join("b")).unwrap();
+        let r = check_origins(&line(&home.join("a")), &writable, None);
+        assert_eq!(r, Err(OriginError::Unresolved), "link loop");
+        // The same two as an include path value.
+        for bad in ["dangling", "a"] {
+            let value = home.join(bad).display().to_string();
+            let listing = entry("command line:", "include.path", Some(&value));
+            let r = check_origins(&listing, &writable, Some(&home));
+            assert_eq!(r, Err(OriginError::Unresolved), "include {bad}");
+        }
+        // A path that only does not exist yet is fine (its folder is judged).
+        let fresh = home.join("not/yet.cfg");
+        assert_eq!(check_origins(&line(&fresh), &writable, None), Ok(()));
+    }
+
+    #[test]
+    fn a_tilde_include_may_not_climb_out_of_the_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let writable = [work.clone()];
+        for value in ["~/../work/later.cfg", "~/a/../../work/later.cfg", "~/.."] {
+            let listing = entry("command line:", "include.path", Some(value));
+            let r = check_origins(&listing, &writable, Some(&home));
+            assert_eq!(r, Err(OriginError::Relative), "{value}");
+        }
+        // A name that only holds two dots is not a climb.
+        let ok = entry("command line:", "include.path", Some("~/a..b/x.cfg"));
+        assert_eq!(check_origins(&ok, &writable, Some(&home)), Ok(()));
     }
 
     fn file<'a>(files: &'a [(PathBuf, String)], name: &str) -> &'a str {

@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::NetFault;
 
@@ -17,35 +17,7 @@ const MAX_DEPTH: usize = 6;
 /// The oldest git the design was checked on.
 const GIT_MIN: (u32, u32) = (2, 32);
 
-/// Where `path` really is: its longest existing ancestor, canonical, with the
-/// part that does not exist yet put back. A path that is relative, has `..`,
-/// or ends in a dangling link is an error.
-pub fn nearest_real(path: &Path) -> io::Result<PathBuf> {
-    let bad = |_| io::Error::from(io::ErrorKind::InvalidInput);
-    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
-        return Err(bad(()));
-    }
-    let (mut at, mut tail) = (path.to_path_buf(), Vec::new());
-    loop {
-        match std::fs::canonicalize(&at) {
-            Ok(mut real) => {
-                real.extend(tail.iter().rev());
-                return Ok(real);
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(&at).is_ok() {
-                    return Err(e);
-                }
-                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
-                    return Err(e);
-                };
-                tail.push(name.to_owned());
-                at = parent.to_path_buf();
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
+pub use crate::core::ai::tools::git::remote::nearest_real;
 
 /// Refuses every file that is, or would be, in a place a worker can write.
 pub fn vet_files(files: &[PathBuf], writable: &[PathBuf]) -> Result<(), NetFault> {
