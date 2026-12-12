@@ -4,6 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::core::ai::loadout::{LoadoutRef, Saved};
+use crate::core::ai::sanitize::is_format;
 
 pub mod cleanup;
 pub mod context;
@@ -110,24 +111,46 @@ pub enum TitleError {
     TooLong,
 }
 
-/// Invisible format characters (Unicode category Cf): bidi controls, zero-width
-/// joiners, the byte order mark. They can make a title read as another text.
-pub(crate) fn is_format(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+/// `text` as one line of plain text: control and format characters dropped
+/// (the shared [`is_format`] set), line breaks and runs of blanks as one space,
+/// trimmed. The one exception is a well-formed emoji flag tag sequence, see
+/// [`flag_tags`].
+pub fn clean_line(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == BLACK_FLAG {
+            kept.push(c);
+            let mut tags = String::new();
+            while let Some(t) = chars.next_if(|t| ('\u{e0000}'..='\u{e007f}').contains(t)) {
+                tags.push(t);
+            }
+            if flag_tags(&tags) {
+                kept.push_str(&tags);
+            }
+        } else if c.is_whitespace() {
+            kept.push(' ');
+        } else if !c.is_control() && !is_format(c) {
+            kept.push(c);
+        }
+    }
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `text` as one line of plain text: control and format characters dropped,
-/// line breaks and runs of blanks as one space, trimmed.
-pub fn clean_line(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_format(*c))
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// U+1F3F4, the base of the England, Scotland and Wales flag emoji.
+const BLACK_FLAG: char = '\u{1f3f4}';
+
+/// Whether `tags` is the tag part of a flag emoji: 2 to 6 tag letters or
+/// digits and the cancel tag U+E007F. Any other tag character is invisible
+/// text and is dropped with the whole run.
+fn flag_tags(tags: &str) -> bool {
+    let Some(body) = tags.strip_suffix('\u{e007f}') else {
+        return false;
+    };
+    (2..=6).contains(&body.chars().count())
+        && body
+            .chars()
+            .all(|c| matches!(c, '\u{e0030}'..='\u{e0039}' | '\u{e0061}'..='\u{e007a}'))
 }
 
 /// A valid title: cleaned, 1 to [`TITLE_MAX`] characters.
@@ -182,6 +205,23 @@ pub fn slug(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_drops_unicode_tag_characters() {
+        // U+E0041 is the invisible tag form of "A": it must not survive.
+        assert_eq!(clean_title("a\u{e0041}b\u{e007f}").as_deref(), Ok("ab"));
+        assert_eq!(clean_title("\u{e0041}"), Err(TitleError::Empty));
+        // A flag base with a forged payload (capital A) is not a flag.
+        assert_eq!(
+            clean_title("\u{1f3f4}\u{e0041}\u{e007f} x").as_deref(),
+            Ok("\u{1f3f4} x")
+        );
+        // Unterminated tags after a flag base are dropped too.
+        assert_eq!(
+            clean_title("\u{1f3f4}\u{e0067}\u{e0062}").as_deref(),
+            Ok("\u{1f3f4}")
+        );
+    }
 
     #[test]
     fn slug_lowercases_and_dashes() {
