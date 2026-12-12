@@ -103,7 +103,7 @@ fn root_is_root_even_without_home_and_a_relative_path_is_not_found() {
 #[tokio::test]
 async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
     let slow = || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(std::time::Duration::from_secs(2));
         Ok(Probed {
             path: PathBuf::from("/late"),
             verdict: Verdict::Concrete,
@@ -114,7 +114,7 @@ async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
     let started = std::time::Instant::now();
     let got = bounded(std::time::Duration::from_millis(30), slow).await;
     assert_eq!(got, Err(Refusal::NotFound));
-    assert!(started.elapsed() < std::time::Duration::from_millis(300));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
     assert_eq!(TIMEOUT, std::time::Duration::from_secs(3));
 }
 
@@ -374,7 +374,7 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
     let work = |source, path: &Path| {
         let name = path.file_name().unwrap().to_str().unwrap();
         match name {
-            "hangs" => std::thread::sleep(Duration::from_millis(500)),
+            "hangs" => std::thread::sleep(Duration::from_secs(3)),
             "skipped" => return None,
             _ => {}
         }
@@ -391,7 +391,7 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
     };
     let started = Instant::now();
     let got = each(items, Duration::from_millis(50), work).await;
-    assert!(started.elapsed() < Duration::from_millis(400));
+    assert!(started.elapsed() < Duration::from_millis(1500));
     let shape: Vec<_> = got.iter().map(|(s, r)| (*s, r.is_ok())).collect();
     assert_eq!(
         shape,

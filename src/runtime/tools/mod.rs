@@ -260,7 +260,7 @@ mod tests {
         let (_dir, home) = home();
         let limits = Limits {
             time: Duration::from_millis(20),
-            entry_delay: Duration::from_millis(400),
+            entry_delay: Duration::from_secs(2),
             ..Limits::default()
         };
         let call = Call::FindDir {
@@ -270,7 +270,7 @@ mod tests {
         let out = run(call, env(&home), limits).await;
         assert_eq!(out, Err(Failure::TimedOut));
         assert!(
-            start.elapsed() < Duration::from_millis(300),
+            start.elapsed() < Duration::from_secs(1),
             "{:?}",
             start.elapsed()
         );

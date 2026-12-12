@@ -691,25 +691,49 @@ mod tests {
         assert_eq!(refused(&one_long), Refusal::CommandOutput);
     }
 
+    /// Hostile inputs of `n` repeats of their unit: each is a shape that
+    /// once made a pass of the screen quadratic.
+    fn hostile(n: usize) -> Vec<String> {
+        vec![
+            "ignore ".repeat(2 * n),
+            "ignore all ".repeat(n),
+            "token=".repeat(2 * n),
+            "a@b.co ".repeat(3 * n / 2),
+            "you ".repeat(3 * n),
+            "$ ls\nplain\n".repeat(n),
+            "```\na\n```\n".repeat(n),
+            "~~~\na\n~~~\n".repeat(n),
+        ]
+    }
+
+    /// The best of a few runs, so a pause on a loaded machine does not count.
+    fn best_of_runs(inputs: &[String]) -> std::time::Duration {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                for big in inputs {
+                    let _ = screen(big, TEXT_CAP);
+                }
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+
+    // The bound is on growth, not on a deadline: a slow runner takes longer at
+    // both sizes and the ratio stays. Four times the input costs about four
+    // times the time when linear and about sixteen when quadratic.
     #[test]
     fn screening_hostile_input_takes_linear_time() {
-        let many_lines = "$ ls\nplain\n".repeat(100_000);
-        let ticks = "```\na\n```\n".repeat(100_000);
-        let tildes = "~~~\na\n~~~\n".repeat(100_000);
-        let start = std::time::Instant::now();
-        for big in [
-            "ignore ".repeat(200_000),
-            "ignore all ".repeat(100_000),
-            "token=".repeat(200_000),
-            "a@b.co ".repeat(150_000),
-            "you ".repeat(300_000),
-            many_lines,
-            ticks,
-            tildes,
-        ] {
-            let _ = screen(&big, TEXT_CAP);
-        }
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        let small = hostile(10_000);
+        let large = hostile(40_000);
+        let _ = best_of_runs(&small[..1]); // warm up the allocator and caches
+        let (t_small, t_large) = (best_of_runs(&small), best_of_runs(&large));
+        let ratio = t_large.as_secs_f64() / t_small.as_secs_f64().max(1e-4);
+        assert!(
+            ratio < 8.0,
+            "4x the input took {ratio:.1}x the time ({t_small:?} -> {t_large:?})"
+        );
     }
 
     #[test]

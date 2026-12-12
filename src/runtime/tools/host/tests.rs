@@ -94,7 +94,14 @@ pub(super) fn read(path: &str) -> Call {
 }
 
 /// The ids and statuses of `events`, checking they come as call, result.
+/// A `Masked` notice is not part of the pair: a cloud turn masks what a result
+/// holds, and a random temp path can look like personal data. The tests that
+/// are about masking read those events themselves.
 pub(super) fn pair(events: &[StreamEvent]) -> (CallId, Option<ApprovalAsk>, ToolStatus, String) {
+    let events: Vec<&StreamEvent> = events
+        .iter()
+        .filter(|e| !matches!(e, StreamEvent::Masked { .. }))
+        .collect();
     let [
         StreamEvent::ToolCall {
             id,
@@ -108,7 +115,7 @@ pub(super) fn pair(events: &[StreamEvent]) -> (CallId, Option<ApprovalAsk>, Tool
             status,
             summary,
         },
-    ] = events
+    ] = events[..]
     else {
         panic!("not one call and one result: {events:?}");
     };
