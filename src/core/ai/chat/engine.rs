@@ -68,7 +68,7 @@ pub struct ChatRequest {
     /// Local-only mode was on when the app built the turn. Only the runtime
     /// reads it, to start just the `local = true` MCP servers; no adapter
     /// does, so the bytes an engine receives do not depend on it.
-    pub local_only: bool,
+    pub local_only: Option<LocalOnlySource>,
     /// The connector names the chat's loadout allows (agent-profiles P3):
     /// `None` narrows nothing. Only the runtime reads it, to start no server
     /// outside the list; no adapter does. It can only narrow: a name that is

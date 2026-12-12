@@ -41,9 +41,9 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## P5 Per-chat model calls (needs #668 S5, S6) — 60-120 lines
 
-- [ ] 5.1 RED/GREEN: GitHub read tools not offered and `/github` refuses with `GitHub tools are off in this project (local only by {source})` in a local project.
-- [ ] 5.2 RED/GREEN: the chat's MCP set starts only `local = true` servers in a local project, notice with the source (src/runtime/chat/external.rs:215).
-- [ ] 5.3 RED/GREEN: update checks and detection listings ignore the project rule.
+- [x] 5.1 RED/GREEN: GitHub read tools not offered and `/github` refuses with `GitHub tools are off in this project (local only by {source})` in a local project.
+- [x] 5.2 RED/GREEN: the chat's MCP set starts only `local = true` servers in a local project, notice with the source (src/runtime/chat/external.rs:215).
+- [x] 5.3 RED/GREEN: update checks and detection listings ignore the project rule.
 
 ## P6 (optional) Menu row `This project` (Q6) — 150-250 lines (needs #668 S2)
 

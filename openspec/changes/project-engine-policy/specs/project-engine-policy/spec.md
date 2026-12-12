@@ -137,7 +137,7 @@ Nothing about the rule MUST be stored with a conversation, a run or a usage row.
 - THEN the chat folder is `/w/acme`, the send on `claude` is refused naming the entry, and the stored rows are unchanged
 
 ### Requirement: Per-chat model calls follow the chat's rule [P5]
-The GitHub read tools and the user MCP servers that local-only-mode turns off while the mode is on MUST also be off for a chat whose rule requires local because of a project source: the GitHub family is not offered and `/github` answers `GitHub tools are off in this project (local only by {source})`; only MCP servers with `local = true` start, and the notice of local-only-mode ends with `(local only by {source})`. App-wide calls (update checks, CLI model listings) MUST follow only the global switch.
+The GitHub read tools and the user MCP servers that local-only-mode turns off while the mode is on MUST also be off for a chat whose rule requires local because of a project source: the GitHub family is not offered and `/github` answers `GitHub tools are off in this project (local only by {source})`; only MCP servers with `local = true` start, and the notice of local-only-mode becomes `{name}: MCP server not started: local only in this project, set local = true on its entry if it never calls out (local only by {source})`. The global switch keeps its own texts and wins when both apply. App-wide calls (update checks, CLI model listings) MUST follow only the global switch.
 
 #### Scenario: GitHub in a marked project [auto]
 - GIVEN `[ai.tools] github = true`, a chat on `ollama` in a marked project and another in an unmarked folder

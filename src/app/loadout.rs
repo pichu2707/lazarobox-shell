@@ -63,7 +63,7 @@ impl App {
 
     /// `set` as chat `id` may use it: narrowed by its loadout, or as it is.
     pub(super) fn narrow(&self, id: PaneId, set: FamilySet) -> FamilySet {
-        self.narrow_with(id, set, self.ai.local_only())
+        self.narrow_with(id, set, self.chat_rule(id).required())
     }
 
     /// [`Self::narrow`] with the local-only rule given.
@@ -115,7 +115,7 @@ impl App {
         let facts = self.server_facts_at(self.chat_origin(id).as_deref());
         let mut lines = table(
             self.unnarrowed_families(id),
-            self.ai.local_only(),
+            self.chat_rule(id).required(),
             held.as_ref(),
             &facts,
         );

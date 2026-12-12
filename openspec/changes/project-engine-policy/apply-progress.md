@@ -121,3 +121,24 @@ Docs: spec (run-end line, worker line, coordinator-turn rule, new scenario `Coor
 | S6 | n/a | README (both languages) names the `run ended: ...` line |
 
 Visible notice: the summary draft already gives `cannot_summarize` with the guidance; a refused compaction or digest sends nothing and adds no line, as under the global switch (they are not user actions, and the turn itself is refused visibly).
+
+## P5 Per-chat model calls (PR feat/project-policy-p5, stacked on P4)
+
+Mode: Strict TDD (`cargo test --locked`). Tasks 5.1-5.3 done. Dependency check: #668 S5 and S6 are in `origin/main` (the global `local_only` already gates the GitHub family, `/github`, `Start::run` and the update check), so P5 only swaps the global bool for the chat's rule at each per-chat point.
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED | GREEN | Triangulation | Refactor |
+|---|---|---|---|---|---|---|---|
+| prep (behaviour-preserving) | existing suites | n/a | 14854 lib tests green at the P4 base | n/a | `ChatRequest.local_only` and `Start.local_only` are `Option<LocalOnlySource>` (the rule's source) instead of a bool; notice stub `mcp_refused_by` returned the old text | suite stayed green | n/a |
+| 5.2 MCP set | `src/runtime/chat/external_tests.rs`, `external_tests/connectors.rs` | Integration (fake servers) | same | 2 failed at runtime against the stub (old global text, no source) | `mcp_refused_by`: project text ending `(local only by {source})`, user keeps the old text; both the plain and the loadout path | project entry and repository file sources; loadout path | `narrowed` takes `Option<&LocalOnlySource>` |
+| 5.1 GitHub | `src/app/app_tests/project_calls.rs` | App | same | 4 failed at runtime (family offered, `/github` already-on line instead of the refusal, hint shown, request without source) | `offered_families`, `github_off`/`github_blocker`, `github_hint`, `narrow`, `loadout_view_lines` read `chat_rule`; the turn request carries `run_rule(id).by()` | marked, unmarked, grant, global first | `github_off_by` in config |
+| 5.3 app-wide calls | same file | App | same | passes on arrival (characterization): `update_check_on` and the llama-server build check read the global switch only | none needed | project rule on: check and ask still happen; global on: they stop | none |
+
+Production lines: about 75 added, 20 changed (tests, fixtures and docs excluded).
+
+### Deviations and risks
+
+- None from the spec. The host's late refusals (a turn that started before the rule changed) stay on the global flag: a chat's rule only changes with its folder, and `/cd` ends the GitHub grant and restarts the MCP set, so no turn lists the family or a cloud server under a project rule.
+- The CLI model listings of detection (`ai_detect`) were read, not changed: they follow `live.local_only()` (the global switch) as the spec asks.
+

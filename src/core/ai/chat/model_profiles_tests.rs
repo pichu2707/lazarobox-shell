@@ -34,7 +34,7 @@ fn request(engine: &str, model: &str) -> ChatRequest {
     ChatRequest {
         connectors: None,
         drive_grant: None,
-        local_only: false,
+        local_only: None,
         cache: Default::default(),
         families: crate::core::ai::tools::registry::FamilySet::LEGACY,
         engine: engine.into(),

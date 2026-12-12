@@ -431,7 +431,7 @@ fn the_known_flags_are_exactly_what_the_argv_builders_pass() {
     };
     for engine in ["claude", "codex", "gemini"] {
         let request = ChatRequest {
-            local_only: false,
+            local_only: None,
             connectors: None,
             drive_grant: None,
             cache: Default::default(),

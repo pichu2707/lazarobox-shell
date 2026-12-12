@@ -4595,7 +4595,7 @@ mod tests {
         use crate::core::ai::chat::engine::{ChatRequest, Tools};
         let (mut panes, _rx, rec) = fake_panes(None);
         let request = ChatRequest {
-            local_only: false,
+            local_only: None,
             connectors: None,
             drive_grant: None,
             cache: Default::default(),
@@ -5913,7 +5913,7 @@ mod tests {
 
     fn chat_request() -> ChatRequest {
         ChatRequest {
-            local_only: false,
+            local_only: None,
             connectors: None,
             drive_grant: None,
             cache: Default::default(),

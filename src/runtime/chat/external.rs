@@ -32,7 +32,9 @@ use crate::{
                 adapters::external_tools_tokens,
                 engine::{ChatRequest, StreamEvent, Tools},
             },
-            config::{McpServer, mcp_disabled, mcp_not_configured, mcp_not_for_folder},
+            config::{
+                LocalOnlySource, McpServer, mcp_disabled, mcp_not_configured, mcp_not_for_folder,
+            },
             loadout::{Item, Menu, Out, effective, server_facts},
             tools::registry::FamilySet,
         },
@@ -96,7 +98,7 @@ pub(super) struct Start {
     pub slot: Slot,
     /// Local-only mode was on when the turn was built: only the servers that
     /// say `local = true` start.
-    pub local_only: bool,
+    pub local_only: Option<LocalOnlySource>,
     /// The connector names the chat's loadout allows; `None` narrows nothing.
     pub connectors: Option<Vec<String>>,
 }
@@ -122,7 +124,7 @@ impl Externals {
         wanted.then(|| Start {
             externals: self.clone(),
             slot,
-            local_only: request.local_only,
+            local_only: request.local_only.clone(),
             connectors: request.connectors.clone(),
         })
     }
@@ -282,10 +284,15 @@ impl Start {
         if let Some(names) = &self.connectors {
             // A loadout only narrows: its names meet the configured, enabled
             // and active servers, and what it names but cannot have is told.
-            let (kept, lines) = narrowed(&self.externals.list, active, names, self.local_only);
+            let (kept, lines) = narrowed(
+                &self.externals.list,
+                active,
+                names,
+                self.local_only.as_ref(),
+            );
             active = kept;
             refused = lines;
-        } else if self.local_only {
+        } else if let Some(by) = &self.local_only {
             // In the mode, only what the user declared local starts (Q3 b);
             // the claim is theirs and is not checked.
             let (kept, left): (Vec<McpServer>, Vec<McpServer>) =
@@ -298,7 +305,7 @@ impl Start {
                     names.push(server.name);
                 }
             }
-            refused = refusal_notices(&names);
+            refused = refusal_notices(&names, by);
         } else {
             // The mode is off: a later turn with it on says it all again.
             self.externals.forget_refusals(pane);
@@ -344,10 +351,10 @@ impl Start {
 }
 
 /// The notice of each server that local-only mode did not start.
-fn refusal_notices(names: &[String]) -> Vec<String> {
+fn refusal_notices(names: &[String], by: &LocalOnlySource) -> Vec<String> {
     names
         .iter()
-        .map(|name| crate::core::ai::config::mcp_refused_local_only(name))
+        .map(|name| crate::core::ai::config::mcp_refused_by(name, by))
         .collect()
 }
 
@@ -361,13 +368,13 @@ fn narrowed(
     list: &[McpServer],
     active: Vec<McpServer>,
     names: &[String],
-    local_only: bool,
+    local_only: Option<&LocalOnlySource>,
 ) -> (Vec<McpServer>, Vec<String>) {
     let refs: Vec<&McpServer> = active.iter().collect();
     let facts = server_facts(list, &refs);
     let menu = Menu {
         families: FamilySet::EMPTY,
-        local_only,
+        local_only: local_only.is_some(),
         servers: &facts,
     };
     let loadout = crate::core::ai::loadout::Loadout {
@@ -387,7 +394,7 @@ fn narrowed(
             (Item::Connector(n), Out::Disabled) => Some(mcp_disabled(n)),
             (Item::Connector(n), Out::Rules) => Some(mcp_not_for_folder(n)),
             (Item::Connector(n), Out::LocalOnly) => {
-                Some(crate::core::ai::config::mcp_refused_local_only(n))
+                local_only.map(|by| crate::core::ai::config::mcp_refused_by(n, by))
             }
             _ => None,
         })

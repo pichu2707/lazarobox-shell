@@ -110,7 +110,7 @@ mod tests {
             families: FamilySet::LEGACY,
             github_read: false,
             cloud: None,
-            local_only: false,
+            local_only: None,
             connectors: None,
             drive_grant: None,
             ollama: Default::default(),

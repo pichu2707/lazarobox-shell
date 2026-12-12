@@ -287,7 +287,7 @@ fn worker_request(system_chars: usize, prompt_chars: usize, num_ctx: Option<usiz
     use crate::core::ai::chat::engine::{OllamaWire, Tools};
     use crate::core::ai::tools::registry::FamilySet;
     ChatRequest {
-        local_only: false,
+        local_only: None,
         connectors: None,
         drive_grant: None,
         cache: Default::default(),
