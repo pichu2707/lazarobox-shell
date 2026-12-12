@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value, json};
 
 use super::{Task, TaskId, clean_line};
-use crate::core::ai::sanitize::redact_tokens;
+use crate::core::ai::sanitize::{is_filler, redact_tokens};
 
 /// The most file paths kept, and the longest, in characters.
 pub const FILES_MAX: usize = 40;
@@ -80,15 +80,13 @@ fn cut(text: String, max: usize) -> String {
 }
 
 /// Characters that hide or blank out text and that the task title cleaner
-/// keeps (an emoji needs `FE0F`): dropped from result text only. This includes
-/// U+FE0F, so an emoji in a subject or a path loses its emoji selector and
-/// shows in its text form. That is intended: the selector is also what hides
-/// text from a reader.
+/// keeps (an emoji needs `FE0F`, a flag needs its tags): dropped from result
+/// text only. This is the shared [`is_filler`] set plus the whole tag block,
+/// so an emoji in a subject or a path loses its emoji selector and shows in its
+/// text form. That is intended: the selector is also what hides text from a
+/// reader.
 fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{e0000}'..='\u{e007f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
-        | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
-        | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180d}' | '\u{2800}')
+    is_filler(c) || ('\u{e0000}'..='\u{e007f}').contains(&c)
 }
 
 /// `text` as one line of result text: [`clean_line`] after the characters

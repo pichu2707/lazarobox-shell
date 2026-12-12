@@ -4,19 +4,82 @@
 
 /// Bidirectional and zero-width format characters: invisible, and able to
 /// reorder or hide the text around them. Includes the line and paragraph
-/// separators, the soft hyphen, the word joiner and invisible operators, the
-/// deprecated U+206A..U+206F controls and the tag block.
+/// separators, the soft hyphen, the Mongolian vowel separator, the word joiner
+/// and invisible operators, the deprecated U+206A..U+206F controls, the
+/// interlinear annotation marks and the tag block.
+///
+/// This is the one shared set: every place that drops "invisible" text starts
+/// from it. It keeps U+FE0F and the other variation selectors, see
+/// [`is_filler`].
 pub(crate) fn is_format(c: char) -> bool {
     matches!(
         c,
         '\u{00ad}'
             | '\u{061c}'
+            | '\u{180e}'
             | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{206f}'
             | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
             | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
+/// U+1F3F4, the base of the England, Scotland and Wales flag emoji.
+const BLACK_FLAG: char = '\u{1f3f4}';
+
+/// The tag sequences that complete a real flag after [`BLACK_FLAG`]: `gbeng`,
+/// `gbsct` and `gbwls` as tag letters, then the cancel tag U+E007F.
+const FLAG_TAGS: [&str; 3] = [
+    "\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
+
+/// `text` without its [`is_format`] characters, except the exact tag sequence
+/// of the England, Scotland or Wales flag right after U+1F3F4. Every other
+/// tag character is dropped, so no hidden text rides along with a flag.
+pub(crate) fn drop_format(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c == BLACK_FLAG {
+            out.push(c);
+            if let Some(tags) = FLAG_TAGS.iter().find(|t| rest.starts_with(**t)) {
+                out.push_str(tags);
+                rest = &rest[tags.len()..];
+            }
+        } else if !is_format(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Characters that draw as nothing or as a blank but are not in
+/// [`is_format`], because ordinary text needs some of them (U+FE0F makes an
+/// emoji): the combining grapheme joiner, Hangul and Khmer fillers, the
+/// Mongolian free variation selectors, variation selectors, the braille blank,
+/// the half-width filler, the shorthand-format and musical invisibles. Callers
+/// that must hold text to the strictest rule (file names, file content, tool
+/// output) drop these as well as the format set.
+pub(crate) fn is_filler(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034f}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0100}'..='\u{e01ef}'
     )
 }
 

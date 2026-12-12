@@ -5,8 +5,8 @@ use serde_json::{Map, Value};
 use super::{
     CONNECTORS_MAX, Loadout, LoadoutRef, PATH_MAX, PATHS_MAX, Saved, family, family_names,
 };
+use crate::core::ai::sanitize::is_format;
 use crate::core::ai::{config::valid_mcp_name, tools::registry::FamilySet};
-use crate::core::tasks::is_format;
 
 /// The keys of an inline loadout; any other key is kept as it is.
 const KEYS: [&str; 4] = ["families", "connectors", "context", "note"];
