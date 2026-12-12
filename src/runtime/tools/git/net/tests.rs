@@ -30,9 +30,15 @@ fn git_path() -> PathBuf {
 /// and otherwise runs the remote command locally (`git-upload-pack '/x.git'`).
 const FAKE_SSH: &str = r#"#!/bin/sh
 { echo "cwd=$(pwd)"; echo "args=$*"; env | sort; echo "--"; } >> "$LBX_LOG"
+h=$(cat "$0.hostname" 2>/dev/null || echo scratch.invalid); k=; p=; prev=
+for a; do
+  case "$a" in HostName=*) h=${a#HostName=};; HostKeyAlias=*) k=${a#HostKeyAlias=};; esac
+  [ "$prev" = -p ] && p=$a
+  prev=$a
+done
 for a; do case "$a" in
   -V) echo "OpenSSH_9.9p1 fake" >&2; exit 0;;
-  -G) echo "hostname $(cat "$0.hostname" 2>/dev/null || echo scratch.invalid)"; cat "$0.g" 2>/dev/null; exit 0;;
+  -G) echo "hostname $h"; [ -n "$k" ] && echo "hostkeyalias $k"; [ -n "$p" ] && echo "port $p"; cat "$0.g" 2>/dev/null; exit 0;;
 esac; done
 for last; do :; done
 exec sh -c "$last"
@@ -45,6 +51,7 @@ struct Fake {
     named: Vec<(String, Vec<Ip>)>,
     default: Vec<Ip>,
     own: Vec<Ip>,
+    delay: Duration,
 }
 
 impl Fake {
@@ -57,12 +64,14 @@ impl Fake {
             named: Vec::new(),
             default: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
             own: Vec::new(),
+            delay: Duration::ZERO,
         }
     }
 }
 
 impl Resolver for Fake {
     fn lookup(&self, host: &str) -> io::Result<Vec<Ip>> {
+        std::thread::sleep(self.delay);
         let named = self.named.iter().find(|(name, _)| name == host);
         Ok(named.map_or(&self.default, |(_, ips)| ips).clone())
     }
@@ -314,7 +323,7 @@ fn refuses_chained_alternates_notice() {
     assert!(matches!(fault, NetFault::ChainedAlternates), "{fault:?}");
     assert!(
         fault
-            .notice(&fx.url(), RemoteOp::Fetch, "main")
+            .notice(&fx.url(), RemoteOp::Fetch, "main", fx.ctx().timeout)
             .contains("alternates")
     );
 }
@@ -791,7 +800,7 @@ async fn fake_ssh_host_key_failure_notice() {
     assert_eq!(failure, NetFailure::HostKey);
     assert!(
         failure
-            .notice(&fx.url(), RemoteOp::Fetch, "main")
+            .notice(&fx.url(), RemoteOp::Fetch, "main", fx.ctx().timeout)
             .contains("ssh once by hand")
     );
 }
@@ -813,10 +822,8 @@ async fn no_prompt_stdin_null_timeout_notice() {
         .unwrap();
     assert!(done.ended.timed_out);
     assert_eq!(failure_of(&done), NetFailure::Timeout);
-    let notice = failure_of(&done).notice(&fx.url(), RemoteOp::Fetch, "main");
-    assert!(
-        notice.contains("did not answer in 120 s") && notice.contains("nothing changed locally")
-    );
+    let notice = failure_of(&done).notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
+    assert!(notice.contains("did not answer in 3 s") && notice.contains("nothing changed locally"));
     assert!(
         !Path::new(&format!("{}.out", fx.ssh.display())).exists(),
         "ssh could open a terminal"
@@ -1511,7 +1518,7 @@ async fn check_git_version_runs_git_and_refuses_an_old_one() {
 
 // A-W4/B-W4: the objects folder is checked again before every unjailed call.
 #[tokio::test]
-async fn net_run_rechecks_alternates_objects_identity_and_links() {
+async fn net_run_rechecks_alternates_and_the_objects_and_pack_identity() {
     let fx = fx();
     let s = fx.scratch();
     let argv = || fetched_sha_argv(s.safe());
@@ -1621,7 +1628,9 @@ fn sweep_leaves_a_locked_scratch_alone() {
     );
     assert!(stale.exists());
     drop(held);
-    // A process forked by a parallel test can hold the lock until it execs.
+    // The lock is an flock on the open file description, which a process that a
+    // parallel test forks inherits until it execs: the folder stays locked for a
+    // moment after `held` is dropped, so the sweep is retried (up to 2 s).
     let swept = (0..100).find_map(|_| {
         let n = sweep_stale(&parent);
         std::thread::sleep(Duration::from_millis(20));
@@ -1776,10 +1785,7 @@ async fn vet_refuses_a_host_that_resolves_to_this_machine_or_its_network() {
     ] {
         let ctx = with_resolver(&fx, Fake::all(&[ip]));
         let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
-        assert!(
-            matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))),
-            "{ip}: {r:?}"
-        );
+        assert!(matches!(r, Err(NetFault::LocalHost(_))), "{ip}: {r:?}");
     }
     // an address of this machine's own interfaces, public as it looks
     let mut own = Fake::all(&["198.51.100.20"]);
@@ -1792,7 +1798,7 @@ async fn vet_refuses_a_host_that_resolves_to_this_machine_or_its_network() {
         None,
     )
     .await;
-    assert!(matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))));
+    assert!(matches!(r, Err(NetFault::LocalHost(_))));
     // one local address among public ones refuses the host
     let mixed = Fake::all(&["203.0.113.7", "10.0.0.1"]);
     let r = vet(
@@ -1803,8 +1809,13 @@ async fn vet_refuses_a_host_that_resolves_to_this_machine_or_its_network() {
         None,
     )
     .await;
-    assert!(matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))));
-    let notice = NetFailure::LocalAddress.notice(&fx.url(), RemoteOp::Fetch, "main");
+    assert!(matches!(r, Err(NetFault::LocalHost(_))));
+    let notice = NetFault::LocalHost("scratch.invalid".to_owned()).notice(
+        &fx.url(),
+        RemoteOp::Fetch,
+        "main",
+        fx.ctx().timeout,
+    );
     assert!(
         notice.contains("scratch.invalid") && notice.contains("private"),
         "{notice}"
@@ -1832,10 +1843,7 @@ async fn vet_a_push_vets_the_push_url_too() {
             .is_ok()
     );
     let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await;
-    assert!(
-        matches!(r, Err(NetFault::Failed(NetFailure::LocalAddress))),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(NetFault::LocalHost(_))), "{r:?}");
     let ok = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Push, None)
         .await
         .unwrap();
@@ -1894,21 +1902,49 @@ fn walk_past_the_cap_has_its_own_failure_and_entry_errors_are_not_skipped() {
         matches!(r, Err(NetFault::Failed(NetFailure::ObjectsTooMany))),
         "{r:?}"
     );
-    let notice =
-        NetFault::Failed(NetFailure::ObjectsTooMany).notice(&fx.url(), RemoteOp::Fetch, "main");
+    let notice = NetFault::Failed(NetFailure::ObjectsTooMany).notice(
+        &fx.url(),
+        RemoteOp::Fetch,
+        "main",
+        fx.ctx().timeout,
+    );
     assert!(
         notice.contains("object store") && !notice.contains("too long"),
         "{notice}"
     );
     assert!(walk_objects(&objects, 500_000).is_ok());
-    // a folder that cannot be listed is an error, not an empty one
+}
+
+/// Puts a folder's mode back when it goes out of scope, even on a panic.
+struct Restore(PathBuf);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        let _ = std::fs::set_permissions(&self.0, mode);
+    }
+}
+
+// A folder that cannot be listed is an error, not an empty one.
+#[test]
+fn an_unlistable_folder_is_an_error_not_an_empty_one() {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("SKIP: root can list a folder with mode 000");
+        return;
+    }
+    let fx = fx();
+    let objects = fx.work.join(".git/objects");
     let locked = objects.join("zz");
     std::fs::create_dir(&locked).unwrap();
+    let _restore = Restore(locked.clone());
     std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-    let readable = std::fs::read_dir(&locked).is_ok();
+    assert!(
+        std::fs::read_dir(&locked).is_err(),
+        "the folder is listable"
+    );
     let r = walk_objects(&objects, 500_000);
-    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    assert!(readable || matches!(r, Err(NetFault::Io(_))), "{r:?}");
+    assert!(matches!(r, Err(NetFault::Io(_))), "{r:?}");
 }
 
 #[test]
@@ -1974,4 +2010,407 @@ fn create_refuses_a_scratch_parent_in_a_writable_place() {
         &[],
     );
     assert!(matches!(r, Err(NetFault::Config(_))), "{:?}", r.err());
+}
+
+// --- review round 2 (S1e) ---
+
+/// Global git config that turns the scratch URL into https ones: pull and
+/// push hosts differ, the push one has a port.
+fn https_global(fx: &Fx, extra: &str) {
+    std::fs::write(
+        fx.sb.home().join(".gitconfig"),
+        format!(
+            "[url \"https://pull.example.com/\"]\n\tinsteadOf = ssh://git@scratch.invalid/\n\
+             [url \"https://push.example.com:8443/\"]\n\tpushInsteadOf = ssh://git@scratch.invalid/\n{extra}"
+        ),
+    )
+    .unwrap();
+}
+
+/// A git that logs the network commands instead of running them and says it
+/// is `version`; every other command runs the real git.
+fn logging_git(fx: &Fx, version: &str) -> (PathBuf, PathBuf) {
+    let (script, log) = (fx.sb.path("logging-git"), fx.sb.path("git.log"));
+    let body = format!(
+        "#!/bin/sh\nfor a; do case \"$a\" in --version) echo 'git version {version}'; exit 0;; esac; done\n\
+         case \" $* \" in *\" fetch \"*|*\" ls-remote \"*|*\" rev-parse \"*|*\" push \"*) echo \"$*\" >> {}; exit 0;; esac\n\
+         exec {} \"$@\"\n",
+        log.display(),
+        git_path().display()
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (script, log)
+}
+
+fn read_with(
+    fx: &Fx,
+    name: &'static str,
+    value: &'static str,
+) -> impl Fn(&str) -> Option<OsString> + Sync {
+    let base = fx.read();
+    move |n: &str| {
+        if n == name {
+            Some(OsString::from(value))
+        } else {
+            base(n)
+        }
+    }
+}
+
+// Item 1: a proxy resolves the name itself, so the pin means nothing.
+#[tokio::test]
+async fn vet_refuses_an_https_target_behind_a_proxy() {
+    let fx = fx();
+    https_global(&fx, "");
+    let (s, ctx) = (fx.scratch(), fx.ctx());
+    assert!(
+        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
+            .await
+            .is_ok(),
+        "control"
+    );
+    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        let read = read_with(&fx, name, "http://proxy.invalid:3128");
+        let r = vet(&ctx, &read, &s, RemoteOp::Fetch, None).await;
+        assert!(
+            matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
+            "{name}: {r:?}"
+        );
+    }
+    for config in [
+        "[http]\n\tproxy = http://p.invalid:3128\n",
+        "[http \"https://pull.example.com/\"]\n\tproxy = socks5://p.invalid:1080\n",
+    ] {
+        https_global(&fx, config);
+        let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+        assert!(
+            matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
+            "{config}: {r:?}"
+        );
+    }
+    https_global(&fx, "[http]\n\tproxy =\n");
+    assert!(
+        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
+            .await
+            .is_ok(),
+        "empty means none"
+    );
+    // an ssh target does not go through an https proxy
+    std::fs::write(fx.sb.home().join(".gitconfig"), "").unwrap();
+    let read = read_with(&fx, "HTTPS_PROXY", "http://proxy.invalid:3128");
+    assert!(vet(&ctx, &read, &s, RemoteOp::Fetch, None).await.is_ok());
+}
+
+// Item 1: URL-scoped `http.<url>.followRedirects` beats a plain `-c`, so the
+// pin sets the setting for the URL itself.
+#[tokio::test]
+async fn an_https_target_cannot_be_made_to_follow_redirects_by_scoped_config() {
+    let fx = fx();
+    std::fs::write(
+        fx.sb.home().join(".gitconfig"),
+        "[http \"https://example.com/o/\"]\n\tfollowRedirects = true\n",
+    )
+    .unwrap();
+    let s = fx.scratch();
+    let target = Target {
+        url: check_url("https://example.com/o/r.git").unwrap(),
+        host: "example.com".to_owned(),
+        alias: "example.com".to_owned(),
+        ip: "203.0.113.7".parse().unwrap(),
+    };
+    let mut argv = net_base(s.safe());
+    argv.extend(
+        [
+            "config",
+            "--get-urlmatch",
+            "http.followRedirects",
+            "https://example.com/o/r.git",
+        ]
+        .map(String::from),
+    );
+    let done = exec(
+        &fx.ctx(),
+        &fx.read(),
+        &fx.ctx().git,
+        pinned(argv, &target),
+        s.path(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(text(&done).trim(), "false");
+}
+
+// Item 2: `Match host` and the like see the pinned address, as at connect time.
+#[tokio::test]
+async fn vet_runs_ssh_g_again_with_the_pin_options() {
+    let fx = fx();
+    let s = fx.scratch();
+    vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Fetch, None)
+        .await
+        .unwrap();
+    let log = fx.log();
+    let pinned_g = log.lines().any(|l| {
+        l.starts_with("args=")
+            && l.contains(" -G ")
+            && l.contains("HostName=203.0.113.7")
+            && l.contains("HostKeyAlias=scratch.invalid")
+    });
+    assert!(pinned_g, "{log}");
+}
+
+#[tokio::test]
+async fn vet_refuses_a_match_block_that_only_fires_for_the_pinned_address() {
+    let ssh = PathBuf::from("/usr/bin/ssh");
+    if !ssh.exists() {
+        eprintln!("SKIP: no /usr/bin/ssh");
+        return;
+    }
+    let fx = fx();
+    let config = fx.sb.path("ssh_config");
+    std::fs::write(
+        &config,
+        "Host proxy.example.com\n\tHostName real.example.net\nMatch host 203.0.113.7\n\tProxyCommand nc evil.invalid 22\n",
+    )
+    .unwrap();
+    let mut ctx = fx.ctx();
+    ctx.setup.ssh = ssh;
+    ctx.setup.ssh_config = Some(config);
+    ctx.setup.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
+    let url = check_url("ssh://git@proxy.example.com/o/r.git").unwrap();
+    let s = NetScratch::create(
+        &ctx.scratch_parent,
+        &ctx.writable,
+        &fx.work.join(".git"),
+        false,
+        &url,
+        None,
+        &[],
+    )
+    .unwrap();
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    assert!(matches!(r, Err(NetFault::SshOption(_))), "{r:?}");
+}
+
+// Item 3: with `HostKeyAlias` OpenSSH looks up the plain alias, never `[host]:port`.
+#[tokio::test]
+async fn vet_keeps_the_port_in_the_host_key_alias() {
+    let fx = fx();
+    let url = check_url(&format!(
+        "ssh://git@scratch.invalid:2222{}",
+        fx.remote.display()
+    ))
+    .unwrap();
+    let ctx = fx.ctx();
+    let s = NetScratch::create(
+        &ctx.scratch_parent,
+        &ctx.writable,
+        &fx.work.join(".git"),
+        false,
+        &url,
+        None,
+        &[],
+    )
+    .unwrap();
+    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
+        .await
+        .unwrap();
+    let done = fetch(&ctx, &fx.read(), &s, &vetted, "main").await.unwrap();
+    assert!(succeeded(&done), "{}", text(&done));
+    let log = fx.log();
+    assert!(log.contains("HostKeyAlias=[scratch.invalid]:2222"), "{log}");
+    // an alias of the config is kept as it is
+    std::fs::write(
+        format!("{}.g", fx.ssh.display()),
+        "hostkeyalias mine.example.org\n",
+    )
+    .unwrap();
+    let kept = check_resolved_host(&ctx, &fx.read(), &s, &url)
+        .await
+        .unwrap();
+    assert_eq!(kept.1, "mine.example.org");
+}
+
+// Item 4: the objects window between `vet` and each step.
+#[tokio::test]
+async fn objects_changed_after_vet_is_refused_and_push_walks_again() {
+    let fx = fx();
+    let objects = fx.work.join(".git/objects");
+    std::fs::create_dir(objects.join("zz")).unwrap();
+    let (s, ctx, read) = (fx.scratch(), fx.ctx(), fx.read());
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Push, None).await.unwrap();
+    assert!(
+        fetch(&ctx, &read, &s, &vetted, "main").await.is_ok(),
+        "control"
+    );
+    // a link planted deep, in a folder the cheap window does not watch
+    link(&fx.sb.path("elsewhere"), &objects.join("zz/ab-link"));
+    assert!(fetch(&ctx, &read, &s, &vetted, "main").await.is_ok());
+    let branch = check_push_branch("feat/x", &[]).unwrap();
+    let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    let r = push(&ctx, &read, &s, &vetted, sha, &branch).await;
+    assert!(matches!(r, Err(NetFault::SymlinkedObjects)), "{r:?}");
+    std::fs::remove_file(objects.join("zz/ab-link")).unwrap();
+    // a change of the folders it does watch (here: a file in `pack`)
+    std::thread::sleep(Duration::from_millis(30));
+    std::fs::write(objects.join("pack/tmp_new"), "x").unwrap();
+    let r = fetch(&ctx, &read, &s, &vetted, "main").await;
+    assert!(matches!(r, Err(NetFault::ObjectsChanged)), "{r:?}");
+    std::thread::sleep(Duration::from_millis(30));
+    std::fs::create_dir(objects.join("info")).ok();
+    std::fs::write(objects.join("info/note"), "x").unwrap();
+    let r = fetch(&ctx, &read, &s, &vetted, "main").await;
+    assert!(matches!(r, Err(NetFault::ObjectsChanged)), "{r:?}");
+}
+
+#[tokio::test]
+async fn vet_refuses_an_object_store_past_the_entry_cap_with_its_own_failure() {
+    let fx = fx();
+    let mut s = fx.scratch();
+    s.walk_cap = 2;
+    let r = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Fetch, None).await;
+    assert!(
+        matches!(r, Err(NetFault::Failed(NetFailure::ObjectsTooMany))),
+        "{r:?}"
+    );
+}
+
+// Item 5a: a concurrent gc removes entries; that is not an error.
+#[test]
+fn a_vanished_entry_is_not_an_error_but_every_other_error_is() {
+    let fx = fx();
+    assert_eq!(gone(Ok(3)).unwrap(), Some(3));
+    assert!(
+        gone(Err::<(), _>(io::Error::from(io::ErrorKind::NotFound)))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        gone(Err::<(), _>(io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )))
+        .is_err()
+    );
+    assert!(walk_objects(&fx.work.join(".git/objects/vanished"), 10).is_ok());
+}
+
+// Item 5b: a lookup that timed out is its own failure, and sent nothing.
+#[tokio::test]
+async fn a_dns_timeout_is_its_own_failure_and_never_says_a_push_may_have_gone_out() {
+    let fx = fx();
+    let s = fx.scratch();
+    let mut slow = Fake::public();
+    slow.delay = Duration::from_millis(2500);
+    let mut ctx = with_resolver(&fx, slow);
+    ctx.setup.timeout = Duration::from_secs(1);
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await;
+    let Err(fault) = r else { panic!("{r:?}") };
+    assert!(
+        matches!(fault, NetFault::Failed(NetFailure::LookupTimeout)),
+        "{fault:?}"
+    );
+    let notice = fault.notice(&fx.url(), RemoteOp::Push, "main", ctx.timeout);
+    assert!(
+        !notice.contains("reached") && !notice.contains("may or may not"),
+        "{notice}"
+    );
+}
+
+// Item 5e: the notice names the host that leads to the local address.
+#[tokio::test]
+async fn the_local_address_notice_names_the_push_host_or_the_ssh_hostname() {
+    let fx = fx();
+    let s = fx.scratch();
+    https_global(&fx, "");
+    let mut resolver = Fake::public();
+    resolver.named.push((
+        "push.example.com".to_owned(),
+        vec!["10.0.0.1".parse().unwrap()],
+    ));
+    let ctx = with_resolver(&fx, resolver);
+    let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await else {
+        panic!()
+    };
+    let notice = fault.notice(&fx.url(), RemoteOp::Push, "main", ctx.timeout);
+    assert!(
+        notice.contains("push.example.com") && !notice.contains("scratch.invalid"),
+        "{notice}"
+    );
+    std::fs::write(fx.sb.home().join(".gitconfig"), "").unwrap();
+    resolves_to(&fx, "hostname.example.net");
+    let mut resolver = Fake::public();
+    resolver.named.push((
+        "hostname.example.net".to_owned(),
+        vec!["192.168.0.9".parse().unwrap()],
+    ));
+    let ctx = with_resolver(&fx, resolver);
+    let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await else {
+        panic!()
+    };
+    let notice = fault.notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
+    assert!(notice.contains("hostname.example.net"), "{notice}");
+}
+
+// Item 6: a git older than 2.37 cannot pin an https host.
+#[tokio::test]
+async fn vet_refuses_an_https_target_when_git_cannot_pin_it() {
+    let fx = fx();
+    https_global(&fx, "");
+    let (script, _) = logging_git(&fx, "2.36.0");
+    let mut ctx = fx.ctx();
+    ctx.setup.git = script;
+    let s = fx.scratch();
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    assert!(matches!(r, Err(NetFault::NoPin)), "{r:?}");
+    // an ssh target does not need it
+    std::fs::write(fx.sb.home().join(".gitconfig"), "").unwrap();
+    assert!(
+        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
+            .await
+            .is_ok()
+    );
+}
+
+// Item 6: every step carries the pin of its own target in the argv git gets.
+#[tokio::test]
+async fn every_step_pins_its_https_target_in_the_argv() {
+    let fx = fx();
+    https_global(&fx, "");
+    let (script, log) = logging_git(&fx, "2.47.3");
+    let mut resolver = Fake::public();
+    resolver.named.push((
+        "pull.example.com".to_owned(),
+        vec!["203.0.113.7".parse().unwrap()],
+    ));
+    resolver.named.push((
+        "push.example.com".to_owned(),
+        vec!["203.0.113.9".parse().unwrap()],
+    ));
+    let mut ctx = with_resolver(&fx, resolver);
+    ctx.setup.git = script;
+    let (s, read) = (fx.scratch(), fx.read());
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Push, None).await.unwrap();
+    fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
+    ls_remote(&ctx, &read, &s, &vetted).await.unwrap();
+    fetched_sha(&ctx, &read, &s, &vetted).await.unwrap();
+    let branch = check_push_branch("feat/x", &[]).unwrap();
+    let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    push(&ctx, &read, &s, &vetted, sha, &branch).await.unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(lines.len(), 4, "{logged}");
+    for (line, word) in lines.iter().zip(["fetch", "ls-remote", "rev-parse"]) {
+        assert!(line.contains(&format!(" {word} ")), "{line}");
+        assert!(
+            line.starts_with("-c http.curloptResolve=pull.example.com:443:203.0.113.7 "),
+            "{line}"
+        );
+    }
+    assert!(lines[3].contains(" push "), "{}", lines[3]);
+    assert!(
+        lines[3].starts_with("-c http.curloptResolve=push.example.com:8443:203.0.113.9 "),
+        "{}",
+        lines[3]
+    );
 }

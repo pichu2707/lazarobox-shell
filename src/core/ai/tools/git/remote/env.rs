@@ -143,20 +143,27 @@ fn pin_options(ssh: Ssh) -> Result<String, String> {
     let Some(pin) = ssh.pin else {
         return Ok(String::new());
     };
+    if !pin_valid(pin) {
+        return Err(SSH_COMMAND.to_owned());
+    }
+    // `[host]:port` holds glob characters, so a shell gets it quoted.
+    let alias = if pin.alias.contains('[') {
+        format!("'{}'", pin.alias)
+    } else {
+        pin.alias.to_owned()
+    };
+    Ok(format!(" -o HostName={} -o HostKeyAlias={alias}", pin.ip))
+}
+
+/// An address and an alias (a name, or `[name]:port`) that are plain text.
+fn pin_valid(pin: SshPin) -> bool {
     let plain = |text: &str, extra: &str| {
         !text.is_empty()
             && text
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
     };
-    if plain(pin.ip, ".:") && plain(pin.alias, ".-") {
-        Ok(format!(
-            " -o HostName={} -o HostKeyAlias={}",
-            pin.ip, pin.alias
-        ))
-    } else {
-        Err(SSH_COMMAND.to_owned())
-    }
+    plain(pin.ip, ".:") && plain(pin.alias, ".-[]:")
 }
 
 /// The path after `-F`: absolute, UTF-8, no control character.
@@ -186,6 +193,13 @@ pub fn ssh_g_args(ssh: Ssh) -> Vec<String> {
     for word in format!("{SSH_OPTIONS}{known}").split(" -o ") {
         args.push("-o".to_owned());
         args.push(word.trim_start_matches("-o ").to_owned());
+    }
+    if let Some(pin) = ssh.pin.filter(|pin| pin_valid(*pin)) {
+        let words = [
+            format!("HostName={}", pin.ip),
+            format!("HostKeyAlias={}", pin.alias),
+        ];
+        args.extend(words.into_iter().flat_map(|w| ["-o".to_owned(), w]));
     }
     args
 }
@@ -726,6 +740,45 @@ mod tests {
         let plain = net_env(&|_| None, ssh(), &[]).unwrap();
         let plain = get(&plain, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
         assert!(!plain.contains("HostName"), "{plain}");
+    }
+
+    // Review round 2: `[host]:port` is a valid alias, quoted for the shell and
+    // plain in the argv of `ssh -G`.
+    #[test]
+    fn a_host_and_port_alias_is_quoted_and_reaches_ssh_g() {
+        let pin = SshPin {
+            ip: "203.0.113.7",
+            alias: "[git.example.com]:2222",
+        };
+        let ssh = Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+            config: None,
+            pin: Some(pin),
+        };
+        let env = net_env(&|_| None, ssh, &[]).unwrap();
+        let command = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(
+            command.ends_with(" -o HostKeyAlias='[git.example.com]:2222'"),
+            "{command}"
+        );
+        assert!(check_net_env(&env, ssh).is_ok());
+        let args = ssh_g_args(ssh);
+        assert!(args.windows(2).any(|w| w == ["-o", "HostName=203.0.113.7"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-o", "HostKeyAlias=[git.example.com]:2222"])
+        );
+        for alias in ["[a b]:22", "[h];id:22", "$(x)"] {
+            let odd = Ssh {
+                pin: Some(SshPin {
+                    ip: "1.2.3.4",
+                    alias,
+                }),
+                ..ssh
+            };
+            assert!(net_env(&|_| None, odd, &[]).is_err(), "{alias}");
+        }
     }
 
     #[test]

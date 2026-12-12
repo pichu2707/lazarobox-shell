@@ -14,6 +14,9 @@ pub mod notice;
 pub mod resolve;
 pub mod url;
 
+/// Most entries looked at under `objects/` for a link.
+pub const OBJECTS_WALK_MAX: usize = 500_000;
+
 /// The name of the remote in the scratch repo.
 pub const REMOTE: &str = "lbx";
 /// Where the network fetch lands in the scratch repo.
@@ -200,6 +203,15 @@ pub fn get_url_argv(scratch: &SafePath, push: bool) -> Vec<String> {
     }
     words.extend(["--all", REMOTE]);
     join(net_base(scratch), &words)
+}
+
+/// The `http.proxy` git would use for `url` (`http.<url>.proxy` included):
+/// exit 1 and no text when there is none.
+pub fn proxy_argv(scratch: &SafePath, url: &RemoteUrl) -> Vec<String> {
+    join(
+        net_base(scratch),
+        &["config", "--get-urlmatch", "http.proxy", url.as_str()],
+    )
 }
 
 /// The network fetch of one branch into the scratch repo.

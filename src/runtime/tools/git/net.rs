@@ -26,8 +26,8 @@ use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
 use crate::core::ai::tools::git::remote::{
     OriginError, PushBranch, Refusal, RemoteOp, SafePath, check_origins, fetch_argv,
-    fetched_sha_argv, get_url_argv, import_argv, ls_remote_argv, origins_argv, push_argv,
-    scratch_files,
+    fetched_sha_argv, get_url_argv, import_argv, ls_remote_argv, origins_argv, proxy_argv,
+    push_argv, scratch_files,
 };
 use crate::runtime::tools::runner::{Done, Run, spawn_net};
 use crate::runtime::tools::scratch::Scratch;
@@ -125,14 +125,26 @@ pub enum NetFault {
     NotVetted,
     /// An https URL needs `http.curloptResolve` to pin the address (git 2.37).
     NoPin,
+    /// The host of a URL leads to an address of this machine or its network.
+    LocalHost(String),
+    /// The object store changed after it was vetted.
+    ObjectsChanged,
     Failed(NetFailure),
 }
 
 impl NetFault {
     /// The notice for the user and the model.
-    pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str) -> String {
+    pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
         let fixed = match self {
-            Self::Failed(failure) => return failure.notice(url, op, branch),
+            Self::Failed(failure) => return failure.notice(url, op, branch, limit),
+            Self::LocalHost(host) => {
+                return format!(
+                    "{host} resolves to an address of this machine or its own network (loopback, private, link-local): remote git refuses it"
+                );
+            }
+            Self::ObjectsChanged => {
+                "the object store of this repository changed while remote git was checking it: ask again"
+            }
             Self::Path(why) => why.reason(),
             Self::Url(why) => why.reason(),
             Self::ChainedAlternates => {
@@ -188,17 +200,32 @@ pub struct NetScratch {
     objects: PathBuf,
     /// The identities of the objects and pack folders when the scratch was made.
     identity: Identity,
+    /// Most entries the walk of `objects/` looks at.
+    walk_cap: usize,
 }
 
 /// Most entries looked at under `objects/` for a link.
-const WALK_MAX: usize = 500_000;
+const WALK_MAX: usize = crate::core::ai::tools::git::remote::OBJECTS_WALK_MAX;
 
-/// `(dev, ino)` of the objects folder and of its `pack` folder.
-type Identity = [(u64, u64); 2];
+/// `(dev, ino, mtime, mtime nanoseconds)` of a folder.
+type Stat = (u64, u64, i64, i64);
+
+/// The `objects` folder, its `pack` folder and its `info` folder.
+type Identity = [Stat; 3];
+
+fn stat_of(meta: &std::fs::Metadata) -> Stat {
+    (meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
+}
+
+/// Only the `(dev, ino)` of each folder: what stays the same while git adds files.
+fn inodes(identity: &Identity) -> [(u64, u64); 3] {
+    identity.map(|(dev, ino, ..)| (dev, ino))
+}
 
 /// The cheap checks on a real `objects` folder, run on every call: a real
 /// directory (never a link), no alternates file of its own (only "not found"
-/// counts as none), and the `pack` folder not a link. Returns the identities.
+/// counts as none), and the `pack` and `info` folders not links. Returns the
+/// identities, with their modification times.
 fn identity_of(objects: &Path) -> Result<Identity, NetFault> {
     let meta = std::fs::symlink_metadata(objects).map_err(|_| NetFault::ObjectsOutside)?;
     if meta.file_type().is_symlink() {
@@ -214,24 +241,45 @@ fn identity_of(objects: &Path) -> Result<Identity, NetFault> {
     }
     let pack = match std::fs::symlink_metadata(objects.join("pack")) {
         Ok(m) if m.file_type().is_symlink() => return Err(NetFault::SymlinkedObjects),
-        Ok(m) if m.is_dir() => (m.dev(), m.ino()),
+        Ok(m) if m.is_dir() => stat_of(&m),
         Ok(_) => return Err(NetFault::ObjectsOutside),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, 0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, 0, 0, 0),
         Err(e) => return Err(e.into()),
     };
-    Ok([(meta.dev(), meta.ino()), pack])
+    let info = match std::fs::symlink_metadata(objects.join("info")) {
+        Ok(m) if m.file_type().is_symlink() => return Err(NetFault::SymlinkedObjects),
+        Ok(m) => stat_of(&m),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, 0, 0, 0),
+        Err(e) => return Err(e.into()),
+    };
+    Ok([stat_of(&meta), pack, info])
 }
 
 /// The full walk, once per operation: no link anywhere under `objects/`.
 /// Every entry error is returned, never skipped; more than `cap` entries is
 /// refused with its own notice.
+/// `None` for an entry that vanished (a concurrent gc removes files); every
+/// other error stays an error.
+fn gone<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn walk_objects(objects: &Path, cap: usize) -> Result<(), NetFault> {
     let (mut stack, mut seen) = (vec![objects.to_path_buf()], 0);
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
+        let Some(entries) = gone(std::fs::read_dir(&dir))? else {
+            continue;
+        };
+        for entry in entries {
+            let Some(entry) = gone(entry)? else { continue };
             seen += 1;
-            let kind = entry.file_type()?;
+            let Some(kind) = gone(entry.file_type())? else {
+                continue;
+            };
             if kind.is_symlink() {
                 return Err(NetFault::SymlinkedObjects);
             }
@@ -315,6 +363,7 @@ impl NetScratch {
             _lock: guard,
             objects,
             identity,
+            walk_cap: WALK_MAX,
         })
     }
 
@@ -322,19 +371,42 @@ impl NetScratch {
     /// folders as at creation, no alternates file of its own. Run before every
     /// unjailed call; the walk for links is done once, by [`vet`].
     pub fn verify(&self) -> Result<(), NetFault> {
-        if identity_of(&self.objects)? == self.identity {
+        if inodes(&identity_of(&self.objects)?) == inodes(&self.identity) {
             Ok(())
         } else {
             Err(NetFault::ObjectsOutside)
         }
     }
 
-    /// The walk of `objects/`, off the async threads.
-    async fn walk(&self) -> Result<(), NetFault> {
-        let objects = self.objects.clone();
-        tokio::task::spawn_blocking(move || walk_objects(&objects, WALK_MAX))
-            .await
-            .map_err(io::Error::other)?
+    /// [`verify`](Self::verify), and the folders also keep the modification
+    /// times they had when [`vet`] walked them.
+    fn verify_since(&self, window: &Identity) -> Result<(), NetFault> {
+        self.verify()?;
+        if identity_of(&self.objects)? == *window {
+            Ok(())
+        } else {
+            Err(NetFault::ObjectsChanged)
+        }
+    }
+
+    /// The walk of `objects/`, off the async threads. Returns the identities
+    /// seen at its start, which must be the ones at its end.
+    async fn walk(&self) -> Result<Identity, NetFault> {
+        let (objects, cap, made) = (self.objects.clone(), self.walk_cap, inodes(&self.identity));
+        tokio::task::spawn_blocking(move || {
+            let before = identity_of(&objects)?;
+            if inodes(&before) != made {
+                return Err(NetFault::ObjectsOutside);
+            }
+            walk_objects(&objects, cap)?;
+            if identity_of(&objects)? == before {
+                Ok(before)
+            } else {
+                Err(NetFault::ObjectsChanged)
+            }
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     pub fn path(&self) -> &Path {
@@ -433,6 +505,8 @@ pub struct Vetted {
     scratch: PathBuf,
     fetch: Target,
     push: Option<Target>,
+    /// What `objects/` looked like when it was walked.
+    window: Identity,
 }
 
 impl Vetted {
@@ -457,9 +531,12 @@ fn pinned(argv: Vec<String>, target: &Target) -> Vec<String> {
     } else {
         target.ip.to_string()
     };
+    // `http.<url>.followRedirects` beats a plain `-c`, so it is set for the URL.
     let mut out = vec![
         "-c".to_owned(),
         format!("http.curloptResolve={}:{port}:{ip}", target.host),
+        "-c".to_owned(),
+        format!("http.{}.followRedirects=false", target.url.as_str()),
     ];
     out.extend(argv);
     out
@@ -610,29 +687,35 @@ async fn effective_urls(
     }
 }
 
-/// `ssh -G` for an ssh or scp URL, with the same environment: the host the
-/// user's `~/.ssh/config` resolves it to (an alias, `HostName`) goes through
-/// the same host rules as the URL, so an alias cannot point at a local host.
-/// Returns the host to resolve and the name its key is kept under.
-async fn check_resolved_host(
+/// `ssh -G` for an ssh or scp URL, with the same environment and, once the
+/// address is vetted, the same pin options as the connection (so `Match host`
+/// evaluates as it will at connect time). Its output is vetted: no proxy, no
+/// local command, no provider, no file a worker can write. Returns the text.
+async fn ssh_g(
     ctx: &NetCtx,
     read: Read<'_>,
     scratch: &NetScratch,
     url: &RemoteUrl,
-) -> Result<(String, String), NetFault> {
-    if url.scheme() == Scheme::Https {
-        return Ok((url.name().to_owned(), url.name().to_owned()));
-    }
+    target: Option<&Target>,
+) -> Result<String, NetFault> {
     let system = Path::new("/etc/ssh");
     vet_files(
         &ssh_config_files(ctx.ssh_config.as_deref(), system),
         &ctx.writable,
     )?;
+    let ip = target.map(|t| t.ip.to_string());
+    let pin = match (target, &ip) {
+        (Some(t), Some(ip)) => Some(SshPin {
+            ip,
+            alias: &t.alias,
+        }),
+        _ => None,
+    };
     let ssh = Ssh {
         path: &ctx.ssh,
         known_hosts_command: ctx.known_hosts_command,
         config: ctx.ssh_config.as_deref(),
-        pin: None,
+        pin,
     };
     let mut argv = ssh_g_args(ssh);
     argv.push("-G".to_owned());
@@ -644,6 +727,24 @@ async fn check_resolved_host(
     let text = output(&done)?;
     check_ssh_g(&text)?;
     vet_files(&files_named_by(&text), &ctx.writable)?;
+    Ok(text)
+}
+
+/// The host the user's `~/.ssh/config` resolves an ssh or scp URL to (an
+/// alias, `HostName`) goes through the same host rules as the URL, so an alias
+/// cannot point at a local host. Returns the host to resolve and the name its
+/// key is kept under: the alias of the config, else `[host]:port` on a port
+/// other than 22 (OpenSSH looks a `HostKeyAlias` up as it is, with no port).
+async fn check_resolved_host(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    scratch: &NetScratch,
+    url: &RemoteUrl,
+) -> Result<(String, String), NetFault> {
+    if url.scheme() == Scheme::Https {
+        return Ok((url.name().to_owned(), url.name().to_owned()));
+    }
+    let text = ssh_g(ctx, read, scratch, url, None).await?;
     let value = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))
@@ -651,16 +752,25 @@ async fn check_resolved_host(
     };
     let host = value("hostname ").ok_or(NetFault::Failed(NetFailure::Other))?;
     host_ok(host).map_err(NetFault::Url)?;
-    let alias = value("hostkeyalias ")
-        .filter(|a| *a != "none")
-        .unwrap_or(host);
-    Ok((host.to_owned(), alias.to_owned()))
+    let port = value("port ").or(url.port()).unwrap_or("22");
+    let alias = match value("hostkeyalias ").filter(|a| *a != "none") {
+        Some(alias) => alias.to_owned(),
+        None if port == "22" => host.to_owned(),
+        None => format!("[{host}]:{port}"),
+    };
+    Ok((host.to_owned(), alias))
+}
+
+/// The first IPv4 address, or the first one when there is none.
+fn pick(ips: &[Ip]) -> Option<Ip> {
+    ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).copied()
 }
 
 /// Looks `host` up with the injected resolver, off the async threads, and
 /// refuses it when any address is local (loopback, private, link-local,
-/// CGNAT, one of this machine's own). Pins the first IPv4 address (the first
-/// one when there is none): the connection goes there, not to a second lookup.
+/// CGNAT, reserved) or the one it pins is one of this machine's own. Pins the
+/// first IPv4 address (the first one when there is none): the connection goes
+/// there, not to a second lookup.
 async fn pin_target(
     ctx: &NetCtx,
     url: RemoteUrl,
@@ -673,19 +783,19 @@ async fn pin_target(
     let (resolver, name) = (Arc::clone(&ctx.resolver), host.clone());
     let lookup = tokio::task::spawn_blocking(move || {
         let ips = resolver.lookup(&name)?;
-        let local = ips.iter().any(|ip| is_local(*ip) || resolver.is_own(*ip));
-        io::Result::Ok((ips, local))
+        let ip = pick(&ips);
+        let local = ips.iter().any(|ip| is_local(*ip)) || ip.is_some_and(|ip| resolver.is_own(ip));
+        io::Result::Ok((ip, local))
     });
-    let (ips, local) = match tokio::time::timeout(ctx.timeout, lookup).await {
-        Err(_) => return Err(NetFault::Failed(NetFailure::Timeout)),
+    let (ip, local) = match tokio::time::timeout(ctx.timeout, lookup).await {
+        Err(_) => return Err(NetFault::Failed(NetFailure::LookupTimeout)),
         Ok(Err(e)) => return Err(io::Error::other(e).into()),
         Ok(Ok(Err(_))) => return Err(NetFault::Failed(NetFailure::Unreachable)),
         Ok(Ok(Ok(found))) => found,
     };
     if local {
-        return Err(NetFault::Failed(NetFailure::LocalAddress));
+        return Err(NetFault::LocalHost(host));
     }
-    let ip = ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).copied();
     let ip = ip.ok_or(NetFault::Failed(NetFailure::Unreachable))?;
     Ok(Target {
         url,
@@ -695,7 +805,34 @@ async fn pin_target(
     })
 }
 
-/// One effective URL, checked and pinned.
+/// Refuses an https URL that goes through a proxy: the proxy resolves the
+/// name, so the pin would mean nothing. The environment is the one the step
+/// will get; git is asked for `http.proxy` and `http.<url>.proxy`.
+async fn check_no_proxy(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    scratch: &NetScratch,
+    url: &RemoteUrl,
+) -> Result<(), NetFault> {
+    const NAMES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+    if NAMES
+        .iter()
+        .any(|name| read(name).is_some_and(|v| !v.is_empty()))
+    {
+        return Err(NetFault::Failed(NetFailure::ProxySet));
+    }
+    let done = net_run(ctx, read, scratch, proxy_argv(scratch.safe(), url)).await?;
+    match (done.ended.exit, done.ended.timed_out) {
+        (Some(0), false) if !raw(&done).trim().is_empty() => {
+            Err(NetFault::Failed(NetFailure::ProxySet))
+        }
+        (Some(0 | 1), false) => Ok(()),
+        _ => Err(NetFault::Failed(failure_of(&done))),
+    }
+}
+
+/// One effective URL, checked and pinned. For ssh the final `ssh -G`, with the
+/// pin, must still say the connection goes to the vetted address.
 async fn vet_url(
     ctx: &NetCtx,
     read: Read<'_>,
@@ -704,14 +841,26 @@ async fn vet_url(
     version: (u32, u32),
 ) -> Result<Target, NetFault> {
     let url = effective_urls(ctx, read, scratch, push).await?;
+    if url.scheme() == Scheme::Https {
+        check_no_proxy(ctx, read, scratch, &url).await?;
+    }
     let names = check_resolved_host(ctx, read, scratch, &url).await?;
-    pin_target(ctx, url, names, version).await
+    let target = pin_target(ctx, url, names, version).await?;
+    if target.url.scheme() != Scheme::Https {
+        let text = ssh_g(ctx, read, scratch, &target.url, Some(&target)).await?;
+        let host = text.lines().find_map(|l| l.strip_prefix("hostname "));
+        if host.map(str::trim) != Some(target.ip.to_string().as_str()) {
+            return Err(NetFault::SshOption("hostname".to_owned()));
+        }
+    }
+    Ok(target)
 }
 
 /// The only way to a [`Vetted`]: the git version, the config files, the
 /// effective URL (and, for a push, the push URL: `pushInsteadOf` can send it
 /// elsewhere), and for each URL its resolved host and addresses. The walk of
-/// `objects/` for links runs here, once. `home` is for `~/` includes.
+/// `objects/` for links runs here, once, and its result is the window the
+/// steps keep. `home` is for `~/` includes.
 pub async fn vet(
     ctx: &NetCtx,
     read: Read<'_>,
@@ -720,7 +869,7 @@ pub async fn vet(
     home: Option<&Path>,
 ) -> Result<Vetted, NetFault> {
     let version = check_git_version(ctx, read).await?;
-    scratch.walk().await?;
+    let window = scratch.walk().await?;
     origins_ok(ctx, read, scratch, home).await?;
     let fetch = vet_url(ctx, read, scratch, false, version).await?;
     let push = if op == RemoteOp::Push {
@@ -732,6 +881,7 @@ pub async fn vet(
         scratch: scratch.path().to_path_buf(),
         fetch,
         push,
+        window,
     })
 }
 
@@ -753,7 +903,7 @@ async fn step(
     let target = target
         .filter(|_| vetted.scratch == scratch.path())
         .ok_or(NetFault::NotVetted)?;
-    scratch.verify()?;
+    scratch.verify_since(&vetted.window)?;
     let argv = pinned(argv, target);
     exec(ctx, read, &ctx.git, argv, scratch.path(), Some(target)).await
 }
@@ -802,6 +952,8 @@ pub async fn push(
     branch: &PushBranch,
 ) -> Result<Done, NetFault> {
     let argv = push_argv(scratch.safe(), sha, branch).map_err(NetFault::Path)?;
+    // A push is the one step that cannot be undone: walk the objects again.
+    scratch.walk().await?;
     step(ctx, read, scratch, vetted, true, argv).await
 }
 

@@ -1,8 +1,10 @@
 //! What the network step says when it fails: the cause in plain text, never
 //! the remote's own words (those only go out through [`tidy_remote`]).
 
-use super::RemoteOp;
+use std::time::Duration;
+
 use super::url::RemoteUrl;
+use super::{OBJECTS_WALK_MAX, RemoteOp};
 use crate::core::ai::memory::redact::redact;
 use crate::core::ai::sanitize::clean;
 use crate::core::ai::tools::label;
@@ -29,10 +31,12 @@ pub enum NetFailure {
     Fsck,
     NoSpace,
     Timeout,
-    /// The host name leads to an address on this machine or its network.
-    LocalAddress,
     /// Too many entries under `objects/` to check them for links.
     ObjectsTooMany,
+    /// An https proxy is set: it resolves the name, so the pin means nothing.
+    ProxySet,
+    /// The lookup of the host name did not finish: nothing was sent.
+    LookupTimeout,
     Other,
 }
 
@@ -107,8 +111,9 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
 impl NetFailure {
     /// The notice for the user and the model. The URL and the branch were
     /// validated, so they are safe to show.
-    pub fn notice(self, url: &RemoteUrl, op: RemoteOp, branch: &str) -> String {
+    pub fn notice(self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
         let (host, hint) = (url.host(), url.ssh_hint());
+        let secs = limit.as_secs_f64().ceil() as u64;
         match self {
             Self::HostKey => format!(
                 "ssh does not know the key of {host}, the host of this repo's origin: try ssh once by hand (`{hint}`), check the fingerprint, then ask again"
@@ -142,16 +147,17 @@ impl NetFailure {
             }
             Self::NoSpace => "not enough space for the download".to_owned(),
             Self::Timeout if op == RemoteOp::Push => format!(
-                "{host} did not answer in 120 s; the push may or may not have reached it: run git_fetch to check"
+                "{host} did not answer in {secs} s; the push may or may not have reached it: run git_fetch to check"
             ),
-            Self::Timeout => format!("{host} did not answer in 120 s; nothing changed locally"),
-            Self::LocalAddress => format!(
-                "{host}, the host of this repo's origin, resolves to an address of this machine or its own network (loopback, private, link-local): remote git refuses it"
+            Self::Timeout => format!("{host} did not answer in {secs} s; nothing changed locally"),
+            Self::ObjectsTooMany => format!(
+                "the object store of this repository has more than {OBJECTS_WALK_MAX} entries, more than remote git can check for links: remote git refuses it"
             ),
-            Self::ObjectsTooMany => {
-                "the object store of this repository has more entries than remote git can check for links (500000): remote git refuses it"
+            Self::ProxySet => {
+                "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it"
                     .to_owned()
             }
+            Self::LookupTimeout => format!("looking up {host} timed out; nothing was sent"),
             Self::Other => "the remote step failed for a reason this tool does not know".to_owned(),
         }
     }
@@ -215,17 +221,17 @@ pub fn tidy_remote(nonce: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use crate::core::ai::tools::git::remote::url::{RemoteUrl, check_url};
 
     const HOST: &str = "example.com";
+    const LIMIT: Duration = Duration::from_secs(120);
 
     fn url() -> RemoteUrl {
         check_url("https://example.com/o/r.git").unwrap()
     }
 
     fn say(failure: NetFailure) -> String {
-        failure.notice(&url(), RemoteOp::Fetch, "feat/x")
+        failure.notice(&url(), RemoteOp::Fetch, "feat/x", LIMIT)
     }
 
     #[test]
@@ -296,9 +302,9 @@ mod tests {
     fn classify_timeout_fetch_vs_push() {
         let failure = classify("Could not resolve host: x", None, true);
         assert_eq!(failure, NetFailure::Timeout);
-        let fetch = failure.notice(&url(), RemoteOp::Fetch, "b");
-        let pull = failure.notice(&url(), RemoteOp::Pull, "b");
-        let push = failure.notice(&url(), RemoteOp::Push, "b");
+        let fetch = failure.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
+        let pull = failure.notice(&url(), RemoteOp::Pull, "b", LIMIT);
+        let push = failure.notice(&url(), RemoteOp::Push, "b", LIMIT);
         assert!(fetch.contains("nothing changed locally"), "{fetch}");
         assert_eq!(fetch, pull);
         assert!(push.contains("may or may not have reached it"), "{push}");
@@ -362,7 +368,7 @@ mod tests {
         let same = out("=\trefs/heads/b:refs/heads/b\t[up to date]");
         assert_eq!(parse_push_porcelain(&same), Some(PushResult::UpToDate));
         assert_eq!(parse_push_porcelain("To x\nDone\n"), None);
-        let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x");
+        let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x", LIMIT);
         assert_eq!(nff, "origin/feat/x has commits you do not have: pull first");
     }
 
@@ -459,14 +465,39 @@ mod tests {
     fn ssh_hint_in_the_ssh_notices() {
         let url = check_url("ssh://git@example.com:2222/o/r.git").unwrap();
         for failure in [NetFailure::HostKey, NetFailure::PublicKey] {
-            let text = failure.notice(&url, RemoteOp::Fetch, "b");
+            let text = failure.notice(&url, RemoteOp::Fetch, "b", LIMIT);
             assert!(text.contains("`ssh -p 2222 -T git@example.com`"), "{text}");
         }
-        let text = NetFailure::Unreachable.notice(&url, RemoteOp::Fetch, "b");
+        let text = NetFailure::Unreachable.notice(&url, RemoteOp::Fetch, "b", LIMIT);
         assert_eq!(text, "cannot reach example.com:2222");
     }
 
     // S1b decision: redirects are not followed, so the notice says what to do.
+    // Review round 2: the timeout in the notice is the one that was used.
+    #[test]
+    fn timeout_notice_names_the_limit_that_ran() {
+        for (op, secs) in [(RemoteOp::Fetch, 15), (RemoteOp::Push, 45)] {
+            let text = NetFailure::Timeout.notice(&url(), op, "b", Duration::from_secs(secs));
+            assert!(text.contains(&format!("{secs} s")), "{text}");
+            assert!(!text.contains("120 s"), "{text}");
+        }
+    }
+
+    #[test]
+    fn walk_cap_proxy_and_lookup_notices() {
+        let cap = NetFailure::ObjectsTooMany.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
+        assert!(cap.contains(&OBJECTS_WALK_MAX.to_string()), "{cap}");
+        let proxy = NetFailure::ProxySet.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
+        assert!(proxy.contains("https proxy is set"), "{proxy}");
+        // A lookup that timed out sent nothing, whatever the operation.
+        let lookup = NetFailure::LookupTimeout.notice(&url(), RemoteOp::Push, "b", LIMIT);
+        assert!(
+            lookup.contains(HOST) && lookup.contains("nothing was sent"),
+            "{lookup}"
+        );
+        assert!(!lookup.contains("reached"), "{lookup}");
+    }
+
     #[test]
     fn classify_redirect_suggests_the_final_url() {
         for err in [
