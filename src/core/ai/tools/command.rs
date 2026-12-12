@@ -5,7 +5,7 @@
 //! change what the user approved. The only edit is removing trailing newlines
 //! and blanks, so that no Enter is implied by the written text.
 
-use crate::core::ai::sanitize::is_format;
+use crate::core::ai::sanitize::{is_filler, is_format};
 
 /// The longest command accepted, in bytes, after trailing blanks are removed.
 pub const MAX_COMMAND_BYTES: usize = 4096;
@@ -36,30 +36,11 @@ impl Refusal {
 }
 
 /// Characters that draw as nothing or as blanks and are not in the output
-/// sanitizer's format set: the combining grapheme joiner, Hangul and Khmer
-/// fillers, Mongolian and variation selectors, the interlinear annotation
-/// controls, the tag block, the braille blank and the half-width filler, the
-/// shorthand-format and musical invisibles, the object replacement character,
-/// and every non-ASCII whitespace (no-break space, ideographic space, ...).
+/// sanitizer's format set: the shared [`is_filler`] set, the object
+/// replacement character, and every non-ASCII whitespace (no-break space,
+/// ideographic space, ...).
 pub(super) fn is_invisible(c: char) -> bool {
-    (c.is_whitespace() && !c.is_ascii())
-        || matches!(
-            c,
-            '\u{034f}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-                | '\u{e0100}'..='\u{e01ef}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{fffc}'
-        )
+    (c.is_whitespace() && !c.is_ascii()) || is_filler(c) || c == '\u{fffc}'
 }
 
 /// Validate `text` for a pane.

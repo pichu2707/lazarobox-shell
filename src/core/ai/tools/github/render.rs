@@ -11,7 +11,7 @@ use serde_json::Value;
 use super::{GhCall, PROJECT_LIST_MAX, Slug};
 use crate::core::ai::{
     memory::redact::redact,
-    sanitize::clean,
+    sanitize::{clean, is_filler},
     tools::label::{self, CAP_MARKER, OUTPUT_CAP},
 };
 
@@ -119,30 +119,12 @@ impl Text {
     }
 }
 
-/// The shared sanitizer, then the characters it keeps but that show nothing:
-/// variation selectors, the combining grapheme joiner, fillers, the braille
-/// blank, the Mongolian vowel separator, interlinear annotations and musical
-/// format controls. Only GitHub text loses them: the shared sanitizer keeps
+/// The shared sanitizer, then the characters it keeps but that show nothing
+/// (the [`is_filler`] set: variation selectors, fillers, the braille blank...).
+/// Only GitHub text loses them: the shared sanitizer keeps
 /// U+FE0F so emoji elsewhere stay whole.
 fn scrub(raw: &str) -> String {
-    clean(raw).chars().filter(|&c| !invisible(c)).collect()
-}
-
-fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{034f}'
-            | '\u{115f}'
-            | '\u{1160}'
-            | '\u{180e}'
-            | '\u{2800}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{ffa0}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0100}'..='\u{e01ef}'
-    )
+    clean(raw).chars().filter(|&c| !is_filler(c)).collect()
 }
 
 /// Drops `<!-- ... -->`, an unterminated one to the end. A removed comment

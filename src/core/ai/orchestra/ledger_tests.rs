@@ -638,3 +638,9 @@ fn a_run_ledger_never_waits_for_an_internal_workers_handoff() {
     assert!(after.pending().is_empty());
     assert!(!after.render().contains("handoff pending"));
 }
+
+#[test]
+fn one_line_drops_the_shared_format_and_filler_sets() {
+    let text = "a\u{ad}\u{e0041}\u{206a}\u{fe0f}\u{3164}\u{2800}b\u{1b}c";
+    assert_eq!(super::ledger::one_line(text), "abc");
+}
