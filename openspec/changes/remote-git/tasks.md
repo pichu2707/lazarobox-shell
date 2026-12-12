@@ -123,17 +123,18 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 ## S1h: Small agreed items (stacked on S1g; design 11.7)
 
-- [ ] 12.1 `passwd_home` with `getpwuid_r` (ERANGE retry, 64 KiB max) and the audit allowlist (was 8.4a).
-- [ ] 12.2 ssh `Include` fails closed: past the caps, unreadable or non-UTF-8, unexpandable glob or token; relative against `~/.ssh` or `/etc/ssh`; `~` = passwd home, also in `files_named_by` (was 8.4d).
-- [ ] 12.3 Git relative `include.path` against the including file's directory (was 8.5a).
-- [ ] 12.4 `-F`: stop listing `/etc/ssh/ssh_config`; the `ssh_config: None` notice says the user's Host blocks are not used (was 8.5b).
-- [ ] 12.5 Proxy: refuse `remote.lbx.proxy`; step argv `-c http.proxy= -c http.<url>.proxy=`; scoped `http.<url>.curloptResolve`.
-- [ ] 12.6 DNS: a 10 s lookup budget apart from `NET_TIMEOUT`; at most 4 lookups in flight (atomic); `LookupTimeout(host)`, `Unreachable(host)`.
-- [ ] 12.7 `is_own`: `EAFNOSUPPORT` = not own; other errors fail closed.
-- [ ] 12.8 Test debts:
-  - The Match-block test (`vet_refuses_a_match_block_that_only_fires_for_the_pinned_address`) and the other `SKIP: no /usr/bin/ssh` tests become `#[ignore = "needs /usr/bin/ssh"]`, and a CI job runs them with `--ignored` on a runner with ssh. No silent pass.
+- [x] 12.1 `passwd_home` with `getpwuid_r` (ERANGE retry, 64 KiB max) and the audit allowlist (was 8.4a).
+- [x] 12.2 ssh `Include` fails closed: past the caps, unreadable or non-UTF-8, unexpandable glob or token; relative against `~/.ssh` or `/etc/ssh`; `~` = passwd home, also in `files_named_by` (was 8.4d).
+- [x] 12.3 Git relative `include.path` against the including file's directory (was 8.5a).
+- [x] 12.4 `-F`: stop listing `/etc/ssh/ssh_config`; the `ssh_config: None` notice says the user's Host blocks are not used (was 8.5b).
+- [x] 12.5 Proxy: refuse `remote.lbx.proxy`; step argv `-c http.proxy= -c http.<url>.proxy=`; scoped `http.<url>.curloptResolve`.
+- [x] 12.6 DNS: a 10 s lookup budget apart from `NET_TIMEOUT`; at most 4 lookups in flight (atomic); `LookupTimeout(host)`, `Unreachable(host)`.
+- [x] 12.7 `is_own`: `EAFNOSUPPORT` = not own; other errors fail closed.
+- [x] 12.8 Test debts:
+  - The Match-block test (`vet_refuses_a_match_block_that_only_fires_for_the_pinned_address`) and the other `SKIP: no /usr/bin/ssh` tests go through `s1h::real_ssh()`: a missing ssh still skips off CI, but fails the run when `CI` is set. No silent pass in CI, and no extra CI job or `#[ignore]` (chosen over the earlier plan: local runs keep the coverage).
   - Real Teredo cases (`2001:0::/32` with a private server or an inverted private client, and a public one accepted).
-  - `is_own_asked_only_for_the_pinned_address` (a recording resolver).
+  - `is_own_is_asked_only_for_the_pinned_address` (a recording resolver).
+  - Not done, by design: the objects identity test (`identity_of`) only concerns code that S1f deletes.
   - Tests for every 12.x item, as in the spec "Config, proxy and resolver checks fail closed".
 
 ## GATE: Security review (blocks S2)

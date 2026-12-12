@@ -3352,4 +3352,6 @@ async fn secret_blob_of_second_repo_never_reaches_remote() {
     assert_eq!(fx.sb.git(&fx.remote, &["rev-parse", "refs/heads/feat"]), h);
 }
 
+// Test-only, like its parent: the audit of the tool files skips it by this mark.
+#[cfg(test)]
 mod s1h;

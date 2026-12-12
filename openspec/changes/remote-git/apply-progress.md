@@ -88,3 +88,29 @@ Mutation checks (each fails a test, then reverted): no `rev-parse` check -> `exp
 - The host (S2) must call, per push: `vet(Push)`, `ensure_tip`, `export`, `install_export`, `push` (which sets the tip). A `TipNotKept` or `ExportNeedsFetch` is shown as its notice.
 - A branch pair `feat` and `feat/x` still cannot both have a tip (S1f limit); after a push this is `TipNotKept`.
 - `jailed_with` for the export runs with `watch=false` (a read-only verb): no watched-place changes are reported for it.
+
+Round-2 items 1 to 6 done with strict TDD (tests first, failures recorded, then the fix). See `tasks.md` section S1e. Deferred to S1f: `getpwuid_r`, fail-closed ssh `Include`, relative `include.path`, `/etc/ssh/ssh_config` vetting.
+
+## S1h (stacked on S1e; to be rebased onto S1f before merge)
+
+All of 12.1 to 12.8 done with strict TDD (each test written first and seen to fail at runtime, using stubs; see the evidence table). Branch `feat/remote-git-s1h`, inert.
+
+| Item | RED (runtime failure) | GREEN |
+|---|---|---|
+| 12.1 `getpwuid_r` | `passwd_home_grows_its_buffer_on_erange_and_stops_at_the_cap` (stub `home_of` gave None); audit test refused `getpwuid_r`, `passwd`, `ERANGE`, `uid_t` | `home_of(uid, start, max)` with ERANGE doubling to 64 KiB; allowlist now `getpwuid_r` (not `getpwuid`) |
+| 12.7 `is_own` | `is_own_treats_eafnosupport_as_not_own_and_every_other_error_as_own` | `own_via`: EAFNOSUPPORT on bind is "not own"; EMFILE, EACCES, ENOBUFS stay own |
+| 12.2 Include fail closed | 6 tests in `tests/s1h.rs` (unreadable, non-UTF-8, glob, chain depth, 70 files, tokens, relative, tilde, `~` in `files_named_by`, tilde known-hosts in a writable passwd home) | `ssh_config_files(user, home)` and `files_named_by(text, home)` return `Result`; quote-aware word split; `%`, `$`, `\`, `[`, `~user`, glob in a folder name are refused; relative = `~/.ssh`; directories are judged, not read |
+| 12.4 `-F` | `ssh_config_files` listed `/etc/ssh/ssh_config`; notice test with an empty stub | no system file listed; `notice::NO_SSH_CONFIG` |
+| 12.3 relative `include.path` | `a_relative_include_path_is_judged_against_the_including_files_directory` | resolved against the including file's directory (from `--show-origin`), then judged; `..`, `~user`, empty and command-line origins stay `Relative` |
+| 12.5 proxy | `a_remote_proxy_is_refused_at_vet`, `the_step_argv_clears_a_proxy_and_a_scoped_resolve_set_after_vetting` (real git `--get-urlmatch`) | `remote_proxy_argv` checked in `check_no_proxy`; `pinned()` adds `http.<url>.curloptResolve`, `http.proxy=`, `http.<url>.proxy=`, `remote.lbx.proxy=` |
+| 12.6 DNS | budget, host-carrying and five-concurrent tests (stubs gave 60 s, empty hosts, no cap) | `lookup_budget = min(timeout, 10 s)`; `LOOKUPS` atomic (cap 4) with a `Slot` released by the lookup thread, not by the timeout; `pin_gated` takes the gate so tests do not share the global; `LookupTimeout(String)`, `Unreachable(Option<String>)` |
+| 12.8 debts | `the_real_ssh_tests_skip_off_ci_and_fail_in_ci_when_ssh_is_missing` (stub returned None) | `s1h::real_ssh()` used by the three real-ssh tests |
+
+Characterization tests (no production change, so no RED): `teredo_with_a_local_server_or_a_local_client_is_local` (mutation check: flipping the client inversion makes it fail) and `is_own_is_asked_only_for_the_pinned_address`.
+
+Not done on purpose: the objects identity test debt, because S1f deletes that code.
+
+Gotchas:
+- A lookup that timed out keeps its blocking thread, so the in-flight slot is released by the thread, not by the timeout.
+- The audit skips test-only files only when the parent says `#[cfg(test)] mod x;`: `tests/s1h.rs` needs that mark.
+- Tests for S1h live in `net/tests/s1h.rs` to keep the merge with S1f small.

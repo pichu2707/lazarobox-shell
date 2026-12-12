@@ -333,8 +333,8 @@ Net effect: about 240 lines of race-narrowing code removed. The remaining checks
 | git relative `include.path` | Resolved against the directory of the including file (from `--show-origin`), then judged. No longer refused as `Relative` |
 | `ssh -F` | With `-F`, ssh does not read `/etc/ssh/ssh_config`. `ssh_config_files` stops listing it. The `ssh_config: None` notice says "your ssh Host blocks are not used (ssh runs with -F /dev/null)" |
 | Proxy | `check_no_proxy` also refuses `remote.lbx.proxy`. Every https step passes `-c http.proxy= -c http.<url>.proxy=`, plus a scoped `-c http.<url>.curloptResolve=` next to the plain one |
-| DNS | A lookup budget of 10 s, separate from `NET_TIMEOUT`. At most 4 lookups in flight process-wide (atomic counter). Over that, `LookupTimeout` |
-| Notices | `NetFailure::{LookupTimeout, Unreachable}(host)` carry the host they were about |
+| DNS | A lookup budget of `min(step timeout, 10 s)`, separate from the step's own wait. At most 4 lookups in flight process-wide (atomic counter). Over that, `LookupTimeout` |
+| Notices | `NetFailure::LookupTimeout(String)` and `NetFailure::Unreachable(Option<String>)` carry the host looked up (`None`: the host of the URL, for the stderr-classified case). `NetFailure` and `PushResult` are no longer `Copy` |
 | `is_own` | `EAFNOSUPPORT` on bind or connect means "not own" (v6 disabled). Every other error still fails closed |
 
 ### 11.8 New assumptions (tests before the S1g gate)
