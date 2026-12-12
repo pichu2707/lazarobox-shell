@@ -73,6 +73,18 @@ Follow-ups (not implemented in S1a): show a host in punycode in the ask; give th
 - [ ] 7.4 Follow-up: a CI job that runs the remote-git tests on the minimum git (2.32).
 - [ ] 7.5 Follow-up: a jailed `pack-objects`/index step so that no worker-written pack is parsed unjailed (residual risk, see design.md).
 
+## S1d: Judgment-day fixes (stacked on S1c)
+
+- [x] 8.1 Vetted network API: `net_run` and `exec` are private; `vet` is the only maker of `Vetted` (git version, `origins_ok`, `effective_urls`, resolved host and address of every effective URL, push URL included); typed steps `fetch`, `fetched_sha`, `ls_remote`, `push` take it. `NetCtx::new` refuses an empty `writable` and `fsize == 0`.
+- [x] 8.2 Local-resolving hosts: injectable `Resolver` (`remote/resolve.rs`); loopback, unspecified, link-local, private, ULA, CGNAT, multicast and the machine's own addresses are refused (`NetFailure::LocalAddress`); the connection is pinned to the vetted address (ssh `HostName` + `HostKeyAlias`, https `http.curloptResolve`, git 2.37).
+- [x] 8.3 `objects/` walk once per operation in `vet` (`spawn_blocking`), cheap identity per call (objects and pack inode, alternates absent, only NotFound counts as absent); past the cap `NetFailure::ObjectsTooMany`; entry errors propagate.
+- [x] 8.4b `fetch.fsckObjects=true` in `NET_HARDENING`.
+- [ ] 8.4a `passwd_home` with `getpwuid_r` and the audit allowlist.
+- [x] 8.4c `vet_files` on git, ssh and the ssh config in `exec`, and on the scratch parent in `create`.
+- [ ] 8.4d `guard.rs` ssh `Include` fails closed (depth/file cap, unreadable or non-UTF-8 file, unexpandable glob or token), relative includes against `~/.ssh`, `~` against the passwd home, also in `files_named_by`.
+- [ ] 8.5a Git config relative `include.path` is resolved against the including file's directory (confirmed by git-config(1)); today it is refused as `Relative`.
+- [ ] 8.5b `ssh -F` makes ssh ignore `/etc/ssh/ssh_config` (confirmed by ssh(1)): stop vetting it, fix design.md line 220 and the notice for `ssh_config: None`. The doc comment in `env.rs` is already fixed.
+
 ## GATE: Security review (blocks S2)
 
 - [ ] G.1 All 17 tests A1-A17 (1.6, 2.3) and canaries (2.5) green on CI and locally.
