@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -53,6 +53,49 @@ pub(super) fn lock(file: &File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
+/// Whether `file` (open on a folder) is still the folder at `dir`: a sweep that
+/// took the lock first removes the folder, and a lock on that is worth nothing.
+fn same_dir(file: &File, dir: &Path) -> io::Result<bool> {
+    let (held, at) = (file.metadata()?, fs::symlink_metadata(dir));
+    // A folder that is gone, or a link in its place, is not the one we hold.
+    Ok(at.is_ok_and(|at| (at.dev(), at.ino()) == (held.dev(), held.ino())))
+}
+
+/// [`same_dir`] for a test: false when it cannot tell.
+#[cfg(test)]
+pub(super) fn same_dir_of(file: &File, dir: &Path) -> bool {
+    same_dir(file, dir).unwrap_or(false)
+}
+
+/// Makes `dir` if it is missing, opens it and takes its lock, and checks that
+/// the locked folder is the one at `dir`. A sweep can remove a store between
+/// the make and the lock: that gets one more try, then the store is busy.
+/// `after_lock(try)` runs after each lock, before the check (a test seam).
+/// Returns the lock and whether this made the folder.
+pub(super) fn lock_dir(
+    dir: &Path,
+    mut after_lock: impl FnMut(u32),
+) -> Result<(File, bool), NetFault> {
+    let mut made = false;
+    for attempt in 0..2 {
+        made |= match DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        };
+        check_parent(dir)?;
+        let guard = File::open(dir)?;
+        if !lock(&guard) {
+            return Err(NetFault::Busy);
+        }
+        after_lock(attempt);
+        if same_dir(&guard, dir)? {
+            return Ok((guard, made));
+        }
+    }
+    Err(NetFault::Busy)
+}
+
 /// A store, locked while this lives (one operation at a time per repo).
 #[derive(Debug)]
 pub struct NetStore {
@@ -86,16 +129,7 @@ impl NetStore {
         check_parent(parent)?;
         sweep_stores(parent);
         let dir = parent.join(key(&common, url));
-        let created = match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(e) => return Err(e.into()),
-        };
-        check_parent(&dir)?;
-        let guard = File::open(&dir)?;
-        if !lock(&guard) {
-            return Err(NetFault::Busy);
-        }
+        let (guard, created) = lock_dir(&dir, |_| {})?;
         match fs::symlink_metadata(dir.join("objects/info/alternates")) {
             Ok(_) => {
                 fs::remove_dir_all(&dir)?;

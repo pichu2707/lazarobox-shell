@@ -1,6 +1,8 @@
 //! S1i: judgment day round 4 fixes (#973, design 11.9). No network, no real
 //! `~/.ssh` or git config.
 
+use std::os::unix::fs::DirBuilderExt;
+
 use super::*;
 
 // --- 1. tip refs never conflict as files and folders ---
@@ -81,4 +83,37 @@ fn an_include_word_with_a_quote_is_refused() {
         let r = ssh_config_files(Some(&file), Some(&home));
         assert!(matches!(r, Err(NetFault::Config(_))), "{text:?}: {r:?}");
     }
+}
+
+// --- 9. a sweep that removed the store between the make and the lock ---
+
+#[test]
+fn a_lock_on_a_folder_that_was_swept_is_retried_once_then_busy() {
+    let fx = fx_with(Sandbox::in_home());
+    let dir = fx.sb.path("swept-store");
+    // A sweep (lock, remove) wins the race once: the folder we locked is a
+    // removed one, and a new one stands at the path.
+    let swept = |_: u32| {
+        std::fs::remove_dir(&dir).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    };
+    let once = std::cell::Cell::new(0);
+    let (lock, made) = store::lock_dir(&dir, |n| {
+        once.set(once.get() + 1);
+        if n == 0 {
+            swept(n);
+        }
+    })
+    .unwrap();
+    assert_eq!(once.get(), 2, "one retry");
+    assert!(made);
+    assert!(store::same_dir_of(&lock, &dir), "the lock is on the live folder");
+    drop(lock);
+    // It keeps happening: busy, not a lock on nothing.
+    let r = store::lock_dir(&dir, swept);
+    assert!(matches!(r, Err(NetFault::Busy)), "{r:?}");
+    // No race: one try.
+    let tries = std::cell::Cell::new(0);
+    store::lock_dir(&dir, |_| tries.set(tries.get() + 1)).unwrap();
+    assert_eq!(tries.get(), 1);
 }
