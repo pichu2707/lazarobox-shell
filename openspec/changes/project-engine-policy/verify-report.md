@@ -302,3 +302,78 @@ W2, W3, W4, S1, S2 and W5 of the first P4 verify are closed. The owner-intent ch
 ## Next
 
 `sdd-apply` for W7 (one test) and a decision on W6; neither blocks the merge by the spec text. Then `sdd-archive` once P5 and P6 land.
+
+---
+
+# P5 Per-chat model calls (PR #1050, feat/project-policy-p5, stacked on P4)
+
+Mode: Strict TDD. Verified at 54f5f34c. Verdict: **PASS WITH WARNINGS** (0 CRITICAL, 3 WARNING, 3 SUGGESTION).
+
+## Evidence
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | pass |
+| `cargo clippy --all-targets --locked -- -D warnings` | pass |
+| `cargo test --locked` | pass: 14869 lib tests, 3 ignored, integration suites green, no `.snap.new` |
+| Tasks 5.1-5.3 | all `[x]`, match the code |
+| TDD evidence | apply-progress P5 table present; 5.1 and 5.2 have runtime RED (4 and 2 failures), 5.3 is a declared characterization (passes on arrival, correct: the update check and detection listings were not changed) |
+
+## Spec compliance (requirement "Per-chat model calls follow the chat's rule")
+
+| Scenario or clause | Test | Result |
+|---|---|---|
+| GitHub in a marked project: only the unmarked chat offers `gh_` tools | `project_calls::the_github_family_is_offered_in_an_unmarked_folder_and_not_in_a_marked_one` (also a grant) | COMPLIANT |
+| `/github` answers `GitHub tools are off in this project (local only by {source})` | `the_github_command_refuses_in_a_marked_folder_with_the_source` | COMPLIANT |
+| Global switch keeps its text and wins | `the_global_text_wins_when_both_apply`; `ChatRequest.local_only` is `Some(User)` when both apply (`the_turn_carries_the_source_that_requires_local`) | COMPLIANT |
+| Only `local = true` servers start, notice ends `(local only by {source})`, plain and loadout path | `external_tests::a_project_rule_starts_only_the_local_server_and_names_the_source`, `connectors::a_project_rule_names_the_source_in_a_loadout_refusal_too` (repository-file source) | COMPLIANT |
+| Notice text equals the spec text | `config.rs:300-311` `mcp_refused_by`; same wording as the spec, user source keeps the old text (`mcp_refused_local_only`) | COMPLIANT |
+| Update checks, llama-server build search, detection listings follow only the global switch | `update_checks_and_the_newer_build_ignore_the_project_rule`; `ai_detect` still reads `live.local_only()` | COMPLIANT |
+| GitHub hint not shown in a marked folder | `the_github_hint_is_not_shown_in_a_marked_folder` | COMPLIANT |
+
+## Mutation check (each applied, tests run, `git checkout src`)
+
+| # | Mutation | Result |
+|---|---|---|
+| M1 | `offered_families`: `chat_rule(id).required()` to `ai.local_only()` | killed (family test) |
+| M2 | `github_off`: always `None` | killed (2 tests) |
+| M3 | `offer_tools`: request carries no source | killed (`the_turn_carries_the_source...`) |
+| M5 | project notice text changed | killed (2 tests) |
+| M8 | `github_hint` back to the global flag | killed |
+| M9 | loadout path `narrowed`: `local_only: false` | killed (3 tests) |
+| M10 | `Start::run` project branch disabled | killed (6 tests) |
+| M4 | `offer_tools`: `run_rule` to `chat_rule` (src/app/tool.rs:761) | survives; equivalent in practice (see S1) |
+| M6 | `narrow`: global flag instead of `chat_rule` (src/app/loadout.rs:66) | survives; equivalent (`offered_families` already removes Github before `narrow`) |
+| M7 | `github_blocker`: `github_off(id).is_some()` to the global flag (src/app/github.rs:192-195) | survives; see W3 |
+
+## Adversarial review: can a chat under a project rule reach GitHub or a cloud MCP server?
+
+- **Plain chat turn.** `offer_tools` (src/app/tool.rs:758-787) builds the families from `offered_families` (chat rule, GitHub removed) and `request.local_only` from `run_rule(id).by()`. `Start::run` (src/runtime/chat/external.rs:276-320) filters on it, both on the plain path and the loadout path (`narrowed`), and retires servers a previous turn kept. A `Call::Github` is refused by `scope.offers` because the family is not in the turn's list (src/runtime/tools/host.rs:866).
+- **Orchestrator.** The coordinator turn takes `Toolset::Orchestrator.families()` (src/app/orchestra.rs:1436), which has no GitHub. MCP servers start only from `Chats::send` (src/runtime/chat.rs:1049); neither coordinator nor workers go through `Externals`. Workers get `github_read: false`, `connectors: None` (src/runtime/orchestra.rs:1986-2008) and the worker toolsets have no GitHub family (src/core/ai/orchestra/mod.rs:115-129). P4's `run_rule` therefore needs nothing more here. No path found.
+- **Resume and `/cd`.** Both end in `change_folder` (src/app/folder.rs:102), which ends the GitHub grant and recomputes the rule at the next turn; the MCP set of the next turn is filtered and the cloud servers retired. No path found.
+- **`/github`.** `github_submit` computes the project refusal first (src/app/github.rs:140, 155-157); the grant path rechecks with `github_blocker`. `probe_hint` (src/app/github.rs:329) still runs `git` on the local folder (reads `origin`, calls no service), which is fine.
+- **Late refusals in the tool host (the implementer's flag).** `ToolHost::set_local_only` (src/runtime/tools/host.rs:359; fed at src/runtime.rs:484 and :514) and the late checks at host.rs:799, 864, 1375 read only the global flag. Classification: **not reachable today, latent**. A chat's rule changes only at a folder set (`change_folder`, `on_resume_probed`, repository file read at the probe), and `ChatState::folder_busy` (src/core/ai/chat/folder.rs:335-340) refuses a folder change while the model answers, while an approval is pending, while a command runs, and while compaction or digest run. The app never reloads `[[ai.projects]]` (no watcher, `resolve_projects` only at start). So a turn that listed GitHub or a cloud server in an unmarked folder cannot be moved into a local project while it runs. This breaks as soon as something recomputes a rule mid-turn: task 6.3 (design D4: "every open chat's rule is recomputed" after a menu save). See W1.
+- **Global behaviour and texts.** `ChatRequest.local_only` and `Start.local_only` are `Option<LocalOnlySource>`; `Some(User)` gives `mcp_refused_local_only` and `GITHUB_OFF_LOCAL_ONLY` unchanged (config.rs:300-322); the existing global tests (`local_only_notice`, `local_only_starts_the_local_server...`, `turning_local_only_on_between_turns...`) pass with the new type. The bytes an engine receives do not depend on the field (no adapter reads it).
+- **Docs.** README.md and README.es.md carry the same sentence in the same place (P5 text replaces "not covered yet"; Spanish is neutral with "tu" forms, the code strings stay in English); CHANGELOG states the same behaviour and names both sources; spec and tasks updated (5.1-5.3 checked, notice text added to the spec).
+
+## Issues
+
+### CRITICAL
+
+None.
+
+### WARNING
+
+- W1 (latent, fix before P6): the tool host's late refusals (src/runtime/tools/host.rs:799, 864, 1375) and `set_local_only` (src/runtime.rs:484, 514; src/runtime/tools/host.rs:359) know only the global switch, so the project rule is enforced only at turn start. Safe today because a rule changes only while the chat is idle (src/core/ai/chat/folder.rs:335-340), but 6.3 will recompute rules of open chats, possibly mid-turn. Before 6.3: carry the source (or a per-pane rule) in the turn scope, or have 6.3 refuse or defer a recompute for a busy chat. No test pins the invariant "a rule never changes while a turn runs"; add one now.
+- W2 (display): `start_servers` (src/app/loadout.rs:174-180) builds the chip's server count with `ai.local_only()`, so the tile chip of a chat under a project rule counts cloud servers that will not start. It is not a data path (the start itself is filtered), but the chip says the opposite of the notice. Use `chat_rule(id).required()` there. `connectors_notice` (src/app/loadout.rs:208) is for task launches and stays global by design.
+- W3 (tests): the P5 tests do not exercise the move path end to end (a chat that offers GitHub, `/cd` into a marked project, next turn has no family and a refused server) and `github_blocker` (src/app/github.rs:192-195) survives mutation M7; the grant is also protected by `github_folder_moved`, so it is defence in depth, but it is untested. Add one app test for the `/cd` and one for the resume.
+
+### SUGGESTION
+
+- S1: `offer_tools` takes `run_rule(id)` for the MCP source (src/app/tool.rs:761) and `chat_rule(id)` for the families; mutation M4 survives because coordinator turns start no external servers. Harmless and stricter, but a comment saying why would stop a later reader from "fixing" it.
+- S2: the menu's MCP probe and Google link (src/app/connector.rs:122, `refuses_mcp_server`) follow only the global switch. They are explicit user actions in the app-wide menu, not a chat call, which fits the spec; say so in the README or the design (D8) so it is a decision, not an omission.
+- S3: the once-only refusal memory (`refusal_is_new`, src/runtime/chat/external.rs) compares names only, so a chat that was local by the global switch and then by a project says nothing new with the new source. Cosmetic.
+
+## Next
+
+No CRITICAL: P5 may merge once W1-W3 are accepted or scheduled (W1 must be settled before P6 task 6.3). Then `sdd-apply` for P6 (optional) or `sdd-archive`.
