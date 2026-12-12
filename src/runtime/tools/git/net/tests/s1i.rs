@@ -42,3 +42,29 @@ async fn pushing_feat_then_feat_x_then_feat_keeps_every_tip() {
     let held = tips(&net, &read, &s).await.unwrap();
     assert_eq!(held.iter().filter(|t| **t == h).count(), 2, "{held:?}");
 }
+
+// --- 4. a test that would skip fails in CI ---
+
+/// Says a test skips, with its reason. In CI (`ci`) a skip is a failure: the
+/// check it stands for would otherwise pass without ever running.
+pub(super) fn skip_at(ci: bool, why: &str) {
+    assert!(!ci, "CI must not skip: {why}");
+    eprintln!("SKIP: {why}");
+}
+
+/// [`skip_at`] with the `CI` variable of the run.
+pub(super) fn skipped(why: &str) {
+    skip_at(std::env::var_os("CI").is_some(), why);
+}
+
+#[test]
+fn a_skip_prints_off_ci_and_fails_in_ci() {
+    skip_at(false, "no such thing here");
+    let in_ci = std::panic::catch_unwind(|| skip_at(true, "no such thing here"));
+    let message = in_ci.expect_err("a skip in CI must fail the run");
+    let text = message
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(text.contains("no such thing here"), "{text}");
+}

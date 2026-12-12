@@ -950,7 +950,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
     // The root must be outside /tmp (the jail refuses it): a folder inside the
     // worktree, removed on drop. HOME is a folder in it, never the real one.
     let Ok(base) = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")) else {
-        eprintln!("SKIP import test: cannot make a folder inside the worktree");
+        s1i::skipped("import test: cannot make a folder inside the worktree");
         return;
     };
     let base_path = std::fs::canonicalize(base.path()).unwrap();
@@ -1047,7 +1047,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
     let ran = match import(&ctx, &repo, &store, "main", &read).await {
         Ok(ran) => ran,
         Err(NetFault::Jail(Fault::Spec(_))) => {
-            eprintln!("SKIP import test: git is not in a system place here");
+            s1i::skipped("import test: git is not in a system place here");
             return;
         }
         Err(other) => panic!("{other:?}"),
@@ -1359,7 +1359,7 @@ async fn the_store_parent_is_outside_every_jail_grant_and_origins_ok_passes() {
         &dirs,
         &fx.sb.home(),
     ) else {
-        eprintln!("SKIP: git is not in a system place here");
+        s1i::skipped("git is not in a system place here");
         return;
     };
     let granted: Vec<PathBuf> = spec.rwx.iter().chain(&spec.rw).cloned().collect();
@@ -2416,7 +2416,7 @@ async fn jailed_import_reads_store_ro_incremental() {
 #[tokio::test]
 async fn unjailed_step_never_opens_a_path_outside_store() {
     if is_root() {
-        eprintln!("SKIP: root opens a folder with mode 000");
+        s1i::skipped("root opens a folder with mode 000");
         return;
     }
     let fx = fx();
