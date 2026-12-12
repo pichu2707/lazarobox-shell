@@ -25,8 +25,7 @@ use serde_json::Value;
 
 use super::engine::{ChatError, Finish, StreamEvent};
 use super::stream::{
-    CLI_LINE_CAP, Lines, StreamDecoder, TooLong, emit, error_message, finish_with, malformed,
-    too_long,
+    CLI_LINE_CAP, JsonlDecoder, Lines, StreamDecoder, emit, error_message, finish_with, json_object,
 };
 use crate::core::ai::parse;
 
@@ -87,11 +86,9 @@ impl OpencodeDecoder {
 
     /// Events of one line.
     fn line(&mut self, line: &[u8]) -> Vec<StreamEvent> {
-        if line.trim_ascii_start().first() != Some(&b'{') {
-            return vec![];
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) else {
-            return vec![malformed()];
+        let value = match json_object(line) {
+            Ok(value) => value,
+            Err(events) => return events,
         };
         match value["type"].as_str() {
             Some("text") => self.text(&value),
@@ -113,17 +110,15 @@ impl OpencodeDecoder {
         self.answered = true;
         vec![StreamEvent::Delta(format!("{sep}{text}"))]
     }
+}
 
-    fn lines_events(&mut self, lines: Vec<Result<Vec<u8>, TooLong>>) -> Vec<StreamEvent> {
-        let mut out = Vec::new();
-        for line in lines {
-            if self.ended {
-                break;
-            }
-            let events = line.map_or_else(|TooLong| vec![too_long()], |l| self.line(&l));
-            emit(&mut self.ended, &mut out, events);
-        }
-        out
+impl JsonlDecoder for OpencodeDecoder {
+    fn state(&mut self) -> (&mut Lines, &mut bool) {
+        (&mut self.lines, &mut self.ended)
+    }
+
+    fn decode_line(&mut self, line: &[u8]) -> Vec<StreamEvent> {
+        self.line(line)
     }
 }
 
@@ -135,19 +130,11 @@ impl Default for OpencodeDecoder {
 
 impl StreamDecoder for OpencodeDecoder {
     fn feed(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
-        if self.ended {
-            return Vec::new();
-        }
-        let lines = self.lines.feed(bytes);
-        self.lines_events(lines)
+        self.feed_lines(bytes)
     }
 
     fn finish(&mut self) -> Vec<StreamEvent> {
-        let mut out = Vec::new();
-        if !self.ended {
-            let rest = self.lines.rest();
-            out = self.lines_events(vec![rest]);
-        }
+        let mut out = self.finish_lines();
         // The stream's end is the stop, once there is an answer.
         if !self.ended && self.answered {
             emit(
