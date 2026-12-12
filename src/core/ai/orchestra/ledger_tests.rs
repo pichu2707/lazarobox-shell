@@ -646,4 +646,6 @@ fn one_line_drops_the_shared_format_and_filler_sets() {
     // Emoji keep their variation selectors.
     let emoji = "\u{2764}\u{fe0f} 1\u{fe0f}\u{20e3}";
     assert_eq!(super::ledger::one_line(emoji), emoji);
+    // The other selectors carry one hidden byte each and go.
+    assert_eq!(super::ledger::one_line("a\u{e0100}\u{fe00}\u{fe0d}b"), "ab");
 }

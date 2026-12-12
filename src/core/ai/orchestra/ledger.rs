@@ -527,11 +527,11 @@ pub(super) fn one_line(text: &str) -> String {
 }
 
 /// The shared format set and the shared filler set, see
-/// [`crate::core::ai::sanitize`], except the variation selectors: a reason
-/// may hold an emoji such as a heart or a keycap, and those need U+FE0F.
+/// [`crate::core::ai::sanitize`], except U+FE0E and U+FE0F: a reason may
+/// hold an emoji such as a heart or a keycap, and those need them. The other
+/// selectors carry one hidden byte each and go.
 fn invisible(c: char) -> bool {
-    is_format(c)
-        || (is_filler(c) && !matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
+    is_format(c) || (is_filler(c) && c != '\u{fe0e}' && c != '\u{fe0f}')
 }
 
 /// `text` trimmed, as `none` when blank, cut to `max` bytes.
