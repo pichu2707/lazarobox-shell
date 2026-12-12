@@ -108,7 +108,7 @@ impl MenuPopup<'_> {
                     (label, value.clone())
                 } else {
                     let room = width.saturating_sub(cells(EDIT_LABEL) + 4);
-                    (EDIT_LABEL, tail(value, room))
+                    (EDIT_LABEL, crate::core::width::last(value, room))
                 };
                 let gap = width
                     .saturating_sub(cells(label) + cells(&value) + 2)
@@ -222,17 +222,6 @@ const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
 
 /// The label a limit being typed gives way to when its value needs the room.
 const EDIT_LABEL: &str = "Edit";
-
-/// The last `room` cells of `value`, with a `…` in front when it was cut.
-// Not `core::width::last`: this one keeps `room - 1` chars, so a wide char can
-// overflow the row. Kept as is so the output does not change.
-fn tail(value: &str, room: usize) -> String {
-    if cells(value) <= room {
-        return value.to_owned();
-    }
-    let keep: Vec<char> = value.chars().rev().take(room.saturating_sub(1)).collect();
-    format!("…{}", keep.into_iter().rev().collect::<String>())
-}
 
 /// `value` within `room` cells: a long model name is clipped, its trailing
 /// ` · download required`, ` · not served`, ` · off: local only` and ` · not recommended` marks are kept whole.
@@ -2657,7 +2646,7 @@ mod tab_line_tests {
 
 #[cfg(test)]
 mod width_golden {
-    //! Golden output of `tail`, which counts chars, not cells.
+    //! Golden output of `tail`, which keeps the last cells of a value.
     use super::*;
 
     const CASES: &[(&str, usize, &str)] = &[
@@ -2670,16 +2659,16 @@ mod width_golden {
         ("hello world", 20, "hello world"),
         ("日本語テキスト", 0, "…"),
         ("日本語テキスト", 1, "…"),
-        ("日本語テキスト", 2, "…ト"),
-        ("日本語テキスト", 3, "…スト"),
-        ("日本語テキスト", 5, "…テキスト"),
-        ("日本語テキスト", 7, "…本語テキスト"),
+        ("日本語テキスト", 2, "…"),
+        ("日本語テキスト", 3, "…ト"),
+        ("日本語テキスト", 5, "…スト"),
+        ("日本語テキスト", 7, "…キスト"),
         ("日本語テキスト", 20, "日本語テキスト"),
         ("a日本b", 0, "…"),
         ("a日本b", 1, "…"),
         ("a日本b", 2, "…b"),
-        ("a日本b", 3, "…本b"),
-        ("a日本b", 5, "…a日本b"),
+        ("a日本b", 3, "…b"),
+        ("a日本b", 5, "…本b"),
         ("a日本b", 7, "a日本b"),
         ("a日本b", 20, "a日本b"),
         ("abcde", 0, "…"),
@@ -2722,7 +2711,9 @@ mod width_golden {
     #[test]
     fn output_is_pinned() {
         for (text, room, want) in CASES {
-            assert_eq!(tail(text, *room), *want, "{text:?} in {room}");
+            let got = crate::core::width::last(text, *room);
+            assert_eq!(got, *want, "{text:?} in {room}");
+            assert!(cells(&got) <= (*room).max(1), "{text:?} in {room}: {got:?}");
         }
     }
 }
