@@ -2218,6 +2218,11 @@ fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// The ref that holds the store tip of `branch`.
+fn tip_ref(branch: &str) -> String {
+    crate::core::ai::tools::git::remote::tip_ref(branch).unwrap()
+}
+
 fn git_dir_arg(path: &Path) -> String {
     format!("--git-dir={}", path.display())
 }
@@ -2288,7 +2293,7 @@ async fn fetch_negotiates_with_store_tips_second_fetch_incremental() {
     assert_eq!(bring(&fx, &ctx, &s, "main").await, fx.c1);
     let tip = fx
         .sb
-        .git(s.path(), &[&gd, "rev-parse", "refs/lbx/tip/main"]);
+        .git(s.path(), &[&gd, "rev-parse", &tip_ref("main")]);
     assert_eq!(tip, fx.c1, "the tip of the fetched branch is recorded");
     let refs = fx
         .sb
@@ -2311,7 +2316,7 @@ async fn fetch_negotiates_with_store_tips_second_fetch_incremental() {
     assert!(again.is_empty(), "downloaded again: {again:?}");
     assert_eq!(
         fx.sb
-            .git(s.path(), &[&gd, "rev-parse", "refs/lbx/tip/main"]),
+            .git(s.path(), &[&gd, "rev-parse", &tip_ref("main")]),
         c2
     );
 }
@@ -2516,7 +2521,7 @@ async fn set_tip_needs_a_vetted_store_and_a_commit_it_holds() {
         .unwrap();
     let tip = fx.sb.git(
         s.path(),
-        &[&git_dir_arg(s.path()), "rev-parse", "refs/lbx/tip/feat/x"],
+        &[&git_dir_arg(s.path()), "rev-parse", &tip_ref("feat/x")],
     );
     assert_eq!(tip, sha);
 }
@@ -3154,7 +3159,7 @@ async fn push_fills_store_tip_from_ls_remote_when_missing() {
     let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
     let gd = git_dir_arg(s.path());
     let tip = |branch: &str| {
-        let r = format!("refs/lbx/tip/{branch}");
+        let r = tip_ref(branch);
         let out = fx.sb.run(
             s.path(),
             &[&gd, "rev-parse", "--verify", "--quiet", &r],
@@ -3189,7 +3194,7 @@ async fn push_sets_the_store_tip_only_after_the_remote_took_it() {
     let tip = || {
         let out = fx.sb.run(
             s.path(),
-            &[&gd, "rev-parse", "--verify", "--quiet", "refs/lbx/tip/feat"],
+            &[&gd, "rev-parse", "--verify", "--quiet", &tip_ref("feat")],
             &[],
         );
         text_of(&out.stdout).trim().to_owned()
@@ -3218,10 +3223,10 @@ async fn a_tip_that_cannot_be_kept_after_a_push_is_a_visible_notice() {
     let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
     let c1 = bring(fx, &net, &s, "main").await;
     let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
-    // `feat` has a tip file, so `feat/x` cannot have one (a ref directory).
-    set_tip(&net, &read, &s, &vetted, "feat", &c1)
-        .await
-        .unwrap();
+    // A non-empty folder where the tip ref goes: git cannot write the ref.
+    let blocked = s.path().join(tip_ref("feat/x"));
+    std::fs::create_dir_all(&blocked).unwrap();
+    std::fs::write(blocked.join("stray"), "").unwrap();
     let branch = check_push_branch("feat/x", &[]).unwrap();
     let r = push(&net, &read, &s, &vetted, &c1, &branch).await;
     let fault = r.unwrap_err();
@@ -3355,3 +3360,5 @@ async fn secret_blob_of_second_repo_never_reaches_remote() {
 // Test-only, like its parent: the audit of the tool files skips it by this mark.
 #[cfg(test)]
 mod s1h;
+#[cfg(test)]
+mod s1i;

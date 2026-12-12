@@ -426,10 +426,17 @@ pub fn repack_argv(store: &SafePath) -> Vec<String> {
 /// Records the commit a vetted fetch brought as the tip of `branch`: the ref
 /// the next fetch negotiates with.
 pub fn set_tip_argv(store: &SafePath, branch: &str, sha: &str) -> Result<Vec<String>, Refusal> {
-    check_name(branch)?;
     check_sha(sha)?;
-    let tip = format!("{TIPS}/{branch}");
+    let tip = tip_ref(branch)?;
     Ok(join(net_base(store), &["update-ref", &tip, sha]))
+}
+
+/// The ref that holds the tip of `branch`: the branch name in hex, as one
+/// path component, so `feat` and `feat/x` never meet as a file and a folder.
+pub fn tip_ref(branch: &str) -> Result<String, Refusal> {
+    check_name(branch)?;
+    let hex: String = branch.bytes().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{TIPS}/{hex}"))
 }
 
 /// Why the config of the store is not safe to use.
@@ -971,7 +978,7 @@ mod tests {
         let store = SafePath::new(Path::new("/s/abc")).unwrap();
         let argv = set_tip_argv(&store, "feat/x", SHA).unwrap();
         let tail = &argv[argv.len() - 3..];
-        assert_eq!(tail, ["update-ref", "refs/lbx/tip/feat/x", SHA]);
+        assert_eq!(tail, ["update-ref", "refs/lbx/tip/666561742f78", SHA]);
         assert!(argv.contains(&"--git-dir=/s/abc".to_owned()));
         assert_eq!(set_tip_argv(&store, "-x", SHA), Err(Refusal::Branch));
         assert_eq!(set_tip_argv(&store, "main", "zz"), Err(Refusal::Sha));
