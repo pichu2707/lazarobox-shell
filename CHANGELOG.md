@@ -16,6 +16,7 @@ baseline.
 
 ### Fixed
 
+- **A forged git link no longer borrows another repository's `[[ai.projects]]` rule.** The folder-to-main-repository mapping used for the project rule trusted any `.git` file, git folder and `commondir` found inside a checkout, so a checkout could be made to inherit the rule of any repository it named. It now applies the same checks as the shared workspace store: the git folder's `gitdir` backlink must name the worktree's `.git` file and the git folder must sit directly under `<common>/worktrees/`. Linked worktrees of normal and bare repositories keep mapping as before.
 - **The tool-result wrapper nonce is no longer masked on cloud turns (#1021).** About 1 random wrapper nonce in 1600 read as an IBAN (rarely a card number): the guard replaced it with a placeholder, showed a "masked personal data" notice for a result with no personal data, and left the delimiter predictable. A nonce now always starts with a digit and holds a letter, so no detector can match it; it keeps about 63 random bits, and the guard still masks everything else, wrapper text included.
 ### Added
 

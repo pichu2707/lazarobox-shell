@@ -282,8 +282,10 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
 
 /// The main repository a linked git worktree belongs to: the nearest `.git`
 /// at or above `folder` is a file naming the worktree's git dir, whose
-/// `commondir` is the main repository's `.git`. `None` for anything else or
-/// anything unreadable, so the caller falls back to the folder's own rule.
+/// `commondir` is the main repository's `.git`. The link must be genuine (the
+/// git dir's `gitdir` backlink names that `.git` file and the git dir sits
+/// under `<common>/worktrees/`), so a forged layout inside a checkout maps to
+/// nothing. `None` for anything else or anything unreadable, so the caller falls back to the folder's own rule.
 /// Limits: only the nearest `.git` is read (a nested repository is its own
 /// root), the `.git` file and `commondir` are read up to 4 KiB each as UTF-8,
 /// and the work tree of a repository with a separate git dir is not found
@@ -293,13 +295,7 @@ pub fn main_repo_of(folder: &Path) -> Option<PathBuf> {
     let dir = folder
         .ancestors()
         .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
-    let link = super::bounded_read::read_regular(&dir.join(".git"), CAP).ok()?;
-    let text = String::from_utf8(link).ok()?;
-    let gitdir = Path::new(text.lines().next()?.strip_prefix("gitdir:")?.trim());
-    let gitdir = std::fs::canonicalize(dir.join(gitdir)).ok()?;
-    let common = super::bounded_read::read_regular(&gitdir.join("commondir"), CAP).ok()?;
-    let common = String::from_utf8(common).ok()?;
-    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    let common = super::workspace::verified_common(dir, CAP)?;
     // A normal repository's common dir is its `.git`; a bare repository or a
     // separate git dir has no work tree to name, so the common dir itself is
     // the place (an entry can name it).
