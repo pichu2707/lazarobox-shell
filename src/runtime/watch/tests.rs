@@ -102,7 +102,8 @@ fn a_leader_that_is_not_the_listed_process_is_left_alone() {
 fn an_empty_list_ends_at_once() {
     let started = Instant::now();
     watch(Cursor::new(""), GRACE);
-    assert!(started.elapsed() < Duration::from_millis(100));
+    // Far under the grace it would wait out, far over what a loaded runner takes.
+    assert!(started.elapsed() < GRACE / 3);
 }
 
 #[test]
@@ -194,7 +195,8 @@ fn a_group_reaped_during_the_grace_gets_no_kill() {
 fn quitting_with_nothing_listed_ends_at_once() {
     let started = Instant::now();
     Listed::default().stop(GRACE);
-    assert!(started.elapsed() < Duration::from_millis(100));
+    // Far under the grace it would wait out, far over what a loaded runner takes.
+    assert!(started.elapsed() < GRACE / 3);
 }
 
 // Spec S6 (verifier A1): once lazarobox is gone, what a leader left behind

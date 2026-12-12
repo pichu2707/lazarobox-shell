@@ -1614,7 +1614,7 @@ mod tests {
     #[tokio::test]
     async fn a_slow_startup_probe_fills_the_slot_later_without_blocking() {
         fn slow() -> Session {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_secs(2));
             here()
         }
         let dir = lab().unwrap();
@@ -1623,7 +1623,7 @@ mod tests {
         let started = std::time::Instant::now();
         probe_in_background(&slot, slow, dir.path().as_os_str().to_owned());
         assert!(
-            started.elapsed() < Duration::from_millis(200),
+            started.elapsed() < Duration::from_secs(1),
             "returns at once"
         );
         assert!(slot.get().is_none(), "not filled yet");
