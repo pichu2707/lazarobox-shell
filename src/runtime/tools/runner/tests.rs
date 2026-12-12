@@ -896,3 +896,75 @@ async fn a13_setsid_dev_tty_enxio() {
         assert!(run(probe).await.capture.text().contains("opened"));
     }
 }
+
+// --- S1g: the export stream (stdin bytes in, stdout to a sink with a cap) ---
+
+/// Runs `text` with `stdin` and a cap, collecting what the sink was given.
+async fn streamed(text: &str, stdin: &[u8], cap: u64) -> (Streamed, Vec<u8>) {
+    let mut got = Vec::new();
+    let done = spawn_streaming(script(text), stdin.to_vec(), cap, |chunk| {
+        got.extend_from_slice(chunk);
+        Ok(())
+    })
+    .await
+    .expect("the shell starts");
+    (done, got)
+}
+
+#[tokio::test]
+async fn streaming_stdin_bytes_reach_the_program_and_stdout_reaches_the_sink() {
+    let (done, got) = streamed("cat", b"one\n--not\ntwo\n", 1 << 20).await;
+    assert_eq!(got, b"one\n--not\ntwo\n");
+    assert_eq!(done.ended.exit, Some(0));
+    assert!(!done.over);
+    // A second input gives a second output: the bytes are the program's input.
+    let (_, got) = streamed("cat", b"other", 1 << 20).await;
+    assert_eq!(got, b"other");
+    // Larger than a pipe buffer: the write must not block the read.
+    let big = vec![b'x'; 300_000];
+    let (done, got) = streamed("cat", &big, 1 << 20).await;
+    assert_eq!(got.len(), big.len());
+    assert!(!done.over);
+}
+
+#[tokio::test]
+async fn streaming_keeps_stderr_apart_from_the_stream() {
+    let (done, got) = streamed("echo pack; echo oops >&2; exit 3", b"", 1024).await;
+    assert_eq!(got, b"pack\n");
+    assert_eq!(done.stderr, b"oops\n");
+    assert_eq!(done.ended.exit, Some(3));
+}
+
+#[tokio::test]
+async fn streaming_stdout_over_the_cap_kills_the_group_and_stops_at_the_cap() {
+    let pidfile = std::env::temp_dir().join(format!("lbx-stream-{}", std::process::id()));
+    let text = format!(
+        "sleep 60 & echo $! > {}; yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 5000000",
+        pidfile.display()
+    );
+    let (done, got) = streamed(&text, b"", 4096).await;
+    assert!(done.over, "{done:?}");
+    assert_eq!(got.len(), 4096, "the sink gets exactly the cap, no more");
+    let pid: libc::pid_t = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(wait_gone(pid).await, "the group was not killed");
+    std::fs::remove_file(&pidfile).unwrap();
+    // Exactly at the cap is not over.
+    let (done, got) = streamed("printf 12345678", b"", 8).await;
+    assert!(!done.over);
+    assert_eq!(got, b"12345678");
+}
+
+#[tokio::test]
+async fn streaming_a_sink_that_fails_ends_the_run_with_its_error() {
+    let mut run = script("echo data; sleep 60");
+    run.timeout = Duration::from_secs(20);
+    let failed = spawn_streaming(run, Vec::new(), 1024, |_| {
+        Err(io::Error::other("disk full"))
+    })
+    .await;
+    assert!(failed.is_err_and(|e| e.to_string().contains("disk full")));
+}
