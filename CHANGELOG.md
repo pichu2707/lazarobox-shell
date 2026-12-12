@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A menu value being edited no longer overflows its row when it has wide characters (#1039).** The tail of an edited value was cut by characters, not by cells, so CJK text or emoji could run past the row. It is now cut to the cells the row has.
+
 ## [1.60.0] - 2026-12-12
 
 ### Added
