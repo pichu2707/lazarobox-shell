@@ -527,9 +527,11 @@ pub(super) fn one_line(text: &str) -> String {
 }
 
 /// The shared format set and the shared filler set, see
-/// [`crate::core::ai::sanitize`].
+/// [`crate::core::ai::sanitize`], except the variation selectors: a reason
+/// may hold an emoji such as a heart or a keycap, and those need U+FE0F.
 fn invisible(c: char) -> bool {
-    is_format(c) || is_filler(c)
+    is_format(c)
+        || (is_filler(c) && !matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
 }
 
 /// `text` trimmed, as `none` when blank, cut to `max` bytes.

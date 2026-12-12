@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 use crate::core::ai::memory::kind::MemKind;
-use crate::core::ai::sanitize::is_format;
+use crate::core::ai::sanitize::drop_format;
 
 /// The most characters a note text keeps; the rest is cut.
 pub const TEXT_CAP: usize = 1000;
@@ -128,8 +128,9 @@ impl Origin {
 /// characters that reorder or hide text (bidi controls, zero-width marks, line
 /// and paragraph separators). Line breaks and tabs stay when `multiline`.
 fn strip_controls(text: &str, multiline: bool) -> String {
-    text.chars()
-        .filter(|c| !is_format(*c) && (!c.is_control() || (multiline && matches!(c, '\n' | '\t'))))
+    drop_format(text)
+        .chars()
+        .filter(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
         .collect()
 }
 
@@ -271,6 +272,10 @@ mod tests {
         let text = "a\u{e0041}\u{206a}\u{fff9}\u{ad}\u{200b}b\u{1b}c\nd\te";
         assert_eq!(strip_controls(text, true), "abc\nd\te");
         assert_eq!(strip_controls(text, false), "abcde");
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        assert_eq!(strip_controls(england, false), england);
+        let forged = "\u{1f3f4}\u{e0069}\u{e0067}\u{e007f}";
+        assert_eq!(strip_controls(forged, false), "\u{1f3f4}");
     }
 
     fn note() -> LocalNote {

@@ -4,7 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::core::ai::loadout::{LoadoutRef, Saved};
-use crate::core::ai::sanitize::is_format;
+use crate::core::ai::sanitize::drop_format;
 
 pub mod cleanup;
 pub mod context;
@@ -112,45 +112,20 @@ pub enum TitleError {
 }
 
 /// `text` as one line of plain text: control and format characters dropped
-/// (the shared [`is_format`] set), line breaks and runs of blanks as one space,
-/// trimmed. The one exception is a well-formed emoji flag tag sequence, see
-/// [`flag_tags`].
+/// (the shared `sanitize::is_format` set, keeping only the three real flag emoji), line
+/// breaks and runs of blanks as one space, trimmed.
 pub fn clean_line(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == BLACK_FLAG {
-            kept.push(c);
-            let mut tags = String::new();
-            while let Some(t) = chars.next_if(|t| ('\u{e0000}'..='\u{e007f}').contains(t)) {
-                tags.push(t);
-            }
-            if flag_tags(&tags) {
-                kept.push_str(&tags);
-            }
-        } else if c.is_whitespace() {
-            kept.push(' ');
-        } else if !c.is_control() && !is_format(c) {
-            kept.push(c);
-        }
-    }
-    kept.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// U+1F3F4, the base of the England, Scotland and Wales flag emoji.
-const BLACK_FLAG: char = '\u{1f3f4}';
-
-/// Whether `tags` is the tag part of a flag emoji: 2 to 6 tag letters or
-/// digits and the cancel tag U+E007F. Any other tag character is invisible
-/// text and is dropped with the whole run.
-fn flag_tags(tags: &str) -> bool {
-    let Some(body) = tags.strip_suffix('\u{e007f}') else {
-        return false;
-    };
-    (2..=6).contains(&body.chars().count())
-        && body
-            .chars()
-            .all(|c| matches!(c, '\u{e0030}'..='\u{e0039}' | '\u{e0061}'..='\u{e007a}'))
+    let spaced: String = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    drop_format(&spaced)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A valid title: cleaned, 1 to [`TITLE_MAX`] characters.
@@ -205,6 +180,29 @@ pub fn slug(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_keeps_only_the_three_real_flags() {
+        let tag = |w: &str| -> String {
+            w.chars()
+                .map(|c| char::from_u32(0xe0000 + c as u32).unwrap())
+                .chain(['\u{e007f}'])
+                .collect()
+        };
+        for w in ["gbeng", "gbsct", "gbwls"] {
+            let t = format!("\u{1f3f4}{}", tag(w));
+            assert_eq!(clean_title(&t).as_deref(), Ok(t.as_str()));
+        }
+        // A forged 6-letter body is hidden text, not a flag.
+        let forged = format!("\u{1f3f4}{} x", tag("ignore"));
+        assert_eq!(clean_title(&forged).as_deref(), Ok("\u{1f3f4} x"));
+        // Repeated groups smuggle nothing: only the first exact flag stays.
+        let twice = format!("\u{1f3f4}{}{}{}", tag("gbeng"), tag("ignore"), tag("gbeng"));
+        assert_eq!(
+            clean_title(&twice).as_deref(),
+            Ok(format!("\u{1f3f4}{}", tag("gbeng")).as_str())
+        );
+    }
 
     #[test]
     fn title_drops_unicode_tag_characters() {

@@ -39,7 +39,9 @@ impl fmt::Display for ContentError {
 /// pattern...). Shared with the path check, so a name and a text are held to
 /// the same rule.
 pub(crate) fn is_hidden(c: char) -> bool {
-    is_format(c) || is_filler(c)
+    // The Mongolian free variation selectors U+180B..U+180D are exempt: real
+    // Mongolian text needs them.
+    is_format(c) || (is_filler(c) && !('\u{180b}'..='\u{180d}').contains(&c))
 }
 
 /// Whether `text` may be written as it is. It is never changed, and no final
@@ -143,6 +145,13 @@ mod tests {
                 "U+{code:04X}"
             );
         }
+    }
+
+    #[test]
+    fn mongolian_free_variation_selectors_stay_allowed_but_180e_and_180f_do_not() {
+        assert_eq!(check_new("a\u{180b}\u{180c}\u{180d}b"), Ok(()));
+        assert!(is_hidden('\u{180e}') && is_hidden('\u{180f}'));
+        assert!(!is_hidden('\u{180b}') && !is_hidden('\u{180d}'));
     }
 
     #[test]

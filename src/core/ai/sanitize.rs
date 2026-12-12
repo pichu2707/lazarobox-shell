@@ -27,6 +27,38 @@ pub(crate) fn is_format(c: char) -> bool {
     )
 }
 
+/// U+1F3F4, the base of the England, Scotland and Wales flag emoji.
+const BLACK_FLAG: char = '\u{1f3f4}';
+
+/// The tag sequences that complete a real flag after [`BLACK_FLAG`]: `gbeng`,
+/// `gbsct` and `gbwls` as tag letters, then the cancel tag U+E007F.
+const FLAG_TAGS: [&str; 3] = [
+    "\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
+
+/// `text` without its [`is_format`] characters, except the exact tag sequence
+/// of the England, Scotland or Wales flag right after U+1F3F4. Every other
+/// tag character is dropped, so no hidden text rides along with a flag.
+pub(crate) fn drop_format(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c == BLACK_FLAG {
+            out.push(c);
+            if let Some(tags) = FLAG_TAGS.iter().find(|t| rest.starts_with(**t)) {
+                out.push_str(tags);
+                rest = &rest[tags.len()..];
+            }
+        } else if !is_format(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Characters that draw as nothing or as a blank but are not in
 /// [`is_format`], because ordinary text needs some of them (U+FE0F makes an
 /// emoji): the combining grapheme joiner, Hangul and Khmer fillers, the
