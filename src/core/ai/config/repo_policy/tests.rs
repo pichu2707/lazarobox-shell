@@ -50,3 +50,30 @@ fn the_notice_names_the_file_and_the_problem() {
         None
     );
 }
+
+// Review W1: the key comes from an untrusted file; the whole line is clean.
+#[test]
+fn a_hostile_key_reaches_the_notice_without_control_or_format_characters() {
+    let text = "[ai]\n\"a\\u001b[31m\\nb\\u202ec\\u0007\" = 1\n";
+    let problem = parse_policy(text).unwrap_err();
+    let line = RepoPolicy::failed("/w/.lzr/policy.toml".into(), problem)
+        .notice()
+        .unwrap();
+    assert!(
+        line.chars()
+            .all(|c| !c.is_control() && !crate::core::ai::sanitize::is_format(c)),
+        "{line:?}"
+    );
+    assert!(
+        line.starts_with("/w/.lzr/policy.toml: unknown key: ai.a"),
+        "{line:?}"
+    );
+    assert!(line.ends_with("(this project is local only until this is fixed)"));
+}
+
+#[test]
+fn a_long_key_is_cut_in_the_notice() {
+    let problem = parse_policy(&format!("[ai]\n{} = 1\n", "k".repeat(500))).unwrap_err();
+    assert!(problem.chars().count() < 100, "{problem}");
+    assert!(problem.starts_with("unknown key: ai.kkk"));
+}

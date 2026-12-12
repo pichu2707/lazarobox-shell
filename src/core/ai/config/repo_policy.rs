@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 
 use toml::Table;
 
+use crate::core::ai::sanitize::{clean, drop_format};
+
+/// The most characters of a key from the file that a notice shows.
+const KEY_SHOWN: usize = 40;
+
 /// The most bytes read from the file.
 pub const POLICY_CAP: u64 = 4096;
 
@@ -45,10 +50,18 @@ impl RepoPolicy {
     /// The system line for a file that fails closed.
     pub fn notice(&self) -> Option<String> {
         let problem = self.problem.as_deref()?;
-        Some(format!(
+        // The key in the problem comes from an untrusted file: the whole line
+        // is cleaned, and what is left of a control character is a space.
+        let line = format!(
             "{}: {problem} (this project is local only until this is fixed)",
-            crate::core::ai::sanitize::clean(&self.path.to_string_lossy())
-        ))
+            self.path.to_string_lossy()
+        );
+        let line = drop_format(&clean(&line));
+        Some(
+            line.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect(),
+        )
     }
 }
 
@@ -57,20 +70,28 @@ impl RepoPolicy {
 pub fn parse_policy(text: &str) -> Result<bool, String> {
     let table: Table = text.parse().map_err(|_| "not valid TOML".to_owned())?;
     if let Some(key) = table.keys().find(|key| *key != "ai") {
-        return Err(format!("unknown key: {key}"));
+        return Err(format!("unknown key: {}", shown(key)));
     }
     let Some(ai) = table.get("ai") else {
         return Ok(false);
     };
     let ai = ai.as_table().ok_or("unknown key: ai")?;
     if let Some(key) = ai.keys().find(|key| *key != "local_only") {
-        return Err(format!("unknown key: ai.{key}"));
+        return Err(format!("unknown key: ai.{}", shown(key)));
     }
     match ai.get("local_only") {
         None => Ok(false),
         Some(value) => value
             .as_bool()
             .ok_or_else(|| "ai.local_only: expected true or false".to_owned()),
+    }
+}
+
+/// `key` cut to what a notice shows.
+fn shown(key: &str) -> String {
+    match key.char_indices().nth(KEY_SHOWN) {
+        Some((end, _)) => format!("{}...", &key[..end]),
+        None => key.to_owned(),
     }
 }
 

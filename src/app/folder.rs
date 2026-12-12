@@ -110,6 +110,7 @@ impl App {
         self.forget_github_repo(id);
         let history = self.history && !restore;
         let was_local = self.chat_rule(id).required();
+        self.commit_repo_policy(id, &new);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -245,13 +246,9 @@ impl App {
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
         if let Ok(probed) = &result {
-            // Replaced by every probe: deleting or fixing the file lifts it.
-            match &probed.policy {
-                Some(policy) => self
-                    .repo_policies
-                    .insert(probed.path.clone(), policy.clone()),
-                None => self.repo_policies.remove(&probed.path),
-            };
+            // Kept for the folder set that follows; no chat's rule changes yet.
+            self.probed_policies
+                .insert(probed.path.clone(), probed.policy.clone());
             // Only added or updated: a probe that could not read the link
             // must not loosen a rule a better one established.
             // Every repository read for a path is kept, so editing the `.git`

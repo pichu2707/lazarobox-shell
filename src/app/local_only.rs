@@ -43,7 +43,7 @@ impl App {
                     // The repository file comes last, and only tightens.
                     .or_else(|| {
                         self.repo_policies
-                            .get(folder)
+                            .get(&id)
                             .map(|policy| LocalOnlySource::RepoFile {
                                 path: clean(&policy.path().to_string_lossy()),
                             })
@@ -56,6 +56,15 @@ impl App {
         )
     }
 
+    /// The chat's own folder was set: its rule takes what the latest probe of
+    /// that folder found (a deleted or fixed file lifts it here, and only here).
+    pub(super) fn commit_repo_policy(&mut self, id: PaneId, folder: &Path) {
+        match self.probed_policies.get(folder).cloned().flatten() {
+            Some(policy) => self.repo_policies.insert(id, policy),
+            None => self.repo_policies.remove(&id),
+        };
+    }
+
     /// A repository file that fails closed says so in the transcript, once per
     /// folder set (project-engine-policy, A repository file can only tighten).
     pub(super) fn say_policy_problem(&mut self, id: PaneId) {
@@ -64,7 +73,7 @@ impl App {
         };
         let line = chat
             .origin_cwd()
-            .and_then(|folder| self.repo_policies.get(folder))
+            .and_then(|_| self.repo_policies.get(&id))
             .and_then(RepoPolicy::notice);
         if let Some(line) = line {
             chat.push_system_line(line);

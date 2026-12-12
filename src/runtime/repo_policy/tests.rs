@@ -153,3 +153,48 @@ fn a_fifo_and_a_directory_do_not_block_and_fail_closed() {
         Some("not a regular file")
     );
 }
+
+// Review S1: a bare file named `.lzr` holds no policy.
+#[test]
+fn a_regular_file_named_lzr_is_no_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    repo(tmp.path());
+    fs::write(tmp.path().join(".lzr"), LOCAL).unwrap();
+    assert_eq!(found(tmp.path()), None);
+}
+
+/// Puts the permissions back when the test ends, even when it fails.
+struct Restore(PathBuf, u32);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
+// Review S1: permission denied on the file or on `.lzr` is `cannot be read`.
+#[test]
+fn a_file_or_folder_that_cannot_be_read_fails_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads anything: nothing to deny
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    repo(tmp.path());
+    let file = policy(tmp.path(), LOCAL);
+    let _file = Restore(file.clone(), 0o644);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        found(tmp.path()).unwrap().1.as_deref(),
+        Some("cannot be read")
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let dir = tmp.path().join(".lzr");
+    let _dir = Restore(dir.clone(), 0o755);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        found(tmp.path()).unwrap().1.as_deref(),
+        Some("cannot be read")
+    );
+}

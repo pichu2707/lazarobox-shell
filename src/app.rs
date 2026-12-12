@@ -1250,9 +1250,13 @@ pub struct App {
     /// Probed folders that lie in a linked git worktree, with the main
     /// repository each belongs to (project-engine-policy).
     main_repos: HashMap<PathBuf, Vec<PathBuf>>,
-    /// The repository file that makes a probed folder local only, by the
-    /// resolved folder: replaced by every probe, so deleting the file lifts it.
-    repo_policies: HashMap<PathBuf, RepoPolicy>,
+    /// What the latest probe of a folder found (`None`: no file). Only a
+    /// confirmed folder set of a chat takes it into `repo_policies`.
+    probed_policies: HashMap<PathBuf, Option<RepoPolicy>>,
+    /// The repository file that makes a chat local only, by pane: set when
+    /// the chat's own folder is set (open, `/cd`, pick, resume), so another
+    /// chat's probe or a preview never changes it.
+    repo_policies: HashMap<PaneId, RepoPolicy>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder
@@ -1503,6 +1507,7 @@ impl App {
             cd_requests: HashMap::new(),
             follow_folders: HashMap::new(),
             main_repos: HashMap::new(),
+            probed_policies: HashMap::new(),
             repo_policies: HashMap::new(),
             folder_seq: 0,
             hostname: None,

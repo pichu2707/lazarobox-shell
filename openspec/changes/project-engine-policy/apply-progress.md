@@ -49,3 +49,14 @@ Final run: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked --
 ### Deviations
 
 - None from the spec. Open point: the README says builds before this one ignore the file, without a version number (the release is not decided yet).
+
+### P3 follow-up (verify W1-W3, S1)
+
+| Item | RED | GREEN | Triangulation |
+|---|---|---|---|
+| W1 untrusted key in the notice | `repo_policy/tests.rs`: `a_hostile_key_reaches_the_notice_without_control_or_format_characters` and `a_long_key_is_cut_in_the_notice` failed (ESC, newline, U+202E and BEL reached the line; 500-char key shown whole) | `notice` passes the whole line through `clean`, `drop_format` and a control-to-space map; `shown` cuts a key to 40 characters | ESC + newline + BEL + bidi in one key; long key |
+| W2 policy only at the chat's own folder set | `a_preview_or_another_chats_probe_does_not_lift_the_rule_of_a_chat` failed (a preview or another chat's probe lifted the rule) | probes fill `probed_policies`; `commit_repo_policy` moves it into `repo_policies` (by pane) at open, pick, `/cd`, resume | Cd, Confirm, Pick, Open previews from the chat and from another chat; the chat's own `apply_folder` then lifts it |
+| W3 linked worktree | `a_linked_worktree_takes_the_file_of_its_main_repository` failed (`policy` was `None`); spec scenario added | `judged` falls back to `find(main_repo)` | main repo's file; worktree's own file wins |
+| S1 | `a_regular_file_named_lzr_is_no_rule`, `a_file_or_folder_that_cannot_be_read_fails_closed` (skipped as root, drop guard restores modes), `the_probe_reads_the_repository_file_of_the_folder` (real probe) | pass with the existing code (coverage gaps, not behaviour changes) | file and folder permission denied |
+
+Production change: about 45 added lines. fmt, clippy `-D warnings` and `cargo test --locked` (14843 lib tests) pass. W4 (README version) is left for the release PR.

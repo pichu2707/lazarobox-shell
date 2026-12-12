@@ -93,6 +93,11 @@ The repository file is `.lzr/policy.toml` (Q1, recommended a). It MUST be looked
 - WHEN a chat in `/w/acme` sends on `claude`
 - THEN it is refused naming the entry
 
+#### Scenario: Linked worktree takes the main repository's file [auto]
+- GIVEN a linked git worktree `/w/acme-task-3-x` of `/w/acme`, no file in the worktree, and `/w/acme/.lzr/policy.toml` with `local_only = true`
+- WHEN a chat in `/w/acme-task-3-x/src` sends on `claude`
+- THEN it is refused naming `/w/acme/.lzr/policy.toml`; a file in the worktree itself, being nearer, is the one named
+
 #### Scenario: Unknown key fails closed [auto]
 - GIVEN `/w/acme/.lzr/policy.toml` with `[ai]\nengines = ["ollama"]`
 - WHEN a chat opens in `/w/acme` and sends on `claude`

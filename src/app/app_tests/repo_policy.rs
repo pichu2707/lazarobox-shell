@@ -63,6 +63,7 @@ fn opened(policy: Option<RepoPolicy>, ai: AiConfig) -> App {
 fn probed_chat(policy: Option<RepoPolicy>, ai: AiConfig) -> App {
     let mut a = orch_app_with(ai);
     a.on_folder_probed(chat_id(), Purpose::Pick(0), Ok(probed("/launch", policy)));
+    a.commit_repo_policy(chat_id(), Path::new("/launch"));
     a
 }
 
@@ -180,4 +181,30 @@ fn a_file_only_refuses_it_never_selects_another_engine() {
         a.chat_availability(a.tab().focus),
         Availability::LocalOnly { .. }
     ));
+}
+
+// Review W2: only a confirmed folder set of a chat changes that chat's rule;
+// another chat's probe or an unconfirmed preview of the same folder does not.
+#[test]
+fn a_preview_or_another_chats_probe_does_not_lift_the_rule_of_a_chat() {
+    let mut a = probed_chat(local(), config(""));
+    let pane = chat_id();
+    assert!(a.chat_local(pane));
+    // The file was fixed; chat B (any other pane) previews and opens `/launch`.
+    a.open_chat_in(Some("/elsewhere".into()), false);
+    let other = a.tab().focus;
+    assert_ne!(other, pane);
+    for purpose in [
+        Purpose::Cd(1),
+        Purpose::Confirm(1),
+        Purpose::Pick(7),
+        Purpose::Open,
+    ] {
+        a.on_folder_probed(other, purpose, Ok(probed("/launch", None)));
+        a.on_folder_probed(pane, purpose, Ok(probed("/launch", None)));
+        assert!(a.chat_local(pane), "{purpose:?}");
+    }
+    // Its own folder set takes the fixed file.
+    a.apply_folder(pane, "/launch".into());
+    assert!(!a.chat_local(pane));
 }
