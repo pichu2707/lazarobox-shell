@@ -584,6 +584,7 @@ impl App {
                 }
                 if chat.orch_run() == Some(run) {
                     chat.set_orch_run(None);
+                    self.run_rules.remove(&id);
                 }
             }
         }
@@ -1377,7 +1378,7 @@ impl App {
             availability_under(
                 Task::Orchestrate,
                 &self.ai,
-                &self.chat_rule(id),
+                &self.run_rule(id),
                 self.engines.as_ref(),
                 self.jail,
             )

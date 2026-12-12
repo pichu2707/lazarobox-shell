@@ -656,6 +656,16 @@ impl App {
             }
             return Vec::new();
         }
+        // A live run's hint covers the engine guidance on screen: a refusal by
+        // local only says so in the transcript, the composer keeps its text.
+        if chat.orch_run().is_some()
+            && let Availability::LocalOnly { .. } = &availability
+            && let Some(line) = guidance(&availability)
+        {
+            chat.push_system_once(&line);
+            self.dirty = true;
+            return Vec::new();
+        }
         self.send_text(id, &text, &availability)
     }
 

@@ -1794,6 +1794,30 @@ impl RunManager {
         self.stop_refused(pane, roster, StoppedBy::Global, refused);
     }
 
+    /// What `Effect::OrchLocalOnly` carries, applied: the run takes `roster` and
+    /// its workers on an engine `rule` refuses are stopped, worded for the
+    /// project rule when `project` is set.
+    pub fn apply_policy(
+        self: &Arc<Self>,
+        pane: PaneId,
+        roster: Roster,
+        policy: (
+            crate::core::ai::config::LocalRule,
+            Option<crate::core::ai::Detection>,
+        ),
+        project: bool,
+    ) {
+        let (rule, detection) = policy;
+        let by = if project {
+            StoppedBy::Project
+        } else {
+            StoppedBy::Global
+        };
+        self.stop_refused(pane, roster, by, |engine, model| {
+            crate::core::ai::chat::engine::refused_by_rule(&rule, detection.as_ref(), engine, model)
+        });
+    }
+
     /// [`Self::local_only_on`] for either cause: the global switch, or the
     /// chat's folder moving into a local project (`by` words the lines).
     pub fn stop_refused(

@@ -1085,6 +1085,39 @@ async fn a_worker_stopped_by_the_project_rule_says_the_project_is_local_only() {
     assert!(!said_notice(&events, STOPPED), "{events:?}");
 }
 
+// The effect of a folder change reaches the run manager whole: the rule the
+// app sends decides which workers end, and the notice is the project's.
+#[tokio::test]
+async fn the_project_policy_of_the_app_stops_a_cloud_worker_with_the_exact_notice() {
+    use crate::core::ai::config::{LocalOnlySource, local_rule};
+    let mut lab = lab(Script::UsedThenHang);
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let rule = local_rule(
+        None,
+        Some(LocalOnlySource::Project {
+            root: "/w/acme".to_owned(),
+        }),
+    );
+    lab.manager
+        .apply_policy(pane(), local_only_roster(), (rule, None), true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let events = lab.sent();
+    assert!(
+        said_notice(&events, "worker 1: stopped: this project is local only"),
+        "{events:?}"
+    );
+    assert_eq!(
+        lab.manager
+            .on_run(pane(), run, |l| l.run.status(WorkerId(1))),
+        Some(Some(WorkerStatus::Cancelled))
+    );
+}
+
 // A run whose coordinator turn goes on is not ended under it.
 #[tokio::test]
 async fn a_sweep_leaves_a_run_whose_turn_is_not_over_open() {

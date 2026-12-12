@@ -43,7 +43,7 @@ use self::{
 use super::{
     loopback::{Timeouts, post_stream},
     mcp::{Dispatch, Hub, Started, external::Slot},
-    orchestra::{OrchScope, RunManager, StoppedBy},
+    orchestra::{OrchScope, RunManager},
     tools::{Pending, ToolHost, TurnScope, Waits, pending::TURN},
 };
 use crate::core::ai::guard::{self, Ingress, SessionGuard, Vault};
@@ -57,7 +57,7 @@ use crate::core::{
             codex::CodexDecoder,
             engine::{
                 Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent, Tools,
-                locality, refused_by_rule,
+                locality,
             },
             gemini::GeminiDecoder,
             opencode::OpencodeDecoder,
@@ -1483,15 +1483,7 @@ impl Chats {
         project: bool,
     ) {
         if let Some(orchestra) = &self.orchestra {
-            let (rule, detection) = policy;
-            let by = if project {
-                StoppedBy::Project
-            } else {
-                StoppedBy::Global
-            };
-            orchestra.stop_refused(pane, roster, by, |engine, model| {
-                refused_by_rule(&rule, detection.as_ref(), engine, model)
-            });
+            orchestra.apply_policy(pane, roster, policy, project);
         }
     }
 

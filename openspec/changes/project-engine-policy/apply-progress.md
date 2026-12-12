@@ -94,3 +94,20 @@ Final run: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked --
 ### Deviations and risks
 
 - None from the spec. A stored folder that cannot be used (unavailable, or the chat is busy at the resume) leaves the conversation in the pane's folder; its rule is that folder's. Judging the stored path's own entry in that case would need a stored mark on the chat, which the spec forbids (nothing stored), so it is left as is.
+
+### P4 follow-up (verify W2-W5, S1, S2, risk c)
+
+Mutation evidence (each mutation applied, the tests run, the mutation reverted):
+
+| Item | Test (`src/app/app_tests/project_run.rs` unless noted) | RED / mutation result |
+|---|---|---|
+| W2 override gate | `an_override_to_a_cloud_engine_is_refused_after_the_chat_left_the_project` | `run_rule` -> `chat_rule` in `choose_override`: fails |
+| W2 relaunch roster | `a_relaunch_after_the_chat_left_the_project_keeps_cloud_roles_refused` | `run_rule` -> `chat_rule` in the `Relaunch` roster: fails |
+| W2 swept roster (`stop_cloud_work`) | none possible | equivalent mutant: that code runs only with the global switch on, so `chat_rule` and `run_rule` both give the global source; the call keeps `run_rule` for consistency |
+| W3 continuation | `a_continuation_after_the_chat_left_the_project_keeps_cloud_roles_refused` | `run_rule` -> `chat_rule` on the `Some(_)` branch of `turn_effect`: fails |
+| W4 effect to run manager | `src/runtime/orchestra/tests.rs::the_project_policy_of_the_app_stops_a_cloud_worker_with_the_exact_notice`, through the new `RunManager::apply_policy` that `Chats::local_only_on` now calls | forcing `by` to Global: fails (notice text differs) |
+| Risk c coordinator turns | `a_cloud_coordinator_turn_of_a_run_is_refused_after_the_chat_left_the_project`, `a_cloud_coordinator_turn_without_a_run_follows_the_chat_rule` | real RED: the turn was sent to `claude` (`OrchestrateSend`); then `turn_availability` takes `run_rule`; mutating it back fails |
+| Risk c visible refusal | same test | after the fix the refusal was silent (the live run's hint covers the engine guidance), so `chat_submit` writes the guidance line in the transcript (live run and `LocalOnly` only), composer kept |
+| S1 | `the_start_rule_goes_when_the_run_ends` | real RED (entry stayed); removing the `run_rules.remove` on `Ended` fails it |
+
+Docs: spec (run-end line, worker line, coordinator-turn rule, new scenario `Coordinator turn after moving out`), design D6 (coordinator turns), README en/es and CHANGELOG (coordinator included; the stored-folder exception named).
