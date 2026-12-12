@@ -107,21 +107,30 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// backlink) is not under `<common>/worktrees/` and gets no shared store. It
 /// does not stop someone who can write into the main repository's `.git`.
 fn linked_main(work: &Path) -> Option<PathBuf> {
+    let common = verified_common(work, GIT_FILE_CAP)?;
+    common
+        .file_name()
+        .is_some_and(|name| name == ".git")
+        .then(|| common.parent().map(Path::to_owned))?
+}
+
+/// The common git dir of the linked worktree at `work`, only when the link is
+/// genuine: the gitdir's `gitdir` backlink names `work/.git` and the gitdir is
+/// directly under `<common>/worktrees/`. `cap` bounds every file read.
+pub(super) fn verified_common(work: &Path, cap: u64) -> Option<PathBuf> {
     let dot_git = work.join(".git");
-    let text = read_regular(&dot_git, GIT_FILE_CAP).ok()?;
-    let gitdir = work.join(gitdir_of(&String::from_utf8_lossy(&text))?);
-    let gitdir = gitdir.canonicalize().ok()?;
+    let text = String::from_utf8(read_regular(&dot_git, cap).ok()?).ok()?;
+    let gitdir = work.join(gitdir_of(&text)?).canonicalize().ok()?;
     let line = |name: &str| {
-        let bytes = read_regular(&gitdir.join(name), GIT_FILE_CAP).ok()?;
+        let bytes = read_regular(&gitdir.join(name), cap).ok()?;
         Some(String::from_utf8_lossy(&bytes).trim().to_owned())
     };
     let common = gitdir.join(line("commondir")?).canonicalize().ok()?;
     let backlink = gitdir.join(line("gitdir")?).canonicalize().ok()?;
     let genuine = backlink == dot_git.canonicalize().ok()?
-        && common.file_name().is_some_and(|name| name == ".git")
         && common.is_dir()
         && Some(gitdir.parent()?.to_owned()) == common.join("worktrees").canonicalize().ok();
-    genuine.then(|| common.parent().map(Path::to_owned))?
+    genuine.then_some(common)
 }
 
 /// The git root of a chat's origin `cwd`: the directory that holds `.git`,

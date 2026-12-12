@@ -700,6 +700,11 @@ fn linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
     )
     .unwrap();
     fs::write(
+        main.join(".git/worktrees/acme-task-3-x/gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(
         tree.join(".git"),
         format!(
             "gitdir: {}\n",
@@ -760,6 +765,11 @@ fn a_worktree_of_a_bare_repository_maps_to_the_common_dir_itself() {
     fs::create_dir_all(&tree).unwrap();
     fs::write(bare.join("worktrees/wt/commondir"), "../..\n").unwrap();
     fs::write(
+        bare.join("worktrees/wt/gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(
         tree.join(".git"),
         format!("gitdir: {}\n", bare.join("worktrees/wt").display()),
     )
@@ -791,4 +801,89 @@ fn an_oversized_or_non_utf8_git_file_maps_to_nothing() {
     bytes.push(0xff);
     fs::write(tree.join(".git"), bytes).unwrap();
     assert_eq!(main_repo_of(&tree), None);
+}
+
+// A forged link: a `.git` file and a fake git folder built inside a checkout
+// must not make it inherit another repository's rule.
+fn forged_checkout(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let victim = root.join("srv/victim");
+    let tree = root.join("srv/forged");
+    let fake = tree.join("fake-gitdir");
+    fs::create_dir_all(victim.join(".git/worktrees")).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(
+        fake.join("commondir"),
+        format!("{}\n", victim.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
+    (victim, tree, fake)
+}
+
+#[test]
+fn a_forged_link_without_a_backlink_maps_to_nothing() {
+    let f = fixture();
+    let (_, tree, _) = forged_checkout(&f.root);
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn a_forged_link_with_a_wrong_backlink_maps_to_nothing() {
+    let f = fixture();
+    let (victim, tree, fake) = forged_checkout(&f.root);
+    fs::write(
+        fake.join("gitdir"),
+        format!("{}\n", victim.join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn a_gitdir_outside_the_common_worktrees_folder_maps_to_nothing() {
+    let f = fixture();
+    let (_, tree, fake) = forged_checkout(&f.root);
+    // The backlink is right, but the gitdir is not `<common>/worktrees/<name>`.
+    fs::write(
+        fake.join("gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn a_worktree_made_by_git_maps_to_its_main_repository() {
+    let f = fixture();
+    let main = f.root.join("srv/real");
+    let tree = f.root.join("srv/real-wt");
+    fs::create_dir_all(&main).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "wt"],
+    );
+    assert_eq!(main_repo_of(&tree), Some(main));
 }
