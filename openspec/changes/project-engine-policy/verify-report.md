@@ -54,3 +54,93 @@ SUGGESTION
 
 ## Next
 Ready for sdd-archive of P2 (no CRITICAL). P3-P6 tasks remain open by design.
+
+---
+
+# Verify report: Project engine policy, slice P3 (tasks 3.1-3.7)
+
+Change: project-engine-policy (#658). PR #1044, branch feat/project-policy-p3 (stacked on #1042), head 2250be4e. Mode: openspec, Strict TDD. Scope: the repository file `.lzr/policy.toml`.
+
+## Verdict: PASS WITH WARNINGS (0 CRITICAL, 4 WARNING, 5 SUGGESTION)
+
+No input I could find lets the file loosen a rule, and every bad state of the file fails closed. The warnings are: control characters from the file reach the transcript (W1), the stored file state is shared per folder, so another chat's probe lifts a rule early (W2), a linked git worktree does not consult the main repository's file (W3), and the README names no version (W4).
+
+## Evidence
+- `cargo fmt --all -- --check`: clean. `cargo clippy --all-targets --locked -- -D warnings`: clean.
+- `cargo test --locked` (CARGO_INCREMENTAL=0): lib 14836 passed, 0 failed, 3 ignored; every integration target ok. The 17 new tests (6 app, 3 core, 8 runtime) pass. No `.snap.new`.
+- Tasks 3.1-3.7 are checked in tasks.md and match the code (`src/core/ai/config/repo_policy.rs`, `src/runtime/repo_policy.rs`, `Probed::policy`, `App::repo_policies`, `chat_rule`, `say_policy_problem`, `LocalOnlySource::RepoFile`).
+- `target/` removed afterwards.
+
+## Strict TDD compliance
+apply-progress.md has a "TDD Cycle Evidence" table for P3 with Test file, Layer, Safety net, RED, GREEN, Triangulation and Refactor columns. It is not the checkmark layout of the module, but every field is present and checkable.
+
+| Check | Result | Details |
+|---|---|---|
+| Evidence reported | OK | table present for 3.1-3.5; 3.6 and 3.7 are docs (n/a) |
+| Tests exist for each code task | OK | 5/5 code tasks (3.1-3.5) have test files |
+| RED confirmed | OK | all test files exist; RED is stated as compile failures (missing symbols), plausible for new files |
+| GREEN confirmed | OK | all 17 tests pass on execution |
+| Triangulation | OK | 3.1: 4 outcomes plus 9 failing shapes. 3.2: root, stop, outside git, nearest, false-goes-up. 3.3: 7 bad states plus the 4000-byte accept. 3.4: open, twice, cleared. 3.5: entry, global, none |
+| Safety net | WARNING (minor) | 3.4 and 3.5 modify existing files (`folder.rs`, `local_only.rs`) and cite "14836 lib tests green at P2 base". P2's report counted 14818 at its head, so the figure is not the P2 base's. Not a real gap, but the number is unverified |
+
+Assertion quality: no tautologies, no ghost loops. Value assertions throughout (`assert_eq!` on path and problem, exact system line, exact guidance). `a_file_only_refuses_it_never_selects_another_engine` asserts only `matches!(.., LocalOnly{..})` (a weak name for a narrow check, but it does assert the refusal). 0 CRITICAL, 0 WARNING.
+
+Layers: unit (core/config, 3 tests), integration with temp dirs (runtime, 8), app (6).
+
+## Spec compliance matrix (A repository file can only tighten, sources, selectable)
+| Requirement / scenario | Test | Result |
+|---|---|---|
+| File in the repository root, named in refusal | runtime `a_file_at_the_git_root_is_found_from_a_subfolder`; app `a_local_file_refuses_a_cloud_engine_and_names_the_file` | COMPLIANT |
+| Not above the git root | `the_search_stops_after_the_git_root` | COMPLIANT |
+| Outside git, the folder only | `outside_a_repository_only_the_chat_folder_is_read` | COMPLIANT |
+| A repository cannot loosen (entry + `false`) | `a_file_never_loosens_and_the_entry_and_the_global_switch_are_named_first` (entry wins the name, global wins the name); `no_file_or_a_false_file_changes_nothing`; `true_is_a_rule_false_and_a_missing_key_are_none` | COMPLIANT (the `false`-file case is covered in two layers, not as one scenario) |
+| Unknown key fails closed, line once, refusal names file | `a_bad_file_says_so_once_and_the_chat_is_local_only`; `a_bad_file_fails_closed_and_names_the_problem` | COMPLIANT |
+| Symlink and FIFO: nothing blocks, `not a regular file` | `a_symlinked_file_or_folder_is_not_followed`, `a_fifo_and_a_directory_do_not_block_and_fail_closed` | COMPLIANT |
+| Problems list (`cannot be read`, `larger than 4 KiB`, `not valid TOML`, `ai.local_only: expected true or false`, `unknown key`) | parse tests plus runtime tests | `cannot be read` is UNTESTED (permission denied, see S1); the rest COMPLIANT |
+| 4 KiB cap (4097 rejected, 4000 accepted) | `a_bad_file_fails_closed_and_names_the_problem` | COMPLIANT |
+| Content never sent or logged | by construction (`RepoPolicy` holds path and a problem string) | COMPLIANT (source inspection only) |
+| Once per folder set, repeated on a new set, fixed file lifts the rule | `the_line_comes_with_each_folder_set_and_a_fixed_file_clears_the_rule` | COMPLIANT (see W2 for the shared-state caveat) |
+| Rule from the probe through `judged()` | none: the app tests build `Probed` by hand | PARTIAL (see S2) |
+| Selectable / README in Spanish section: file, tighten only, deleting removes it, builds before P3 ignore it, version, #658 out of "Planificado" | README.md and README.es.md diff | COMPLIANT except the version (W4) |
+
+## Adversarial review of the named risks
+
+1. Can a repo file ever loosen a rule? No.
+   - `parse_policy` returns `Ok(false)` for `false`, a missing key and an empty file; `find` maps that to `None` and keeps walking up, so a nearer `false` never hides a farther `true` or a failed parent.
+   - In `chat_rule` (`src/app/local_only.rs`, around line 31-50) the file is the last `.or_else`, after the entry and the worktree's main-repo entry, and `local_rule(global, source)` still puts the global switch first. A `Some(RepoFile)` can only ever add a source. Under a user entry or the global switch the named source stays the entry or the switch (tested).
+   - The `Unresolved` branch comes before the file, so an unresolvable folder with entries stays local.
+2. Does every bad state fail closed?
+   - Symlinked `.lzr` or `policy.toml`: `symlink_metadata` check, `not a regular file`. Tested.
+   - FIFO and directory: `read_regular` opens with `O_NONBLOCK` and checks the handle. Tested, no hang.
+   - Over 4 KiB: reads at most cap+1 and returns `TooLarge`. Tested at 4097.
+   - Non-UTF-8: `not valid TOML`. Tested. Malformed TOML, unknown key at root and in `[ai]`, `ai` not a table, wrong type: all tested.
+   - Permission denied: on `.lzr` (`Err(_)` other than NotFound gives `cannot be read`), on `policy.toml` (the `symlink_metadata` error falls to `read_regular`, `Unreadable`). Correct by reading; not tested (S1). Running as root would read the file, which is right.
+   - Race between the probe and the read: `read_regular` opens without `O_NOFOLLOW`, so a swap to a symlink after the `symlink_metadata` check is followed. The handle check refuses a device or FIFO target. A swap to a regular file is parsed as if it were the file, which is no worse than editing it; a swap to a missing target is `Missing`, the same as deleting it. Nothing here loosens beyond what the file's owner can already do. S3 suggests `O_NOFOLLOW` for the final component.
+   - A device node named `policy.toml`: `read_regular` returns `NotRegular`. OK.
+3. Where does the search stop? `find` walks `folder.ancestors().take(WALK_LIMIT)` (64) and breaks after the directory equal to `git_root(folder)`; with no git root (`is_none_or`) it reads only the folder. `git_root` uses the same 64-level walk, and a symlinked `.git` is not a marker. So the search is bounded in both cases and stops exactly at the root, tested. In a linked worktree `.git` is a file, so the root is the worktree's own folder, not the main repository (W3).
+4. A bare file named `.lzr`: `Ok(_) => return None`, so it is silently ignored (no `.lzr/policy.toml` can exist beneath it). I judge this acceptable (there is no policy file to fail), but it is untested and not in the spec (S1).
+5. Valid `policy.toml` with `[ai]` and other keys: `unknown key: ai.<key>`, fails closed even when `local_only = false` is also present. Tested (`local_only = true` plus `extra`).
+6. Follows `/cd`, pick and resume: the file is read in the probe (`judged`) for every `Purpose`, kept in `App::repo_policies` by resolved folder, and the notice is said in `on_open_probed` and `change_folder`. A deleted or fixed file removes the entry at the next probe of that folder (tested for pick). It lifts at that probe, so the notice is not skipped for the chat that moves; see W2 for the early lift.
+7. README.md and README.es.md: same paragraph, same position, same facts (file, tighten only, order of naming, search up to the git root, read at folder set, 4 KiB, symlink not followed, fail closed with the line, builds before ignore it, `.lzr/*` plus `!.lzr/policy.toml`), and `#658` removed from "Planificado" in both. In sync. CHANGELOG [Unreleased] "Added" entry is accurate against the behavior.
+8. "Older builds ignore it": the spec's "Selectable, stated in the README" requirement says the README must state "from which version each is enforced". P1's text is already released (1.60.0), but P3's README names no version. Not nameable before the release is decided. See W4.
+
+## Issues
+
+### CRITICAL
+None.
+
+### WARNING
+- W1: Control and escape characters from an untrusted repo file reach the transcript. `RepoPolicy::notice` (`src/core/ai/config/repo_policy.rs:49-55`) cleans only the path, not `{problem}`; `parse_policy` builds `unknown key: ai.{key}` and `unknown key: {key}` (`repo_policy.rs:65-72`) from the file's own key names. A TOML quoted key may hold `\u001b[...`, a newline or a bidi override, up to 4 KiB, and `push_system_line` (`src/core/ai/chat/mod.rs:1634`) and the transcript renderer (`push_wrapped`, `transcript.rs:387`) do not strip them. A cloned repository can therefore inject terminal escapes or a fake multi-line system message into the chat. It does not loosen the rule, but it is untrusted content shown raw in a codebase that sanitizes engine text everywhere. Fix: pass the whole line (or the problem) through `clean`, and cap the key length shown. Add a test with a key holding `\u001b` and `\n`.
+- W2: The file state is shared per resolved folder and replaced by any probe, including `Purpose::Cd`, `Confirm` and `Pick` previews that the user never confirms (`src/app/folder.rs` around line 247: `repo_policies.insert` or `remove` before the purpose is dispatched). Chat A in a folder under a bad or `true` file keeps its rule only until anyone probes that same folder after the file is deleted or fixed (chat B opening or `/cd`-ing there, or A's own unconfirmed `/cd` to the same path); then A is lifted without A having set its folder, and A never gets its notice. The spec says the rule is computed at the chat's folder set and kept until its folder changes again, and "applies at the chat's next folder set or the next start". The effect is the same direction as the file's owner's own action, so it is not an escalation, but it is earlier than the spec and it is a loosening path. Tightening early is harmless. Fix options: store the rule on the chat at its own folder set (the original design), or keep the entry only for folders actually adopted.
+- W3: A chat in a linked git worktree (the task board's `<repo>-task-N-...` folders) searches only up to the worktree's own root (`inspect` makes the worktree the root, `workspace.rs:185-193`), not the main repository's, although P1 maps entries from the main repository through `Probed.main_repo`. If `.lzr/policy.toml` is committed, the worktree has it only when its commit contains it; if it is untracked, or the task branch predates it, the task chat is not local only while the main checkout is. Spec text ("up to and including the git root of the chat folder") reads as the worktree root, so this is spec-compliant, but it is inconsistent with the project-entry rule and with the intent of "the rule follows the project". Decide explicitly: either document that a worktree is judged by its own checkout, or also look in `Probed.main_repo` (tighten-only, so safe).
+- W4: README (both languages) says "builds before this version ignore the file in silence" without naming a version; the spec requires the README to state "from which version each is enforced". The release is not decided, so a number cannot be written yet. Fill it at release or reword the spec. Not blocking P3 merge; blocks the release notes.
+
+### SUGGESTION
+- S1: Add tests for the untested bad states: permission denied on `policy.toml` and on `.lzr` (assert `cannot be read`, skip when running as root), a bare file named `.lzr` (state the intended result: no rule), and a device node.
+- S2: No test shows the real probe fills `Probed::policy` (`src/runtime/folder.rs` `judged` calls `repo_policy::find`); the app tests fabricate `Probed`. A `runtime::folder` test with a temp repository holding the file would pin the wiring.
+- S3: Open the policy file with `O_NOFOLLOW` (the final component) in `read_regular` or in the policy read, so the symlink check cannot be raced. Today the race only yields a parse of the swapped file, which fails closed or equals an edit.
+- S4: Task 3.4 says "refusal and status name the file". Only the refusal guidance names the file; the status prefix stays `local only (project) · ` (P1 text). Either name the file there or fix the task wording.
+- S5: A nested git repository inside a marked project (a clone or submodule under `/w/acme/vendor/x`) stops the search at its own `.git`, so a policy in the outer repository does not apply there. This is what the spec says; consider noting it in the README, since project entries do cover it.
+
+## Next
+sdd-apply for W1 (and W2/W3 if the owner agrees), then sdd-archive of P3. No CRITICAL, so archive is not blocked by this verify, but W1 is a security hardening item I recommend fixing before merging #1044.
