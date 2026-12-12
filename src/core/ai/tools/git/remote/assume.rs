@@ -364,7 +364,10 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     let sha = run(&scratch_dir, local(fetched_sha_argv(&scratch)));
     assert_eq!(String::from_utf8(sha.stdout).unwrap().trim(), c1);
 
-    let listed = run(&scratch_dir, local(ls_remote_argv(&scratch)));
+    let listed = run(
+        &scratch_dir,
+        local(ls_remote_argv(&scratch, "main").unwrap()),
+    );
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(listed.contains("ref: refs/heads/main\tHEAD"), "{listed:?}");
 

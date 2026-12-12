@@ -644,14 +644,15 @@ pub async fn fetched_sha(
     step(ctx, read, store, vetted, false, argv).await
 }
 
-/// The branch the server calls its default.
+/// The branch the server calls its default, and the tip of `branch`.
 pub async fn ls_remote(
     ctx: &NetCtx,
     read: Read<'_>,
     store: &NetStore,
     vetted: &Vetted,
+    branch: &str,
 ) -> Result<Done, NetFault> {
-    let argv = ls_remote_argv(store.safe());
+    let argv = ls_remote_argv(store.safe(), branch).map_err(NetFault::Path)?;
     step(ctx, read, store, vetted, false, argv).await
 }
 

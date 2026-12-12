@@ -528,7 +528,7 @@ async fn fake_ssh_fetch_end_to_end() {
     );
     let sha = fx.run(&s, fetched_sha_argv(s.safe())).await;
     assert_eq!(text(&sha).trim(), fx.c1);
-    let listed = fx.run(&s, ls_remote_argv(s.safe())).await;
+    let listed = fx.run(&s, ls_remote_argv(s.safe(), "main").unwrap()).await;
     assert!(
         text(&listed).contains("ref: refs/heads/main\tHEAD"),
         "{}",
@@ -1943,7 +1943,7 @@ async fn every_step_pins_its_https_target_in_the_argv() {
     let (s, read) = (fx.store(), fx.read());
     let vetted = vet(&ctx, &read, &s, RemoteOp::Push, None).await.unwrap();
     fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
-    ls_remote(&ctx, &read, &s, &vetted).await.unwrap();
+    ls_remote(&ctx, &read, &s, &vetted, "main").await.unwrap();
     fetched_sha(&ctx, &read, &s, &vetted).await.unwrap();
     let branch = check_push_branch("feat/x", &[]).unwrap();
     let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";

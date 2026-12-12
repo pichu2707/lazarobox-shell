@@ -235,12 +235,97 @@ pub fn fetched_sha_argv(store: &SafePath) -> Vec<String> {
     join(net_base(store), &["rev-parse", "--verify", "--quiet", &rev])
 }
 
-/// The branch the server calls its default.
-pub fn ls_remote_argv(store: &SafePath) -> Vec<String> {
+/// The branch the server calls its default, and the tip of `branch`.
+pub fn ls_remote_argv(store: &SafePath, branch: &str) -> Result<Vec<String>, Refusal> {
+    check_name(branch)?;
+    let tip = format!("refs/heads/{branch}");
+    let words = [
+        "ls-remote",
+        "--symref",
+        "--end-of-options",
+        REMOTE,
+        "HEAD",
+        &tip,
+    ];
+    Ok(join(net_base(store), &words))
+}
+
+/// The sha the remote reports for `refs/heads/<branch>` in a `ls-remote`
+/// listing, when it names that one ref and a well-formed object name.
+pub fn remote_tip(listing: &str, branch: &str) -> Option<String> {
+    let name = format!("refs/heads/{branch}");
+    listing.lines().find_map(|line| {
+        let (sha, found) = line.split_once('\t')?;
+        (found == name && check_sha(sha).is_ok()).then(|| sha.to_owned())
+    })
+}
+
+/// The tips the store holds (one object name per line).
+pub fn tips_argv(store: &SafePath) -> Vec<String> {
+    let prefix = format!("{TIPS}/");
     join(
         net_base(store),
-        &["ls-remote", "--symref", "--end-of-options", REMOTE, "HEAD"],
+        &["for-each-ref", "--format=%(objectname)", &prefix],
     )
+}
+
+/// The object names of [`tips_argv`] output, each checked.
+pub fn parse_tips(listing: &str) -> Result<Vec<String>, Refusal> {
+    listing
+        .lines()
+        .map(|sha| check_sha(sha).map(|()| sha.to_owned()))
+        .collect()
+}
+
+/// The jailed export of one commit over the store tips: `pack-objects` reads
+/// the revisions on stdin ([`export_input`]) and writes the pack to stdout.
+pub fn export_argv(dir: &GitDir) -> Vec<String> {
+    join(base(dir), &["pack-objects", "--revs", "--stdout"])
+}
+
+/// What the export reads on stdin: the pinned sha, then `--not` and the tips.
+pub fn export_input(sha: &str, tips: &[String]) -> Result<Vec<u8>, Refusal> {
+    check_sha(sha)?;
+    let mut text = format!("{sha}\n");
+    if !tips.is_empty() {
+        text.push_str("--not\n");
+    }
+    for tip in tips {
+        check_sha(tip)?;
+        text.push_str(tip);
+        text.push('\n');
+    }
+    Ok(text.into_bytes())
+}
+
+/// The unjailed index of an export: strict, with the index in `idx`.
+pub fn index_pack_argv(store: &SafePath, idx: &SafePath, pack: &SafePath) -> Vec<String> {
+    let words = ["index-pack", "--strict", "-o", idx.as_str(), pack.as_str()];
+    join(net_base(store), &words)
+}
+
+/// The commit `sha` names in the store (it must print `sha` back).
+pub fn rev_parse_commit_argv(store: &SafePath, sha: &str) -> Result<Vec<String>, Refusal> {
+    check_sha(sha)?;
+    let rev = format!("{sha}^{{commit}}");
+    Ok(join(
+        net_base(store),
+        &["rev-parse", "--verify", "--quiet", &rev],
+    ))
+}
+
+/// The closure of `sha` above the store tips: exit 0 when none is missing.
+pub fn closure_argv(store: &SafePath, sha: &str, tips: &[String]) -> Result<Vec<String>, Refusal> {
+    check_sha(sha)?;
+    let mut words = vec!["rev-list", "--objects", "--quiet", sha];
+    if !tips.is_empty() {
+        words.push("--not");
+    }
+    for tip in tips {
+        check_sha(tip)?;
+        words.push(tip);
+    }
+    Ok(join(net_base(store), &words))
 }
 
 /// Pushes one commit to one branch: no `+`, no tags, no delete.
@@ -440,7 +525,7 @@ mod tests {
             get_url_argv(&s, true),
             fetch_argv(&s, "feat/x").unwrap(),
             fetched_sha_argv(&s),
-            ls_remote_argv(&s),
+            ls_remote_argv(&s, "feat/x").unwrap(),
             push_argv(&s, SHA, &branch("feat/x")).unwrap(),
         ]
     }
@@ -642,7 +727,7 @@ mod tests {
             assert!(pos(argv, "--end-of-options") < pos(argv, after), "{argv:?}");
         };
         end(&fetch_argv(&s, "feat/x").unwrap(), REMOTE);
-        end(&ls_remote_argv(&s), REMOTE);
+        end(&ls_remote_argv(&s, "feat/x").unwrap(), REMOTE);
         end(&push_argv(&s, SHA, &branch("feat/x")).unwrap(), REMOTE);
         end(&import_argv(&gd(), &s, "feat/x").unwrap(), s.as_str());
         end(&merge_argv(&gd(), SHA).unwrap(), SHA);
@@ -842,5 +927,120 @@ mod tests {
         assert_eq!(set_tip_argv(&store, "-x", SHA), Err(Refusal::Branch));
         assert_eq!(set_tip_argv(&store, "main", "zz"), Err(Refusal::Sha));
         assert_eq!(set_tip_argv(&store, "a..b", SHA), Err(Refusal::Branch));
+    }
+
+    const SHA2: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c";
+
+    #[test]
+    fn ls_remote_asks_for_head_and_the_one_branch() {
+        let s = scratch();
+        let argv = ls_remote_argv(&s, "feat/x").unwrap();
+        assert_eq!(argv[argv.len() - 2..], ["HEAD", "refs/heads/feat/x"]);
+        assert!(pos(&argv, "--end-of-options") < pos(&argv, REMOTE));
+        let other = ls_remote_argv(&s, "main").unwrap();
+        assert_eq!(other.last().unwrap(), "refs/heads/main");
+        assert_eq!(ls_remote_argv(&s, "-f"), Err(Refusal::Branch));
+        assert_eq!(ls_remote_argv(&s, "refs/heads/x"), Err(Refusal::Branch));
+    }
+
+    #[test]
+    fn remote_tip_reads_only_the_exact_branch_line() {
+        let listing = format!(
+            "ref: refs/heads/main\tHEAD\n{SHA}\tHEAD\n{SHA2}\trefs/heads/feat/x\n{SHA}\trefs/heads/feat/xy\n"
+        );
+        assert_eq!(remote_tip(&listing, "feat/x").as_deref(), Some(SHA2));
+        assert_eq!(remote_tip(&listing, "feat/xy").as_deref(), Some(SHA));
+        assert_eq!(remote_tip(&listing, "feat"), None);
+        assert_eq!(remote_tip(&listing, "main"), None);
+        let forged = "zz\trefs/heads/b\n";
+        assert_eq!(remote_tip(forged, "b"), None);
+        assert_eq!(remote_tip("", "b"), None);
+    }
+
+    #[test]
+    fn tips_are_listed_and_parsed_as_object_names_only() {
+        let argv = tips_argv(&scratch());
+        assert_eq!(
+            argv[argv.len() - 3..],
+            ["for-each-ref", "--format=%(objectname)", "refs/lbx/tip/"]
+        );
+        assert_eq!(
+            parse_tips(&format!("{SHA}\n{SHA2}\n")),
+            Ok(vec![SHA.to_owned(), SHA2.to_owned()])
+        );
+        assert_eq!(parse_tips(""), Ok(Vec::new()));
+        assert_eq!(parse_tips(&format!("{SHA}\n--all\n")), Err(Refusal::Sha));
+    }
+
+    #[test]
+    fn export_argv_packs_revs_from_stdin_to_stdout_in_the_jail_base() {
+        let argv = export_argv(&gd());
+        assert_eq!(
+            argv[argv.len() - 3..],
+            ["pack-objects", "--revs", "--stdout"]
+        );
+        assert!(pos(&argv, "--no-pager") < pos(&argv, "pack-objects"));
+        assert!(argv.iter().any(|a| a.starts_with("core.hooksPath=")));
+    }
+
+    #[test]
+    fn export_input_is_the_pinned_sha_then_not_and_the_tips() {
+        let tips = [SHA2.to_owned()];
+        assert_eq!(
+            export_input(SHA, &tips).unwrap(),
+            format!("{SHA}\n--not\n{SHA2}\n").into_bytes()
+        );
+        assert_eq!(
+            export_input(SHA, &[]).unwrap(),
+            format!("{SHA}\n").into_bytes()
+        );
+        assert_eq!(export_input("--all", &tips), Err(Refusal::Sha));
+        assert_eq!(export_input(SHA, &["-x".to_owned()]), Err(Refusal::Sha));
+    }
+
+    #[test]
+    fn index_pack_is_strict_and_writes_the_index_where_told() {
+        let store = SafePath::new(Path::new("/s/abc")).unwrap();
+        let idx = SafePath::new(Path::new("/s/abc/incoming/e-1.idx")).unwrap();
+        let pack = SafePath::new(Path::new("/s/abc/incoming/e-1.pack")).unwrap();
+        let argv = index_pack_argv(&store, &idx, &pack);
+        assert_eq!(
+            argv[argv.len() - 5..],
+            [
+                "index-pack",
+                "--strict",
+                "-o",
+                "/s/abc/incoming/e-1.idx",
+                "/s/abc/incoming/e-1.pack"
+            ]
+        );
+        assert!(argv.contains(&"--git-dir=/s/abc".to_owned()));
+    }
+
+    #[test]
+    fn the_checks_after_install_name_the_pinned_sha_and_the_tips() {
+        let store = SafePath::new(Path::new("/s/abc")).unwrap();
+        let rp = rev_parse_commit_argv(&store, SHA).unwrap();
+        assert_eq!(
+            rp[rp.len() - 4..],
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{SHA}^{{commit}}")
+            ]
+        );
+        let walk = closure_argv(&store, SHA, &[SHA2.to_owned()]).unwrap();
+        assert_eq!(
+            walk[walk.len() - 6..],
+            ["rev-list", "--objects", "--quiet", SHA, "--not", SHA2]
+        );
+        let bare = closure_argv(&store, SHA, &[]).unwrap();
+        assert_eq!(bare.last().unwrap(), SHA);
+        assert_eq!(rev_parse_commit_argv(&store, "-x"), Err(Refusal::Sha));
+        assert_eq!(
+            closure_argv(&store, SHA, &["-x".to_owned()]),
+            Err(Refusal::Sha)
+        );
     }
 }
