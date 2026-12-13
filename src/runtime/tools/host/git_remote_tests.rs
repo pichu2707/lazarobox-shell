@@ -770,6 +770,59 @@ async fn canaries_none_on_pull_post_merge_jailed_only() {
         &hooks.join("post-merge"),
         format!("#!/bin/sh\ntouch '{}/post-merge-ran'\n", r.w.proj.display()),
     );
+    // The other hook a fast-forward fires: `reference-transaction`, for the
+    // ref update, also in the jail and inside the root.
+    crate::runtime::test_script::write_executable(
+        &hooks.join("reference-transaction"),
+        format!(
+            "#!/bin/sh\ntouch '{}/.git/ref-transaction-ran'\n",
+            r.w.proj.display()
+        ),
+    );
+    // `core.hooksPath` in the repo config points at hooks that would run
+    // outside the root; the jailed argv forces `.git/hooks`.
+    let evil = base.join("evil-hooks");
+    std::fs::create_dir_all(&evil).unwrap();
+    for name in ["post-merge", "reference-transaction", "post-checkout"] {
+        crate::runtime::test_script::write_executable(
+            &evil.join(name),
+            format!("#!/bin/sh\ntouch '{}/evil-{name}'\n", marks.display()),
+        );
+    }
+    sh(
+        &r.w.proj,
+        &[
+            "config",
+            "--local",
+            "core.hooksPath",
+            evil.to_str().unwrap(),
+        ],
+    );
+    // An `includeIf` whose condition matches this repo, and aliases in
+    // `.git/config` named like the verbs the steps run.
+    let cond = base.join("cond.inc");
+    std::fs::write(
+        &cond,
+        format!("[core]\n\tsshCommand = {}\n", canary("includeif")),
+    )
+    .unwrap();
+    let gitdir = format!("{}/.git", r.w.proj.display());
+    sh(
+        &r.w.proj,
+        &[
+            "config",
+            "--local",
+            &format!("includeIf.gitdir:{gitdir}.path"),
+            cond.to_str().unwrap(),
+        ],
+    );
+    for verb in ["fetch", "merge", "ls-remote", "rev-parse", "status"] {
+        let value = format!("!{}", canary(&format!("alias-{verb}")));
+        sh(
+            &r.w.proj,
+            &["config", "--local", &format!("alias.{verb}"), &value],
+        );
+    }
     let c2 = r.advance("second");
     let out = r.pull(&yes()).await;
     assert!(!out.is_error, "{out:?}");
@@ -779,5 +832,89 @@ async fn canaries_none_on_pull_post_merge_jailed_only() {
     assert!(
         r.w.proj.join("post-merge-ran").exists(),
         "post-merge runs in the jail"
+    );
+    assert!(
+        r.w.proj.join(".git/ref-transaction-ran").exists(),
+        "reference-transaction runs in the jail"
+    );
+}
+
+// Verify W3: the branch is part of what the user read. The checkout of
+// another branch at the same commit, made while the fetch runs, must stop the
+// pull: `merge --ff-only` would move whatever branch is current.
+#[tokio::test]
+async fn branch_changed_during_the_fetch_refused() {
+    let Some(r) = remote() else { return };
+    let before = r.head();
+    let c2 = r.advance("second");
+    let proj = r.w.proj.display();
+    std::fs::write(
+        format!("{}.after", r.ssh.display()),
+        format!("git -C '{proj}' checkout -q -b other\n"),
+    )
+    .unwrap();
+    let out = r.pull(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("branch changed"), "{out:?}");
+    assert_eq!(r.head(), before, "HEAD did not move");
+    assert_eq!(
+        out_of(&r.w.proj, &["rev-parse", "other"]),
+        before,
+        "the other branch did not move"
+    );
+    assert_eq!(
+        out_of(&r.w.proj, &["rev-parse", &r.branch]),
+        before,
+        "the asked branch did not move"
+    );
+    assert_eq!(r.tip(), c2, "the fetched ref is kept");
+}
+
+/// Plants a `reference-transaction` hook that, when `refs/remotes/origin` is
+/// updated (the import), writes `hooks/planted`: the one change a jailed step
+/// can leave behind that the integrity check reports.
+fn plant_on_import(r: &Remote) {
+    let hooks = r.w.proj.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    crate::runtime::test_script::write_executable(
+        &hooks.join("reference-transaction"),
+        format!(
+            "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\nif grep -q refs/remotes/origin; then : > '{}/planted'; fi\nexit 0\n",
+            hooks.display()
+        ),
+    );
+}
+
+// Verify W7: a pull refused after the import (diverged branch) still tells
+// what the import changed in hooks and config.
+#[tokio::test]
+async fn diverged_pull_reports_what_the_import_changed() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    plant_on_import(&r);
+    r.advance("remote");
+    let out = r.pull(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("diverged"), "{out:?}");
+    assert!(
+        out.text.contains("hooks or config changed") && out.text.contains("planted"),
+        "the import's changes were dropped: {out:?}"
+    );
+}
+
+// Verify W7: the same when the branch is ahead of origin (no merge needed).
+#[tokio::test]
+async fn up_to_date_pull_keeps_the_imports_changes_in_the_result() {
+    let Some(r) = remote() else { return };
+    plant_on_import(&r);
+    r.advance("remote");
+    sh(&r.other, &["reset", "-q", "--hard", "HEAD~1"]);
+    sh(&r.other, &["push", "-q", "--force", "origin", "HEAD"]);
+    sh(&r.w.proj, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    let out = r.pull(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(
+        out.text.contains("hooks or config changed") && out.text.contains("planted"),
+        "{out:?}"
     );
 }
