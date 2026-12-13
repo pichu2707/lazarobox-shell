@@ -331,13 +331,12 @@ fn named_stores(parent: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
         .collect()
 }
 
-/// Whether `dir` was made by `open`: owned by this user, with a regular
-/// `used` file (not a link) in it.
+/// Whether `dir` was made by `open`: owned by whoever owns the parent (which
+/// `check_parent` made sure is us), with a regular `used` file (not a link).
 fn is_ours(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let me = unsafe { libc::geteuid() };
-    let owned = fs::symlink_metadata(dir).is_ok_and(|m| m.uid() == me);
+    let uid = |path: &Path| fs::symlink_metadata(path).map(|m| m.uid()).ok();
+    let owned = uid(dir).is_some() && uid(dir) == dir.parent().and_then(uid);
     owned && fs::symlink_metadata(dir.join("used")).is_ok_and(|m| m.file_type().is_file())
 }
 
