@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::RemoteOp;
 use super::url::RemoteUrl;
 use crate::core::ai::memory::redact::redact;
-use crate::core::ai::sanitize::clean;
+use crate::core::ai::sanitize::{clean, is_filler};
 use crate::core::ai::tools::label;
 
 /// The most remote text a result carries, in bytes.
@@ -38,13 +38,34 @@ pub fn exit_of(exit: Option<i32>, signal: Option<i32>) -> Option<i32> {
     exit.or(signal.map(|s| 128 + s))
 }
 
+/// `text` without the invisible fillers `clean` keeps (variation selectors,
+/// the grapheme joiner, the Hangul fillers, the braille blank...). The shared
+/// sanitizer keeps them because chat text needs U+FE0F for emoji, so only this
+/// security-relevant cleaner (notices and the questions the user approves)
+/// drops them. U+FE0E and U+FE0F stay when they directly follow one non-ASCII
+/// character: that is an emoji's presentation, and it cannot hide anything.
+fn drop_fillers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    for c in text.chars() {
+        let presentation = matches!(c, '\u{fe0e}' | '\u{fe0f}')
+            && prev.is_some_and(|p| !p.is_ascii() && !is_filler(p));
+        if is_filler(c) && !presentation {
+            continue;
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    out
+}
+
 /// A path or value from outside (a worker can influence it) as it may go into a
-/// notice: controls and bidi characters removed, secrets redacted, at most 120
-/// characters. An empty one reads `(empty)`.
+/// notice: controls, bidi characters and invisible fillers removed, secrets
+/// redacted, at most 120 characters. An empty one reads `(empty)`.
 pub fn shown(text: &str) -> String {
     const MAX: usize = 120;
     // `clean` keeps line breaks and tabs: they are written out, one line.
-    let body: String = redact(&clean(text))
+    let body: String = redact(&drop_fillers(&clean(text)))
         .text
         .chars()
         .flat_map(|c| {
@@ -480,6 +501,56 @@ mod tests {
         assert!(out.len() < 3 * 1024, "{}", out.len());
         let short = tidy_remote(nonce, "remote: all good");
         assert!(short.contains("remote: all good") && !short.contains("[truncated]"));
+    }
+
+    // #1058: invisible characters that clean keeps must not ride into a notice.
+    fn assert_stripped(range: &[char]) {
+        for &c in range {
+            let text = format!("ho{c}st");
+            assert_eq!(shown(&text), "host", "U+{:04X} survived", c as u32);
+        }
+    }
+
+    #[test]
+    fn shown_strips_variation_selectors() {
+        let bmp: Vec<char> = ('\u{fe00}'..='\u{fe0f}').collect();
+        assert_stripped(&bmp);
+        let supp: Vec<char> = ('\u{e0100}'..='\u{e01ef}').collect();
+        assert_stripped(&supp);
+    }
+
+    #[test]
+    fn shown_strips_the_mongolian_vowel_separator_and_the_grapheme_joiner() {
+        assert_stripped(&['\u{180e}', '\u{034f}']);
+    }
+
+    #[test]
+    fn shown_strips_the_hangul_fillers() {
+        assert_stripped(&['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}']);
+    }
+
+    #[test]
+    fn shown_strips_the_interlinear_annotation_marks() {
+        assert_stripped(&['\u{fff9}', '\u{fffa}', '\u{fffb}']);
+    }
+
+    #[test]
+    fn shown_strips_the_braille_blank() {
+        assert_stripped(&['\u{2800}']);
+    }
+
+    // The one legitimate use: U+FE0F after an emoji picks its presentation.
+    #[test]
+    fn shown_keeps_the_presentation_selector_of_an_emoji() {
+        assert_eq!(shown("\u{2764}\u{fe0f}"), "\u{2764}\u{fe0f}");
+        assert_eq!(shown("ok \u{1f44d}\u{fe0f}"), "ok \u{1f44d}\u{fe0f}");
+        assert_eq!(shown("\u{1f600}"), "\u{1f600}");
+        // After ASCII, or stacked, it hides something: it goes.
+        assert_eq!(shown("a\u{fe0f}"), "a");
+        assert_eq!(
+            shown("\u{2764}\u{fe0f}\u{fe0f}\u{e0100}"),
+            "\u{2764}\u{fe0f}"
+        );
     }
 
     // Review: a changed host key is a warning, not a retry.

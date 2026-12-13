@@ -193,7 +193,7 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 - [x] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS). (S2c: `core.deltaBaseCacheLimit=32m` and the thread bound for `index-pack`; the per-process and macOS limits are a documented residual risk in both READMEs, not a fix.)
 - [x] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts). (S2c: a store is a real folder, owned by us, with a regular `used` file; `open` writes `used` first.)
 - [x] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent). (S2c: `NetStore::evicted_note`, shown in the question.)
-- [ ] 3.27 Decide, with the owner, whether `notice::shown` (through `sanitize::clean`/`is_format`, shared code, not changed here) must also strip: variation selectors U+FE00-FE0F and U+E0100-E01EF, U+180E, U+034F, the Hangul fillers, U+FFF9-FFFB and U+2800.
+- [x] 3.27 Decide, with the owner, whether `notice::shown` (through `sanitize::clean`/`is_format`, shared code, not changed here) must also strip: variation selectors U+FE00-FE0F and U+E0100-E01EF, U+180E, U+034F, the Hangul fillers, U+FFF9-FFFB and U+2800. (Done in #1058: narrow choice, `notice::shown` drops the fillers; the shared sanitizer is unchanged, to keep emoji in chat.)
 
 ## S3: Pull (PR 4)
 
