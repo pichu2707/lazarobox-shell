@@ -354,8 +354,8 @@ pub async fn spawn_core(run: Run) -> io::Result<Done> {
 /// so ssh and git cannot open `/dev/tty` and take the screen; the session
 /// leader is also the group leader, so the group kill works) and no file it
 /// writes may pass `fsize` bytes (a hostile pack cannot fill the disk).
-pub async fn spawn_net(run: Run, fsize: u64) -> io::Result<Done> {
-    spawn_with(run, None, Some(fsize)).await
+pub async fn spawn_net(run: Run, fsize: u64, data: Option<u64>) -> io::Result<Done> {
+    spawn_with(run, None, Some((fsize, data))).await
 }
 
 /// [`spawn_core`], handing the program `status` as descriptor [`STATUS_FD`]
@@ -363,7 +363,7 @@ pub async fn spawn_net(run: Run, fsize: u64) -> io::Result<Done> {
 async fn spawn_with(
     run: Run,
     status: Option<io::PipeWriter>,
-    fsize: Option<u64>,
+    caps: Option<(u64, Option<u64>)>,
 ) -> io::Result<Done> {
     let started = Instant::now();
     let (reader, writer) = io::pipe()?;
@@ -377,11 +377,11 @@ async fn spawn_with(
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .kill_on_drop(true);
-    match fsize {
+    match caps {
         None => {
             command.process_group(0);
         }
-        Some(limit) => new_session_with_cap(&mut command, limit),
+        Some((fsize, data)) => new_session_with_cap(&mut command, fsize, data),
     }
     if let Some(status) = &status {
         command.env(STATUS_FD_VAR, STATUS_FD.to_string());
@@ -437,19 +437,31 @@ async fn spawn_with(
     })
 }
 
-/// `setsid` and an `RLIMIT_FSIZE` of `limit` bytes in the child, before exec.
-fn new_session_with_cap(command: &mut Command, limit: u64) {
-    let cap = libc::rlimit {
-        rlim_cur: limit as libc::rlim_t,
-        rlim_max: limit as libc::rlim_t,
+/// `setsid`, an `RLIMIT_FSIZE` of `limit` bytes and, on Linux, an
+/// `RLIMIT_DATA` of `data` bytes in the child, before exec. `RLIMIT_DATA`
+/// counts the heap and private writable mappings and not the read-only
+/// mappings of packs; macOS does not enforce it, so it is not set there.
+fn new_session_with_cap(command: &mut Command, limit: u64, data: Option<u64>) {
+    let cap = |bytes: u64| libc::rlimit {
+        rlim_cur: bytes as libc::rlim_t,
+        rlim_max: bytes as libc::rlim_t,
     };
+    let (fsize, data) = (cap(limit), data.map(cap));
     // SAFETY: the closure only calls `setsid` and `setrlimit`, which are
-    // async-signal-safe, and reads `cap`, which is plain data.
+    // async-signal-safe, and reads plain data.
     unsafe {
         command.pre_exec(move || {
-            if libc::setsid() == -1 || libc::setrlimit(libc::RLIMIT_FSIZE, &cap) == -1 {
+            if libc::setsid() == -1 || libc::setrlimit(libc::RLIMIT_FSIZE, &fsize) == -1 {
                 return Err(io::Error::last_os_error());
             }
+            #[cfg(target_os = "linux")]
+            if let Some(data) = &data
+                && libc::setrlimit(libc::RLIMIT_DATA, data) == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &data;
             Ok(())
         });
     }
@@ -581,6 +593,128 @@ pub async fn spawn_capped(run: Run, stdout_cap: usize) -> io::Result<Split> {
             cancelled: false,
         },
         stdout: out.kept,
+        stderr: err.kept,
+        over: out.over,
+    })
+}
+
+/// What [`spawn_streaming`] saw: how the program ended, its first
+/// [`STDERR_CAP`] bytes of stderr, and whether stdout went past the cap.
+#[derive(Debug)]
+pub struct Streamed {
+    pub ended: Ended,
+    pub stderr: Vec<u8>,
+    pub over: bool,
+}
+
+/// The bytes of stdout handed to a sink, up to a cap.
+struct Capped<F> {
+    sink: F,
+    left: u64,
+    over: bool,
+}
+
+impl<F: FnMut(&[u8]) -> io::Result<()>> Capped<F> {
+    /// Hands the sink what fits under the cap; the rest sets `over`.
+    fn push(&mut self, chunk: &[u8]) -> io::Result<()> {
+        let take = usize::try_from(self.left).map_or(chunk.len(), |left| left.min(chunk.len()));
+        if take > 0 {
+            (self.sink)(&chunk[..take])?;
+            self.left -= take as u64;
+        }
+        self.over |= take < chunk.len();
+        Ok(())
+    }
+}
+
+/// Starts `run` for the jailed export of remote git (#973): `stdin` is fed to
+/// the program, its stdout goes to `sink` in chunks (at most `cap` bytes in
+/// all: past that the group is killed and `over` is set), and its stderr is
+/// kept apart (its first [`STDERR_CAP`] bytes). A sink error kills the group
+/// and is returned. Dropping the future kills the whole process group.
+pub async fn spawn_streaming(
+    run: Run,
+    stdin: Vec<u8>,
+    cap: u64,
+    sink: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<Streamed> {
+    let ((out_r, out_w), (err_r, err_w)) = (io::pipe()?, io::pipe()?);
+    let mut command = Command::new(&run.program);
+    command
+        .args(&run.argv)
+        .current_dir(&run.cwd)
+        .env_clear()
+        .envs(run.env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::piped())
+        .stdout(out_w)
+        .stderr(err_w)
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = spawn(&mut command).await?;
+    // The command holds the write ends: until it is gone the pipes never end.
+    drop(command);
+    // Its own task: a program that reads late must not hold the reads below.
+    // The write ends with the program (a broken pipe) or when it is done.
+    if let Some(mut pipe) = child.stdin.take() {
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut stdin.as_slice(), &mut pipe).await;
+        });
+    }
+    let pid = child.id().and_then(|id| libc::pid_t::try_from(id).ok());
+    let Some(mut group) = pid.and_then(GroupKill::new) else {
+        return Err(io::Error::other("could not own the process group"));
+    };
+    let pid = pid.expect("a group exists only for a known pid");
+    let receiver = |fd: io::PipeReader| Receiver::from_file(File::from(OwnedFd::from(fd)));
+    let (mut out_pipe, mut err_pipe) = (receiver(out_r)?, receiver(err_r)?);
+    let mut out = Capped {
+        sink,
+        left: cap,
+        over: false,
+    };
+    let (mut err, mut chunk, mut out_open) = (Lane::new(STDERR_CAP), vec![0u8; CHUNK], true);
+    let exit = wait_exit_unreaped(pid);
+    let deadline = tokio::time::sleep(run.timeout);
+    tokio::pin!(exit, deadline);
+    let mut timed_out = false;
+    while (out_open || err.open) && !out.over {
+        tokio::select! {
+            read = out_pipe.read(&mut chunk), if out_open => match read {
+                Ok(n) if n > 0 => out.push(&chunk[..n])?,
+                _ => out_open = false,
+            },
+            read = err_pipe.read(&mut err.chunk), if err.open => err.feed(read),
+            _ = &mut exit => break,
+            _ = &mut deadline => {
+                timed_out = true;
+                break;
+            }
+        }
+    }
+    let status = bounded(group.kill_and_reap(&mut child), REAP).await?;
+    // What was written last is still in the pipes: read it, for at most DRAIN.
+    let rest = async {
+        while (out_open && !out.over) || err.open {
+            tokio::select! {
+                read = out_pipe.read(&mut chunk), if out_open && !out.over => match read {
+                    Ok(n) if n > 0 => out.push(&chunk[..n])?,
+                    _ => out_open = false,
+                },
+                read = err_pipe.read(&mut err.chunk), if err.open => err.feed(read),
+            }
+        }
+        io::Result::Ok(())
+    };
+    if let Ok(done) = tokio::time::timeout(DRAIN, rest).await {
+        done?;
+    }
+    Ok(Streamed {
+        ended: Ended {
+            exit: status.code(),
+            signal: status.signal(),
+            timed_out,
+            cancelled: false,
+        },
         stderr: err.kept,
         over: out.over,
     })

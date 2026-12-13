@@ -38,9 +38,13 @@ impl Resolver for SystemResolver {
 
 /// [`Resolver::is_own`] on a socket that was bound already. A socket that
 /// cannot be made says nothing, so the address counts as own (fail closed);
-/// no route to it means it is not ours.
+/// no route to it means it is not ours. A family this machine does not have
+/// (`EAFNOSUPPORT`, IPv6 switched off) means the address is not ours either.
 fn own_via(ip: Ip, bound: io::Result<UdpSocket>) -> bool {
-    let Ok(socket) = bound else { return true };
+    let socket = match bound {
+        Ok(socket) => socket,
+        Err(e) => return e.raw_os_error() != Some(libc::EAFNOSUPPORT),
+    };
     socket
         .connect((ip, 9))
         .and_then(|()| socket.local_addr())
@@ -192,6 +196,39 @@ mod tests {
         assert!(own_via(ip("203.0.113.7"), broken));
         let socket = UdpSocket::bind("127.0.0.1:0");
         assert!(!own_via(ip("203.0.113.7"), socket));
+    }
+
+    // S1h: a machine with IPv6 off cannot make a v6 socket (EAFNOSUPPORT):
+    // that says the v6 address is not its own. Any other failure stays closed.
+    #[test]
+    fn is_own_treats_eafnosupport_as_not_own_and_every_other_error_as_own() {
+        let v6 = ip("2001:db8::7");
+        let no_family = || Err(io::Error::from_raw_os_error(libc::EAFNOSUPPORT));
+        assert!(!own_via(v6, no_family()));
+        for errno in [libc::EMFILE, libc::EACCES, libc::ENOBUFS] {
+            let other = Err(io::Error::from_raw_os_error(errno));
+            assert!(own_via(v6, other), "errno {errno}");
+        }
+    }
+
+    // S1h (design 11.7): real Teredo (2001:0::/32) addresses. The server sits
+    // in segments 2-3 and the client, with every bit flipped, in 6-7.
+    #[test]
+    fn teredo_with_a_local_server_or_a_local_client_is_local() {
+        for text in [
+            // public server 8.8.8.8, client ffff:ffff flipped = 255.255.255.255
+            "2001:0:808:808::",
+            // server 127.0.0.1, client flipped f7ff:fffe = 8.0.0.1 (public)
+            "2001:0:7f00:1:0:0:f7ff:fffe",
+            // server 10.0.0.1, public client 8.8.8.8 flipped = f7f7:f7f7
+            "2001:0:a00:1::f7f7:f7f7",
+            // public server, client flipped 3f57:fffe = 192.168.0.1 (private)
+            "2001:0:808:808::3f57:fffe",
+        ] {
+            assert!(is_local(ip(text)), "{text}");
+        }
+        // public server 8.8.8.8 and public client 8.8.4.4 (flipped f7f7:fbfb)
+        assert!(!is_local(ip("2001:0:808:808::f7f7:fbfb")));
     }
 
     #[test]

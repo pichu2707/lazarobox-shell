@@ -102,35 +102,53 @@ Split note: the isolation alone is over ~400 changed lines once the removals cou
 
 ## S1f: Object-store isolation, fetch side (stacked on S1e; design 11.2-11.4, 11.6)
 
-- [ ] 10.1 RED `net/tests.rs`: `store_has_no_alternates_and_refuses_one`, `store_config_rewritten_each_op`, `store_same_path_per_repo_and_url_new_for_new_url`, `store_parent_link_foreign_or_0755_refused`, `store_busy_lock_notice`, `sweep_stores_30_days_unlocked_max_8`, `fetch_negotiates_with_store_tips_second_fetch_incremental` (A21), `jailed_import_reads_store_ro_incremental` (A22), `unjailed_step_never_opens_a_path_outside_store` (the real repo's `objects` is mode 000 during the network step; fetch still succeeds).
-- [ ] 10.2 RED jail: `no_jail_grant_reaches_the_store_root` (every spec kind; import lists it as `ro` only).
-- [ ] 10.3 GREEN `src/runtime/tools/git/net/store.rs` (new): `NetStore::open` (key, create or reuse, `check_parent`, `vet_files`, flock, `config` temp+rename, empty `hooks`, `used` touch, alternates refusal), `sweep_stores`, `set_tip`, and `repack` past 50 packs.
-- [ ] 10.4 GREEN `remote/mod.rs`: `scratch_files` -> `store_files` (no alternates, no haves).
-- [ ] 10.5 GREEN `net.rs`: steps run in the store; `import` gets `Dirs.ro = [store]`; `fetch` sets `refs/lbx/tip/<b>` after `fetched_sha`.
-- [ ] 10.6 REMOVE: `identity_of`, `walk_objects`, `gone`, `Stat`, `Identity`, `inodes`, `verify`, `verify_since`, `walk`, `Vetted.window`, `OBJECTS_WALK_MAX`, `NetFault::{ChainedAlternates, SymlinkedObjects, ObjectsOutside, ObjectsChanged}`, `NetFailure::ObjectsTooMany`, the pid-based `sweep_stale`, and their tests: `refuses_chained_alternates_notice`, `refuses_symlinked_objects`, `refuses_objects_outside_common`, `walk_past_the_cap_*`, the root-safe 000 walk test, `objects_changed_after_vet_is_refused_and_push_walks_again` (closes the debt of its vacuous `info` half), and `scratch_removed_on_drop`. A4 is rewritten for the store.
-- [ ] 10.7 design.md section 3 and 10, README draft notes: the chained-alternates refusal is gone.
+- [x] 10.1 RED `net/tests.rs`: `store_has_no_alternates_and_refuses_one`, `store_config_rewritten_each_op`, `store_same_path_per_repo_and_url_new_for_new_url`, `store_parent_link_foreign_or_0755_refused`, `store_busy_lock_notice`, `sweep_stores_30_days_unlocked_max_8`, `fetch_negotiates_with_store_tips_second_fetch_incremental` (A21), `jailed_import_reads_store_ro_incremental` (A22), `unjailed_step_never_opens_a_path_outside_store` (the real repo's `objects` is mode 000 during the network step; fetch still succeeds).
+- [x] 10.2 RED jail: `no_jail_grant_reaches_the_store_root` (every spec kind; import lists it as `ro` only).
+- [x] 10.3 GREEN `src/runtime/tools/git/net/store.rs` (new): `NetStore::open` (key, create or reuse, `check_parent`, `vet_files`, flock, `config` temp+rename, empty `hooks`, `used` touch, alternates refusal), `sweep_stores`, `set_tip`, and `repack` past 50 packs.
+- [x] 10.4 GREEN `remote/mod.rs`: `scratch_files` -> `store_files` (no alternates, no haves).
+- [x] 10.5 GREEN `net.rs`: steps run in the store; `import` gets `Dirs.ro = [store]`; `fetch` sets `refs/lbx/tip/<b>` after `fetched_sha`.
+- [x] 10.6 REMOVE: `identity_of`, `walk_objects`, `gone`, `Stat`, `Identity`, `inodes`, `verify`, `verify_since`, `walk`, `Vetted.window`, `OBJECTS_WALK_MAX`, `NetFault::{ChainedAlternates, SymlinkedObjects, ObjectsOutside, ObjectsChanged}`, `NetFailure::ObjectsTooMany`, the pid-based `sweep_stale`, and their tests: `refuses_chained_alternates_notice`, `refuses_symlinked_objects`, `refuses_objects_outside_common`, `walk_past_the_cap_*`, the root-safe 000 walk test, `objects_changed_after_vet_is_refused_and_push_walks_again` (closes the debt of its vacuous `info` half), and `scratch_removed_on_drop`. A4 is rewritten for the store.
+- [x] 10.7 design.md section 3 and 10, README draft notes: the chained-alternates refusal is gone. (Section 3 carries a superseded note; there is no README text yet, S2 writes it without the refusal. "S1f notes" at the end of design.md.)
+
+S1f done (strict TDD; see `apply-progress.md`). Deviations: `NetStore::open` takes `(parent, writable, common, sha256, url, push_url)`; `set_tip` and `repack` are free functions in `net.rs`; the `real_store_planted_during_the_network_step_has_no_effect` test (fetch and push of what the store holds) is pulled forward from 11.2; A18-A20 are real-git tests in `remote/assume.rs`, written here and passing.
 
 ## S1g: Object-store isolation, push side (stacked on S1f; design 11.4-11.5)
 
-- [ ] 11.1 RED runner: `jailed_stdin_bytes_reach_the_program`, `jailed_stdout_to_file_capped_kills_group`, `stdout_file_created_excl_nofollow_0600`.
-- [ ] 11.2 RED `net/tests.rs` (fake jail = script that writes a chosen pack to stdout): `export_over_cap_removed_notice`, `export_corrupt_object_refused` (A19), `export_missing_parent_refused`, `export_of_other_commit_refused`, `push_sends_only_new_objects` (A18, A20), `push_fills_store_tip_from_ls_remote_when_missing`, `tip_missing_in_real_repo_fetch_first_notice`, `planted_alternates_fifo_and_pack_link_during_step_no_effect` (spec "Real object store planted during the network step"), `secret_blob_of_second_repo_never_reaches_remote`.
-- [ ] 11.3 GREEN runner/jail: stdin bytes and stdout-to-file with a cap for `jailed()`.
-- [ ] 11.4 GREEN `net.rs`: `export` (jailed `pack-objects --revs --stdout`), `install_export` (cap, `index-pack --strict -o`, rename `.pack` then `.idx`, `rev-parse --verify H^{commit}`, `rev-list --objects --quiet H --not <tips>`), `ls_remote_argv` gains `refs/heads/<b>`, push sets the tip after success; `NetFailure::{ExportTooBig, ExportBroken}` with notices.
+- [x] 11.1 RED runner: `jailed_stdin_bytes_reach_the_program`, `jailed_stdout_to_file_capped_kills_group`, `stdout_file_created_excl_nofollow_0600`.
+- [x] 11.2 RED `net/tests.rs` (fake jail = script that writes a chosen pack to stdout): `export_over_cap_removed_notice`, `export_corrupt_object_refused` (A19), `export_missing_parent_refused`, `export_of_other_commit_refused`, `push_sends_only_new_objects` (A18, A20), `push_fills_store_tip_from_ls_remote_when_missing`, `tip_missing_in_real_repo_fetch_first_notice`, `planted_alternates_fifo_and_pack_link_during_step_no_effect` (spec "Real object store planted during the network step"), `secret_blob_of_second_repo_never_reaches_remote`.
+- [x] 11.3 GREEN runner/jail: stdin bytes and stdout-to-file with a cap for `jailed()`.
+- [x] 11.4 GREEN `net.rs`: `export` (jailed `pack-objects --revs --stdout`), `install_export` (cap, `index-pack --strict -o`, rename `.pack` then `.idx`, `rev-parse --verify H^{commit}`, `rev-list --objects --quiet H --not <tips>`), `ls_remote_argv` gains `refs/heads/<b>`, push sets the tip after success; `NetFailure::{ExportTooBig, ExportBroken}` with notices.
+
+S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in the runner as `spawn_streaming(run, stdin, cap, sink)` (stdout goes to a sink closure, so the runner writes no file and the audit needs no write name there); `jailed()` is now a thin wrapper over `jailed_with(.., start)`, and the export is the other caller. The file is made by `create_private` and `NetStore::new_export` in `net/store.rs` (`Incoming` removes `.pack`, `.idx` and the `.rev` that index-pack also writes), and `open` sweeps `incoming/` under the lock. `ensure_tip` is the "fill the tip from ls-remote" step; `ls_remote` and `ls_remote_argv` take the branch. `push` sets the tip itself after a porcelain `Pushed` or `UpToDate`, and a tip that cannot be kept is `NetFault::TipNotKept` (the push went out). The third failure `NetFailure::ExportNeedsFetch` is the "run git_fetch first" notice (a store tip the real repo lacks). The export runs with `LC_ALL=C`, because that notice is chosen by one sign in its stderr.
 
 ## S1h: Small agreed items (stacked on S1g; design 11.7)
 
-- [ ] 12.1 `passwd_home` with `getpwuid_r` (ERANGE retry, 64 KiB max) and the audit allowlist (was 8.4a).
-- [ ] 12.2 ssh `Include` fails closed: past the caps, unreadable or non-UTF-8, unexpandable glob or token; relative against `~/.ssh` or `/etc/ssh`; `~` = passwd home, also in `files_named_by` (was 8.4d).
-- [ ] 12.3 Git relative `include.path` against the including file's directory (was 8.5a).
-- [ ] 12.4 `-F`: stop listing `/etc/ssh/ssh_config`; the `ssh_config: None` notice says the user's Host blocks are not used (was 8.5b).
-- [ ] 12.5 Proxy: refuse `remote.lbx.proxy`; step argv `-c http.proxy= -c http.<url>.proxy=`; scoped `http.<url>.curloptResolve`.
-- [ ] 12.6 DNS: a 10 s lookup budget apart from `NET_TIMEOUT`; at most 4 lookups in flight (atomic); `LookupTimeout(host)`, `Unreachable(host)`.
-- [ ] 12.7 `is_own`: `EAFNOSUPPORT` = not own; other errors fail closed.
-- [ ] 12.8 Test debts:
-  - The Match-block test (`vet_refuses_a_match_block_that_only_fires_for_the_pinned_address`) and the other `SKIP: no /usr/bin/ssh` tests become `#[ignore = "needs /usr/bin/ssh"]`, and a CI job runs them with `--ignored` on a runner with ssh. No silent pass.
+- [x] 12.1 `passwd_home` with `getpwuid_r` (ERANGE retry, 64 KiB max) and the audit allowlist (was 8.4a).
+- [x] 12.2 ssh `Include` fails closed: past the caps, unreadable or non-UTF-8, unexpandable glob or token; relative against `~/.ssh` or `/etc/ssh`; `~` = passwd home, also in `files_named_by` (was 8.4d).
+- [x] 12.3 Git relative `include.path` against the including file's directory (was 8.5a).
+- [x] 12.4 `-F`: stop listing `/etc/ssh/ssh_config`; the `ssh_config: None` notice says the user's Host blocks are not used (was 8.5b).
+- [x] 12.5 Proxy: refuse `remote.lbx.proxy`; step argv `-c http.proxy= -c http.<url>.proxy=`; scoped `http.<url>.curloptResolve`.
+- [x] 12.6 DNS: a 10 s lookup budget apart from `NET_TIMEOUT`; at most 4 lookups in flight (atomic); `LookupTimeout(host)`, `Unreachable(host)`.
+- [x] 12.7 `is_own`: `EAFNOSUPPORT` = not own; other errors fail closed.
+- [x] 12.8 Test debts:
+  - The Match-block test (`vet_refuses_a_match_block_that_only_fires_for_the_pinned_address`) and the other `SKIP: no /usr/bin/ssh` tests go through `s1h::real_ssh()`: a missing ssh still skips off CI, but fails the run when `CI` is set. No silent pass in CI, and no extra CI job or `#[ignore]` (chosen over the earlier plan: local runs keep the coverage).
   - Real Teredo cases (`2001:0::/32` with a private server or an inverted private client, and a public one accepted).
-  - `is_own_asked_only_for_the_pinned_address` (a recording resolver).
+  - `is_own_is_asked_only_for_the_pinned_address` (a recording resolver).
+  - Not done, by design: the objects identity test (`identity_of`) only concerns code that S1f deletes.
   - Tests for every 12.x item, as in the spec "Config, proxy and resolver checks fail closed".
+
+## S1i: Judgment day round 4 fixes (stacked on S1h; design "S1i notes")
+
+- [x] 13.1 Tip ref `refs/lbx/tip/<sha256(branch)>` (no file/folder conflict); D15 updated.
+- [x] 13.2 Memory of the unjailed steps: `index-pack --max-input-size`, `RLIMIT_DATA` (Linux only; measured), a hostile-pack test.
+- [x] 13.3 Store growth: `STORES_MAX` eviction of the oldest unlocked stores, `store_max` per store with repack then refusal.
+- [x] 13.4 A skipped import, `jail_spec` or D18 test fails in CI.
+- [x] 13.5 `check_origins` and the `PATH` filter resolve with `nearest_real` and fail closed; `~/..` refused.
+- [x] 13.6 `install_export` removes a half-installed pack (drop guard).
+- [x] 13.7 `origins_ok` home from the step's `HOME`; empty `XDG_CONFIG_HOME` is unset.
+- [x] 13.8 Audit allowlists per file.
+- [x] 13.9 Open/sweep race: dev/ino check after the lock.
+- [x] 13.10 Quotes refused in an ssh `Include` word.
 
 ## GATE: Security review (blocks S2)
 
@@ -154,6 +172,23 @@ Split note: the isolation alone is over ~400 changed lines once the removals cou
 - [ ] 3.11 The approval question renders the full URL (scheme and user), and flags "origin URL changed since you last approved it".
 - [ ] 3.12 Every `git config --local` read runs with `--no-includes`, a pinned file and a cleared env.
 - [ ] 3.13 `NetCtx` setup: `passwd_home()`, the ssh config path (`~/.ssh/config` of the passwd home, when it exists), `check_git_version`, `ssh_known_hosts_command`; run `origins_ok` and `check_resolved_host` before each net step.
+
+### S2 must (deferred from judgment day round 4)
+
+- [ ] 3.14 Repack ordering: run `repack` at the point where it cannot drop what an import or an export is reading (judge A #3).
+- [ ] 3.15 The dbus abstract socket address (`unix:abstract=`) is judged like a path (or refused).
+- [ ] 3.16 Distinct notices for a step timeout and an IO failure (today both read as "failed").
+- [ ] 3.17 `lacks_a_tip` matches the sha the export names, not only the generic phrases.
+- [ ] 3.18 Argv growth for tips: with many tips the `--not` list goes on stdin, not argv (`closure_argv`).
+- [ ] 3.19 Per-repo gates for the DNS lookups (today one process-wide gate).
+- [ ] 3.20 A notice when a `HostKeyAlias` in the user's ssh config applies.
+- [ ] 3.21 The producer of `notice::NO_SSH_CONFIG` (shown when `ssh_config` is `None`).
+- [ ] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
+- [ ] 3.23 Memory under `RLIMIT_DATA` for `repack` and `pack-objects` on big repos: measure it, and consider `pack.windowMemory`, `pack.threads` and `core.bigFileThreshold` in `net_base`.
+- [ ] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS).
+- [ ] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts).
+- [ ] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent).
+- [ ] 3.27 Decide, with the owner, whether `notice::shown` (through `sanitize::clean`/`is_format`, shared code, not changed here) must also strip: variation selectors U+FE00-FE0F and U+E0100-E01EF, U+180E, U+034F, the Hangul fillers, U+FFF9-FFFB and U+2800.
 
 ## S3: Pull (PR 4)
 

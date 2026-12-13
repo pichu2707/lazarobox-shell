@@ -1,48 +1,70 @@
 //! The network step of remote git (#973): the only git that runs outside the
-//! jail. It runs against a scratch bare repo that lazarobox writes byte by
-//! byte, never in the user's repo, with an environment rebuilt from an
-//! allowlist (`remote::env`) and the forced `-c` settings of `remote`.
-//! Everything that touches the user's repo (the import of the fetched
-//! objects) goes through the jail like any git call.
+//! jail. It runs only in the store (`store`), a bare repo that lazarobox
+//! writes byte by byte and no worker can reach, never in the user's repo, with
+//! an environment rebuilt from an allowlist (`remote::env`) and the forced
+//! `-c` settings of `remote`. Everything that touches the user's repo (the
+//! import of the fetched objects) goes through the jail like any git call.
 
 pub mod guard;
+pub mod store;
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write as _};
 use std::ops::Deref;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
-use super::{Ctx, Dirs, Fault, Ran, Repo, jailed};
+use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
 use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
-use crate::core::ai::tools::git::remote::notice::{NetFailure, classify};
+use crate::core::ai::tools::git::remote::notice::{
+    NetFailure, PushResult, classify, exit_of, hit_fsize, parse_push_porcelain, shown,
+};
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
 use crate::core::ai::tools::git::remote::{
-    OriginError, PushBranch, Refusal, RemoteOp, SafePath, check_origins, fetch_argv,
-    fetched_sha_argv, get_url_argv, import_argv, ls_remote_argv, origins_argv, proxy_argv,
-    push_argv, scratch_files,
+    OriginError, PushBranch, REMOTE, Refusal, RemoteOp, SafePath, check_origins_at, check_sha,
+    closure_argv, export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv,
+    import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips, proxy_argv, push_argv,
+    remote_proxy_argv, remote_tip, repack_argv, rev_parse_commit_argv, set_tip_argv, tips_argv,
 };
-use crate::runtime::tools::runner::{Done, Run, spawn_net};
-use crate::runtime::tools::scratch::Scratch;
+use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
-    check_parent, check_ssh_g, files_named_by, git_config_files, git_version, passwd_home,
-    ssh_config_files, vet_files,
+    check_ssh_g, files_named_by, git_config_files, git_version, passwd_home, ssh_config_files,
+    vet_files,
+};
+pub use store::{
+    Incoming, NetStore, STORES_MAX, create_private, evict_stores, store_parent, sweep_stores,
 };
 
 type Read<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
 
-/// Stale scratch folders removed per sweep, and how old a live pid's is.
-const SWEEP_MAX: usize = 64;
-const STALE_AFTER: Duration = Duration::from_secs(24 * 3600);
-/// The folders a bare repo needs, empty (no hook can be in `hooks`).
-const EMPTY_DIRS: [&str; 4] = ["hooks", "refs/heads", "refs/lbx", "objects/pack"];
+/// The data memory one network step may use (`RLIMIT_DATA`, per process): the
+/// heap and private writable mappings, thread stacks included. Git maps packs
+/// read-only, which it does not count (`RLIMIT_AS` would, and would break a
+/// normal fetch of a big repo). It bounds the one thing a hostile pack does: an
+/// object that claims a size git then allocates for whole (a commit, a tree or
+/// a delta; a blob past `core.bigFileThreshold` is streamed). Measured: a
+/// fetch's `index-pack --strict` of a 24 MB pack (4,600 commits) runs at 256
+/// MiB on a 32-core machine (the floor is about 8 MiB of stack per thread plus
+/// the object table); 4 GiB leaves room for a history of millions of commits.
+/// Only Linux enforces it (since 4.7); macOS ignores `RLIMIT_DATA`, so there it
+/// is not promised.
+pub const DATA_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The most bytes one store may hold. Past it a step first packs the store,
+/// and is refused if it is still over (`NetFault::StoreTooBig`). With at most
+/// `STORES_MAX` stores the worst case is 16 x 1 GiB = 16 GiB; a repo whose
+/// history needs more is refused with a notice, not left to fill the disk.
+/// It may not pass `fsize` (1 GiB): a repack writes one pack, which that cap
+/// bounds, so a larger store would die by SIGXFSZ when it is packed.
+pub const STORE_MAX: u64 = 1024 * 1024 * 1024;
+
+/// Packs past which the store is packed together.
+const REPACK_AFTER: usize = 50;
 
 /// What the network step needs. Every path is canonical. It is the input of
 /// [`NetCtx::new`], which checks it.
@@ -52,15 +74,22 @@ pub struct NetSetup {
     pub ssh: PathBuf,
     /// Whether `ssh -V` said OpenSSH 8.5 or later ([`ssh_known_hosts_command`]).
     pub known_hosts_command: bool,
-    /// The vetted ssh config file (`-F`); `None` reads `/dev/null`.
+    /// The vetted ssh config file (`-F`); `None` reads `/dev/null`, and the
+    /// user is told so (`notice::NO_SSH_CONFIG`). The system config is never read.
     pub ssh_config: Option<PathBuf>,
-    /// Where each scratch repo is made (private, outside any worker grant).
-    pub scratch_parent: PathBuf,
+    /// Where the stores live (private, outside any worker grant).
+    pub store_parent: PathBuf,
     pub timeout: Duration,
     /// `RLIMIT_FSIZE` of the step, in bytes.
     pub fsize: u64,
+    /// `RLIMIT_DATA` of the step, in bytes ([`DATA_LIMIT`] is the value to
+    /// use). Linux only: other systems do not enforce it.
+    pub data_limit: u64,
+    /// The most bytes one store may hold, after packing it ([`STORE_MAX`] is
+    /// the value to use).
+    pub store_max: u64,
     /// Every place a worker can write, as the jail grants them (the root, the
-    /// git dirs, the caches and the run's temp dir). The scratch parent is NOT
+    /// git dirs, the caches and the run's temp dir). The store parent is NOT
     /// one of them: no worker rule reaches it, so its config needs no
     /// exemption. No config file, `PATH` entry or socket may lead into these.
     pub writable: Vec<PathBuf>,
@@ -85,6 +114,13 @@ impl NetCtx {
         if setup.fsize == 0 {
             return Err(NetFault::Env("fsize".to_owned()));
         }
+        if setup.data_limit == 0 {
+            return Err(NetFault::Env("data_limit".to_owned()));
+        }
+        // A repack writes one pack, which `fsize` caps.
+        if setup.store_max == 0 || setup.store_max > setup.fsize {
+            return Err(NetFault::Env("store_max".to_owned()));
+        }
         Ok(Self { setup })
     }
 }
@@ -97,6 +133,20 @@ impl Deref for NetCtx {
     }
 }
 
+/// Why an ssh config file (or a path to vet) cannot be followed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SshConfigWhy {
+    /// It, or a folder an `Include` glob lists, cannot be read.
+    Unreadable,
+    NotUtf8,
+    /// More than `guard::MAX_FILES` files.
+    TooMany,
+    /// `Include` nested past `guard::MAX_DEPTH` levels.
+    TooDeep,
+    /// Its real place cannot be found (a dangling link, a loop, a `..`).
+    Unresolved,
+}
+
 /// Why a step was refused or failed.
 #[derive(Debug)]
 pub enum NetFault {
@@ -104,31 +154,43 @@ pub enum NetFault {
     Jail(Fault),
     Path(Refusal),
     Url(UrlError),
-    Origin(OriginError),
+    /// Why, and the path or value that was refused.
+    Origin(OriginError, PathBuf),
     Env(String),
-    /// A config file, socket or known-hosts file in a place a worker can write.
+    /// A config file, socket or known-hosts file in a place a worker can write
+    /// (and nothing else: the other causes have their own variants).
     Config(PathBuf),
+    /// An ssh config file that cannot be followed, for the reason given.
+    SshConfig(PathBuf, SshConfigWhy),
+    /// A word of the ssh config (an `Include`, a known-hosts file) that cannot
+    /// be expanded or judged here: a token, `~user`, a glob, a quote, an
+    /// unclosed quote or no home.
+    Include(String),
     /// `ssh -G` says ssh would run a proxy, a local command or a provider.
     SshOption(String),
     GitTooOld,
-    /// The scratch parent is not a private real directory of ours.
+    /// The store parent is not a private real directory of ours.
     Parent,
-    /// The real repo has its own `objects/info/alternates`.
-    ChainedAlternates,
-    SymlinkedObjects,
-    ObjectsOutside,
-    /// `get-url` gave no value or more than one: the scratch file must be the
+    /// `get-url` gave no value or more than one: the store config must be the
     /// only source of the URL (`remote.<name>.url` is multi-valued).
     ManyUrls,
     TooLong,
-    /// The token does not belong to this scratch, or lacks the push URL.
+    /// The token does not belong to this store, or lacks the push URL.
     NotVetted,
     /// An https URL needs `http.curloptResolve` to pin the address (git 2.37).
     NoPin,
     /// The host of a URL leads to an address of this machine or its network.
     LocalHost(String),
-    /// The object store changed after it was vetted.
-    ObjectsChanged,
+    /// Another lazarobox holds the store of this repo.
+    Busy,
+    /// `STORES_MAX` stores exist and every other one is in use.
+    StoresFull,
+    /// The store is over `store_max` even after packing; it holds the path.
+    StoreTooBig(PathBuf, u64),
+    /// A push went out, but the store could not record the new tip.
+    TipNotKept,
+    /// The store held an `objects/info/alternates` file: it was removed.
+    StoreAlternates,
     Failed(NetFailure),
 }
 
@@ -142,27 +204,42 @@ impl NetFault {
                     "{host} resolves to an address of this machine or its own network (loopback, private, link-local): remote git refuses it"
                 );
             }
-            Self::ObjectsChanged => {
-                "the object store of this repository changed while remote git was checking it: ask again"
+            Self::Busy => {
+                "remote git is busy for this repo: another lazarobox is using its store, try again in a moment"
+            }
+            Self::StoresFull => {
+                "remote git keeps a copy of origin's history for each repo and the limit of repos is reached, with the others in use: try again later"
+            }
+            Self::StoreTooBig(path, limit) => {
+                return format!(
+                    "the history of this repo is over the {} the local copy may hold, even packed: removing {} only resets the copy and the next fetch will refuse again",
+                    human_bytes(*limit),
+                    shown(&path.to_string_lossy())
+                );
+            }
+            Self::TipNotKept => {
+                "the push went out, but the local copy of origin's history was not updated: run git_fetch before the next push"
+            }
+            Self::StoreAlternates => {
+                "the remote git store of this repo held an objects/info/alternates file: it was removed, ask again"
             }
             Self::Path(why) => why.reason(),
             Self::Url(why) => why.reason(),
-            Self::ChainedAlternates => {
-                "this repository borrows objects from another one (objects/info/alternates): remote git refuses that"
-            }
-            Self::SymlinkedObjects => {
-                "the objects folder of this repository is a link: remote git refuses it"
-            }
-            Self::ObjectsOutside => {
-                "the objects folder is not inside the git directory: remote git refuses it"
-            }
-            Self::Origin(_) => {
-                "a git config file that a worker could write would be read: remote git refuses it"
-            }
+            Self::Origin(why, path) => return origin_notice(*why, path),
             Self::ManyUrls => "origin does not resolve to exactly one URL: remote git refuses it",
-            Self::Env(_) => "the environment of the network step was refused",
-            Self::Config(_) => {
-                "a config file, socket or known-hosts file that a worker could write would be used: remote git refuses it"
+            Self::Env(name) => return env_notice(name),
+            Self::Config(path) => {
+                return format!(
+                    "{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it",
+                    shown(&path.to_string_lossy())
+                );
+            }
+            Self::SshConfig(path, why) => return ssh_config_notice(path, *why),
+            Self::Include(word) => {
+                return format!(
+                    "{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home): use a literal absolute path",
+                    shown(word)
+                );
             }
             Self::SshOption(_) => {
                 "your ssh config sets a proxy, a local command or a key provider: remote git refuses it until you opt in"
@@ -173,7 +250,7 @@ impl NetFault {
             Self::Parent => {
                 "the folder for the network step is not private to you: remote git refuses it"
             }
-            Self::NotVetted => "the network step was not vetted for this scratch repo",
+            Self::NotVetted => "the network step was not vetted for this store",
             Self::NoPin => {
                 "this git cannot pin the address of an https host (it needs 2.37): remote git refuses it"
             }
@@ -184,276 +261,83 @@ impl NetFault {
     }
 }
 
+/// What is wrong with an ssh config file and how to fix it.
+fn ssh_config_notice(path: &Path, why: SshConfigWhy) -> String {
+    let path = shown(&path.to_string_lossy());
+    match why {
+        SshConfigWhy::Unreadable => format!(
+            "{path} cannot be read (permissions, or not a file or folder): fix it or remove it from your ssh config"
+        ),
+        SshConfigWhy::NotUtf8 => format!(
+            "{path} is not valid UTF-8 text, so it cannot be read as an ssh config: fix or remove it"
+        ),
+        SshConfigWhy::TooMany => format!(
+            "your ssh config includes more than {} files (at {path}): shorten the Include list",
+            guard::MAX_FILES
+        ),
+        SshConfigWhy::TooDeep => format!(
+            "your ssh config nests Include more than {} levels deep (at {path}): flatten the chain",
+            guard::MAX_DEPTH
+        ),
+        SshConfigWhy::Unresolved => {
+            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
+        }
+    }
+}
+
+/// A limit as the user reads it: whole GiB or MiB when it is one.
+fn human_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    match bytes {
+        b if b >= MIB << 10 && b.is_multiple_of(MIB << 10) => format!("{} GiB", b >> 30),
+        b if b >= MIB && b.is_multiple_of(MIB) => format!("{} MiB", b >> 20),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// What a refused setting or variable is and how to fix it.
+fn env_notice(name: &str) -> String {
+    match name {
+        "HOME" => "HOME is not an absolute path and no passwd home was found: set HOME to an absolute path".to_owned(),
+        "writable" => "no place a worker can write was given to check against: this is a setup error of lazarobox, please report it".to_owned(),
+        "fsize" => "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
+        "data_limit" => "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
+        "store_max" => "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it".to_owned(),
+        other => format!("{other} leads into a place a worker can write: set it to a private absolute path"),
+    }
+}
+
+/// Which git config path was refused, why, and the fix.
+fn origin_notice(why: OriginError, path: &Path) -> String {
+    let path = shown(&path.to_string_lossy());
+    match why {
+        OriginError::Unjudgeable => {
+            format!("{path} cannot be expanded or judged here: use a literal absolute path")
+        }
+        OriginError::Unresolved => {
+            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
+        }
+        OriginError::Relative => {
+            format!(
+                "{path} is not an absolute path in your git config: write it as an absolute path"
+            )
+        }
+        OriginError::Writable => {
+            format!("{path} is in a place a worker can write: remote git refuses to read it")
+        }
+        OriginError::Malformed => {
+            "the list of your git config files could not be read: remote git refuses it".to_owned()
+        }
+        OriginError::Source => {
+            format!("{path} is a git config source other than a file: remote git refuses it")
+        }
+    }
+}
+
 impl From<io::Error> for NetFault {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
     }
-}
-
-/// A scratch bare repo: made fresh, removed when dropped.
-#[derive(Debug)]
-pub struct NetScratch {
-    dir: Scratch,
-    safe: SafePath,
-    /// Held while the scratch lives: a sweep skips a locked folder.
-    _lock: File,
-    objects: PathBuf,
-    /// The identities of the objects and pack folders when the scratch was made.
-    identity: Identity,
-    /// Most entries the walk of `objects/` looks at.
-    walk_cap: usize,
-}
-
-/// Most entries looked at under `objects/` for a link.
-const WALK_MAX: usize = crate::core::ai::tools::git::remote::OBJECTS_WALK_MAX;
-
-/// `(dev, ino, mtime, mtime nanoseconds)` of a folder.
-type Stat = (u64, u64, i64, i64);
-
-/// The `objects` folder, its `pack` folder and its `info` folder.
-type Identity = [Stat; 3];
-
-fn stat_of(meta: &std::fs::Metadata) -> Stat {
-    (meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec())
-}
-
-/// Only the `(dev, ino)` of each folder: what stays the same while git adds files.
-fn inodes(identity: &Identity) -> [(u64, u64); 3] {
-    identity.map(|(dev, ino, ..)| (dev, ino))
-}
-
-/// The cheap checks on a real `objects` folder, run on every call: a real
-/// directory (never a link), no alternates file of its own (only "not found"
-/// counts as none), and the `pack` and `info` folders not links. Returns the
-/// identities, with their modification times.
-fn identity_of(objects: &Path) -> Result<Identity, NetFault> {
-    let meta = std::fs::symlink_metadata(objects).map_err(|_| NetFault::ObjectsOutside)?;
-    if meta.file_type().is_symlink() {
-        return Err(NetFault::SymlinkedObjects);
-    }
-    if !meta.is_dir() {
-        return Err(NetFault::ObjectsOutside);
-    }
-    match std::fs::symlink_metadata(objects.join("info/alternates")) {
-        Ok(_) => return Err(NetFault::ChainedAlternates),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    let pack = match std::fs::symlink_metadata(objects.join("pack")) {
-        Ok(m) if m.file_type().is_symlink() => return Err(NetFault::SymlinkedObjects),
-        Ok(m) if m.is_dir() => stat_of(&m),
-        Ok(_) => return Err(NetFault::ObjectsOutside),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, 0, 0, 0),
-        Err(e) => return Err(e.into()),
-    };
-    let info = match std::fs::symlink_metadata(objects.join("info")) {
-        Ok(m) if m.file_type().is_symlink() => return Err(NetFault::SymlinkedObjects),
-        Ok(m) => stat_of(&m),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, 0, 0, 0),
-        Err(e) => return Err(e.into()),
-    };
-    Ok([stat_of(&meta), pack, info])
-}
-
-/// The full walk, once per operation: no link anywhere under `objects/`.
-/// Every entry error is returned, never skipped; more than `cap` entries is
-/// refused with its own notice.
-/// `None` for an entry that vanished (a concurrent gc removes files); every
-/// other error stays an error.
-fn gone<T>(result: io::Result<T>) -> io::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn walk_objects(objects: &Path, cap: usize) -> Result<(), NetFault> {
-    let (mut stack, mut seen) = (vec![objects.to_path_buf()], 0);
-    while let Some(dir) = stack.pop() {
-        let Some(entries) = gone(std::fs::read_dir(&dir))? else {
-            continue;
-        };
-        for entry in entries {
-            let Some(entry) = gone(entry)? else { continue };
-            seen += 1;
-            let Some(kind) = gone(entry.file_type())? else {
-                continue;
-            };
-            if kind.is_symlink() {
-                return Err(NetFault::SymlinkedObjects);
-            }
-            if kind.is_dir() {
-                stack.push(entry.path());
-            }
-            if seen > cap {
-                return Err(NetFault::Failed(NetFailure::ObjectsTooMany));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Takes the lock of a folder without waiting.
-fn lock(file: &File) -> bool {
-    // SAFETY: flock on a descriptor this process owns.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
-}
-
-impl NetScratch {
-    /// Writes the scratch repo of one call: `HEAD`, `config` (the only place
-    /// of the URL), the alternates file pointing at the real object store of
-    /// `common` and one ref per `have`. The real repo is refused when its
-    /// objects folder is a link or not inside `common`, or when it has an
-    /// alternates file of its own (a chained alternate could reach another
-    /// repo's objects). The scratch parent must be outside every `writable`
-    /// place. The walk of `objects/` is [`vet`]'s, once per operation.
-    pub fn create(
-        parent: &Path,
-        writable: &[PathBuf],
-        common: &Path,
-        sha256: bool,
-        url: &RemoteUrl,
-        push_url: Option<&RemoteUrl>,
-        haves: &[String],
-    ) -> Result<Self, NetFault> {
-        let common = SafePath::new(common).map_err(NetFault::Path)?;
-        let real = |p: &Path| std::fs::canonicalize(p).map_err(|_| NetFault::ObjectsOutside);
-        let real_common = real(common.as_path())?;
-        if real_common != common.as_path() {
-            return Err(NetFault::ObjectsOutside);
-        }
-        let objects = real_common.join("objects");
-        if real(&objects)? != objects {
-            let linked =
-                std::fs::symlink_metadata(&objects).is_ok_and(|m| m.file_type().is_symlink());
-            return Err(if linked {
-                NetFault::SymlinkedObjects
-            } else {
-                NetFault::ObjectsOutside
-            });
-        }
-        let identity = identity_of(&objects)?;
-        let safe_objects = SafePath::new(&objects).map_err(NetFault::Path)?;
-        let files =
-            scratch_files(url, push_url, &safe_objects, sha256, haves).map_err(NetFault::Path)?;
-        vet_files(&[parent.to_path_buf()], writable)?;
-        if parent.exists() {
-            check_parent(parent)?;
-        }
-        sweep_stale(parent);
-        let dir = Scratch::unique(parent, "gitnet")?;
-        check_parent(parent)?;
-        let safe = SafePath::new(dir.path()).map_err(NetFault::Path)?;
-        let guard = File::open(dir.path())?;
-        if !lock(&guard) || std::fs::metadata(dir.path())?.mode() & 0o077 != 0 {
-            return Err(NetFault::Parent);
-        }
-        for (rel, body) in files {
-            let path = dir.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap_or(dir.path()))?;
-            File::create_new(path)?.write_all(body.as_bytes())?;
-        }
-        for rel in EMPTY_DIRS {
-            std::fs::create_dir_all(dir.path().join(rel))?;
-        }
-        Ok(Self {
-            dir,
-            safe,
-            _lock: guard,
-            objects,
-            identity,
-            walk_cap: WALK_MAX,
-        })
-    }
-
-    /// Checks the real object store again, cheaply: the same objects and pack
-    /// folders as at creation, no alternates file of its own. Run before every
-    /// unjailed call; the walk for links is done once, by [`vet`].
-    pub fn verify(&self) -> Result<(), NetFault> {
-        if inodes(&identity_of(&self.objects)?) == inodes(&self.identity) {
-            Ok(())
-        } else {
-            Err(NetFault::ObjectsOutside)
-        }
-    }
-
-    /// [`verify`](Self::verify), and the folders also keep the modification
-    /// times they had when [`vet`] walked them.
-    fn verify_since(&self, window: &Identity) -> Result<(), NetFault> {
-        self.verify()?;
-        if identity_of(&self.objects)? == *window {
-            Ok(())
-        } else {
-            Err(NetFault::ObjectsChanged)
-        }
-    }
-
-    /// The walk of `objects/`, off the async threads. Returns the identities
-    /// seen at its start, which must be the ones at its end.
-    async fn walk(&self) -> Result<Identity, NetFault> {
-        let (objects, cap, made) = (self.objects.clone(), self.walk_cap, inodes(&self.identity));
-        tokio::task::spawn_blocking(move || {
-            let before = identity_of(&objects)?;
-            if inodes(&before) != made {
-                return Err(NetFault::ObjectsOutside);
-            }
-            walk_objects(&objects, cap)?;
-            if identity_of(&objects)? == before {
-                Ok(before)
-            } else {
-                Err(NetFault::ObjectsChanged)
-            }
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
-
-    pub fn path(&self) -> &Path {
-        self.dir.path()
-    }
-
-    pub fn safe(&self) -> &SafePath {
-        &self.safe
-    }
-}
-
-/// Removes the scratch folders (`gitnet-<pid>-...`) a crash left behind: the
-/// pid is gone (`kill(pid, 0)` says ESRCH) or the folder is older than 24 h.
-/// At most [`SWEEP_MAX`] per call; returns how many it removed. Links and
-/// names of any other shape are left alone.
-pub fn sweep_stale(parent: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return 0;
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        if removed == SWEEP_MAX {
-            break;
-        }
-        let name = entry.file_name();
-        let pid = name
-            .to_str()
-            .and_then(|n| n.strip_prefix("gitnet-"))
-            .and_then(|rest| rest.split('-').next())
-            .and_then(|pid| pid.parse::<libc::pid_t>().ok())
-            .filter(|pid| *pid > 0);
-        let Some(pid) = pid else { continue };
-        let real_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        let free = File::open(entry.path()).is_ok_and(|dir| lock(&dir));
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
-            SystemTime::now()
-                .duration_since(t)
-                .is_ok_and(|age| age > STALE_AFTER)
-        });
-        // SAFETY: signal 0 sends nothing; it only asks whether the pid exists.
-        let dead = unsafe { libc::kill(pid, 0) } == -1
-            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        if real_dir && free && (dead || old) && std::fs::remove_dir_all(entry.path()).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
 }
 
 /// The text of a finished step, as git printed it (no cleaning: it is parsed).
@@ -465,7 +349,7 @@ pub fn raw(done: &Done) -> String {
 /// counts as `128 + n`, so SIGXFSZ reads as a full disk) and the timeout.
 pub fn failure_of(done: &Done) -> NetFailure {
     let ended = &done.ended;
-    let exit = ended.exit.or(ended.signal.map(|s| 128 + s));
+    let exit = exit_of(ended.exit, ended.signal);
     classify(&raw(done), exit, ended.timed_out)
 }
 
@@ -495,18 +379,16 @@ struct Target {
     ip: Ip,
 }
 
-/// Proof that the URLs of one scratch repo went through every check, in this
+/// Proof that the URLs of one store went through every check, in this
 /// order: git version, config files, effective URLs, resolved host and
 /// address. Only [`vet`] makes one, and every network step takes it, so no
 /// step runs on an unvetted URL. It holds the URLs it vetted and the address
 /// each one is pinned to.
 #[derive(Debug)]
 pub struct Vetted {
-    scratch: PathBuf,
+    store: PathBuf,
     fetch: Target,
     push: Option<Target>,
-    /// What `objects/` looked like when it was walked.
-    window: Identity,
 }
 
 impl Vetted {
@@ -531,13 +413,21 @@ fn pinned(argv: Vec<String>, target: &Target) -> Vec<String> {
     } else {
         target.ip.to_string()
     };
-    // `http.<url>.followRedirects` beats a plain `-c`, so it is set for the URL.
-    let mut out = vec![
-        "-c".to_owned(),
-        format!("http.curloptResolve={}:{port}:{ip}", target.host),
-        "-c".to_owned(),
-        format!("http.{}.followRedirects=false", target.url.as_str()),
-    ];
+    // A `http.<url>.*` setting beats a plain `-c`, so each one is set for the
+    // URL as well. A proxy added after the vetting is cleared here, and a
+    // scoped `curloptResolve` of the user cannot beat the pin.
+    let (url, resolve) = (target.url.as_str(), format!("{}:{port}:{ip}", target.host));
+    let mut out: Vec<String> = [
+        format!("http.curloptResolve={resolve}"),
+        format!("http.{url}.curloptResolve={resolve}"),
+        format!("http.{url}.followRedirects=false"),
+        "http.proxy=".to_owned(),
+        format!("http.{url}.proxy="),
+        format!("remote.{REMOTE}.proxy="),
+    ]
+    .into_iter()
+    .flat_map(|setting| ["-c".to_owned(), setting])
+    .collect();
     out.extend(argv);
     out
 }
@@ -580,7 +470,7 @@ async fn exec(
         env,
         timeout: ctx.timeout,
     };
-    Ok(spawn_net(run, ctx.fsize).await?)
+    Ok(spawn_net(run, ctx.fsize, Some(ctx.data_limit)).await?)
 }
 
 /// The names that hold a file, a folder or a socket: none may lead into a
@@ -619,16 +509,14 @@ fn vet_env_paths(env: &[(OsString, OsString)], writable: &[PathBuf]) -> Result<(
     Ok(())
 }
 
-/// One git call in the scratch repo that opens no connection (config and URL
-/// reads). The real object store is checked again first.
+/// One git call in the store that opens no connection (config and URL reads).
 async fn net_run(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     argv: Vec<String>,
 ) -> Result<Done, NetFault> {
-    scratch.verify()?;
-    exec(ctx, read, &ctx.git, argv, scratch.path(), None).await
+    exec(ctx, read, &ctx.git, argv, store.path(), None).await
 }
 
 /// Refuses a git older than the design was checked on; returns its version.
@@ -645,40 +533,94 @@ async fn check_git_version(ctx: &NetCtx, read: Read<'_>) -> Result<(u32, u32), N
     git_version(&output(&done)?).ok_or(NetFault::GitTooOld)
 }
 
-/// Checks every config file the scratch repo would read (`origins_argv`):
+/// The home git reads in the step: the `HOME` of the step's environment (the
+/// one `net_env` passes), else the passwd home. No home at all is refused.
+fn step_home(read: Read<'_>, passwd: Option<PathBuf>) -> Result<PathBuf, NetFault> {
+    absolute(read, "HOME")
+        .or(passwd)
+        .ok_or_else(|| NetFault::Env("HOME".to_owned()))
+}
+
+/// What `net_env` passes for a path variable: absolute values only.
+fn absolute(read: Read<'_>, name: &str) -> Option<PathBuf> {
+    read(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The `XDG_CONFIG_HOME` git reads in the step (empty and relative values are
+/// not passed, so they count as unset).
+fn step_xdg(read: Read<'_>) -> Option<PathBuf> {
+    absolute(read, "XDG_CONFIG_HOME")
+}
+
+/// Checks every config file the store would read (`origins_argv`):
 /// none may be in a place a worker can write, directly, through a link or
 /// through an include. Run it before each network step.
-async fn origins_ok(
-    ctx: &NetCtx,
-    read: Read<'_>,
-    scratch: &NetScratch,
-    home: Option<&Path>,
-) -> Result<(), NetFault> {
-    let homes = [
-        read("HOME").map(PathBuf::from),
-        ctx.passwd_home.clone().or_else(passwd_home),
-    ];
-    let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
-    for home in homes.iter().flatten() {
+async fn origins_ok(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<(), NetFault> {
+    let passwd = ctx.passwd_home.clone().or_else(passwd_home);
+    let home = step_home(read, passwd.clone())?;
+    let xdg = step_xdg(read);
+    // Git reads the step's home; ssh, and a step without `HOME`, the passwd one.
+    for home in [Some(&home), passwd.as_ref()].into_iter().flatten() {
         vet_files(
             &git_config_files(home, xdg.as_deref(), Path::new("/etc")),
             &ctx.writable,
         )?;
     }
-    let done = net_run(ctx, read, scratch, origins_argv(scratch.safe())).await?;
-    check_origins(&output(&done)?, &ctx.writable, home).map_err(NetFault::Origin)
+    let done = net_run(ctx, read, store, origins_argv(store.safe())).await?;
+    check_origins_at(&output(&done)?, &ctx.writable, Some(&home))
+        .map_err(|(why, path)| NetFault::Origin(why, path))
+}
+
+/// Keeps the store under `store_max` bytes: past it the store is packed
+/// together (unjailed, no network), and if it is still over the step is
+/// refused with [`NetFault::StoreTooBig`], never left to grow.
+async fn check_size(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<(), NetFault> {
+    if tree_bytes(store.path())? <= ctx.store_max {
+        return Ok(());
+    }
+    let done = net_run(ctx, read, store, repack_argv(store.safe())).await?;
+    // A repack that hit the file size limit: the history does not fit.
+    let too_big = || NetFault::StoreTooBig(store.path().to_path_buf(), ctx.store_max);
+    if hit_fsize(done.ended.exit, done.ended.signal) {
+        return Err(too_big());
+    }
+    output(&done)?;
+    if tree_bytes(store.path())? <= ctx.store_max {
+        return Ok(());
+    }
+    Err(too_big())
+}
+
+/// The bytes of every file under `dir`; links are counted as links, never
+/// followed.
+fn tree_bytes(dir: &Path) -> io::Result<u64> {
+    let (mut total, mut todo) = (0, vec![dir.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                todo.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// The one URL the run will use, after the global `insteadOf` (and, for a
 /// push, `pushInsteadOf`), validated again. Zero or several values are
-/// refused: the scratch config is the only source of the URL.
+/// refused: the store config is the only source of the URL.
 async fn effective_urls(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     push: bool,
 ) -> Result<RemoteUrl, NetFault> {
-    let done = net_run(ctx, read, scratch, get_url_argv(scratch.safe(), push)).await?;
+    let done = net_run(ctx, read, store, get_url_argv(store.safe(), push)).await?;
     let text = output(&done)?;
     let mut lines = text.lines().filter(|l| !l.is_empty());
     match (lines.next(), lines.next()) {
@@ -694,15 +636,13 @@ async fn effective_urls(
 async fn ssh_g(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     url: &RemoteUrl,
     target: Option<&Target>,
 ) -> Result<String, NetFault> {
-    let system = Path::new("/etc/ssh");
-    vet_files(
-        &ssh_config_files(ctx.ssh_config.as_deref(), system),
-        &ctx.writable,
-    )?;
+    let home = ctx.passwd_home.clone().or_else(passwd_home);
+    let config = ssh_config_files(ctx.ssh_config.as_deref(), home.as_deref())?;
+    vet_files(&config, &ctx.writable)?;
     let ip = target.map(|t| t.ip.to_string());
     let pin = match (target, &ip) {
         (Some(t), Some(ip)) => Some(SshPin {
@@ -723,10 +663,10 @@ async fn ssh_g(
         argv.extend(["-p".to_owned(), port.to_owned()]);
     }
     argv.push(url.ssh_target());
-    let done = exec(ctx, read, &ctx.ssh, argv, scratch.path(), None).await?;
+    let done = exec(ctx, read, &ctx.ssh, argv, store.path(), None).await?;
     let text = output(&done)?;
     check_ssh_g(&text)?;
-    vet_files(&files_named_by(&text), &ctx.writable)?;
+    vet_files(&files_named_by(&text, home.as_deref())?, &ctx.writable)?;
     Ok(text)
 }
 
@@ -738,13 +678,13 @@ async fn ssh_g(
 async fn check_resolved_host(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     url: &RemoteUrl,
 ) -> Result<(String, String), NetFault> {
     if url.scheme() == Scheme::Https {
         return Ok((url.name().to_owned(), url.name().to_owned()));
     }
-    let text = ssh_g(ctx, read, scratch, url, None).await?;
+    let text = ssh_g(ctx, read, store, url, None).await?;
     let value = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))
@@ -766,37 +706,85 @@ fn pick(ips: &[Ip]) -> Option<Ip> {
     ips.iter().find(|ip| ip.is_ipv4()).or(ips.first()).copied()
 }
 
+/// How long one lookup may take: a budget of its own, never past the timeout
+/// of the step.
+const LOOKUP_BUDGET: Duration = Duration::from_secs(10);
+/// Lookups that may be running at once, process-wide.
+const LOOKUPS_MAX: usize = 4;
+/// Lookups running now. A lookup that timed out keeps its thread until the
+/// resolver returns, so it is counted until then, not until the timeout.
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn lookup_budget(timeout: Duration) -> Duration {
+    timeout.min(LOOKUP_BUDGET)
+}
+
+fn unreachable(host: &str) -> NetFault {
+    NetFault::Failed(NetFailure::Unreachable(Some(host.to_owned())))
+}
+
+/// Frees a lookup slot when the lookup's thread ends.
+struct Slot(&'static AtomicUsize);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Looks `host` up with the injected resolver, off the async threads, and
 /// refuses it when any address is local (loopback, private, link-local,
 /// CGNAT, reserved) or the one it pins is one of this machine's own. Pins the
 /// first IPv4 address (the first one when there is none): the connection goes
-/// there, not to a second lookup.
+/// there, not to a second lookup. Only the pinned address is asked about
+/// `is_own`: the others are never connected to.
 async fn pin_target(
+    ctx: &NetCtx,
+    url: RemoteUrl,
+    names: (String, String),
+    version: (u32, u32),
+) -> Result<Target, NetFault> {
+    pin_gated(ctx, url, names, version, (&LOOKUPS, LOOKUPS_MAX)).await
+}
+
+/// [`pin_target`] with its own lookup gate: the counter and its cap.
+async fn pin_gated(
     ctx: &NetCtx,
     url: RemoteUrl,
     (host, alias): (String, String),
     version: (u32, u32),
+    (gate, cap): (&'static AtomicUsize, usize),
 ) -> Result<Target, NetFault> {
     if url.scheme() == Scheme::Https && version < (2, 37) {
         return Err(NetFault::NoPin);
     }
+    let timed_out = || NetFault::Failed(NetFailure::LookupTimeout(host.clone()));
+    // Over the cap the lookup is not started: it counts as late.
+    let taken = gate.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        (n < cap).then_some(n + 1)
+    });
+    if taken.is_err() {
+        return Err(timed_out());
+    }
+    let slot = Slot(gate);
     let (resolver, name) = (Arc::clone(&ctx.resolver), host.clone());
     let lookup = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let ips = resolver.lookup(&name)?;
         let ip = pick(&ips);
         let local = ips.iter().any(|ip| is_local(*ip)) || ip.is_some_and(|ip| resolver.is_own(ip));
         io::Result::Ok((ip, local))
     });
-    let (ip, local) = match tokio::time::timeout(ctx.timeout, lookup).await {
-        Err(_) => return Err(NetFault::Failed(NetFailure::LookupTimeout)),
+    let (ip, local) = match tokio::time::timeout(lookup_budget(ctx.timeout), lookup).await {
+        Err(_) => return Err(timed_out()),
         Ok(Err(e)) => return Err(io::Error::other(e).into()),
-        Ok(Ok(Err(_))) => return Err(NetFault::Failed(NetFailure::Unreachable)),
+        Ok(Ok(Err(_))) => return Err(unreachable(&host)),
         Ok(Ok(Ok(found))) => found,
     };
     if local {
         return Err(NetFault::LocalHost(host));
     }
-    let ip = ip.ok_or(NetFault::Failed(NetFailure::Unreachable))?;
+    let ip = ip.ok_or_else(|| unreachable(&host))?;
     Ok(Target {
         url,
         host,
@@ -811,7 +799,7 @@ async fn pin_target(
 async fn check_no_proxy(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     url: &RemoteUrl,
 ) -> Result<(), NetFault> {
     const NAMES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
@@ -821,14 +809,21 @@ async fn check_no_proxy(
     {
         return Err(NetFault::Failed(NetFailure::ProxySet));
     }
-    let done = net_run(ctx, read, scratch, proxy_argv(scratch.safe(), url)).await?;
-    match (done.ended.exit, done.ended.timed_out) {
-        (Some(0), false) if !raw(&done).trim().is_empty() => {
-            Err(NetFault::Failed(NetFailure::ProxySet))
+    // `http.proxy` (and `http.<url>.proxy`), then `remote.<name>.proxy`.
+    for argv in [
+        proxy_argv(store.safe(), url),
+        remote_proxy_argv(store.safe()),
+    ] {
+        let done = net_run(ctx, read, store, argv).await?;
+        match (done.ended.exit, done.ended.timed_out) {
+            (Some(0), false) if !raw(&done).trim().is_empty() => {
+                return Err(NetFault::Failed(NetFailure::ProxySet));
+            }
+            (Some(0 | 1), false) => {}
+            _ => return Err(NetFault::Failed(failure_of(&done))),
         }
-        (Some(0 | 1), false) => Ok(()),
-        _ => Err(NetFault::Failed(failure_of(&done))),
     }
+    Ok(())
 }
 
 /// One effective URL, checked and pinned. For ssh the final `ssh -G`, with the
@@ -836,18 +831,18 @@ async fn check_no_proxy(
 async fn vet_url(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     push: bool,
     version: (u32, u32),
 ) -> Result<Target, NetFault> {
-    let url = effective_urls(ctx, read, scratch, push).await?;
+    let url = effective_urls(ctx, read, store, push).await?;
     if url.scheme() == Scheme::Https {
-        check_no_proxy(ctx, read, scratch, &url).await?;
+        check_no_proxy(ctx, read, store, &url).await?;
     }
-    let names = check_resolved_host(ctx, read, scratch, &url).await?;
+    let names = check_resolved_host(ctx, read, store, &url).await?;
     let target = pin_target(ctx, url, names, version).await?;
     if target.url.scheme() != Scheme::Https {
-        let text = ssh_g(ctx, read, scratch, &target.url, Some(&target)).await?;
+        let text = ssh_g(ctx, read, store, &target.url, Some(&target)).await?;
         let host = text.lines().find_map(|l| l.strip_prefix("hostname "));
         if host.map(str::trim) != Some(target.ip.to_string().as_str()) {
             return Err(NetFault::SshOption("hostname".to_owned()));
@@ -858,39 +853,35 @@ async fn vet_url(
 
 /// The only way to a [`Vetted`]: the git version, the config files, the
 /// effective URL (and, for a push, the push URL: `pushInsteadOf` can send it
-/// elsewhere), and for each URL its resolved host and addresses. The walk of
-/// `objects/` for links runs here, once, and its result is the window the
-/// steps keep. `home` is for `~/` includes.
+/// elsewhere), and for each URL its resolved host and addresses.
 pub async fn vet(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     op: RemoteOp,
-    home: Option<&Path>,
 ) -> Result<Vetted, NetFault> {
     let version = check_git_version(ctx, read).await?;
-    let window = scratch.walk().await?;
-    origins_ok(ctx, read, scratch, home).await?;
-    let fetch = vet_url(ctx, read, scratch, false, version).await?;
+    origins_ok(ctx, read, store).await?;
+    check_size(ctx, read, store).await?;
+    let fetch = vet_url(ctx, read, store, false, version).await?;
     let push = if op == RemoteOp::Push {
-        Some(vet_url(ctx, read, scratch, true, version).await?)
+        Some(vet_url(ctx, read, store, true, version).await?)
     } else {
         None
     };
     Ok(Vetted {
-        scratch: scratch.path().to_path_buf(),
+        store: store.path().to_path_buf(),
         fetch,
         push,
-        window,
     })
 }
 
-/// One network step: runs `argv` in the scratch repo against the vetted
+/// One network step: runs `argv` in the store against the vetted
 /// address of the fetch URL, or of the push URL.
 async fn step(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     vetted: &Vetted,
     push: bool,
     argv: Vec<String>,
@@ -901,60 +892,70 @@ async fn step(
         Some(&vetted.fetch)
     };
     let target = target
-        .filter(|_| vetted.scratch == scratch.path())
+        .filter(|_| vetted.store == store.path())
         .ok_or(NetFault::NotVetted)?;
-    scratch.verify_since(&vetted.window)?;
     let argv = pinned(argv, target);
-    exec(ctx, read, &ctx.git, argv, scratch.path(), Some(target)).await
+    exec(ctx, read, &ctx.git, argv, store.path(), Some(target)).await
 }
 
-/// The network fetch of one branch into the scratch repo.
+/// The network fetch of one branch into the store.
 pub async fn fetch(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     vetted: &Vetted,
     branch: &str,
 ) -> Result<Done, NetFault> {
-    let argv = fetch_argv(scratch.safe(), branch).map_err(NetFault::Path)?;
-    step(ctx, read, scratch, vetted, false, argv).await
+    let argv = fetch_argv(store.safe(), branch).map_err(NetFault::Path)?;
+    step(ctx, read, store, vetted, false, argv).await
 }
 
 /// The commit the network fetch brought.
 pub async fn fetched_sha(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     vetted: &Vetted,
 ) -> Result<Done, NetFault> {
-    let argv = fetched_sha_argv(scratch.safe());
-    step(ctx, read, scratch, vetted, false, argv).await
+    let argv = fetched_sha_argv(store.safe());
+    step(ctx, read, store, vetted, false, argv).await
 }
 
-/// The branch the server calls its default.
+/// The branch the server calls its default, and the tip of `branch`.
 pub async fn ls_remote(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     vetted: &Vetted,
+    branch: &str,
 ) -> Result<Done, NetFault> {
-    let argv = ls_remote_argv(scratch.safe());
-    step(ctx, read, scratch, vetted, false, argv).await
+    let argv = ls_remote_argv(store.safe(), branch).map_err(NetFault::Path)?;
+    step(ctx, read, store, vetted, false, argv).await
 }
 
 /// Pushes one commit to one branch, to the vetted push URL.
 pub async fn push(
     ctx: &NetCtx,
     read: Read<'_>,
-    scratch: &NetScratch,
+    store: &NetStore,
     vetted: &Vetted,
     sha: &str,
     branch: &PushBranch,
 ) -> Result<Done, NetFault> {
-    let argv = push_argv(scratch.safe(), sha, branch).map_err(NetFault::Path)?;
-    // A push is the one step that cannot be undone: walk the objects again.
-    scratch.walk().await?;
-    step(ctx, read, scratch, vetted, true, argv).await
+    let argv = push_argv(store.safe(), sha, branch).map_err(NetFault::Path)?;
+    let done = step(ctx, read, store, vetted, true, argv).await?;
+    // The remote has it: the next export leaves its closure out. The push went
+    // out whatever happens here, so a failure is its own visible fault.
+    let took = matches!(
+        parse_push_porcelain(&raw(&done)),
+        Some(PushResult::Pushed | PushResult::UpToDate)
+    );
+    if succeeded(&done) && took {
+        set_tip(ctx, read, store, vetted, branch.as_str(), sha)
+            .await
+            .map_err(|_| NetFault::TipNotKept)?;
+    }
+    Ok(done)
 }
 
 /// Whether `ssh -V` names OpenSSH 8.5 or later (`KnownHostsCommand`). Any
@@ -972,19 +973,218 @@ pub async fn ssh_known_hosts_command(ctx: &NetCtx, read: Read<'_>) -> bool {
     done.is_ok_and(|done| supports_known_hosts_command(&raw(&done)))
 }
 
-/// The jailed import: fetches the scratch repo into
-/// `refs/remotes/origin/<branch>` of the real repo. The scratch is read-only
+/// Records the commit a vetted fetch brought as the tip of `branch`: the ref
+/// the next fetch negotiates with. Only through a store that was vetted.
+pub async fn set_tip(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    vetted: &Vetted,
+    branch: &str,
+    sha: &str,
+) -> Result<(), NetFault> {
+    let argv = set_tip_argv(store.safe(), branch, sha).map_err(NetFault::Path)?;
+    if vetted.store != store.path() {
+        return Err(NetFault::NotVetted);
+    }
+    output(&net_run(ctx, read, store, argv).await?).map(drop)
+}
+
+/// Packs the store together once it holds more than [`REPACK_AFTER`] packs
+/// (every fetch keeps one). Returns whether it ran.
+pub async fn repack(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<bool, NetFault> {
+    let packs = std::fs::read_dir(store.path().join("objects/pack"))?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "pack"))
+        .count();
+    if packs <= REPACK_AFTER {
+        return Ok(false);
+    }
+    output(&net_run(ctx, read, store, repack_argv(store.safe())).await?)?;
+    Ok(true)
+}
+
+/// The tips the store holds (the commits it got from origin or pushed).
+pub async fn tips(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<Vec<String>, NetFault> {
+    let done = net_run(ctx, read, store, tips_argv(store.safe())).await?;
+    parse_tips(&output(&done)?).map_err(NetFault::Path)
+}
+
+/// Whether the jailed export said the real repo lacks a commit it was told
+/// to leave out (a store tip it never fetched).
+fn lacks_a_tip(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    ["bad object", "bad revision", "not a valid object"]
+        .iter()
+        .any(|sign| text.contains(sign))
+}
+
+/// The jailed export of `sha` over the store tips: `pack-objects` in the real
+/// repo's jail, its stdout streamed into a file of the store's `incoming/`
+/// that lazarobox made (the jail never gets a path into the store). Past the
+/// cap (`net.fsize`) the export is killed and dropped. The file is removed
+/// on every way out but success.
+pub async fn export(
+    net: &NetCtx,
+    ctx: &Ctx,
+    repo: &Repo,
+    store: &NetStore,
+    sha: &str,
+    read: Read<'_>,
+) -> Result<Incoming, NetFault> {
+    check_sha(sha).map_err(NetFault::Path)?;
+    let input = export_input(sha, &tips(net, read, store).await?).map_err(NetFault::Path)?;
+    let (incoming, mut file) = store.new_export()?;
+    let cap = net.fsize;
+    // Its stderr is read for one sign: in the C locale, whatever the user's.
+    let in_c = |name: &str| match name {
+        "LC_ALL" => Some(OsString::from("C")),
+        "LANG" | "LANGUAGE" => None,
+        _ => read(name),
+    };
+    let start = |run| spawn_streaming(run, input, cap, move |chunk| file.write_all(chunk));
+    let (done, ..) = jailed_with(
+        ctx,
+        &repo.dirs,
+        export_argv(&repo.dir),
+        true,
+        &in_c,
+        false,
+        start,
+    )
+    .await
+    .map_err(NetFault::Jail)?;
+    let ended = &done.ended;
+    if done.over {
+        return Err(NetFault::Failed(NetFailure::ExportTooBig));
+    }
+    if ended.exit != Some(0) || ended.timed_out {
+        let failure = if lacks_a_tip(&done.stderr) {
+            NetFailure::ExportNeedsFetch
+        } else {
+            NetFailure::ExportBroken
+        };
+        return Err(NetFault::Failed(failure));
+    }
+    Ok(incoming)
+}
+
+/// Verifies an export in the store, unjailed: `index-pack --strict`, the
+/// pack and its index moved into `objects/pack`, the pinned `sha` a commit
+/// there, and its closure above the tips complete. A failure removes what it
+/// installed (a pack the store already had stays) and ends with
+/// [`NetFailure::ExportBroken`].
+pub async fn install_export(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    export: Incoming,
+    sha: &str,
+) -> Result<(), NetFault> {
+    let broken = || NetFault::Failed(NetFailure::ExportBroken);
+    check_sha(sha).map_err(NetFault::Path)?;
+    let tips = tips(ctx, read, store).await?;
+    let (pack, idx) = (export.pack(), export.idx());
+    let (pack_arg, idx_arg) = (
+        SafePath::new(pack).map_err(NetFault::Path)?,
+        SafePath::new(&idx).map_err(NetFault::Path)?,
+    );
+    let indexed = net_run(
+        ctx,
+        read,
+        store,
+        index_pack_argv(store.safe(), &idx_arg, &pack_arg, ctx.fsize),
+    );
+    let indexed = indexed.await?;
+    if !succeeded(&indexed) {
+        return Err(broken());
+    }
+    // The name comes from index-pack's own output, and must be a hash.
+    let printed = raw(&indexed);
+    let hash = printed.trim().trim_start_matches("pack\t");
+    check_sha(hash).map_err(|_| broken())?;
+    let name = store
+        .path()
+        .join("objects/pack")
+        .join(format!("pack-{hash}"));
+    // From the first rename on, what was moved is removed on any way out but
+    // success (a pack the store already had stays).
+    let mut moved = Moved {
+        files: [name.with_extension("pack"), name.with_extension("idx")],
+        armed: !name.with_extension("pack").exists(),
+    };
+    std::fs::rename(pack, &moved.files[0])?;
+    std::fs::rename(&idx, &moved.files[1])?;
+    let checked = async {
+        let rev = rev_parse_commit_argv(store.safe(), sha).map_err(NetFault::Path)?;
+        let found = net_run(ctx, read, store, rev).await?;
+        if !succeeded(&found) || raw(&found).trim() != sha {
+            return Err(broken());
+        }
+        let walk = closure_argv(store.safe(), sha, &tips).map_err(NetFault::Path)?;
+        if !succeeded(&net_run(ctx, read, store, walk).await?) {
+            return Err(broken());
+        }
+        Ok(())
+    };
+    let result = checked.await;
+    moved.armed &= result.is_err();
+    result
+}
+
+/// The pack and index an install moved into `objects/pack`: removed when this
+/// drops while `armed`, so no way out of the install leaves an orphan.
+struct Moved {
+    files: [PathBuf; 2],
+    armed: bool,
+}
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        if self.armed {
+            for file in &self.files {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+}
+
+/// Makes sure the store holds what the remote's `branch` points at as a tip:
+/// asks the remote where `branch` is, and fetches it when no store tip is
+/// that commit (so the next export leaves its closure out). A branch the
+/// remote does not have needs nothing.
+pub async fn ensure_tip(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    vetted: &Vetted,
+    branch: &str,
+) -> Result<(), NetFault> {
+    let listed = ls_remote(ctx, read, store, vetted, branch).await?;
+    let Some(remote) = remote_tip(&output(&listed)?, branch) else {
+        return Ok(());
+    };
+    if tips(ctx, read, store).await?.contains(&remote) {
+        return Ok(());
+    }
+    output(&fetch(ctx, read, store, vetted, branch).await?)?;
+    let got = output(&fetched_sha(ctx, read, store, vetted).await?)?;
+    set_tip(ctx, read, store, vetted, branch, got.trim()).await
+}
+
+/// The jailed import: fetches the store into
+/// `refs/remotes/origin/<branch>` of the real repo. The store is read-only
 /// in the jail; `protocol.file` is allowed for this call only.
 pub async fn import(
     ctx: &Ctx,
     repo: &Repo,
-    scratch: &NetScratch,
+    store: &NetStore,
     branch: &str,
     read: Read<'_>,
 ) -> Result<Ran, NetFault> {
-    let argv = import_argv(&repo.dir, scratch.safe(), branch).map_err(NetFault::Path)?;
+    let argv = import_argv(&repo.dir, store.safe(), branch).map_err(NetFault::Path)?;
     let dirs = Dirs {
-        ro: vec![scratch.path().to_path_buf()],
+        ro: vec![store.path().to_path_buf()],
         rw: repo.dirs.rw.clone(),
     };
     jailed(ctx, &dirs, argv, false, read, true)
