@@ -94,7 +94,7 @@ impl RemoteAsk {
         };
         let against = match self.old {
             Some(_) => format!("counted against the local origin/{branch}"),
-            None => format!("origin/{branch} is not known locally, so the whole history counts"),
+            None => "counted against the local origin refs".to_owned(),
         };
         format!(
             "push {sha} to {}: origin/{branch} ({count}; {against}; your credentials are used; nothing is forced)",
@@ -220,7 +220,7 @@ mod tests {
         a.more = 0;
         let fresh = a.target();
         assert!(
-            fresh.contains("(1 commit; origin/feat/x is not known locally"),
+            fresh.contains("(1 commit; counted against the local origin refs;"),
             "{fresh}"
         );
     }

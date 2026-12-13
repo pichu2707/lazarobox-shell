@@ -1219,6 +1219,55 @@ async fn outgoing_list_max_10_with_more() {
     );
 }
 
+// #1060: a branch that is new on the remote has no local `origin/<b>`; it is
+// counted against every `refs/remotes/origin/*` ref instead, so one commit on
+// top of a known main is one commit, not the whole history.
+#[tokio::test]
+async fn new_branch_counts_against_known_origin_refs() {
+    let Some(r) = remote() else { return };
+    r.commit("second");
+    let main = format!("refs/remotes/origin/{}", r.branch);
+    sh(&r.w.proj, &["update-ref", &main, "HEAD"]);
+    r.feature("feat/fresh");
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert!(!out.is_error, "{out:?}");
+    let ask = asked_remote(&asks);
+    assert_eq!((ask.commits.len(), ask.more), (1, 0), "{ask:?}");
+    let notice = ask.notice().unwrap();
+    assert!(!notice.contains("more"), "{notice}");
+    let target = ask.target();
+    assert!(target.contains("(1 commit;"), "{target}");
+    assert!(
+        target.contains("counted against the local origin refs"),
+        "{target}"
+    );
+}
+
+// #1060: with no origin ref at all (an empty remote) there is nothing to
+// subtract: the whole history counts, and the question says what it counted
+// against.
+#[tokio::test]
+async fn new_branch_without_any_origin_ref_counts_whole_history() {
+    let Some(r) = remote() else { return };
+    r.commit("second");
+    r.feature("feat/empty");
+    let all: usize = out_of(&r.w.proj, &["rev-list", "--count", "HEAD"])
+        .parse()
+        .unwrap();
+    assert!(all > 1, "the history has more than one commit");
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert!(!out.is_error, "{out:?}");
+    let ask = asked_remote(&asks);
+    assert_eq!(ask.commits.len() + ask.more, all, "{ask:?}");
+    let target = ask.target();
+    assert!(
+        target.contains("counted against the local origin refs"),
+        "{target}"
+    );
+}
+
 // Spec "Remote output is untrusted data": what a hook of the remote prints,
 // on a refusal, reaches the result only inside the data wrapper.
 #[tokio::test]
