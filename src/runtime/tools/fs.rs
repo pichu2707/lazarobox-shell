@@ -335,6 +335,7 @@ pub fn execute_within(
         | Call::GitIdentitySet { .. }
         | Call::GitCommitReauthor
         | Call::GitBranchDelete { .. }
+        | Call::GitFetch
         | Call::ProposeBatch
         | Call::Github(_)
         | Call::IssueDraft(_)

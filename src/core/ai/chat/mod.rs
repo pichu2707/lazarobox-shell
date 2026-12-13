@@ -40,6 +40,7 @@ pub mod notify;
 pub mod opencode;
 pub mod prompts;
 pub mod provider;
+pub mod remote_ask;
 pub mod review;
 pub mod review_view;
 pub mod run_trace;

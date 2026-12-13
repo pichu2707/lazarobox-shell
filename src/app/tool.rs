@@ -326,6 +326,7 @@ impl App {
             | ApprovalAsk::GitIdentity { .. }
             | ApprovalAsk::Reauthor { .. }
             | ApprovalAsk::GitBranchDelete { .. }
+            | ApprovalAsk::GitRemote(_)
             | ApprovalAsk::Commit(_)
             | ApprovalAsk::Batch(_)
             | ApprovalAsk::Screen { .. }

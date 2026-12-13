@@ -810,6 +810,20 @@ impl App {
                     notice,
                 })
             }
+            // The host built the ask from validated parts, and `RemoteAsk::new`
+            // refused any text that would not show whole. A worker's label
+            // names the worker first, as for a command.
+            ApprovalAsk::GitRemote(remote) => Some(ApprovalPrompt {
+                target: worker_target(
+                    remote.worker.as_ref().map(|(_, label)| label.as_str()),
+                    &remote.target(),
+                ),
+                command: remote.command(),
+                keys: EXTERNAL_KEYS,
+                armed,
+                why: None,
+                notice: remote.notice(),
+            }),
             // The program, arguments and folder are what will run, and the host
             // refused text that would not show as it is. The notice is part of
             // what is approved, so the pane must fit it (it is not `why`).
