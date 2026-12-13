@@ -80,6 +80,11 @@ const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
 /// The most outgoing commits a push may carry (see [`Net::outgoing_limit`]).
 pub(super) const OUTGOING_LIMIT: usize = 500;
+// The list of 500 full shas (sha256: 65 bytes a line) must fit what a git
+// step keeps of its output, or a cut list would read as a failure.
+const _: () = assert!(
+    OUTGOING_LIMIT * 65 < crate::core::ai::tools::run::HEAD + crate::core::ai::tools::run::TAIL
+);
 const NO_DEFAULT: &str = "refused: the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent. Push this branch yourself";
 const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
@@ -385,11 +390,16 @@ async fn outgoing(
         return Err(too_many(count, limit));
     }
     let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| FAILED)?;
-    let list = outgoing_list_argv(dir, branch, sha, have).map_err(|_| FAILED)?;
+    let list = outgoing_list_argv(dir, branch, sha, have, limit + 1).map_err(|_| FAILED)?;
     let log = text_of(opened, log, true).await.ok_or(FAILED)?;
     let list = text_of(opened, list, true).await.ok_or(FAILED)?;
     let mut all = parse_tips(&list).map_err(|_| FAILED)?;
     all.sort();
+    // The list is cut one past the limit: a push that grew since the count is
+    // still refused, never a cut list.
+    if all.len() > limit {
+        return Err(too_many(all.len(), limit));
+    }
     let subjects: Vec<String> = (log.split('\0'))
         .map(|subject| subject.trim_matches('\n'))
         .filter(|subject| !subject.is_empty())
@@ -402,7 +412,7 @@ async fn outgoing(
 /// The refusal of a push with more outgoing commits than can be verified.
 fn too_many(count: usize, limit: usize) -> String {
     format!(
-        "refused: too many outgoing commits to verify ({count}, at most {limit}); push in smaller steps"
+        "refused: too many outgoing commits to verify ({count}, at most {limit}); push it yourself or split the branch"
     )
 }
 

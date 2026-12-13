@@ -257,7 +257,7 @@ fn a_summary_over_its_cap_is_cut_and_says_so() {
 #[test]
 fn the_save_answer_says_saved_once_then_the_gitignore_outcome() {
     let mut a = with_root(app(true, Some("tiny")));
-    a.update(saved(false, Some(GitignoreOutcome::Added)));
+    a.update(saved(false, Some(GitignoreOutcome::Excluded)));
     a.update(saved(false, None));
     let lines = systems(&a);
     assert_eq!(
@@ -271,7 +271,7 @@ fn the_save_answer_says_saved_once_then_the_gitignore_outcome() {
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with("added .lzr/ to .gitignore"))
+            .any(|l| l.starts_with("added .lzr/ to .git/info/exclude"))
     );
 }
 
@@ -285,22 +285,22 @@ fn a_read_only_store_and_a_failed_gitignore_each_say_so() {
     assert!(systems(&a).contains(&"memory not saved: /srv/app is read-only".to_owned()));
     a.update(saved(
         false,
-        Some(GitignoreOutcome::Failed("denied".into())),
+        Some(GitignoreOutcome::ExcludeFailed("denied".into())),
     ));
-    assert!(systems(&a).iter().any(|l| l.contains(".gitignore")));
+    assert!(systems(&a).iter().any(|l| l.contains("info/exclude")));
 }
 
 #[test]
 fn outcome_lines_are_system_entries_and_never_reach_the_next_request() {
     let mut a = with_root(app(true, Some("tiny")));
     summarized(&mut a, "- mail ana@example.com here");
-    a.update(saved(false, Some(GitignoreOutcome::Added)));
+    a.update(saved(false, Some(GitignoreOutcome::Excluded)));
     assert!(systems(&a).iter().any(|l| l.contains("redacted")));
     let (_, request) = exchange(&mut a, 10);
     for message in &request.messages {
         assert!(!message.content.contains("redacted in saved note"));
         assert!(!message.content.contains("memory: saved"));
-        assert!(!message.content.contains(".gitignore"));
+        assert!(!message.content.contains("info/exclude"));
     }
     assert!(
         chat_of(&a).entries().iter().any(

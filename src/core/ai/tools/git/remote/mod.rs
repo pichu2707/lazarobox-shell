@@ -12,6 +12,7 @@ use url::RemoteUrl;
 
 #[cfg(test)]
 pub(crate) mod assume;
+pub mod dbus;
 pub mod env;
 pub mod notice;
 pub mod resolve;
@@ -356,16 +357,18 @@ pub fn outgoing_count_argv(
     Ok(join(base(dir), &words))
 }
 
-/// Every commit the push would send, one full sha per line (the same range as
+/// Up to `max` commits the push would send, one full sha per line (the same range as
 /// [`outgoing_count_argv`]): what the question is checked against after the `y`.
 pub fn outgoing_list_argv(
     dir: &GitDir,
     branch: &str,
     sha: &str,
     have: bool,
+    max: usize,
 ) -> Result<Vec<String>, Refusal> {
     let range = outgoing_range(branch, sha, have)?;
-    let mut words = vec!["rev-list"];
+    let limit = format!("--max-count={max}");
+    let mut words = vec!["rev-list", &limit];
     words.extend(range.iter().map(String::as_str));
     words.push("--");
     Ok(join(base(dir), &words))
