@@ -35,9 +35,11 @@ pub enum Wire {
     CodexJsonl,
     /// The `-o stream-json` output of the gemini CLI.
     GeminiStreamJson,
+    /// The `--format json` output of `opencode run`.
+    OpencodeJson,
 }
 
-/// The engines that can chat. opencode has no adapter yet.
+/// The engines that can chat.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Adapter {
     Ollama,
@@ -48,6 +50,7 @@ pub enum Adapter {
     Claude,
     Codex,
     Gemini,
+    Opencode,
 }
 
 /// What the runtime runs for one turn.
@@ -129,16 +132,17 @@ pub fn adapter_for(id: &str) -> Option<Adapter> {
         "claude" => Some(Adapter::Claude),
         "codex" => Some(Adapter::Codex),
         "gemini" => Some(Adapter::Gemini),
+        "opencode" => Some(Adapter::Opencode),
         _ => None,
     }
 }
 
-/// Whether engine `id` is a CLI run in a private cwd (Claude, Codex or
-/// Gemini). Servers and unknown engines are not.
+/// Whether engine `id` is a CLI run in a private cwd (Claude, Codex, Gemini
+/// or opencode). Servers and unknown engines are not.
 pub fn is_cli_engine(id: &str) -> bool {
     matches!(
         adapter_for(id),
-        Some(Adapter::Claude | Adapter::Codex | Adapter::Gemini)
+        Some(Adapter::Claude | Adapter::Codex | Adapter::Gemini | Adapter::Opencode)
     )
 }
 
@@ -173,7 +177,8 @@ impl Adapter {
             | Adapter::Vllm
             | Adapter::Claude
             | Adapter::Codex
-            | Adapter::Gemini => true,
+            | Adapter::Gemini
+            | Adapter::Opencode => true,
         }
     }
 
@@ -226,6 +231,8 @@ impl Adapter {
             Adapter::Claude => claude_invocation(request, wire_for(request, verified)),
             Adapter::Codex => codex_invocation(request, wire_for(request, verified)),
             Adapter::Gemini => gemini_invocation(request, wire_for(request, verified)),
+            // No tool wiring yet: lazarobox's tools come later, over MCP.
+            Adapter::Opencode => opencode_invocation(request),
         }
     }
 }
@@ -816,6 +823,38 @@ fn gemini_invocation(request: &ChatRequest, mcp: Option<McpWire>) -> Invocation 
             content: GEMINI_POLICY,
         }],
         mcp,
+        tools: None,
+    })
+}
+
+/// The opencode run: `opencode run --standalone --format json`, the message
+/// on stdin (the profile prompt in an `Instructions:` block, then the memory
+/// block and the history), so argv holds only fixed flags and the model.
+/// `--standalone` is a private server in the jailed process: without it the
+/// CLI would hand the turn to the shared background service, which runs
+/// outside the jail. No `--auto`, `--session`, `--continue`, `--fork` or
+/// `--file`. The runtime adds the deny-all permissions and the private home
+/// (see `runtime::chat::cli::home`); no tools are offered.
+fn opencode_invocation(request: &ChatRequest) -> Invocation {
+    let model = match cli_model(request.model.as_deref()) {
+        Ok(model) => model,
+        Err(reason) => return Invocation::Refused(reason),
+    };
+    let mut args: Vec<String> = ["run", "--standalone", "--format", "json"]
+        .map(str::to_owned)
+        .into();
+    if let Some(model) = model {
+        args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    Invocation::Process(Job {
+        wire: Wire::OpencodeJson,
+        binary: "opencode",
+        cli: Cli::Opencode,
+        args,
+        stdin: instructed_stdin(request).into_bytes(),
+        jail: jail_policy(Cli::Opencode, Os::CURRENT),
+        tmp_files: Vec::new(),
+        mcp: None,
         tools: None,
     })
 }

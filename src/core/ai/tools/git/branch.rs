@@ -9,6 +9,7 @@ pub const MAX_BRANCH_BYTES: usize = 200;
 /// The most characters of git's reason that a result shows.
 const REASON_SHOWN: usize = 200;
 /// The characters of an object name the question shows.
+#[cfg(test)]
 const SHORT_ID: usize = 7;
 
 /// Checks a branch name the model gave: a plain name of ASCII letters,
@@ -167,6 +168,7 @@ pub fn parse_current(exit: Option<i32>, timed_out: bool, text: &str) -> Current 
 }
 
 /// The seven first characters of an object name, for the question.
+#[cfg(test)]
 pub fn short_id(id: &str) -> String {
     id.chars().take(SHORT_ID).collect()
 }

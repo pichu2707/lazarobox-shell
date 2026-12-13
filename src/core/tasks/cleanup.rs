@@ -2,7 +2,10 @@
 //! removed, from the facts the git thread read. A port of the rules of
 //! `scripts/clean-builds.sh`. Pure: nothing here touches the disk.
 
-use std::path::{Component, Path};
+use std::{
+    borrow::Cow,
+    path::{Component, Path},
+};
 
 use super::TaskId;
 
@@ -32,6 +35,8 @@ pub struct Facts {
     pub running: Running,
     /// A pane or an agent of the task is inside it.
     pub live: bool,
+    /// The tasks made from its branch that still have a worktree or branch.
+    pub dependents: Vec<TaskId>,
 }
 
 /// What `git status` says.
@@ -59,7 +64,7 @@ pub enum Running {
 }
 
 /// Why a worktree is not removed.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Reason {
     Pattern,
     Main,
@@ -74,6 +79,8 @@ pub enum Reason {
     Running,
     Unknown,
     Live,
+    /// Tasks are built on its branch.
+    Dependents(Vec<TaskId>),
 }
 
 /// What may be done with a worktree.
@@ -104,11 +111,16 @@ pub struct Clean {
     pub branch: Option<String>,
     pub path: String,
     pub base: Option<String>,
+    /// The base, when it is the branch of another task (the app checks it
+    /// against the board): the one base besides the repo's that is accepted.
+    pub stacked: Option<String>,
+    /// The tasks made from this branch that still have a worktree or branch.
+    pub dependents: Vec<TaskId>,
 }
 
 impl Reason {
-    pub fn text(self) -> &'static str {
-        match self {
+    pub fn text(&self) -> Cow<'static, str> {
+        let text = match self {
             Self::Pattern => "not a task worktree",
             Self::Main => "the main checkout",
             Self::Own => "lazarobox runs from there",
@@ -122,7 +134,13 @@ impl Reason {
             Self::Running => "a program runs from it",
             Self::Unknown => "running programs cannot be checked on this system",
             Self::Live => "an agent is running there",
-        }
+            Self::Dependents(ids) => {
+                let names: Vec<String> = ids.iter().map(|id| format!("#{}", id.0)).collect();
+                let names = names.join(", ");
+                return Cow::Owned(format!("tasks built on it: {names} (clean those first)"));
+            }
+        };
+        Cow::Borrowed(text)
     }
 }
 
@@ -221,6 +239,10 @@ pub fn verdict(facts: &Facts) -> Verdict {
         (facts.running == Running::Yes, Reason::Running),
         (facts.running == Running::Unknown, Reason::Unknown),
         (facts.live, Reason::Live),
+        (
+            !facts.dependents.is_empty(),
+            Reason::Dependents(facts.dependents.clone()),
+        ),
     ];
     let why: Vec<Reason> = checks.into_iter().filter(|c| c.0).map(|c| c.1).collect();
     if why.is_empty() {
@@ -252,6 +274,7 @@ mod tests {
             merged_heads: Vec::new(),
             running: Running::No,
             live: false,
+            dependents: Vec::new(),
         }
     }
 
@@ -465,5 +488,46 @@ mod tests {
         assert!(!exe_under("/w/app-task-1-ab/x", dir));
         assert!(!exe_under("/w/app-task-1-a", dir));
         assert!(!exe_under("/usr/bin/sleep", dir));
+    }
+
+    #[test]
+    fn dependents_refuse_cleanup() {
+        let facts = Facts {
+            dependents: vec![TaskId(7)],
+            ..ok()
+        };
+        let want = Verdict::Refuse(vec![Reason::Dependents(vec![TaskId(7)])]);
+        assert_eq!(verdict(&facts), want);
+        assert_eq!(
+            want.refusal().as_deref(),
+            Some("tasks: not removed: tasks built on it: #7 (clean those first)")
+        );
+        let two = Facts {
+            dependents: vec![TaskId(7), TaskId(9)],
+            ..ok()
+        };
+        assert_eq!(
+            verdict(&two).refusal().as_deref(),
+            Some("tasks: not removed: tasks built on it: #7, #9 (clean those first)")
+        );
+    }
+
+    #[test]
+    fn the_dependents_reason_joins_the_others() {
+        let facts = Facts {
+            tree: Tree::Changed {
+                tracked: true,
+                untracked: false,
+            },
+            dependents: vec![TaskId(7)],
+            ..ok()
+        };
+        assert_eq!(
+            verdict(&facts).refusal().as_deref(),
+            Some(
+                "tasks: not removed: uncommitted changes, tasks built on it: #7 (clean those first)"
+            )
+        );
+        assert!(verdict(&facts).state().contains("tasks built on it: #7"));
     }
 }

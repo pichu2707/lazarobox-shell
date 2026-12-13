@@ -91,6 +91,7 @@ The global text wins when both apply (D1 order). As in #668 D4, no text tells th
 - At run start the run takes `rule_at_start = local_rule(global, project of OrchScope.origin)` (src/runtime/orchestra.rs:298-312). Its roster is built with it (D3).
 - Every later spawn, retry and relaunch builds the roster with `local_rule(global_now, rule_at_start.by, chat's current project)`: the run is never less local than it started, and a stricter current rule applies at once. Relaunches already re-read the menu part (src/app/orchestra.rs:793-796).
 - **`/cd` during a run.** `folder_busy` has no run check (src/core/ai/chat/folder.rs:283-300), so (inferred) the chat can move between coordinator turns while workers run. When the new folder's rule is local and the run's was not, running workers on a refused engine are cancelled through #668 S4's path (src/core/ai/orchestra/run.rs:1152, 1264) with `stopped: this project is local only`. Moving to a looser folder changes nothing for the run. Alternative considered: refuse `/cd` while a run is live. + Simpler. − Changes chat-folder behaviour for every user; kept as a fallback if the cancel proves fragile.
+- **Coordinator turns.** While the run is live its coordinator turns (a new message, a continuation) and its side runs (compaction, digest, summary draft) use the same stricter rule as its spawns, since worker results derive from the project's data; with no live run the coordinator follows the chat's own rule, and the start rule is dropped when the run ends.
 - A user-added read root (agent-orchestrator spec:180, "later, from the user") adds the rule of that root to the run's rule. Not built here; recorded so that feature does not loosen.
 
 ## D7 Repository file `.lzr/policy.toml` (P3)
@@ -109,6 +110,8 @@ The global text wins when both apply (D1 order). As in #668 D4, no text tells th
 - the chat's MCP set (src/runtime/chat/external.rs:215) starts only `local = true` servers, with #668's notice ending `(local only by {source})`.
 
 App-wide calls (update checks, CLI model listings in detection) carry no project data and follow only the global switch (#668 S5).
+- The menu's MCP probe and Google link (`refuses_mcp_server`) are explicit user actions of the app-wide menu, not a chat call: they follow only the global switch, by decision.
+- Invariant: a chat's project rule changes only when its folder is set, and a busy chat (answering, an approval pending, a command running, a parked send) cannot set it (`folder_busy`). So the tool host's late refusals, which read only the global flag, never see the rule move under a running turn. P6 6.3 (recompute after a menu save) MUST defer a busy chat's recompute, or move the host's late refusals to the per-chat rule first.
 
 ## D9 How #659 can lock it later
 

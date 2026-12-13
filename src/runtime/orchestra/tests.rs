@@ -1057,6 +1057,67 @@ async fn a_sweep_that_cancels_the_last_worker_ends_a_run_whose_turn_is_over() {
     assert!(!lab.manager.is_live(pane(), run));
 }
 
+// project-engine-policy [P4]: a worker stopped because the chat moved into a
+// local project says so, with the project's reason, and a run left with no
+// worker ends with a line naming the project rule.
+#[tokio::test]
+async fn a_worker_stopped_by_the_project_rule_says_the_project_is_local_only() {
+    let mut lab = lab(Script::Hang);
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    lab.manager
+        .on_run(pane(), run, |live| live.turn_over = true);
+    lab.manager
+        .stop_refused(pane(), local_only_roster(), StoppedBy::Project, cloud);
+    let events = lab.sent();
+    assert!(
+        said_notice(&events, "worker 1: stopped: this project is local only"),
+        "{events:?}"
+    );
+    assert!(
+        said_notice(
+            &events,
+            "run ended: the project's local only rule stopped its last worker"
+        ),
+        "{events:?}"
+    );
+    assert!(!said_notice(&events, STOPPED), "{events:?}");
+}
+
+// The effect of a folder change reaches the run manager whole: the rule the
+// app sends decides which workers end, and the notice is the project's.
+#[tokio::test]
+async fn the_project_policy_of_the_app_stops_a_cloud_worker_with_the_exact_notice() {
+    use crate::core::ai::config::{LocalOnlySource, local_rule};
+    let mut lab = lab(Script::UsedThenHang);
+    let (run, handle) = lab.start_open(codex_review());
+    handle.call(spawn(Task::Review, "p")).await;
+    lab.seen.first().await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let rule = local_rule(
+        None,
+        Some(LocalOnlySource::Project {
+            root: "/w/acme".to_owned(),
+        }),
+    );
+    lab.manager
+        .apply_policy(pane(), local_only_roster(), (rule, None), true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let events = lab.sent();
+    assert!(
+        said_notice(&events, "worker 1: stopped: this project is local only"),
+        "{events:?}"
+    );
+    assert_eq!(
+        lab.manager
+            .on_run(pane(), run, |l| l.run.status(WorkerId(1))),
+        Some(Some(WorkerStatus::Cancelled))
+    );
+}
+
 // A run whose coordinator turn goes on is not ended under it.
 #[tokio::test]
 async fn a_sweep_leaves_a_run_whose_turn_is_not_over_open() {
@@ -1318,7 +1379,8 @@ async fn a_codex_worker_command_equals_the_chat_command_apart_from_the_prompt() 
     handle.call(wait(1)).await;
     let worker = lab.seen.requests().remove(0);
     let chat = ChatRequest {
-        local_only: false,
+        local_only: None,
+        connectors: None,
         drive_grant: None,
         cache: Default::default(),
         engine: "codex".into(),
@@ -2540,7 +2602,8 @@ async fn ctrl_c_cancels_the_orchestrator_turn_and_every_worker() {
     let (tx, mut chat_rx) = mpsc::channel(chat::APP_CHANNEL);
     let mut chats = chat::Chats::new(turn_runner, tx).with_orchestra(lab.manager.clone());
     let request = ChatRequest {
-        local_only: false,
+        local_only: None,
+        connectors: None,
         drive_grant: None,
         cache: Default::default(),
         engine: "claude".into(),

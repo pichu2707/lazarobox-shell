@@ -109,6 +109,9 @@ impl App {
         self.end_auto_apply(id, super::write::WHY_FOLDER);
         self.forget_github_repo(id);
         let history = self.history && !restore;
+        let before = self.chat_rule(id);
+        let was_local = before.required();
+        self.commit_repo_policy(id, &new);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -132,6 +135,15 @@ impl App {
             chat.set_folder(new)
         };
         let session = chat.take_tool_session();
+        self.say_policy_problem(id);
+        // Moving into a project that is local only says so, with its source.
+        let rule = self.chat_rule(id);
+        if !was_local && let Some(by) = rule.by() {
+            let line = format!("local only in this project ({})", by.label());
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                chat.push_system_line(line);
+            }
+        }
         let mut effects: Vec<Effect> = end.into_iter().chain(lowered).collect();
         if history {
             effects.extend(store.map(Effect::Store));
@@ -142,6 +154,7 @@ impl App {
         if session {
             effects.push(Effect::EndToolSession(id));
         }
+        effects.extend(self.tighten_run(id, &before));
         effects.extend(self.begin_memory(id));
         effects.extend(self.begin_local_memory(id));
         effects.extend(self.probe_hint(id));
@@ -234,6 +247,21 @@ impl App {
         purpose: Purpose,
         result: Result<Probed, Refusal>,
     ) -> Vec<Effect> {
+        if let Ok(probed) = &result {
+            // Kept for the folder set that follows; no chat's rule changes yet.
+            self.probed_policies
+                .insert(probed.path.clone(), probed.policy.clone());
+            // Only added or updated: a probe that could not read the link
+            // must not loosen a rule a better one established.
+            // Every repository read for a path is kept, so editing the `.git`
+            // file between probes cannot swap a covered one for another.
+            if let Some(repo) = &probed.main_repo {
+                let known = self.main_repos.entry(probed.path.clone()).or_default();
+                if !known.contains(repo) {
+                    known.push(repo.clone());
+                }
+            }
+        }
         let busy = self.folder_busy(id);
         let current = self.cd_requests.get(&id).map(|r| (r.token, r.arg.clone()));
         let confirming = self.cd_requests.get(&id).and_then(|r| r.confirm.clone());
@@ -424,6 +452,9 @@ impl App {
             Ok(probed) if probed.verdict == Verdict::Concrete => {
                 // The grant of a drive folder is asked again on every resume.
                 if chat.origin_cwd() == Some(&probed.path) {
+                    // The file is read again, so one added since applies.
+                    self.commit_repo_policy(id, &probed.path);
+                    self.say_policy_problem(id);
                     self.offer_drive_grant(id, &probed);
                     return Vec::new();
                 }
@@ -451,6 +482,18 @@ impl App {
 
     /// The pane is gone: nothing it asked about is answered any more.
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
+        self.repo_policies.remove(&id);
+        self.run_rules.remove(&id);
+        // A staged folder is always probed again right before it is used, so
+        // those no chat is in are not kept.
+        let in_use: Vec<&Path> = self
+            .panes
+            .values()
+            .filter_map(PaneState::chat_state)
+            .filter_map(ChatState::origin_cwd)
+            .collect();
+        self.probed_policies
+            .retain(|folder, _| in_use.contains(&folder.as_path()));
         self.resume_folders.remove(&id);
         self.cd_requests.remove(&id);
         self.follow_folders.remove(&id);

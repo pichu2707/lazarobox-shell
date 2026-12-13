@@ -1472,3 +1472,115 @@ fn ollama_durations_round_to_the_nearest_ms() {
     let usage = usage_of(ndjson(&[line]));
     assert_eq!((usage.prefill_ms, usage.load_ms), (Some(26), Some(1)));
 }
+
+/// A minimal decoder on the shared JSONL plumbing: a `{"t": ...}` object is a
+/// delta, `{"done":true}` ends the stream.
+struct Toy {
+    lines: Lines,
+    ended: bool,
+}
+
+impl Toy {
+    fn new() -> Self {
+        Self {
+            lines: Lines::new(CLI_LINE_CAP),
+            ended: false,
+        }
+    }
+}
+
+impl JsonlDecoder for Toy {
+    fn state(&mut self) -> (&mut Lines, &mut bool) {
+        (&mut self.lines, &mut self.ended)
+    }
+
+    fn decode_line(&mut self, line: &[u8]) -> Vec<StreamEvent> {
+        let value = match json_object(line) {
+            Ok(value) => value,
+            Err(events) => return events,
+        };
+        match value["t"].as_str() {
+            Some(text) => vec![delta(text)],
+            None => vec![StreamEvent::Done(Finish::Stop)],
+        }
+    }
+}
+
+impl StreamDecoder for Toy {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
+        self.feed_lines(bytes)
+    }
+
+    fn finish(&mut self) -> Vec<StreamEvent> {
+        let out = self.finish_lines();
+        finish_with(&mut self.ended, out)
+    }
+}
+
+fn toy(chunks: &[&[u8]]) -> Vec<StreamEvent> {
+    run(&mut Toy::new(), chunks)
+}
+
+#[test]
+fn jsonl_lines_split_across_chunks_are_joined() {
+    let events = toy(&[b"{\"t\":\"a", b"b\"}\n{\"t\"", b":\"c\"}\n{}\n"]);
+    assert_eq!(
+        events,
+        vec![delta("ab"), delta("c"), StreamEvent::Done(Finish::Stop)]
+    );
+}
+
+#[test]
+fn jsonl_trailing_line_without_newline_is_decoded_at_finish() {
+    assert_eq!(
+        toy(&[b"{\"t\":\"a\"}\r\n{\"t\":\"b\"}", b"\n{}"]),
+        vec![delta("a"), delta("b"), StreamEvent::Done(Finish::Stop)]
+    );
+    assert_eq!(
+        toy(&[b"{\"t\":\"a\"}\n{\"t\":\"b\"}"]),
+        vec![
+            delta("a"),
+            delta("b"),
+            StreamEvent::Error(ChatError::Interrupted)
+        ]
+    );
+}
+
+#[test]
+fn jsonl_empty_and_non_object_lines_are_noise() {
+    let events = toy(&[b"\n\r\nwarning: x\n[1]\n  \"s\"\n12\n  {\"t\":\"a\"}\n{}\n"]);
+    assert_eq!(events, vec![delta("a"), StreamEvent::Done(Finish::Stop)]);
+}
+
+#[test]
+fn jsonl_invalid_json_that_looks_like_an_object_is_malformed() {
+    assert_eq!(toy(&[b"{nope\n"]), vec![failed(MALFORMED)]);
+    assert_eq!(
+        toy(&[b"{\"t\":\"a\"}\n{\"t\":"]),
+        vec![delta("a"), failed(MALFORMED)]
+    );
+}
+
+#[test]
+fn jsonl_nothing_is_read_after_the_end() {
+    let mut decoder = Toy::new();
+    assert_eq!(
+        decoder.feed(b"{}\n{\"t\":\"late\"}\n"),
+        vec![StreamEvent::Done(Finish::Stop)]
+    );
+    assert_eq!(decoder.feed(b"{\"t\":\"late\"}\n"), vec![]);
+    assert_eq!(decoder.finish(), vec![]);
+    // An error ends it too, and a line cut off mid-chunk is dropped.
+    assert_eq!(toy(&[b"{x\n{\"t\":\"late\"}\n"]), vec![failed(MALFORMED)]);
+}
+
+#[test]
+fn jsonl_a_line_over_the_cap_is_one_error_whatever_the_chunking() {
+    let long = "r".repeat(CLI_LINE_CAP + 1);
+    let line = format!("{{\"t\":\"{long}\"}}\n");
+    assert_eq!(toy(&[line.as_bytes()]), vec![failed(TOO_LONG)]);
+    let (a, b) = line.as_bytes().split_at(CLI_LINE_CAP / 2);
+    assert_eq!(toy(&[a, b]), vec![failed(TOO_LONG)]);
+    // Unterminated and over the cap at finish.
+    assert_eq!(toy(&[line.trim_end().as_bytes()]), vec![failed(TOO_LONG)]);
+}

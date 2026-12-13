@@ -108,7 +108,7 @@ impl MenuPopup<'_> {
                     (label, value.clone())
                 } else {
                     let room = width.saturating_sub(cells(EDIT_LABEL) + 4);
-                    (EDIT_LABEL, tail(value, room))
+                    (EDIT_LABEL, crate::core::width::last(value, room))
                 };
                 let gap = width
                     .saturating_sub(cells(label) + cells(&value) + 2)
@@ -219,18 +219,10 @@ const REQUIRED_MARK: &str = " · download required";
 const NOT_RECOMMENDED_MARK: &str = " · not recommended";
 const NOT_SERVED_MARK: &str = " · not served";
 const OFF_LOCAL_ONLY_MARK: &str = " · off: local only";
+const OFF_PROJECT_MARK: &str = " · off in this project";
 
 /// The label a limit being typed gives way to when its value needs the room.
 const EDIT_LABEL: &str = "Edit";
-
-/// The last `room` cells of `value`, with a `…` in front when it was cut.
-fn tail(value: &str, room: usize) -> String {
-    if cells(value) <= room {
-        return value.to_owned();
-    }
-    let keep: Vec<char> = value.chars().rev().take(room.saturating_sub(1)).collect();
-    format!("…{}", keep.into_iter().rev().collect::<String>())
-}
 
 /// `value` within `room` cells: a long model name is clipped, its trailing
 /// ` · download required`, ` · not served`, ` · off: local only` and ` · not recommended` marks are kept whole.
@@ -244,6 +236,7 @@ fn fit(value: &str, room: usize) -> String {
         REQUIRED_MARK,
         NOT_SERVED_MARK,
         OFF_LOCAL_ONLY_MARK,
+        OFF_PROJECT_MARK,
     ] {
         head = head.strip_suffix(mark).unwrap_or(head);
     }
@@ -1506,35 +1499,6 @@ mod tests {
         assert!(!row.contains("update needed"), "{row}");
     }
 
-    #[test]
-    fn a_detected_only_engine_row_says_so_whole_at_62_columns() {
-        let long = "1.19.0-a-very-long-build-string-that-would-not-fit-in-the-row";
-        let det = Detection {
-            engines: CATALOG
-                .iter()
-                .map(|e| EngineState {
-                    binary: None,
-                    id: e.id,
-                    status: Status::Available,
-                    models: vec!["m".to_owned()],
-                    version: Some(long.to_owned()),
-                    model_labels: Vec::new(),
-                    diagnostics: Default::default(),
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let mut menu = fresh().with_ai(AiConfig::general(Some("claude"), None), Some(det));
-        goto(&mut menu, "general");
-        press(&mut menu, &[KeyCode::Enter]);
-        let all = lines(&draw(62, POPUP_H + 6, &menu));
-        let row = all.iter().find(|l| l.contains("opencode")).unwrap();
-        assert!(row.contains("opencode detected · not in chat yet"), "{row}");
-        assert_eq!(cells(row), 62, "{row}");
-        let claude = all.iter().find(|l| l.contains("claude")).unwrap();
-        assert!(!claude.contains("not in chat"), "{claude}");
-    }
-
     const LONG_WHY: &str = "jail: no node found to run the CLI script; install it next to the CLI or on PATH (looked in /usr/local/bin)";
 
     #[test]
@@ -2678,6 +2642,80 @@ mod tab_line_tests {
             let text = joined(&line(&TWO, 0, width, None));
             assert_eq!(text, " Settings │ AI ", "W {width}");
             assert!(!text.contains('⇥'));
+        }
+    }
+}
+
+#[cfg(test)]
+mod width_golden {
+    //! Golden output of `tail`, which keeps the last cells of a value.
+    use super::*;
+
+    const CASES: &[(&str, usize, &str)] = &[
+        ("hello world", 0, "…"),
+        ("hello world", 1, "…"),
+        ("hello world", 2, "…d"),
+        ("hello world", 3, "…ld"),
+        ("hello world", 5, "…orld"),
+        ("hello world", 7, "… world"),
+        ("hello world", 20, "hello world"),
+        ("日本語テキスト", 0, "…"),
+        ("日本語テキスト", 1, "…"),
+        ("日本語テキスト", 2, "…"),
+        ("日本語テキスト", 3, "…ト"),
+        ("日本語テキスト", 5, "…スト"),
+        ("日本語テキスト", 7, "…キスト"),
+        ("日本語テキスト", 20, "日本語テキスト"),
+        ("a日本b", 0, "…"),
+        ("a日本b", 1, "…"),
+        ("a日本b", 2, "…b"),
+        ("a日本b", 3, "…b"),
+        ("a日本b", 5, "…本b"),
+        ("a日本b", 7, "a日本b"),
+        ("a日本b", 20, "a日本b"),
+        ("abcde", 0, "…"),
+        ("abcde", 1, "…"),
+        ("abcde", 2, "…e"),
+        ("abcde", 3, "…de"),
+        ("abcde", 5, "abcde"),
+        ("abcde", 7, "abcde"),
+        ("abcde", 20, "abcde"),
+        ("👨\u{200d}👩\u{200d}👧 x", 0, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 1, "…"),
+        ("👨\u{200d}👩\u{200d}👧 x", 2, "…x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 3, "… x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 5, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 7, "👨\u{200d}👩\u{200d}👧 x"),
+        ("👨\u{200d}👩\u{200d}👧 x", 20, "👨\u{200d}👩\u{200d}👧 x"),
+        ("❤\u{fe0f} ab", 0, "…"),
+        ("❤\u{fe0f} ab", 1, "…"),
+        ("❤\u{fe0f} ab", 2, "…b"),
+        ("❤\u{fe0f} ab", 3, "…ab"),
+        ("❤\u{fe0f} ab", 5, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 7, "❤\u{fe0f} ab"),
+        ("❤\u{fe0f} ab", 20, "❤\u{fe0f} ab"),
+        ("e\u{301}cole", 0, "…"),
+        ("e\u{301}cole", 1, "…"),
+        ("e\u{301}cole", 2, "…e"),
+        ("e\u{301}cole", 3, "…le"),
+        ("e\u{301}cole", 5, "e\u{301}cole"),
+        ("e\u{301}cole", 7, "e\u{301}cole"),
+        ("e\u{301}cole", 20, "e\u{301}cole"),
+        ("a\u{1}b\tc", 0, "…"),
+        ("a\u{1}b\tc", 1, "…"),
+        ("a\u{1}b\tc", 2, "…c"),
+        ("a\u{1}b\tc", 3, "…\tc"),
+        ("a\u{1}b\tc", 5, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 7, "a\u{1}b\tc"),
+        ("a\u{1}b\tc", 20, "a\u{1}b\tc"),
+    ];
+
+    #[test]
+    fn output_is_pinned() {
+        for (text, room, want) in CASES {
+            let got = crate::core::width::last(text, *room);
+            assert_eq!(got, *want, "{text:?} in {room}");
+            assert!(cells(&got) <= (*room).max(1), "{text:?} in {room}: {got:?}");
         }
     }
 }

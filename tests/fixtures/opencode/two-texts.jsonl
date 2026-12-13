@@ -1,0 +1,3 @@
+{"type":"step_start","timestamp":1,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_A","messageID":"msg_A","type":"step-start"}}
+{"type":"text","timestamp":2,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_B","messageID":"msg_A","type":"text","text":"Hello"}}
+{"type":"text","timestamp":3,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_C","messageID":"msg_A","type":"text","text":"There"}}

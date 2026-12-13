@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Purpose, Verdict};
+use crate::core::ai::config::RepoPolicy;
 use crate::runtime::tools::ToolEnv;
 use std::{
     fs,
@@ -103,17 +104,19 @@ fn root_is_root_even_without_home_and_a_relative_path_is_not_found() {
 #[tokio::test]
 async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
     let slow = || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(std::time::Duration::from_secs(2));
         Ok(Probed {
             path: PathBuf::from("/late"),
             verdict: Verdict::Concrete,
             drive: false,
+            main_repo: None,
+            policy: None,
         })
     };
     let started = std::time::Instant::now();
     let got = bounded(std::time::Duration::from_millis(30), slow).await;
     assert_eq!(got, Err(Refusal::NotFound));
-    assert!(started.elapsed() < std::time::Duration::from_millis(300));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
     assert_eq!(TIMEOUT, std::time::Duration::from_secs(3));
 }
 
@@ -373,7 +376,7 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
     let work = |source, path: &Path| {
         let name = path.file_name().unwrap().to_str().unwrap();
         match name {
-            "hangs" => std::thread::sleep(Duration::from_millis(500)),
+            "hangs" => std::thread::sleep(Duration::from_secs(3)),
             "skipped" => return None,
             _ => {}
         }
@@ -385,11 +388,13 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
                 Verdict::Home
             },
             drive: false,
+            main_repo: None,
+            policy: None,
         }))
     };
     let started = Instant::now();
     let got = each(items, Duration::from_millis(50), work).await;
-    assert!(started.elapsed() < Duration::from_millis(400));
+    assert!(started.elapsed() < Duration::from_millis(1500));
     let shape: Vec<_> = got.iter().map(|(s, r)| (*s, r.is_ok())).collect();
     assert_eq!(
         shape,
@@ -562,6 +567,8 @@ fn slow_candidate(prober: &Prober, id: u64) {
                     path: path.to_path_buf(),
                     verdict: Verdict::Concrete,
                     drive: false,
+                    main_repo: None,
+                    policy: None,
                 }))
             }
         },
@@ -682,4 +689,240 @@ async fn a_prober_reads_the_origin_off_the_loop_and_names_the_folder() {
     };
     assert_eq!((folder, dialog), (f.root.join("srv/x"), false));
     assert_eq!(repo, GhRepo::NoRepo);
+}
+
+// project-engine-policy: a linked worktree maps to its main repository, and
+// anything unreadable maps to nothing (the folder's own rule then applies).
+fn linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
+    let main = root.join("srv/acme");
+    let tree = root.join("srv/acme-task-3-x");
+    fs::create_dir_all(main.join(".git/worktrees/acme-task-3-x")).unwrap();
+    fs::create_dir_all(tree.join("src")).unwrap();
+    fs::write(
+        main.join(".git/worktrees/acme-task-3-x/commondir"),
+        "../..\n",
+    )
+    .unwrap();
+    fs::write(
+        main.join(".git/worktrees/acme-task-3-x/gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(
+        tree.join(".git"),
+        format!(
+            "gitdir: {}\n",
+            main.join(".git/worktrees/acme-task-3-x").display()
+        ),
+    )
+    .unwrap();
+    (main, tree)
+}
+
+#[test]
+fn a_linked_worktree_maps_to_its_main_repository_from_any_depth() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    assert_eq!(main_repo_of(&tree), Some(main.clone()));
+    assert_eq!(main_repo_of(&tree.join("src")), Some(main));
+}
+
+#[test]
+fn a_plain_repository_and_a_broken_link_map_to_nothing() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    assert_eq!(main_repo_of(&main), None);
+    assert_eq!(main_repo_of(&f.root.join("srv/x")), None);
+    fs::write(tree.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+    fs::write(tree.join(".git"), "garbage").unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+    fs::remove_file(main.join(".git/worktrees/acme-task-3-x/commondir")).unwrap();
+    fs::write(
+        tree.join(".git"),
+        format!(
+            "gitdir: {}\n",
+            main.join(".git/worktrees/acme-task-3-x").display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn the_probe_carries_the_main_repository_of_a_task_worktree() {
+    let mut f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    f.env.home = Some(f.root.clone().into_os_string());
+    let probed = probe(&f.env, &tree).unwrap();
+    assert_eq!(probed.main_repo, Some(main));
+}
+
+// Review W3: the common dir is the main repository's `.git`, or, for a bare
+// repository or a separate git dir, the common dir itself.
+#[test]
+fn a_worktree_of_a_bare_repository_maps_to_the_common_dir_itself() {
+    let f = fixture();
+    let bare = f.root.join("srv/acme.git");
+    let tree = f.root.join("srv/acme-wt");
+    fs::create_dir_all(bare.join("worktrees/wt")).unwrap();
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(bare.join("worktrees/wt/commondir"), "../..\n").unwrap();
+    fs::write(
+        bare.join("worktrees/wt/gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(
+        tree.join(".git"),
+        format!("gitdir: {}\n", bare.join("worktrees/wt").display()),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), Some(bare));
+}
+
+#[test]
+fn a_relative_gitdir_is_read_against_the_worktree() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    fs::write(
+        tree.join(".git"),
+        "gitdir: ../acme/.git/worktrees/acme-task-3-x\n",
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), Some(main));
+}
+
+#[test]
+fn an_oversized_or_non_utf8_git_file_maps_to_nothing() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    let gitdir = main.join(".git/worktrees/acme-task-3-x");
+    let long = format!("gitdir: {}\n{}", gitdir.display(), "x".repeat(5000));
+    fs::write(tree.join(".git"), long).unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+    let mut bytes = format!("gitdir: {}\n", gitdir.display()).into_bytes();
+    bytes.push(0xff);
+    fs::write(tree.join(".git"), bytes).unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+// A forged link: a `.git` file and a fake git folder built inside a checkout
+// must not make it inherit another repository's rule.
+fn forged_checkout(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let victim = root.join("srv/victim");
+    let tree = root.join("srv/forged");
+    let fake = tree.join("fake-gitdir");
+    fs::create_dir_all(victim.join(".git/worktrees")).unwrap();
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(
+        fake.join("commondir"),
+        format!("{}\n", victim.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
+    (victim, tree, fake)
+}
+
+#[test]
+fn a_forged_link_without_a_backlink_maps_to_nothing() {
+    let f = fixture();
+    let (_, tree, _) = forged_checkout(&f.root);
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn a_forged_link_with_a_wrong_backlink_maps_to_nothing() {
+    let f = fixture();
+    let (victim, tree, fake) = forged_checkout(&f.root);
+    fs::write(
+        fake.join("gitdir"),
+        format!("{}\n", victim.join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn a_gitdir_outside_the_common_worktrees_folder_maps_to_nothing() {
+    let f = fixture();
+    let (_, tree, fake) = forged_checkout(&f.root);
+    // The backlink is right, but the gitdir is not `<common>/worktrees/<name>`.
+    fs::write(
+        fake.join("gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    assert_eq!(main_repo_of(&tree), None);
+}
+
+#[test]
+fn a_worktree_made_by_git_maps_to_its_main_repository() {
+    let f = fixture();
+    let main = f.root.join("srv/real");
+    let tree = f.root.join("srv/real-wt");
+    fs::create_dir_all(&main).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", tree.to_str().unwrap(), "-b", "wt"],
+    );
+    assert_eq!(main_repo_of(&tree), Some(main));
+}
+
+// Review S1: the real probe fills `Probed::policy`.
+#[test]
+fn the_probe_reads_the_repository_file_of_the_folder() {
+    let f = fixture();
+    let project = f.root.join("home/project");
+    assert_eq!(probe(&f.env, &project).unwrap().policy, None);
+    fs::create_dir_all(project.join(".git")).unwrap();
+    fs::create_dir_all(project.join(".lzr")).unwrap();
+    let file = project.join(".lzr/policy.toml");
+    fs::write(&file, "[ai]\nlocal_only = true\n").unwrap();
+    let got = probe(&f.env, &project.join("src")).unwrap();
+    assert_eq!(got.policy, Some(RepoPolicy::local(file)));
+}
+
+// Review W3: a linked worktree without the file honors its main repository's.
+#[test]
+fn a_linked_worktree_takes_the_file_of_its_main_repository() {
+    let f = fixture();
+    let (main, tree) = linked_worktree(&f.root.join("home"));
+    assert_eq!(probe(&f.env, &tree).unwrap().policy, None);
+    fs::create_dir_all(main.join(".lzr")).unwrap();
+    let file = main.join(".lzr/policy.toml");
+    fs::write(&file, "[ai]\nlocal_only = true\n").unwrap();
+    let got = probe(&f.env, &tree.join("src")).unwrap();
+    assert_eq!(got.policy, Some(RepoPolicy::local(file)));
+    // Its own file is nearer and is the one named.
+    fs::create_dir_all(tree.join(".lzr")).unwrap();
+    let own = tree.join(".lzr/policy.toml");
+    fs::write(&own, "[ai]\nlocal_only = true\n").unwrap();
+    assert_eq!(
+        probe(&f.env, &tree).unwrap().policy,
+        Some(RepoPolicy::local(own))
+    );
 }

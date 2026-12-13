@@ -11,6 +11,7 @@ pub mod cloud;
 pub mod codex_install;
 pub mod config;
 pub mod cpu_run;
+#[cfg(test)]
 pub mod eval;
 pub mod gguf;
 pub mod guard;
@@ -18,6 +19,7 @@ pub mod hf;
 pub mod http;
 pub mod install;
 pub mod jail;
+pub mod loadout;
 pub mod marks;
 pub mod mcp_catalog;
 pub mod mcp_secrets;
@@ -594,9 +596,6 @@ fn server_state(
     }
 }
 
-/// The row text of a detected engine that has no chat adapter yet.
-const DETECTED_ONLY: &str = "detected · not in chat yet";
-
 /// Start of the row text of a CLI the jail will refuse to start.
 pub const REFUSED: &str = "refused · ";
 
@@ -628,11 +627,6 @@ pub fn status_text(detection: Option<&Detection>, id: &str) -> String {
     match (state.status, engine.kind) {
         (Status::NotRunning, _) => "not running".to_string(),
         (Status::NotInstalled, _) => "not installed".to_string(),
-        // Detected, but chat refuses it: say so instead of reading as usable.
-        // Asked of the adapter table, so the note goes away with the adapter.
-        (Status::Available, _) if chat::adapters::adapter_for(id).is_none() => {
-            DETECTED_ONLY.to_string()
-        }
         (Status::Available, Kind::Server { .. }) => match state.models.len() {
             1 => "available · 1 model".to_string(),
             n => format!("available · {n} models"),
@@ -1498,31 +1492,10 @@ mod tests {
     }
 
     #[test]
-    fn a_detected_engine_without_a_chat_adapter_says_it_is_detected_only() {
-        let d = Detection {
-            engines: CATALOG
-                .iter()
-                .map(|e| EngineState {
-                    models: vec!["m".to_owned()],
-                    version: Some("1.19.0".to_owned()),
-                    ..bare(e.id, Status::Available)
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let (mut with, mut without) = (0, 0);
+    fn every_catalog_engine_has_a_chat_adapter() {
         for e in CATALOG {
-            let row = status_text(Some(&d), e.id);
-            if chat::adapters::adapter_for(e.id).is_some() {
-                with += 1;
-                assert!(!row.contains("not in chat"), "{}: {row}", e.id);
-            } else {
-                without += 1;
-                assert_eq!(row, "detected · not in chat yet", "{}", e.id);
-            }
+            assert!(chat::adapters::adapter_for(e.id).is_some(), "{}", e.id);
         }
-        // Both branches ran: the loop is not vacuous.
-        assert!(with > 0 && without > 0);
     }
 
     #[test]

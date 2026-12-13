@@ -1047,3 +1047,315 @@ fn a_self_contained_python3_reads_its_stdlib_in_the_toolchain_jail() {
         "{python:?} ran with no grant on its folder"
     );
 }
+
+/// The text the helper prints when it could not set up the private `/proc`
+/// (no user namespaces, or AppArmor's `apparmor_restrict_unprivileged_userns`).
+const PRIVATE_PROC_MARKER: &str = "a private /proc could not be set up";
+
+/// Whether the helper's refusal is the machine's: no user namespaces, or
+/// AppArmor's `apparmor_restrict_unprivileged_userns` (the namespace exists
+/// but the id maps cannot be written). A `subset=pid` mount error, the root
+/// refusal or anything else is a bug and never a reason to skip.
+fn is_userns_cause(stderr: &str) -> bool {
+    stderr.contains(PRIVATE_PROC_MARKER)
+        && (stderr.contains("no user namespace")
+            || ["setgroups", "uid_map", "gid_map"].iter().any(|f| {
+                stderr.contains(&format!("/proc/self/{f}: "))
+                    && ["Operation not permitted", "Permission denied"]
+                        .iter()
+                        .any(|why| stderr.contains(why))
+            }))
+}
+
+/// Whether this machine lets an unprivileged process make a PID namespace:
+/// a trivial private-proc job either runs or fails for a user-namespace cause.
+/// Prints why when it skips. With `LAZAROBOX_REQUIRE_PRIVATE_PROC=1` (set in
+/// a CI job whose runner allows unprivileged user namespaces) a failure
+/// panics instead of skipping.
+fn private_proc_available() -> bool {
+    if !jail_available() {
+        return false;
+    }
+    let out = run(&job("/bin/true", &[], |spec| spec.private_proc = true));
+    if out.status.success() {
+        return true;
+    }
+    let text = stderr(&out);
+    assert!(is_userns_cause(&text), "an unexpected failure: {text}");
+    assert!(
+        std::env::var_os("LAZAROBOX_REQUIRE_PRIVATE_PROC").is_none_or(|v| v != "1"),
+        "LAZAROBOX_REQUIRE_PRIVATE_PROC=1 but this system has no private /proc: {text}"
+    );
+    eprintln!("skipped: no private /proc here: {text}");
+    false
+}
+
+#[test]
+fn only_a_user_namespace_failure_may_skip_the_private_proc_tests() {
+    let m = PRIVATE_PROC_MARKER;
+    assert!(is_userns_cause(&format!("{m}: no user namespace (EPERM)")));
+    assert!(is_userns_cause(&format!(
+        "{m}: /proc/self/uid_map: Operation not permitted (os error 1)"
+    )));
+    // What the GitHub runners print: AppArmor refuses the write with EACCES.
+    assert!(is_userns_cause(&format!(
+        "{m}: /proc/self/setgroups: Permission denied (os error 13)"
+    )));
+    assert!(!is_userns_cause(&format!(
+        "{m}: proc (subset=pid needs Linux 5.8): EINVAL"
+    )));
+    assert!(!is_userns_cause(&format!(
+        "{m}: refused for root, whose capabilities would be kept"
+    )));
+    assert!(!is_userns_cause("some other failure"));
+}
+
+/// A python that lists the numeric folders of `/proc` and tries to read the
+/// environment of process `argv[1]` (a process of the host).
+const PROC_PROBE: &str = "import os,sys\nprint('PIDS',sorted(int(n) for n in os.listdir('/proc') if n.isdigit()))\ntry:\n open('/proc/%s/environ'%sys.argv[1]).read()\n print('READ')\nexcept OSError as e:\n print('ERR',e.errno)\n";
+
+#[test]
+fn a_private_proc_shows_only_the_programs_own_processes_and_hides_the_hosts() {
+    if !jail_available() {
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    if !private_proc_available() {
+        return;
+    }
+    let me = std::process::id().to_string();
+    let with = |private: bool| {
+        run(&job(python, &["-S", "-c", PROC_PROBE, &me], |spec| {
+            spec.ro.push(PathBuf::from("/proc"));
+            spec.private_proc = private;
+        }))
+    };
+    let host = with(false);
+    if !stdout(&host).contains(&me) {
+        eprintln!(
+            "skipped: the host /proc is not readable here: {}",
+            stderr(&host)
+        );
+        return;
+    }
+    let out = with(true);
+    let text = stdout(&out);
+    assert!(text.starts_with("PIDS [1]"), "{text} {}", stderr(&out));
+    assert!(
+        text.contains("ERR 2"),
+        "the host's process is not there: {text}"
+    );
+}
+
+#[test]
+fn a_private_proc_keeps_the_exit_status_of_the_program() {
+    if !private_proc_available() {
+        return;
+    }
+    let out = run(&job("/bin/sh", &["-c", "exit 7"], |spec| {
+        spec.private_proc = true;
+    }));
+    assert_eq!(out.status.code(), Some(7), "{}", stderr(&out));
+}
+
+#[test]
+fn a_private_proc_ends_when_its_helper_is_killed() {
+    if !private_proc_available() {
+        return;
+    }
+    let sleeper = job("/bin/sleep", &["30"], |spec| spec.private_proc = true);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(sleeper.render())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the helper starts");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let pid = child.id();
+    let kids =
+        || fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+    let kid = kids();
+    if kid.trim().is_empty() {
+        eprintln!("skipped: no private proc here");
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
+    child.kill().unwrap();
+    let _ = child.wait();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let gone = kid
+        .split_whitespace()
+        .all(|k| !Path::new(&format!("/proc/{k}")).exists());
+    assert!(gone, "the program outlived its helper: {kid}");
+}
+
+#[test]
+fn an_ephemeral_bind_allows_port_zero_and_refuses_a_chosen_port() {
+    if !jail_available() || probe_abi() < 4 {
+        eprintln!("skipped: no TCP rules here");
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let probe = "import socket,sys\nfor port in (0, 45817):\n try:\n  socket.socket().bind(('127.0.0.1',port)); print(port,'BOUND')\n except OSError as e: print(port,'ERR',e.errno)\n";
+    let out = run(&job(python, &["-S", "-c", probe], |spec| {
+        spec.net_bind = NetBind::Ephemeral;
+    }));
+    assert_eq!(
+        stdout(&out).lines().collect::<Vec<_>>(),
+        ["0 BOUND", "45817 ERR 13"],
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_private_proc_hides_the_host_wide_files_of_proc() {
+    if !private_proc_available() {
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let probe = "import os\nfor n in ('sys','cmdline','modules','sysvipc','locks','cpuinfo','meminfo','stat','self'):\n print(n, os.path.exists('/proc/'+n))\n";
+    let out = run(&job(python, &["-S", "-c", probe], |spec| {
+        spec.ro.push(PathBuf::from("/proc"));
+        spec.private_proc = true;
+    }));
+    assert_eq!(
+        stdout(&out).lines().collect::<Vec<_>>(),
+        [
+            "sys False",
+            "cmdline False",
+            "modules False",
+            "sysvipc False",
+            "locks False",
+            "cpuinfo False",
+            "meminfo False",
+            "stat False",
+            "self True"
+        ],
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_helper_that_cannot_make_the_namespace_refuses_with_exit_125_and_the_marker() {
+    if !jail_available() {
+        return;
+    }
+    // Root inside a fresh user namespace is the one case that must be refused
+    // on every machine: its capabilities would stay in the PID namespace.
+    let Ok(unshare) = Command::new("unshare")
+        .args(["-Ur", "true"])
+        .stderr(Stdio::null())
+        .status()
+    else {
+        eprintln!("skipped: unshare is not installed");
+        return;
+    };
+    if !unshare.success() {
+        eprintln!("skipped: no user namespaces here");
+        return;
+    }
+    let sleeper = job("/bin/true", &[], |spec| spec.private_proc = true);
+    let out = Command::new("unshare")
+        .args(["-Ur", env!("CARGO_BIN_EXE_lazarobox-shell")])
+        .args(sleeper.render())
+        .stdin(Stdio::null())
+        .output()
+        .expect("unshare starts");
+    assert_eq!(out.status.code(), Some(125), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(PRIVATE_PROC_MARKER),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stderr(&out).contains("root"), "{}", stderr(&out));
+}
+
+#[test]
+fn an_ephemeral_bind_can_listen_after_binding_port_zero() {
+    if !jail_available() || probe_abi() < 4 {
+        eprintln!("skipped: no TCP rules here");
+        return;
+    }
+    let Ok(python) = fs::canonicalize("/usr/bin/python3") else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    let python = python.to_str().unwrap();
+    let probe = "import socket\ns=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); print('LISTEN', s.getsockname()[1] > 0)\n";
+    let out = run(&job(python, &["-S", "-c", probe], |spec| {
+        spec.net_bind = NetBind::Ephemeral;
+    }));
+    assert_eq!(stdout(&out).trim(), "LISTEN True", "{}", stderr(&out));
+}
+
+/// Starts the helper on a python that traps SIGTERM (prints `TERM`, exits 0)
+/// or, with `trap` false, one that does not; sends SIGTERM to the helper.
+fn term_the_helper(trap: bool) -> Option<(Option<i32>, String, std::time::Duration)> {
+    let python = fs::canonicalize("/usr/bin/python3").ok()?;
+    let python = python.to_str().unwrap();
+    let body = if trap {
+        "import signal,sys,time\ndef h(*a):\n print('TERM',flush=True); sys.exit(0)\nsignal.signal(signal.SIGTERM,h)\nprint('READY',flush=True)\ntime.sleep(30)\n"
+    } else {
+        "import sys,time\nprint('READY',flush=True)\ntime.sleep(30)\n"
+    };
+    let spec = job(python, &["-S", "-c", body], |spec| spec.private_proc = true);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lazarobox-shell"))
+        .args(spec.render())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the helper starts");
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+        &mut ready,
+    )
+    .ok();
+    let started = std::time::Instant::now();
+    // SAFETY: a plain signal to the helper this test just started.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let out = child.wait_with_output().unwrap();
+    Some((out.status.code(), stdout(&out), started.elapsed()))
+}
+
+#[test]
+fn a_sigterm_to_the_helper_reaches_the_program_inside_the_namespace() {
+    if !private_proc_available() {
+        return;
+    }
+    let Some((code, out, _)) = term_the_helper(true) else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("TERM"), "the handler did not run: {out}");
+}
+
+#[test]
+fn a_sigterm_the_program_ignores_ends_it_with_a_kill_after_a_short_grace() {
+    if !private_proc_available() {
+        return;
+    }
+    let Some((code, _, took)) = term_the_helper(false) else {
+        eprintln!("skipped: /usr/bin/python3 is not installed");
+        return;
+    };
+    assert_ne!(code, Some(0));
+    assert!(took < std::time::Duration::from_secs(6), "{took:?}");
+}

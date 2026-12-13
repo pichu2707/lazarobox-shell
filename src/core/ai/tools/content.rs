@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::core::ai::sanitize::is_format;
+use crate::core::ai::sanitize::{is_filler, is_format};
 
 /// Why a text was refused. Each kind is a short fixed message: it goes back to
 /// a model, and the offending character is never echoed.
@@ -34,26 +34,14 @@ impl fmt::Display for ContentError {
     }
 }
 
-/// Characters that hide or blank out text and that `is_format` does not list:
-/// the interlinear annotation marks U+FFF9..U+FFFB, the Mongolian vowel
-/// separator, the Hangul fillers, the combining grapheme joiner, the variation
-/// selectors and the blank braille pattern. Shared with the path check, so a
-/// name and a text are held to the same rule.
+/// Characters that hide or blank out text: the shared [`is_format`] set and
+/// the [`is_filler`] set (variation selectors, fillers, the blank braille
+/// pattern...). Shared with the path check, so a name and a text are held to
+/// the same rule.
 pub(crate) fn is_hidden(c: char) -> bool {
-    is_format(c)
-        || matches!(
-            c,
-            '\u{034f}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{180e}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0100}'..='\u{e01ef}'
-        )
+    // The Mongolian free variation selectors U+180B..U+180D are exempt: real
+    // Mongolian text needs them.
+    is_format(c) || (is_filler(c) && !('\u{180b}'..='\u{180d}').contains(&c))
 }
 
 /// Whether `text` may be written as it is. It is never changed, and no final
@@ -157,6 +145,13 @@ mod tests {
                 "U+{code:04X}"
             );
         }
+    }
+
+    #[test]
+    fn mongolian_free_variation_selectors_stay_allowed_but_180e_and_180f_do_not() {
+        assert_eq!(check_new("a\u{180b}\u{180c}\u{180d}b"), Ok(()));
+        assert!(is_hidden('\u{180e}') && is_hidden('\u{180f}'));
+        assert!(!is_hidden('\u{180b}') && !is_hidden('\u{180d}'));
     }
 
     #[test]

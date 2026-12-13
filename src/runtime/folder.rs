@@ -272,11 +272,44 @@ fn resolve(path: &Path) -> Result<PathBuf, Refusal> {
 
 fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
     let verdict = judge(&real, roots)?;
+    let main_repo = main_repo_of(&real);
+    // A linked worktree also honors its main repository's file (it only
+    // tightens); its own file is nearer and is named first.
+    let policy = super::repo_policy::find(&real)
+        .or_else(|| main_repo.as_deref().and_then(super::repo_policy::find));
     Ok(Probed {
         drive: roots.on_drive(&real),
+        main_repo,
+        policy,
         path: real,
         verdict,
     })
+}
+
+/// The main repository a linked git worktree belongs to: the nearest `.git`
+/// at or above `folder` is a file naming the worktree's git dir, whose
+/// `commondir` is the main repository's `.git`. The link must be genuine (the
+/// git dir's `gitdir` backlink names that `.git` file and the git dir sits
+/// under `<common>/worktrees/`), so a forged layout inside a checkout maps to
+/// nothing. `None` for anything else or anything unreadable, so the caller falls back to the folder's own rule.
+/// Limits: only the nearest `.git` is read (a nested repository is its own
+/// root), the `.git` file and `commondir` are read up to 4 KiB each as UTF-8,
+/// and the work tree of a repository with a separate git dir is not found
+/// from a linked worktree (only its git dir).
+pub fn main_repo_of(folder: &Path) -> Option<PathBuf> {
+    const CAP: u64 = 4096;
+    let dir = folder
+        .ancestors()
+        .find(|dir| dir.join(".git").symlink_metadata().is_ok())?;
+    let common = super::workspace::verified_common(dir, CAP)?;
+    // A normal repository's common dir is its `.git`; a bare repository or a
+    // separate git dir has no work tree to name, so the common dir itself is
+    // the place (an entry can name it).
+    if common.file_name()? == ".git" {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
 }
 
 /// The git root that holds `start`: the nearest folder up from it with a

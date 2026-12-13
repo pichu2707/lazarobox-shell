@@ -17,7 +17,7 @@
 //!   read is the first bytes of the CLI itself (its shebang or ELF header).
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -48,6 +48,7 @@ use crate::{
             adapters::{Job, Wire},
             cli::{Exit, STDERR_CAP, verdict},
             engine::{ChatError, StreamEvent},
+            opencode,
             stream::StreamDecoder,
         },
         codex_install::{CodexInstall, codex_home_of},
@@ -180,6 +181,14 @@ const EXEMPT_REASON: &str =
 /// The variable that makes gemini trust its working folder; only a wired
 /// gemini turn sets it, so one inherited from the user's shell is dropped.
 const GEMINI_TRUST_ENV: &str = "GEMINI_CLI_TRUST_WORKSPACE";
+
+/// The variable that holds opencode's permissions; every turn sets it, so one
+/// inherited from the user's shell is dropped.
+const OPENCODE_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+/// Every variable with this prefix is dropped from the child's environment
+/// (a switch of a later opencode version too), then the turn's own pinned
+/// ones are set again.
+const OPENCODE_PREFIX: &str = "OPENCODE_";
 
 /// Variables the child never inherits: the agents it could be talked into
 /// using (ssh, gpg, askpass helpers) and the state of an outer Claude Code
@@ -1012,7 +1021,7 @@ fn jail_note_with(os: Os, env: &CliEnv, cli: Cli, binary: &Path) -> Option<JailN
                 short: JailRefusal::Unsupported(off).short(home),
                 full: off.text(),
             },
-            Cli::Codex | Cli::Gemini => JailNote {
+            Cli::Codex | Cli::Gemini | Cli::Opencode => JailNote {
                 short: off.short_required(),
                 full: off.text_required(),
             },
@@ -1099,11 +1108,26 @@ fn command(
     for name in SCRUBBED {
         command.env_remove(name);
     }
+    // Any `OPENCODE_*` (opencode reads many, and new ones appear), inherited
+    // or injected, is dropped; the turn's pinned ones come back below.
+    let prefixed = |name: &OsStr| {
+        name.as_encoded_bytes()
+            .starts_with(OPENCODE_PREFIX.as_bytes())
+    };
+    for (name, _) in std::env::vars_os().chain(inject.iter().cloned()) {
+        if prefixed(&name) {
+            command.env_remove(name);
+        }
+    }
     // The wired turn's own value is set after the scrub, so it wins.
     command.envs(
         inject
             .iter()
-            .filter(|(k, _)| k == GEMINI_TRUST_ENV)
+            .filter(|(k, _)| {
+                k == GEMINI_TRUST_ENV
+                    || k == OPENCODE_CONTENT_ENV
+                    || opencode::ENV.iter().any(|(pinned, _)| k == pinned)
+            })
             .map(|(k, v)| (k, v)),
     );
     // The jail ignores a relative `$CODEX_HOME`, so the child must not use it.
@@ -1268,6 +1292,8 @@ fn wire_mcp(env: &CliEnv, job: &Job, dirs: &Dirs) -> Option<Wired> {
     let shim = env.shim.as_deref()?;
     let mut cwd = None;
     let (args, drops, vars) = match job.cli {
+        // opencode's tools come later, over MCP: its jobs never carry a wire.
+        Cli::Opencode => return None,
         Cli::Claude => {
             let path = dirs.tmp.join("mcp.json");
             let wiring = wiring::claude(shim, &path, wire)?;
@@ -1373,6 +1399,7 @@ fn plan_for(env: &CliEnv, job: &Job, private: bool) -> Result<Plan, StreamEvent>
             Cli::Claude => 0,
             Cli::Codex => 1,
             Cli::Gemini => 2,
+            Cli::Opencode => 3,
         };
         // Counted as shown only once it is delivered (see `process_turn`).
         let notice = prepared

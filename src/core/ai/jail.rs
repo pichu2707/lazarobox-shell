@@ -243,7 +243,7 @@ pub fn jail_policy(cli: Cli, os: Os) -> JailPolicy {
     match (cli, os) {
         (Cli::Claude, Os::Macos) => JailPolicy::Exempt,
         (Cli::Claude, _) => JailPolicy::Layered,
-        (Cli::Codex | Cli::Gemini, _) => JailPolicy::Required,
+        (Cli::Codex | Cli::Gemini | Cli::Opencode, _) => JailPolicy::Required,
     }
 }
 
@@ -273,10 +273,11 @@ const ARG_UNKNOWN_FLAG: &str = "unknown flag";
 const ARG_RELATIVE_RULE: &str = "rule paths must be absolute";
 const ARG_NO_PROGRAM: &str = "no program after `--`";
 const ARG_RELATIVE_PROGRAM: &str = "the program must be an absolute path";
-const ARG_BAD_NET_BIND: &str = "--net-bind takes only `open`";
+const ARG_BAD_NET_BIND: &str = "--net-bind takes only `open` or `ephemeral`";
 const ARG_BAD_RLIMITS: &str = "--rlimits takes only `toolchain`";
 const ARG_BAD_ARG0: &str = "--arg0 takes a plain name";
-const ARG_REASONS: [&str; 10] = [
+const ARG_BAD_PROC: &str = "--proc takes only `private`";
+const ARG_REASONS: [&str; 11] = [
     ARG_NO_SEPARATOR,
     ARG_NO_VALUE,
     ARG_BAD_ABI,
@@ -287,6 +288,7 @@ const ARG_REASONS: [&str; 10] = [
     ARG_BAD_NET_BIND,
     ARG_BAD_RLIMITS,
     ARG_BAD_ARG0,
+    ARG_BAD_PROC,
 ];
 
 /// The macOS helper's other fixed texts (`runtime::jail::seatbelt`).
@@ -722,6 +724,7 @@ pub enum Cli {
     Claude,
     Codex,
     Gemini,
+    Opencode,
 }
 
 /// What a script's first line names as its interpreter.
@@ -966,6 +969,10 @@ const SHARED_IN_HOME: &[&str] = &[
     ".cache",
 ];
 
+/// Where opencode keeps its login, its history and its database, under
+/// `$HOME` (its XDG data folder, default place).
+pub(crate) const OPENCODE_DATA: &str = ".local/share/opencode";
+
 /// Folders under `$HOME` (and everything below them) that hold another tool's
 /// credentials or state. A CLI may only be given its own one: codex gets
 /// `~/.codex`, never `~/.claude`.
@@ -977,6 +984,7 @@ pub(crate) const CREDENTIAL_DIRS: &[&str] = &[
     ".kube",
     ".docker",
     ".password-store",
+    OPENCODE_DATA,
 ];
 
 /// [`SHARED_IN_HOME`] on macOS: `~/Library` and the folders in it that hold
@@ -1022,6 +1030,7 @@ impl Cli {
             Cli::Claude => ".claude",
             Cli::Codex => ".codex",
             Cli::Gemini => ".gemini",
+            Cli::Opencode => OPENCODE_DATA,
         }
     }
 }
@@ -1068,7 +1077,7 @@ fn too_broad(path: &Path, homes: &[&Path], cli: Cli, os: Os) -> bool {
 /// or a credential folder of any CLI. Linux rules; `homes` holds both
 /// spellings of `$HOME`.
 pub(crate) fn broad_place(path: &Path, homes: &[&Path]) -> bool {
-    [Cli::Claude, Cli::Codex, Cli::Gemini]
+    [Cli::Claude, Cli::Codex, Cli::Gemini, Cli::Opencode]
         .into_iter()
         .any(|cli| too_broad(path, homes, cli, Os::Linux))
 }
@@ -1202,6 +1211,13 @@ pub struct JailSpec {
     pub rw_except: Vec<PathBuf>,
     pub net_bind: NetBind,
     pub rlimits: Rlimits,
+    /// Linux: the program runs in its own PID namespace with a `/proc` of its
+    /// own, so it sees (and can read) only its own processes, never the
+    /// host's. Only opencode asks: its private server is a copy of itself,
+    /// which needs the `/proc` entry of its own pid, and a `/proc/self` rule
+    /// can name only the parent's. Seatbelt has no such rule: the renderer
+    /// refuses a spec that asks.
+    pub private_proc: bool,
 }
 
 /// Whether the jailed program may listen on TCP (Landlock ABI 4+; below that
@@ -1211,6 +1227,11 @@ pub enum NetBind {
     #[default]
     Closed,
     Open,
+    /// Only port 0: the kernel picks the port. Landlock's port 0 rule is
+    /// exactly that, so a program may start a loopback server for its own
+    /// children but cannot take a port of its choosing. opencode's private
+    /// server (`serve --stdio --port 0`) needs it.
+    Ephemeral,
 }
 
 /// The resource limits the helper sets before `exec`.
@@ -1354,6 +1375,7 @@ pub fn jail_spec_for(
                 .join(".gemini"),
             None,
         ),
+        Cli::Opencode => (layout.home.join(OPENCODE_DATA), None),
     };
     let state = resolved(state);
     // Only a real folder inside the state dir can be carved out: a link, or
@@ -1381,6 +1403,14 @@ pub fn jail_spec_for(
     }
     if os != Os::Macos {
         spec.ro.extend(LINUX_RO.map(PathBuf::from));
+        if layout.cli == Cli::Opencode {
+            // Its own PID namespace: `/proc` there holds the turn's processes
+            // only, and each of them needs its own entry, not the parent's.
+            spec.private_proc = true;
+            spec.net_bind = NetBind::Ephemeral;
+            spec.ro.retain(|p| p != Path::new("/proc/self"));
+            spec.ro.push(PathBuf::from("/proc"));
+        }
     }
     push_unique(&mut spec.ro, layout.cwd.clone());
     // The interpreter's own library folders, read-only. A folder the system
@@ -1406,7 +1436,9 @@ pub fn jail_spec_for(
     {
         push_unique(&mut spec.rw_except, packages);
     }
-    if os != Os::Macos {
+    // A private `/proc` holds only the processes of its namespace: the
+    // host-wide files are not there, and are not granted.
+    if os != Os::Macos && !spec.private_proc {
         spec.ro_files.extend(LINUX_RO_FILES.map(PathBuf::from));
     }
     spec.ro_files.extend(DEV_RO_FILES.map(PathBuf::from));
@@ -1506,7 +1538,21 @@ pub enum ExecFault {
     WritableExec { rx: PathBuf, rw: PathBuf },
 }
 
+/// The Landlock ABI that adds the TCP rules (Linux 6.7). Below it a bind rule
+/// is silently not enforced, so a spec that asks for one is refused instead.
+pub const NET_RULES_ABI: u32 = 4;
+
 impl JailSpec {
+    /// The lowest Landlock ABI this spec can be enforced on: the TCP rules of
+    /// an ephemeral bind need [`NET_RULES_ABI`]; the rest needs [`MIN_ABI`].
+    pub fn min_landlock_abi(&self) -> u32 {
+        if self.net_bind == NetBind::Ephemeral {
+            NET_RULES_ABI
+        } else {
+            MIN_ABI
+        }
+    }
+
     /// Every path the jailed program may execute from: `rx`, then the `rwx`
     /// root. No other class carries the execute right.
     pub fn exec_paths(&self) -> Vec<PathBuf> {
@@ -1613,11 +1659,18 @@ impl JailArgs {
                 out.extend([OsString::from(flag), path.clone().into_os_string()]);
             }
         }
-        if self.spec.net_bind == NetBind::Open {
-            out.extend([OsString::from("--net-bind"), OsString::from("open")]);
+        match self.spec.net_bind {
+            NetBind::Closed => {}
+            NetBind::Open => out.extend([OsString::from("--net-bind"), OsString::from("open")]),
+            NetBind::Ephemeral => {
+                out.extend([OsString::from("--net-bind"), OsString::from("ephemeral")]);
+            }
         }
         if self.spec.rlimits == Rlimits::Toolchain {
             out.extend([OsString::from("--rlimits"), OsString::from("toolchain")]);
+        }
+        if self.spec.private_proc {
+            out.extend([OsString::from("--proc"), OsString::from("private")]);
         }
         out.extend([OsString::from("--"), self.program.clone().into_os_string()]);
         out.extend(self.argv.iter().cloned());
@@ -1654,7 +1707,15 @@ pub fn parse_args(args: &[OsString]) -> Result<JailArgs, ArgError> {
         if flag == "--net-bind" {
             match value.to_str() {
                 Some("open") => spec.net_bind = NetBind::Open,
+                Some("ephemeral") => spec.net_bind = NetBind::Ephemeral,
                 _ => return Err(ArgError(ARG_BAD_NET_BIND)),
+            }
+            continue;
+        }
+        if flag == "--proc" {
+            match value.to_str() {
+                Some("private") => spec.private_proc = true,
+                _ => return Err(ArgError(ARG_BAD_PROC)),
             }
             continue;
         }

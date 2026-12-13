@@ -434,3 +434,91 @@ fn a_long_option_name_is_still_redacted() {
     assert_eq!(redact_tokens("--jbswy3dpehpk3pxp234567"), "…");
     assert_eq!(redact_tokens("--password-hunter2-correct-horse"), "…");
 }
+
+#[test]
+fn format_set_covers_every_range_and_its_edges() {
+    for c in [
+        '\u{ad}',
+        '\u{61c}',
+        '\u{180e}',
+        '\u{200b}',
+        '\u{200f}',
+        '\u{2028}',
+        '\u{202e}',
+        '\u{2060}',
+        '\u{2064}',
+        '\u{2066}',
+        '\u{206f}',
+        '\u{feff}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{e0000}',
+        '\u{e0041}',
+        '\u{e007f}',
+    ] {
+        assert!(is_format(c), "{:04x} must be a format character", c as u32);
+    }
+    for c in [
+        'a',
+        ' ',
+        '\n',
+        '\u{ac}',
+        '\u{ae}',
+        '\u{200a}',
+        '\u{2010}',
+        '\u{2065}',
+        '\u{2070}',
+        '\u{fe0f}',
+        '\u{fff8}',
+        '\u{fffc}',
+        '\u{dffff}',
+        '\u{e0080}',
+    ] {
+        assert!(
+            !is_format(c),
+            "{:04x} must not be a format character",
+            c as u32
+        );
+    }
+}
+
+#[test]
+fn filler_set_covers_blanks_and_selectors_but_not_format_or_text() {
+    for c in [
+        '\u{34f}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{17b4}',
+        '\u{17b5}',
+        '\u{180b}',
+        '\u{180d}',
+        '\u{180f}',
+        '\u{2800}',
+        '\u{3164}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{ffa0}',
+        '\u{1bca0}',
+        '\u{1bca3}',
+        '\u{1d173}',
+        '\u{1d17a}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        assert!(is_filler(c), "{:04x} must be a filler", c as u32);
+    }
+    for c in [
+        'a',
+        ' ',
+        '\u{200b}',
+        '\u{e0041}',
+        '\u{2801}',
+        '\u{1161}',
+        '\u{e01f0}',
+        '\u{fe10}',
+        '\u{1d172}',
+        '\u{1bca4}',
+    ] {
+        assert!(!is_filler(c), "{:04x} must not be a filler", c as u32);
+    }
+}

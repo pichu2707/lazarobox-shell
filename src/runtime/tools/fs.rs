@@ -251,11 +251,13 @@ pub(crate) mod hooks {
 
 /// Runs one read tool, synchronously. Builds the secret roots ONCE for the
 /// whole call and refuses the call when they cannot be built.
+#[cfg(test)]
 pub fn execute(call: &Call, env: &ToolEnv, limits: &Limits) -> Result<String, Failure> {
     execute_with(call, env, limits, &AtomicBool::new(false))
 }
 
 /// [`execute`] that stops early when `cancel` is set or `limits.time` passes.
+#[cfg(test)]
 pub fn execute_with(
     call: &Call,
     env: &ToolEnv,
@@ -268,6 +270,7 @@ pub fn execute_with(
 /// [`execute_with`] that also shows the staged changes in `view` (marked as
 /// pending). With `None` it is exactly [`execute_with`]. With a view, text
 /// that comes from the disk can no longer forge the marker.
+#[cfg(test)]
 pub fn execute_over(
     call: &Call,
     env: &ToolEnv,
@@ -289,7 +292,7 @@ pub enum Within {
     Root,
 }
 
-/// [`execute_over`] with a `read_file` kept [`Within`] a bound.
+/// `execute_over` with a `read_file` kept [`Within`] a bound.
 pub fn execute_within(
     call: &Call,
     env: &ToolEnv,

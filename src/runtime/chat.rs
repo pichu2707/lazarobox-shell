@@ -57,9 +57,10 @@ use crate::core::{
             codex::CodexDecoder,
             engine::{
                 Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent, Tools,
-                locality, refused_by_local_only,
+                locality,
             },
             gemini::GeminiDecoder,
+            opencode::OpencodeDecoder,
             review::{Badge, BatchEvent},
             stream::{ERROR_CAP, NdjsonSplitter, SseParser, StreamDecoder},
         },
@@ -130,6 +131,7 @@ pub fn fresh_decoder(wire: Wire, wired: bool) -> Box<dyn StreamDecoder + Send> {
         Wire::CodexJsonl => Box::new(CodexDecoder::new()),
         Wire::GeminiStreamJson if wired => Box::new(GeminiDecoder::wired()),
         Wire::GeminiStreamJson => Box::new(GeminiDecoder::new()),
+        Wire::OpencodeJson => Box::new(OpencodeDecoder::new()),
     }
 }
 
@@ -394,13 +396,13 @@ pub fn runner_with(port: Option<u16>, cli: CliEnv, tools: Option<Arc<ToolHost>>)
 /// [`runner_with`] with the port of each server engine given: a turn goes to
 /// the port its engine was detected on (`[ai.servers.<id>] port`, else the
 /// catalog port).
-pub fn runner_with_ports(ports: ServerPorts, cli: CliEnv, tools: Option<Arc<ToolHost>>) -> Runner {
+fn runner_with_ports(ports: ServerPorts, cli: CliEnv, tools: Option<Arc<ToolHost>>) -> Runner {
     runner_managed(ports, None, cli, tools)
 }
 
 /// [`runner_with_ports`] with the llama-server lazarobox manages, if any: a
 /// llamacpp turn starts it first, and fails with its reason when it cannot.
-pub fn runner_managed(
+fn runner_managed(
     ports: ServerPorts,
     managed: Option<Arc<Managed>>,
     cli: CliEnv,
@@ -409,7 +411,7 @@ pub fn runner_managed(
     runner_live(LiveServers::new(ports, managed), cli, tools)
 }
 
-/// [`runner_managed`] reading the ports, the managed llama-server and the
+/// `runner_managed` reading the ports, the managed llama-server and the
 /// prompt-cache options when each turn starts, so a server the menu turns on
 /// is used at once.
 pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>) -> Runner {
@@ -1475,15 +1477,13 @@ impl Chats {
         pane: PaneId,
         roster: Roster,
         policy: (
-            crate::core::ai::config::AiConfig,
+            crate::core::ai::config::LocalRule,
             Option<crate::core::ai::Detection>,
         ),
+        project: bool,
     ) {
         if let Some(orchestra) = &self.orchestra {
-            let (config, detection) = policy;
-            orchestra.local_only_on(pane, roster, |engine, model| {
-                refused_by_local_only(&config, detection.as_ref(), engine, model)
-            });
+            orchestra.apply_policy(pane, roster, policy, project);
         }
     }
 

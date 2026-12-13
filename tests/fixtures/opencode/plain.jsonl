@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_A","sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","messageID":"msg_A","type":"step-start","snapshot":"0000000000000000000000000000000000000000"}}
+{"type":"text","timestamp":2,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_B","messageID":"msg_A","type":"text","text":"ok","time":{"start":1,"end":2}}}

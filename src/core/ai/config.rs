@@ -5,13 +5,21 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use super::loadout::Loadout;
 use super::marks::GlyphMode;
 use super::tools::glob::Glob;
 use super::tools::registry::{Family, FamilySet};
 use super::{CATALOG, CacheOptions, KeepAlive, Kind, ServerPorts};
 use crate::core::config::note_unknown_keys;
 
+mod kits;
+mod projects;
+mod repo_policy;
 mod usage;
+
+pub use kits::{AgentKit, name_problem};
+pub use projects::{LocalRule, ProjectEntry, local_rule, project_source};
+pub use repo_policy::{POLICY_CAP, RepoPolicy, parse_policy};
 pub use usage::UsageConfig;
 
 /// The fixed set of AI tasks, in display order.
@@ -289,6 +297,46 @@ pub fn mcp_refused_local_only(name: &str) -> String {
     )
 }
 
+/// The notice of an MCP server that local-only mode does not start, as `by`
+/// requires it.
+pub fn mcp_refused_by(name: &str, by: &LocalOnlySource) -> String {
+    match by {
+        LocalOnlySource::User => mcp_refused_local_only(name),
+        _ => format!(
+            "{name}: MCP server not started: local only in this project, \
+             set local = true on its entry if it never calls out (local only by {})",
+            by.label()
+        ),
+    }
+}
+
+/// What `/github` and the GitHub row say while `by` requires local only.
+pub fn github_off_by(by: &LocalOnlySource) -> String {
+    match by {
+        LocalOnlySource::User => GITHUB_OFF_LOCAL_ONLY.to_owned(),
+        _ => format!(
+            "GitHub tools are off in this project (local only by {})",
+            by.label()
+        ),
+    }
+}
+
+/// The notice of a server a loadout names that is not in the user's config.
+pub fn mcp_not_configured(name: &str) -> String {
+    format!("{name}: MCP server not started: it is not in your config ([[ai.mcp.servers]])")
+}
+
+/// The notice of a server a loadout names that is turned off in the config.
+pub fn mcp_disabled(name: &str) -> String {
+    format!("{name}: MCP server not started: it is disabled in your config (enabled = false)")
+}
+
+/// The notice of a server a loadout names that its own entries do not enable
+/// for the chat's folder.
+pub fn mcp_not_for_folder(name: &str) -> String {
+    format!("{name}: MCP server not started: it is not enabled for this folder")
+}
+
 /// The exact problem of an unreadable `ai.tools.approval`.
 pub const APPROVAL_PROBLEM: &str = "ai.tools.approval: expected \"ask\" or \"run\"";
 
@@ -527,9 +575,31 @@ impl ReviewAlways {
 }
 
 /// Who decides the value of `local_only`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LocalOnlySource {
     User,
+    /// An `[[ai.projects]]` entry; `root` is as the user wrote it.
+    Project {
+        root: String,
+    },
+    /// The chat's folder could not be resolved while entries exist.
+    Unresolved,
+    /// The repository file `.lzr/policy.toml`, by its absolute path.
+    RepoFile {
+        path: String,
+    },
+}
+
+impl LocalOnlySource {
+    /// How a notice names the source.
+    pub fn label(&self) -> String {
+        match self {
+            Self::User => "the global switch".to_owned(),
+            Self::Project { root } => format!("ai.projects root {root}"),
+            Self::Unresolved => "ai.projects (the folder could not be resolved)".to_owned(),
+            Self::RepoFile { path } => path.clone(),
+        }
+    }
 }
 
 /// The saved AI choice of every task. `None` means unset (a missing key or
@@ -551,6 +621,8 @@ pub struct AiConfig {
     compaction: CompactionMode,
     toggles: [bool; 7],
     mcp_servers: Vec<McpServer>,
+    projects: Vec<ProjectEntry>,
+    agent_kits: Vec<AgentKit>,
     servers: ServerPorts,
     managed: Option<ManagedServer>,
     managed_options: ManagedOptions,
@@ -671,6 +743,8 @@ impl Default for AiConfig {
             compaction: CompactionMode::Auto,
             toggles: ToolToggle::ALL.map(ToolToggle::default_on),
             mcp_servers: Vec::new(),
+            projects: Vec::new(),
+            agent_kits: Vec::new(),
             servers: ServerPorts::default(),
             managed: None,
             managed_options: ManagedOptions::default(),
@@ -813,6 +887,37 @@ impl AiConfig {
     /// order. Read once at startup; the menu never writes them.
     pub fn mcp_servers(&self) -> &[McpServer] {
         &self.mcp_servers
+    }
+
+    /// The named loadouts of `[[ai.agent_kits]]`, in file order. Read from the
+    /// user's file only.
+    pub fn agent_kits(&self) -> &[AgentKit] {
+        &self.agent_kits
+    }
+
+    /// Adds `kit`, unless one has its name.
+    pub fn push_kit(&mut self, kit: AgentKit) {
+        if self.kit(&kit.name).is_none() {
+            self.agent_kits.push(kit);
+        }
+    }
+
+    /// Replaces the user servers (tests).
+    #[cfg(test)]
+    pub fn set_mcp_servers(&mut self, servers: Vec<McpServer>) {
+        self.mcp_servers = servers;
+    }
+
+    /// Replaces the kits (tests).
+    #[cfg(test)]
+    pub fn set_kits(&mut self, kits: Vec<AgentKit>) {
+        self.agent_kits = kits;
+    }
+
+    /// The loadout of the kit called `name`.
+    pub fn kit(&self, name: &str) -> Option<&Loadout> {
+        let kit = self.agent_kits.iter().find(|k| k.name == name);
+        kit.map(|k| &k.loadout)
     }
 
     /// The loopback port of each server engine (`[ai.servers.<id>] port`).
@@ -1183,6 +1288,12 @@ pub fn read_with_port_env(
     config.compaction = read_compaction(table, problems);
     config.toggles = read_toggles(table, problems);
     config.mcp_servers = read_mcp_servers(table, problems);
+    config.projects = projects::read(table, problems);
+    config.agent_kits = table
+        .get("ai")
+        .and_then(Value::as_table)
+        .map(|ai| kits::read(ai, problems))
+        .unwrap_or_default();
     (
         config.servers,
         config.managed,
@@ -1530,7 +1641,7 @@ fn read_mcp_entry(entry: &Table, path: &str, problems: &mut Vec<String>) -> Opti
     })
 }
 
-fn valid_mcp_name(name: &str) -> bool {
+pub(crate) fn valid_mcp_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MCP_NAME_MAX
         && name
@@ -1833,9 +1944,12 @@ pub fn note_unknown_ai_keys(table: &Table, problems: &mut Vec<String>) {
             "servers",
             "memory",
             "orchestrator",
+            "agent_kits",
+            "projects",
         ],
         problems,
     );
+    projects::note_unknown(ai, problems);
     if let Some(tasks) = child(ai, "tasks") {
         let ids: Vec<&str> = Task::ALL[1..].iter().map(|task| task.id()).collect();
         note_unknown_keys(tasks, "ai.tasks", &ids, problems);

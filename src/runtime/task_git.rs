@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ai_detect::find_on_path, folder, tools::ToolEnv, workspace};
+use super::{ai_detect::find_on_path, folder, task_context, tools::ToolEnv, workspace};
 use crate::core::{
     ai::chat::folder::Verdict,
     pty::SpawnSpec,
@@ -22,10 +22,12 @@ use crate::core::{
         TaskId,
         cleanup::{self, Clean, Done, Facts, Running, Tree, exe_under},
         launch::{
-            self, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name, refname_ok,
-            validate, worktree_path,
+            self, FactsOutcome, Probe, Size, TaskGitCmd, TaskGitReply, base_ref, branch_name,
+            refname_ok, validate, worktree_path,
         },
-        merge::{self, Found, Pr},
+        merge::{self, Found},
+        result::{self, ResultFacts},
+        stack::{self, Stack},
     },
 };
 
@@ -33,11 +35,103 @@ use crate::core::{
 /// tree answers `at least`.
 const SIZE_CAP: Duration = Duration::from_secs(5);
 
+/// The most bytes of one fact read kept; the rest is dropped.
+const FACTS_OUT: u64 = 4 << 20;
+
+/// Why a stacked creation is refused: the branch is not one of a task, or it
+/// is gone.
+const STACK_NOT_TASK: &str = "tasks: only a task branch can be built on";
+const STACK_GONE: &str = "tasks: the branch to build on is gone; nothing was created";
+
+const ADOPT_OTHER_BASE: &str =
+    "tasks: that task's worktree already exists on another base; it was not adopted";
+const ADOPT_UNREADABLE: &str =
+    "tasks: that task's worktree already exists but git could not check it; it was not adopted";
+
+/// `base` as a pull request names it: a remote-tracking ref without its
+/// remote (`origin/main` and `upstream/main` are both `main`), a local branch
+/// as it is. Only a remote the repo has, with that branch, is stripped.
+fn local_base(git: &Git, repo: &Path, base: &str) -> String {
+    let remotes = git.run(repo, &["remote"]).unwrap_or_default();
+    let named = |r: &&str| {
+        base.strip_prefix(*r)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let remote = (remotes.lines().map(str::trim))
+        .filter(|r| !r.is_empty())
+        .filter(named)
+        .max_by_key(|r| r.len());
+    let tracking = format!("refs/remotes/{base}");
+    let known = git.run(repo, &["rev-parse", "--verify", "-q", &tracking]);
+    match remote {
+        Some(remote) if known.is_ok() => base[remote.len() + 1..].to_owned(),
+        _ => base.to_owned(),
+    }
+}
+
+/// Whether `tip` is an ancestor of `of`: `Ok(false)` is git's own no, any other
+/// failure is a read that did not work.
+fn ancestor(git: &Git, repo: &Path, tip: &str, of: &str) -> Result<bool, String> {
+    match git.run(repo, &["merge-base", "--is-ancestor", tip, of]) {
+        Ok(_) => Ok(true),
+        Err(Fail::Git(why)) if why.is_empty() => Ok(false),
+        Err(_) => Err(ADOPT_UNREADABLE.to_owned()),
+    }
+}
+
+/// Whether the worktree of an earlier try is on the base asked for now.
+///
+/// From the repo's base (`stacked` false): its HEAD grew from the base's
+/// first-parent line, so a base that moved since (a fetch, a merge) does not
+/// matter, and it holds none of another task's commits. Stacked: it holds the
+/// blocker's tip it is asked to be built on; a leftover made on an older tip of
+/// the blocker is refused, never given a base it is not on. A git read that
+/// fails is its own notice, not "another base".
+fn adoptable(
+    git: &Git,
+    (repo, path): (&Path, &Path),
+    (branch, start): (&str, &str),
+    stacked: bool,
+) -> Result<(), String> {
+    let other = || ADOPT_OTHER_BASE.to_owned();
+    let unread = |_| ADOPT_UNREADABLE.to_owned();
+    let head = git.run(path, &["rev-parse", "HEAD"]).map_err(unread)?;
+    if stacked {
+        return ancestor(git, repo, start, &head)?
+            .then_some(())
+            .ok_or_else(other);
+    }
+    // The commit it grew from must be on the first-parent line of the base:
+    // the oldest commit of `fork..start` then has `fork` as its first parent.
+    let fork = git
+        .run(repo, &["merge-base", &head, start])
+        .map_err(unread)?;
+    let line = ["rev-list", "--first-parent", "--parents"];
+    let line = git.run(repo, &[&line[..], &[&format!("{fork}..{start}")]].concat());
+    let oldest = line.map_err(unread)?;
+    let first_parent = oldest.lines().last().and_then(|l| l.split(' ').nth(1));
+    if first_parent.is_some_and(|p| p != fork) {
+        return Err(other());
+    }
+    let tips = ["for-each-ref", "--format=%(objectname) %(refname)"];
+    let tips = git.run(repo, &[&tips[..], &["refs/heads/task/"]].concat());
+    let own = format!("refs/heads/{branch}");
+    for line in tips.map_err(unread)?.lines() {
+        let Some((tip, name)) = line.split_once(' ') else {
+            continue;
+        };
+        if name != own && ancestor(git, repo, tip, &head)? && !ancestor(git, repo, tip, start)? {
+            return Err(other());
+        }
+    }
+    Ok(())
+}
+
 /// The longest `gh` may take to answer for one branch.
 const GH_LIMIT: Duration = Duration::from_secs(20);
 
 /// The git variables that would send git to another repo than `-C` names.
-const GIT_ENV: [&str; 10] = [
+const GIT_ENV: [&str; 12] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -48,7 +142,14 @@ const GIT_ENV: [&str; 10] = [
     "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     "GIT_PREFIX",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
 ];
+
+/// What the fact reads cut off besides [`GIT_ENV`]: settings given through the
+/// environment (a signature program, an external diff). Other git calls keep
+/// them, as they are the user's.
+const FACTS_ENV: [&str; 2] = ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
 /// The runtime's handle on the git work.
 pub struct TaskGit {
     replies: tokio::sync::mpsc::Sender<TaskGitReply>,
@@ -141,6 +242,17 @@ pub fn vet_agent(env: &ToolEnv, path: &OsStr, spec: &SpawnSpec) -> Result<PathBu
 
 /// The answer for a command with no thread to run it.
 pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
+    if let TaskGitCmd::Context {
+        pane, id, token, ..
+    } = cmd
+    {
+        return TaskGitReply::Context {
+            pane: *pane,
+            id: *id,
+            token: *token,
+            made: None,
+        };
+    }
     failed(seq_of(cmd), "tasks: the git thread is not running")
 }
 
@@ -148,7 +260,8 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
-        TaskGitCmd::Agents => 0,
+        TaskGitCmd::Facts { seq, .. } => *seq,
+        TaskGitCmd::Agents | TaskGitCmd::Context { .. } => 0,
     }
 }
 
@@ -164,6 +277,10 @@ struct Git {
     prog: OsString,
     query: Duration,
     add: Duration,
+    /// The limit of one fact read.
+    facts: Duration,
+    /// The limit of all the reads of one `Facts` command together.
+    facts_total: Duration,
     path: OsString,
     /// Where the running programs are listed.
     proc: PathBuf,
@@ -175,6 +292,8 @@ impl Default for Git {
             prog: OsString::from("git"),
             query: Duration::from_secs(10),
             add: Duration::from_secs(120),
+            facts: Duration::from_secs(30),
+            facts_total: Duration::from_secs(60),
             path: OsString::new(),
             proc: PathBuf::from("/proc"),
         }
@@ -204,12 +323,49 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
         TaskGitCmd::Merge { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
             Ok(repo) => {
                 let mut gh = find_on_path("gh", &git.path);
+                // Every task is checked against the repo's own base, never the
+                // one its record names: the record is a file anyone can edit.
+                let base = derived_base(git, &repo).filter(|b| refname_ok(b));
+                let named = base.as_ref().map(|b| local_base(git, &repo, b));
+                let base = base.as_deref().zip(named.as_deref());
                 let found = (probes.iter())
-                    .map(|p| (p.id, found_for(git, &repo, &mut gh, p)))
+                    .map(|p| (p.id, found_for(git, (&repo, base), &mut gh, p)))
                     .collect();
                 TaskGitReply::Merged { seq, found }
             }
             Err(reason) => failed(seq, &reason),
+        },
+        TaskGitCmd::Facts { seq, cwd, probes } => match repo_of(Path::new(&cwd)) {
+            Ok(repo) => {
+                // One deadline for every read of the command: what is not
+                // read by then is late.
+                let end = Instant::now() + git.facts_total;
+                TaskGitReply::Facts {
+                    seq,
+                    found: (probes.iter())
+                        .map(|p| (p.id, facts_for(git, &repo, p, end)))
+                        .collect(),
+                }
+            }
+            Err(reason) => failed(seq, &reason),
+        },
+        TaskGitCmd::Context {
+            pane,
+            id,
+            token,
+            root,
+            paths,
+            note,
+        } => TaskGitReply::Context {
+            pane,
+            id,
+            token,
+            made: Some(task_context::give(
+                &task_context::env_in(Path::new(&root)),
+                id,
+                &paths,
+                note.as_deref(),
+            )),
         },
         TaskGitCmd::Agents => TaskGitReply::Agents {
             found: (launch::TERMINAL_AGENTS.into_iter())
@@ -226,7 +382,8 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             cwd,
             id,
             title,
-        } => match add(git, &cwd, id, &title) {
+            from,
+        } => match add(git, &cwd, id, &title, from.as_ref()) {
             Ok((branch, path, base, start)) => TaskGitReply::Added {
                 seq,
                 id,
@@ -234,6 +391,7 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                 path,
                 base,
                 start,
+                stacked_on: from.map(|s| s.id),
             },
             Err(reason) => failed(seq, &reason),
         },
@@ -289,16 +447,30 @@ fn dir_size(path: &Path, end: Instant) -> Size {
 }
 
 /// The text of `pipe`, read on its own thread so a full pipe never stops git.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+/// With `cap`, the bytes past it are read and dropped, and the answer says
+/// there were some.
+fn drain(
+    pipe: Option<impl Read + Send + 'static>,
+    cap: Option<u64>,
+) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
+        let (mut bytes, mut capped) = (Vec::new(), false);
         if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+            let _ = (&mut pipe)
+                .take(cap.unwrap_or(u64::MAX))
+                .read_to_end(&mut bytes);
+            capped = std::io::copy(&mut pipe, &mut std::io::sink()).is_ok_and(|n| n > 0);
         }
-        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+        let _ = tx.send((String::from_utf8_lossy(&bytes).into_owned(), capped));
     });
     rx
+}
+
+/// What a command printed, and whether the cap cut it.
+struct Out {
+    text: String,
+    capped: bool,
 }
 
 /// The line of `text` that says why git failed (`fatal:` or `error:`, else the
@@ -333,7 +505,29 @@ impl Git {
         let slow =
             args.starts_with(&["worktree", "add"]) || args.starts_with(&["worktree", "remove"]);
         let limit = [self.query, self.add][usize::from(slow)];
-        finish(self.command(dir, args), limit)
+        finish(self.command(dir, args), limit, None).map(|out| out.text)
+    }
+
+    /// The command of a fact read: also cut off from the settings the
+    /// environment gives git.
+    fn read_command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut cmd = self.command(dir, args);
+        for var in FACTS_ENV {
+            cmd.env_remove(var);
+        }
+        cmd
+    }
+
+    /// Like [`Git::run`] for the fact reads: at most the time of one read and
+    /// not past `end` (`Late` once it has passed), and at most [`FACTS_OUT`]
+    /// bytes of output.
+    fn read(&self, dir: &Path, args: &[&str], end: Instant) -> Result<Out, Fail> {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Fail::Late(0));
+        }
+        let limit = self.facts.min(left);
+        finish(self.read_command(dir, args), limit, Some(FACTS_OUT))
     }
 
     /// Like [`Git::run`], with the line of the git that is missing.
@@ -349,12 +543,15 @@ impl Git {
 
 /// Runs `cmd` to its end within `limit`: its output, or why it failed. A
 /// program that outlives its limit is killed.
-fn finish(mut cmd: Command, limit: Duration) -> Result<String, Fail> {
+fn finish(mut cmd: Command, limit: Duration, cap: Option<u64>) -> Result<Out, Fail> {
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Fail::Missing,
         _ => Fail::Git(first_line(&e.to_string())),
     })?;
-    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let (out, err) = (
+        drain(child.stdout.take(), cap),
+        drain(child.stderr.take(), None),
+    );
     let end = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -368,30 +565,43 @@ fn finish(mut cmd: Command, limit: Duration) -> Result<String, Fail> {
             Err(e) => return Err(Fail::Git(first_line(&e.to_string()))),
         }
     };
-    let read = |rx: mpsc::Receiver<String>| rx.recv_timeout(Duration::from_secs(1));
+    let read = |rx: mpsc::Receiver<(String, bool)>| rx.recv_timeout(Duration::from_secs(1));
     if !status.success() {
-        return Err(Fail::Git(first_line(&read(err).unwrap_or_default())));
+        return Err(Fail::Git(first_line(&read(err).unwrap_or_default().0)));
     }
-    Ok(read(out).unwrap_or_default().trim().to_owned())
+    let (text, capped) = read(out).unwrap_or_default();
+    Ok(Out {
+        text: text.trim().to_owned(),
+        capped,
+    })
 }
 
 /// What the merge check finds for one task: `gh`'s answer, or, when `gh` is
 /// absent, not logged in or failing (it is not tried again then), the local
-/// refs. Read-only; never fetches.
-fn found_for(git: &Git, repo: &Path, gh: &mut Option<PathBuf>, probe: &Probe) -> Found {
-    let Some(args) = merge::gh_args(&probe.branch) else {
+/// refs. Both are about the repo's `base` and nothing else; with no base to
+/// name, nothing is claimed. Read-only; never fetches.
+fn found_for(
+    git: &Git,
+    (repo, base): (&Path, Option<(&str, &str)>),
+    gh: &mut Option<PathBuf>,
+    probe: &Probe,
+) -> Found {
+    // The ref git compares with, and the name a pull request gives it.
+    let (Some(args), Some((base, name))) = (merge::gh_args(&probe.branch), base) else {
         return Found::Unread;
     };
     if let Some(bin) = gh.as_deref() {
-        match gh_prs(bin, repo, &args) {
-            Some(pr) => return Found::Gh(pr),
-            None => *gh = None,
+        let answer = gh_text(bin, repo, &args);
+        match answer.as_deref().map(|t| (t, merge::parse_gh(t, name))) {
+            Some((text, Some(None))) if merge::merged_elsewhere(text, name) => {
+                return Found::Elsewhere(name.to_owned());
+            }
+            Some((_, Some(pr))) => return Found::Gh(pr),
+            _ => *gh = None,
         }
     }
-    let base = probe.base.as_deref().filter(|b| refname_ok(b));
     let branch = format!("refs/heads/{}", probe.branch);
-    let tip = git.run(repo, &["rev-parse", "--verify", "-q", &branch]);
-    let (Some(base), Ok(tip)) = (base, tip) else {
+    let Ok(tip) = git.run(repo, &["rev-parse", "--verify", "-q", &branch]) else {
         return Found::Unread;
     };
     let ancestor = match git.run(repo, &["merge-base", "--is-ancestor", &tip, base]) {
@@ -408,10 +618,185 @@ fn found_for(git: &Git, repo: &Path, gh: &mut Option<PathBuf>, probe: &Probe) ->
     }
 }
 
-/// The pull request `gh` lists for the branch, `None` when `gh` fails or
-/// answers something else. Never asks a question or writes.
-fn gh_prs(gh: &Path, repo: &Path, args: &[String]) -> Option<Option<Pr>> {
-    merge::parse_gh(&gh_text(gh, repo, args)?)
+/// The git verbs a fact read runs: all read-only.
+pub(crate) const FACTS_VERBS: [&str; 4] = ["rev-parse", "merge-base", "log", "rev-list"];
+
+/// `verb rest...` with the settings that keep a repo's config, hooks and
+/// pager out of the read: no fsmonitor, signature check or external diff. The
+/// verbs take no optional lock (none touches the index), so there is no flag
+/// for it.
+fn facts_argv(verb: &str, rest: &[&str]) -> Vec<String> {
+    debug_assert!(FACTS_VERBS.contains(&verb));
+    let settings = [
+        "core.fsmonitor=false",
+        "core.pager=cat",
+        "diff.external=",
+        "gpg.program=false",
+        "log.showSignature=false",
+        "diff.renames=false",
+    ];
+    let mut argv = Vec::new();
+    for setting in settings {
+        argv.extend(["-c".to_owned(), setting.to_owned()]);
+    }
+    argv.push(verb.to_owned());
+    argv.extend(rest.iter().map(|a| (*a).to_owned()));
+    argv
+}
+
+/// Runs a fact read before `end`; `Late` and `Unread` say why it gave nothing.
+fn facts_ask(
+    git: &Git,
+    repo: &Path,
+    verb: &str,
+    rest: &[&str],
+    end: Instant,
+) -> Result<Out, FactsOutcome> {
+    let argv = facts_argv(verb, rest);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    git.read(repo, &argv, end).map_err(|e| match e {
+        Fail::Late(_) => FactsOutcome::Late,
+        _ => FactsOutcome::Unread,
+    })
+}
+
+/// Whether `a` is an ancestor of `b` (exit 1 prints nothing and means no).
+fn facts_ancestor(
+    git: &Git,
+    repo: &Path,
+    (a, b): (&str, &str),
+    end: Instant,
+) -> Result<bool, FactsOutcome> {
+    let argv = facts_argv("merge-base", &["--is-ancestor", a, b]);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match git.read(repo, &argv, end) {
+        Ok(_) => Ok(true),
+        Err(Fail::Git(line)) if line.is_empty() => Ok(false),
+        Err(Fail::Late(_)) => Err(FactsOutcome::Late),
+        Err(_) => Err(FactsOutcome::Unread),
+    }
+}
+
+/// What the branch changed: since the commit the task started at while that
+/// is still where the branch left its base (or the branch is merged), else
+/// since the merge base with the base, so a rebase or a merge of the base
+/// into the branch leaves the base's own commits out. Read-only; never
+/// fetches or writes. A branch, start or base git cannot take reads nothing,
+/// and so does a merged branch whose range is empty (its previous facts are
+/// worth more). Every read ends by `end`.
+fn facts_for(git: &Git, repo: &Path, probe: &Probe, end: Instant) -> FactsOutcome {
+    match facts_range(git, repo, probe, end) {
+        Ok(facts) => FactsOutcome::Read(facts),
+        Err(outcome) => outcome,
+    }
+}
+
+/// What every log of a fact read leaves out: signatures, notes, colour, an
+/// external diff, a text filter. Only the first-parent line of the branch is
+/// read and merge commits are not counted, so what a branch took from its base
+/// with a merge is never the task's work. A merged branch is read from its
+/// recorded start, so a branch rebased onto its base before the merge counts the
+/// base's commits it was rebased onto: from the graph they cannot be told from
+/// the task's own commits the base fast-forwarded to, and counting extra
+/// visible commits is better than losing the task's work.
+const LOG_FLAGS: [&str; 8] = [
+    "--no-color",
+    "--no-show-signature",
+    "--no-notes",
+    "--no-decorate",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--first-parent",
+    "--no-merges",
+];
+
+/// `out` whole: when the cap cut it, the entry cut with it (after the last
+/// `sep`) is dropped.
+fn whole(out: Out, sep: char) -> String {
+    if !out.capped {
+        return out.text;
+    }
+    let head = out.text.rsplit_once(sep).map(|(head, _)| head);
+    head.map_or_else(String::new, |head| format!("{head}{sep}"))
+}
+
+fn facts_range(
+    git: &Git,
+    repo: &Path,
+    probe: &Probe,
+    end: Instant,
+) -> Result<ResultFacts, FactsOutcome> {
+    if !refname_ok(&probe.branch) {
+        return Err(FactsOutcome::Unread);
+    }
+    let ask = |verb: &str, rest: &[&str]| facts_ask(git, repo, verb, rest, end);
+    let ancestor = |a: &str, b: &str| facts_ancestor(git, repo, (a, b), end);
+    let branch = format!("refs/heads/{}", probe.branch);
+    let tip = ask("rev-parse", &["--verify", "-q", &branch])?.text;
+    let id = |s: &&str| [40, 64].contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let start = probe.start.as_deref().filter(id);
+    let base = probe.base.as_deref().filter(|b| refname_ok(b));
+    // A base that has no fork point with the branch (gone, or unrelated)
+    // leaves the start to stand alone; a git that is too slow does not.
+    let fork = match base.map(|base| ask("merge-base", &[base, &tip])) {
+        Some(Ok(out)) => Some(out.text),
+        Some(Err(FactsOutcome::Late)) => return Err(FactsOutcome::Late),
+        Some(Err(_)) | None => None,
+    };
+    let from = match (start, fork) {
+        (Some(s), fork) if ancestor(s, &tip)? => {
+            let kept = fork.as_deref().is_none_or(|f| f == s);
+            let merged = match base {
+                Some(b) if !kept => ancestor(&tip, b)?,
+                _ => false,
+            };
+            if kept || merged {
+                s.to_owned()
+            } else {
+                fork.unwrap_or_else(|| s.to_owned())
+            }
+        }
+        (_, Some(fork)) => fork,
+        _ => return Err(FactsOutcome::Unread),
+    };
+    if let (true, Some(b)) = (from == tip, base) {
+        // Nothing past the start of a branch the base already holds says
+        // nothing about the task: keep what was read before. A branch that
+        // is the base itself has no work yet, and reads empty.
+        let base_tip = match ask("rev-parse", &["--verify", "-q", b]) {
+            Ok(out) => Some(out.text),
+            Err(FactsOutcome::Late) => return Err(FactsOutcome::Late),
+            Err(_) => None,
+        };
+        if base_tip.is_some_and(|t| t != tip) && ancestor(&tip, b)? {
+            return Err(FactsOutcome::Unread);
+        }
+    }
+    let range = format!("{from}..{tip}");
+    let names = [
+        &LOG_FLAGS[..],
+        &["--no-renames", "--name-only", "-z", "--format="],
+    ]
+    .concat();
+    let names = ask("log", &[&names[..], &[&range, "--"]].concat())?;
+    let saturated = names.capped;
+    let names = whole(names, '\0');
+    let subjects = [&LOG_FLAGS[..], &["--format=%s", "-n", "20"]].concat();
+    let subjects = whole(
+        ask("log", &[&subjects[..], &[&range, "--"]].concat())?,
+        '\n',
+    );
+    let count = ask(
+        "rev-list",
+        &["--first-parent", "--no-merges", "--count", &range, "--"],
+    )?;
+    let count = count.text.parse().map_err(|_| FactsOutcome::Unread)?;
+    let mut facts = result::facts_of(&names, &subjects, count);
+    if saturated {
+        // The names past the cap were never read: the total is a floor.
+        facts.files_total = result::TOTAL_MAX;
+    }
+    Ok(facts)
 }
 
 /// What `gh` prints for `args`, `None` when it fails.
@@ -430,7 +815,7 @@ fn gh_text(gh: &Path, repo: &Path, args: &[String]) -> Option<String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    finish(cmd, GH_LIMIT).ok()
+    finish(cmd, GH_LIMIT, None).ok().map(|out| out.text)
 }
 
 /// Whether `path` is a worktree of `repo` on `branch` already.
@@ -461,14 +846,32 @@ fn repo_of(cwd: &Path) -> Result<PathBuf, String> {
     Ok(repo)
 }
 
+/// The branch a stacked creation builds on, when it can: a task branch git
+/// accepts that exists.
+fn stack_base(git: &Git, repo: &Path, from: &Stack) -> Result<String, String> {
+    if !from.branch.starts_with(stack::PREFIX) {
+        return Err(STACK_NOT_TASK.to_owned());
+    }
+    if !stack::is_task_branch(&from.branch) {
+        return Err(launch::Refusal::BadBase.line().to_owned());
+    }
+    let name = format!("refs/heads/{}", from.branch);
+    let there = git.run(repo, &["rev-parse", "--verify", "-q", &name]);
+    there
+        .map(|_| from.branch.clone())
+        .map_err(|_| STACK_GONE.to_owned())
+}
+
 /// Creates the worktree and branch of task `id`: `(branch, path, base,
-/// start)`. Every value is checked before the first git call that changes
-/// anything; a failure leaves nothing behind.
+/// start)`, from the repo's base or, with `from`, from a blocker's branch.
+/// Every value is checked before the first git call that changes anything; a
+/// failure leaves nothing behind.
 fn add(
     git: &Git,
     cwd: &str,
     id: TaskId,
     title: &str,
+    from: Option<&Stack>,
 ) -> Result<(String, String, String, String), String> {
     let repo = repo_of(Path::new(cwd))?;
     let branch = branch_name(id, title);
@@ -483,17 +886,26 @@ fn add(
         &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
     );
     let main = git.run(&repo, &["symbolic-ref", "--short", "-q", "HEAD"]);
-    let base =
-        base_ref(origin.ok().as_deref(), main.ok().as_deref()).map_err(|r| r.line().to_owned())?;
+    let base = match from {
+        Some(from) => stack_base(git, &repo, from)?,
+        None => base_ref(origin.ok().as_deref(), main.ok().as_deref())
+            .map_err(|r| r.line().to_owned())?,
+    };
     validate(&repo, &branch, &path, &base).map_err(|r| r.line().to_owned())?;
     let target = path.to_string_lossy().into_owned();
+    // A branch is read as its own ref, so a tag of the same name cannot stand in.
+    let rev = match from {
+        Some(_) => format!("refs/heads/{base}^{{commit}}"),
+        None => format!("{base}^{{commit}}"),
+    };
     let start = git.ask(
         &repo,
-        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        &["rev-parse", "--verify", &rev],
         "the base cannot be read",
     )?;
     // The worktree of an earlier try (its record failed, or a hook did): adopt.
     if registered(git, &repo, &path, &branch) {
+        adoptable(git, (&repo, &path), (&branch, &start), from.is_some())?;
         return Ok((branch, target, base, start));
     }
     launch::path_free(&path).map_err(|r| r.line().to_owned())?;
@@ -515,7 +927,8 @@ fn add(
             "-b",
             &branch,
             &target,
-            &base,
+            // The commit read above: the blocker's branch may move meanwhile.
+            [&base, &start][usize::from(from.is_some())],
         ],
         "git could not create the worktree",
     );
@@ -601,6 +1014,7 @@ fn inspect(
         merged_heads: Vec::new(),
         running: Running::No,
         live,
+        dependents: Vec::new(),
     };
     let Some(canon) = canon.filter(|_| facts.in_pattern) else {
         return (facts, None);
@@ -626,8 +1040,15 @@ fn inspect(
     let derived = derived_base(git, repo);
     let base = derived.as_deref();
     let recorded = task.base.as_deref();
-    facts.base_ok = recorded == base
-        && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != task.branch.as_deref());
+    let own = task.branch.as_deref();
+    // The repo's base, or, when the app says it is another task's branch, that.
+    let stacked = recorded.is_some_and(|b| {
+        task.stacked.as_deref() == Some(b) && stack::is_task_branch(b) && Some(b) != own
+    });
+    facts.base_ok = stacked
+        || (recorded == base
+            && base.is_some_and(|b| refname_ok(b) && b != "HEAD" && Some(b) != own));
+    facts.dependents.clone_from(&task.dependents);
     let local = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
     let held = local.map(|l| format!("refs/heads/{l}"));
     facts.base_branch = branch.is_some() && branch == held;
@@ -653,7 +1074,7 @@ fn inspect(
     {
         let text = gh_text(&gh, repo, &args);
         facts.merged_heads = text
-            .map(|t| merge::merged_heads(&t, base))
+            .map(|t| merge::merged_heads(&t, &local_base(git, repo, base)))
             .unwrap_or_default();
     }
     facts.running = running_in(&git.proc, path);
@@ -712,7 +1133,14 @@ pub(crate) mod tests {
     use std::{ffi::OsStr, os::unix::fs::symlink};
 
     use super::*;
-    use crate::core::tasks::merge::PrState;
+    use crate::core::{
+        layout::PaneId,
+        tasks::{
+            merge::{Pr, PrState},
+            result::ResultFacts,
+            stack::Stack,
+        },
+    };
 
     /// A repo `app` with one commit, in a folder that is not under `/tmp`.
     fn rig() -> (tempfile::TempDir, PathBuf) {
@@ -739,11 +1167,16 @@ pub(crate) mod tests {
     }
 
     fn add(git: &Git, repo: &Path, title: &str) -> TaskGitReply {
+        add_from(git, repo, title, None)
+    }
+
+    fn add_from(git: &Git, repo: &Path, title: &str, from: Option<Stack>) -> TaskGitReply {
         let cmd = TaskGitCmd::Add {
             seq: 3,
             cwd: repo.to_string_lossy().into_owned(),
             id: TaskId(7),
             title: title.to_owned(),
+            from,
         };
         handle(git, cmd)
     }
@@ -913,6 +1346,830 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn found_for_uses_derived_base() {
+        // #7's work is in `task/5-api` and not in `main`; its record says the
+        // blocker's branch is its base. The check still asks about `main`.
+        let (_dir, repo, _tree) = stacked_tree();
+        let tip = run(&repo, &["rev-parse", "task/7-x"]);
+        let mut stacked = probe("task/7-x", &tip);
+        stacked.base = Some("task/5-api".to_owned());
+        let found = check(&Git::default(), &repo, vec![stacked.clone()]);
+        let want = Found::Local {
+            tip: tip.clone(),
+            start: Some(tip.clone()),
+            ancestor: false,
+        };
+        assert_eq!(found, vec![(TaskId(7), want)]);
+        // Once it is in the repo base it counts, whatever the record says.
+        run(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        let found = check(&Git::default(), &repo, vec![stacked]);
+        assert!(matches!(found[0].1, Found::Local { ancestor: true, .. }));
+    }
+
+    #[test]
+    fn a_pr_merged_into_the_blockers_branch_is_named_and_does_not_count() {
+        let (dir, repo, start) = merged_rig();
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"task/5-api"}]"#;
+        let git = fake_gh(dir.path(), json, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(
+            found,
+            vec![(TaskId(7), Found::Elsewhere("main".to_owned()))]
+        );
+        // The same PR merged into the repo base is a merge.
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"main"}]"#;
+        let git = fake_gh(dir.path(), json, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        let pr = Pr {
+            number: 8,
+            state: PrState::Merged,
+        };
+        assert_eq!(found, vec![(TaskId(7), Found::Gh(Some(pr)))]);
+    }
+
+    #[test]
+    fn a_merge_check_without_a_base_to_name_reads_nothing() {
+        // A detached main checkout and no `origin/HEAD`: no base to check against.
+        let (dir, repo, start) = merged_rig();
+        run(&repo, &["checkout", "-q", "--detach"]);
+        let git = fake_gh(dir.path(), r#"[{"number":8,"state":"OPEN"}]"#, 0);
+        let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(found[0].1, Found::Unread);
+    }
+
+    #[test]
+    fn a_merged_pr_with_no_base_name_falls_back_to_the_local_refs() {
+        // `gh` answered, but a merge with no base to compare is no answer:
+        // the local refs decide, and the board says it is as of the last fetch.
+        let (dir, repo, start) = merged_rig();
+        for item in [
+            r#"{"number":8,"state":"MERGED"}"#,
+            r#"{"number":8,"state":"MERGED","baseRefName":null}"#,
+            r#"{"number":8,"state":"MERGED","baseRefName":3}"#,
+        ] {
+            let git = fake_gh(dir.path(), &format!("[{item}]"), 0);
+            let found = check(&git, &repo, vec![probe("task/7-x", &start)]);
+            assert!(
+                matches!(found[0].1, Found::Local { ancestor: true, .. }),
+                "{item}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_from_another_remote_is_compared_by_its_local_name() {
+        let (dir, repo, start) = merged_rig();
+        run(&repo, &["remote", "add", "upstream", "/nonexistent/none"]);
+        run(&repo, &["update-ref", "refs/remotes/upstream/main", "main"]);
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/upstream/main",
+            ],
+        );
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"main"}]"#;
+        let found = check(
+            &fake_gh(dir.path(), json, 0),
+            &repo,
+            vec![probe("task/7-x", &start)],
+        );
+        let pr = Pr {
+            number: 8,
+            state: PrState::Merged,
+        };
+        assert_eq!(found, vec![(TaskId(7), Found::Gh(Some(pr)))]);
+        let json = r#"[{"number":8,"state":"MERGED","baseRefName":"task/5-api"}]"#;
+        let found = check(
+            &fake_gh(dir.path(), json, 0),
+            &repo,
+            vec![probe("task/7-x", &start)],
+        );
+        assert_eq!(found[0].1, Found::Elsewhere("main".to_owned()));
+    }
+
+    #[test]
+    fn only_a_remote_the_repo_has_is_stripped_from_a_base() {
+        let (_dir, repo) = rig();
+        run(&repo, &["remote", "add", "upstream", "/nonexistent/none"]);
+        run(&repo, &["update-ref", "refs/remotes/upstream/main", "main"]);
+        run(&repo, &["branch", "feature/x"]);
+        let git = Git::default();
+        for (base, want) in [
+            ("upstream/main", "main"),
+            ("main", "main"),
+            // A local branch whose first part is no remote stays whole.
+            ("feature/x", "feature/x"),
+            // A remote that has no such branch is not stripped either.
+            ("upstream/none", "upstream/none"),
+        ] {
+            assert_eq!(local_base(&git, &repo, base), want, "{base}");
+        }
+    }
+
+    /// Commits `files` (name, text) on the current branch of `repo`.
+    fn commit_files(repo: &Path, files: &[(&str, &str)], subject: &str) {
+        for (name, text) in files {
+            fs::write(repo.join(name), text).unwrap();
+        }
+        run(repo, &["add", "-A"]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(repo, &[&commit[..], &["-m", subject]].concat());
+    }
+
+    /// `task/7-x` with two commits (`a.rs`, then `b.rs`) merged into `main`
+    /// with a merge commit, and the commit it started at.
+    fn facts_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("a.rs", "1")], "first");
+        commit_files(&repo, &[("b.rs", "2")], "second");
+        run(&repo, &["checkout", "-q", "main"]);
+        let merge = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(
+            &repo,
+            &[
+                &merge[..],
+                &["merge", "-q", "--no-ff", "-m", "m", "task/7-x"],
+            ]
+            .concat(),
+        );
+        (dir, repo, start)
+    }
+
+    fn outcomes(git: &Git, repo: &Path, probes: Vec<Probe>) -> Vec<(TaskId, FactsOutcome)> {
+        let cmd = TaskGitCmd::Facts {
+            seq: 4,
+            cwd: repo.to_string_lossy().into_owned(),
+            probes,
+        };
+        match handle(git, cmd) {
+            TaskGitReply::Facts { seq: 4, found } => found,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What was read, `None` for anything unread.
+    fn facts(git: &Git, repo: &Path, probes: Vec<Probe>) -> Vec<(TaskId, Option<ResultFacts>)> {
+        let read = |o| match o {
+            FactsOutcome::Read(f) => Some(f),
+            _ => None,
+        };
+        let all = outcomes(git, repo, probes);
+        all.into_iter().map(|(id, o)| (id, read(o))).collect()
+    }
+
+    const IDENT: [&str; 4] = ["-c", "user.name=t", "-c", "user.email=t@t"];
+
+    fn git_as_t(repo: &Path, args: &[&str]) -> String {
+        run(repo, &[&IDENT[..], args].concat())
+    }
+
+    /// A repo whose `main` moved on (`m.rs`) after `task/7-x` forked at the
+    /// start commit and committed `w.rs`; returns the start commit.
+    fn forked_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("w.rs", "1")], "w1");
+        run(&repo, &["checkout", "-q", "main"]);
+        commit_files(&repo, &[("m.rs", "1")], "m1");
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        (dir, repo, start)
+    }
+
+    #[test]
+    fn facts_start_tip_after_merge_commit() {
+        let (_dir, repo, start) = facts_rig();
+        let found = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = found[0].1.clone().unwrap();
+        assert_eq!(got.files, ["a.rs", "b.rs"]);
+        assert_eq!(got.commits, ["second", "first"]);
+        assert_eq!((got.files_total, got.commits_total), (2, 2));
+    }
+
+    #[test]
+    fn facts_base_fallback_no_start() {
+        let (_dir, repo, _start) = facts_rig();
+        run(&repo, &["reset", "-q", "--hard", "HEAD^"]);
+        let mut p = probe("task/7-x", "");
+        p.start = None;
+        let got = facts(&Git::default(), &repo, vec![p]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["a.rs", "b.rs"]);
+        assert_eq!(got.commits, ["second", "first"]);
+    }
+
+    #[test]
+    fn facts_caps() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        for n in 0..25 {
+            let names: Vec<String> = (0..2).map(|k| format!("f{n}-{k}.rs")).collect();
+            let files: Vec<(&str, &str)> = names.iter().map(|f| (f.as_str(), "x")).collect();
+            commit_files(
+                &repo,
+                &files[..if n < 22 { 2 } else { 1 }],
+                &format!("c{n}"),
+            );
+        }
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!((got.files.len(), got.files_total), (40, 47));
+        assert_eq!((got.commits.len(), got.commits_total), (20, 25));
+        assert_eq!(got.commits[0], "c24");
+    }
+
+    #[test]
+    fn facts_name_with_a_newline_is_one_entry() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("a\nb.rs", "x")], "odd");
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1.clone().unwrap().files, ["a b.rs"]);
+    }
+
+    #[test]
+    fn facts_hostile_branch_runs_nothing() {
+        let (dir, repo, start) = facts_rig();
+        let marker = dir.path().join("pwned");
+        let hostile = format!("task/$(touch {})", marker.display());
+        let probes = [
+            "task/1-x; rm -rf ~",
+            "-x",
+            "task/7-x --output=/tmp/x",
+            hostile.as_str(),
+        ];
+        let probes = probes.iter().map(|b| probe(b, &start)).collect();
+        let found = facts(&Git::default(), &repo, probes);
+        assert!(found.iter().all(|(_, f)| f.is_none()), "{found:?}");
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn facts_bad_refname_none() {
+        let (_dir, repo, start) = facts_rig();
+        let probes = vec![
+            probe("a..b", &start),
+            probe("task/gone", &start),
+            Probe {
+                base: Some("-x".to_owned()),
+                start: None,
+                ..probe("task/7-x", "")
+            },
+            probe("task/7-x", "--output=x"),
+        ];
+        let found = facts(&Git::default(), &repo, probes);
+        // A start that is not a commit id falls back to the base, which is
+        // `main` here; the branch is merged, so `main...task/7-x` is empty and
+        // reads nothing (the previous facts stay).
+        assert!(found.iter().all(|(_, f)| f.is_none()), "{found:?}");
+    }
+
+    #[test]
+    fn an_empty_range_of_a_merged_branch_reads_nothing() {
+        let (_dir, repo, _start) = facts_rig();
+        let mut p = probe("task/7-x", "");
+        p.start = None;
+        let got = outcomes(&Git::default(), &repo, vec![p]);
+        assert_eq!(got[0].1, FactsOutcome::Unread);
+    }
+
+    #[test]
+    fn a_branch_with_no_commits_yet_reads_empty() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["branch", "task/7-x"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, Some(ResultFacts::default()));
+    }
+
+    #[test]
+    fn a_merged_branch_that_merged_the_base_in_leaves_the_base_out() {
+        let (_dir, repo, start) = forked_rig();
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+        // The base fast-forwards to the branch: the branch is merged and the
+        // base's own commit `m1` is now below the tip too.
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files, got.commits),
+            (vec!["w.rs".to_owned()], vec!["w1".to_owned()])
+        );
+        assert_eq!((got.files_total, got.commits_total), (1, 1));
+    }
+
+    /// A `git` that is the real one, and a log of every argument list it got.
+    fn argv_git(dir: &Path) -> (Git, PathBuf) {
+        let (prog, log) = (dir.join("argv-git"), dir.join("argv.log"));
+        let text = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho --- >> '{}'\nexec git \"$@\"\n",
+            log.display(),
+            log.display()
+        );
+        crate::runtime::test_script::write_executable(&prog, text);
+        let git = Git {
+            prog: prog.into_os_string(),
+            ..Git::default()
+        };
+        (git, log)
+    }
+
+    /// The calls in `log`, one list of arguments each.
+    fn calls(log: &Path) -> Vec<Vec<String>> {
+        let text = fs::read_to_string(log).unwrap();
+        let calls = text.split("---\n").filter(|c| !c.is_empty());
+        calls
+            .map(|c| c.lines().map(str::to_owned).collect())
+            .collect()
+    }
+
+    #[test]
+    fn facts_changes_nothing_in_the_repo() {
+        let (_dir, repo, start) = facts_rig();
+        let tree = |repo: &Path| {
+            let mut files: Vec<_> = fs::read_dir(repo).unwrap().flatten().collect();
+            files.retain(|e| e.file_name() != ".git");
+            files.sort_by_key(|e| e.file_name());
+            files
+                .iter()
+                .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let before = (
+            run(&repo, &["for-each-ref"]),
+            run(&repo, &["rev-parse", "HEAD"]),
+            fs::read(repo.join(".git/index")).unwrap(),
+            tree(&repo),
+        );
+        facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let after = (
+            run(&repo, &["for-each-ref"]),
+            run(&repo, &["rev-parse", "HEAD"]),
+            fs::read(repo.join(".git/index")).unwrap(),
+            tree(&repo),
+        );
+        assert_eq!(before, after);
+        assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn facts_of_a_rebased_branch_leave_the_base_out() {
+        let (_dir, repo, start) = forked_rig();
+        git_as_t(&repo, &["rebase", "-q", "main"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files.as_slice(), got.commits.as_slice()),
+            (&["w.rs".to_owned()][..], &["w1".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn facts_of_a_branch_that_merged_the_base_in_leave_the_base_out() {
+        let (_dir, repo, start) = forked_rig();
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+        );
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(
+            (got.files, got.commits),
+            (vec!["w.rs".to_owned()], vec!["w1".to_owned()])
+        );
+        assert_eq!(got.commits_total, 1);
+    }
+
+    #[test]
+    fn facts_list_both_sides_of_a_rename() {
+        let (_dir, repo) = rig();
+        commit_files(
+            &repo,
+            &[("old.rs", "same text\n".repeat(20).as_str())],
+            "add",
+        );
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        run(&repo, &["mv", "old.rs", "new.rs"]);
+        git_as_t(&repo, &["commit", "-q", "-m", "rename"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1.clone().unwrap().files, ["new.rs", "old.rs"]);
+    }
+
+    /// A commit whose `gpgsig` header makes git run `gpg.program`.
+    fn signed_rig() -> (tempfile::TempDir, PathBuf, String, PathBuf) {
+        let (dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        let tree = run(&repo, &["write-tree"]);
+        let text = format!(
+            "tree {tree}\nparent {start}\nauthor t <t@t> 1 +0000\ncommitter t <t@t> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n x\n -----END PGP SIGNATURE-----\n\nsigned subject\n"
+        );
+        let mut hash = Command::new("git")
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .current_dir(&repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut hash.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        let sha = String::from_utf8(hash.wait_with_output().unwrap().stdout).unwrap();
+        run(&repo, &["branch", "task/7-x", sha.trim()]);
+        let marker = dir.path().join("gpg-ran");
+        let script = dir.path().join("gpg.sh");
+        crate::runtime::test_script::write_executable(
+            &script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho gpg noise\nexit 1\n",
+                marker.display()
+            ),
+        );
+        run(&repo, &["config", "gpg.program", &script.to_string_lossy()]);
+        run(&repo, &["config", "log.showSignature", "true"]);
+        (dir, repo, start, marker)
+    }
+
+    #[test]
+    fn facts_ignore_signature_config_and_run_no_gpg() {
+        let (_dir, repo, start, marker) = signed_rig();
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1.clone().unwrap().commits, ["signed subject"]);
+        assert!(!marker.exists(), "gpg.program ran");
+    }
+
+    #[test]
+    fn a_slow_git_is_late_and_a_failing_rev_list_fails_the_whole_read() {
+        let (dir, repo, start) = facts_rig();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            crate::runtime::test_script::write_executable(&path, format!("#!/bin/sh\n{body}\n"));
+            path
+        };
+        let slow = Git {
+            prog: script("slow", "sleep 5").into_os_string(),
+            facts: Duration::from_millis(200),
+            ..Git::default()
+        };
+        let got = outcomes(&slow, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late);
+        let body = "case \"$*\" in *rev-list*) exit 1;; *) exec git \"$@\";; esac";
+        let broken = Git {
+            prog: script("nolist", body).into_os_string(),
+            ..Git::default()
+        };
+        let got = outcomes(&broken, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Unread);
+    }
+
+    #[test]
+    fn output_is_capped_but_still_drained() {
+        let rx = drain(Some(std::io::Cursor::new(vec![b'a'; 100])), Some(10));
+        assert_eq!(rx.recv().unwrap(), ("a".repeat(10), true));
+        let rx = drain(Some(std::io::Cursor::new(vec![b'a'; 10])), Some(10));
+        assert_eq!(
+            rx.recv().unwrap(),
+            ("a".repeat(10), false),
+            "nothing was cut"
+        );
+    }
+
+    #[test]
+    fn the_fact_reader_runs_read_only_verbs_with_the_hardening() {
+        let forbidden = [
+            "fetch",
+            "push",
+            "checkout",
+            "gh",
+            "update-ref",
+            "worktree",
+            "branch",
+            "config",
+        ];
+        assert!(FACTS_VERBS.iter().all(|v| !forbidden.contains(v)));
+        let argv = facts_argv("log", &["--format=%s"]);
+        assert!(!argv.iter().any(|a| a == "--no-optional-locks"));
+        assert!(argv.windows(2).any(|w| w == ["-c", "gpg.program=false"]));
+        assert!(argv.windows(2).any(|w| w == ["-c", "core.fsmonitor=false"]));
+        assert_eq!(
+            argv.iter()
+                .find(|a| FACTS_VERBS.contains(&a.as_str()))
+                .unwrap(),
+            "log"
+        );
+    }
+
+    /// `forked_rig`, then `task/7-x` rebased onto `main` and merged into it.
+    fn rebased_and_merged(merge: &[&str]) -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo, start) = forked_rig();
+        git_as_t(&repo, &["rebase", "-q", "main"]);
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &[&["merge", "-q"][..], merge, &["task/7-x"]].concat(),
+        );
+        (dir, repo, start)
+    }
+
+    #[test]
+    fn a_rebased_branch_merged_with_a_merge_commit_counts_the_base_commits_it_was_rebased_onto() {
+        let (_dir, repo, start) = rebased_and_merged(&["--no-ff", "-m", "merge"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        // The documented limit: m1 is counted.
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.commits, ["w1", "m1"]);
+    }
+
+    #[test]
+    fn a_branch_merged_twice_counts_the_work_of_both_merges() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        for (batch, base_file) in [(None, "m1.rs"), (Some(("b2.rs", "b2")), "m2.rs")] {
+            if let Some((file, subject)) = batch {
+                commit_files(&repo, &[(file, "1")], subject);
+            }
+            run(&repo, &["checkout", "-q", "main"]);
+            commit_files(&repo, &[(base_file, "1")], base_file);
+            git_as_t(
+                &repo,
+                &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+            );
+            run(&repo, &["checkout", "-q", "task/7-x"]);
+        }
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_fast_forward_first_and_a_merge_commit_later_count_both_batches() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        commit_files(&repo, &[("m2.rs", "1")], "m2");
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        commit_files(&repo, &[("b2.rs", "1")], "b2");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+        );
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_fast_forward_first_and_a_merge_commit_with_nothing_between_count_both_batches() {
+        let (_dir, repo) = rig();
+        let start = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["checkout", "-q", "-b", "task/7-x"]);
+        commit_files(&repo, &[("b1.rs", "1")], "b1");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(&repo, &["merge", "-q", "--ff-only", "task/7-x"]);
+        run(&repo, &["checkout", "-q", "task/7-x"]);
+        commit_files(&repo, &[("b2.rs", "1")], "b2");
+        run(&repo, &["checkout", "-q", "main"]);
+        git_as_t(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "merge", "task/7-x"],
+        );
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["b1.rs", "b2.rs"]);
+        assert_eq!(got.commits, ["b2", "b1"]);
+    }
+
+    #[test]
+    fn a_read_without_time_left_is_late_before_git_is_spawned() {
+        let git = Git {
+            prog: "/nonexistent/git".into(),
+            ..Git::default()
+        };
+        let expired = Instant::now();
+        let got = git.read(Path::new("."), &["status"], expired);
+        assert!(matches!(got, Err(Fail::Late(0))), "late, not missing");
+    }
+
+    #[test]
+    fn a_fast_forward_merge_cannot_be_told_from_the_base_so_it_keeps_the_start() {
+        // No merge commit says where the branch began: the commits the base
+        // gained before the rebase count, as documented in the spec.
+        let (_dir, repo, start) = rebased_and_merged(&["--ff-only"]);
+        let got = facts(&Git::default(), &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["m.rs", "w.rs"]);
+        assert_eq!(got.commits, ["w1", "m1"]);
+    }
+
+    #[test]
+    fn a_slow_merge_base_is_late_and_a_missing_base_needs_the_start() {
+        let (dir, repo, start) = forked_rig();
+        // Only the call for the fork point is slow, not `--is-ancestor`.
+        let body = "case \"$*\" in *--is-ancestor*) exec git \"$@\";; *merge-base*) sleep 5;; *) exec git \"$@\";; esac";
+        let script = dir.path().join("slow-merge-base");
+        crate::runtime::test_script::write_executable(&script, format!("#!/bin/sh\n{body}\n"));
+        let slow = Git {
+            prog: script.into_os_string(),
+            facts: Duration::from_millis(200),
+            ..Git::default()
+        };
+        let got = outcomes(&slow, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late, "never a silent fall back");
+        let gone = |start: &str| Probe {
+            base: Some("no-such-base".to_owned()),
+            ..probe("task/7-x", start)
+        };
+        let mut no_start = gone("");
+        no_start.start = None;
+        let got = outcomes(&Git::default(), &repo, vec![gone(&start), no_start]);
+        assert!(matches!(got[0].1, FactsOutcome::Read(_)), "{got:?}");
+        assert_eq!(got[1].1, FactsOutcome::Unread);
+    }
+
+    #[test]
+    fn all_the_reads_of_a_command_share_one_deadline() {
+        let (dir, repo, start) = facts_rig();
+        let script = dir.path().join("each-takes-300ms");
+        let spawned = dir.path().join("spawned");
+        let body = format!(
+            "#!/bin/sh\necho x >> {}\nsleep 0.3\nexec git \"$@\"\n",
+            spawned.display()
+        );
+        crate::runtime::test_script::write_executable(&script, body);
+        let git = Git {
+            prog: script.into_os_string(),
+            facts_total: Duration::from_millis(700),
+            ..Git::default()
+        };
+        let probes = (0..4).map(|_| probe("task/7-x", &start)).collect();
+        let started = Instant::now();
+        let got = outcomes(&git, &repo, probes);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(got.last().unwrap().1, FactsOutcome::Late, "{got:?}");
+        // One deadline of 700 ms lets git start at 0, 300 and 600 ms and no
+        // later; a deadline for each probe would let each of the four start
+        // its own.
+        let started_calls = fs::read_to_string(&spawned).unwrap().lines().count();
+        assert!(started_calls <= 3, "{started_calls} git calls");
+        // A read that is still running at the deadline is cut there, not at
+        // the limit of one read.
+        let hang = dir.path().join("hangs");
+        let hung = dir.path().join("hung");
+        let body = format!("#!/bin/sh\necho x >> {}\nsleep 20\n", hung.display());
+        crate::runtime::test_script::write_executable(&hang, body);
+        let git = Git {
+            prog: hang.into_os_string(),
+            facts_total: Duration::from_millis(300),
+            ..Git::default()
+        };
+        let started = Instant::now();
+        let got = outcomes(&git, &repo, vec![probe("task/7-x", &start)]);
+        assert_eq!(got[0].1, FactsOutcome::Late);
+        let one = fs::read_to_string(&hung).unwrap().lines().count();
+        // Probes that come after the deadline are late without spawning git.
+        let probes = (0..3).map(|_| probe("task/7-x", &start)).collect();
+        let got = outcomes(&git, &repo, probes);
+        assert!(got.iter().all(|g| g.1 == FactsOutcome::Late), "{got:?}");
+        let all = fs::read_to_string(&hung).unwrap().lines().count();
+        assert_eq!(
+            all - one,
+            1,
+            "only the first probe of the second command spawned git"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_read_that_hit_the_output_cap_drops_the_partial_entry_and_saturates() {
+        let (dir, repo, start) = facts_rig();
+        let script = dir.path().join("endless-names");
+        let body = "#!/bin/sh\ncase \"$*\" in *--name-only*) yes abc.rs | head -c 5000000 | tr '\\n' '\\0';; *) exec git \"$@\";; esac\n";
+        crate::runtime::test_script::write_executable(&script, body);
+        let git = Git {
+            prog: script.into_os_string(),
+            ..Git::default()
+        };
+        let got = facts(&git, &repo, vec![probe("task/7-x", &start)]);
+        let got = got[0].1.clone().unwrap();
+        assert_eq!(got.files, ["abc.rs"], "no cut-off name");
+        assert_eq!(
+            got.files_total,
+            result::TOTAL_MAX,
+            "a count past the cap saturates"
+        );
+    }
+
+    #[test]
+    fn the_fact_reader_passes_its_output_cap_and_says_when_it_was_hit() {
+        let (dir, repo) = rig();
+        let script = dir.path().join("big-output");
+        let body = "#!/bin/sh\nhead -c 5000000 /dev/zero | tr '\\0' a\n";
+        crate::runtime::test_script::write_executable(&script, body);
+        let git = Git {
+            prog: script.into_os_string(),
+            ..Git::default()
+        };
+        // The assertion is about the cap, not the time: a slow runner must
+        // not reach the deadline before the 5 MB are written and cut.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let out = git.read(&repo, &["rev-parse"], deadline).ok().unwrap();
+        assert_eq!(out.text.len() as u64, FACTS_OUT);
+        assert!(out.capped);
+    }
+
+    #[test]
+    fn the_calls_of_a_read_carry_the_hardening_and_the_read_only_flags() {
+        let (dir, repo, start) = facts_rig();
+        let (git, log) = argv_git(dir.path());
+        facts(&git, &repo, vec![probe("task/7-x", &start)]);
+        let calls = calls(&log);
+        let verb_of = |c: &Vec<String>| {
+            c.iter()
+                .find(|a| FACTS_VERBS.contains(&a.as_str()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let verbs: Vec<String> = calls.iter().map(verb_of).collect();
+        for want in ["rev-parse", "merge-base", "log", "rev-list"] {
+            assert!(verbs.iter().any(|v| v == want), "{want} in {verbs:?}");
+        }
+        let settings = [
+            "core.fsmonitor=false",
+            "core.pager=cat",
+            "diff.external=",
+            "gpg.program=false",
+            "log.showSignature=false",
+            "diff.renames=false",
+        ];
+        for call in &calls {
+            assert!(!call.iter().any(|a| a == "--no-optional-locks"), "{call:?}");
+            let verb_at = call.iter().position(|a| *a == verb_of(call)).unwrap();
+            for setting in settings {
+                let at = call.iter().position(|a| a == setting);
+                assert!(
+                    at.is_some_and(|i| i < verb_at && call[i - 1] == "-c"),
+                    "{setting} in {call:?}"
+                );
+            }
+        }
+        let reads_work = |c: &&Vec<String>| ["log", "rev-list"].contains(&verb_of(c).as_str());
+        for call in calls.iter().filter(reads_work) {
+            for flag in ["--first-parent", "--no-merges"] {
+                assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
+            }
+        }
+        for call in calls.iter().filter(|c| verb_of(c) == "log") {
+            for flag in [
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-show-signature",
+                "--no-color",
+            ] {
+                assert!(call.iter().any(|a| a == flag), "{flag} in {call:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_config_settings_alone_keep_gpg_out_of_a_read() {
+        // No `--no-show-signature` here: only the `-c` settings stand.
+        let (_dir, repo, _start, marker) = signed_rig();
+        let argv = facts_argv(
+            "log",
+            &["--format=%s", "-n", "1", "refs/heads/task/7-x", "--"],
+        );
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = Git::default().read(&repo, &argv, soon()).ok().unwrap();
+        assert_eq!(out.text, "signed subject");
+        assert!(!marker.exists(), "gpg.program ran");
+    }
+
+    #[test]
     fn add_records_start_commit() {
         let (_dir, repo) = rig();
         let head = run(&repo, &["rev-parse", "HEAD"]);
@@ -923,6 +2180,7 @@ pub(crate) mod tests {
             path,
             base,
             start,
+            ..
         } = add(&Git::default(), &repo, "Fix Login")
         else {
             panic!("not added");
@@ -938,6 +2196,315 @@ pub(crate) mod tests {
             run(&want, &["rev-parse", "--abbrev-ref", "HEAD"]),
             "task/7-fix-login"
         );
+    }
+
+    /// `task/5-api` with one commit of its own, and the repo's `main` behind it.
+    fn api_rig() -> (tempfile::TempDir, PathBuf, String) {
+        let (dir, repo) = rig();
+        run(&repo, &["branch", "task/5-api"]);
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        let tree = repo.parent().unwrap().join("app-task-5-api");
+        let target = tree.to_string_lossy().into_owned();
+        run(&repo, &["worktree", "add", "-q", &target, "task/5-api"]);
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "api"]].concat(),
+        );
+        let tip = run(&repo, &["rev-parse", "task/5-api"]);
+        (dir, repo, tip)
+    }
+
+    fn api() -> Option<Stack> {
+        Some(Stack {
+            id: TaskId(5),
+            branch: "task/5-api".to_owned(),
+        })
+    }
+
+    /// Nothing was made for #7: no folder, no branch.
+    fn nothing_made(repo: &Path) {
+        assert!(!repo.parent().unwrap().join("app-task-7-x").exists());
+        assert!(!branches(repo).contains("task/7-x"), "{}", branches(repo));
+    }
+
+    #[test]
+    fn add_from_task_branch_records_base_and_stacked_on() {
+        let (_dir, repo, tip) = api_rig();
+        let main = run(&repo, &["rev-parse", "main"]);
+        assert_ne!(tip, main, "the blocker is ahead of the repo base");
+        let TaskGitReply::Added {
+            branch,
+            path,
+            base,
+            start,
+            ..
+        } = add_from(&Git::default(), &repo, "x", api())
+        else {
+            panic!("not added");
+        };
+        // The base is the blocker's branch, not the repo base.
+        assert_eq!((branch.as_str(), base.as_str()), ("task/7-x", "task/5-api"));
+        assert_eq!(run(Path::new(&path), &["rev-parse", "HEAD"]), tip);
+        assert_eq!(start, tip);
+        // Without the choice it is the repo base, as always.
+        let (_dir, repo, _) = api_rig();
+        let TaskGitReply::Added { base, start, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        assert_eq!(base, "main");
+        assert_eq!(start, run(&repo, &["rev-parse", "main"]));
+    }
+
+    #[test]
+    fn start_is_from_tip() {
+        let (_dir, repo, tip) = api_rig();
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        let tree = repo.parent().unwrap().join("app-task-5-api");
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "later"]].concat(),
+        );
+        let newer = run(&repo, &["rev-parse", "task/5-api"]);
+        assert_ne!(tip, newer);
+        let TaskGitReply::Added { start, .. } = add_from(&Git::default(), &repo, "x", api()) else {
+            panic!("not added");
+        };
+        assert_eq!(start, newer, "the tip when it was created");
+    }
+
+    #[test]
+    fn from_non_task_refused() {
+        let (_dir, repo, _) = api_rig();
+        for name in ["main", "origin/main", "HEAD", "feature/5-api"] {
+            let from = Some(Stack {
+                id: TaskId(5),
+                branch: name.to_owned(),
+            });
+            let got = reason(add_from(&Git::default(), &repo, "x", from));
+            assert!(got.contains("task branch"), "{name}: {got}");
+            nothing_made(&repo);
+        }
+    }
+
+    #[test]
+    fn from_bad_refname_refused() {
+        let (_dir, repo, _) = api_rig();
+        for name in [
+            "task/5-x; rm -rf ~",
+            "task/-x",
+            "task/../main",
+            "task/a b",
+            "task/",
+        ] {
+            let from = Some(Stack {
+                id: TaskId(5),
+                branch: name.to_owned(),
+            });
+            let got = reason(add_from(&Git::default(), &repo, "x", from));
+            assert!(got.starts_with("tasks: "), "{name}: {got}");
+            nothing_made(&repo);
+        }
+    }
+
+    #[test]
+    fn from_missing_branch_refused() {
+        let (_dir, repo, _) = api_rig();
+        let from = Some(Stack {
+            id: TaskId(5),
+            branch: "task/5-gone".to_owned(),
+        });
+        let got = reason(add_from(&Git::default(), &repo, "x", from));
+        assert_eq!(
+            got,
+            "tasks: the branch to build on is gone; nothing was created"
+        );
+        nothing_made(&repo);
+        assert_eq!(run(&repo, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn a_stacked_add_never_pushes_fetches_or_checks_out() {
+        let (dir, repo, _) = api_rig();
+        let git = logging_git(dir.path(), Path::new(""));
+        let got = add_from(&git, &repo, "x", api());
+        assert!(matches!(got, TaskGitReply::Added { .. }), "{got:?}");
+        let log = fs::read_to_string(dir.path().join("git.log")).unwrap();
+        for verb in ["push", "fetch", "checkout", "pull"] {
+            let used = log.lines().any(|l| l.split(' ').any(|w| w == verb));
+            assert!(!used, "{verb}: {log}");
+        }
+        assert!(log.contains("worktree add"), "{log}");
+    }
+
+    #[test]
+    fn adopting_a_leftover_checks_that_it_is_on_the_requested_base() {
+        // `f` on a leftover made from the repo base: it is not on the blocker.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add(&Git::default(), &repo, "x"),
+            TaskGitReply::Added { .. }
+        ));
+        let got = reason(add_from(&Git::default(), &repo, "x", api()));
+        assert_eq!(got, ADOPT_OTHER_BASE);
+        // `y` on a leftover made from the blocker's branch: it holds its commits.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add_from(&Git::default(), &repo, "x", api()),
+            TaskGitReply::Added { .. }
+        ));
+        let got = reason(add(&Git::default(), &repo, "x"));
+        assert_eq!(got, ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn a_leftover_is_adopted_after_the_base_moved() {
+        // The base advanced since the leftover was made (a fetch, a merge): its
+        // HEAD no longer contains the base's tip, but it grew from the base.
+        let (_dir, repo) = rig();
+        let first = add(&Git::default(), &repo, "x");
+        assert!(matches!(first, TaskGitReply::Added { .. }), "{first:?}");
+        commit_files(&repo, &[("m.rs", "m")], "main moves");
+        let again = add(&Git::default(), &repo, "x");
+        let (TaskGitReply::Added { start: a, .. }, TaskGitReply::Added { start: b, .. }) =
+            (&first, &again)
+        else {
+            panic!("{again:?}");
+        };
+        assert_ne!(a, b, "the base moved");
+        // Work done in the leftover since, and a merge into the base, keep it.
+        let TaskGitReply::Added { path, .. } = &first else {
+            unreachable!()
+        };
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            Path::new(path),
+            &[&commit[..], &["--allow-empty", "-m", "more"]].concat(),
+        );
+        commit_files(&repo, &[("n.rs", "n")], "main moves again");
+        let again = add(&Git::default(), &repo, "x");
+        assert!(matches!(again, TaskGitReply::Added { .. }), "{again:?}");
+    }
+
+    #[test]
+    fn a_leftover_made_before_the_base_moved_still_refuses_another_tasks_commits() {
+        // Stack made from the blocker, base moved, then `y`: the blocker's
+        // commits are in the leftover, so it is not on the repo's base.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add_from(&Git::default(), &repo, "x", api()),
+            TaskGitReply::Added { .. }
+        ));
+        commit_files(&repo, &[("m.rs", "m")], "main moves");
+        assert_eq!(reason(add(&Git::default(), &repo, "x")), ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn a_leftover_that_grew_from_a_side_line_of_the_base_is_refused() {
+        // Its fork point is only reachable through a merge's second parent: the
+        // base was rewritten around it, so it is not on the base's line.
+        let (_dir, repo) = rig();
+        commit_files(&repo, &[("c.rs", "c")], "c1");
+        run(&repo, &["branch", "side"]);
+        assert!(matches!(
+            add(&Git::default(), &repo, "x"),
+            TaskGitReply::Added { .. }
+        ));
+        run(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        commit_files(&repo, &[("d.rs", "d")], "d");
+        let id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(
+            &repo,
+            &[&id[..], &["merge", "-q", "--no-ff", "-m", "m", "side"]].concat(),
+        );
+        assert_eq!(reason(add(&Git::default(), &repo, "x")), ADOPT_OTHER_BASE);
+    }
+
+    #[test]
+    fn a_leftover_git_cannot_read_says_so_and_not_another_base() {
+        let (_dir, repo) = rig();
+        let TaskGitReply::Added { path, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        // The folder is still registered, but git cannot read it any more.
+        fs::remove_file(Path::new(&path).join(".git")).unwrap();
+        assert_eq!(reason(add(&Git::default(), &repo, "x")), ADOPT_UNREADABLE);
+    }
+
+    #[test]
+    fn a_tag_named_like_the_branch_does_not_break_the_adoption() {
+        // `%(refname:short)` of a branch with a same-named tag is `heads/...`:
+        // the leftover would be seen as another task's.
+        let (_dir, repo) = rig();
+        let TaskGitReply::Added { path, branch, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            Path::new(&path),
+            &[&commit[..], &["--allow-empty", "-m", "more"]].concat(),
+        );
+        run(&repo, &["tag", &branch, "main"]);
+        let again = add(&Git::default(), &repo, "x");
+        assert!(matches!(again, TaskGitReply::Added { .. }), "{again:?}");
+    }
+
+    #[test]
+    fn a_stacked_leftover_whose_blocker_moved_is_refused_not_mislabelled() {
+        // Not adopted (the blocker's tip it was made on is not in it), and the
+        // record is never given a base it is not on.
+        let (_dir, repo, _) = api_rig();
+        assert!(matches!(
+            add_from(&Git::default(), &repo, "x", api()),
+            TaskGitReply::Added { .. }
+        ));
+        let tree = repo.parent().unwrap().join("app-task-5-api");
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "api 2"]].concat(),
+        );
+        assert_eq!(
+            reason(add_from(&Git::default(), &repo, "x", api())),
+            ADOPT_OTHER_BASE
+        );
+    }
+
+    #[test]
+    fn adopting_a_leftover_of_the_same_kind_still_works() {
+        let (_dir, repo, _) = api_rig();
+        let first = add_from(&Git::default(), &repo, "x", api());
+        assert_eq!(first, add_from(&Git::default(), &repo, "x", api()));
+        let (_dir, repo, _) = api_rig();
+        let first = add(&Git::default(), &repo, "x");
+        assert_eq!(first, add(&Git::default(), &repo, "x"));
+        // Work done in the leftover since keeps it adoptable.
+        let TaskGitReply::Added { path, .. } = &first else {
+            panic!("{first:?}");
+        };
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            Path::new(path),
+            &[&commit[..], &["--allow-empty", "-m", "more"]].concat(),
+        );
+        assert!(matches!(
+            add(&Git::default(), &repo, "x"),
+            TaskGitReply::Added { .. }
+        ));
+    }
+
+    #[test]
+    fn the_added_reply_carries_the_stack_it_was_asked_for() {
+        let (_dir, repo, _) = api_rig();
+        let TaskGitReply::Added { stacked_on, .. } = add_from(&Git::default(), &repo, "x", api())
+        else {
+            panic!("not added");
+        };
+        assert_eq!(stacked_on, Some(TaskId(5)));
+        let (_dir, repo, _) = api_rig();
+        let TaskGitReply::Added { stacked_on, .. } = add(&Git::default(), &repo, "x") else {
+            panic!("not added");
+        };
+        assert_eq!(stacked_on, None);
     }
 
     #[test]
@@ -1128,11 +2695,38 @@ pub(crate) mod tests {
         let git = Git::default();
         let cmd = git.command(Path::new("/srv/app"), &["status"]);
         let envs: Vec<_> = cmd.get_envs().collect();
-        for var in GIT_ENV {
+        let always = [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+            "GIT_PREFIX",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_PAGER",
+        ];
+        for var in always {
             assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
+        }
+        // The config a user passes in the environment is theirs for every
+        // other call; only the fact reads cut it off.
+        for var in ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
+            assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(var)), "{var}");
         }
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["-C", "/srv/app", "status"]);
+        let read = git.read_command(Path::new("/srv/app"), &["log"]);
+        let envs: Vec<_> = read.get_envs().collect();
+        for var in always
+            .into_iter()
+            .chain(["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"])
+        {
+            assert!(envs.contains(&(OsStr::new(var), None)), "{var}");
+        }
     }
 
     #[test]
@@ -1374,6 +2968,8 @@ pub(crate) mod tests {
             branch: Some("task/7-x".to_owned()),
             path: tree.to_string_lossy().into_owned(),
             base: Some("main".to_owned()),
+            stacked: None,
+            dependents: Vec::new(),
         }
     }
 
@@ -1584,6 +3180,101 @@ pub(crate) mod tests {
         assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]));
     }
 
+    /// The tree of #7 with one commit that `task/5-api` has and `main` has not.
+    fn stacked_tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let (dir, repo, tree) = tree_rig();
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &tree,
+            &[&commit[..], &["--allow-empty", "-m", "on api"]].concat(),
+        );
+        run(&repo, &["branch", "task/5-api", "task/7-x"]);
+        (dir, repo, tree)
+    }
+
+    fn on_api(tree: &Path) -> Clean {
+        Clean {
+            base: Some("task/5-api".to_owned()),
+            stacked: Some("task/5-api".to_owned()),
+            ..clean_of(tree)
+        }
+    }
+
+    #[test]
+    fn base_ok_accepts_stacked() {
+        let (_dir, repo, tree) = tree_rig();
+        // The app names the recorded base because it is another task's branch.
+        run(&repo, &["branch", "task/5-api", "main"]);
+        let (verdict, _) = cleanup(&Git::default(), &repo, on_api(&tree), false);
+        assert!(removes(&verdict), "{verdict:?}");
+    }
+
+    #[test]
+    fn a_stacked_base_the_app_did_not_name_is_refused() {
+        let (_dir, repo, tree) = tree_rig();
+        run(&repo, &["branch", "task/5-api", "main"]);
+        let task = Clean {
+            stacked: None,
+            ..on_api(&tree)
+        };
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]));
+        assert!(tree.exists(), "nothing was removed");
+    }
+
+    #[test]
+    fn a_named_stack_must_be_the_recorded_task_branch_of_another_task() {
+        let (_dir, repo, tree) = tree_rig();
+        for bad in ["../../etc", "task/7-x", "task/5-x; rm -rf ~", "-x"] {
+            let task = Clean {
+                base: Some(bad.to_owned()),
+                stacked: Some(bad.to_owned()),
+                ..clean_of(&tree)
+            };
+            let (verdict, _) = cleanup(&Git::default(), &repo, task, true);
+            assert_eq!(verdict, Verdict::Refuse(vec![Reason::BadBase]), "{bad}");
+        }
+        // A name that is not the recorded one changes nothing: the repo's own
+        // base is still a base.
+        let task = Clean {
+            stacked: Some("task/5-api".to_owned()),
+            ..clean_of(&tree)
+        };
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, false);
+        assert!(removes(&verdict), "{verdict:?}");
+        // And a name that is not a task branch never stands in for one.
+        let task = Clean {
+            base: Some("main".to_owned()),
+            stacked: Some("main".to_owned()),
+            ..clean_of(&tree)
+        };
+        let (verdict, _) = cleanup(&Git::default(), &repo, task, false);
+        assert!(removes(&verdict), "{verdict:?}");
+        assert!(tree.exists());
+    }
+
+    #[test]
+    fn dependents_refuse_cleanup() {
+        let (_dir, repo, tree) = tree_rig();
+        let task = Clean {
+            dependents: vec![TaskId(8)],
+            ..clean_of(&tree)
+        };
+        let (verdict, done) = cleanup(&Git::default(), &repo, task, true);
+        let want = Reason::Dependents(vec![TaskId(8)]);
+        assert_eq!(verdict, Verdict::Refuse(vec![want]));
+        assert!(done.is_none() && tree.exists());
+        assert!(branches(&repo).contains("task/7-x"));
+    }
+
+    #[test]
+    fn a_stacked_task_needs_the_repo_base() {
+        let (_dir, repo, tree) = stacked_tree();
+        let (verdict, _) = cleanup(&Git::default(), &repo, on_api(&tree), true);
+        assert_eq!(verdict, Verdict::Refuse(vec![Reason::NotMerged]));
+        assert!(tree.exists());
+    }
+
     #[test]
     fn a_tree_on_the_local_branch_of_the_base_is_refused() {
         let (_dir, repo) = rig();
@@ -1775,5 +3466,36 @@ pub(crate) mod tests {
         };
         let line = reason(handle(&Git::default(), cmd));
         assert!(line.contains("never use the project's own repo"), "{line}");
+    }
+
+    #[test]
+    fn a_context_command_answers_for_its_pane_and_task() {
+        let cmd = TaskGitCmd::Context {
+            pane: PaneId::FIRST,
+            id: TaskId(3),
+            token: 5,
+            root: "/nonexistent/worktree".to_owned(),
+            paths: vec!["a.md".to_owned(), "../b.md".to_owned()],
+            note: Some("keep".to_owned()),
+        };
+        let TaskGitReply::Context {
+            pane,
+            id,
+            token,
+            made,
+        } = handle(&Git::default(), cmd.clone())
+        else {
+            panic!("not a context answer");
+        };
+        assert_eq!((pane, id, token), (PaneId::FIRST, TaskId(3), 5));
+        let (text, report) = made.expect("the files were looked at");
+        // Nothing could be read, but the note was asked for: a block with it.
+        assert!(text.is_some_and(|t| t.contains("note: keep")));
+        assert_eq!(report.given, 0);
+        assert_eq!(report.left.len(), 2);
+        let TaskGitReply::Context { made, .. } = unavailable(&cmd) else {
+            panic!("not a context answer");
+        };
+        assert_eq!(made, None);
     }
 }

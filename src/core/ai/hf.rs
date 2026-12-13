@@ -499,11 +499,12 @@ pub fn tree_path(id: &str, commit: &str) -> String {
 }
 
 /// Where a file of a repo is downloaded from.
+#[cfg(test)]
 pub fn resolve_url(id: &str, commit: &str, path: &str) -> String {
     format!("{HUB}{}", resolve_path(id, commit, path))
 }
 
-/// [`resolve_url`] without the host.
+/// `resolve_url` without the host.
 pub fn resolve_path(id: &str, commit: &str, path: &str) -> String {
     let path: Vec<String> = path.split('/').map(encode).collect();
     format!("/{id}/resolve/{commit}/{}", path.join("/"))

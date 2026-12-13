@@ -99,8 +99,6 @@ pub struct Repo {
 #[derive(Debug)]
 pub struct Ran {
     pub done: Done,
-    /// What of the private folder could not be removed.
-    pub leftovers: Vec<PathBuf>,
     /// The watched places (hooks, config) the run changed, in the root and in
     /// a linked worktree's git dirs (absolute paths there). X-c3 semantics,
     /// as in the runner's `Ran`; empty for the read-only preflight calls.
@@ -302,13 +300,9 @@ async fn jailed(
     read: Read<'_>,
     watch: bool,
 ) -> Result<Ran, Fault> {
-    let (done, leftovers, changes) =
+    let (done, _leftovers, changes) =
         jailed_with(ctx, dirs, argv, read_verb, read, watch, spawn_core).await?;
-    Ok(Ran {
-        done,
-        leftovers,
-        changes,
-    })
+    Ok(Ran { done, changes })
 }
 
 /// [`jailed`] with the way the program is started given: `start` runs the

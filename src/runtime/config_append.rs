@@ -12,10 +12,12 @@ use super::secrets_write::{SaveFs, Target, replace_with, save_all_with};
 use crate::core::{
     ai::{
         config::McpApproval,
+        loadout::Loadout,
         mcp_secrets::{BACKUP as SECRETS_BACKUP, Refusal, line_of},
     },
     config_append::{
-        AppendRefusal, BACKUP, Connect, Connected, FILE, MAX_BYTES, appended, digest, edit_approval,
+        AppendRefusal, BACKUP, Connect, Connected, FILE, MAX_BYTES, appended, appended_kit, digest,
+        edit_approval,
     },
 };
 
@@ -47,6 +49,35 @@ pub fn append_with(
         };
         appended(text, snippets, names)
     })
+}
+
+/// Appends the kit `name` to the `config.toml` at `config`, whatever it holds
+/// now: the user confirmed the name and the caps, not the bytes. `true` when a
+/// backup was made.
+pub fn save_kit_with(
+    fs: &impl SaveFs,
+    config: Option<&Path>,
+    name: &str,
+    loadout: &Loadout,
+) -> Result<bool, AppendRefusal> {
+    replace_with(fs, config, CONFIG, |current| {
+        let bytes = current.unwrap_or_default();
+        let text = std::str::from_utf8(bytes)
+            .map_err(|e| AppendRefusal::NotToml(line_of(bytes, e.valid_up_to())))?;
+        appended_kit(text, name, loadout)
+    })
+}
+
+/// The one line the user sees for [`save_kit_with`]'s outcome.
+pub fn kit_notice(name: &str, done: Result<bool, AppendRefusal>) -> Result<String, String> {
+    match done {
+        Ok(true) => Ok(format!("loadout: saved {name} to {FILE} \u{b7} {BACKUP}")),
+        Ok(false) => Ok(format!("loadout: saved {name} to {FILE}")),
+        Err(refusal) => Err(format!(
+            "loadout: {}; nothing was written",
+            refusal.notice()
+        )),
+    }
 }
 
 /// Sets the approval level of the entry `name` in the `config.toml` at

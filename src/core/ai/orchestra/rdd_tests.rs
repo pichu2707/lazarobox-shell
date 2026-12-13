@@ -268,9 +268,9 @@ fn the_prompts_wrap_the_candidate_as_untrusted_data() {
     assert!(prompt.contains("risk"));
     assert!(prompt.contains("a lockfile"));
     assert!(prompt.contains("Cargo.lock"));
-    let close = "</untrusted-tool-output id=\"abababababababab\">";
+    let close = "</untrusted-tool-output id=\"0bababababababab\">";
     assert_eq!(prompt.matches(close).count(), 1);
-    assert!(prompt.contains("<untrusted-tool-output id=\"abababababababab\">"));
+    assert!(prompt.contains("<untrusted-tool-output id=\"0bababababababab\">"));
 
     let claim = parse_report(Lens::Risk, "FINDING severe change inferred: may race").findings;
     let refuter = refuter_prompt(

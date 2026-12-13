@@ -1,6 +1,7 @@
 //! The GitHub tools of a chat pane: the families a turn offers, and where the
 //! grant of `/github` ends (github-tools, The chat grant).
 
+use super::loadout::R_LOADOUT;
 use super::*;
 use crate::core::ai::{
     chat::{
@@ -51,24 +52,31 @@ impl App {
     /// GitHub family when this chat holds a grant and tools are on. The one
     /// source of the offered tools and of the context budget.
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
-        let saved = self.orch_ceiling(id);
-        // A chat with no project root (no git, or its load not finished) is
-        // refused every call, so it is not offered the tool.
-        let rooted = (self.panes.get(&id).and_then(PaneState::chat_state))
-            .is_some_and(|chat| chat.local_root().is_some());
-        let saved = if self.ai.memory_note_on() && rooted {
-            saved.with(Family::Memory)
+        let mut set = self.unnarrowed_families(id);
+        if self.chat_rule(id).required() {
+            set = set.without(Family::Github);
+        }
+        self.narrow(id, set)
+    }
+
+    /// What chat `id` could be offered before its loadout and the local-only
+    /// rule narrow it: the menu and grants, `memory_note` when notes are on
+    /// and the chat has a project root (without one every call is refused),
+    /// and GitHub when it holds a grant and tools are on. The turn and the
+    /// `l` view both start from it.
+    pub(super) fn unnarrowed_families(&self, id: PaneId) -> FamilySet {
+        let set = self.menu_families(id);
+        let chat = self.panes.get(&id).and_then(PaneState::chat_state);
+        let rooted = chat.is_some_and(|chat| chat.local_root().is_some());
+        let set = if self.ai.memory_note_on() && rooted {
+            set.with(Family::Memory)
         } else {
-            saved
+            set
         };
-        let granted = self.ai.tools_enabled()
-            && !self.ai.local_only()
-            && (self.panes.get(&id).and_then(PaneState::chat_state))
-                .is_some_and(ChatState::github_granted);
-        if granted {
-            saved.with(Family::Github)
+        if self.ai.tools_enabled() && chat.is_some_and(ChatState::github_granted) {
+            set.with(Family::Github)
         } else {
-            saved
+            set
         }
     }
 
@@ -129,6 +137,7 @@ impl App {
     /// the chat folder. Nothing is sent, nothing is stored. A refusal that is
     /// known now says why at once; the dialog opens from the answer.
     pub(super) fn github_submit(&mut self, id: PaneId) -> Vec<Effect> {
+        let off = self.github_off(id);
         let blocker = self.github_blocker(id);
         let probing = self.github_probing.contains_key(&id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
@@ -143,8 +152,8 @@ impl App {
         }
         chat.composer_mut().clear();
         let folder = chat.origin_cwd().map(Path::to_path_buf);
-        let refusal = if self.ai.local_only() {
-            Some(LOCAL_ONLY.to_owned())
+        let refusal = if let Some(off) = off {
+            Some(off)
         } else if let Some(why) = blocker {
             Some(format!("{REFUSED}{why}"))
         } else if probing {
@@ -170,18 +179,27 @@ impl App {
         }]
     }
 
+    /// What `/github` says to chat `id` while its rule requires local only: the
+    /// global text, or the one that names the project source.
+    fn github_off(&self, id: PaneId) -> Option<String> {
+        let rule = self.chat_rule(id);
+        rule.by().map(crate::core::ai::config::github_off_by)
+    }
+
     /// Why `/github` does not apply to chat `id` now, or `None`: tools off,
     /// an orchestrating chat (its turns never offer the family), an engine
     /// that offers no tools, or the tools already on.
-    fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
+    pub(super) fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
         let granted = (self.panes.get(&id).and_then(PaneState::chat_state))
             .is_some_and(ChatState::github_granted);
-        if self.ai.local_only() {
+        if self.github_off(id).is_some() {
             Some(LOCAL_ONLY)
         } else if !self.ai.tools_enabled() {
             Some(R_TOOLS_OFF)
         } else if self.orchestrating(id) {
             Some(R_ORCHESTRATING)
+        } else if self.loadout_leaves_out(id, Family::Github) {
+            Some(R_LOADOUT)
         } else if !self.offers_tools(id) {
             Some(R_NO_TOOLS)
         } else if self.ai.toggle(ToolToggle::Github) || granted {
@@ -287,10 +305,11 @@ impl App {
         let repo = self.github_repos.get(&id)?;
         let offers = self.offers_tools(id);
         (self.ai.tools_enabled()
-            && !self.ai.local_only()
+            && !self.chat_rule(id).required()
             && !self.ai.toggle(ToolToggle::Github)
             && !chat.github_granted()
             && offers
+            && !self.loadout_leaves_out(id, Family::Github)
             && !self.github_hinted.contains(&(id, repo.clone())))
         .then(|| github_hint(repo, usize::from(state.size.cols)))
     }
@@ -308,6 +327,9 @@ impl App {
     /// could show there and it was not asked for that folder yet.
     pub(super) fn probe_hint(&mut self, id: PaneId) -> Option<Effect> {
         if !self.ai.tools_enabled() || self.ai.local_only() || self.ai.toggle(ToolToggle::Github) {
+            return None;
+        }
+        if self.loadout_leaves_out(id, Family::Github) {
             return None;
         }
         let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;

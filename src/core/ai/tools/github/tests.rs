@@ -264,7 +264,12 @@ fn a_call_holds_no_model_text() {
     );
 }
 
-const NAMES: [&str; 3] = ["gh_issue_list", "gh_issue_view", "gh_pr_view"];
+const NAMES: [&str; 4] = [
+    "gh_issue_list",
+    "gh_issue_view",
+    "gh_pr_view",
+    "gh_project_list",
+];
 
 fn every_family_but_github() -> FamilySet {
     [
@@ -392,4 +397,91 @@ fn forwards_off_machine_reads_the_ollama_cloud_names_and_fails_closed() {
         assert!(!forwards_off_machine(engine, Some("x-cloud")), "{engine}");
         assert!(!forwards_off_machine(engine, None), "{engine}");
     }
+}
+
+// Projects, slice 1: the owner is a validated login, never free text.
+#[test]
+fn an_owner_is_a_login_and_nothing_else() {
+    for good in ["acme", "A", "a-b-c", "user123", &"a".repeat(39)] {
+        assert_eq!(Owner::new(good).unwrap().to_string(), good);
+    }
+    for bad in [
+        "",
+        "-acme",
+        "a b",
+        "a/b",
+        "a.b",
+        "a_b",
+        "@me",
+        "--owner",
+        "acme;ls",
+        "ac\u{200b}me",
+        "\u{e9}",
+        &"a".repeat(40),
+    ] {
+        assert_eq!(Owner::new(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn the_project_list_takes_an_optional_owner_and_refuses_a_bad_one() {
+    let list = |a| parsed("gh_project_list", a);
+    let want = |owner: Option<&str>| {
+        Ok(Call::Github(GhCall::ProjectList {
+            owner: owner.map(|o| Owner::new(o).unwrap()),
+        }))
+    };
+    assert_eq!(list(json!({})), want(None));
+    assert_eq!(list(json!({"owner": "acme"})), want(Some("acme")));
+    for bad in ["", "-x", "o/r", "--owner x", "@me", "a b", "x\n"] {
+        assert_eq!(
+            list(json!({"owner": bad})),
+            Err(ToolError::WrongType),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(list(json!({"owner": 7})), Err(ToolError::WrongType));
+    assert_eq!(list(json!({"repo": "o/r"})), Err(ToolError::ExtraArgument));
+}
+
+#[test]
+fn the_project_list_argv_is_fixed_and_defaults_to_the_origin_owner() {
+    let call = |o: Option<&str>| GhCall::ProjectList {
+        owner: o.map(|o| Owner::new(o).unwrap()),
+    };
+    assert_eq!(
+        args(call(None)).join(" "),
+        "project list --owner o --format json --limit 31"
+    );
+    assert_eq!(
+        args(call(Some("acme"))).join(" "),
+        "project list --owner acme --format json --limit 31"
+    );
+}
+
+#[test]
+fn the_project_row_shows_the_owner_asked() {
+    let call = GhCall::ProjectList {
+        owner: Owner::new("acme"),
+    };
+    assert_eq!(call.name(), "gh_project_list");
+    assert_eq!(call.argument(), "acme");
+    assert_eq!(
+        GhCall::ProjectList { owner: None }.argument(),
+        "origin owner"
+    );
+}
+
+#[test]
+fn a_project_argv_never_carries_an_empty_owner() {
+    let broken = Slug {
+        owner: String::new(),
+        repo: "r".into(),
+    };
+    assert!(argv(&GhCall::ProjectList { owner: None }, &broken).is_empty());
+    // An owner asked needs no owner from the slug.
+    let call = GhCall::ProjectList {
+        owner: Owner::new("acme"),
+    };
+    assert!(argv(&call, &broken).join(" ").contains("--owner acme "));
 }

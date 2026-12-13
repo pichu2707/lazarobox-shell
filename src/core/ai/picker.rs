@@ -747,10 +747,25 @@ pub const NOT_IN_LIST: &str = "not in your account's list";
 /// engine, so an unassigned row that falls back to a server in `general` gets
 /// it too.
 pub fn task_label(config: &AiConfig, task: Task, detection: Option<&Detection>) -> String {
+    task_label_in(config, task, detection, false)
+}
+
+/// `task_label` for a menu opened over a chat that is local only by a
+/// project rule alone (`project_local`): a cloud CLI row also ends with
+/// ` · off in this project`. The global mark comes first.
+pub fn task_label_in(
+    config: &AiConfig,
+    task: Task,
+    detection: Option<&Detection>,
+    project_local: bool,
+) -> String {
     let label = detected_label(config, task, detection);
     match config.resolve(task).0.engine.as_deref() {
         Some(id) if config.local_only() && is_cloud_cli(id) => {
             format!("{label} · {OFF_LOCAL_ONLY}")
+        }
+        Some(id) if project_local && is_cloud_cli(id) => {
+            format!("{label} · {OFF_PROJECT}")
         }
         Some(id) if not_recommended(task, id) => format!("{label} · {NOT_RECOMMENDED}"),
         _ => label,
@@ -772,6 +787,10 @@ pub fn aggregate_label(config: &AiConfig) -> String {
 
 /// The mark of a task whose effective engine local-only mode refuses.
 pub const OFF_LOCAL_ONLY: &str = "off: local only";
+
+/// The mark of a task whose effective engine the focused chat's project rule
+/// refuses.
+pub const OFF_PROJECT: &str = "off in this project";
 
 /// The note row that ends the engine list while local-only mode hides cloud
 /// engines.
@@ -2348,31 +2367,6 @@ mod tests {
         assert!(
             text.contains("press r: /h/lazarobox/llama.cpp/current/llama-server --port 8080"),
             "{text}"
-        );
-    }
-
-    #[test]
-    fn a_detected_engine_without_a_chat_adapter_is_listed_but_not_selectable() {
-        let draft = AiConfig::default();
-        let d = detection(vec![
-            state("llamacpp", Status::Available, &["m"]),
-            state("opencode", Status::Available, &[]),
-        ]);
-        let rows = engine_rows(Target::Task(Task::Code), &draft, Some(&d));
-        assert_eq!(
-            compact(&rows[1..]),
-            [
-                (
-                    "llamacpp".to_owned(),
-                    Mark::Status("available · 1 model".to_owned()),
-                    true
-                ),
-                (
-                    "opencode".to_owned(),
-                    Mark::Status("detected · not in chat yet".to_owned()),
-                    false
-                ),
-            ]
         );
     }
 

@@ -1786,6 +1786,7 @@ fn a_worker_refused_by_local_only_carries_the_engine_guidance() {
     let local_only = Availability::LocalOnly {
         engine: "codex".into(),
         model: None,
+        by: crate::core::ai::config::LocalOnlySource::User,
     };
     let run = Run::new(RunId(1), roster(local_only), Duration::from_secs(600));
     let refusal = run.judge_refusal(Task::Review).expect("a reason");
@@ -1808,6 +1809,7 @@ fn a_retry_of_a_barred_worker_whose_task_was_moved_is_refused() {
     let moved = Availability::LocalOnly {
         engine: "claude".into(),
         model: None,
+        by: crate::core::ai::config::LocalOnlySource::User,
     };
     run.set_roster(roster(moved));
     run.decide(t0, UserChoice::Retry).unwrap();
@@ -1822,6 +1824,7 @@ fn a_retry_keeps_a_local_worker_whose_task_was_moved_to_a_cloud_engine() {
     let moved = Availability::LocalOnly {
         engine: "codex".into(),
         model: None,
+        by: crate::core::ai::config::LocalOnlySource::User,
     };
     run.set_roster(roster(moved));
     run.decide(t0, UserChoice::Retry).unwrap();
@@ -1845,6 +1848,7 @@ fn a_retry_that_re_resolved_a_barred_worker_clears_the_bar() {
     let moved = Availability::LocalOnly {
         engine: "claude".into(),
         model: None,
+        by: crate::core::ai::config::LocalOnlySource::User,
     };
     run.set_roster(roster(moved));
     run.decide(t0, UserChoice::Retry).unwrap();

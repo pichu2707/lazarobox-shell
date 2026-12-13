@@ -16,7 +16,7 @@ use crate::core::{
     },
 };
 
-fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
+pub(super) fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -26,15 +26,20 @@ fn loads(effects: &[Effect]) -> Vec<LocalCmd> {
         .collect()
 }
 
-fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
+/// The number of the open board: the answers of its own saves carry it.
+pub(super) fn own(a: &App) -> u64 {
+    a.board().map_or(0, |b| b.own_seq())
+}
+
+pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
     answer(1, pane, reply)
 }
 
-fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
+pub(super) fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Tasks { pane, seq, reply })
 }
 
-fn store(titles: &[&str]) -> Store {
+pub(super) fn store(titles: &[&str]) -> Store {
     let mut store = Store::empty();
     for (n, title) in titles.iter().enumerate() {
         let id = TaskId(u32::try_from(n + 1).unwrap());
@@ -54,7 +59,7 @@ fn open(titles: &[&str]) -> App {
     a
 }
 
-fn selected(a: &App) -> Option<TaskId> {
+pub(super) fn selected(a: &App) -> Option<TaskId> {
     let board = a.board()?;
     Some(board.tasks()[board.selected()?].id)
 }
@@ -553,16 +558,16 @@ fn settle(a: &mut App, mut store: Store) {
         store,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved));
+    a.update(answer(own(a), PaneId::FIRST, saved));
 }
 
-fn the_save(effects: &[Effect]) -> Store {
+pub(super) fn the_save(effects: &[Effect]) -> Store {
     let mut all = saves(effects);
     assert_eq!(all.len(), 1, "{effects:?}");
     all.remove(0)
 }
 
-fn prompt(a: &App) -> Option<String> {
+pub(super) fn prompt(a: &App) -> Option<String> {
     Some(a.board()?.prompt(80)?.0)
 }
 
@@ -680,7 +685,7 @@ fn save_conflict_notice_reloads() {
     a.update_settled(enter());
     let mut disk = store(&["z", "y", "x"]);
     disk.rev = 9;
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(a.board().map(|b| b.tasks().len()), Some(3));
     assert!(a.notice().is_some_and(|n| n.contains("changed")));
     a.update_settled(key('n'));
@@ -697,7 +702,7 @@ fn a_failed_save_says_so_and_unblocks() {
     typed(&mut a, "b");
     a.update_settled(enter());
     let failed = TasksReply::Failed(Failure::Io("disk full".into()));
-    a.update(answer(0, PaneId::FIRST, failed));
+    a.update(answer(own(&a), PaneId::FIRST, failed));
     assert!(a.notice().is_some_and(|n| n.contains("disk full")));
     assert_eq!(
         a.board().map(|b| b.tasks().len()),
@@ -821,7 +826,7 @@ fn a_conflict_after_the_board_closed_still_makes_sense() {
     a.update_settled(enter());
     a.update(esc());
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Conflict(store(&["z"])),
     ));
@@ -843,7 +848,7 @@ fn a_conflict_keeps_the_selected_task_by_id() {
     let mut disk = store(&["a", "b", "c"]);
     disk.tasks.remove(0);
     disk.rev = 9;
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(selected(&a), Some(TaskId(2)));
 }
 
@@ -877,7 +882,7 @@ fn open_trees() -> (App, Vec<Effect>) {
     (a, effects)
 }
 
-fn git_cmds(effects: &[Effect]) -> Vec<TaskGitCmd> {
+pub(super) fn git_cmds(effects: &[Effect]) -> Vec<TaskGitCmd> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -963,6 +968,7 @@ fn y_starts_the_creation_and_the_board_stays_live() {
         cwd: "/launch".to_owned(),
         id: TaskId(3),
         title: "c".to_owned(),
+        from: None,
     };
     assert_eq!(git_cmds(&effects), vec![want], "{effects:?}");
     assert_eq!(prompt(&a), None);
@@ -1032,6 +1038,7 @@ fn added() -> AppEvent {
         path: "/srv/app-task-3-c".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc123".to_owned(),
+        stacked_on: None,
     })
 }
 
@@ -1175,7 +1182,7 @@ fn a_late_added_for_a_task_with_a_worktree_is_ignored_with_a_notice() {
         store: sent,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved));
+    a.update(answer(own(&a), PaneId::FIRST, saved));
     let again = a.update(added());
     assert!(saves(&again).is_empty(), "{again:?}");
     assert!(
@@ -1223,6 +1230,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
         path: "/srv/app-task-3-c".to_owned(),
         base: "main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     };
     a.update(AppEvent::TaskGit(gone));
     assert_eq!(a.notice(), Some(UNRECORDED));
@@ -1234,7 +1242,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
         let mut a = confirming();
         a.update_settled(key('y'));
         a.update(added());
-        a.update(answer(0, PaneId::FIRST, lost));
+        a.update(answer(own(&a), PaneId::FIRST, lost));
         assert_eq!(a.notice(), Some(UNRECORDED));
     }
 }
@@ -1243,7 +1251,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
 
 use crate::core::ai::chat::folder::{Probed, Purpose, Refusal, Verdict};
 
-const TREE: &str = "/launch-task-1-a";
+pub(super) const TREE: &str = "/launch-task-1-a";
 
 /// A board of two tasks: #1 has a worktree, #2 none; `claude` and `codex` are
 /// on the PATH.
@@ -1254,7 +1262,7 @@ fn launchable() -> App {
 }
 
 /// What the git thread answers to the detection of the terminal agents.
-fn found(mut a: App, names: &[&str]) -> App {
+pub(super) fn found(mut a: App, names: &[&str]) -> App {
     let found = names.iter().map(|n| (*n).to_owned()).collect();
     a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
     a
@@ -1270,7 +1278,7 @@ fn probe_effects(effects: &[Effect]) -> Vec<(PathBuf, Purpose)> {
         .collect()
 }
 
-fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
+pub(super) fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
     a.update(AppEvent::FolderProbed {
         pane,
         purpose: Purpose::Open,
@@ -1278,18 +1286,37 @@ fn probed(a: &mut App, pane: PaneId, verdict: Verdict) -> Vec<Effect> {
             path: TREE.into(),
             verdict,
             drive: false,
+            main_repo: None,
+            policy: None,
         }),
     })
 }
 
 /// `a` then Enter on the chat of the selected task, never as part of a hold.
-fn choose_chat(a: &mut App) -> Vec<Effect> {
+pub(super) fn choose_chat(a: &mut App) -> Vec<Effect> {
     choose_chat_at(a, 1_000)
 }
 
 fn choose_chat_at(a: &mut App, ms: u64) -> Vec<Effect> {
     at(a, ms, key('a'));
     at(a, ms + 400, enter())
+}
+
+/// Sends `ev` `ms` after t0; a launch's read of the file is answered.
+pub(super) fn at(a: &mut App, ms: u64, ev: AppEvent) -> Vec<Effect> {
+    NOW_MS.with(|n| n.set(ms));
+    let effects = a.update(ev);
+    reread(a, effects)
+}
+
+/// A launch reads the tasks file again first: this answers that read with the
+/// board's own store (the file did not change) and returns what follows.
+pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
+    let Some(LocalCmd::TasksLoad { seq, .. }) = loads(&effects).into_iter().next() else {
+        return effects;
+    };
+    let store = a.board().and_then(|b| b.store().cloned()).expect("a store");
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)))
 }
 
 /// The save of a launch, answered as the disk would.
@@ -1413,12 +1440,13 @@ fn first_launch_creates_worktree_and_tab() {
         path: "/launch-task-2-b".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     };
     let recorded = the_save(&a.update(AppEvent::TaskGit(made)));
     let mut disk = recorded;
     disk.rev += 1;
     let effects = a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Saved {
             store: disk,
@@ -1535,10 +1563,9 @@ fn later_agent_splits_into_task_tab() {
         "the board closed on the tab"
     );
     let tab = a.active_tab();
-    press(&mut a, "B");
-    // The first board took seq 1 and its sizes 2.
+    let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -1567,10 +1594,9 @@ fn jump_activates_task_tab() {
     land(&mut a, &effects);
     a.activate(0);
     assert_eq!(a.active_tab(), 0);
-    press(&mut a, "B");
-    // The first board took seq 1 and its sizes 2.
+    let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -1644,7 +1670,7 @@ fn edits_wait_while_a_launch_lands() {
 // ---- S3a review fixes ----
 
 /// A board of `store`, with `claude` on the PATH.
-fn launchable_with(store: Store) -> App {
+pub(super) fn launchable_with(store: Store) -> App {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
@@ -1673,6 +1699,8 @@ fn probed_at(path: &str) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict: Verdict::Concrete,
         drive: false,
+        main_repo: None,
+        policy: None,
     })
 }
 
@@ -1769,6 +1797,92 @@ fn closing_the_board_while_launching_still_marks_the_task_doing() {
     assert_eq!(sent.rev, 7, "the CAS rev the launch started from");
 }
 
+// A late answer of another board's save is not the answer of this board's
+// mark: the mark stays in flight, and its own failure still says so.
+#[test]
+fn a_foreign_conflict_leaves_a_mark_in_flight_alone() {
+    let mut a = launchable();
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
+    let mut other = sent;
+    other.rev += 3;
+    other.tasks[0].launches.clear();
+    let foreign = a.update(answer(
+        own(&a) + 40,
+        PaneId::FIRST,
+        TasksReply::Conflict(other),
+    ));
+    assert!(
+        saves(&foreign).is_empty(),
+        "no retry on A's disk: {foreign:?}"
+    );
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(own(&a), PaneId::FIRST, failed));
+    let notice = a.notice().unwrap_or_default().to_owned();
+    assert!(notice.contains("#1 was not marked doing"), "{notice}");
+}
+
+// A foreign Conflict does not touch the open board, but the board is read
+// again so what it shows is not stale; nothing is saved on the stale store.
+#[test]
+fn a_foreign_conflict_makes_the_open_board_read_again() {
+    let (mut a, _sent) = facts_out();
+    let disk = done(&branched(), &[1]);
+    let foreign = a.update(answer(
+        own(&a) + 40,
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
+    let reads = loads(&foreign);
+    let [LocalCmd::TasksLoad { seq, .. }] = reads.as_slice() else {
+        panic!("one read expected: {foreign:?}");
+    };
+    assert_eq!(*seq, own(&a));
+    assert!(saves(&foreign).is_empty(), "{foreign:?}");
+    // The board's own conflict still saves the facts again, without a read.
+    let own_one = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(loads(&own_one).is_empty(), "{own_one:?}");
+    assert_eq!(saves(&own_one).len(), 1, "{own_one:?}");
+}
+
+// A foreign failure says its word but blocks nothing and ends no wait.
+#[test]
+fn a_foreign_failure_leaves_the_open_board_alone() {
+    let (mut a, sent) = facts_out();
+    let failed = TasksReply::Failed(Failure::Io("other disk".into()));
+    let effects = a.update(answer(own(&a) + 40, PaneId::FIRST, failed));
+    assert!(
+        saves(&effects).is_empty() && loads(&effects).is_empty(),
+        "{effects:?}"
+    );
+    assert!(a.board().is_some_and(|b| b.store().is_some()));
+    // Its own save is still out: when it goes through, the facts are not
+    // held again and saved a second time.
+    let next = settled(&mut a, sent);
+    assert!(saves(&next).is_empty(), "{next:?}");
+}
+
+// A read of the closed board's number is not the answer of its save.
+#[test]
+fn a_load_does_not_consume_the_ids_of_a_closed_boards_save() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    a.update(answer(
+        closed,
+        PaneId::FIRST,
+        TasksReply::Loaded(branched()),
+    ));
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(closed, PaneId::FIRST, failed));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     let mut a = launchable();
@@ -1780,9 +1894,13 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     disk.tasks[0].launches.clear();
     disk.tasks[0].state = TaskState::Todo;
     // The mark is retried once on what the disk has, then given up.
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    let retry = a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
     assert_eq!(saves(&retry).len(), 1, "{retry:?}");
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
         notice.contains("the agent opened but #1 was not marked doing")
@@ -1791,9 +1909,9 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     );
     // The board shows the file again; another launch is allowed once the
     // task's live chat is confirmed shared.
-    press(&mut a, "B");
+    let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -1821,15 +1939,16 @@ fn two_added() -> AppEvent {
         path: "/launch-task-2-b".to_owned(),
         base: "origin/main".to_owned(),
         start: "abc".to_owned(),
+        stacked_on: None,
     })
 }
 
-fn saved_with_tree_for_two() -> AppEvent {
+fn saved_with_tree_for_two(own: u64) -> AppEvent {
     let mut disk = store(&["a", "b"]);
     disk.tasks[1].worktree = Some("/launch-task-2-b".to_owned());
     disk.rev = 9;
     answer(
-        0,
+        own,
         PaneId::FIRST,
         TasksReply::Saved {
             store: disk,
@@ -1846,14 +1965,14 @@ fn an_added_that_is_not_recorded_forgets_the_launch_that_waited() {
     has.tasks[1].worktree = Some("/launch-task-2-b".to_owned());
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(has)));
     a.update(two_added());
-    let effects = a.update(saved_with_tree_for_two());
+    let effects = a.update(saved_with_tree_for_two(own(&a)));
     assert!(probe_effects(&effects).is_empty(), "{effects:?}");
     assert_eq!(a.tab_count(), 1);
     // The task is gone when git answers: nothing can be recorded.
     let mut a = creating_for_two();
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     a.update(two_added());
-    let effects = a.update(saved_with_tree_for_two());
+    let effects = a.update(saved_with_tree_for_two(own(&a)));
     assert!(probe_effects(&effects).is_empty(), "{effects:?}");
     assert_eq!(a.tab_count(), 1);
 }
@@ -1975,7 +2094,7 @@ use crate::core::{
     tasks::launch::{EXIT_COLS, EXIT_ROWS, End, Link},
 };
 
-fn spawns(effects: &[Effect]) -> Vec<(PaneId, SpawnSpec)> {
+pub(super) fn spawns(effects: &[Effect]) -> Vec<(PaneId, SpawnSpec)> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -2001,9 +2120,9 @@ fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 fn reopen(a: &mut App) {
-    press(a, "B");
+    let seq = load_seq(&press(a, "B"));
     a.update(answer(
-        3,
+        seq,
         PaneId::FIRST,
         TasksReply::Loaded(launched_store()),
     ));
@@ -2031,6 +2150,66 @@ fn terminal_agent_spawns_in_the_worktree() {
     assert_eq!(a.focused(), pane);
     assert!(saves(&effects).is_empty(), "marked once the process runs");
     assert_eq!(term_of(&a, 1).program, "claude");
+}
+
+/// #1 waits on #2, which is done with a result whose every text holds
+/// `MARKER`, and `claude` is on the PATH.
+const MARKER: &str = "HANDOFF-MARKER-7431";
+
+fn blocked_on_a_result() -> App {
+    let mut store = store(&["Use the login", &format!("Fix {MARKER}")]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    store.tasks[0].blocked_by = vec![TaskId(2)];
+    store.tasks[0].note = format!("note {MARKER}");
+    store.tasks[1].state = TaskState::Done;
+    store.tasks[1].branch = Some(format!("task/2-{MARKER}"));
+    let result = TaskResult {
+        branch: Some(format!("task/2-{MARKER}")),
+        pr: Some(88),
+        files: vec![format!("src/{MARKER}.rs")],
+        files_total: 1,
+        commits: vec![format!("commit {MARKER}")],
+        commits_total: 1,
+        note: format!("note {MARKER}"),
+        captured: 99,
+        ..TaskResult::default()
+    };
+    result.write(&mut store.tasks[1]);
+    found(launchable_with(store), &["claude", "codex"])
+}
+
+// Spec (agent-launch, terminal agents get no task text at spawn; scenario
+// "Spawn carries nothing"): a task with a blocker that has a result spawns
+// the very process a task with none does, and nothing is written to its PTY
+// at spawn or when it first speaks.
+#[test]
+fn spawn_carries_nothing() {
+    let mut a = blocked_on_a_result();
+    let effects = choose_row(&mut a, 1, 1_000);
+    let [(pane, spec)] = spawns(&effects).try_into().unwrap();
+    assert!(spec.args.is_empty(), "{:?}", spec.args);
+    assert!(
+        !format!("{spec:?}").contains(MARKER),
+        "no text of the blocker in the spawn: {spec:?}"
+    );
+    // The same launch of a task with no blocker: the same spec, byte for byte.
+    let [(_, plain)] = spawns(&choose_row(&mut launchable(), 1, 1_000))
+        .try_into()
+        .unwrap();
+    assert_eq!(spec, plain);
+    // Not one byte reaches the PTY, nor a chat, at spawn or at first output.
+    let later = first_output(&mut a, pane);
+    for effect in effects.iter().chain(&later) {
+        assert!(
+            !matches!(effect, Effect::WritePty(..) | Effect::ChatSend { .. }),
+            "{effect:?}"
+        );
+        // The save of the task file holds the store, as it should: only what
+        // reaches the process counts.
+        if matches!(effect, Effect::SpawnPane(..)) {
+            assert!(!format!("{effect:?}").contains(MARKER), "{effect:?}");
+        }
+    }
 }
 
 #[test]
@@ -2108,7 +2287,11 @@ fn second_agent_needs_confirm() {
     let [(_, spec)] = spawns(&yes).try_into().unwrap();
     assert_eq!(spec.program, PathBuf::from("codex"));
     assert_eq!(spec.cwd, PathBuf::from(TREE), "the same worktree");
-    assert!(git_cmds(&yes).is_empty(), "no second worktree");
+    let adds = git_cmds(&yes);
+    assert!(
+        adds.iter().all(|c| !matches!(c, TaskGitCmd::Add { .. })),
+        "no second worktree: {adds:?}"
+    );
     assert_eq!(a.tab_count(), 2, "split into the task tab");
 }
 
@@ -2460,7 +2643,7 @@ fn the_mark_is_saved_at_the_rev_the_board_has_now_and_retried_once() {
     newer.tasks[0].worktree = Some(TREE.to_owned());
     newer.rev = 9;
     a.update(answer(
-        0,
+        own(&a),
         PaneId::FIRST,
         TasksReply::Saved {
             store: newer,
@@ -2473,13 +2656,17 @@ fn the_mark_is_saved_at_the_rev_the_board_has_now_and_retried_once() {
     disk.rev += 3;
     disk.tasks[0].launches.clear();
     disk.tasks[0].state = TaskState::Todo;
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    let retry = a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
     let again = the_save(&retry);
     assert_eq!(again.rev, disk.rev);
     assert_eq!(again.tasks[0].state, TaskState::Doing);
     assert_eq!(again.tasks[0].launches.len(), 1);
     assert!(!a.notice().unwrap_or_default().contains("not marked"));
-    let last = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let last = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(saves(&last).is_empty(), "once");
     assert!(
         a.notice()
@@ -2589,7 +2776,7 @@ fn a_conflict_while_the_mark_is_retried_says_it_is_marking_again() {
     let (mut a, pane) = launching_claude();
     let sent = the_save(&first_output(&mut a, pane));
     let disk = changed_disk(&sent);
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let retry = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(saves(&retry).len(), 1, "{retry:?}");
     assert_eq!(
         a.notice(),
@@ -2605,7 +2792,7 @@ fn a_retry_that_cannot_be_built_says_the_task_is_gone_and_ends_the_wait() {
     let sent = the_save(&first_output(&mut a, pane));
     let mut disk = changed_disk(&sent);
     disk.tasks.clear();
-    let retry = a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    let retry = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(saves(&retry).is_empty(), "{retry:?}");
     assert_eq!(
         a.notice(),
@@ -2619,9 +2806,13 @@ fn the_wait_of_a_launch_ends_when_the_retried_mark_ends() {
     let (mut a, pane) = launching_claude();
     let sent = the_save(&first_output(&mut a, pane));
     let disk = changed_disk(&sent);
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk.clone())));
+    a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Conflict(disk.clone()),
+    ));
     assert!(a.launch_waiting());
-    a.update(answer(0, PaneId::FIRST, TasksReply::Conflict(disk)));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert!(!a.launch_waiting());
 }
 
@@ -2644,14 +2835,14 @@ fn merge_store() -> Store {
     store
 }
 
-fn open_merge() -> (App, Vec<Effect>) {
+pub(super) fn open_merge() -> (App, Vec<Effect>) {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(merge_store())));
     (a, effects)
 }
 
-fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
+pub(super) fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
     let mut found = Vec::new();
     for cmd in git_cmds(effects) {
         if let TaskGitCmd::Merge { seq, probes, .. } = cmd {
@@ -2661,7 +2852,7 @@ fn merges(effects: &[Effect]) -> Vec<(u64, Vec<Probe>)> {
     found
 }
 
-fn merged_reply(seq: u64, found: Found) -> AppEvent {
+pub(super) fn merged_reply(seq: u64, found: Found) -> AppEvent {
     let found = vec![(TaskId(1), found)];
     AppEvent::TaskGit(TaskGitReply::Merged { seq, found })
 }
@@ -2933,18 +3124,18 @@ fn the_quiet_check_keeps_the_notice_on_screen() {
 use crate::core::tasks::cleanup::{Clean, Done, Reason, Verdict as Clearance};
 
 /// What the `.lzr` thread answers to a save, with the effects it causes.
-fn settled(a: &mut App, mut store: Store) -> Vec<Effect> {
+pub(super) fn settled(a: &mut App, mut store: Store) -> Vec<Effect> {
     store.rev += 1;
     let saved = TasksReply::Saved {
         store,
         gitignore: None,
     };
-    a.update(answer(0, PaneId::FIRST, saved))
+    a.update(answer(own(a), PaneId::FIRST, saved))
 }
 
 /// The cleanup commands: request, what, whether a pane is there, and whether
 /// it removes.
-fn cleanups(effects: &[Effect]) -> Vec<(u64, Clean, bool, bool)> {
+pub(super) fn cleanups(effects: &[Effect]) -> Vec<(u64, Clean, bool, bool)> {
     let mut found = Vec::new();
     for cmd in git_cmds(effects) {
         if let TaskGitCmd::Cleanup {
@@ -2961,7 +3152,7 @@ fn cleanups(effects: &[Effect]) -> Vec<(u64, Clean, bool, bool)> {
     found
 }
 
-fn cleaned(seq: u64, id: u32, verdict: Clearance, done: Option<Done>) -> AppEvent {
+pub(super) fn cleaned(seq: u64, id: u32, verdict: Clearance, done: Option<Done>) -> AppEvent {
     let id = TaskId(id);
     AppEvent::TaskGit(TaskGitReply::Cleaned {
         seq,
@@ -3000,7 +3191,7 @@ fn asking() -> (App, u64) {
 }
 
 /// Time passes: a prompt that just opened is armed.
-fn arm() {
+pub(super) fn arm() {
     NOW_MS.with(|n| n.set(n.get() + 900));
 }
 
@@ -3361,7 +3552,9 @@ fn an_offer_takes_no_key_until_it_is_armed() {
     let (mut a, effects) = open_merge();
     let (seq, _) = merges(&effects).remove(0);
     let sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
-    let asks = cleanups(&settled(&mut a, sent));
+    let effects = settled(&mut a, sent);
+    let asks = cleanups(&effects);
+    facts_unread(&mut a, &effects);
     let (look, ..) = asks[0];
     a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
     // A key meant for something else: the question stays, and it says why.
@@ -3499,7 +3692,9 @@ fn a_refusal_stays_on_screen_until_the_next_key_opens_the_next_offer() {
         (TaskId(2), pr(5, PrState::Merged)),
     ];
     let sent = the_save(&a.update(AppEvent::TaskGit(TaskGitReply::Merged { seq, found })));
-    let asks = cleanups(&settled(&mut a, sent));
+    let effects = settled(&mut a, sent);
+    let asks = cleanups(&effects);
+    facts_unread(&mut a, &effects);
     a.update(cleaned(
         asks[0].0,
         1,
@@ -3519,4 +3714,1839 @@ fn a_refusal_stays_on_screen_until_the_next_key_opens_the_next_offer() {
     let effects = a.update_settled(key('j'));
     assert_eq!(cleanups(&effects).len(), 1, "{effects:?}");
     assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #2?")));
+}
+
+// Dependencies (task-deps D2): the picker.
+
+/// A board of `titles` where each `(task, blocker)` is an edge.
+fn linked(titles: &[&str], edges: &[(u32, u32)]) -> Store {
+    let mut store = store(titles);
+    for (task, blocker) in edges {
+        let at = store.tasks.iter().position(|t| t.id.0 == *task).unwrap();
+        store.tasks[at].blocked_by.push(TaskId(*blocker));
+    }
+    store
+}
+
+fn open_with(store: Store) -> App {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    a.take_dirty();
+    a
+}
+
+fn space() -> AppEvent {
+    key(' ')
+}
+
+fn picker_open(titles: &[&str], edges: &[(u32, u32)]) -> App {
+    let mut a = open_with(linked(titles, edges));
+    a.update_settled(key('b'));
+    a
+}
+
+fn kinded_key(code: KeyCode, kind: KeyEventKind) -> AppEvent {
+    AppEvent::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind))
+}
+
+#[test]
+fn b_opens_picker() {
+    let mut a = open(&["a", "b"]);
+    let effects = a.update_settled(key('b'));
+    assert!(effects.is_empty(), "{effects:?}");
+    let line = prompt(&a).unwrap();
+    assert!(line.starts_with("#1 waits on: "), "{line}");
+    assert!(
+        line.contains("[#2 todo]"),
+        "the cursor starts on another task: {line}"
+    );
+}
+
+#[test]
+fn b_refused_saving_readonly_none_selected() {
+    let mut a = open(&[]);
+    a.update_settled(key('b'));
+    assert!(a.notice().is_some_and(|n| n.contains("no task selected")));
+    assert_eq!(prompt(&a), None);
+
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::ReadOnly(ReadOnly::Newer)));
+    a.update_settled(key('b'));
+    assert!(a.notice().is_some_and(|n| n.contains("read-only")));
+    assert_eq!(prompt(&a), None);
+
+    let mut a = open(&["a", "b"]);
+    a.update_settled(key('d'));
+    a.update_settled(key('y'));
+    a.update_settled(key('b'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("saving")),
+        "{:?}",
+        a.notice()
+    );
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn picker_space_toggles() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    assert!(
+        at(&mut a, 1_000, space()).is_empty(),
+        "a toggle saves nothing"
+    );
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("[x #2 todo]"), "{line}");
+    at(&mut a, 2_000, key('j'));
+    at(&mut a, 3_000, space());
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("x #2 todo") && line.contains("[x #3 todo]"),
+        "{line}"
+    );
+    at(&mut a, 5_000, space());
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.contains("[#3 todo]") && line.contains("x #2 todo"),
+        "{line}"
+    );
+}
+
+#[test]
+fn picker_enter_saves_once() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    a.update_settled(space());
+    a.update_settled(key('j'));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(2), TaskId(3)]);
+    assert_ne!(sent.tasks[0].updated, 10, "an edge change bumps updated");
+    assert_eq!(sent.tasks[1].updated, 10);
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.notice(), Some("tasks: #1 now waits on #2, #3"));
+    assert!(
+        a.update_settled(enter())
+            .iter()
+            .all(|e| !matches!(e, Effect::LocalMemory(_)))
+    );
+    settle(&mut a, sent);
+    assert_eq!(selected(&a), Some(TaskId(1)));
+}
+
+#[test]
+fn picker_enter_removes_the_last_edge() {
+    let mut a = picker_open(&["a", "b"], &[(1, 2)]);
+    assert!(prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+    assert_eq!(a.notice(), Some("tasks: #1 now waits on no task"));
+}
+
+#[test]
+fn picker_esc_ctrl_c_cancel() {
+    for close in [
+        esc(),
+        AppEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+    ] {
+        let mut a = picker_open(&["a", "b"], &[]);
+        a.update_settled(space());
+        let effects = a.update_settled(close);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert_eq!(prompt(&a), None);
+        assert_eq!(a.input(), InputMode::Tasks, "the board stays open");
+        assert!(a.board().unwrap().tasks()[0].blocked_by.is_empty());
+    }
+}
+
+#[test]
+fn picker_held_space_enter_ignored() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    at(&mut a, 1_000, space());
+    at(&mut a, 1_030, space());
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")),
+        "the hold is one press"
+    );
+    at(
+        &mut a,
+        1_040,
+        kinded_key(KeyCode::Char(' '), KeyEventKind::Repeat),
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")));
+    let held = kinded_key(KeyCode::Enter, KeyEventKind::Repeat);
+    assert!(at(&mut a, 2_000, held).is_empty());
+    assert!(prompt(&a).is_some(), "a held Enter never saves");
+    let sent = the_save(&at(&mut a, 3_000, enter()));
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(2)]);
+}
+
+#[test]
+fn picker_unbound_key_notice_not_held() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    at(&mut a, 1_000, key('x'));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: Space toggles, Enter saves, Esc cancels")
+    );
+    assert!(prompt(&a).is_some());
+    at(&mut a, 1_010, key('x'));
+    assert_eq!(a.notice(), None, "the hold says it once");
+}
+
+#[test]
+fn picker_no_other_task_notice() {
+    let mut a = open(&["a"]);
+    a.update_settled(key('b'));
+    assert_eq!(a.notice(), Some("tasks: no other task to wait on"));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn picker_cap_32_notice() {
+    let titles: Vec<String> = (1..=34).map(|n| format!("t{n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let edges: Vec<(u32, u32)> = (2..=33).map(|n| (1, n)).collect();
+    let mut a = picker_open(&titles, &edges);
+    for _ in 0..40 {
+        a.update_settled(key('j'));
+    }
+    a.update_settled(space());
+    assert_eq!(a.notice(), Some("tasks: a task waits on at most 32 tasks"));
+    assert!(prompt(&a).is_some_and(|p| !p.contains("x #34")));
+}
+
+#[test]
+fn picker_cycle_refused_notice() {
+    let mut a = picker_open(&["a", "b"], &[(2, 1)]);
+    a.update_settled(space());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 already depends on #1 (through other tasks); that would be a cycle")
+    );
+    assert!(prompt(&a).is_some_and(|p| !p.contains("x #2")));
+}
+
+#[test]
+fn picker_self_edge_notice() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    a.update_settled(key('k'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[#1 (this task)]")));
+    a.update_settled(space());
+    assert_eq!(a.notice(), Some("tasks: a task cannot wait on itself"));
+    assert!(prompt(&a).is_some_and(|p| !p.contains("x #1")));
+}
+
+#[test]
+fn picker_cycle_rechecked_on_changed_store() {
+    let mut a = picker_open(&["a", "b"], &[]);
+    a.update_settled(space());
+    let mut disk = linked(&["a", "b"], &[(2, 1)]);
+    disk.rev = 8;
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(disk)));
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 already depends on #1 (through other tasks); that would be a cycle")
+    );
+    assert!(prompt(&a).is_some(), "the picker stays open");
+}
+
+#[test]
+fn picker_lists_deleted_edge_for_removal() {
+    let mut a = picker_open(&["a"], &[(1, 9)]);
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("[x #9 (deleted)]"), "{line}");
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+}
+
+#[test]
+fn picker_diamond_is_accepted() {
+    let mut a = open_with(linked(&["a", "b", "c", "d"], &[(2, 1), (3, 1)]));
+    for _ in 0..3 {
+        a.update_settled(key('j'));
+    }
+    a.update_settled(key('b'));
+    a.update_settled(key('j'));
+    a.update_settled(space());
+    a.update_settled(key('j'));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    let task = sent.tasks.iter().find(|t| t.id == TaskId(4)).unwrap();
+    assert_eq!(task.blocked_by, [TaskId(2), TaskId(3)]);
+}
+
+#[test]
+fn picker_save_meeting_a_changed_file_says_so_and_applies_nothing() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    a.update_settled(space());
+    the_save(&a.update_settled(enter()));
+    let mut disk = linked(&["a", "b", "c"], &[(1, 3)]);
+    disk.rev = 9;
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
+    assert!(a.notice().is_some_and(|n| n.contains("changed on disk")));
+    let board = a.board().unwrap();
+    assert_eq!(
+        board.tasks()[0].blocked_by,
+        [TaskId(3)],
+        "the file as it is"
+    );
+}
+
+// Dependencies (task-deps D2): the unblock notice.
+
+/// Moves task 1 of `a` to done and answers the save.
+fn finish_one(a: &mut App) -> Vec<Effect> {
+    a.update_settled(key('m'));
+    let sent = the_save(&a.update_settled(key('4')));
+    let mut saved = sent;
+    saved.rev += 1;
+    let saved = TasksReply::Saved {
+        store: saved,
+        gitignore: None,
+    };
+    a.update(answer(own(a), PaneId::FIRST, saved))
+}
+
+#[test]
+fn unblock_notice_one() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1)]));
+    let effects = finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    assert!(
+        effects
+            .iter()
+            .all(|e| matches!(e, Effect::LocalMemory(_) | Effect::TaskGit(_))),
+        "nothing starts: {effects:?}"
+    );
+    let board = a.board().unwrap();
+    assert!(
+        board
+            .tasks()
+            .iter()
+            .any(|t| t.id == TaskId(2) && t.state == TaskState::Todo)
+    );
+}
+
+#[test]
+fn unblock_notice_many() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1), (3, 1)]));
+    finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2, #3 are unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+}
+
+#[test]
+fn unblock_selects_first_in_column_order() {
+    let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
+    store.tasks[2].updated = 20;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #3, #2 are unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(3)));
+}
+
+#[test]
+fn unblock_says_nothing_while_another_blocker_waits() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(3, 1), (3, 2)]));
+    finish_one(&mut a);
+    assert!(
+        a.notice().is_none_or(|n| !n.contains("unblocked")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn loaded_or_conflict_reload_says_nothing() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    let mut done = linked(&["a", "b"], &[(2, 1)]);
+    done.tasks[0].state = TaskState::Done;
+    done.rev = 8;
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(done.clone())));
+    assert_eq!(a.notice(), None);
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(done)));
+    assert!(a.notice().is_some_and(|n| n.contains("changed on disk")));
+}
+
+#[test]
+fn removing_an_edge_does_not_announce_an_unblock() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('j'));
+    a.update_settled(key('b'));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    settle(&mut a, sent);
+    assert_eq!(a.notice(), Some("tasks: #2 now waits on no task"));
+}
+
+#[test]
+fn unblock_joins_merge_summary_one_line() {
+    let mut store = merge_store();
+    store.tasks[1].blocked_by.push(TaskId(1));
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    assert_eq!(a.notice(), Some("tasks: moving #1 to done"));
+    settle(&mut a, sent);
+    assert_eq!(
+        a.notice(),
+        Some("tasks: moving #1 to done \u{b7} #2 is unblocked")
+    );
+}
+
+#[test]
+fn unblock_alone_when_no_merge_summary() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
+}
+
+#[test]
+fn a_cycle_in_the_file_is_said_when_the_board_opens() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(linked(&["a", "b"], &[(1, 2), (2, 1)])),
+    ));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: dependency cycle found; remove an edge with b")
+    );
+}
+
+#[test]
+fn no_cycle_no_notice_and_a_done_blocker_is_no_cycle() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(linked(&["a", "b"], &[(2, 1)])),
+    ));
+    assert_eq!(a.notice(), None);
+    let mut done = linked(&["a", "b"], &[(1, 2), (2, 1)]);
+    done.tasks[1].state = TaskState::Done;
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(done)));
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn the_cycle_notice_follows_the_unreadable_records_one() {
+    let text = r#"{"version":1,"rev":7,"next_id":4,"tasks":[
+        {"id":1,"title":"a","note":"","state":"todo","created":1,"updated":1,"blocked_by":[2]},
+        {"id":2,"title":"b","note":"","state":"todo","created":1,"updated":1,"blocked_by":[1]},
+        {"id":"bad"}]}"#;
+    let store = crate::core::tasks::store::decode(text.as_bytes()).unwrap();
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    assert_eq!(
+        a.notice(),
+        Some(
+            "tasks: 1 unreadable record(s) left as they are \u{b7} dependency cycle found; remove an edge with b"
+        )
+    );
+}
+
+// Dependencies (task-deps D2): review fixes.
+
+#[test]
+fn notices_and_prompts_hold_no_titles() {
+    let secret = "secret-token AAAABBBBCCCCDDDD";
+    let mut store = linked(&[secret, secret, secret], &[(2, 1)]);
+    store.tasks[2].blocked_by = vec![TaskId(2)];
+    let mut a = open_with(store.clone());
+    let mut seen = Vec::new();
+    let mut look = |a: &App| {
+        seen.extend(a.notice().map(str::to_owned));
+        seen.extend(prompt(a));
+    };
+    for (n, c) in "jbkjk".chars().enumerate() {
+        at(&mut a, 1_000 + 500 * n as u64, key(c));
+        look(&a);
+    }
+    at(&mut a, 9_000, space());
+    look(&a);
+    at(&mut a, 10_000, enter());
+    look(&a);
+    let mut b = open_with(store);
+    b.update_settled(key('d'));
+    look(&b);
+    let mut c = open_with(linked(&[secret, secret], &[(2, 1)]));
+    finish_one(&mut c);
+    look(&c);
+    assert!(seen.len() > 5, "{seen:?}");
+    for line in &seen {
+        assert!(!line.contains("secret") && !line.contains("AAAA"), "{line}");
+    }
+}
+
+#[test]
+fn picker_selection_clamps() {
+    let mut a = picker_open(&["a", "b", "c"], &[]);
+    // Rows: #1 (this task), #2, #3; the cursor starts on #2.
+    at(&mut a, 1_000, key('k'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[#1 (this task)]")));
+    at(&mut a, 1_500, key('k'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[#1 (this task)]")),
+        "clamps at the top"
+    );
+    for n in 0..4 {
+        at(&mut a, 2_000 + 500 * n, key('j'));
+    }
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("[#3 todo]")),
+        "clamps at the end"
+    );
+}
+
+#[test]
+fn a_blocked_task_moves_by_hand_with_no_question() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('j'));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    let mut ms = 1_000;
+    for digit in ['1', '4', '2'] {
+        at(&mut a, ms, key('m'));
+        let sent = the_save(&at(&mut a, ms + 300, key(digit)));
+        let task = sent.tasks.iter().find(|t| t.id == TaskId(2)).unwrap();
+        assert_ne!(task.updated, 10);
+        assert_eq!(prompt(&a), None, "no confirmation for a blocker");
+        settle(&mut a, sent);
+        ms += 5_000;
+    }
+}
+
+#[test]
+fn nothing_starts_after_an_unblock() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    let panes = a.panes.len();
+    let effects = finish_one(&mut a);
+    assert_eq!(a.notice(), Some("tasks: #2 is unblocked"));
+    assert_eq!(a.panes.len(), panes);
+    assert!(prompt(&a).is_none_or(|p| !p.contains("agent for")));
+    for effect in &effects {
+        assert!(
+            !matches!(
+                effect,
+                Effect::ChatSend { .. } | Effect::WritePty(..) | Effect::ProbeFolder { .. }
+            ),
+            "{effect:?}"
+        );
+    }
+    let board = a.board().unwrap();
+    assert!(
+        board
+            .tasks()
+            .iter()
+            .any(|t| t.id == TaskId(2) && t.state == TaskState::Todo)
+    );
+}
+
+#[test]
+fn a_cycle_is_repairable_from_the_picker() {
+    let mut a = open_with(linked(&["a", "b"], &[(1, 2), (2, 1)]));
+    assert!(a.notice().is_some_and(|n| n.contains("dependency cycle")));
+    a.update_settled(key('b'));
+    assert!(prompt(&a).is_some_and(|p| p.contains("[x #2 todo]")));
+    a.update_settled(space());
+    let sent = the_save(&a.update_settled(enter()));
+    settle(&mut a, sent);
+    let board = a.board().unwrap();
+    let graph = board.graph().unwrap();
+    use crate::core::tasks::deps::Wait;
+    assert_eq!(graph.wait_of(TaskId(1)), Wait::Free);
+    assert!(
+        matches!(graph.wait_of(TaskId(2)), Wait::Waiting(_)),
+        "#2 still waits on #1"
+    );
+}
+
+#[test]
+fn saving_while_another_save_runs_says_so_and_keeps_the_picker() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    at(&mut a, 1_000, key('j'));
+    at(&mut a, 1_500, key('b'));
+    assert!(prompt(&a).is_some());
+    at(&mut a, 2_000, space());
+    // A merge check that found a move sends its own save.
+    the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    let effects = at(&mut a, 3_000, enter());
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.notice(), Some("tasks: saving; try again in a moment"));
+    assert!(prompt(&a).is_some(), "the picker keeps the choice");
+}
+
+#[test]
+fn gitignore_merge_and_unblock_lines_are_all_kept() {
+    let mut store = merge_store();
+    store.tasks[1].blocked_by.push(TaskId(1));
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let mut sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    sent.rev += 1;
+    a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: sent,
+            gitignore: Some(GitignoreOutcome::Added),
+        },
+    ));
+    let line = a.notice().unwrap_or_default();
+    assert!(line.contains("moving #1 to done"), "{line}");
+    assert!(line.contains("#2 is unblocked"), "{line}");
+    assert!(line.contains(".gitignore"), "{line}");
+}
+
+#[test]
+fn the_merge_line_survives_a_gitignore_line_alone() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    let mut sent = the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    sent.rev += 1;
+    a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: sent,
+            gitignore: Some(GitignoreOutcome::Added),
+        },
+    ));
+    let line = a.notice().unwrap_or_default();
+    assert!(
+        line.contains("moving #1 to done") && line.contains(".gitignore"),
+        "{line}"
+    );
+}
+
+// Dependencies (task-deps D2): the soft block on `a`.
+
+const EARLY_KEYS: &str = "launch anyway? y launches, other keys cancel";
+
+/// A board where #1 (with a worktree) waits on #2, `claude` on the PATH.
+fn blocked_launch(edges: &[(u32, u32)]) -> App {
+    let mut store = linked(&["a", "b"], edges);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    launchable_with(store)
+}
+
+#[test]
+fn blocked_a_opens_early() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    let effects = choose_chat(&mut a);
+    assert!(probe_effects(&effects).is_empty(), "{effects:?}");
+    assert_eq!(a.tab_count(), 1);
+    assert_eq!(prompt(&a), Some(format!("#1 waits on #2; {EARLY_KEYS}")));
+}
+
+#[test]
+fn early_names_a_deleted_blocker() {
+    let mut a = blocked_launch(&[(1, 2), (1, 9)]);
+    choose_chat(&mut a);
+    assert_eq!(
+        prompt(&a),
+        Some(format!("#1 waits on #2, #9 (deleted); {EARLY_KEYS}"))
+    );
+}
+
+#[test]
+fn early_y_launches() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let effects = at(&mut a, 3_000, key('y'));
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn early_other_key_cancels() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let effects = at(&mut a, 3_000, key('x'));
+    assert!(probe_effects(&effects).is_empty());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: launch cancelled; nothing was started")
+    );
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.tab_count(), 1);
+}
+
+#[test]
+fn early_held_y_noop() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    choose_chat(&mut a);
+    let held = kinded_key(KeyCode::Char('y'), KeyEventKind::Repeat);
+    let effects = at(&mut a, 3_000, held);
+    assert!(probe_effects(&effects).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.ends_with(EARLY_KEYS)),
+        "the question waits"
+    );
+}
+
+#[test]
+fn early_cycle_text() {
+    let mut a = blocked_launch(&[(1, 2), (2, 1)]);
+    choose_chat(&mut a);
+    assert_eq!(
+        prompt(&a),
+        Some(format!("#1 is in a dependency cycle; {EARLY_KEYS}"))
+    );
+}
+
+#[test]
+fn early_then_shared_and_start_paths() {
+    // #2 has no worktree: after y comes the worktree confirmation.
+    let mut a = blocked_launch(&[(2, 1), (1, 2)]);
+    at(&mut a, 500, key('j'));
+    choose_chat_at(&mut a, 1_000);
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("#2 is in a dependency cycle")));
+    at(&mut a, 3_000, key('y'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")),
+        "{:?}",
+        prompt(&a)
+    );
+}
+
+#[test]
+fn free_task_skips_early() {
+    let mut a = blocked_launch(&[(2, 1)]);
+    let effects = choose_chat(&mut a);
+    assert_eq!(probe_effects(&effects).len(), 1, "{effects:?}");
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn a_terminal_agent_that_is_not_installed_is_said_before_the_early_question() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    at(&mut a, 1_000, key('a'));
+    at(&mut a, 1_100, key('j'));
+    at(&mut a, 1_500, key('j'));
+    at(&mut a, 2_000, enter());
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("agent for #1")));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("is not on PATH")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+// Dependencies (task-deps D2): deleting a blocker.
+
+#[test]
+fn delete_prompt_counts_waiting_dependents() {
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1), (3, 1)]));
+    a.update_settled(key('d'));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.ends_with("\u{b7} 2 tasks wait on it and stay blocked"),
+        "{line}"
+    );
+    let mut a = open_with(linked(&["a", "b", "c"], &[(2, 1)]));
+    a.update_settled(key('d'));
+    let line = prompt(&a).unwrap();
+    assert!(
+        line.ends_with("\u{b7} 1 task waits on it and stays blocked"),
+        "{line}"
+    );
+    let mut a = open_with(linked(&["a", "b"], &[]));
+    a.update_settled(key('d'));
+    assert_eq!(
+        prompt(&a),
+        Some("delete #1? y deletes, any other key cancels".to_owned())
+    );
+}
+
+#[test]
+fn delete_prompt_counts_only_tasks_blocked_because_of_it() {
+    let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
+    store.tasks[1].state = TaskState::Doing;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    a.update_settled(key('d'));
+    // Selected is #1 (todo, after the doing #2 in column order).
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("1 task waits on it"), "{line}");
+}
+
+#[test]
+fn delete_keeps_edges_dependents_stay_blocked() {
+    let mut a = open_with(linked(&["a", "b"], &[(2, 1)]));
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert_eq!(sent.tasks.len(), 1);
+    assert_eq!(sent.tasks[0].blocked_by, [TaskId(1)], "the edge stays");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2 stays blocked on #1 (deleted); b removes the edge")
+    );
+    settle(&mut a, sent);
+    let board = a.board().unwrap();
+    let wait = board.graph().unwrap().wait_of(TaskId(2));
+    assert_eq!(
+        crate::core::tasks::deps::names(match &wait {
+            crate::core::tasks::deps::Wait::Waiting(list) => list,
+            other => panic!("{other:?}"),
+        }),
+        ["#1 (deleted)"]
+    );
+}
+
+#[test]
+fn deleting_a_done_blocker_removes_its_edges() {
+    let mut store = linked(&["a", "b"], &[(2, 1)]);
+    store.tasks[0].state = TaskState::Done;
+    let mut a = open_with(store);
+    a.update_settled(key('j'));
+    a.update_settled(key('d'));
+    let sent = the_save(&a.update_settled(key('y')));
+    assert!(sent.tasks[0].blocked_by.is_empty());
+    assert_ne!(sent.tasks[0].updated, 10);
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 removed from the waiting list of #2")
+    );
+}
+
+// Dependencies (task-deps D2b): review fixes.
+
+#[test]
+fn a_terminal_agent_is_asked_about_early_then_launches() {
+    let mut store = linked(&["a", "b"], &[(1, 2)]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(store), &["claude", "codex"]);
+    let effects = choose_row(&mut a, 1, 1_000);
+    assert!(spawns(&effects).is_empty(), "{effects:?}");
+    assert_eq!(prompt(&a), Some(format!("#1 waits on #2; {EARLY_KEYS}")));
+    let yes = at(&mut a, 4_000, key('y'));
+    let [(_, spec)] = spawns(&yes).try_into().unwrap();
+    assert_eq!(spec.program, PathBuf::from("claude"));
+}
+
+#[test]
+fn early_comes_before_the_second_agent_confirmation() {
+    let mut store = linked(&["a", "b"], &[]);
+    store.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(store), &["claude", "codex"]);
+    let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
+    let effects = first_output(&mut a, pane);
+    land(&mut a, &effects);
+    // The task goes back to todo by hand, and waits on #2.
+    let mut again = launched_store();
+    again.tasks[0].state = TaskState::Todo;
+    again.tasks[0].blocked_by = vec![TaskId(2)];
+    let seq = load_seq(&press(&mut a, "B"));
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(again)));
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        found: vec!["claude".to_owned(), "codex".to_owned()],
+    }));
+    let first = choose_row(&mut a, 2, 9_000);
+    assert!(spawns(&first).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("#1 waits on #2")),
+        "{:?}",
+        prompt(&a)
+    );
+    let second = at(&mut a, 12_000, key('y'));
+    assert!(
+        spawns(&second).is_empty(),
+        "the second-agent question comes next"
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("share") && p.contains("overwrite")));
+    let third = at(&mut a, 15_000, key('y'));
+    assert_eq!(spawns(&third).len(), 1);
+}
+
+#[test]
+fn a_held_enter_then_a_held_y_launch_nothing() {
+    let mut a = blocked_launch(&[(1, 2)]);
+    at(&mut a, 1_000, key('a'));
+    at(&mut a, 1_500, enter());
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("#1 waits on")));
+    let held_enter = kinded_key(KeyCode::Enter, KeyEventKind::Repeat);
+    let held_y = kinded_key(KeyCode::Char('y'), KeyEventKind::Repeat);
+    assert!(at(&mut a, 1_530, held_enter).is_empty());
+    let effects = at(&mut a, 1_560, held_y);
+    assert!(probe_effects(&effects).is_empty() && spawns(&effects).is_empty());
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("#1 waits on")),
+        "the question waits"
+    );
+}
+
+#[test]
+fn a_delete_confirmed_while_a_save_runs_says_so_and_waits() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = merges(&effects).remove(0);
+    at(&mut a, 1_000, key('j'));
+    at(&mut a, 1_300, key('d'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("delete #")));
+    the_save(&a.update(merged_reply(seq, pr(4, PrState::Merged))));
+    let sent = at(&mut a, 3_000, key('y'));
+    assert!(saves(&sent).is_empty(), "{sent:?}");
+    assert_eq!(a.notice(), Some("tasks: saving; try again in a moment"));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("delete #")),
+        "the question stays"
+    );
+}
+
+// Task results (task-deps D3): facts read when a task is done, `v`, `u`, `e`.
+use crate::core::tasks::{
+    launch::{FactsOutcome, Probe as FactsProbe},
+    result::{ResultFacts, TaskResult},
+};
+
+/// Two tasks with a branch, a base and a start; #1 is doing.
+fn branched() -> Store {
+    let mut store = store(&["a", "b"]);
+    for (n, task) in store.tasks.iter_mut().enumerate() {
+        task.branch = Some(format!("task/{}-x", n + 1));
+        task.base = Some("main".to_owned());
+        task.extra.insert("start".to_owned(), "abc".into());
+    }
+    store.tasks[0].state = TaskState::Doing;
+    store
+}
+
+fn with_result(mut store: Store) -> Store {
+    let result = TaskResult {
+        pr: Some(88),
+        files: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+        files_total: 2,
+        commits: vec!["subject".to_owned()],
+        commits_total: 1,
+        note: "use the v2 api".to_owned(),
+        ..TaskResult::default()
+    };
+    result.write(&mut store.tasks[0]);
+    store
+}
+
+fn facts_cmds(effects: &[Effect]) -> Vec<(u64, Vec<FactsProbe>)> {
+    git_cmds(effects)
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            TaskGitCmd::Facts { seq, probes, .. } => Some((seq, probes)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The git thread could not read any of the branches the board asked about.
+fn facts_unread(a: &mut App, effects: &[Effect]) {
+    for (seq, probes) in facts_cmds(effects) {
+        let found = probes.iter().map(|p| (p.id.0, None)).collect();
+        a.update(facts_reply(seq, found));
+    }
+}
+
+fn read_facts(files: &[&str]) -> ResultFacts {
+    ResultFacts {
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        files_total: files.len() as u64,
+        commits: vec!["subject".to_owned()],
+        commits_total: 1,
+    }
+}
+
+fn facts_reply(seq: u64, found: Vec<(u32, Option<ResultFacts>)>) -> AppEvent {
+    let outcome = |f: Option<ResultFacts>| f.map_or(FactsOutcome::Unread, FactsOutcome::Read);
+    let found = found
+        .into_iter()
+        .map(|(id, f)| (TaskId(id), outcome(f)))
+        .collect();
+    AppEvent::TaskGit(TaskGitReply::Facts { seq, found })
+}
+
+fn done(store: &Store, ids: &[u32]) -> Store {
+    let mut store = store.clone();
+    for task in store.tasks.iter_mut().filter(|t| ids.contains(&t.id.0)) {
+        task.state = TaskState::Done;
+    }
+    store
+}
+
+/// The board of `store`, and what opening it asked.
+fn opened(store: Store) -> (App, Vec<Effect>) {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    (a, effects)
+}
+
+/// `v` then `u` on #1 of a board that just read: the facts request of #1.
+fn reading(store: Store) -> (App, u64) {
+    let (mut a, _) = opened(store);
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    let (seq, _) = facts_cmds(&effects).remove(0);
+    (a, seq)
+}
+
+#[test]
+fn done_with_branch_reads_facts_once_batched() {
+    let (mut a, opening) = opened(branched());
+    assert!(
+        facts_cmds(&opening).is_empty(),
+        "no read at open: no polling"
+    );
+    let sent = settled(&mut a, done(&branched(), &[1, 2]));
+    let asks = facts_cmds(&sent);
+    assert_eq!(asks.len(), 1, "one batched command: {sent:?}");
+    let probes = &asks[0].1;
+    assert_eq!(probes.iter().map(|p| p.id.0).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(probes[0].start.as_deref(), Some("abc"));
+    // The same state again moves nothing, so reads nothing.
+    let again = settled(&mut a, done(&branched(), &[1, 2]));
+    assert!(facts_cmds(&again).is_empty(), "{again:?}");
+}
+
+#[test]
+fn a_task_without_a_branch_is_not_read() {
+    let mut plain = store(&["a"]);
+    plain.tasks[0].state = TaskState::Doing;
+    let (mut a, _) = opened(plain.clone());
+    let sent = settled(&mut a, done(&plain, &[1]));
+    assert!(facts_cmds(&sent).is_empty(), "{sent:?}");
+}
+
+#[test]
+fn facts_reply_saves_keeping_note() {
+    let mut store = with_result(branched());
+    store.tasks[0].pr = Some(88);
+    let (mut a, _) = opened(store.clone());
+    let sent = settled(&mut a, done(&store, &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let before = a.board().unwrap().tasks()[0].updated;
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))])));
+    let task = saved.tasks.iter().find(|t| t.id == TaskId(1)).unwrap();
+    let result = TaskResult::read(task).unwrap();
+    assert_eq!(result.files, ["z.rs"]);
+    assert_eq!(
+        (result.note.as_str(), result.pr),
+        ("use the v2 api", Some(88))
+    );
+    assert_eq!(result.branch.as_deref(), Some("task/1-x"));
+    assert_eq!(task.updated, before, "a read does not reorder the column");
+}
+
+#[test]
+fn facts_during_a_save_wait_and_two_quick_dones_both_end_with_a_result() {
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1]));
+    let (seq1, _) = facts_cmds(&sent).remove(0);
+    // A save is out when the first read comes back: it is held, not lost.
+    a.update_settled(key('m'));
+    let moving = the_save(&a.update_settled(key('2')));
+    let effects = a.update(facts_reply(seq1, vec![(1, Some(read_facts(&["one.rs"])))]));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_none_or(|n| !n.contains("save ran")));
+    // The second task reaches done in the answer of that save.
+    let mut store = done(&moving, &[2]);
+    store.tasks[1].state = TaskState::Done;
+    let effects = settled(&mut a, store);
+    let (seq2, _) = facts_cmds(&effects).remove(0);
+    let first = the_save(&effects);
+    let has = |s: &Store, id: u32| {
+        let task = s.tasks.iter().find(|t| t.id == TaskId(id)).unwrap();
+        TaskResult::read(task).map(|r| r.files)
+    };
+    assert_eq!(has(&first, 1), Some(vec!["one.rs".to_owned()]));
+    let held = a.update(facts_reply(seq2, vec![(2, Some(read_facts(&["two.rs"])))]));
+    assert!(
+        saves(&held).is_empty(),
+        "the first result is still being saved"
+    );
+    let second = the_save(&settled(&mut a, first));
+    assert_eq!(has(&second, 2), Some(vec!["two.rs".to_owned()]));
+    assert_eq!(has(&second, 1), Some(vec!["one.rs".to_owned()]));
+}
+
+#[test]
+fn a_slow_read_has_its_own_notice() {
+    let (mut a, seq) = reading(branched());
+    let late = TaskGitReply::Facts {
+        seq,
+        found: vec![(TaskId(1), FactsOutcome::Late)],
+    };
+    let effects = a.update(AppEvent::TaskGit(late));
+    assert!(saves(&effects).is_empty());
+    assert_eq!(a.notice(), Some("tasks: reading #1's branch took too long"));
+}
+
+#[test]
+fn a_result_the_file_cannot_hold_is_left_alone() {
+    let mut store = branched();
+    store.tasks[0]
+        .extra
+        .insert("result".to_owned(), "garbage".into());
+    let (mut a, seq) = reading(store);
+    let effects = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("cannot be read")));
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, "x");
+    let effects = a.update_settled(enter());
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("cannot be read")));
+}
+
+#[test]
+fn a_done_task_with_the_board_closed_reads_nothing() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('m'));
+    let sent = the_save(&a.update_settled(key('4')));
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    assert!(a.board().is_none());
+    let effects = settled(&mut a, sent);
+    assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_done_task_without_a_result_is_not_read_when_the_board_opens_or_over_time() {
+    let mut store = branched();
+    store.tasks[0].state = TaskState::Done;
+    let (mut a, opening) = opened(store);
+    assert!(facts_cmds(&opening).is_empty());
+    for _ in 0..600 {
+        let effects = a.update(AppEvent::AnimTick);
+        assert!(facts_cmds(&effects).is_empty());
+    }
+    assert_eq!(a.notice(), None, "nothing is said about it either");
+}
+
+// Spec (task-results, no polling): a board that stays open for ten minutes
+// with no key runs no git command and no read of any kind, on any timer.
+#[test]
+fn no_polling() {
+    let mut store = branched();
+    store.tasks[0].state = TaskState::Done;
+    store.tasks[1].state = TaskState::Done;
+    let (mut a, opening) = opened(store);
+    // Opening may check merges once; it reads no facts.
+    assert!(facts_cmds(&opening).is_empty(), "{opening:?}");
+    // Ten minutes in half-second steps; every kind of tick the app has.
+    for ms in (0..600_000).step_by(500) {
+        for tick in [
+            AppEvent::AnimTick,
+            AppEvent::MemoryTick,
+            AppEvent::ProbeTick,
+        ] {
+            let effects = at(&mut a, ms, tick);
+            assert!(git_cmds(&effects).is_empty(), "at {ms} ms: {effects:?}");
+            assert!(
+                !effects.iter().any(|e| matches!(e, Effect::TaskGit(_))),
+                "at {ms} ms: {effects:?}"
+            );
+        }
+    }
+    assert_eq!(a.notice(), None);
+    // The read the user asks for is still there to be asked for.
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    assert_eq!(facts_cmds(&effects).len(), 1, "{effects:?}");
+}
+
+/// Every effect of `effects` that is a write to the memory of the project (a
+/// note) rather than to the task file.
+fn note_writes(effects: &[Effect]) -> Vec<&Effect> {
+    effects
+        .iter()
+        .filter(|e| match e {
+            Effect::LocalMemory(cmd) => {
+                !matches!(cmd, LocalCmd::TasksSave { .. } | LocalCmd::TasksLoad { .. })
+            }
+            Effect::ChatNotes { .. } => true,
+            _ => false,
+        })
+        .collect()
+}
+
+// Spec (task-results, not in engram): reading the facts, setting the note and
+// every save of them write to the task file and to nothing else: no note of
+// the project's memory is saved, and no effect but the save of the task file
+// holds the text.
+#[test]
+fn result_text_is_not_in_engram() {
+    let secret = "secret-token";
+    let (mut a, opening) = opened(branched());
+    let mut every = opening;
+    // The facts: a subject and a file that hold the text.
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    let (seq, _) = facts_cmds(&effects).remove(0);
+    every.extend(effects);
+    let facts = ResultFacts {
+        files: vec![format!("src/{secret}.rs")],
+        files_total: 1,
+        commits: vec![format!("rotate {secret}")],
+        commits_total: 1,
+    };
+    let saved = a.update(facts_reply(seq, vec![(1, Some(facts))]));
+    let store = the_save(&saved);
+    every.extend(saved);
+    // The note, typed.
+    a.update_settled(key('e'));
+    typed(&mut a, secret);
+    let effects = a.update_settled(enter());
+    assert!(
+        !saves(&effects).is_empty(),
+        "the note is saved: {effects:?}"
+    );
+    every.extend(effects);
+    every.extend(settled(&mut a, store));
+    // The text did reach the task file, so the saves above are real...
+    let in_task_file = every.iter().any(|e| match e {
+        Effect::LocalMemory(LocalCmd::TasksSave { store, .. }) => {
+            format!("{store:?}").contains(secret)
+        }
+        _ => false,
+    });
+    assert!(in_task_file, "the task file holds the result");
+    // ...and nothing else holds it: no note, no other effect.
+    assert!(note_writes(&every).is_empty(), "{:?}", note_writes(&every));
+    for effect in &every {
+        if !matches!(effect, Effect::LocalMemory(LocalCmd::TasksSave { .. })) {
+            assert!(!format!("{effect:?}").contains(secret), "{effect:?}");
+        }
+    }
+}
+
+/// What of `path` comes before its test module.
+fn production_of(path: &str) -> String {
+    let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    let lines: Vec<&str> = text.lines().collect();
+    // The first `#[cfg(test)]` that sits on a module (`mod tests {` or
+    // `mod tests;`, public or not): from there on it is test code. A
+    // `#[cfg(test)]` on an item is not a boundary.
+    let boundary = lines.windows(2).position(|w| {
+        let module = w[1].trim_start();
+        let module = module
+            .strip_prefix("pub(crate) ")
+            .or_else(|| module.strip_prefix("pub "))
+            .unwrap_or(module);
+        w[0].trim() == "#[cfg(test)]" && module.starts_with("mod ")
+    });
+    match boundary {
+        Some(at) => lines[..at].join("\n"),
+        None => {
+            // No test module: it must really have none, or the cut is lost.
+            assert!(
+                !text.contains("mod tests"),
+                "{path}: cannot find where the test module starts"
+            );
+            text
+        }
+    }
+}
+
+// Spec (task-results, not in logs): result text is never logged. The program
+// has no logging facility to capture (no log or tracing crate), so the seams
+// of the results are guarded as they stand: no code that writes to a stream,
+// no log call, and no logging crate to call.
+#[test]
+fn result_text_is_not_logged() {
+    let manifest = std::fs::read_to_string(format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR")));
+    let manifest = manifest.expect("Cargo.toml");
+    let loggers = ["log", "tracing", "env_logger", "slog", "fern", "syslog"];
+    let mut section = String::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.to_owned();
+            // `[dependencies.log]` and `[target.x.dependencies.tracing]`.
+            for logger in loggers {
+                let table = format!("dependencies.{logger}]");
+                assert!(
+                    !section.contains(&table) || section.contains("dev-dependencies"),
+                    "{logger} is a dependency: capture the log in the result tests"
+                );
+            }
+        } else if section.ends_with("dependencies]") && !section.contains("dev-") {
+            let name = line.split(['=', ' ']).next().unwrap_or_default();
+            assert!(
+                !loggers.contains(&name),
+                "{name} is a dependency: capture the log in the result tests"
+            );
+        }
+    }
+    let banned = [
+        "println!",
+        "print!",
+        "eprintln!",
+        "eprint!",
+        "dbg!",
+        "log::",
+        "tracing::",
+        "stderr()",
+        "stdout()",
+    ];
+    for path in [
+        "src/core/tasks/result.rs",
+        "src/app/tasks/result.rs",
+        "src/runtime/task_git.rs",
+    ] {
+        let code = production_of(path);
+        for word in banned {
+            let found = code.lines().find(|l| {
+                let code = l.trim_start();
+                !code.starts_with("//") && l.contains(word)
+            });
+            assert!(found.is_none(), "{path} has {word}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_task_being_cleaned_is_not_read() {
+    let (mut a, _) = opened(done_store());
+    a.update_settled(key('c'));
+    let mut back = done_store();
+    back.tasks[0].state = TaskState::Todo;
+    settled(&mut a, back);
+    let effects = settled(&mut a, done_store());
+    assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
+    let notice = a.notice().unwrap_or_default();
+    assert!(notice.contains("#1 is being cleaned up"), "{notice}");
+}
+
+#[test]
+fn an_unreadable_branch_says_so_and_keeps_the_result() {
+    let (mut a, seq) = reading(with_result(branched()));
+    let effects = a.update(facts_reply(seq, vec![(1, None)]));
+    assert!(saves(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: could not read the branch of #1; its result is unchanged")
+    );
+    assert!(prompt(&a).is_some_and(|p| p.contains("2 files")));
+}
+
+#[test]
+fn a_stale_or_unknown_facts_reply_changes_nothing() {
+    let (mut a, seq) = reading(branched());
+    let effects = a.update(facts_reply(
+        seq + 50,
+        vec![(1, Some(read_facts(&["z.rs"])))],
+    ));
+    assert!(saves(&effects).is_empty() && a.notice().is_none_or(|n| !n.contains("read")));
+    // The real one still lands afterwards.
+    let sent = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    assert_eq!(saves(&sent).len(), 1);
+}
+
+#[test]
+fn a_failed_read_ends_the_wait() {
+    let (mut a, seq) = reading(branched());
+    let failed = TaskGitReply::Failed {
+        seq,
+        reason: "tasks: git is not installed or not on PATH".to_owned(),
+    };
+    a.update(AppEvent::TaskGit(failed));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("git is not installed"))
+    );
+    let_go();
+    let effects = a.update_settled(key('u'));
+    assert_eq!(
+        facts_cmds(&effects).len(),
+        1,
+        "not still reading: {effects:?}"
+    );
+}
+
+#[test]
+fn v_shows_counts_only() {
+    let (mut a, _) = opened(with_result(branched()));
+    a.update_settled(key('v'));
+    assert_eq!(
+        prompt(&a).as_deref(),
+        Some(
+            "result #1: PR #88 · 2 files · 1 commit · note · u reads git again, e edits the note, Esc closes"
+        )
+    );
+    let line = prompt(&a).unwrap();
+    assert!(!line.contains("src/a.rs") && !line.contains("subject") && !line.contains("v2 api"));
+    a.update_settled(key('x'));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("u reads git again")),
+        "{:?}",
+        a.notice()
+    );
+    assert!(prompt(&a).is_some(), "an unbound key keeps the line");
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn v_with_no_result_says_so() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('v'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("result #1: none yet")));
+}
+
+#[test]
+fn u_reads_again_and_shows_it_is_reading() {
+    let (mut a, seq) = reading(with_result(branched()));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("reading")),
+        "{:?}",
+        prompt(&a)
+    );
+    let_go();
+    let again = a.update_settled(key('u'));
+    assert!(facts_cmds(&again).is_empty(), "one read at a time");
+    assert!(a.notice().is_some_and(|n| n.contains("still reading #1")));
+    let sent = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    assert_eq!(saves(&sent).len(), 1);
+    assert!(prompt(&a).is_some_and(|p| !p.contains("reading")));
+}
+
+#[test]
+fn u_without_a_branch_says_so() {
+    let mut plain = store(&["a"]);
+    TaskResult::set_note(&mut plain.tasks[0], "keep");
+    let (mut a, _) = opened(plain);
+    a.update_settled(key('v'));
+    let effects = a.update_settled(key('u'));
+    assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 has no branch; its result is unchanged")
+    );
+}
+
+#[test]
+fn e_edits_note_cap_500() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("note for #1: ")));
+    typed(&mut a, "use the v2 api");
+    let saved = the_save(&a.update_settled(enter()));
+    let task = &saved.tasks[0];
+    assert_eq!(TaskResult::read(task).unwrap().note, "use the v2 api");
+    settled(&mut a, saved);
+    // The note of 600 characters is cut to 500 and says so.
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, &"n".repeat(510));
+    let saved = the_save(&a.update_settled(enter()));
+    assert_eq!(
+        TaskResult::read(&saved.tasks[0])
+            .unwrap()
+            .note
+            .chars()
+            .count(),
+        500
+    );
+    assert_eq!(a.notice(), Some("tasks: result note cut to 500 characters"));
+}
+
+#[test]
+fn an_empty_note_clears_it() {
+    let (mut a, _) = opened(with_result(branched()));
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    for _ in 0..14 {
+        a.update_settled(AppEvent::Key(KeyEvent::new(
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+        )));
+    }
+    let saved = the_save(&a.update_settled(enter()));
+    let result = TaskResult::read(&saved.tasks[0]).unwrap();
+    assert_eq!((result.note.as_str(), result.files_total), ("", 2));
+}
+
+#[test]
+fn held_u_and_e_never_decide() {
+    let (mut a, _) = opened(branched());
+    a.update_settled(key('v'));
+    let held = |c| kinded_key(KeyCode::Char(c), KeyEventKind::Repeat);
+    assert!(facts_cmds(&a.update_settled(held('u'))).is_empty());
+    a.update_settled(held('e'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("result #1")),
+        "{:?}",
+        prompt(&a)
+    );
+}
+
+#[test]
+fn v_on_an_empty_board_and_while_saving_still_shows() {
+    let (mut a, _) = opened(Store::empty());
+    a.update_settled(key('v'));
+    assert_eq!(a.notice(), Some("tasks: no task selected; n creates one"));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn no_notice_holds_result_text() {
+    let secret = "secret-token ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let mut store = branched();
+    store.tasks[0].title = format!("fix {secret}");
+    let mut facts = read_facts(&["secret-token.rs"]);
+    facts.commits = vec![format!("subject {secret}")];
+    let (mut a, _) = opened(store.clone());
+    let mut seen = Vec::new();
+    let mut look = |a: &App| seen.push(a.notice().unwrap_or_default().to_owned());
+    let sent = settled(&mut a, done(&store, &[1]));
+    look(&a);
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(facts))])));
+    look(&a);
+    settled(&mut a, saved);
+    look(&a);
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, "secret-token");
+    let saved = the_save(&a.update_settled(enter()));
+    look(&a);
+    settled(&mut a, saved);
+    look(&a);
+    a.update_settled(key('x'));
+    look(&a);
+    let line = prompt(&a).unwrap_or_default();
+    seen.push(line);
+    assert!(
+        seen.iter()
+            .all(|n| !n.contains("secret-token") && !n.contains("AAAA")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn cleanup_y_still_checking_while_reading() {
+    let (mut a, seq) = reading(done_store());
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    let look = cleanups(&a.update_settled(key('c'))).remove(0).0;
+    a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
+    let_go();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects).is_empty(), "{effects:?}");
+    assert!(a.notice().is_some_and(|n| n.contains("still checking")));
+    assert!(
+        prompt(&a).is_some_and(|p| p.starts_with("clean #1?")),
+        "the question stays"
+    );
+    assert!(seq > 0);
+}
+
+#[test]
+fn cleanup_y_ok_after_facts_reply() {
+    let (mut a, seq) = reading(done_store());
+    a.update_settled(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    let look = cleanups(&a.update_settled(key('c'))).remove(0).0;
+    a.update(cleaned(look, 1, Clearance::Remove { unread: false }, None));
+    a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    let_go();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects)[0].3, "{effects:?}");
+}
+
+fn esc() -> AppEvent {
+    AppEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+}
+
+/// A save of the facts of #1 that is out: the board, and what it sent.
+fn facts_out() -> (App, Store) {
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let sent = a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))]));
+    (a, the_save(&sent))
+}
+
+fn files_of(store: &Store, id: u32) -> Option<Vec<String>> {
+    let task = store.tasks.iter().find(|t| t.id == TaskId(id))?;
+    TaskResult::read(task).map(|r| r.files)
+}
+
+#[test]
+fn facts_whose_save_met_a_changed_file_are_saved_again() {
+    let (mut a, _sent) = facts_out();
+    let disk = done(&branched(), &[1]);
+    let again = a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
+    let second = the_save(&again);
+    assert_eq!(files_of(&second, 1), Some(vec!["z.rs".to_owned()]));
+}
+
+#[test]
+fn facts_whose_save_failed_wait_for_the_next_save_and_are_not_lost() {
+    let (mut a, _sent) = facts_out();
+    let failed = a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    assert!(saves(&failed).is_empty(), "{failed:?}");
+    let next = settled(&mut a, done(&branched(), &[1]));
+    assert_eq!(files_of(&the_save(&next), 1), Some(vec!["z.rs".to_owned()]));
+}
+
+#[test]
+fn facts_whose_save_was_answered_saved_are_not_saved_twice() {
+    let (mut a, sent) = facts_out();
+    let next = settled(&mut a, sent);
+    assert!(saves(&next).is_empty(), "{next:?}");
+}
+
+#[test]
+fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
+    // A read still in flight.
+    let (mut a, _seq) = reading(branched());
+    a.update_settled(esc());
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 has no result yet; v then u reads it")
+    );
+    // Facts whose save failed, and a read of another task still out.
+    let (mut a, _sent) = facts_out();
+    a.update(answer(
+        own(&a),
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1 has no result yet; v then u reads it")
+    );
+    // Two tasks.
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1, 2]));
+    assert_eq!(facts_cmds(&sent).len(), 1);
+    a.update_settled(esc());
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #1, #2 have no result yet; v then u reads it")
+    );
+    // Nothing unsaved: nothing said.
+    let (mut a, _) = opened(branched());
+    a.update_settled(esc());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn closing_the_board_while_the_save_with_the_facts_runs_says_nothing() {
+    // The save is out and goes on without the board: the facts are not lost.
+    let (mut a, _sent) = facts_out();
+    a.update_settled(esc());
+    assert!(a.board().is_none());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
+    let said = |reply: TasksReply| {
+        let (mut a, _sent) = facts_out();
+        let closed = own(&a);
+        a.update_settled(esc());
+        assert_eq!(a.notice(), None);
+        // The answer of something else (another board's load) names nothing
+        // and leaves the save's ids for its own answer.
+        a.update(answer(
+            99,
+            PaneId::FIRST,
+            TasksReply::Failed(Failure::Io("other".into())),
+        ));
+        let other = a.notice().unwrap_or_default().to_owned();
+        assert!(!other.contains("no result"), "{other}");
+        a.update(answer(closed, PaneId::FIRST, reply));
+        a.notice().map(str::to_owned).unwrap_or_default()
+    };
+    let failed = said(TasksReply::Failed(Failure::Io("disk full".into())));
+    assert!(failed.contains("disk full"), "{failed}");
+    assert!(
+        failed.ends_with("#1 has no result yet; v then u reads it"),
+        "{failed}"
+    );
+    let conflict = said(TasksReply::Conflict(done(&branched(), &[1])));
+    assert!(conflict.contains("the file changed on disk"), "{conflict}");
+    assert!(
+        conflict.ends_with("#1 has no result yet; v then u reads it"),
+        "{conflict}"
+    );
+    // A save that went through says nothing of the kind.
+    let (mut a, sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    a.update(answer(
+        closed,
+        PaneId::FIRST,
+        TasksReply::Saved {
+            store: sent,
+            gitignore: None,
+        },
+    ));
+    assert!(!a.notice().unwrap_or_default().contains("no result"));
+}
+
+#[test]
+fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    // Reopened and closed again while the first save is still out.
+    press(&mut a, "B");
+    a.update_settled(esc());
+    a.update(answer(
+        closed,
+        PaneId::FIRST,
+        TasksReply::Failed(Failure::Io("disk full".into())),
+    ));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
+// Board 1 closes with #1 writing; board 2's own failed save names nothing of
+// it, and only the answer of board 1's save names #1.
+#[test]
+fn a_failed_save_of_another_board_does_not_name_the_closed_boards_tasks() {
+    let (mut a, _sent) = facts_out();
+    let closed = own(&a);
+    a.update_settled(esc());
+    let seq = load_seq(&press(&mut a, "B"));
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(branched())));
+    assert_ne!(seq, closed);
+    let failed = TasksReply::Failed(Failure::Io("other disk".into()));
+    a.update(answer(seq, PaneId::FIRST, failed));
+    let other = a.notice().unwrap_or_default().to_owned();
+    assert!(other.contains("other disk"), "{other}");
+    assert!(!other.contains("no result"), "{other}");
+    let failed = TasksReply::Failed(Failure::Io("disk full".into()));
+    a.update(answer(closed, PaneId::FIRST, failed));
+    let said = a.notice().unwrap_or_default().to_owned();
+    assert!(
+        said.ends_with("#1 has no result yet; v then u reads it"),
+        "{said}"
+    );
+}
+
+#[test]
+fn unknown_keys_that_do_not_fit_are_dropped_and_the_notice_has_the_id_only() {
+    let mut store = branched();
+    let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000), "note": "keep me"});
+    store.tasks[0].extra.insert("result".to_owned(), raw);
+    let (mut a, _) = opened(store.clone());
+    let sent = settled(&mut a, done(&store, &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(read_facts(&["z.rs"])))])));
+    let result = &saved.tasks[0].extra["result"];
+    assert!(result.get("big_secret_key").is_none());
+    assert_eq!(result["note"], "keep me");
+    let notice = a.notice().unwrap();
+    assert!(
+        notice.contains("#1") && notice.contains("dropped"),
+        "{notice}"
+    );
+    assert!(
+        !notice.contains("big_secret_key") && !notice.contains("xxx"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn a_note_on_a_result_with_a_key_too_big_says_so_with_the_id_only() {
+    let mut store = branched();
+    let raw = serde_json::json!({"big_secret_key": "x".repeat(70_000)});
+    store.tasks[0].extra.insert("result".to_owned(), raw);
+    let (mut a, _) = opened(store);
+    a.update_settled(key('v'));
+    a.update_settled(key('e'));
+    typed(&mut a, "n");
+    let saved = the_save(&a.update_settled(enter()));
+    assert!(
+        saved.tasks[0].extra["result"]
+            .get("big_secret_key")
+            .is_none()
+    );
+    let notice = a.notice().unwrap();
+    assert!(
+        notice.contains("#1") && notice.contains("dropped"),
+        "{notice}"
+    );
+    assert!(!notice.contains("big_secret_key"), "{notice}");
+}
+
+#[test]
+fn a_read_that_found_nothing_shows_when_it_was_read() {
+    let (mut a, _) = opened(branched());
+    let sent = settled(&mut a, done(&branched(), &[1]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(ResultFacts::default()))])));
+    settled(&mut a, saved);
+    a.update_settled(key('j'));
+    a.update_settled(key('v'));
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("nothing changed (read "), "{line}");
+    assert!(!line.contains("empty"), "{line}");
+}
+
+#[test]
+fn what_a_read_says_is_joined_not_replaced() {
+    let mut store = branched();
+    store.tasks[1]
+        .extra
+        .insert("result".to_owned(), "garbage".into());
+    let (mut a, _) = opened(store.clone());
+    let sent = settled(&mut a, done(&store, &[1, 2]));
+    let (seq, _) = facts_cmds(&sent).remove(0);
+    let found = vec![
+        (TaskId(1), FactsOutcome::Late),
+        (TaskId(2), FactsOutcome::Read(read_facts(&["z.rs"]))),
+    ];
+    a.update(AppEvent::TaskGit(TaskGitReply::Facts { seq, found }));
+    let notice = a.notice().unwrap();
+    assert!(notice.contains("#1's branch took too long"), "{notice}");
+    assert!(
+        notice.contains("#2's result in the file cannot be read"),
+        "{notice}"
+    );
+    assert!(notice.contains(" \u{b7} "), "{notice}");
 }

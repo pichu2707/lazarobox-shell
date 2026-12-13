@@ -6,12 +6,18 @@
 use serde_json::Value;
 
 use super::{agents::DrawnAsk, *};
-use crate::core::ai::memory::local::port::{Failure, LocalCmd, TasksReply};
+use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
+use crate::core::ai::{
+    config::AgentKit,
+    memory::local::port::{Failure, LocalCmd, TasksReply},
+};
+use crate::core::config_append::shown;
 use crate::core::keys::encode_paste;
 use crate::core::tasks::{
-    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title,
+    TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
-    launch::{Link, Size, TaskGitCmd, TaskGitReply, total_label},
+    launch::{Choice, Link, Size, TaskGitCmd, TaskGitReply, pick_line, pick_segment, total_label},
+    stack,
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
     tiles::{self, Chip, Pager, Tile},
@@ -19,12 +25,15 @@ use crate::core::tasks::{
 use std::{cell::RefCell, collections::VecDeque};
 
 mod cleanup;
+mod deps;
 mod launch;
 mod merge;
+mod result;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, s worktree, a agent, x stop, c cleans up, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
@@ -50,6 +59,10 @@ const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
 const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
 const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with n or r";
+/// The footer while the effective-set view is open.
+const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key closes it";
+
+const NO_CHAT_FOR_VIEW: &str = "tasks: no chat to show; Tab picks a chat tile";
 const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
@@ -61,6 +74,7 @@ const NOTHING: &str = "tasks: nothing to send";
 const NO_SLASH: &str = "tasks: a line starting with / is not sent from here";
 const DRAFT: &str = "tasks: that chat has a draft in its composer; clear it first";
 const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter goes there";
+const QUEUE_FULL: &str = "tasks: that chat's queue is full; wait for the answer or press Esc there";
 const NOT_SENT: &str = "tasks: not sent; the chat could not take it now";
 const CHAT_BUSY: &str = "tasks: that chat is waiting for an answer or a folder; Enter goes there";
 const TERM_NO_ASK: &str =
@@ -90,9 +104,9 @@ enum Mode {
     /// folder is gone.
     Forget(TaskId),
     /// The picker of the agent to launch for this task, and the row it is on.
-    Pick(TaskId, usize),
+    Pick(TaskId, Choice),
     /// The confirmation of a second agent on this task, for picker row `usize`.
-    Shared(TaskId, usize),
+    Shared(TaskId, Choice),
     /// The confirmation of stopping the live terminal agent of this task.
     /// It names the pane it asked about: only that one is stopped.
     Stop(TaskId, &'static str, PaneId),
@@ -101,6 +115,28 @@ enum Mode {
     /// The confirmation of removing the worktree of this done task.
     /// With the time before which it takes no key, for one the board opened.
     Clean(TaskId, Option<Instant>),
+    /// The picker of what this task waits on: its row, and the blockers chosen.
+    Deps(TaskId, usize, Vec<TaskId>),
+    /// The confirmation of launching an agent on a task that still waits, for
+    /// the picker choice it carries on.
+    Early(TaskId, Choice),
+    /// The line of the result of this task: counts, and the keys of `u`, `e`.
+    Result(TaskId),
+    /// The effective-set view of a chat, read-only: any key closes it.
+    Loadout(Vec<String>),
+    /// The confirmation of appending this kit to `[[ai.agent_kits]]` of the
+    /// user's config, for this task's picker, and how many context files it
+    /// leaves out.
+    Kit(TaskId, AgentKit, usize),
+}
+
+/// Why the agent of `tile` takes no text, when it does not.
+fn refuses_text(tile: &Tile) -> Option<&'static str> {
+    match tile.chip {
+        _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
+        Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
+        _ => None,
+    }
 }
 
 /// The tile a line goes to, and how the footer names it.
@@ -115,6 +151,21 @@ struct Aim {
 enum Edit {
     Create,
     Rename(TaskId),
+    /// The note of this task's result.
+    Note(TaskId),
+    /// The name of a kit to save the loadout of this task as, with the picker
+    /// choice that showed the loadout.
+    KitName(TaskId, Choice),
+}
+
+/// A launch that waits for its read of the tasks file: its task, its worktree
+/// and its picker row, the token of that read and when it was asked.
+struct Relaunch {
+    id: TaskId,
+    path: String,
+    choice: Choice,
+    token: u64,
+    at: Instant,
 }
 
 /// The open board: the tasks as read, the selection and the page.
@@ -145,8 +196,13 @@ pub struct Board {
     tails: RefCell<TailCache>,
     /// The terminal agents the picker lists as found.
     detected: Vec<String>,
+    /// The kits of the config, as the picker opened with them.
+    kits: Vec<AgentKit>,
     /// The task a chat is being opened for once its worktree exists.
-    after: Option<(TaskId, usize)>,
+    after: Option<(TaskId, Choice)>,
+    /// A launch that waits for the tasks file to be read again: its task, its
+    /// worktree and its picker row. The file decides what the agent gets.
+    relaunch: Option<Relaunch>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
@@ -165,6 +221,17 @@ pub struct Board {
     inspected: Option<(TaskId, crate::core::tasks::cleanup::Verdict)>,
     /// The done tasks whose cleanup is still to be offered.
     offers: VecDeque<TaskId>,
+    /// What the merge check said of the save it sent, to join with the notice
+    /// of the tasks that save frees.
+    merge_line: Option<String>,
+    /// The fact reads that run: their request and the tasks they cover. A
+    /// cleanup of a covered task waits, as the read needs its branch.
+    reading: Vec<(u64, Vec<TaskId>)>,
+    /// Facts read while a save ran: saved on the next answer of the file.
+    held: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
+    /// The facts the save that runs carries: gone once it is answered `Saved`,
+    /// back in `held` for any other answer.
+    writing: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
 }
 
 impl Board {
@@ -184,7 +251,9 @@ impl Board {
             recording: None,
             tails: RefCell::default(),
             detected: Vec::new(),
+            kits: Vec::new(),
             after: None,
+            relaunch: None,
             launching: None,
             landing: None,
             tiles_focus: false,
@@ -194,12 +263,63 @@ impl Board {
             cleaning: None,
             inspected: None,
             offers: VecDeque::new(),
+            merge_line: None,
+            reading: Vec::new(),
+            held: Vec::new(),
+            writing: Vec::new(),
         }
+    }
+
+    /// The tasks whose facts the save that runs carries.
+    fn writing_ids(&self) -> Vec<TaskId> {
+        self.writing.iter().map(|f| f.0).collect()
+    }
+
+    /// The tasks whose facts are being read or waiting to be saved: ids, once
+    /// each, in order. The facts of a save that is out are not among them: it
+    /// goes on without the board and any failure of it is told by itself.
+    fn unsaved(&self) -> Vec<TaskId> {
+        let reads = self.reading.iter().flat_map(|r| r.1.iter().copied());
+        let facts = self.held.iter().map(|f| f.0);
+        let mut ids: Vec<TaskId> = reads.chain(facts).collect();
+        ids.sort_by_key(|id| id.0);
+        ids.dedup();
+        ids
+    }
+
+    /// Puts facts that were not saved back among the held, unless newer facts
+    /// of the same task are there.
+    fn hold_again(&mut self, facts: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>) {
+        for (id, f) in facts {
+            if !self.held.iter().any(|h| h.0 == id) {
+                self.held.push((id, f));
+            }
+        }
+    }
+
+    /// The number of this board.
+    #[cfg(test)]
+    pub(crate) fn own_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// The token of the read a launch waits for.
+    #[cfg(test)]
+    pub(crate) fn read_token(&self) -> Option<u64> {
+        self.relaunch.as_ref().map(|r| r.token)
     }
 
     /// Whether the arrows pick tiles instead of tasks.
     pub fn tiles_focused(&self) -> bool {
         self.tiles_focus
+    }
+
+    /// The lines of the effective-set view while it is open.
+    pub fn loadout_view(&self) -> Option<&[String]> {
+        match &self.mode {
+            Mode::Loadout(lines) => Some(lines),
+            _ => None,
+        }
     }
 
     /// The tile picked with Tab.
@@ -242,7 +362,12 @@ impl Board {
         self.tails.borrow_mut().keep(panes);
     }
 
-    fn store(&self) -> Option<&Store> {
+    /// The dependency graph of the tasks, to ask what each one waits on.
+    pub fn graph(&self) -> Option<graph::Graph<'_>> {
+        self.store().map(graph::Graph::new)
+    }
+
+    pub(crate) fn store(&self) -> Option<&Store> {
         match &self.view {
             View::Ready(store) => Some(store),
             _ => None,
@@ -259,6 +384,8 @@ impl Board {
             Mode::Field(edit, field, _) => match edit {
                 Edit::Create => ("new task: ".to_owned(), field),
                 Edit::Rename(id) => (format!("rename #{}: ", id.0), field),
+                Edit::Note(id) => (format!("note for #{}: ", id.0), field),
+                Edit::KitName(id, _) => (format!("save the loadout of #{} as: ", id.0), field),
             },
             Mode::Move(id) => {
                 let states = TaskState::ALL.iter().enumerate();
@@ -271,19 +398,33 @@ impl Board {
                 ));
             }
             Mode::Delete(id) => {
-                let line = format!("delete #{}? y deletes, any other key cancels", id.0);
+                let waiting = (self.store()).map_or(0, |store| graph::dependents(store, *id).len());
+                let waits = match waiting {
+                    0 => String::new(),
+                    1 => " \u{b7} 1 task waits on it and stays blocked".to_owned(),
+                    n => format!(" \u{b7} {n} tasks wait on it and stay blocked"),
+                };
+                let line = format!("delete #{}? y deletes, any other key cancels{waits}", id.0);
                 return Some((line, None));
             }
             Mode::Start(id) => {
+                let from = (self.store())
+                    .and_then(|store| stack::stackable(store, *id))
+                    .map(|s| format!(", f creates it from #{}'s branch", s.id.0));
                 let line = format!(
-                    "worktree for #{}? {} · y creates, other keys cancel",
+                    "worktree for #{}? {} · y creates{}, other keys cancel",
                     id.0,
-                    self.disk()
+                    self.disk(),
+                    from.unwrap_or_default()
                 );
                 return Some((line, None));
             }
-            Mode::Pick(id, at) => {
-                let line = crate::core::tasks::launch::pick_line(*id, *at, &self.detected, width);
+            Mode::Pick(id, choice) => {
+                let task = self
+                    .store()
+                    .and_then(|s| s.tasks.iter().find(|t| t.id == *id));
+                let segment = pick_segment(task, *choice, &self.kits);
+                let line = pick_line(*id, *choice, &self.detected, width, &segment);
                 return Some((line, None));
             }
             Mode::Shared(id, _) => {
@@ -298,6 +439,26 @@ impl Board {
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
+            Mode::Early(id, _) => return Some((self.early_prompt(*id), None)),
+            Mode::Result(id) => return Some((self.result_prompt(*id), None)),
+            Mode::Deps(id, at, chosen) => {
+                let rows = self.store().map(|store| graph::items(store, *id));
+                let line = graph::picker_line(*id, &rows.unwrap_or_default(), *at, chosen, width);
+                return Some((line, None));
+            }
+            Mode::Loadout(_) => return Some((LOADOUT_FOOTER.to_owned(), None)),
+            Mode::Kit(_, kit, left_out) => {
+                let mut caps = shown(&kit.loadout);
+                if *left_out > 0 {
+                    let files = if *left_out == 1 { "file" } else { "files" };
+                    caps += &format!(" \u{b7} context not saved ({left_out} {files})");
+                }
+                let line = format!(
+                    "add loadout {} ({caps}) to [[ai.agent_kits]] of config.toml? y saves, any other key cancels",
+                    kit.name
+                );
+                return Some((line, None));
+            }
             Mode::Forget(id) => {
                 let tree = self
                     .store()
@@ -388,6 +549,19 @@ impl Board {
     }
 }
 
+/// `a · b`, without the `tasks: ` that starts `b`.
+fn join_notices(a: &str, b: &str) -> String {
+    format!("{a} \u{b7} {}", b.strip_prefix("tasks: ").unwrap_or(b))
+}
+
+/// The two lines as one, when both have something to say.
+fn join_lines(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a} \u{b7} {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Why a title was refused.
 fn title_line(why: TitleError) -> &'static str {
     match why {
@@ -413,15 +587,27 @@ impl App {
     /// The tiles of the grid: one per agent launched for a task, waiting first.
     pub fn board_tiles(&self) -> Vec<Tile> {
         let now = self.now();
+        let mut mcp = loadout::McpCache::default();
         let mut tiles: Vec<Tile> = self
             .agent_rows()
             .iter()
             .filter(|row| row.task.is_some())
-            .map(|row| tiles::tile_of(row, now))
+            .map(|row| {
+                let mut tile = tiles::tile_of(row, now);
+                tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
+                    .then(|| self.loadout_chip(tile.key.pane(), &mut mcp));
+                tile
+            })
             .collect();
         let terms = self.task_links.iter().flat_map(|(id, links)| {
             links.iter().filter_map(move |link| match link {
-                Link::Term(term) => Some(tiles::term_tile(term, *id, now)),
+                Link::Term(term) => {
+                    let tab = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.tree.leaves().contains(&term.pane));
+                    Some(tiles::term_tile(term, *id, tab, now))
+                }
                 Link::Chat(_) => None,
             })
         });
@@ -468,7 +654,42 @@ impl App {
 
     fn close_board(&mut self) {
         if self.tasks.as_ref().is_some_and(|b| b.creating.is_some()) {
-            self.notice = Some(KEEPS_CREATING.to_owned());
+            self.say_too(KEEPS_CREATING.to_owned());
+        }
+        // A launch that still waits for the file has nobody to open it for.
+        let dropped = (self.tasks.as_mut().and_then(|b| b.relaunch.take())).map(|r| r.id);
+        if let Some(id) = dropped {
+            self.say_too(format!(
+                "tasks: the launch of #{} was dropped; the board closed",
+                id.0
+            ));
+        }
+        // Facts still being read or waiting to be saved are lost with the board.
+        let unsaved = self.tasks.as_ref().map(Board::unsaved).unwrap_or_default();
+        if !unsaved.is_empty() {
+            self.say_too(result::no_result_line(&unsaved));
+        }
+        // A save in flight goes on without the board; if it fails, these are
+        // told then.
+        let carried = (self.tasks.as_ref()).map_or_else(Vec::new, Board::writing_ids);
+        let board_seq = self.tasks.as_ref().map_or(0, |b| b.seq);
+        if !carried.is_empty() {
+            let at = self
+                .closed_writing
+                .iter()
+                .position(|(s, _)| *s == board_seq);
+            let (_, ids) = match at {
+                Some(at) => &mut self.closed_writing[at],
+                None => {
+                    self.closed_writing.push((board_seq, Vec::new()));
+                    self.closed_writing.last_mut().expect("just pushed")
+                }
+            };
+            for id in carried {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
         }
         self.tasks = None;
         self.input = InputMode::Terminal;
@@ -478,23 +699,46 @@ impl App {
     /// needs a word is a notice; none is dropped.
     pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
         self.dirty = true;
+        // The read of a launch is told apart by its token; an answer to any
+        // other read, an older board's included, leaves the launch waiting.
+        let own = (self.tasks.as_ref())
+            .and_then(|b| b.relaunch.as_ref())
+            .is_some_and(|r| r.token == seq);
+        // An answer belongs to the board that asked: what an older board
+        // saved or read ends no wait of this one and shows no tasks on it.
+        let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         // Any answer but a load ends the save that waited for it.
-        let (focus, unrecorded) = (!matches!(reply, TasksReply::Loaded(_)))
+        let ends_wait = mine && !matches!(reply, TasksReply::Loaded(_));
+        let (focus, unrecorded, summary) = ends_wait
             .then_some(self.tasks.as_mut())
             .flatten()
             .map(|board| {
                 board.saving = false;
-                (board.focus.take(), board.recording.take())
+                // Only a save that went through has put the facts in the file.
+                let written = std::mem::take(&mut board.writing);
+                if !matches!(reply, TasksReply::Saved { .. }) {
+                    board.hold_again(written);
+                }
+                let (focus, recording) = (board.focus.take(), board.recording.take());
+                (focus, recording, board.merge_line.take())
             })
             .unwrap_or_default();
-        let after = (!matches!(reply, TasksReply::Loaded(_)))
+        let after = ends_wait
             .then(|| self.tasks.as_mut().and_then(|b| b.after.take()))
             .flatten();
+        // A read that did not come back refuses the launch that waited for it.
+        let dropped = (own
+            && matches!(
+                reply,
+                TasksReply::Failed(_) | TasksReply::NoRepo | TasksReply::ReadOnly(_)
+            ))
+        .then(|| self.tasks.as_mut().and_then(|b| b.relaunch.take()))
+        .flatten()
+        .map(|r| format!("tasks: the launch of #{} was dropped", r.id.0));
+        // Only the answer that carries the mark's own number is the mark's.
         let unmarked = (!matches!(reply, TasksReply::Loaded(_)))
-            .then(|| self.marking.take())
+            .then(|| self.marking.take_if(|m| m.seq == seq))
             .flatten();
-        // A load answers the board that asked; a late one changes nothing.
-        let mine = self.tasks.as_ref().is_some_and(|b| b.seq == seq);
         let mut effects = Vec::new();
         // A mark that met a changed file is tried once more on what is there.
         let (unmarked, retry) = match (unmarked, reply) {
@@ -511,7 +755,7 @@ impl App {
             (mark, _) => (mark, None),
         };
         // The launch waits while its mark is retried; any other end lands it.
-        let mut landed = (!matches!(reply, TasksReply::Loaded(_)) && retry.is_none())
+        let mut landed = (ends_wait && retry.is_none())
             .then(|| self.tasks.as_mut().and_then(Board::land))
             .flatten();
         let line = match reply {
@@ -526,11 +770,25 @@ impl App {
                     return Vec::new();
                 };
                 board.view = View::Ready(store.clone());
-                effects = self.measure(None);
+                // Only the read a launch asked for decides that launch.
+                let mut refused = None;
+                if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
+                    (effects, refused) = self.noting(|app| app.launch_with(r.id, r.path, r.choice));
+                }
+                effects.extend(self.measure(None));
                 effects.extend(self.check_merge(false));
                 let skipped = store.skipped();
-                (skipped > 0)
-                    .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"))
+                let skipped = (skipped > 0)
+                    .then(|| format!("tasks: {skipped} unreadable record(s) left as they are"));
+                let graph = graph::Graph::new(store);
+                let cycle = (store.tasks.iter())
+                    .any(|t| graph.wait_of(t.id) == graph::Wait::Cycle)
+                    .then_some(CYCLE_FOUND);
+                let rest = match (skipped, cycle) {
+                    (Some(skipped), Some(cycle)) => Some(format!("{skipped} \u{b7} {cycle}")),
+                    (skipped, cycle) => skipped.or_else(|| cycle.map(|c| format!("tasks: {c}"))),
+                };
+                join_lines(refused, rest)
             }
             TasksReply::ReadOnly(why) => {
                 if let Some(board) = self.tasks.as_mut().filter(|_| mine) {
@@ -540,20 +798,65 @@ impl App {
             }
             TasksReply::Conflict(disk) => {
                 let keep = self.tasks.as_ref().and_then(Board::selected_id);
-                self.reload(disk, keep);
+                let mut said = None;
+                if mine {
+                    self.reload(disk, keep);
+                    (effects, said) = self.said_by(Self::apply_held);
+                } else if let Some(board) = self.tasks.as_ref() {
+                    // Another board's save met the file: this board reads it
+                    // again, and nothing is saved on what it shows meanwhile.
+                    effects = vec![Effect::LocalMemory(LocalCmd::TasksLoad {
+                        pane: self.tab().focus,
+                        cwd: board.cwd.clone(),
+                        seq: board.seq,
+                    })];
+                }
                 // With the board closed, there is no "again" to show.
                 let open = self.tasks.is_some();
-                Some([CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned())
+                let line = [CONFLICT_CLOSED, CONFLICT][usize::from(open)].to_owned();
+                Some(said.map_or(line.clone(), |said| join_notices(&line, &said)))
+            }
+            // Another board's save shows no tasks here; only its warning stays.
+            TasksReply::Saved { gitignore, .. } if !mine => {
+                gitignore.as_ref().and_then(|g| g.line())
             }
             TasksReply::Saved { store, gitignore } => {
+                let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
                 self.reload(store, focus);
+                let freed =
+                    (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
+                let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
+                let unblocked = self.announce_unblocked(store, &freed, summary);
+                // A squash merge of a blocker leaves what is built on it behind.
+                let squash = stack::squash_line(store, &finished).map(|l| format!("tasks: {l}"));
+                let unblocked = match (unblocked, squash) {
+                    (Some(first), Some(then)) => Some(join_notices(&first, &then)),
+                    (first, then) => first.or(then),
+                };
                 // A deleted task keeps no agent link.
                 if self.tasks.is_some() {
                     (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
                 }
-                effects = after.map_or_else(Vec::new, |at| self.launch_after_save(at));
+                let launched;
+                (effects, launched) = match after {
+                    Some(at) => self.noting(|app| app.launch_after_save(at)),
+                    None => (Vec::new(), None),
+                };
+                let (facts, said) = self.said_by(|app| {
+                    let mut effects = app.read_facts(&finished);
+                    effects.extend(app.apply_held());
+                    effects
+                });
+                effects.extend(facts);
                 effects.extend(self.offer_next());
-                gitignore.as_ref().and_then(|g| g.line())
+                let line = join_lines(
+                    join_lines(launched, unblocked),
+                    gitignore.as_ref().and_then(|g| g.line()),
+                );
+                match (line, said) {
+                    (Some(line), Some(said)) => Some(join_notices(&line, &said)),
+                    (line, said) => line.or(said),
+                }
             }
             TasksReply::Failed(failure) => {
                 let line = failure_line(failure);
@@ -564,13 +867,26 @@ impl App {
             }
         };
         let mut line = line;
+        // The answer of the save a closed board did not wait for: it carries
+        // that board's number. Said when it did not go through, forgotten
+        // when it did.
+        let answers_a_save = !matches!(reply, TasksReply::Loaded(_));
+        if let Some(at) =
+            (self.closed_writing.iter().position(|(s, _)| *s == seq)).filter(|_| answers_a_save)
+        {
+            let (_, ids) = self.closed_writing.remove(at);
+            if !ids.is_empty() && matches!(reply, TasksReply::Failed(_) | TasksReply::Conflict(_)) {
+                let said = result::no_result_line(&ids);
+                line = Some(line.map_or(said.clone(), |l| join_notices(&l, &said)));
+            }
+        }
         let mut retried_gone = None;
         if let Some((mark, disk)) = retry {
             let id = mark.id;
             let sent = self.mark_doing(mark, disk.clone());
             if sent.is_empty() {
                 // Nothing to wait for: the launch lands now.
-                landed = self.tasks.as_mut().and_then(Board::land);
+                landed = (mine.then(|| self.tasks.as_mut().and_then(Board::land))).flatten();
                 retried_gone = Some(id);
             } else {
                 line = Some(format!(
@@ -606,6 +922,7 @@ impl App {
         } else {
             line
         };
+        let line = join_lines(line, dropped);
         if line.is_some() {
             self.notice = line;
         }
@@ -613,6 +930,63 @@ impl App {
             self.show_pane(pane);
         }
         effects
+    }
+
+    /// Runs `f` and gives back what it said, leaving the notice as it was.
+    fn said_by<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Option<String>) {
+        let shown = self.notice.take();
+        let out = f(self);
+        let said = std::mem::replace(&mut self.notice, shown);
+        (out, said)
+    }
+
+    /// Adds `line` after the notice that shows, as `a · b`, instead of
+    /// replacing it.
+    pub(super) fn say_too(&mut self, line: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(old) => join_notices(&old, &line),
+            None => line,
+        });
+    }
+
+    /// Selects the first of the `freed` tasks in column order and says which
+    /// are free, after `summary` when the merge check had one. Starts nothing.
+    /// With nobody freed it gives the summary back, so no line is lost.
+    fn announce_unblocked(
+        &mut self,
+        store: &Store,
+        freed: &[TaskId],
+        summary: Option<String>,
+    ) -> Option<String> {
+        let listed: Vec<TaskId> = (tiles::ordered(&store.tasks).into_iter())
+            .map(|t| t.id)
+            .filter(|id| freed.contains(id))
+            .collect();
+        let Some(first) = listed.first().copied() else {
+            return summary;
+        };
+        if let Some(board) = self.tasks.as_mut() {
+            board.select(first);
+        }
+        let names: Vec<String> = listed.iter().map(|id| format!("#{}", id.0)).collect();
+        let verb = if names.len() == 1 { "is" } else { "are" };
+        let text = format!("{} {verb} unblocked", names.join(", "));
+        Some(match summary {
+            Some(done) => format!("{done} \u{b7} {text}"),
+            None => format!("tasks: {text}"),
+        })
+    }
+
+    /// Runs `f` and returns what it did and the notice it set, if any; the
+    /// notice that was shown before stays as it was.
+    fn noting(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Vec<Effect>,
+    ) -> (Vec<Effect>, Option<String>) {
+        let before = self.notice.take();
+        let effects = f(self);
+        let set = std::mem::replace(&mut self.notice, before);
+        (effects, set)
     }
 
     /// Asks the git thread for the sizes of the task worktrees, and `extra`.
@@ -656,6 +1030,13 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
+            TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
+            TaskGitReply::Context {
+                pane,
+                id,
+                token,
+                made,
+            } => self.on_task_context(*pane, (*id, *token), made.as_ref()),
             TaskGitReply::Cleaned {
                 seq,
                 id,
@@ -674,6 +1055,9 @@ impl App {
                 }
                 let cleaning = |b: &&mut Board| b.cleaning.map(|c| c.0) == Some(*seq);
                 self.removals.remove(seq);
+                if let Some(board) = self.tasks.as_mut() {
+                    board.reading.retain(|r| r.0 != *seq);
+                }
                 if let Some(board) = self.tasks.as_mut().filter(cleaning) {
                     // A look that failed leaves no question to answer.
                     if matches!(board.mode, Mode::Clean(..)) {
@@ -691,6 +1075,7 @@ impl App {
                 path,
                 base,
                 start,
+                stacked_on,
             } => {
                 let board = self.tasks.as_mut().filter(|b| b.seq == *seq);
                 let after = board.and_then(|b| {
@@ -698,7 +1083,7 @@ impl App {
                     b.after.take()
                 });
                 let (b, p) = (branch.clone(), path.clone());
-                let (base, start) = (base.clone(), start.clone());
+                let (base, start, stacked_on) = (base.clone(), start.clone(), *stacked_on);
                 let has = self.tasks.as_ref().is_some_and(|board| {
                     board
                         .tasks()
@@ -713,10 +1098,20 @@ impl App {
                     ));
                     return Vec::new();
                 }
-                let mut effects = self.change(*id, move |task| {
+                let task_id = *id;
+                let mut effects = self.save_with(move |store, now| {
+                    let task = store.tasks.iter_mut().find(|t| t.id == task_id);
+                    let task = task.ok_or(GONE)?;
                     (task.branch, task.worktree, task.base) = (Some(b), Some(p), Some(base));
                     task.extra.insert("start".to_owned(), Value::String(start));
-                    Ok(())
+                    // The reply says what was asked for, even if the blocker is
+                    // gone by now: ids are never reused.
+                    if let Some(blocker) = stacked_on {
+                        let key = stack::STACKED_ON.to_owned();
+                        task.extra.insert(key, Value::from(blocker.0));
+                    }
+                    task.updated = now;
+                    Ok(Some(task_id))
                 });
                 let lost = format!(
                     "tasks: worktree {path} (branch {branch}) was created but not recorded; press s on the task to record it"
@@ -759,11 +1154,16 @@ impl App {
             Mode::Delete(id) => self.on_delete_key(id, key, held),
             Mode::Start(id) => self.on_start_key(id, key, held),
             Mode::Forget(id) => self.on_forget_key(id, key, held),
-            Mode::Pick(id, at) => self.on_pick_key(id, at, key, held),
-            Mode::Shared(id, at) => self.on_shared_key(id, at, key, held),
+            Mode::Pick(id, choice) => self.on_pick_key(id, choice, key, held),
+            Mode::Shared(id, choice) => self.on_shared_key(id, choice, key, held),
             Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
+            Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
+            Mode::Early(id, choice) => self.on_early_key(id, choice, key, held),
+            Mode::Result(id) => self.on_result_key(id, key, held),
+            Mode::Loadout(lines) => self.on_loadout_key(lines, held),
+            Mode::Kit(id, kit, left) => self.on_kit_key((id, kit, left), key, held),
         };
         effects.extend(self.offer_next());
         effects
@@ -778,6 +1178,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
             KeyCode::Tab if plain && !held => self.toggle_tiles(),
+            KeyCode::Char('l') if plain && !held => self.open_loadout_view(),
             KeyCode::Char('i') if plain && !held => self.begin_input(),
             // `n` creates a task while the column has the focus.
             KeyCode::Char('y' | 'n')
@@ -788,10 +1189,12 @@ impl App {
                 return self.answer_from_tile(c == 'y');
             }
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
+            KeyCode::Char('v') if plain && !held => self.open_result(),
+            KeyCode::Char('h') if plain && !held => return self.hand_over(),
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 's' | 'a' | 'x' | 'c'))
+            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
                 if plain && !held =>
             {
                 return self.begin(c);
@@ -807,6 +1210,15 @@ impl App {
     /// `n`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) -> Vec<Effect> {
+        // With a tile picked, `b` is about that agent's task.
+        if key == 'b' && self.tiles_focused() {
+            let Some(owner) = self.picked_tile().and_then(|t| t.task) else {
+                return Vec::new();
+            };
+            if let Some(board) = self.tasks.as_mut() {
+                board.select(owner);
+            }
+        }
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
@@ -824,6 +1236,9 @@ impl App {
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
             (_, None) if key != 'n' => Some(NONE_SELECTED),
+            (Some(store), Some(t)) if key == 'b' && graph::items(store, t.id).len() < 2 => {
+                Some(deps::NO_OTHER)
+            }
             (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
@@ -840,12 +1255,15 @@ impl App {
             return id.map_or_else(Vec::new, |id| self.begin_clean(id));
         }
         let mode = match (key, task) {
+            ('b', Some(t)) => board
+                .store()
+                .map_or(Mode::Nav, |store| deps::open(store, t)),
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
             ('d', Some(t)) => Mode::Delete(t.id),
             ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
-            ('a', Some(t)) => Mode::Pick(t.id, 0),
+            ('a', Some(t)) => Mode::Pick(t.id, Choice::first(Some(t))),
             ('x', Some(t)) => {
                 let (pane, program) = self.live_term(t.id).unwrap_or((PaneId::FIRST, "agent"));
                 Mode::Stop(t.id, program, pane)
@@ -856,9 +1274,15 @@ impl App {
         if matches!(mode, Mode::Pick(..)) {
             effects.push(Effect::TaskGit(TaskGitCmd::Agents));
         }
+        let kits = (key == 'a').then(|| self.ai.agent_kits().to_vec());
         match (refusal, self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
-            (None, Some(board)) => board.mode = mode,
+            (None, Some(board)) => {
+                board.mode = mode;
+                if let Some(kits) = kits {
+                    board.kits = kits;
+                }
+            }
             _ => {}
         }
         if refusal.is_some() {
@@ -891,7 +1315,8 @@ impl App {
             Outcome::Cancel => return Vec::new(),
             Outcome::Typing => {
                 // Said once, on the character that crosses the limit.
-                let crossed = before <= TITLE_MAX && field.char_count() > TITLE_MAX;
+                let title = !matches!(edit, Edit::Note(_) | Edit::KitName(..));
+                let crossed = title && before <= TITLE_MAX && field.char_count() > TITLE_MAX;
                 self.notice = crossed.then(|| title_line(TitleError::TooLong).to_owned());
                 return self.keep(Mode::Field(edit, field, false));
             }
@@ -905,6 +1330,12 @@ impl App {
             }
             Outcome::Submit(text) => text,
         };
+        let rename = match edit {
+            Edit::Note(id) => return self.save_note(id, &text),
+            Edit::KitName(id, choice) => return self.name_kit(id, choice, (edit, field), &text),
+            Edit::Create => None,
+            Edit::Rename(id) => Some(id),
+        };
         let title = match clean_title(&text) {
             Ok(title) => title,
             Err(why) => {
@@ -912,15 +1343,15 @@ impl App {
                 return self.keep(Mode::Field(edit, field, false));
             }
         };
-        match edit {
-            Edit::Create => self.save_with(|store, now| {
+        match rename {
+            None => self.save_with(|store, now| {
                 let id = TaskId::take(&mut store.next_id).map_err(|_| NO_IDS)?;
                 store
                     .tasks
                     .push(Task::new(id, &title, now).map_err(title_line)?);
                 Ok(Some(id))
             }),
-            Edit::Rename(id) => self.change(id, |task| {
+            Some(id) => self.change(id, |task| {
                 if task.title == title {
                     return Err(UNCHANGED);
                 }
@@ -970,15 +1401,67 @@ impl App {
             self.notice = Some(KEPT.to_owned());
             return Vec::new();
         }
+        if self.tasks.as_ref().is_some_and(|b| b.saving) {
+            self.notice = Some(SAVING.to_owned());
+            return self.keep(Mode::Delete(id));
+        }
         let gone = self.gone_trees.clone();
-        self.save_with(move |store, _| {
+        self.delete_notice(id);
+        self.save_with(move |store, now| {
             let at = store.tasks.iter().position(|t| t.id == id).ok_or(GONE)?;
             if (store.tasks[at].worktree.as_ref()).is_some_and(|w| !gone.contains(w)) {
                 return Err(HAS_WORKTREE);
             }
-            store.tasks.remove(at);
+            let done = store.tasks.remove(at).state == TaskState::Done;
+            // Nobody waits on a done task: its edges go. A task that is not
+            // done keeps them, so its dependents stay blocked.
+            for task in store
+                .tasks
+                .iter_mut()
+                .filter(|t| done && t.blocked_by.contains(&id))
+            {
+                task.blocked_by.retain(|b| *b != id);
+                task.updated = now;
+            }
             Ok(None)
         })
+    }
+
+    /// What a delete leaves behind for the tasks that wait on `id`.
+    fn delete_notice(&mut self, id: TaskId) {
+        let Some(store) = self.tasks.as_ref().and_then(Board::store) else {
+            return;
+        };
+        let ids = |list: Vec<TaskId>| {
+            let names: Vec<String> = list.iter().map(|t| format!("#{}", t.0)).collect();
+            (!list.is_empty()).then(|| (names.join(", "), list.len()))
+        };
+        let done = store
+            .tasks
+            .iter()
+            .any(|t| t.id == id && t.state == TaskState::Done);
+        let edges: Vec<TaskId> = (store.tasks.iter())
+            .filter(|t| t.blocked_by.contains(&id))
+            .map(|t| t.id)
+            .collect();
+        self.notice = if done {
+            ids(edges).map(|(names, n)| {
+                let s = if n == 1 { "" } else { "s" };
+                format!(
+                    "tasks: #{} removed from the waiting list{s} of {names}",
+                    id.0
+                )
+            })
+        } else {
+            let waiting = graph::dependents(store, id);
+            ids(waiting).map(|(names, n)| {
+                let stays = if n == 1 { "stays" } else { "stay" };
+                format!(
+                    "tasks: {names} {stays} blocked on #{} (deleted); b removes the edge",
+                    id.0
+                )
+            })
+        };
     }
 
     /// Only `y` forgets the record of a worktree whose folder is gone.
@@ -993,6 +1476,7 @@ impl App {
         self.change(id, |task| {
             (task.branch, task.worktree, task.base) = (None, None, None);
             task.extra.remove("start");
+            task.extra.remove(stack::STACKED_ON);
             Ok(())
         })
     }
@@ -1004,20 +1488,20 @@ impl App {
         }
         let launch = self.tasks.as_mut().and_then(|b| b.after.take());
         let task = self.tasks.as_ref().and_then(|b| {
-            let task = b.store()?.tasks.iter().find(|t| t.id == id)?;
+            let store = b.store()?;
+            let task = store.tasks.iter().find(|t| t.id == id)?;
+            // Only what the prompt offered: `f` is any other key without it.
+            let from = stack::stackable(store, id);
             Some((
-                b.seq,
-                b.cwd.clone(),
-                task.title.clone(),
+                (b.seq, b.cwd.clone(), task.title.clone()),
                 task.worktree.is_some(),
+                from,
             ))
         });
-        let (seq, cwd, title, has) = match task {
-            Some(found)
-                if (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE) =>
-            {
-                found
-            }
+        let plain = |c| (key.code, key.modifiers) == (KeyCode::Char(c), KeyModifiers::NONE);
+        let ((seq, cwd, title), has, from) = match task {
+            Some((found, has, _)) if plain('y') => (found, has, None),
+            Some((found, has, from @ Some(_))) if plain('f') => (found, has, from),
             Some(_) => {
                 self.notice = Some(NOT_CREATED.to_owned());
                 return Vec::new();
@@ -1040,6 +1524,7 @@ impl App {
             cwd,
             id,
             title,
+            from,
         })]
     }
 
@@ -1095,14 +1580,15 @@ impl App {
         let (now, pane) = ((self.wall)(), self.tab().focus);
         match edit(&mut store, now) {
             Ok(focus) => {
+                let mut seq = 0;
                 if let Some(board) = self.tasks.as_mut() {
-                    board.saving = true;
-                    board.focus = focus;
+                    (board.saving, board.focus, seq) = (true, focus, board.seq);
                 }
                 vec![Effect::LocalMemory(LocalCmd::TasksSave {
                     pane,
                     cwd,
                     store,
+                    seq,
                 })]
             }
             Err(line) => {
@@ -1240,6 +1726,42 @@ impl App {
         tile
     }
 
+    /// `l`: the effective-set view of the picked chat tile, or of the selected
+    /// task's live chat; a notice says why when there is none.
+    fn open_loadout_view(&mut self) {
+        let picked = self
+            .tasks
+            .as_ref()
+            .filter(|b| b.tiles_focus)
+            .and_then(|b| b.tile);
+        let pane = match picked {
+            Some(AgentKey::Chat(pane)) => Some(pane),
+            Some(AgentKey::Worker(..)) => None,
+            None => self
+                .tasks
+                .as_ref()
+                .and_then(|b| b.selected().map(|n| b.tasks()[n].id))
+                .and_then(|id| self.live_chat(id)),
+        };
+        let chat = pane.filter(|p| self.panes.get(p).and_then(PaneState::chat_state).is_some());
+        let Some(pane) = chat else {
+            self.notice = Some(NO_CHAT_FOR_VIEW.to_owned());
+            return;
+        };
+        let lines = self.loadout_view_lines(pane);
+        if let Some(board) = self.tasks.as_mut() {
+            board.mode = Mode::Loadout(lines);
+        }
+    }
+
+    /// Any key closes the view; a held one is ignored.
+    fn on_loadout_key(&mut self, lines: Vec<String>, held: bool) -> Vec<Effect> {
+        if held && let Some(board) = self.tasks.as_mut() {
+            board.mode = Mode::Loadout(lines);
+        }
+        Vec::new()
+    }
+
     /// `i`: opens the line of the picked tile.
     fn begin_input(&mut self) {
         if !self.tiles_focused() {
@@ -1249,12 +1771,7 @@ impl App {
         let Some(tile) = self.picked_tile() else {
             return;
         };
-        let refusal = match tile.chip {
-            _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
-            Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
-            _ => None,
-        };
-        match (refusal, self.tasks.as_mut()) {
+        match (refuses_text(&tile), self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
             (None, Some(board)) => {
                 let aim = Aim {
@@ -1330,6 +1847,12 @@ impl App {
         }
         if !chat.conversation_shown() {
             return Err(NOT_SHOWN);
+        }
+        // The chat refuses a text its queue cannot hold with a line in its own
+        // pane: here the board says it.
+        let running = chat.phase() != Phase::Idle && !chat.summarizing();
+        if running && chat.queued_chars_with(text.trim_end()) > COMPOSER_CAP {
+            return Err(QUEUE_FULL);
         }
         let waiting = chat.queued().len();
         chat.composer_mut().paste(text);

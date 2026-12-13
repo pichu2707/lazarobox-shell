@@ -4,20 +4,20 @@ expression: "screen(&sized(3, (80, 24)), (80, 24)).join(\"\\n\")"
 ---
  1 launch  2  3
 Supervise · 0 tasks · 3 agents · 3 live
-no tasks · n creates one  ┌ · idle  t1 p2 ─────────────────────────────────────┐
+no tasks · n creates one  ┌ · idle · no loadout  t1 p2 ────────────────────────┐
                           │• working on pane 2                                 │
                           │• tests are green                                   │
                           │                                                    │
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
-                          ┌ · idle  t2 p4 ─────────────────────────────────────┐
+                          ┌ · idle · no loadout  t2 p4 ────────────────────────┐
                           │• memory: no git repository here; nothing is        │
                           │  remembered for this folder                        │
                           │• working on pane 4                                 │
                           │• tests are green                                   │
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
-                          ┌ · idle  t3 p6 ─────────────────────────────────────┐
+                          ┌ · idle · no loadout  t3 p6 ────────────────────────┐
                           │• memory: no git repository here; nothing is        │
                           │  remembered for this folder                        │
                           │• working on pane 6                                 │

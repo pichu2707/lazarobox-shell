@@ -9,6 +9,7 @@ use super::steps::Step;
 use super::worker::WorkerStatus;
 use super::{RunId, WorkerId};
 use crate::core::ai::config::Task;
+use crate::core::ai::sanitize::{is_filler, is_format};
 
 /// What an empty `done`, `left` or `decisions` reads.
 pub const NONE: &str = "none";
@@ -525,18 +526,12 @@ pub(super) fn one_line(text: &str) -> String {
     clean.trim().to_owned()
 }
 
+/// The shared format set and the shared filler set, see
+/// [`crate::core::ai::sanitize`], except U+FE0E and U+FE0F: a reason may
+/// hold an emoji such as a heart or a keycap, and those need them. The other
+/// selectors carry one hidden byte each and go.
 fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{061C}'
-            | '\u{FEFF}'
-            | '\u{3164}'
-            | '\u{2800}'
-    )
+    is_format(c) || (is_filler(c) && c != '\u{fe0e}' && c != '\u{fe0f}')
 }
 
 /// `text` trimmed, as `none` when blank, cut to `max` bytes.

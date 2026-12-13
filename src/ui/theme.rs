@@ -1,4 +1,6 @@
-use ratatui::style::{Color, Style};
+use ratatui::style::Color;
+#[cfg(test)]
+use ratatui::style::Style;
 
 use crate::app::{AppMode, InputMode};
 use crate::core::ai::chat::provider::Provider;
@@ -76,6 +78,7 @@ impl LazaroboxTheme {
     }
 
     /// Returns the status bar style for the active view mode.
+    #[cfg(test)]
     pub fn mode_style(&self, mode: AppMode) -> Style {
         Style::default().bg(self.accent(mode)).fg(self.bg_base)
     }
@@ -97,6 +100,7 @@ impl LazaroboxTheme {
     }
 
     /// Returns the status bar style for the active input mode.
+    #[cfg(test)]
     pub fn input_mode_style(&self, mode: InputMode) -> Style {
         Style::default()
             .bg(self.input_accent(mode))

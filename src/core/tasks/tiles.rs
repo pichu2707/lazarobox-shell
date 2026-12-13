@@ -10,12 +10,13 @@ use super::{
     Task, TaskId, TaskState,
     launch::{End, Term},
 };
+use crate::core::ai::loadout::view::TILE_NOT_APPLIED;
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
         sanitize,
     },
-    layout::Rect,
+    layout::{PaneId, Rect},
 };
 
 /// The narrowest task column; below twice this the column takes the width.
@@ -162,8 +163,11 @@ impl Chip {
 pub struct Tile {
     pub key: AgentKey,
     pub chip: Chip,
-    /// Where the agent is: `t1 p2`, `t1 p2 w3`.
+    /// What the tile is called when its chat has no title of its own.
     pub title: String,
+    /// Where the agent is: `t1 p2`, `t1 p2 w3`; `p2` for a pane no tab holds.
+    /// The border and the task column show this same text.
+    pub place: String,
     /// `engine · model`, as the agents panel has them.
     pub meta: String,
     /// The state and its time: `running 1m12s`, `idle · 3m ago`, `failed · 2m`.
@@ -174,6 +178,9 @@ pub struct Tile {
     pub term: Option<&'static str>,
     /// The approval the agent waits on, as the agents panel knows it.
     pub ask: Option<TileAsk>,
+    /// The loadout chip of a task's agent: `ro · +1 mcp`, `no loadout`, or the
+    /// terminal notice; `None` for an agent of no task.
+    pub loadout: Option<String>,
 }
 
 /// The ask of a waiting tile: which one, whether it needs the chat's full
@@ -203,12 +210,20 @@ pub fn status_row(tile: &Tile, width: usize) -> (String, bool) {
     }
 }
 
+/// Where a pane is: `t2 p4`, or `p4` when no tab holds it.
+fn place_of(tab: Option<usize>, pane: PaneId) -> String {
+    match tab {
+        Some(tab) => format!("t{} p{}", tab + 1, pane.number()),
+        None => format!("p{}", pane.number()),
+    }
+}
+
 /// The tile of a row of the agents panel.
 pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
-    let pane = row.snap.key.pane().number();
+    let place = place_of(Some(row.tab), row.snap.key.pane());
     let place = match row.snap.key {
-        AgentKey::Chat(_) => format!("t{} p{pane}", row.tab + 1),
-        AgentKey::Worker(_, key) => format!("t{} p{pane} w{}", row.tab + 1, key.worker.0),
+        AgentKey::Chat(_) => place,
+        AgentKey::Worker(_, key) => format!("{place} w{}", key.worker.0),
     };
     let engine = sanitize::clean(&row.snap.engine);
     let model = sanitize::clean(row.snap.model.as_deref().unwrap_or_default());
@@ -221,7 +236,8 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
     Tile {
         key: row.snap.key,
         chip,
-        title: place,
+        title: place.clone(),
+        place,
         meta: meta.replace(|c: char| c.is_control(), " "),
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
@@ -231,13 +247,14 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
             full_view: ask.full_view,
             summary: row.summary.clone(),
         }),
+        loadout: None,
     }
 }
 
 /// The tile of a terminal agent of task `task`: running while its process
 /// lives, then `done`, `failed` or `cancelled`. It is labelled as a terminal
 /// agent, and its `key` only names the pane: no chat stands behind it.
-pub fn term_tile(term: &Term, task: TaskId, now: Instant) -> Tile {
+pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) -> Tile {
     let (chip, from, to) = match term.end {
         None => (Chip::Running, term.since, now),
         Some((End::Done, at)) => (Chip::Done, at, now),
@@ -248,11 +265,13 @@ pub fn term_tile(term: &Term, task: TaskId, now: Instant) -> Tile {
         key: AgentKey::Chat(term.pane),
         chip,
         title: term.program.to_owned(),
+        place: place_of(tab, term.pane),
         meta: "terminal agent".to_owned(),
         status: status_text(chip, to.saturating_duration_since(from)),
         task: Some(task),
         term: Some(term.program),
         ask: None,
+        loadout: Some(TILE_NOT_APPLIED.to_owned()),
     }
 }
 
@@ -709,5 +728,22 @@ mod tests {
         ];
         let ids: Vec<u32> = ordered(&tasks).iter().map(|t| t.id.0).collect();
         assert_eq!(ids, [5, 6, 3, 4, 1, 2]);
+    }
+
+    #[test]
+    fn a_terminal_tile_says_where_it_is_like_a_chat_tile() {
+        use crate::core::tasks::launch::Term;
+        let now = Instant::now();
+        let term = Term {
+            pane: PaneId::for_test(4),
+            program: "claude",
+            since: now,
+            status: None,
+            stopped: false,
+            end: None,
+            tail: Vec::new(),
+        };
+        assert_eq!(term_tile(&term, TaskId(1), Some(1), now).place, "t2 p4");
+        assert_eq!(term_tile(&term, TaskId(1), None, now).place, "p4");
     }
 }

@@ -34,8 +34,8 @@ use serde_json::{Value, json};
 
 use super::engine::{ChatError, Finish, StreamEvent};
 use super::stream::{
-    CLI_LINE_CAP, ERROR_CAP, Lines, StreamDecoder, TooLong, emit, error_message, finish_with,
-    malformed, too_long,
+    CLI_LINE_CAP, ERROR_CAP, JsonlDecoder, Lines, StreamDecoder, error_message, finish_with,
+    json_object,
 };
 use super::usage::{CostSource, TurnUsage, count, micros, model_id};
 use crate::core::ai::tools::wiring::CLAUDE_TOOL_PREFIX;
@@ -279,13 +279,9 @@ impl ClaudeDecoder {
 
     /// Events of one line.
     fn line(&mut self, line: &[u8]) -> Vec<StreamEvent> {
-        // Only a line that starts like a JSON object is an event. Anything
-        // else (a warning a wrapper or runtime prints on stdout) is noise.
-        if line.trim_ascii_start().first() != Some(&b'{') {
-            return vec![];
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) else {
-            return vec![malformed()];
+        let value = match json_object(line) {
+            Ok(value) => value,
+            Err(events) => return events,
         };
         if started_foreign_tool(&value, self.wired) {
             return vec![StreamEvent::Error(ChatError::Failed(TOOL_REFUSED.into()))];
@@ -404,17 +400,15 @@ impl ClaudeDecoder {
             }
         }
     }
+}
 
-    fn lines_events(&mut self, lines: Vec<Result<Vec<u8>, TooLong>>) -> Vec<StreamEvent> {
-        let mut out = Vec::new();
-        for line in lines {
-            if self.ended {
-                break;
-            }
-            let events = line.map_or_else(|TooLong| vec![too_long()], |l| self.line(&l));
-            emit(&mut self.ended, &mut out, events);
-        }
-        out
+impl JsonlDecoder for ClaudeDecoder {
+    fn state(&mut self) -> (&mut Lines, &mut bool) {
+        (&mut self.lines, &mut self.ended)
+    }
+
+    fn decode_line(&mut self, line: &[u8]) -> Vec<StreamEvent> {
+        self.line(line)
     }
 }
 
@@ -426,19 +420,11 @@ impl Default for ClaudeDecoder {
 
 impl StreamDecoder for ClaudeDecoder {
     fn feed(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
-        if self.ended {
-            return Vec::new();
-        }
-        let lines = self.lines.feed(bytes);
-        self.lines_events(lines)
+        self.feed_lines(bytes)
     }
 
     fn finish(&mut self) -> Vec<StreamEvent> {
-        let mut out = Vec::new();
-        if !self.ended {
-            let rest = self.lines.rest();
-            out = self.lines_events(vec![rest]);
-        }
+        let mut out = self.finish_lines();
         // A rejected limit explains a stream that ends with no result.
         if let (false, Some(limit)) = (self.ended, &self.limit) {
             self.ended = true;

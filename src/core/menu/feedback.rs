@@ -255,7 +255,9 @@ fn plain_words(text: &str) -> String {
 }
 
 /// The characters that reorder text on screen: marks, embeddings,
-/// overrides and isolates.
+/// overrides and isolates. A subset of the shared `sanitize::is_format` set on
+/// purpose: a `gh` message keeps zero-width and other format characters, only
+/// the reordering ones go.
 fn is_bidi_format(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

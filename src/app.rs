@@ -7,6 +7,7 @@ use std::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 
 use crate::core::{
+    ai::config::{LocalRule, RepoPolicy},
     ai::{
         Detection,
         agents::{AgentClock, AgentKey},
@@ -83,6 +84,7 @@ mod history;
 mod hub;
 mod install;
 mod links;
+mod loadout;
 mod local_memory;
 mod local_only;
 mod model_delete;
@@ -379,6 +381,8 @@ pub enum AppEvent {
     BackupDeleted(Result<String, String>),
     /// What became of `Effect::EditApproval`: its one-line notice.
     ApprovalSet(Result<String, String>),
+    /// What became of `Effect::SaveKit`: the kit asked for, and its one-line notice.
+    KitSaved(crate::core::ai::config::AgentKit, Result<String, String>),
     /// What became of `Effect::ConnectGoogle`: its one-line notice, which
     /// never holds a value.
     GoogleConnected(crate::core::config_append::Connected),
@@ -500,6 +504,9 @@ pub enum Effect {
         level: crate::core::ai::config::McpApproval,
         expected: Option<[u8; 32]>,
     },
+    /// Append one kit to `[[ai.agent_kits]]` of `config.toml` after the user's
+    /// `y` (the picker's "save as"). The answer is one `AppEvent::KitSaved`.
+    SaveKit(crate::core::ai::config::AgentKit),
     /// Read the client file, `config.toml` and `secrets.toml` with the
     /// writer's checks and plan Connect Google (nothing is written); the
     /// answer is one `AppEvent::GooglePlan`.
@@ -607,7 +614,11 @@ pub enum Effect {
     OrchLocalOnly {
         pane: PaneId,
         roster: crate::core::ai::orchestra::run::Roster,
-        policy: Box<(AiConfig, Option<Detection>)>,
+        /// The rule the workers are judged by, and the detection.
+        policy: Box<(LocalRule, Option<Detection>)>,
+        /// The project rule did it (a folder change), not the global switch:
+        /// the notices say so.
+        project: bool,
     },
     /// The user's answer to the tool call `call` of turn `turn` of chat `pane`
     /// (the approval overlay, or a check that failed on `y`). A call that
@@ -1212,6 +1223,13 @@ pub struct App {
     /// Enter, as the folders above it can change while lazarobox is open.
     /// Injected so the core does no IO; it refuses until the runtime says.
     cargo_check: fn(&Path) -> bool,
+    /// The user servers a chat opened in a folder starts: the runtime's own
+    /// selection (git root, real paths), injected so the app does no IO and
+    /// shows what starts. Without it only the global servers apply.
+    active_servers: fn(
+        &[crate::core::ai::config::McpServer],
+        Option<&Path>,
+    ) -> Vec<crate::core::ai::config::McpServer>,
     /// The version an install in this run put on disk. The running binary is
     /// still the old one until the restart.
     installed: Option<String>,
@@ -1233,6 +1251,19 @@ pub struct App {
     /// The folder a model's `cd` left a chat's pane in, outside the chat's
     /// folder: asked about when the turn ends (chat-folder-follow).
     follow_folders: HashMap<PaneId, PathBuf>,
+    /// Probed folders that lie in a linked git worktree, with the main
+    /// repository each belongs to (project-engine-policy).
+    main_repos: HashMap<PathBuf, Vec<PathBuf>>,
+    /// What the latest probe of a folder found (`None`: no file). Only a
+    /// confirmed folder set of a chat takes it into `repo_policies`.
+    probed_policies: HashMap<PathBuf, Option<RepoPolicy>>,
+    /// The repository file that makes a chat local only, by pane: set when
+    /// the chat's own folder is set (open, `/cd`, pick, resume), so another
+    /// chat's probe or a preview never changes it.
+    repo_policies: HashMap<PaneId, RepoPolicy>,
+    /// The rule each chat's run started with, kept while the chat's folder
+    /// moves: a run is never less local than it began (design D6).
+    run_rules: HashMap<PaneId, LocalRule>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder
@@ -1329,12 +1360,22 @@ pub struct App {
     tasks: Option<tasks::Board>,
     /// Boards opened so far: tells an answer of the open board from a late one.
     board_seq: u64,
+    /// Reads of the tasks file asked by launches so far: each has its own
+    /// token, so only the answer to that read serves its launch.
+    launch_reads: u64,
     /// The agents of each task, in memory only.
     task_links: HashMap<TaskId, Vec<Link>>,
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
+    /// The context read each chat waits for: its task, the token of the
+    /// read and the folder it was asked in.
+    context_asked: HashMap<PaneId, (TaskId, u64, String)>,
     /// The task whose launch is being marked `doing` by a save in flight.
     marking: Option<tasks::Mark>,
+    /// The tasks whose facts a save in flight carried when its board closed,
+    /// with that board's number: named when the answer that carries the same
+    /// number says the save did not go through.
+    closed_writing: Vec<(u64, Vec<TaskId>)>,
     /// Worktree folders a launch found missing, until they are used again.
     gone_trees: HashSet<String>,
     /// The cleanups that remove, by request: their task, repo and worktree,
@@ -1442,9 +1483,17 @@ impl App {
             update: None,
             install_env: None,
             cargo_check: |_| false,
+            active_servers: |list, origin| {
+                let nowhere = |_: &Path| None;
+                crate::core::ai::tools::servers::active_for(list, origin, &nowhere, &|p| {
+                    Some(p.to_path_buf())
+                })
+            },
             task_links: HashMap::new(),
             task_opening: HashMap::new(),
+            context_asked: HashMap::new(),
             marking: None,
+            closed_writing: Vec::new(),
             gone_trees: HashSet::new(),
             removals: HashMap::new(),
             installed: None,
@@ -1464,6 +1513,10 @@ impl App {
             outside_open: HashSet::new(),
             cd_requests: HashMap::new(),
             follow_folders: HashMap::new(),
+            main_repos: HashMap::new(),
+            probed_policies: HashMap::new(),
+            repo_policies: HashMap::new(),
+            run_rules: HashMap::new(),
             folder_seq: 0,
             hostname: None,
             dir_exists: |_| true,
@@ -1503,6 +1556,7 @@ impl App {
             desktop_lost_said: false,
             tasks: None,
             board_seq: 0,
+            launch_reads: 0,
             link_press: None,
             shown_link: None,
             hf_account: None,
@@ -1733,6 +1787,18 @@ impl App {
     /// What the runtime found out about the install, for the Updates row.
     pub fn with_install_env(mut self, env: Option<InstallEnv>) -> Self {
         self.install_env = env;
+        self
+    }
+
+    /// Injects the selection of the user servers a chat starts.
+    pub fn with_active_servers(
+        mut self,
+        active_servers: fn(
+            &[crate::core::ai::config::McpServer],
+            Option<&Path>,
+        ) -> Vec<crate::core::ai::config::McpServer>,
+    ) -> Self {
+        self.active_servers = active_servers;
         self
     }
 
@@ -2370,6 +2436,8 @@ impl App {
                         path,
                         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
                         drive: false,
+                        main_repo: None,
+                        policy: None,
                     }),
                 })),
                 effect => settled.push(effect),
@@ -2564,6 +2632,10 @@ impl App {
                     }
                 }
             }
+            AppEvent::KitSaved(kit, reply) => {
+                self.on_kit_saved(kit, reply);
+                Vec::new()
+            }
             AppEvent::GoogleConnected(done) => {
                 self.dirty = true;
                 match self.menu.as_mut() {
@@ -2632,6 +2704,12 @@ impl App {
         self.debug_assert_copy_on_shell();
         effects.extend(self.usage_read_effects());
         effects.extend(self.release_held());
+        // The menu survives a focus move, a pane exit and a `/cd`: its mark
+        // follows the chat that is focused now.
+        let project_local = self.menu.is_some() && self.status_project_local_only();
+        if let Some(menu) = self.menu.as_mut() {
+            menu.set_project_local(project_local);
+        }
         if observes {
             effects.extend(self.observe_agents());
         }
@@ -2738,6 +2816,7 @@ impl App {
         self.menu = Some(
             MenuState::open(&self.config)
                 .with_ai(self.ai.clone(), self.engines.clone())
+                .with_project_local(self.status_project_local_only())
                 .with_update(self.update.clone())
                 .with_installed(self.installed.clone())
                 .with_download(self.download.clone())
@@ -9776,6 +9855,8 @@ mod app_tests {
     /// The keys that open the `/exec` and `/write` dialogs.
     mod grant_keys;
     mod issue_draft;
+    /// The `/write` grant reaches the next spawn.
+    mod loadout;
     /// The notes the model saves with `memory_note`.
     mod model_note;
     /// The `run` mode: routing, the check round trip and its cleanup.
@@ -9787,7 +9868,6 @@ mod app_tests {
     mod tool_run_y;
     /// A typed command the user ran resumes the chat (#819).
     mod typed_resume;
-    /// The `/write` grant reaches the next spawn.
     mod write_ceiling;
     /// `/write`, its dialog and where the grant ends.
     mod write_grant;
@@ -9893,6 +9973,8 @@ mod app_tests {
 
     /// The GitHub star prompt (goal #744).
     mod star;
+    mod task_handoff;
+    mod task_stack;
     mod tasks;
     mod tile_input;
     mod tiles;
@@ -9926,6 +10008,12 @@ mod app_tests {
 
     /// Local only, S5: update checks, listings and GitHub tools off.
     mod local_only_calls;
+
+    mod project_calls;
+    /// A project entry makes one chat local only (project-engine-policy).
+    mod project_rule;
+    mod project_run;
+    mod repo_policy;
 
     /// The Feedback row of the Settings tab (config-menu).
     mod feedback;

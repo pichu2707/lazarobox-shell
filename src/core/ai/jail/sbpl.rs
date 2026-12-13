@@ -144,7 +144,10 @@ fn pinned_dirs(spec: &JailSpec) -> Vec<PathBuf> {
 /// `rw_files` match by `literal`. `rw_except` folders are denied writing after
 /// all the allows.
 pub fn render(spec: &JailSpec) -> Result<Profile, SbplError> {
-    if !spec.rwx.is_empty() || spec.net_bind == NetBind::Open || spec.rlimits == Rlimits::Toolchain
+    if !spec.rwx.is_empty()
+        || spec.net_bind != NetBind::Closed
+        || spec.rlimits == Rlimits::Toolchain
+        || spec.private_proc
     {
         return Err(SbplError::Rwx);
     }

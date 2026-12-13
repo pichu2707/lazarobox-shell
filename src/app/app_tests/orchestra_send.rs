@@ -562,7 +562,7 @@ fn a_local_chat_turn_carries_the_mode_for_the_mcp_servers() {
         assert_chat_turn(&effects, chat_id());
         let (_, _, request) = chatted(&effects).unwrap();
         assert!(request.tools != Tools::Off, "tools are on");
-        assert_eq!(request.local_only, on);
+        assert_eq!(request.local_only.is_some(), on);
     }
 }
 

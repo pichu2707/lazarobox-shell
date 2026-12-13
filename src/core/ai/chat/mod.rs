@@ -37,6 +37,7 @@ pub mod model_profiles;
 pub mod next_step;
 pub mod note;
 pub mod notify;
+pub mod opencode;
 pub mod prompts;
 pub mod provider;
 pub mod review;
@@ -69,6 +70,7 @@ use crate::core::{
     ai::{
         agents::{AgentKey, AgentSnap, AgentState, AskRef},
         config::{ApprovalMode, Assignment, Profile, Task},
+        loadout::{LoadoutRef, context::ContextReport},
         orchestra::{
             RunId, WorkerId, WorkerKey,
             event::{Continuation, WorkerRow},
@@ -439,6 +441,8 @@ struct ContextFill {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ChatState {
     origin_cwd: Option<PathBuf>,
+    /// The probe could not resolve the folder (no resolved path exists).
+    unresolved: bool,
     entries: Vec<Entry>,
     /// How many times each collapsing system line has come in this run.
     collapsed: std::collections::HashMap<String, u32>,
@@ -587,6 +591,12 @@ pub struct ChatState {
     /// The user granted the GitHub tools to this chat with `/github`. Never
     /// stored: it ends with the pane, a resume and the events of the spec.
     github_granted: bool,
+    /// The loadout this chat was launched with: a task's caps on its tools.
+    /// A reference, resolved at each turn. Kept across a resume and a folder
+    /// change, never widened by a menu change.
+    loadout: Option<LoadoutRef>,
+    /// What became of the loadout's context files when the chat started.
+    context: Option<ContextReport>,
     /// The toggles the user turned on for this chat with `/write` and
     /// `/exec`. Never stored or saved to the config: each ends with the pane,
     /// a resume, a folder change and the tools going off.
@@ -692,6 +702,7 @@ impl ChatState {
     pub fn new(origin_cwd: Option<PathBuf>) -> Self {
         Self {
             origin_cwd,
+            unresolved: false,
             entries: Vec::new(),
             collapsed: std::collections::HashMap::new(),
             collapse_tail: Vec::new(),
@@ -759,6 +770,8 @@ impl ChatState {
             block_why: BlockWhy::Marker,
             github_unmarked: false,
             github_granted: false,
+            loadout: None,
+            context: None,
             tool_grants: Vec::new(),
             drive_grant: None,
             issue_draft: None,
@@ -1449,6 +1462,23 @@ impl ChatState {
         self.github_granted = granted;
     }
 
+    pub fn loadout(&self) -> Option<&LoadoutRef> {
+        self.loadout.as_ref()
+    }
+
+    pub fn set_loadout(&mut self, loadout: Option<LoadoutRef>) {
+        self.loadout = loadout;
+    }
+
+    /// What became of the loadout's context files; `None` while they are read.
+    pub fn context(&self) -> Option<&ContextReport> {
+        self.context.as_ref()
+    }
+
+    pub fn set_context(&mut self, report: ContextReport) {
+        self.context = Some(report);
+    }
+
     /// Whether the user turned `toggle` on for this chat with `/write` or
     /// `/exec`.
     pub fn tool_granted(&self, toggle: crate::core::ai::config::ToolToggle) -> bool {
@@ -1874,6 +1904,23 @@ impl ChatState {
         transcript - taken
     }
 
+    /// Replaces the pane's raw cwd with the folder the probe resolved (symlinks
+    /// and `..` followed): what a rule is matched against. No line, no event.
+    pub fn adopt_resolved(&mut self, path: PathBuf) {
+        self.origin_cwd = Some(path);
+        self.unresolved = false;
+    }
+
+    /// The probe of the folder failed: nothing resolved it.
+    pub fn mark_unresolved(&mut self) {
+        self.unresolved = true;
+    }
+
+    /// Whether the chat's folder could not be resolved.
+    pub fn unresolved(&self) -> bool {
+        self.unresolved
+    }
+
     /// The cwd of the pane the chat was opened from.
     pub fn origin_cwd(&self) -> Option<&Path> {
         self.origin_cwd.as_deref()
@@ -2263,7 +2310,8 @@ impl ChatState {
         SendOutcome::Sent {
             turn: self.turn,
             request: Box::new(ChatRequest {
-                local_only: false,
+                local_only: None,
+                connectors: None,
                 drive_grant: None,
                 cache: Default::default(),
                 families: crate::core::ai::tools::registry::FamilySet::LEGACY,

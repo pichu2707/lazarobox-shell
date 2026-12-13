@@ -5,3 +5,4 @@
 # Local agent settings and an alternate cargo target dir
 /.claude/
 /target-mcw/
+.lzr/

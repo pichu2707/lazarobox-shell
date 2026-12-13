@@ -4,6 +4,7 @@
 //! user's command and nothing else.
 
 use super::github::{R_FOLDER, R_LIST_OPEN, R_NO_TOOLS, R_TOOLS_OFF};
+use super::loadout::R_LOADOUT;
 use super::*;
 use crate::core::ai::{
     chat::approval::{
@@ -61,12 +62,17 @@ impl App {
     /// orchestrated turn lets its workers have and of the tools a plain turn
     /// offers.
     pub(super) fn orch_ceiling(&self, id: PaneId) -> FamilySet {
+        self.narrow(id, self.menu_families(id))
+    }
+
+    /// The families the menu and the grants of chat `id` allow, before any
+    /// loadout narrows them.
+    pub(super) fn menu_families(&self, id: PaneId) -> FamilySet {
         let saved = self.ai.families();
         if !self.ai.tools_enabled() {
             return saved;
         }
-        GRANTS
-            .into_iter()
+        (GRANTS.into_iter())
             .filter(|&toggle| self.tool_granted(id, toggle))
             .fold(saved, |set, toggle| set.with(toggle.family()))
     }
@@ -156,6 +162,8 @@ impl App {
     fn grant_blocker(&self, id: PaneId, toggle: ToolToggle) -> Option<String> {
         if !self.ai.tools_enabled() {
             Some(R_TOOLS_OFF.to_owned())
+        } else if self.loadout_leaves_out(id, toggle.family()) {
+            Some(R_LOADOUT.to_owned())
         } else if !self.offers_tools(id) {
             Some(R_NO_TOOLS.to_owned())
         } else if self.ai.toggle(toggle) || self.tool_granted(id, toggle) {

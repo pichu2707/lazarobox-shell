@@ -28,8 +28,7 @@ use serde_json::Value;
 
 use super::engine::{ChatError, Finish, StreamEvent};
 use super::stream::{
-    CLI_LINE_CAP, Lines, StreamDecoder, TooLong, emit, error_message, finish_with, malformed,
-    too_long,
+    CLI_LINE_CAP, JsonlDecoder, Lines, StreamDecoder, error_message, finish_with, json_object,
 };
 use super::usage::{TurnUsage, count, model_id, net_input};
 use crate::core::ai::tools::wiring::GEMINI_TOOL_PREFIX;
@@ -71,13 +70,9 @@ impl GeminiDecoder {
 
     /// Events of one line.
     fn line(&self, line: &[u8]) -> Vec<StreamEvent> {
-        // Only a line that starts like a JSON object is an event. Anything
-        // else (a warning a wrapper or runtime prints on stdout) is noise.
-        if line.trim_ascii_start().first() != Some(&b'{') {
-            return vec![];
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) else {
-            return vec![malformed()];
+        let value = match json_object(line) {
+            Ok(value) => value,
+            Err(events) => return events,
         };
         match value["type"].as_str() {
             Some("message") => Self::message(&value),
@@ -117,18 +112,6 @@ impl GeminiDecoder {
         // A failed request that used nothing is not a record.
         let spent = usage.filter(|u| !u.idle()).map(StreamEvent::usage);
         spent.into_iter().chain([error]).collect()
-    }
-
-    fn lines_events(&mut self, lines: Vec<Result<Vec<u8>, TooLong>>) -> Vec<StreamEvent> {
-        let mut out = Vec::new();
-        for line in lines {
-            if self.ended {
-                break;
-            }
-            let events = line.map_or_else(|TooLong| vec![too_long()], |l| self.line(&l));
-            emit(&mut self.ended, &mut out, events);
-        }
-        out
     }
 }
 
@@ -184,6 +167,16 @@ fn unwrap_api_error(text: &str) -> String {
     }
 }
 
+impl JsonlDecoder for GeminiDecoder {
+    fn state(&mut self) -> (&mut Lines, &mut bool) {
+        (&mut self.lines, &mut self.ended)
+    }
+
+    fn decode_line(&mut self, line: &[u8]) -> Vec<StreamEvent> {
+        self.line(line)
+    }
+}
+
 impl Default for GeminiDecoder {
     fn default() -> Self {
         Self::new()
@@ -192,19 +185,11 @@ impl Default for GeminiDecoder {
 
 impl StreamDecoder for GeminiDecoder {
     fn feed(&mut self, bytes: &[u8]) -> Vec<StreamEvent> {
-        if self.ended {
-            return Vec::new();
-        }
-        let lines = self.lines.feed(bytes);
-        self.lines_events(lines)
+        self.feed_lines(bytes)
     }
 
     fn finish(&mut self) -> Vec<StreamEvent> {
-        let mut out = Vec::new();
-        if !self.ended {
-            let rest = self.lines.rest();
-            out = self.lines_events(vec![rest]);
-        }
+        let out = self.finish_lines();
         finish_with(&mut self.ended, out)
     }
 }

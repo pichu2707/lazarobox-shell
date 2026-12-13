@@ -574,3 +574,21 @@ fn an_open_tcp_bind_or_toolchain_rlimits_are_refused_by_the_renderer() {
     spec.rlimits = Rlimits::None;
     assert!(render(&spec).is_ok());
 }
+
+#[test]
+fn a_spec_that_asks_for_a_private_proc_is_refused_not_ignored() {
+    let spec = JailSpec {
+        private_proc: true,
+        ..JailSpec::default()
+    };
+    assert_eq!(render(&spec), Err(SbplError::Rwx));
+}
+
+#[test]
+fn an_ephemeral_bind_is_refused_by_the_renderer() {
+    let spec = JailSpec {
+        net_bind: NetBind::Ephemeral,
+        ..JailSpec::default()
+    };
+    assert_eq!(render(&spec), Err(SbplError::Rwx));
+}

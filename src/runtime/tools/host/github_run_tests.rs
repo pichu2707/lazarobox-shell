@@ -1255,3 +1255,262 @@ async fn a_github_call_asked_before_local_only_came_on_is_refused_at_the_send() 
     let (status, _) = result.expect("a visible result");
     assert_ne!(status, ToolStatus::Ok);
 }
+
+// --- projects, slice 1 ---
+
+const PROJECTS: &str = "cat \"$FIX/project-list.json\"";
+
+fn projects(owner: Option<&str>) -> Call {
+    Call::Github(GhCall::ProjectList {
+        owner: owner.map(|o| crate::core::ai::tools::github::Owner::new(o).unwrap()),
+    })
+}
+
+#[tokio::test]
+async fn a_project_list_runs_the_fixed_argv_pins_the_host_and_skips_the_fork_probe() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let (out, _) = one(&rig, projects(Some("acme"))).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(
+        out.text.contains("GitHub projects of acme, 2 shown:"),
+        "{}",
+        out.text
+    );
+    let calls = fs::read_to_string(rig.dir.join("calls")).unwrap();
+    assert_eq!(
+        calls.trim(),
+        "project list --owner acme --format json --limit 31"
+    );
+    let env = fs::read_to_string(rig.dir.join("env")).unwrap();
+    assert!(env.lines().any(|l| l == "GH_HOST=github.com"), "{env}");
+}
+
+#[tokio::test]
+async fn a_project_list_without_an_owner_reads_the_origin_owner() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let (out, _) = one(&rig, projects(None)).await;
+    assert!(!out.is_error, "{out:?}");
+    let calls = fs::read_to_string(rig.dir.join("calls")).unwrap();
+    assert!(calls.starts_with("project list --owner o "), "{calls}");
+}
+
+#[tokio::test]
+async fn a_cloud_engine_asks_once_per_owner_for_a_project_list() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Cloud, approver.clone());
+    for _ in 0..2 {
+        assert!(!dispatch.call(projects(Some("acme"))).await.is_error);
+    }
+    assert!(!dispatch.call(projects(Some("other"))).await.is_error);
+    let seen = approver.seen.lock().unwrap().clone();
+    let owners: Vec<&str> = seen
+        .iter()
+        .map(|(ask, _)| match ask {
+            ApprovalAsk::GithubRead { repo, .. } => repo.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            "acme (not this repo's owner)",
+            "other (not this repo's owner)"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_declined_owner_is_not_asked_again_and_other_owners_still_are() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Cloud, approver.clone());
+    assert!(dispatch.call(projects(Some("acme"))).await.is_error);
+    assert!(dispatch.call(projects(Some("acme"))).await.is_error);
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+    assert!(!fs::exists(rig.dir.join("calls")).unwrap());
+}
+
+// --- projects: foreign owners always ask ---
+
+#[tokio::test]
+async fn a_local_engine_asks_for_a_foreign_owner_and_not_for_the_origin_owner() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!dispatch.call(projects(None)).await.is_error);
+    assert!(!dispatch.call(projects(Some("o"))).await.is_error);
+    assert!(approver.seen.lock().unwrap().is_empty());
+    for _ in 0..2 {
+        assert!(!dispatch.call(projects(Some("acme"))).await.is_error);
+    }
+    let seen = approver.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        matches!(&seen[0], (ApprovalAsk::GithubRead { repo, ollama_cloud: false, .. }, _) if repo == "acme (not this repo's owner)"),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_foreign_owner_ends_every_foreign_ask_of_the_turn() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(dispatch.call(projects(Some("acme"))).await.is_error);
+    let other = dispatch.call(projects(Some("other"))).await;
+    assert!(other.is_error);
+    assert!(
+        other.text.ends_with(super::github::DECLINED),
+        "{}",
+        other.text
+    );
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+    // The origin owner is not a foreign one.
+    assert!(!dispatch.call(projects(None)).await.is_error);
+}
+
+#[tokio::test]
+async fn foreign_owner_asks_are_capped_per_turn_with_a_visible_reason() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    for owner in ["a1", "a2", "a3"] {
+        assert!(!dispatch.call(projects(Some(owner))).await.is_error);
+    }
+    let fourth = dispatch.call(projects(Some("a4"))).await;
+    assert!(fourth.is_error);
+    assert_eq!(fourth.text, "too many project owners asked this turn");
+    assert_eq!(approver.seen.lock().unwrap().len(), 3);
+    // An owner already accepted still reads, and the next turn starts over.
+    assert!(!dispatch.call(projects(Some("a1"))).await.is_error);
+    let (next, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(!next.call(projects(Some("a4"))).await.is_error);
+}
+
+#[tokio::test]
+async fn a_project_list_without_origin_is_refused_with_a_visible_reason() {
+    let rig = rig(None, PROJECTS);
+    let (out, _) = one(&rig, projects(Some("acme"))).await;
+    assert!(out.is_error);
+    assert_eq!(out.text, "this folder has no origin remote");
+    assert!(!fs::exists(rig.dir.join("calls")).unwrap());
+}
+
+#[tokio::test]
+async fn a_project_list_names_the_read_project_scope_when_it_is_missing() {
+    let script = "echo 'Your token has not been granted the required scopes to execute this query. Run: gh auth refresh -s read:project' >&2; exit 1";
+    let rig = rig(Some(ORIGIN), script);
+    let (out, _) = one(&rig, projects(None)).await;
+    assert!(out.is_error);
+    assert_eq!(
+        out.text,
+        "gh's token lacks the read:project scope: run gh auth refresh -s read:project in a shell pane and try again"
+    );
+}
+
+#[tokio::test]
+async fn gh_host_is_pinned_once_for_projects_and_never_for_issues_and_prs() {
+    let proj = rig(Some(ORIGIN), PROJECTS);
+    one(&proj, projects(None)).await;
+    let env = fs::read_to_string(proj.dir.join("env")).unwrap();
+    assert_eq!(env.lines().filter(|l| l.starts_with("GH_HOST=")).count(), 1);
+    for call in [
+        list(),
+        view(3, false),
+        Call::Github(GhCall::PrView { number: 3 }),
+    ] {
+        let issues = rig(Some(ORIGIN), LIST);
+        one(&issues, call).await;
+        let env = fs::read_to_string(issues.dir.join("env")).unwrap();
+        assert!(!env.lines().any(|l| l.starts_with("GH_HOST=")), "{env}");
+    }
+}
+
+// --- projects: case and parallel calls ---
+
+#[tokio::test]
+async fn owner_case_does_not_make_a_foreign_owner_or_a_second_one() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Sent);
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    // Origin's owner is `o`, in any case.
+    assert!(!dispatch.call(projects(Some("O"))).await.is_error);
+    assert!(approver.seen.lock().unwrap().is_empty());
+    // One foreign owner in three cases asks once and counts once.
+    for owner in ["Foo", "FOO", "foo"] {
+        assert!(!dispatch.call(projects(Some(owner))).await.is_error);
+    }
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+    for owner in ["b", "c", "d"] {
+        let out = dispatch.call(projects(Some(owner))).await;
+        assert_eq!(out.is_error, owner == "d", "{owner}: {}", out.text);
+    }
+}
+
+#[tokio::test]
+async fn a_declined_owner_stays_declined_in_any_case() {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = watch(&rig, Decision::Denied("no"));
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    assert!(dispatch.call(projects(Some("Acme"))).await.is_error);
+    assert!(dispatch.call(projects(Some("ACME"))).await.is_error);
+    assert_eq!(approver.seen.lock().unwrap().len(), 1);
+}
+
+/// Answers each ask after a pause: the first with `first`, the rest with `Sent`.
+struct Slow {
+    asked: std::sync::atomic::AtomicUsize,
+    first: Decision,
+}
+
+impl Approver for Slow {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        let nth = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = if nth == 0 { self.first } else { Decision::Sent };
+        let pause = if nth == 0 { 100 } else { 250 };
+        async move {
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            answer.into()
+        }
+        .boxed()
+    }
+}
+
+async fn four_owners_at_once(first: Decision) -> (Vec<Outcome>, usize, Rig) {
+    let rig = rig(Some(ORIGIN), PROJECTS);
+    let approver = Arc::new(Slow {
+        asked: Default::default(),
+        first,
+    });
+    let (dispatch, _rx) = rig.turn(Locality::Local, approver.clone());
+    let outs = futures::future::join_all(
+        ["a1", "a2", "a3", "a4"].map(|o| dispatch.call(projects(Some(o)))),
+    )
+    .await;
+    let asked = approver.asked.load(std::sync::atomic::Ordering::SeqCst);
+    (outs, asked, rig)
+}
+
+#[tokio::test]
+async fn a_parallel_batch_of_four_foreign_owners_asks_three_at_most() {
+    let (outs, asked, _rig) = four_owners_at_once(Decision::Sent).await;
+    assert_eq!(asked, 3);
+    assert_eq!(outs.iter().filter(|o| !o.is_error).count(), 3);
+    let refused = outs.iter().find(|o| o.is_error).unwrap();
+    assert!(
+        refused
+            .text
+            .contains("too many project owners asked this turn"),
+        "{}",
+        refused.text
+    );
+}
+
+#[tokio::test]
+async fn a_decline_stops_the_parallel_asks_already_open() {
+    let (outs, asked, rig) = four_owners_at_once(Decision::Denied("no")).await;
+    assert!(asked <= 3);
+    assert!(outs.iter().all(|o| o.is_error), "{outs:?}");
+    assert!(!fs::exists(rig.dir.join("calls")).unwrap(), "gh ran");
+}

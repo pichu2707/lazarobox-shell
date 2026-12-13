@@ -7,7 +7,7 @@ use crate::core::ai::chat::{
     SendOutcome,
     adapters::tools_reserve_tokens,
     composer::COMPOSER_CAP,
-    engine::{Availability, Tools, availability, tools_for},
+    engine::{Availability, Tools, availability_under, tools_for},
     folder::{Command, Purpose, parse_command},
     guidance::guidance,
     memory::MemBadge,
@@ -251,7 +251,8 @@ impl App {
 
     /// How full the focused chat's context was at its last send, in percent.
     pub fn status_context(&self) -> Option<u8> {
-        let Availability::Ready { engine, model } = self.chat_availability().adopted() else {
+        let focus = self.tab().focus;
+        let Availability::Ready { engine, model } = self.chat_availability(focus).adopted() else {
             return None;
         };
         self.focused_state()
@@ -527,8 +528,14 @@ impl App {
     }
 
     /// The engine the `chat` task resolves to right now.
-    pub(super) fn chat_availability(&self) -> Availability {
-        availability(&self.ai, self.engines.as_ref(), self.jail)
+    pub(super) fn chat_availability(&self, id: PaneId) -> Availability {
+        availability_under(
+            Task::Chat,
+            &self.ai,
+            &self.run_rule(id),
+            self.engines.as_ref(),
+            self.jail,
+        )
     }
 
     /// What a chat pane shows instead of a ready composer, when the engine
@@ -649,6 +656,16 @@ impl App {
             }
             return Vec::new();
         }
+        // A live run's hint covers the engine guidance on screen: a refusal by
+        // local only says so in the transcript, the composer keeps its text.
+        if chat.orch_run().is_some()
+            && let Availability::LocalOnly { .. } = &availability
+            && let Some(line) = guidance(&availability)
+        {
+            chat.push_system_once(&line);
+            self.dirty = true;
+            return Vec::new();
+        }
         self.send_text(id, &text, &availability)
     }
 
@@ -703,6 +720,15 @@ impl App {
         // An orchestrator turn that could not offer its tools does not go;
         // the pane shows why.
         if self.orch_refusal(id).is_some() {
+            return Vec::new();
+        }
+        // A named loadout that is gone: the turn does not go, and the pane
+        // says why.
+        if let Some(line) = self.loadout_refusal(id) {
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+                chat.push_system_line(line);
+            }
+            self.dirty = true;
             return Vec::new();
         }
         // Memory off means no engram text leaves, whatever the chat holds.

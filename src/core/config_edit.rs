@@ -1645,6 +1645,18 @@ other = 1
         assert!(out.contains("local_only = true"), "{out:?}");
     }
 
+    // Spec (project-engine-policy, entries): the menu never writes
+    // `ai.projects`; a save keeps every entry byte for byte.
+    #[test]
+    fn a_save_keeps_every_project_entry_byte_for_byte() {
+        let projects = "[[ai.projects]]\nroot = \"~/acme\" # mine\nlocal_only = true\n\n\
+            [[ai.projects]]\nroot = \"relative\"\nlocal_only = \"yes\"\n";
+        let existing = format!("[ai]\nlocal_only = false\n\n{projects}");
+        let out = apply_edit(Some(&existing), &local_only("true")).unwrap();
+        assert!(out.contains(projects), "{out:?}");
+        assert!(out.contains("local_only = true"), "{out:?}");
+    }
+
     // Spec (config-persistence): a save never writes a level. An entry with
     // an `approval` line, valid or not, stays byte-identical.
     #[test]

@@ -71,3 +71,62 @@ fn a_narrow_line_never_panics_and_never_cuts_the_prefix() {
         }
     }
 }
+
+fn draw_project(right: &'static str, global: bool, width: u16) -> String {
+    let theme: &'static LazaroboxTheme = Box::leak(Box::new(LazaroboxTheme::default()));
+    let line = StatusLine::input(theme, InputMode::Terminal, "/srv/app", right)
+        .chat(true)
+        .local_only(global)
+        .project_local_only(true)
+        .usage(Some("today: 1234 tok"))
+        .memory(Some(MemBadge::Ready));
+    let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+    terminal
+        .draw(|frame| frame.render_widget(line, frame.area()))
+        .unwrap();
+    let buf = terminal.backend().buffer().clone();
+    (0..width).map(|x| buf[(x, 0)].symbol()).collect()
+}
+
+// Spec (statusline, Local-only segment, project rule): the prefix says
+// `(project)` and the global text wins when both apply.
+#[test]
+fn a_project_rule_starts_the_right_side_with_its_own_prefix() {
+    let shown = draw_project(ENGINE, false, 120);
+    assert!(
+        shown.contains("local only (project) · ollama › llama3:8b"),
+        "{shown}"
+    );
+    insta::assert_snapshot!("project_chat_pane", shown);
+    let both = draw_project(ENGINE, true, 120);
+    assert!(both.contains("local only · ollama"), "{both}");
+    assert!(!both.contains("(project)"), "{both}");
+}
+
+#[test]
+fn a_narrow_project_line_never_cuts_the_prefix() {
+    for width in 0..=120 {
+        let shown = draw_project(ENGINE, false, width);
+        if let Some(at) = shown.find("local only") {
+            let rest = &shown[at + "local only".len()..];
+            assert!(
+                rest.trim().is_empty()
+                    || rest.starts_with(&format!(" (project) · {ENGINE}"))
+                    || rest.trim() == "(project)",
+                "{width}: {shown}"
+            );
+        } else {
+            assert!(!shown.contains(ENGINE), "{width}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn a_project_rule_that_is_off_adds_nothing() {
+    for width in [0, 10, 40, 80, 120] {
+        assert_eq!(
+            draw(ENGINE, None, true, width),
+            draw(ENGINE, Some(false), true, width)
+        );
+    }
+}

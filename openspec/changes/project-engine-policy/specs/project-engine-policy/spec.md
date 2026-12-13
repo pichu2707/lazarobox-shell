@@ -63,7 +63,7 @@ The chat's rule MUST be computed when the chat's folder is set (open, `/cd` conf
 - THEN after the first change the transcript has `local only in this project (ai.projects root /w/acme)`, the first send is refused naming the entry, and the second runs on claude
 
 ### Requirement: Menu task-row mark [P2]
-While the menu is open over a focused chat whose rule requires local because of a project source only, a task row whose effective engine that chat would refuse MUST end with the mark ` · off in this project`, like the other marks a row may carry; the row stays selectable and the assignment is unchanged. When the global switch is on, the mark of local-only-mode (` · off: local only`) is shown instead. The pickers are not filtered by a project rule: the menu edits the global assignments, used by chats in every folder.
+While the menu is open over a focused chat whose rule requires local because of a project source only, a task row whose effective engine that chat would refuse MUST end with the mark ` · off in this project`, like the other marks a row may carry; the row stays selectable and the assignment is unchanged. When the global switch is on, the mark of local-only-mode (` · off: local only`) is shown instead. The mark applies to task rows whose effective engine is a cloud CLI only; the `Set all tasks` row never carries it. The mark follows the chat that is focused now: while the menu is open it updates with a focus move, a pane exit and a `/cd`. The pickers are not filtered by a project rule: the menu edits the global assignments, used by chats in every folder.
 
 #### Scenario: Mark for a marked chat [auto]
 - GIVEN local-only mode off, a focused chat in a marked project and `general` `claude` / `sonnet`
@@ -93,6 +93,11 @@ The repository file is `.lzr/policy.toml` (Q1, recommended a). It MUST be looked
 - WHEN a chat in `/w/acme` sends on `claude`
 - THEN it is refused naming the entry
 
+#### Scenario: Linked worktree takes the main repository's file [auto]
+- GIVEN a linked git worktree `/w/acme-task-3-x` of `/w/acme`, no file in the worktree, and `/w/acme/.lzr/policy.toml` with `local_only = true`
+- WHEN a chat in `/w/acme-task-3-x/src` sends on `claude`
+- THEN it is refused naming `/w/acme/.lzr/policy.toml`; a file in the worktree itself, being nearer, is the one named
+
 #### Scenario: Unknown key fails closed [auto]
 - GIVEN `/w/acme/.lzr/policy.toml` with `[ai]\nengines = ["ollama"]`
 - WHEN a chat opens in `/w/acme` and sends on `claude`
@@ -104,7 +109,7 @@ The repository file is `.lzr/policy.toml` (Q1, recommended a). It MUST be looked
 - THEN nothing blocks, the line names `not a regular file` and the chat is local only
 
 ### Requirement: Orchestrator runs [P4]
-A run started from a chat MUST keep the chat's rule at the run start, computed for its origin folder. Every later spawn, retry and relaunch of that run MUST use a rule that requires local when the rule at start, the global switch now, or the chat's current rule requires it: a run never becomes less strict while it lives. When the chat's folder changes during a run to a folder whose rule requires local and the run's rule did not, every running worker on an engine that is now refused MUST be cancelled with the reason `stopped: this project is local only`, through the cancel path of local-only-mode; workers on local engines go on.
+A run started from a chat MUST keep the chat's rule at the run start, computed for its origin folder. Every later spawn, retry and relaunch of that run MUST use a rule that requires local when the rule at start, the global switch now, or the chat's current rule requires it: a run never becomes less strict while it lives. When the chat's folder changes during a run to a folder whose rule requires local and the run's rule did not, every running worker on an engine that is now refused MUST be cancelled with the reason `stopped: this project is local only`, through the cancel path of local-only-mode; workers on local engines go on. A worker so stopped MUST say so in the transcript, `worker N: stopped: this project is local only`; when that leaves the run with no worker and its coordinator turn is over, the run MUST end with the line `run ended: the project's local only rule stopped its last worker`. While a run is live, the coordinator turns of its chat (a new message, a continuation) and the side runs that send the conversation (compaction, digest, the summary draft) MUST use the same rule as its spawns: the stricter of the rule at start and the chat's current one, because worker results derive from the project's data; a coordinator on a refused engine MUST NOT be sent to, and the refusal MUST be written in the transcript with the project guidance. With no live run the coordinator follows the chat's own rule, and the start rule is forgotten when the run ends.
 
 #### Scenario: Move into a marked project mid-run [auto]
 - GIVEN a run in `/w/oss` with a running `codex` worker and a running `ollama` worker, and an entry for `/w/acme`
@@ -116,6 +121,13 @@ A run started from a chat MUST keep the chat's rule at the run start, computed f
 - WHEN the chat moves to `/w/oss` and the coordinator spawns a `code` worker on `codex`
 - THEN the worker is refused with the project guidance naming the entry for `/w/acme`
 
+#### Scenario: Coordinator turn after moving out [auto]
+- GIVEN a run whose chat moved into a marked `/w/acme` and back to `/w/oss`, with a coordinator on `claude`
+- WHEN the user sends the next message
+- THEN nothing is sent, the transcript says `claude: cloud engine, not used in this project (local only by ai.projects root /w/acme): pick a local engine in the menu (Ctrl+Space m)` and the composer keeps the text
+- AND compaction, the digest and the summary draft on a cloud engine are refused too (the summary draft says so in its notice)
+- AND once the run has ended, the same message in `/w/oss` is sent
+
 ### Requirement: Resumed conversations [P4]
 Nothing about the rule MUST be stored with a conversation, a run or a usage row. A resumed conversation MUST get the rule of the folder it resumes in, read fresh; its stored messages, whichever engine answered them, are kept unchanged.
 
@@ -125,7 +137,7 @@ Nothing about the rule MUST be stored with a conversation, a run or a usage row.
 - THEN the chat folder is `/w/acme`, the send on `claude` is refused naming the entry, and the stored rows are unchanged
 
 ### Requirement: Per-chat model calls follow the chat's rule [P5]
-The GitHub read tools and the user MCP servers that local-only-mode turns off while the mode is on MUST also be off for a chat whose rule requires local because of a project source: the GitHub family is not offered and `/github` answers `GitHub tools are off in this project (local only by {source})`; only MCP servers with `local = true` start, and the notice of local-only-mode ends with `(local only by {source})`. App-wide calls (update checks, CLI model listings) MUST follow only the global switch.
+The GitHub read tools and the user MCP servers that local-only-mode turns off while the mode is on MUST also be off for a chat whose rule requires local because of a project source: the GitHub family is not offered and `/github` answers `GitHub tools are off in this project (local only by {source})`; only MCP servers with `local = true` start, and the notice of local-only-mode becomes `{name}: MCP server not started: local only in this project, set local = true on its entry if it never calls out (local only by {source})`. The global switch keeps its own texts and wins when both apply. App-wide calls (update checks, CLI model listings) MUST follow only the global switch.
 
 #### Scenario: GitHub in a marked project [auto]
 - GIVEN `[ai.tools] github = true`, a chat on `ollama` in a marked project and another in an unmarked folder

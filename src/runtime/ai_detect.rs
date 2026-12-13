@@ -606,6 +606,7 @@ async fn listing_of(env: &CliEnv, cli: Cli, limit: Duration, cap: usize) -> List
         Cli::Claude => super::chat::run_claude_listing(env, limit, cap).await,
         Cli::Codex => super::chat::run_listing(env, limit, cap).await,
         Cli::Gemini => Err("gemini has no model listing".to_owned()),
+        Cli::Opencode => Err("opencode has no model listing yet".to_owned()),
     }
 }
 
@@ -706,11 +707,12 @@ pub type Target = Engine;
 
 /// Probes every target concurrently and classifies the facts. `path` is the
 /// PATH value, read once by the caller.
+#[cfg(test)]
 pub async fn detect_with(targets: &[Target], path: &OsStr) -> Detection {
     detect_in(targets, path, None).await
 }
 
-/// Like [`detect_with`]; with a `lister`, the codex and claude model lists
+/// Like `detect_with`; with a `lister`, the codex and claude model lists
 /// are read through the jail its env describes (its `path` is replaced by `path`), reusing the
 /// cache unless the lister forces a fresh read.
 pub async fn detect_in(targets: &[Target], path: &OsStr, lister: Option<Lister<'_>>) -> Detection {
@@ -863,6 +865,7 @@ fn jail_note_of(id: &str, env: &CliEnv, file: &Path) -> Option<super::chat::Jail
         "claude" => Cli::Claude,
         "codex" => Cli::Codex,
         "gemini" => Cli::Gemini,
+        "opencode" => Cli::Opencode,
         _ => return None,
     };
     super::chat::jail_note(env, cli, file)
@@ -1705,7 +1708,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_kernel_without_the_abi_is_noted_on_every_jailed_cli_but_not_opencode() {
+    async fn a_kernel_without_the_abi_is_noted_on_every_jailed_cli() {
         let lab = lab();
         fake_jailed_clis(&lab);
         let mut env = env_of(&lab, false);
@@ -1716,8 +1719,8 @@ mod tests {
             [
                 ("claude", claude_note(note.clone())),
                 ("codex", note.clone()),
-                ("gemini", note),
-                ("opencode", None)
+                ("gemini", note.clone()),
+                ("opencode", note)
             ]
         );
     }

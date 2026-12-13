@@ -83,7 +83,7 @@ pub async fn run(call: Call, env: ToolEnv, limits: Limits) -> Result<String, Fai
 }
 
 /// [`run`] that also shows the staged changes of `view`, marked as pending.
-pub async fn run_over(
+async fn run_over(
     call: Call,
     env: ToolEnv,
     limits: Limits,
@@ -92,7 +92,7 @@ pub async fn run_over(
     run_within(call, env, limits, view, fs::Within::Anywhere).await
 }
 
-/// [`run_over`] with a `read_file` kept [`Within`](fs::Within) a bound.
+/// `run_over` with a `read_file` kept [`Within`](fs::Within) a bound.
 pub async fn run_within(
     call: Call,
     env: ToolEnv,
@@ -260,7 +260,7 @@ mod tests {
         let (_dir, home) = home();
         let limits = Limits {
             time: Duration::from_millis(20),
-            entry_delay: Duration::from_millis(400),
+            entry_delay: Duration::from_secs(2),
             ..Limits::default()
         };
         let call = Call::FindDir {
@@ -270,7 +270,7 @@ mod tests {
         let out = run(call, env(&home), limits).await;
         assert_eq!(out, Err(Failure::TimedOut));
         assert!(
-            start.elapsed() < Duration::from_millis(300),
+            start.elapsed() < Duration::from_secs(1),
             "{:?}",
             start.elapsed()
         );

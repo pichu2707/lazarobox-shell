@@ -28,15 +28,7 @@ impl App {
             Some(_) => None,
         };
         let probes: Vec<Probe> = (board.store().iter().flat_map(|s| &s.tasks))
-            .filter_map(|t| {
-                let start = t.extra.get("start").and_then(Value::as_str);
-                Some(Probe {
-                    id: t.id,
-                    branch: t.branch.clone()?,
-                    base: t.base.clone(),
-                    start: start.map(str::to_owned),
-                })
-            })
+            .filter_map(probe_of)
             .collect();
         let refusal = refusal.or((probes.is_empty() && manual).then_some(NO_BRANCH));
         if refusal.is_some() || probes.is_empty() {
@@ -81,7 +73,7 @@ impl App {
             })
             .collect();
         let unread = found.iter().filter(|(_, f)| *f == Found::Unread).count();
-        let line = summary(&verdicts, unread, manual);
+        let line = summary(&verdicts, unread, manual, merge::elsewhere_line(found));
         let changes: Vec<_> = verdicts.into_iter().filter(|(_, v)| v.changes()).collect();
         for (id, _) in changes
             .iter()
@@ -92,6 +84,9 @@ impl App {
         let effects = if changes.is_empty() {
             Vec::new()
         } else {
+            if let Some(board) = self.tasks.as_mut() {
+                board.merge_line.clone_from(&line);
+            }
             self.save_with(move |store, now| {
                 for (id, verdict) in &changes {
                     if let Some(task) = store.tasks.iter_mut().find(|t| t.id == *id) {
@@ -107,9 +102,25 @@ impl App {
     }
 }
 
+/// The branch of `task` the git thread is asked about, with where it started.
+pub(super) fn probe_of(task: &Task) -> Option<Probe> {
+    let start = task.extra.get("start").and_then(Value::as_str);
+    Some(Probe {
+        id: task.id,
+        branch: task.branch.clone()?,
+        base: task.base.clone(),
+        start: start.map(str::to_owned),
+    })
+}
+
 /// What the check says, without a title: ids and states only. Quiet when
 /// nothing moved and the user did not ask.
-fn summary(verdicts: &[(TaskId, Verdict)], unread: usize, manual: bool) -> Option<String> {
+fn summary(
+    verdicts: &[(TaskId, Verdict)],
+    unread: usize,
+    manual: bool,
+    elsewhere: Option<String>,
+) -> Option<String> {
     let moved: Vec<String> = (verdicts.iter())
         .filter_map(|(id, v)| Some(format!("#{} to {}", id.0, v.state?.label())))
         .collect();
@@ -125,6 +136,8 @@ fn summary(verdicts: &[(TaskId, Verdict)], unread: usize, manual: bool) -> Optio
         let ids = closed.join(", ");
         parts.push(format!("the PR of {ids} was closed without merging"));
     }
+    // A merge into another branch is always told, with the base it was read against.
+    parts.extend(elsewhere);
     if parts.is_empty() && !manual {
         return None;
     }

@@ -91,6 +91,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
                     .quiet_guidance(app.guidance_is_hint(id))
                     .approval(approval.as_ref())
                     .orchestrating(app.orchestrating(id))
+                    .local(app.chat_local(id))
                     .copy(marks);
                 // The composer owns the real cursor of a focused chat, and the
                 // COPY cursor on the transcript replaces it in chat COPY. MENU
@@ -163,6 +164,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
         StatusLine::input(theme, app.input(), path, &right)
             .chat(app.focused_is_chat())
             .local_only(app.ai().local_only())
+            .project_local_only(app.status_project_local_only())
             .usage(usage.as_deref())
             .memory(app.status_memory())
             .context(app.status_context())

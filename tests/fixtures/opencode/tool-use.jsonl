@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_A","messageID":"msg_A","type":"step-start"}}
+{"type":"tool_use","timestamp":2,"sessionID":"ses_AAAAAAAAAAAAAAAAAAAAAAAAAA","part":{"id":"prt_B","messageID":"msg_A","type":"tool","tool":"bash","state":{"status":"completed"}}}

@@ -3,6 +3,7 @@
 use serde_json::{Map, Value};
 
 use crate::core::ai::memory::kind::MemKind;
+use crate::core::ai::sanitize::drop_format;
 
 /// The most characters a note text keeps; the rest is cut.
 pub const TEXT_CAP: usize = 1000;
@@ -127,21 +128,9 @@ impl Origin {
 /// characters that reorder or hide text (bidi controls, zero-width marks, line
 /// and paragraph separators). Line breaks and tabs stay when `multiline`.
 fn strip_controls(text: &str, multiline: bool) -> String {
-    let hidden = |c: char| {
-        matches!(
-            c,
-            '\u{00AD}'
-                | '\u{061C}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
-    };
-    text.chars()
-        .filter(|c| !hidden(*c) && (!c.is_control() || (multiline && matches!(c, '\n' | '\t'))))
+    drop_format(text)
+        .chars()
+        .filter(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
         .collect()
 }
 
@@ -277,6 +266,17 @@ impl LocalNote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_controls_drops_the_shared_format_set_and_keeps_layout() {
+        let text = "a\u{e0041}\u{206a}\u{fff9}\u{ad}\u{200b}b\u{1b}c\nd\te";
+        assert_eq!(strip_controls(text, true), "abc\nd\te");
+        assert_eq!(strip_controls(text, false), "abcde");
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        assert_eq!(strip_controls(england, false), england);
+        let forged = "\u{1f3f4}\u{e0069}\u{e0067}\u{e007f}";
+        assert_eq!(strip_controls(forged, false), "\u{1f3f4}");
+    }
 
     fn note() -> LocalNote {
         let new = NewNote::new("decision", "frontend", "use Axum", Origin::User).unwrap();

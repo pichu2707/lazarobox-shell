@@ -157,6 +157,8 @@ fn concrete(path: &str) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict: Verdict::Concrete,
         drive: false,
+        main_repo: None,
+        policy: None,
     })
 }
 
@@ -274,6 +276,8 @@ fn a_typed_outside_folder_is_not_allowed() {
             path: "/usr".into(),
             verdict: Verdict::Outside,
             drive: false,
+            main_repo: None,
+            policy: None,
         }),
     );
     assert!(lines(&a).contains(&"/cd refused: not allowed".to_owned()));
@@ -347,6 +351,8 @@ fn a_broad_folder_typed_by_the_user_is_confirmed_with_a_note() {
             path: "/h".into(),
             verdict: Verdict::Home,
             drive: false,
+            main_repo: None,
+            policy: None,
         }),
     );
     let Some(ApprovalAsk::Folder { note, .. }) = pending_ask(&a) else {
@@ -636,6 +642,8 @@ fn probed_as(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         path: path.into(),
         verdict,
         drive: false,
+        main_repo: None,
+        policy: None,
     })
 }
 
@@ -1208,4 +1216,103 @@ fn a_resumed_chat_without_a_stored_folder_offers_no_current_row() {
     a.update(resumed_in(None));
     let picker = super::run_pane::chat(&a, id2()).folder_picker();
     assert_eq!(picker.map(|p| p.current()), Some(None));
+}
+
+fn with_policy(path: &str, policy: crate::core::ai::config::RepoPolicy) -> Result<Probed, Refusal> {
+    Ok(Probed {
+        policy: Some(policy),
+        ..probed_as(path, Verdict::Concrete).unwrap()
+    })
+}
+
+// Review W5: a resume to the folder the chat is in still reads the file, so one
+// added since the chat's last folder set applies, with its line once.
+#[test]
+fn a_resume_to_the_same_folder_applies_a_file_added_since() {
+    use crate::core::ai::config::RepoPolicy;
+    let mut a = resuming();
+    assert!(!a.chat_local(id2()));
+    a.update(resumed_in(Some("/w/a")));
+    let file = PathBuf::from("/w/a/.lzr/policy.toml");
+    resume_probed(
+        &mut a,
+        with_policy("/w/a", RepoPolicy::failed(file, "not valid TOML")),
+    );
+    assert!(a.chat_local(id2()));
+    let said = lines(&a)
+        .iter()
+        .filter(|l| l.ends_with("(this project is local only until this is fixed)"))
+        .count();
+    assert_eq!(said, 1, "{:?}", lines(&a));
+}
+
+// Review S8: a closed pane leaves no policy behind, nor staged folders no chat is in.
+#[test]
+fn dropping_the_folder_state_forgets_the_pane_policy_and_unused_previews() {
+    use crate::core::ai::config::RepoPolicy;
+    let mut a = resuming();
+    let local = |p: &str| RepoPolicy::local(PathBuf::from(p).join(".lzr/policy.toml"));
+    a.on_folder_probed(id2(), Purpose::Pick(0), with_policy("/w/a", local("/w/a")));
+    a.on_folder_probed(
+        id2(),
+        Purpose::Pick(0),
+        with_policy("/gone", local("/gone")),
+    );
+    a.commit_repo_policy(id2(), Path::new("/w/a"));
+    assert!(a.repo_policies.contains_key(&id2()));
+    a.drop_folder_state(id2());
+    assert!(!a.repo_policies.contains_key(&id2()));
+    assert!(!a.probed_policies.contains_key(Path::new("/gone")));
+    assert!(a.probed_policies.contains_key(Path::new("/w/a")));
+}
+
+// project-engine-policy, Resumed conversations: a conversation stored in a
+// marked folder, resumed from a pane in an unmarked one, is local only; the
+// stored rows are the ones that were stored.
+#[test]
+fn a_conversation_stored_in_a_marked_folder_resumes_local_only() {
+    use crate::core::ai::chat::engine::Availability;
+    let mut a = resuming();
+    let table: toml::Table = "[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n"
+        .parse()
+        .unwrap();
+    let parsed = crate::core::ai::config::read_with_port_env(&table, &mut Vec::new(), None);
+    a.ai.set_projects(parsed.projects().to_vec());
+    a.ai.set(
+        crate::core::ai::config::Task::Chat,
+        crate::core::ai::config::Assignment {
+            engine: Some("claude".into()),
+            model: Some("sonnet".into()),
+        },
+    );
+    assert!(!a.chat_rule(id2()).required(), "the pane's folder is /w/a");
+    a.update(resumed_in(Some("/w/acme/sub")));
+    let rows = super::run_pane::chat(&a, id2()).entries().len();
+    resume_probed(&mut a, probed_as("/w/acme/sub", Verdict::Concrete));
+    assert_eq!(folder_of(&a), Some(PathBuf::from("/w/acme/sub")));
+    assert!(a.chat_rule(id2()).required());
+    assert!(matches!(
+        a.chat_availability(id2()),
+        Availability::LocalOnly { .. }
+    ));
+    let stored = super::run_pane::chat(&a, id2())
+        .entries()
+        .iter()
+        .filter(|e| matches!(e, crate::core::ai::chat::Entry::Message(_)))
+        .count();
+    assert_eq!(stored, 4, "the stored messages are kept");
+    assert!(super::run_pane::chat(&a, id2()).entries().len() >= rows);
+}
+
+#[test]
+fn a_conversation_stored_in_an_unmarked_folder_resumes_as_before() {
+    let mut a = resuming();
+    let table: toml::Table = "[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n"
+        .parse()
+        .unwrap();
+    let parsed = crate::core::ai::config::read_with_port_env(&table, &mut Vec::new(), None);
+    a.ai.set_projects(parsed.projects().to_vec());
+    a.update(resumed_in(Some("/w/stored")));
+    resume_probed(&mut a, probed_as("/w/stored", Verdict::Concrete));
+    assert!(!a.chat_rule(id2()).required());
 }

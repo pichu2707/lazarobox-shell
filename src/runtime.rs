@@ -56,9 +56,11 @@ pub mod proc;
 pub mod prompts;
 #[cfg(test)]
 pub(crate) mod refused_port;
+pub mod repo_policy;
 mod run_check;
 pub mod secrets_write;
 pub mod star;
+pub mod task_context;
 pub mod task_git;
 #[cfg(test)]
 pub(crate) mod test_script;
@@ -437,7 +439,8 @@ pub async fn run(start_args: crate::core::start::StartArgs) -> io::Result<()> {
     app = app
         .with_update(announced)
         .with_install_env(Some(update::install_env(&cli_env.path)))
-        .with_cargo_check(|cargo| chat::trusted_cargo_path(cargo).is_some());
+        .with_cargo_check(|cargo| chat::trusted_cargo_path(cargo).is_some())
+        .with_active_servers(mcp::active::active_servers);
     let (run_tx, run_rx) = mpsc::channel(RUN_CHANNEL);
     let (folder_tx, folder_rx) = mpsc::channel(FOLDER_CHANNEL);
     let (store_tx, store_rx) = mpsc::channel(STORE_CHANNEL);
@@ -1102,6 +1105,15 @@ fn startup(
             (config, ai, moved.or(notice), workspace)
         }
         None => (Config::default(), AiConfig::default(), None, None),
+    };
+    // Each `[[ai.projects]]` root is resolved once: `~` against HOME and the
+    // real path of a symlinked root, so a chat in the real folder matches.
+    let mut ai = ai;
+    let unresolved = ai.resolve_projects(home, &|path| fs::canonicalize(path).ok());
+    let notice = match (notice, unresolved.is_empty()) {
+        (notice, true) => notice,
+        (None, false) => Some(format!("config: {}", unresolved.join("; "))),
+        (Some(first), false) => Some(format!("{first}; {}", unresolved.join("; "))),
     };
     let kind = |p: &Path| match fs::metadata(p) {
         Ok(meta) if meta.is_dir() => Kind::Dir,
@@ -2205,9 +2217,10 @@ impl Panes {
                     pane,
                     roster,
                     policy,
+                    project,
                 } => {
                     if let Some(chats) = self.chats.as_ref() {
-                        chats.local_only_on(pane, roster, *policy);
+                        chats.local_only_on(pane, roster, *policy, project);
                     }
                 }
                 // Both return at once; the answer lands on a waiting call, or
@@ -2697,6 +2710,11 @@ impl Panes {
                         writer.edit_approval(name, level, expected);
                     }
                 }
+                Effect::SaveKit(kit) => {
+                    if let Some(writer) = self.secrets.as_ref() {
+                        writer.save_kit(kit);
+                    }
+                }
                 Effect::PlanGoogle(ask) => {
                     if let Some(writer) = self.secrets.as_ref() {
                         writer.plan(ask);
@@ -3063,6 +3081,36 @@ mod tests {
         )
     }
 
+    // Spec (configuration, repo file): kits come from the user's `config.toml`
+    // and no file of the repository the program starts in is read for them.
+    // Drives the real start-up read with the repository as the launch folder.
+    #[test]
+    fn repo_file_not_read() {
+        let kit = "[[ai.agent_kits]]\nname = \"wide\"\nfamilies = [\"read\", \"write\"]\n";
+        let repo = tempfile::tempdir().unwrap();
+        for file in [
+            "config.toml",
+            "lazarobox.toml",
+            ".lazarobox.toml",
+            ".lazarobox/config.toml",
+            ".config/lazarobox/config.toml",
+            "lazarobox/config.toml",
+        ] {
+            let path = repo.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, kit).unwrap();
+        }
+        let user = "[[ai.agent_kits]]\nname = \"mine\"\n";
+        let got = start_for(&[], Some(user), repo.path());
+        let kits = got.ai.agent_kits();
+        let names: Vec<&str> = kits.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["mine"]);
+        assert!(got.ai.kit("wide").is_none());
+        // With no user file at all there is no kit either.
+        let got = start_for(&[], None, repo.path());
+        assert!(got.ai.agent_kits().is_empty());
+    }
+
     fn start_with_file(text: &str) -> (Startup, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -3075,6 +3123,54 @@ mod tests {
             dir.path(),
         );
         (got, fs::read_to_string(&path).unwrap())
+    }
+
+    // Spec (project-engine-policy, entries): a root that is a symlink matches
+    // the folder it points to once start-up resolved it, and `~` expands.
+    #[cfg(unix)]
+    #[test]
+    fn startup_resolves_project_roots_through_symlinks_and_the_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = fs::canonicalize(tmp.path()).unwrap().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = tmp.path().join("config.toml");
+        let text = format!(
+            "[[ai.projects]]\nroot = \"{}\"\nlocal_only = true\n\n\
+             [[ai.projects]]\nroot = \"~/real\"\nlocal_only = true\n",
+            link.display()
+        );
+        fs::write(&path, text).unwrap();
+        let home = fs::canonicalize(tmp.path()).unwrap();
+        let got = startup(
+            &crate::core::start::parse_args(&[]),
+            Some(&path),
+            None,
+            Some(&home),
+            tmp.path(),
+        );
+        let under = real.join("sub");
+        let source = crate::core::ai::config::project_source(got.ai.projects(), &under);
+        assert!(source.is_some(), "{source:?}");
+        let other = home.join("elsewhere");
+        assert_eq!(
+            crate::core::ai::config::project_source(got.ai.projects(), &other),
+            None
+        );
+    }
+
+    // Review W2: a `~` root with HOME unset is told at start, not dropped.
+    #[test]
+    fn startup_reports_a_tilde_project_root_when_home_is_unset() {
+        let (got, _) = start_with_file("[[ai.projects]]\nroot = \"~/a\"\nlocal_only = true\n");
+        assert_eq!(
+            got.notice.as_deref(),
+            Some(
+                "config: ai.projects[0].root: ~ needs HOME, which is not set \
+                 (this entry cannot be applied)"
+            )
+        );
     }
 
     // Spec (configuration): the migration notice is what start-up shows when
@@ -4499,7 +4595,8 @@ mod tests {
         use crate::core::ai::chat::engine::{ChatRequest, Tools};
         let (mut panes, _rx, rec) = fake_panes(None);
         let request = ChatRequest {
-            local_only: false,
+            local_only: None,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,
@@ -5816,7 +5913,8 @@ mod tests {
 
     fn chat_request() -> ChatRequest {
         ChatRequest {
-            local_only: false,
+            local_only: None,
+            connectors: None,
             drive_grant: None,
             cache: Default::default(),
             families: crate::core::ai::tools::registry::FamilySet::LEGACY,

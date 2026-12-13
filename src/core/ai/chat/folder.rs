@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{ChatState, Phase, folder_picker::FolderPicker, store::StoreCmd};
 use crate::core::ai::{
+    config::RepoPolicy,
     sanitize::clean,
     tools::paths::{SecretRoots, normalize},
 };
@@ -20,6 +21,14 @@ pub struct Probed {
     /// Under WSL, the folder lies on a Windows drive: writes there need the
     /// user's grant (openspec `wsl-drive-access` D8).
     pub drive: bool,
+    /// When the folder lies in a linked git worktree, the main repository
+    /// it belongs to (project-engine-policy: a task's worktree is a sibling
+    /// of its repository). `None` when it is not one, or the link cannot be
+    /// read: the folder's own rule applies then, never a looser one.
+    pub main_repo: Option<PathBuf>,
+    /// The repository file that makes the folder local only, when one does
+    /// (project-engine-policy, A repository file can only tighten).
+    pub policy: Option<RepoPolicy>,
 }
 
 /// Why a folder is being probed, so the answer reaches the right flow.
@@ -248,6 +257,7 @@ impl ChatState {
     /// visible line and the once-only notice for the model.
     pub fn set_folder(&mut self, new: PathBuf) -> FolderChange {
         let old = self.origin_cwd.replace(new.clone());
+        self.unresolved = false;
         // A drive grant is for the folder it was given in only.
         self.drive_grant = None;
         self.drop_delegate();
@@ -296,6 +306,7 @@ impl ChatState {
     /// project of the chat has to be resolved again.
     pub fn restore_folder(&mut self, new: PathBuf) -> FolderChange {
         let old = self.origin_cwd.replace(new.clone());
+        self.unresolved = false;
         // A drive grant is for the folder it was given in only.
         self.drive_grant = None;
         self.drop_delegate();

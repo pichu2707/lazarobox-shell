@@ -117,7 +117,8 @@ async fn worker_turn(cloud: bool, guard: &SessionGuard, goal: &str) -> (String, 
         })
     });
     let request = ChatRequest {
-        local_only: false,
+        local_only: None,
+        connectors: None,
         drive_grant: None,
         cache: Default::default(),
         engine: "claude".into(),

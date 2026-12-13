@@ -2,6 +2,7 @@
 
 use super::{adapters, engine::Availability, wrap::wrap_words};
 use crate::core::ai::{
+    config::LocalOnlySource,
     orchestra::steps::{Gate, Step},
     picker::MANAGED_MARK,
 };
@@ -106,6 +107,18 @@ pub fn close_blocked_hint(cols: usize) -> String {
 const MAX_SERVED_SHOWN: usize = 3;
 const SERVED_ID_CHARS: usize = 48;
 
+/// Why local only refuses an engine, as the end of the guidance line.
+fn local_reason(by: &LocalOnlySource) -> String {
+    match by {
+        LocalOnlySource::User => "while local only is on".to_owned(),
+        LocalOnlySource::Project { .. }
+        | LocalOnlySource::Unresolved
+        | LocalOnlySource::RepoFile { .. } => {
+            format!("in this project (local only by {})", by.label())
+        }
+    }
+}
+
 /// The guidance for `availability`, or `None` when the engine is ready.
 pub fn guidance(availability: &Availability) -> Option<String> {
     Some(match availability {
@@ -116,13 +129,16 @@ pub fn guidance(availability: &Availability) -> Option<String> {
         Availability::LocalOnly {
             engine,
             model: Some(model),
+            by,
         } => format!(
-            "{engine}: {model} runs in Ollama's cloud, not used while local only is on: \
-             pick a local model in the menu (Ctrl+Space m)"
+            "{engine}: {model} runs in Ollama's cloud, not used {}: \
+             pick a local model in the menu (Ctrl+Space m)",
+            local_reason(by)
         ),
-        Availability::LocalOnly { engine, .. } => format!(
-            "{engine}: cloud engine, not used while local only is on: \
-             pick a local engine in the menu (Ctrl+Space m)"
+        Availability::LocalOnly { engine, by, .. } => format!(
+            "{engine}: cloud engine, not used {}: \
+             pick a local engine in the menu (Ctrl+Space m)",
+            local_reason(by)
         ),
         Availability::Checking => "checking engines…".to_owned(),
         Availability::Undetected { engine, status } => format!(
@@ -144,6 +160,17 @@ pub fn guidance(availability: &Availability) -> Option<String> {
              (Ctrl+Space m, then r)",
             adapters::claude_min_version_text()
         ),
+        Availability::UnsupportedVersion { engine, version } => {
+            let found = if version == "unknown" {
+                engine.clone()
+            } else {
+                format!("{engine} {version}")
+            };
+            format!(
+                "{found} is not supported: lazarobox needs opencode 2.x; install or update it \
+                 (opencode upgrade), then refresh from the menu (Ctrl+Space m, then r)"
+            )
+        }
         // Installed, stopped. With local files, picking a model lazarobox
         // starts can help; without any, only starting it by hand can.
         Availability::Stopped {
@@ -560,6 +587,7 @@ mod tests {
         let text = guidance(&Availability::LocalOnly {
             engine: s("claude"),
             model: None,
+            by: LocalOnlySource::User,
         })
         .unwrap();
         assert_eq!(
@@ -569,11 +597,45 @@ mod tests {
         );
     }
 
+    fn project(root: &str) -> LocalOnlySource {
+        LocalOnlySource::Project { root: s(root) }
+    }
+
+    // Spec (project-engine-policy, D5): a project rule names its source.
+    #[test]
+    fn a_project_rule_names_the_entry_root_as_written() {
+        let text = guidance(&Availability::LocalOnly {
+            engine: s("claude"),
+            model: None,
+            by: project("~/clients/acme"),
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "claude: cloud engine, not used in this project \
+             (local only by ai.projects root ~/clients/acme): \
+             pick a local engine in the menu (Ctrl+Space m)"
+        );
+        let text = guidance(&Availability::LocalOnly {
+            engine: s("ollama"),
+            model: Some(s("gpt-oss:120b-cloud")),
+            by: project("/srv/a"),
+        })
+        .unwrap();
+        assert_eq!(
+            text,
+            "ollama: gpt-oss:120b-cloud runs in Ollama's cloud, not used in this project \
+             (local only by ai.projects root /srv/a): \
+             pick a local model in the menu (Ctrl+Space m)"
+        );
+    }
+
     #[test]
     fn local_only_on_an_ollama_cloud_model_names_the_model() {
         let text = guidance(&Availability::LocalOnly {
             engine: s("ollama"),
             model: Some(s("gpt-oss:120b-cloud")),
+            by: LocalOnlySource::User,
         })
         .unwrap();
         assert_eq!(
@@ -691,5 +753,21 @@ mod tests {
              npm i -g @anthropic-ai/claude-code@latest; then refresh from the menu \
              (Ctrl+Space m, then r)"
         );
+    }
+
+    #[test]
+    fn an_unsupported_opencode_version_says_what_is_needed_and_how_to_refresh() {
+        for (version, shown) in [("1.17.13", "opencode 1.17.13"), ("unknown", "opencode")] {
+            let text = guidance(&Availability::UnsupportedVersion {
+                engine: s("opencode"),
+                version: s(version),
+            })
+            .unwrap();
+            assert!(
+                text.contains("lazarobox needs opencode 2.x") && text.contains(shown),
+                "{text}"
+            );
+            assert!(text.contains("Ctrl+Space m, then r"), "{text}");
+        }
     }
 }

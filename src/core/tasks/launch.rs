@@ -8,12 +8,28 @@ use std::{
 };
 
 use super::{
-    TaskId,
+    Task, TaskId,
     cleanup::{Clean, Done, Verdict},
+    cut_with_ellipsis,
     merge::Found,
+    result::ResultFacts,
     slug,
+    stack::Stack,
 };
-use crate::core::{layout::PaneId, pane::PaneSize, pty::SpawnSpec};
+use crate::core::{
+    ai::{
+        config::AgentKit,
+        loadout::{
+            LoadoutRef, Saved,
+            context::ContextReport,
+            parse::encode,
+            view::{NOT_APPLIED, summary},
+        },
+    },
+    layout::PaneId,
+    pane::PaneSize,
+    pty::SpawnSpec,
+};
 
 /// Why a worktree cannot be created.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,12 +71,14 @@ pub enum Size {
 pub enum TaskGitCmd {
     /// The sizes of these worktree folders.
     Sizes { seq: u64, paths: Vec<String> },
-    /// A worktree and branch for task `id`, from the repo of `cwd`.
+    /// A worktree and branch for task `id`, from the repo of `cwd`: from the
+    /// repo's base, or from `from`, the branch of a blocker.
     Add {
         seq: u64,
         cwd: String,
         id: TaskId,
         title: String,
+        from: Option<Stack>,
     },
     /// Which of the terminal agents are on the PATH.
     Agents,
@@ -80,6 +98,23 @@ pub enum TaskGitCmd {
         live: bool,
         remove: bool,
     },
+    /// What these branches changed, read-only, in the repo of `cwd`.
+    Facts {
+        seq: u64,
+        cwd: String,
+        probes: Vec<Probe>,
+    },
+    /// The context files of a chat's loadout, read in the worktree `root`
+    /// (and the task `note`, when the loadout asks for it).
+    Context {
+        pane: PaneId,
+        id: TaskId,
+        /// Tells this read from an older one for the same pane.
+        token: u64,
+        root: String,
+        paths: Vec<String>,
+        note: Option<String>,
+    },
 }
 
 /// A task the merge check looks at.
@@ -90,6 +125,16 @@ pub struct Probe {
     /// The ref the branch was made from, and the commit it started at.
     pub base: Option<String>,
     pub start: Option<String>,
+}
+
+/// What reading one branch gave.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FactsOutcome {
+    Read(ResultFacts),
+    /// The branch, the start or the base is not something git can read.
+    Unread,
+    /// Git did not finish in time.
+    Late,
 }
 
 /// What the git thread answers.
@@ -106,6 +151,8 @@ pub enum TaskGitReply {
         path: String,
         base: String,
         start: String,
+        /// The blocker the worktree was stacked on, when it was asked to be.
+        stacked_on: Option<TaskId>,
     },
     Agents {
         found: Vec<String>,
@@ -120,6 +167,19 @@ pub enum TaskGitReply {
         verdict: Verdict,
         /// What was removed; `None` for a look, or when the verdict refused.
         done: Option<Done>,
+    },
+    /// What was read of each probed task's branch.
+    Facts {
+        seq: u64,
+        found: Vec<(TaskId, FactsOutcome)>,
+    },
+    /// The context of a chat: the block for its input line, when there is
+    /// one, and what became of each file. `None` when nothing could be read.
+    Context {
+        pane: PaneId,
+        id: TaskId,
+        token: u64,
+        made: Option<(Option<String>, ContextReport)>,
     },
     Failed {
         seq: u64,
@@ -335,18 +395,172 @@ pub fn terminal_spec(
 pub const PICK_NOTICE: &str = "not masked or approved by lazarobox; the chat is";
 
 /// What a launch of the terminal agent `program` says, every time.
-pub fn launch_notice(program: &str) -> String {
+pub fn launch_notice(program: &str, loadout: bool) -> String {
+    let more = if loadout {
+        " \u{b7} this task's loadout is not applied to terminal agents"
+    } else {
+        ""
+    };
     format!(
         "tasks: lazarobox cannot mask secrets or personal data, or ask approvals, for what \
-         {program} sends or does; the lazarobox chat can"
+         {program} sends or does; the lazarobox chat can{more}"
     )
 }
+
+/// The loadout a launch from the picker takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kit {
+    /// What nobody chose: the launch follows the file as it is read again, and
+    /// refuses when it is not what the picker showed.
+    Default,
+    /// The loadout the task holds, chosen with `p`.
+    Saved,
+    /// No loadout, chosen with `p`: the full menu, whatever the task holds.
+    NoneChosen,
+    /// The kit of this name in `[[ai.agent_kits]]`, chosen with `p`. It is
+    /// looked up by name when it is launched, never by its place.
+    Named(KitName),
+}
+
+/// The name of a kit held by value, so that a [`Choice`] stays `Copy`: a name
+/// is at most 24 ASCII bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KitName {
+    len: u8,
+    bytes: [u8; 24],
+}
+
+impl KitName {
+    /// `name`, when it is short enough to be a kit's.
+    pub fn new(name: &str) -> Option<KitName> {
+        let mut bytes = [0; 24];
+        bytes
+            .get_mut(..name.len())?
+            .copy_from_slice(name.as_bytes());
+        Some(KitName {
+            len: u8::try_from(name.len()).ok()?,
+            bytes,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+/// What the picker has chosen: the row, the loadout and a fingerprint of the
+/// loadout the picker showed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Choice {
+    pub at: usize,
+    pub kit: Kit,
+    pub seen: u64,
+}
+
+/// A fingerprint of the loadout `task` holds, for telling whether it is still
+/// the one the picker showed. Equal for equal loadouts, in this process only.
+pub fn fingerprint(task: Option<&Task>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // A task that is not there hashes apart from one that holds no loadout.
+    let shown = task.map(|t| t.loadout.as_ref().map(encode).map(|v| v.to_string()));
+    shown.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Choice {
+    /// The picker as it opens: the chat, on the loadout of `task` as it is now.
+    pub fn first(task: Option<&Task>) -> Choice {
+        Choice {
+            at: 0,
+            kit: Kit::Default,
+            seen: fingerprint(task),
+        }
+    }
+
+    /// The choice after `p`, round a ring: the task's own loadout (when it
+    /// holds one), none, then each of the `kits` of the config. A task with
+    /// nothing saved and no kit has nothing to pick. A kit that is not there
+    /// any more goes on to the start of the ring.
+    pub fn cycled(self, has_saved: bool, kits: &[AgentKit]) -> Choice {
+        let first = usize::from(has_saved);
+        let len = first + 1 + kits.len();
+        let at = match self.kit {
+            Kit::Default | Kit::Saved => 0,
+            Kit::NoneChosen => first,
+            Kit::Named(n) => {
+                let at = kits.iter().position(|k| k.name == n.as_str());
+                at.map_or(len - 1, |at| first + 1 + at)
+            }
+        };
+        let kit = match (at + 1) % len {
+            _ if len == 1 => self.kit,
+            0 if has_saved => Kit::Saved,
+            0 => Kit::Default,
+            n if n == first => Kit::NoneChosen,
+            n => KitName::new(&kits[n - first - 1].name).map_or(self.kit, Kit::Named),
+        };
+        Choice { kit, ..self }
+    }
+}
+
+/// The part of the picker line that tells the loadout: the full text and the
+/// short marker that stays when the full one does not fit.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Segment {
+    pub full: String,
+    pub min: String,
+}
+
+/// The part of the picker line that tells the loadout: `p: saved · read, search`
+/// while the chat is highlighted, the not-applied notice on a terminal agent
+/// of a task with a loadout, nothing otherwise.
+pub fn pick_segment(task: Option<&Task>, choice: Choice, kits: &[AgentKit]) -> Segment {
+    let saved = task.and_then(|t| t.loadout.as_ref());
+    let one = |full: String, min: &str| Segment {
+        full,
+        min: min.to_owned(),
+    };
+    if choice.at > 0 {
+        return saved.map_or_else(Segment::default, |_| one(NOT_APPLIED.to_owned(), "n/a"));
+    }
+    match (choice.kit, saved) {
+        (Kit::NoneChosen, _) => one("p: none (full menu)".to_owned(), "p:none"),
+        (Kit::Named(n), _) => match kits.iter().find(|k| k.name == n.as_str()) {
+            Some(kit) => one(
+                format!("p: {} \u{b7} {}", kit.name, summary(&kit.loadout)),
+                "p:kit",
+            ),
+            None => one("p: kit \u{2717}".to_owned(), "p:kit"),
+        },
+        // Nothing saved, nothing chosen: the plain menu, said shortly.
+        (Kit::Default | Kit::Saved, None) => one("p: none".to_owned(), "p:none"),
+        (_, Some(Saved::Ref(LoadoutRef::Inline(l)))) => {
+            one(format!("p: saved \u{b7} {}", summary(l)), "p:saved")
+        }
+        (_, Some(Saved::Ref(LoadoutRef::Named(name)))) => {
+            one(format!("p: saved \u{b7} {name}"), "p:saved")
+        }
+        (_, Some(Saved::Unreadable(_))) => one("p: saved \u{2717}".to_owned(), "p:saved"),
+    }
+}
+
+/// The fewest columns of a cut loadout segment: `p: saved …` and `p: none …`
+/// still differ at this size.
+const SEGMENT_CUT_MIN: usize = 12;
 
 /// The picker line of task `id` in `width` columns: the chat, then each
 /// terminal agent, the highlighted one in brackets, the ones not on the PATH
 /// marked. The options shown are a window around the highlighted one, with
 /// `…` on each side that is cut.
-pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> String {
+pub fn pick_line(
+    id: TaskId,
+    choice: Choice,
+    found: &[String],
+    width: usize,
+    segment: &Segment,
+) -> String {
+    let at = choice.at;
     let names = ["chat"].into_iter().chain(TERMINAL_AGENTS);
     let items: Vec<String> = names
         .enumerate()
@@ -362,6 +576,23 @@ pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> Strin
         .collect();
     let head = format!("agent for #{}: ", id.0);
     let room = width.saturating_sub(head.chars().count());
+    // The loadout segment comes last and gives way to nothing but the picked
+    // option: the full text is cut with `…` while enough of it stays to tell
+    // `saved` from `none`, and the short marker stays after that.
+    let shown = items[at.min(items.len() - 1)].chars().count();
+    let cut_marks = 2 * usize::from(at > 0) + 2 * usize::from(at + 1 < items.len());
+    let seg_room = room.saturating_sub(shown + 3 + cut_marks);
+    let segment = if segment.full.chars().count() <= seg_room {
+        segment.full.clone()
+    } else if seg_room >= SEGMENT_CUT_MIN {
+        cut_with_ellipsis(&segment.full, seg_room)
+    } else {
+        segment.min.clone()
+    };
+    let room = match segment.is_empty() {
+        true => room,
+        false => room.saturating_sub(segment.chars().count() + 3),
+    };
     let text = |lo: usize, hi: usize| {
         let left = if lo > 0 { "\u{2026} " } else { "" };
         let right = if hi + 1 < items.len() {
@@ -395,7 +626,12 @@ pub fn pick_line(id: TaskId, at: usize, found: &[String], width: usize) -> Strin
         };
         format!(" \u{b7} {cut}")
     });
-    head + &options + &notice.unwrap_or_default()
+    let tail = if segment.is_empty() {
+        String::new()
+    } else {
+        format!(" \u{b7} {segment}")
+    };
+    head + &options + &notice.unwrap_or_default() + &tail
 }
 
 /// Whether the worktree `path` recorded for task `id` is still where this
@@ -425,6 +661,7 @@ pub fn beside(cwd: &Path, id: TaskId, path: &Path) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ai::loadout::Loadout;
 
     #[test]
     fn branch_name_task_id_slug() {
@@ -527,14 +764,17 @@ mod tests {
     fn the_picker_line_is_a_window_that_keeps_the_choice_in_view() {
         let found = ["claude".to_owned()];
         for width in [24, 40, 80] {
-            for at in 0..5 {
-                let line = pick_line(TaskId(123), at, &found, width);
-                let name = ["chat", "claude", "codex", "gemini", "opencode"][at];
+            for at_row in 0..5 {
+                let line = pick_line(TaskId(123), at(at_row), &found, width, &Segment::default());
+                let name = ["chat", "claude", "codex", "gemini", "opencode"][at_row];
                 assert!(line.contains(&format!("[{name}")), "{line}");
                 assert!(line.chars().count() <= width.max(30), "{width}: {line}");
             }
         }
-        assert!(pick_line(TaskId(1), 2, &found, 80).contains("codex \u{2717}]"));
+        assert!(
+            pick_line(TaskId(1), at(2), &found, 80, &Segment::default())
+                .contains("codex \u{2717}]")
+        );
     }
 
     #[test]
@@ -570,12 +810,20 @@ mod tests {
         assert_eq!(end_of(None, true), End::Cancelled);
     }
 
+    pub(super) fn at(at: usize) -> Choice {
+        ch(at, Kit::Default)
+    }
+
+    pub(super) fn ch(at: usize, kit: Kit) -> Choice {
+        Choice { at, kit, seen: 0 }
+    }
+
     #[test]
     fn the_picker_names_the_missing_protection_of_a_terminal_agent() {
         let found = ["claude".to_owned()];
-        assert!(!pick_line(TaskId(1), 0, &found, 80).contains("masked"));
+        assert!(!pick_line(TaskId(1), at(0), &found, 80, &Segment::default()).contains("masked"));
         for width in [80, 60, 40] {
-            let line = pick_line(TaskId(1), 1, &found, width);
+            let line = pick_line(TaskId(1), at(1), &found, width, &Segment::default());
             assert!(line.contains("[claude]"), "{line}");
             assert!(
                 line.contains("masked") || line.ends_with('\u{2026}'),
@@ -583,7 +831,283 @@ mod tests {
             );
             assert!(line.chars().count() <= width, "{width}: {line}");
         }
-        let line = pick_line(TaskId(12), 2, &found, 80);
+        let line = pick_line(TaskId(12), at(2), &found, 80, &Segment::default());
         assert!(line.contains(PICK_NOTICE), "{line}");
+    }
+
+    fn task_with(loadout: Option<serde_json::Value>) -> Task {
+        let mut task = Task::new(TaskId(1), "a", 1).unwrap();
+        task.loadout = loadout.map(|v| crate::core::ai::loadout::parse::decode(&v));
+        task
+    }
+
+    fn inline() -> Task {
+        task_with(Some(serde_json::json!({
+            "families": ["read", "search"], "connectors": ["gsc"], "context": ["a.md", "b.md"]
+        })))
+    }
+
+    // Spec (the picker's loadout choice): the picker opens on what the file
+    // holds; `p` goes to none, then back to saved.
+    #[test]
+    fn p_cycles_none_saved_kits() {
+        let task = inline();
+        let first = Choice::first(Some(&task));
+        assert_eq!(first.kit, Kit::Default);
+        let none = first.cycled(true, &[]);
+        assert_eq!(none.kit, Kit::NoneChosen);
+        let saved = none.cycled(true, &[]);
+        assert_eq!(saved.kit, Kit::Saved);
+        assert_eq!(saved.cycled(true, &[]).kit, Kit::NoneChosen);
+        // A task with nothing saved has nothing to pick: only an explicit
+        // choice skips a loadout.
+        let bare = Choice::first(None);
+        assert_eq!(
+            (bare.kit, bare.cycled(false, &[]).kit),
+            (Kit::Default, Kit::Default)
+        );
+        // The row does not move.
+        assert_eq!(ch(2, Kit::Saved).cycled(true, &[]).at, 2);
+    }
+
+    fn kits(names: &[&str]) -> Vec<AgentKit> {
+        let make = |name: &&str| AgentKit {
+            name: (*name).to_owned(),
+            loadout: Loadout {
+                families: crate::core::ai::loadout::family("read"),
+                ..Loadout::default()
+            },
+        };
+        names.iter().map(make).collect()
+    }
+
+    fn named(name: &str) -> Kit {
+        Kit::Named(KitName::new(name).unwrap())
+    }
+
+    fn walk(mut choice: Choice, has_saved: bool, kits: &[AgentKit], steps: usize) -> Vec<Kit> {
+        let mut seen = Vec::new();
+        for _ in 0..steps {
+            choice = choice.cycled(has_saved, kits);
+            seen.push(choice.kit);
+        }
+        seen
+    }
+
+    // Spec (P6): `p` goes through none, the task's own loadout and then each
+    // kit of the config, in file order, and round again.
+    #[test]
+    fn p_walks_the_kits_of_the_config() {
+        let all = kits(&["reviewer", "writer"]);
+        let ring = walk(Choice::first(Some(&inline())), true, &all, 5);
+        assert_eq!(
+            ring,
+            [
+                Kit::NoneChosen,
+                named("reviewer"),
+                named("writer"),
+                Kit::Saved,
+                Kit::NoneChosen
+            ]
+        );
+        // A task with nothing saved has its plain menu, then the kits.
+        let ring = walk(Choice::first(None), false, &all, 4);
+        assert_eq!(
+            ring,
+            [
+                named("reviewer"),
+                named("writer"),
+                Kit::Default,
+                named("reviewer")
+            ]
+        );
+        // The row stays.
+        assert_eq!(ch(2, Kit::Default).cycled(false, &all).at, 2);
+    }
+
+    // The place in the ring comes from the name: the same kit after a reorder
+    // goes on to the neighbour it has now.
+    #[test]
+    fn the_ring_follows_the_name_not_the_place() {
+        let reversed = kits(&["writer", "reviewer"]);
+        let at = ch(0, named("reviewer"));
+        assert_eq!(at.cycled(true, &reversed).kit, Kit::Saved);
+        assert_eq!(
+            ch(0, named("writer")).cycled(true, &reversed).kit,
+            named("reviewer")
+        );
+    }
+
+    #[test]
+    fn a_kit_that_is_gone_goes_back_to_the_start_of_the_ring() {
+        let all = kits(&["a", "b"]);
+        assert_eq!(ch(0, named("gone")).cycled(true, &all).kit, Kit::Saved);
+        assert_eq!(ch(0, named("gone")).cycled(false, &all).kit, Kit::Default);
+    }
+
+    #[test]
+    fn a_kit_name_is_held_whole_or_not_at_all() {
+        let longest = "a".repeat(24);
+        assert_eq!(KitName::new(&longest).unwrap().as_str(), longest);
+        assert_eq!(KitName::new("reviewer").unwrap().as_str(), "reviewer");
+        assert!(KitName::new(&"a".repeat(25)).is_none());
+    }
+
+    #[test]
+    fn the_segment_of_a_kit_names_it_and_its_caps() {
+        let all = kits(&["reviewer", "other"]);
+        let seg = pick_segment(Some(&task_with(None)), ch(0, named("reviewer")), &all);
+        assert_eq!(seg.full, "p: reviewer \u{b7} read");
+        assert_eq!(seg.min, "p:kit");
+        let seg = pick_segment(Some(&inline()), ch(0, named("other")), &all);
+        assert_eq!(seg.full, "p: other \u{b7} read");
+        // A kit that is not there says so, and shows a cross.
+        let seg = pick_segment(Some(&inline()), ch(0, named("gone")), &all);
+        assert_eq!(seg.full, "p: kit \u{2717}");
+        // A terminal row is not narrowed whatever was picked.
+        let seg = pick_segment(Some(&inline()), ch(1, named("reviewer")), &all);
+        assert_eq!(seg.full, NOT_APPLIED);
+    }
+
+    // Review W2: the fingerprint tells a changed loadout from the same one.
+    #[test]
+    fn the_fingerprint_follows_the_loadout() {
+        let (a, b) = (inline(), inline());
+        assert_eq!(fingerprint(Some(&a)), fingerprint(Some(&b)));
+        let other = task_with(Some(serde_json::json!({"families": ["read"]})));
+        let named = task_with(Some(serde_json::json!("reviewer")));
+        let bad = task_with(Some(serde_json::json!({"family": []})));
+        let none = task_with(None);
+        let all = [&a, &other, &named, &bad, &none];
+        for (n, x) in all.iter().enumerate() {
+            for (m, y) in all.iter().enumerate() {
+                assert_eq!(
+                    fingerprint(Some(x)) == fingerprint(Some(y)),
+                    n == m,
+                    "{n} {m}"
+                );
+            }
+        }
+        assert_eq!(Choice::first(Some(&a)).seen, fingerprint(Some(&a)));
+        // A task that is not there is not a task with no loadout.
+        assert_ne!(fingerprint(None), fingerprint(Some(&none)));
+    }
+
+    #[test]
+    fn segment_text_ro_connector_files() {
+        let saved = ch(0, Kit::Saved);
+        let seg = pick_segment(Some(&inline()), saved, &[]);
+        assert_eq!(
+            seg.full,
+            "p: saved \u{b7} read, search \u{b7} 1 connector \u{b7} 2 files"
+        );
+        assert_eq!(seg.min, "p:saved");
+        let none = pick_segment(Some(&inline()), ch(0, Kit::NoneChosen), &[]);
+        assert_eq!(none.full, "p: none (full menu)");
+        assert_eq!(none.min, "p:none");
+        let bare = pick_segment(Some(&task_with(None)), ch(0, Kit::Default), &[]);
+        assert_eq!(bare.full, "p: none");
+        let named = task_with(Some(serde_json::json!("reviewer")));
+        assert_eq!(
+            pick_segment(Some(&named), saved, &[]).full,
+            "p: saved \u{b7} reviewer"
+        );
+        // Opening the picker on a task with a loadout shows it.
+        let opened = pick_segment(Some(&inline()), ch(0, Kit::Default), &[]);
+        assert!(opened.full.starts_with("p: saved"), "{opened:?}");
+    }
+
+    #[test]
+    fn missing_or_unreadable_shows_x() {
+        let bad = task_with(Some(serde_json::json!({"family": ["read"]})));
+        let seg = pick_segment(Some(&bad), ch(0, Kit::Saved), &[]);
+        assert_eq!(seg.full, "p: saved \u{2717}");
+        assert_eq!(seg.min, "p:saved");
+    }
+
+    // Spec (terminal agents are not narrowed): the notice shows for a task
+    // with a loadout, and not for one without.
+    #[test]
+    fn terminal_row_says_not_applied_only_with_a_loadout() {
+        let seg = pick_segment(Some(&inline()), ch(1, Kit::Default), &[]);
+        assert_eq!(seg.full, crate::core::ai::loadout::view::NOT_APPLIED);
+        assert_eq!(seg.min, "n/a");
+        let none = pick_segment(Some(&task_with(None)), ch(1, Kit::Default), &[]);
+        assert_eq!(none, Segment::default());
+        // A task with a loadout says it even when `none` is chosen.
+        let chosen = pick_segment(Some(&inline()), ch(1, Kit::NoneChosen), &[]);
+        assert_eq!(chosen.full, crate::core::ai::loadout::view::NOT_APPLIED);
+    }
+
+    // Spec: the segment is cut with an ellipsis and never dropped, and the
+    // highlighted option stays.
+    #[test]
+    fn segment_cut_order_keeps_p() {
+        let found = ["claude".to_owned()];
+        let saved = ch(0, Kit::Saved);
+        let seg = pick_segment(Some(&inline()), saved, &[]);
+        let wide = pick_line(TaskId(1), saved, &found, 120, &seg);
+        assert!(wide.ends_with(&seg.full), "{wide}");
+        for width in [80, 60, 40, 30] {
+            let line = pick_line(TaskId(1), saved, &found, width, &seg);
+            // The picked option and the marker stay even where they do not fit.
+            assert!(line.chars().count() <= width.max(32), "{width}: {line}");
+            assert!(
+                line.contains("[chat]") && line.contains("p:"),
+                "{width}: {line}"
+            );
+        }
+        let narrow = pick_line(TaskId(1), saved, &found, 40, &seg);
+        assert!(narrow.ends_with('\u{2026}'), "{narrow}");
+        // On a terminal row the notice survives, cut when it must be.
+        let row = ch(1, Kit::Default);
+        let seg = pick_segment(Some(&inline()), row, &[]);
+        let line = pick_line(TaskId(1), row, &found, 80, &seg);
+        assert!(line.contains("loadout not applied"), "{line}");
+        assert!(line.chars().count() <= 80);
+    }
+
+    // Review W5: at every width the chat row keeps a marker that tells saved
+    // from none, and nothing panics.
+    #[test]
+    fn the_marker_stays_distinct_at_every_width() {
+        let found = ["claude".to_owned(), "codex".to_owned()];
+        let tasks = [inline(), task_with(None)];
+        for task in &tasks {
+            for kit in [Kit::Default, Kit::Saved, Kit::NoneChosen] {
+                for width in 10..=80 {
+                    let choice = ch(0, kit);
+                    let seg = pick_segment(Some(task), choice, &[]);
+                    let line = pick_line(TaskId(123), choice, &found, width, &seg);
+                    let saved_shown = line.contains("p:saved") || line.contains("p: saved");
+                    let none_shown = line.contains("p:none") || line.contains("p: none");
+                    let wants_saved = task.loadout.is_some() && kit != Kit::NoneChosen;
+                    assert_eq!(saved_shown, wants_saved, "{width} {kit:?}: {line}");
+                    assert_eq!(none_shown, !wants_saved, "{width} {kit:?}: {line}");
+                    assert!(line.contains("[chat]"), "{width}: {line}");
+                    assert!(line.chars().count() <= width.max(34), "{width}: {line}");
+                }
+            }
+        }
+    }
+
+    // Review W5: a terminal row of a task with a loadout keeps `n/a` or the
+    // notice, never nothing.
+    #[test]
+    fn the_terminal_marker_never_vanishes() {
+        let found = ["claude".to_owned()];
+        let task = inline();
+        for at_row in 1..5 {
+            for width in 10..=80 {
+                let choice = ch(at_row, Kit::Default);
+                let seg = pick_segment(Some(&task), choice, &[]);
+                let line = pick_line(TaskId(123), choice, &found, width, &seg);
+                assert!(
+                    line.contains("n/a") || line.contains("loadout"),
+                    "{at_row} {width}: {line}"
+                );
+                assert!(line.chars().count() <= width.max(46), "{width}: {line}");
+            }
+        }
     }
 }

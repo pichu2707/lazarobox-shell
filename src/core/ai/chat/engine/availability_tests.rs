@@ -118,21 +118,17 @@ fn a_failed_detection_run_is_undetected_unknown() {
 }
 
 #[test]
-fn opencode_has_no_adapter_even_when_available() {
-    let c = cfg(Task::Chat, Some("opencode"), Some("default"));
-    let d = detected(vec![state("opencode", Status::Available, &[])]);
-    assert_eq!(
-        availability(&c, Some(&d), JAIL),
-        Availability::Unsupported {
-            engine: "opencode".into()
-        }
-    );
-    assert_eq!(
-        availability(&c, None, JAIL),
-        Availability::Unsupported {
-            engine: "opencode".into()
-        }
-    );
+fn an_engine_with_no_adapter_is_unsupported_even_when_available() {
+    let c = cfg(Task::Chat, Some("nope"), Some("default"));
+    let d = detected(vec![state("nope", Status::Available, &[])]);
+    for detection in [Some(&d), None] {
+        assert_eq!(
+            availability(&c, detection, JAIL),
+            Availability::Unsupported {
+                engine: "nope".into()
+            }
+        );
+    }
 }
 
 #[test]
@@ -174,7 +170,7 @@ fn the_no_jail_reason_names_the_kernel_abi() {
 
 #[test]
 fn engines_without_an_adapter_are_unsupported_whatever_the_jail() {
-    for id in ["opencode"] {
+    for id in ["nope"] {
         let c = cfg(Task::Chat, Some(id), Some("default"));
         let d = detected(vec![state(id, Status::Available, &["default"])]);
         for jail in [NO_JAIL, JAIL] {
@@ -365,14 +361,65 @@ fn it_never_switches_engine() {
 }
 
 #[test]
-fn only_opencode_has_no_adapter() {
-    let mut without: Vec<_> = CATALOG
+fn every_catalog_engine_has_an_adapter() {
+    let without: Vec<_> = CATALOG
         .iter()
         .filter(|e| !has_adapter(e.id))
         .map(|e| e.id)
         .collect();
-    without.sort_unstable();
-    assert_eq!(without, ["opencode"]);
+    assert_eq!(without, Vec::<&str>::new());
+}
+
+fn opencode_at(version: Option<&str>) -> Detection {
+    let mut opencode = state("opencode", Status::Available, &[]);
+    opencode.version = version.map(str::to_owned);
+    detected(vec![opencode])
+}
+
+#[test]
+fn an_opencode_two_is_ready_with_a_jail_and_never_without() {
+    let c = cfg(Task::Chat, Some("opencode"), Some("default"));
+    assert_eq!(
+        availability(&c, Some(&opencode_at(Some("opencode v2.2.2"))), JAIL),
+        ready("opencode", Some("default"))
+    );
+    assert!(matches!(
+        availability(&c, Some(&opencode_at(Some("opencode v2.2.2"))), NO_JAIL),
+        Availability::NoJail { .. }
+    ));
+}
+
+#[test]
+fn an_opencode_that_is_not_two_is_refused_with_its_version() {
+    let c = cfg(Task::Chat, Some("opencode"), Some("default"));
+    for (line, shown) in [
+        (Some("1.17.13"), "1.17.13"),
+        (Some("opencode v3.0.0"), "3.0.0"),
+        (None, "unknown"),
+        (Some("version unknown"), "unknown"),
+    ] {
+        for jail in [JAIL, NO_JAIL] {
+            assert_eq!(
+                availability(&c, Some(&opencode_at(line)), jail),
+                Availability::UnsupportedVersion {
+                    engine: "opencode".into(),
+                    version: shown.into(),
+                },
+                "{line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_version_gate_of_opencode_is_its_alone() {
+    let c = cfg(Task::Chat, Some("codex"), Some("default"));
+    let mut codex = state("codex", Status::Available, &[]);
+    codex.version = Some("codex-cli 1.0.0".into());
+    assert_eq!(
+        availability(&c, Some(&detected(vec![codex])), JAIL),
+        ready("codex", Some("default"))
+    );
 }
 
 fn claude_at(version: Option<&str>) -> Detection {
@@ -762,6 +809,7 @@ fn refused(engine: &str) -> Availability {
     Availability::LocalOnly {
         engine: engine.to_owned(),
         model: None,
+        by: LocalOnlySource::User,
     }
 }
 
@@ -813,6 +861,7 @@ fn refused_model(model: &str) -> Availability {
     Availability::LocalOnly {
         engine: "ollama".to_owned(),
         model: Some(model.to_owned()),
+        by: LocalOnlySource::User,
     }
 }
 
@@ -1064,4 +1113,87 @@ fn a_managed_llamacpp_with_a_model_naming_another_gguf_is_not_ready() {
             "{same}"
         );
     }
+}
+
+fn project_rule(root: &str) -> LocalRule {
+    local_rule(
+        None,
+        Some(LocalOnlySource::Project {
+            root: root.to_owned(),
+        }),
+    )
+}
+
+// Spec (project-engine-policy, Project rule refuses cloud engines for that
+// chat): the same check, with the rule of the chat as input, naming its source.
+#[test]
+fn a_project_rule_refuses_a_cloud_cli_for_every_task_and_names_the_source() {
+    let rule = project_rule("/srv/acme");
+    for task in Task::ALL {
+        let c = cfg(task, Some("claude"), Some("m"));
+        assert_eq!(
+            availability_under(task, &c, &rule, None, JAIL),
+            Availability::LocalOnly {
+                engine: "claude".to_owned(),
+                model: None,
+                by: rule.by().cloned().unwrap(),
+            },
+            "{task:?}"
+        );
+    }
+}
+
+#[test]
+fn a_project_rule_refuses_an_ollama_cloud_model_and_leaves_local_engines() {
+    let rule = project_rule("/srv/acme");
+    let c = cfg(Task::Chat, Some("ollama"), Some("gpt-oss:120b-cloud"));
+    let d = detected(vec![state(
+        "ollama",
+        Status::Available,
+        &["gpt-oss:120b-cloud"],
+    )]);
+    assert!(matches!(
+        availability_under(Task::Chat, &c, &rule, Some(&d), JAIL),
+        Availability::LocalOnly { model: Some(_), .. }
+    ));
+    let c = cfg(Task::Chat, Some("ollama"), Some("llama3:8b"));
+    let d = detected(vec![state("ollama", Status::Available, &["llama3:8b"])]);
+    assert_eq!(
+        availability_under(Task::Chat, &c, &rule, Some(&d), JAIL),
+        ready("ollama", Some("llama3:8b"))
+    );
+}
+
+#[test]
+fn a_project_rule_keeps_unassigned_first_and_no_rule_changes_nothing() {
+    let rule = project_rule("/srv/acme");
+    let none = cfg(Task::Chat, None, None);
+    assert_eq!(
+        availability_under(Task::Chat, &none, &rule, None, JAIL),
+        Availability::Unassigned
+    );
+    let c = cfg(Task::Chat, Some("claude"), Some("m"));
+    assert_eq!(
+        availability_under(Task::Chat, &c, &LocalRule::off(), None, JAIL),
+        availability_for(Task::Chat, &c, None, JAIL)
+    );
+    assert!(matches!(
+        availability_for(Task::Chat, &c, None, JAIL),
+        Availability::Unsupported { .. } | Availability::Checking
+    ));
+}
+
+#[test]
+fn the_global_switch_wins_the_source_when_both_apply() {
+    let c = local_only_cfg(Task::Chat, Some("codex"), Some("m"));
+    let rule = local_rule(
+        Some(LocalOnlySource::User),
+        Some(LocalOnlySource::Project {
+            root: "/srv/acme".to_owned(),
+        }),
+    );
+    assert_eq!(
+        availability_under(Task::Chat, &c, &rule, None, JAIL),
+        refused("codex")
+    );
 }

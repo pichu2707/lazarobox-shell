@@ -4,20 +4,31 @@
 
 use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
-use crate::core::ai::sanitize;
+use crate::core::ai::loadout::context::ContextReport;
+use crate::core::ai::{
+    config::{AgentKit, name_problem},
+    loadout::{Loadout, LoadoutRef, Saved, view::NOT_APPLIED},
+    sanitize,
+};
 use crate::core::{
+    ai::memory::local::port::LocalCmd,
+    config_append::written,
     pty::PtyEvent,
     tasks::{
         Launch,
         launch::{
-            EXIT_COLS, EXIT_ROWS, Link, TERMINAL_AGENTS, Term, beside, end_of, launch_notice,
+            Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, TERMINAL_AGENTS, Term, beside, end_of,
+            fingerprint, launch_notice,
         },
         tail,
     },
 };
 
 pub(super) const LAUNCHING: &str = "tasks: an agent is launching; wait for it";
-const PICK_KEYS: &str = "tasks: Up/Down choose, Enter launches, Esc cancels";
+const PICK_KEYS: &str =
+    "tasks: Up/Down choose, p loadout, s saves it as a kit, Enter launches, Esc cancels";
+const SAVE_KIT_KEYS: &str =
+    "tasks: s saves the task's own caps as a kit: choose the chat row and p: saved first";
 const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
@@ -25,6 +36,9 @@ const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unc
 const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc closes";
 /// How long a launch waits for the first sign of life of its process.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
+/// The high bit of the token of a launch's read: board numbers never reach it,
+/// so no answer to a board's own read can be taken for a launch's.
+const READ_TOKEN: u64 = 1 << 63;
 /// The ended terminal agents of a task whose links are kept.
 const KEEP_ENDED: usize = 8;
 const NO_ROOM: &str = "tasks: no room to open the agent here";
@@ -38,6 +52,8 @@ pub(crate) struct Opening {
     store: Store,
     /// What the task records: `chat` or the program.
     kind: &'static str,
+    /// The loadout a chat launched with; none for a terminal agent.
+    loadout: Option<LoadoutRef>,
 }
 
 /// The task a launch marks `doing`, and what it needs to try again: the mark
@@ -46,9 +62,12 @@ pub(crate) struct Opening {
 pub(crate) struct Mark {
     pub(super) id: TaskId,
     pub(super) kind: &'static str,
+    pub(super) loadout: Option<LoadoutRef>,
     pub(super) at: i64,
     pub(super) cwd: String,
     pub(super) retried: bool,
+    /// The board number its save carried: only that answer is the mark's.
+    pub(super) seq: u64,
 }
 
 fn not_beside(id: TaskId, path: &str) -> String {
@@ -91,28 +110,54 @@ impl Board {
     }
 }
 
+impl Board {
+    /// The question of launching on a task that still waits.
+    pub(super) fn early_prompt(&self, id: TaskId) -> String {
+        let wait = self.graph().map(|g| g.wait_of(id));
+        let why = match wait {
+            Some(graph::Wait::Waiting(blockers)) => {
+                format!("waits on {}", graph::names(&blockers).join(", "))
+            }
+            Some(graph::Wait::Cycle) => "is in a dependency cycle".to_owned(),
+            _ => "no longer waits".to_owned(),
+        };
+        format!(
+            "#{} {why}; launch anyway? y launches, other keys cancel",
+            id.0
+        )
+    }
+}
+
 impl App {
     /// Whether a launch waits for its process to speak.
     pub(crate) fn launch_waiting(&self) -> bool {
-        self.tasks.as_ref().is_some_and(|b| b.launching.is_some())
+        let waits = |b: &Board| b.launching.is_some() || b.relaunch.is_some();
+        self.tasks.as_ref().is_some_and(waits)
     }
 
     /// A launch that printed nothing for [`LAUNCH_WAIT`] stops blocking the
     /// board; the agent keeps running and marks its task when it speaks.
     pub(crate) fn expire_launch(&mut self, now: Instant) {
-        let late = (self.tasks.as_mut())
-            .filter(|b| {
-                b.launching
-                    .is_some_and(|(_, at)| now.duration_since(at) >= LAUNCH_WAIT)
-            })
-            .and_then(|b| b.launching.take());
-        if let Some((id, _)) = late {
-            self.notice = Some(format!(
-                "tasks: #{}'s agent has not printed anything yet",
-                id.0
-            ));
-            self.dirty = true;
-        }
+        let due = |at: Instant| now.duration_since(at) >= LAUNCH_WAIT;
+        let Some(board) = self.tasks.as_mut() else {
+            return;
+        };
+        // The read has its own clock: another answer may end the board's wait
+        // while the read of the file never comes back.
+        let unread = board.relaunch.take_if(|r| due(r.at));
+        let late = board.launching.take_if(|(_, at)| due(*at));
+        let line = match (unread, late) {
+            (Some(r), _) => format!(
+                "tasks: reading the file for #{} timed out; no agent opened",
+                r.id.0
+            ),
+            (None, Some((id, _))) => {
+                format!("tasks: #{}'s agent has not printed anything yet", id.0)
+            }
+            (None, None) => return,
+        };
+        self.notice = Some(line);
+        self.dirty = true;
     }
 }
 
@@ -125,16 +170,140 @@ impl App {
             .map(|(id, _)| *id)
     }
 
+    /// The read of the context a chat launched for `open` asks for: the files
+    /// its loadout names and, when it says so, the task note. `None` for a
+    /// terminal agent (it takes no loadout) and for a loadout with neither.
+    fn context_command(&mut self, open: &Opening, pane: PaneId) -> Option<Effect> {
+        let loadout = match open.loadout.as_ref()? {
+            LoadoutRef::Inline(l) => l.clone(),
+            LoadoutRef::Named(name) => self.kit(name)?,
+        };
+        if loadout.context.is_empty() && !loadout.note {
+            return None;
+        }
+        let task = open.store.tasks.iter().find(|t| t.id == open.task);
+        let root = open.path.to_string_lossy().into_owned();
+        self.board_seq += 1;
+        let token = self.board_seq;
+        self.context_asked
+            .insert(pane, (open.task, token, root.clone()));
+        Some(Effect::TaskGit(TaskGitCmd::Context {
+            pane,
+            id: open.task,
+            token,
+            root,
+            paths: loadout.context,
+            note: task.filter(|_| loadout.note).map(|t| t.note.clone()),
+        }))
+    }
+
+    /// The context of chat `pane` was read: the block goes into its empty
+    /// input line, never sent, and the notice and the chat's own line say
+    /// what became of each file. A draft in the line is never touched. Every
+    /// end of the read is said, and none holds a path or a byte of a file.
+    pub(super) fn on_task_context(
+        &mut self,
+        pane: PaneId,
+        (id, token): (TaskId, u64),
+        made: Option<&(Option<String>, ContextReport)>,
+    ) -> Vec<Effect> {
+        let Some((text, report)) = made else {
+            self.notice = Some(format!(
+                "tasks: #{}: the context files were not read; the git thread is not running",
+                id.0
+            ));
+            return Vec::new();
+        };
+        if self
+            .panes
+            .get(&pane)
+            .and_then(PaneState::chat_state)
+            .is_none()
+        {
+            self.notice = Some(format!(
+                "tasks: #{}: the chat closed before its context was ready",
+                id.0
+            ));
+            return Vec::new();
+        }
+        // The answer is for the chat it was asked for, in the folder it was
+        // asked in: anything else is dropped, and said.
+        let asked = self.context_asked.get(&pane).cloned();
+        let linked = (self.task_links.get(&id)).is_some_and(|l| l.contains(&Link::Chat(pane)));
+        let origin = self.chat_origin(pane);
+        let same = asked.as_ref().is_some_and(|(task, tok, root)| {
+            *task == id && *tok == token && origin.as_deref() == Some(Path::new(&root))
+        });
+        if !(linked && same) {
+            let line = format!(
+                "tasks: #{}: the context was dropped: that chat is not the one it was read for",
+                id.0
+            );
+            self.notice = Some(match self.notice.take() {
+                Some(shown) => format!("{shown} \u{b7} {line}"),
+                None => line,
+            });
+            // Only the read that was asked for is spent: a stale answer
+            // leaves the newer one pending.
+            if asked.is_some_and(|(_, tok, _)| tok == token) {
+                self.context_asked.remove(&pane);
+            }
+            return Vec::new();
+        }
+        self.context_asked.remove(&pane);
+        let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) else {
+            self.notice = Some(format!(
+                "tasks: #{}: the chat closed before its context was ready",
+                id.0
+            ));
+            return Vec::new();
+        };
+        let mut report = report.clone();
+        let pasted = text.as_deref().filter(|_| chat.composer().is_empty());
+        report.draft = text.is_some() && pasted.is_none();
+        if let Some(text) = pasted {
+            chat.composer_mut().paste(text);
+            // A paste the line cannot hold whole is cut: never leave it cut.
+            if chat.composer().text().chars().count() == text.chars().count() {
+                chat.push_system(format!(
+                    "Context of task #{} is in the input line. It is data, and it is not sent until you press Enter.",
+                    id.0
+                ));
+            } else {
+                chat.composer_mut().clear();
+                report.overflow = true;
+            }
+        }
+        self.notice = Some(format!("tasks: #{}: context: {}", id.0, report.summary()));
+        if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+            chat.set_context(report);
+        }
+        Vec::new()
+    }
+
     /// The first pane of `id` that is still open.
     pub(super) fn live_pane(&self, id: TaskId) -> Option<PaneId> {
         let links = self.task_links.get(&id)?;
         (links.iter().map(|l| l.pane())).find(|p| self.panes.contains_key(p))
     }
 
+    /// The first chat of `id` that is still open: `l` shows its loadout, not
+    /// that of a terminal agent that happens to come first.
+    pub(super) fn live_chat(&self, id: TaskId) -> Option<PaneId> {
+        let links = self.task_links.get(&id)?;
+        let chats = links.iter().filter_map(|l| match l {
+            Link::Chat(pane) => Some(*pane),
+            Link::Term(_) => None,
+        });
+        let mut open =
+            chats.filter(|p| self.panes.get(p).and_then(PaneState::chat_state).is_some());
+        open.next()
+    }
+
     pub(super) fn on_pick_key(
         &mut self,
         id: TaskId,
-        at: usize,
+        choice: Choice,
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
@@ -144,41 +313,190 @@ impl App {
             _ if ctrl_c => Vec::new(),
             KeyCode::Esc if plain => Vec::new(),
             KeyCode::Up | KeyCode::Char('k') if plain => {
-                self.keep(Mode::Pick(id, at.saturating_sub(1)))
+                let at = choice.at.saturating_sub(1);
+                self.keep(Mode::Pick(id, Choice { at, ..choice }))
             }
             KeyCode::Down | KeyCode::Char('j') if plain => {
-                self.keep(Mode::Pick(id, (at + 1).min(ROWS - 1)))
+                let at = (choice.at + 1).min(ROWS - 1);
+                self.keep(Mode::Pick(id, Choice { at, ..choice }))
             }
-            KeyCode::Enter if plain && held => self.keep(Mode::Pick(id, at)),
-            KeyCode::Enter if plain => self.choose(id, at),
+            KeyCode::Char('p') if plain && !held => self.cycle_loadout(id, choice),
+            KeyCode::Char('s') if plain && !held => self.begin_save_as(id, choice),
+            KeyCode::Enter if plain && held => self.keep(Mode::Pick(id, choice)),
+            KeyCode::Enter if plain => self.choose(id, choice),
             _ => {
                 self.notice = (!held).then(|| PICK_KEYS.to_owned());
-                self.keep(Mode::Pick(id, at))
+                self.keep(Mode::Pick(id, choice))
             }
         }
     }
 
+    /// `p`: the next loadout of the chat row. A terminal agent is not narrowed,
+    /// and a task with nothing else to pick says so.
+    fn cycle_loadout(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+        let has_saved = self.task_has_loadout(id);
+        if choice.at > 0 {
+            self.notice = Some(NOT_APPLIED.to_owned());
+            return self.keep(Mode::Pick(id, choice));
+        }
+        let kits = self
+            .tasks
+            .as_ref()
+            .map(|b| b.kits.clone())
+            .unwrap_or_default();
+        let next = choice.cycled(has_saved, &kits);
+        if !has_saved && kits.is_empty() {
+            self.notice = Some(format!("tasks: #{} has no other loadout to pick", id.0));
+        } else if next.kit == Kit::NoneChosen {
+            self.notice = Some(format!(
+                "tasks: #{} will launch with the full menu; the task keeps its loadout",
+                id.0
+            ));
+        }
+        self.keep(Mode::Pick(id, next))
+    }
+
+    /// `s`: asks for the name to save the task's own caps as a kit, when the
+    /// picker is on the chat row with that loadout; says why not otherwise.
+    fn begin_save_as(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+        let on_saved = choice.at == 0 && matches!(choice.kit, Kit::Default | Kit::Saved);
+        if on_saved && self.own_caps(id).is_some() {
+            return self.keep(Mode::Field(Edit::KitName(id, choice), Field::new(""), true));
+        }
+        self.notice = Some(SAVE_KIT_KEYS.to_owned());
+        self.keep(Mode::Pick(id, choice))
+    }
+
+    /// The caps task `id` holds written inline, as the board has them.
+    fn own_caps(&self, id: TaskId) -> Option<Loadout> {
+        let store = self.tasks.as_ref().and_then(Board::store)?;
+        match store.tasks.iter().find(|t| t.id == id)?.loadout.as_ref()? {
+            Saved::Ref(LoadoutRef::Inline(loadout)) => Some(loadout.clone()),
+            _ => None,
+        }
+    }
+
+    /// The name typed: checked, then the user is asked before the file is
+    /// written. A name that does not fit keeps the field open and says why.
+    pub(super) fn name_kit(
+        &mut self,
+        id: TaskId,
+        choice: Choice,
+        (edit, field): (Edit, Field),
+        name: &str,
+    ) -> Vec<Effect> {
+        let problem = name_problem(name).or_else(|| {
+            self.ai
+                .kit(name)
+                .map(|_| format!("{name} is already a loadout in your config"))
+        });
+        if let Some(why) = problem {
+            self.notice = Some(format!("tasks: loadout name: {why}"));
+            return self.keep(Mode::Field(edit, field, false));
+        }
+        // What is saved is what the picker showed.
+        let task = self.tasks.as_ref().and_then(Board::store);
+        let shown = fingerprint(task.and_then(|s| s.tasks.iter().find(|t| t.id == id)));
+        let Some(loadout) = self.own_caps(id).filter(|_| shown == choice.seen) else {
+            self.notice = Some(format!("tasks: task #{} changed; reopen the picker", id.0));
+            return Vec::new();
+        };
+        // The user's file takes names and caps, not the repo's context paths.
+        let left_out = loadout.context.len();
+        let kit = AgentKit {
+            name: name.to_owned(),
+            loadout: written(&loadout),
+        };
+        self.keep(Mode::Kit(id, kit, left_out))
+    }
+
+    /// Only `y` writes the kit; a held key keeps the question.
+    pub(super) fn on_kit_key(
+        &mut self,
+        (id, kit, left_out): (TaskId, AgentKit, usize),
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Kit(id, kit, left_out));
+        }
+        if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
+            self.notice = Some("tasks: loadout not saved; nothing was written".to_owned());
+            return Vec::new();
+        }
+        vec![Effect::SaveKit(kit)]
+    }
+
+    /// The write of a kit ended: the kit joins the config the app holds, so
+    /// the picker offers it at once, or the notice says why it did not.
+    pub(crate) fn on_kit_saved(&mut self, kit: AgentKit, reply: Result<String, String>) {
+        self.dirty = true;
+        self.notice = Some(match reply {
+            Ok(line) => {
+                self.ai.push_kit(kit);
+                line
+            }
+            Err(line) => line,
+        });
+    }
+
+    /// Whether task `id` holds a loadout, readable or not.
+    fn task_has_loadout(&self, id: TaskId) -> bool {
+        let store = self.tasks.as_ref().and_then(Board::store);
+        store.is_some_and(|s| s.tasks.iter().any(|t| t.id == id && t.loadout.is_some()))
+    }
+
     /// Enter on a picker row: the agent launches once its worktree exists,
     /// and after a confirmation when the task already has a live one.
-    fn choose(&mut self, id: TaskId, at: usize) -> Vec<Effect> {
+    fn choose(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
+        let at = choice.at;
         if let Some(program) = at.checked_sub(1).map(|n| TERMINAL_AGENTS[n]) {
             let found =
                 (self.tasks.as_ref()).is_some_and(|b| b.detected.iter().any(|f| f == program));
             if !found {
                 self.notice = Some(format!("tasks: {program} is not on PATH"));
-                return self.keep(Mode::Pick(id, at));
+                return self.keep(Mode::Pick(id, choice));
             }
         }
+        let graph = self.tasks.as_ref().and_then(Board::graph);
+        if graph.is_some_and(|g| g.wait_of(id) != graph::Wait::Free) {
+            return self.keep(Mode::Early(id, choice));
+        }
+        self.choose_ready(id, choice)
+    }
+
+    /// Only `y` launches on a task that still waits; a held key keeps the
+    /// question. After it the launch goes on as for a free task.
+    pub(super) fn on_early_key(
+        &mut self,
+        id: TaskId,
+        choice: Choice,
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
+        if held {
+            return self.keep(Mode::Early(id, choice));
+        }
+        if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
+            self.notice = Some(CANCELLED.to_owned());
+            return Vec::new();
+        }
+        self.choose_ready(id, choice)
+    }
+
+    /// The launch of picker row `at` once the questions about the task's
+    /// waiting are answered: the worktree and a second agent come next.
+    fn choose_ready(&mut self, id: TaskId, choice: Choice) -> Vec<Effect> {
         match self.worktree_of(id) {
             None => {
                 self.notice = Some(GONE.to_owned());
                 Vec::new()
             }
-            Some(Some(_)) if self.live_pane(id).is_some() => self.keep(Mode::Shared(id, at)),
-            Some(Some(path)) => self.launch(id, path, at),
+            Some(Some(_)) if self.live_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
+            Some(Some(path)) => self.launch(id, path, choice),
             Some(None) => {
                 if let Some(board) = self.tasks.as_mut() {
-                    board.after = Some((id, at));
+                    board.after = Some((id, choice));
                 }
                 self.keep(Mode::Start(id))
             }
@@ -189,19 +507,19 @@ impl App {
     pub(super) fn on_shared_key(
         &mut self,
         id: TaskId,
-        at: usize,
+        choice: Choice,
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Shared(id, at));
+            return self.keep(Mode::Shared(id, choice));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some(CANCELLED.to_owned());
             return Vec::new();
         }
         match self.worktree_of(id).flatten() {
-            Some(path) => self.launch(id, path, at),
+            Some(path) => self.launch(id, path, choice),
             None => {
                 self.notice = Some(GONE.to_owned());
                 Vec::new()
@@ -216,9 +534,9 @@ impl App {
     }
 
     /// The worktree was recorded: launch the chat that waited for it.
-    pub(super) fn launch_after_save(&mut self, (id, at): (TaskId, usize)) -> Vec<Effect> {
+    pub(super) fn launch_after_save(&mut self, (id, choice): (TaskId, Choice)) -> Vec<Effect> {
         match self.worktree_of(id).flatten() {
-            Some(path) => self.launch(id, path, at),
+            Some(path) => self.launch_with(id, path, choice),
             None => Vec::new(),
         }
     }
@@ -227,16 +545,83 @@ impl App {
     /// the first time, a split of that tab after. The task is marked when a
     /// chat's folder is probed, or a terminal agent first speaks, whether the
     /// board is still open or not.
-    fn launch(&mut self, id: TaskId, path: String, at: usize) -> Vec<Effect> {
+    pub(in crate::app) fn launch(
+        &mut self,
+        id: TaskId,
+        path: String,
+        choice: Choice,
+    ) -> Vec<Effect> {
+        let pane = self.tab().focus;
+        let now = self.now();
+        let Some(board) = self.tasks.as_mut() else {
+            return Vec::new();
+        };
+        if board.relaunch.is_some() {
+            self.notice = Some(
+                "tasks: a launch is already waiting for the file; try again in a moment".to_owned(),
+            );
+            return Vec::new();
+        }
+        // The file is read again first: a hand edit made while the board is
+        // open decides what the agent gets.
+        let cwd = board.cwd.clone();
+        self.launch_reads += 1;
+        let token = READ_TOKEN | self.launch_reads;
+        board.relaunch = Some(Relaunch {
+            id,
+            path,
+            choice,
+            token,
+            at: now,
+        });
+        board.launching = Some((id, now));
+        vec![Effect::LocalMemory(LocalCmd::TasksLoad {
+            pane,
+            cwd,
+            seq: token,
+        })]
+    }
+
+    /// [`Self::launch`] on the tasks as the file has them now.
+    pub(super) fn launch_with(&mut self, id: TaskId, path: String, choice: Choice) -> Vec<Effect> {
+        let at = choice.at;
+        if let Some(board) = self.tasks.as_mut() {
+            board.launching = None;
+        }
         let board = self.tasks.as_ref();
         let (cwd, store) = (board.map(|b| b.cwd.clone()), board.and_then(|b| b.store()));
         let (Some(cwd), Some(store)) = (cwd, store.cloned()) else {
             return Vec::new();
         };
+        // The file may have changed since the picker: the task must still be
+        // there and the worktree still its own.
+        let Some(task) = store.tasks.iter().find(|t| t.id == id) else {
+            self.notice = Some(format!("tasks: #{} is gone; no agent opened", id.0));
+            return Vec::new();
+        };
+        if task.worktree.as_deref() != Some(path.as_str()) {
+            self.notice = Some(format!(
+                "tasks: #{}'s worktree changed; no agent opened",
+                id.0
+            ));
+            return Vec::new();
+        }
         if beside(Path::new(&cwd), id, Path::new(&path)).is_err() {
             self.notice = Some(not_beside(id, &path));
             return Vec::new();
         }
+        // A chat takes the task's saved loadout; one that cannot be applied
+        // refuses the launch before anything opens.
+        let loadout = match at {
+            0 => match self.launch_loadout(&store, id, choice) {
+                Ok(loadout) => loadout,
+                Err(line) => {
+                    self.notice = Some(line);
+                    return Vec::new();
+                }
+            },
+            _ => None,
+        };
         let before = self.panes.len();
         let live = self.live_pane(id);
         if let Some(pane) = live {
@@ -263,10 +648,22 @@ impl App {
             return effects;
         }
         let pane = self.tab().focus;
+        if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
+            chat.set_loadout(loadout.clone());
+        }
         let link = match program {
-            None => Link::Chat(pane),
+            None => {
+                if let Some(line) = self.connectors_notice(id, loadout.as_ref(), &path) {
+                    self.notice = Some(line);
+                }
+                Link::Chat(pane)
+            }
             Some(program) => {
-                self.notice = Some(launch_notice(program));
+                let tree = store.tasks.iter().find(|t| t.id == id);
+                self.notice = Some(launch_notice(
+                    program,
+                    tree.is_some_and(|t| t.loadout.is_some()),
+                ));
                 Link::Term(Term {
                     pane,
                     program,
@@ -286,6 +683,7 @@ impl App {
             cwd,
             store,
             kind,
+            loadout,
         };
         self.task_opening.insert(pane, open);
         let now = self.now();
@@ -299,18 +697,21 @@ impl App {
     /// `done` task keeps its state) and records the launch.
     pub(crate) fn task_launched(&mut self, open: Opening, pane: PaneId) -> Vec<Effect> {
         self.gone_trees.remove(&*open.path.to_string_lossy());
+        let ask = self.context_command(&open, pane);
         let mark = Mark {
             id: open.task,
             kind: open.kind,
+            loadout: open.loadout,
             at: (self.wall)(),
             cwd: open.cwd,
             retried: false,
+            seq: 0,
         };
         // The board as it is now, when it is the one that launched.
         let board = self.tasks.as_ref().filter(|b| b.cwd == mark.cwd);
         let store = board.and_then(|b| b.store().cloned()).unwrap_or(open.store);
         let same_board = board.is_some_and(|b| matches!(b.mode, Mode::Nav));
-        let effects = self.mark_doing(mark, store);
+        let mut effects = self.mark_doing(mark, store);
         match self.tasks.as_mut() {
             // Never pulls the user out of what they are doing on the board.
             Some(board) if !effects.is_empty() => {
@@ -319,13 +720,16 @@ impl App {
             Some(board) => board.launching = None,
             None => {}
         }
+        effects.extend(ask);
         effects
     }
 
     /// Saves `mark` on `store`: the task goes to `doing`, and the launch is
     /// recorded.
-    pub(super) fn mark_doing(&mut self, mark: Mark, store: Store) -> Vec<Effect> {
+    pub(super) fn mark_doing(&mut self, mut mark: Mark, store: Store) -> Vec<Effect> {
+        mark.seq = self.tasks.as_ref().map_or(0, |b| b.seq);
         let (id, kind, at) = (mark.id, mark.kind, mark.at);
+        let loadout = mark.loadout.clone();
         let edit = Self::task_edit(id, move |task| {
             if task.state == TaskState::Todo {
                 task.state = TaskState::Doing;
@@ -333,6 +737,7 @@ impl App {
             task.launches.push(Launch {
                 kind: kind.to_owned(),
                 launched: at,
+                loadout: loadout.clone(),
                 extra: serde_json::Map::new(),
             });
             Ok(())

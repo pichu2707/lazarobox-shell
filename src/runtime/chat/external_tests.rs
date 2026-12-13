@@ -23,7 +23,7 @@ use crate::{
             approval::ApprovalAsk,
             engine::{Decision, Tools},
         },
-        config::{McpServer, Profile, Task},
+        config::{LocalOnlySource, McpServer, Profile, Task},
         jail::{JailOff, JailSupport},
         orchestra::{
             Toolset,
@@ -215,8 +215,13 @@ async fn a_second_turn_of_the_chat_reuses_the_servers_and_closing_the_chat_stops
 
 /// A turn with tools on while local only is on (or off).
 fn turn_local(local_only: bool) -> ChatRequest {
+    turn_by(local_only.then_some(LocalOnlySource::User))
+}
+
+/// A turn with tools on and local only required by `by`.
+fn turn_by(by: Option<LocalOnlySource>) -> ChatRequest {
     let mut req = turn_on("ollama");
-    req.local_only = local_only;
+    req.local_only = by;
     req
 }
 
@@ -245,6 +250,39 @@ async fn local_only_starts_the_local_server_and_names_the_other_once() {
     chats.shutdown(Duration::from_secs(5)).await;
 }
 
+/// What a refused server says when a project requires local only.
+pub(super) fn project_refusal(name: &str, source: &str) -> String {
+    format!(
+        "{name}: MCP server not started: local only in this project, \
+         set local = true on its entry if it never calls out (local only by {source})"
+    )
+}
+
+// Spec (project-engine-policy, Per-chat model calls follow the chat's rule).
+#[tokio::test]
+async fn a_project_rule_starts_only_the_local_server_and_names_the_source() {
+    let lab = lab();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut fs = lab.fake.server("fs", "search", "found");
+    fs.local = true;
+    let servers = vec![fs, lab.fake.server("ga4", "report", "rows")];
+    let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
+    let by = LocalOnlySource::Project {
+        root: "/w/acme".into(),
+    };
+    chats.send(pane(1), 1, turn_by(Some(by)));
+    assert_eq!(
+        notices(&mut rx).await,
+        [
+            "mcp: started fs",
+            &project_refusal("ga4", "ai.projects root /w/acme")
+        ]
+    );
+    assert_eq!(external_names(&seen.lock().unwrap()[0]), ["fs__search"]);
+    assert_eq!(server_pid(&lab, "ga4"), None, "the other was not spawned");
+    chats.shutdown(Duration::from_secs(5)).await;
+}
+
 #[tokio::test]
 async fn local_only_with_no_local_server_starts_none_and_says_so_once() {
     let lab = lab();
@@ -260,7 +298,7 @@ async fn local_only_with_no_local_server_starts_none_and_says_so_once() {
     // A turn without tools stops the servers but not what the chat was told:
     // the next turn with tools does not say it again.
     let mut off = request("");
-    off.local_only = true;
+    off.local_only = Some(crate::core::ai::config::LocalOnlySource::User);
     chats.send(pane(1), 3, off);
     notices(&mut rx).await;
     chats.send(pane(1), 4, turn_local(true));
@@ -870,3 +908,5 @@ async fn a_syntax_error_is_shown_by_line_and_its_value_appears_in_no_notice() {
     assert!(!env.iter().any(|l| l.contains("sk-123")), "{env:?}");
     chats.shutdown(Duration::from_secs(5)).await;
 }
+
+mod connectors;
