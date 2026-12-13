@@ -2360,12 +2360,17 @@ fn a_workers_git_add_names_the_worker_and_its_y_goes_to_its_session() {
 pub(super) fn remote_ask(
     worker: Option<(crate::core::ai::orchestra::WorkerKey, String)>,
 ) -> ApprovalAsk {
-    use crate::core::ai::{
-        chat::remote_ask::RemoteAsk,
-        tools::git::remote::{RemoteOp, url::check_url},
-    };
+    remote_ask_of(crate::core::ai::tools::git::remote::RemoteOp::Fetch, worker)
+}
+
+/// The ask of a remote verb of `op` on `main`; a push carries its commit.
+pub(super) fn remote_ask_of(
+    op: crate::core::ai::tools::git::remote::RemoteOp,
+    worker: Option<(crate::core::ai::orchestra::WorkerKey, String)>,
+) -> ApprovalAsk {
+    use crate::core::ai::{chat::remote_ask::RemoteAsk, tools::git::remote::url::check_url};
     let url = check_url("https://github.com/o/r.git").unwrap();
-    let mut ask = RemoteAsk::new(RemoteOp::Fetch, &url, "main").unwrap();
+    let mut ask = RemoteAsk::new(op, &url, "main").unwrap();
     ask.worker = worker;
     ApprovalAsk::GitRemote(std::sync::Arc::new(ask))
 }

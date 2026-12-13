@@ -1451,6 +1451,11 @@ pub(super) fn worker_git_asks() -> Vec<ApprovalAsk> {
             worker: Some(who()),
         },
         super::tool_approval::remote_ask(Some(who())),
+        // #973 S4: the push of a worker is answered in the chat only, too.
+        super::tool_approval::remote_ask_of(
+            crate::core::ai::tools::git::remote::RemoteOp::Push,
+            Some(who()),
+        ),
     ]
 }
 

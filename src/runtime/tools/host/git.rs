@@ -200,6 +200,9 @@ pub(super) async fn plan(
         Call::GitPull => super::git_remote::plan_remote(host, scope, RemoteOp::Pull)
             .await
             .map(Some),
+        Call::GitPush => super::git_remote::plan_remote(host, scope, RemoteOp::Push)
+            .await
+            .map(Some),
         Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
         Call::GitCommit { message } => (plan_commit(host, scope, message).await)
             .map(Some)
@@ -312,6 +315,7 @@ pub(super) async fn run(
     match call {
         Call::GitFetch => return super::git_remote::fetch(host, scope, reviewed).await,
         Call::GitPull => return super::git_remote::pull(host, scope, reviewed).await,
+        Call::GitPush => return super::git_remote::push(host, scope, reviewed).await,
         _ => {}
     }
     let fail = |why: &str| ended(ToolStatus::Error, why.to_owned(), why);

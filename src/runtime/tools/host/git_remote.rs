@@ -16,7 +16,7 @@ use std::{
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
     exec::find,
-    git::{COULD_NOT, FAILED, Opened, exec, executable, finish, open, ready, worker_of},
+    git::{COULD_NOT, FAILED, Opened, exec, executable, finish, open, ready, text_of, worker_of},
 };
 use crate::{
     core::ai::{
@@ -25,12 +25,17 @@ use crate::{
         tools::{
             allow::Program,
             git::{
-                Current, check_branch, current_branch_argv, parse_current,
+                Current, base_branch_argv, check_branch, current_branch_argv, default_branch_argv,
+                parse_base, parse_count, parse_current,
                 remote::{
-                    RemoteOp, check_sha, count_dirty, dirty_argv, head_commit_argv,
-                    is_ancestor_argv, merge_argv,
-                    notice::{NO_SSH_CONFIG, host_key_alias_note, shown, tidy_remote},
-                    object_format_argv, origin_urls_argv, remote_branch_argv,
+                    PushBranch, RemoteOp, check_push_branch, check_sha, count_dirty, dirty_argv,
+                    head_commit_argv, is_ancestor_argv, merge_argv,
+                    notice::{
+                        NO_SSH_CONFIG, PushResult, host_key_alias_note, parse_push_porcelain,
+                        shown, tidy_remote,
+                    },
+                    object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_log_argv,
+                    remote_branch_argv, remote_default,
                     resolve::{Resolver, SystemResolver},
                     url::{RemoteUrl, check_url},
                 },
@@ -53,7 +58,7 @@ const NET_TIMEOUT: Duration = Duration::from_secs(120);
 const FSIZE: u64 = 1024 * 1024 * 1024;
 
 const DETACHED: &str =
-    "HEAD is detached: check out a branch first, git_fetch fetches the current branch of origin";
+    "HEAD is detached: check out a branch first, remote git works on the current branch of origin";
 const TIMED_OUT: &str = "git timed out";
 const NO_ORIGIN: &str =
     "this repo has no remote named origin: git_fetch uses only origin (no other remote is read)";
@@ -72,6 +77,7 @@ const TOO_DIRTY: &str =
     "refused: too many changes in the working tree to check; git_pull needs a clean working tree";
 const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to fast-forward";
 const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
+const OUTGOING_SHOWN: usize = 10;
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
 /// How long the fast-forward may take: a `post-merge` hook runs in the jail.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -123,6 +129,8 @@ struct Step {
     vetted: Vetted,
     url: RemoteUrl,
     op: RemoteOp,
+    /// A push: the branch that passed the protected-branch rule.
+    allowed: Option<PushBranch>,
     branch: String,
     old: Option<String>,
     ask: RemoteAsk,
@@ -328,6 +336,53 @@ async fn check_clean(opened: &Opened) -> Result<(), String> {
     }
 }
 
+/// The branch a push may send: not a protected one, by the fixed rule and by
+/// what the repo says (`origin/HEAD`, `init.defaultBranch`).
+async fn push_allowed(opened: &Opened, branch: &str) -> Result<PushBranch, String> {
+    let dir = &opened.repo.dir;
+    let origin = text_of(opened, base_branch_argv(dir), true).await;
+    let default = text_of(opened, default_branch_argv(dir), true).await;
+    let origin = origin.as_deref().and_then(parse_base);
+    let default = default.map(|t| t.trim().to_owned());
+    let known: Vec<&str> = [origin.as_deref(), default.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .collect();
+    check_push_branch(branch, &known).map_err(|_| {
+        format!(
+            "refused: {} is a protected branch (main, master, develop, trunk, prod, production, stable, staging, gh-pages, the default branch of origin and init.defaultBranch); push from another branch",
+            shown(branch)
+        )
+    })
+}
+
+/// The newest outgoing subjects (at most [`OUTGOING_SHOWN`], each one clean
+/// line) and how many more there are. Counted against the local
+/// `refs/remotes/origin/<branch>` when it exists.
+async fn outgoing(
+    opened: &Opened,
+    branch: &str,
+    sha: &str,
+    have: bool,
+) -> Result<(Vec<String>, usize), String> {
+    let dir = &opened.repo.dir;
+    let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| FAILED)?;
+    let count = outgoing_count_argv(dir, branch, sha, have).map_err(|_| FAILED)?;
+    let log = text_of(opened, log, true).await.ok_or(FAILED)?;
+    let count = text_of(opened, count, true)
+        .await
+        .as_deref()
+        .and_then(parse_count);
+    let subjects: Vec<String> = (log.split('\0'))
+        .map(|subject| subject.trim_matches('\n'))
+        .filter(|subject| !subject.is_empty())
+        .map(shown)
+        .collect();
+    let total = count.ok_or(FAILED)?.max(subjects.len());
+    Ok((subjects.clone(), total - subjects.len()))
+}
+
 /// Whether the repo keeps its objects as sha256.
 async fn is_sha256(opened: &Opened) -> bool {
     match exec(opened, object_format_argv(&opened.repo.dir), true).await {
@@ -344,12 +399,17 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
     let branch = current_branch(&opened).await?;
     // A pull judges the working tree before anything else: no question, no
     // network step for a tree it would refuse anyway.
-    let head = match op {
+    let (head, allowed) = match op {
         RemoteOp::Pull => {
             check_clean(&opened).await?;
-            Some(head_of(&opened).await?)
+            (Some(head_of(&opened).await?), None)
         }
-        _ => None,
+        // A protected branch ends here, before the question and the network.
+        RemoteOp::Push => {
+            let allowed = push_allowed(&opened, &branch).await?;
+            (Some(head_of(&opened).await?), Some(allowed))
+        }
+        RemoteOp::Fetch => (None, None),
     };
     let url = origin_of(&opened).await?;
     let sha256 = is_sha256(&opened).await;
@@ -381,8 +441,20 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
                 shown(&store.path().to_string_lossy())
             )
         });
-    let mut ask = RemoteAsk::new(op, vetted.fetch_url(), &branch).ok_or(NOT_SHOWN)?;
+    // A push shows the URL it sends to (`pushInsteadOf` may differ).
+    let shown_url = vetted.push_url().unwrap_or_else(|| vetted.fetch_url());
+    let mut ask = RemoteAsk::new(op, shown_url, &branch).ok_or(NOT_SHOWN)?;
     ask.old.clone_from(&old);
+    if let (RemoteOp::Push, Some(sha)) = (op, head.as_deref()) {
+        (ask.commits, ask.more) = outgoing(&opened, &branch, sha, old.is_some()).await?;
+        if shown_url != vetted.fetch_url() {
+            ask.notes.push(format!(
+                "the push goes to {}; origin's history is read from {}",
+                shown(shown_url.as_str()),
+                shown(vetted.fetch_url().as_str())
+            ));
+        }
+    }
     ask.head = head;
     ask.changed = host
         .exec
@@ -402,6 +474,7 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
         vetted,
         url,
         op,
+        allowed,
         branch,
         old,
         ask,
@@ -421,9 +494,9 @@ pub(super) async fn plan_remote(
     Ok(ApprovalAsk::GitRemote(Arc::new(step.ask)))
 }
 
-type Done = (Outcome, ToolStatus, String);
+type Reply = (Outcome, ToolStatus, String);
 
-fn fail(why: &str) -> Done {
+fn fail(why: &str) -> Reply {
     ended(ToolStatus::Error, why.to_owned(), why)
 }
 
@@ -435,7 +508,7 @@ async fn approved(
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
     op: RemoteOp,
-) -> Result<Step, Done> {
+) -> Result<Step, Reply> {
     let Some(ApprovalAsk::GitRemote(asked)) = reviewed else {
         return Err(fail(COULD_NOT));
     };
@@ -462,7 +535,7 @@ pub(super) async fn fetch(
     host: &ToolHost,
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
-) -> Done {
+) -> Reply {
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
@@ -474,7 +547,7 @@ pub(super) async fn fetch(
     go(host, step, &nonce).await
 }
 
-fn fault_of(step: &Step, f: &NetFault) -> Done {
+fn fault_of(step: &Step, f: &NetFault) -> Reply {
     fail(&told(
         f,
         &step.url,
@@ -483,20 +556,25 @@ fn fault_of(step: &Step, f: &NetFault) -> Done {
     ))
 }
 
+/// A network step that ended badly: the notice names the cause, the remote's
+/// own words follow as data.
+fn net_failed(step: &Step, done: &crate::runtime::tools::runner::Done, nonce: &str) -> Reply {
+    let failure = remote_net::failure_of(done);
+    let notice = failure.notice(&step.url, step.op, &step.branch, step.ctx.timeout);
+    let body = format!("{notice}\n{}", tidy_remote(nonce, &remote_net::raw(done)));
+    ended(ToolStatus::Error, body, &notice)
+}
+
 /// The network step: the fetch into the store, the commit it brought and its
 /// tip. Returns that commit, the one a pull merges.
-async fn bring(step: &Step, nonce: &str) -> Result<String, Done> {
+async fn bring(step: &Step, nonce: &str) -> Result<String, Reply> {
     let read = &*step.opened.read;
     let (ctx, store, vetted) = (&step.ctx, &step.store, &step.vetted);
     let branch = step.branch.as_str();
     let done = (remote_net::fetch(ctx, read, store, vetted, branch).await)
         .map_err(|f| fault_of(step, &f))?;
     if done.ended.exit != Some(0) || done.ended.timed_out {
-        // The notice names the cause; the remote's own words follow as data.
-        let failure = remote_net::failure_of(&done);
-        let notice = failure.notice(&step.url, step.op, branch, ctx.timeout);
-        let body = format!("{notice}\n{}", tidy_remote(nonce, &remote_net::raw(&done)));
-        return Err(ended(ToolStatus::Error, body, &notice));
+        return Err(net_failed(step, &done, nonce));
     }
     let sha = match remote_net::fetched_sha(ctx, read, store, vetted).await {
         Ok(done) if done.ended.exit == Some(0) => remote_net::raw(&done).trim().to_owned(),
@@ -511,7 +589,7 @@ async fn bring(step: &Step, nonce: &str) -> Result<String, Done> {
 
 /// The jailed import into `refs/remotes/origin/<b>`. The caller holds
 /// `git_write`.
-async fn bring_in(step: &Step, nonce: &str) -> Result<Vec<Change>, Done> {
+async fn bring_in(step: &Step, nonce: &str) -> Result<Vec<Change>, Reply> {
     let read = &*step.opened.read;
     let ran = (remote_net::import(
         &step.opened.ctx,
@@ -541,7 +619,7 @@ async fn bring_in(step: &Step, nonce: &str) -> Result<Vec<Change>, Done> {
 }
 
 /// The network step and what follows it, under the store lock of `step`.
-async fn go(host: &ToolHost, step: Step, nonce: &str) -> Done {
+async fn go(host: &ToolHost, step: Step, nonce: &str) -> Reply {
     let sha = match bring(&step, nonce).await {
         Ok(sha) => sha,
         Err(done) => return done,
@@ -593,7 +671,7 @@ pub(super) async fn pull(
     host: &ToolHost,
     scope: &TurnScope,
     reviewed: Option<ApprovalAsk>,
-) -> Done {
+) -> Reply {
     let Some(nonce) = new_nonce() else {
         return fail(COULD_NOT);
     };
@@ -656,7 +734,7 @@ async fn fast_forward(
     step: &mut Step,
     sha: &str,
     nonce: &str,
-) -> Result<(String, Vec<Change>), Done> {
+) -> Result<(String, Vec<Change>), Reply> {
     let branch = step.branch.clone();
     let opened = &mut step.opened;
     let head = head_of(opened).await.map_err(|why| fail(&why))?;
@@ -733,4 +811,100 @@ async fn fast_forward(
 
 fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
+}
+
+/// The approved push: the remote's own default branch is refused, the store
+/// holds the remote's tip, the jailed export of the pinned commit is verified,
+/// and only that commit goes to that branch.
+pub(super) async fn push(
+    host: &ToolHost,
+    scope: &TurnScope,
+    reviewed: Option<ApprovalAsk>,
+) -> Reply {
+    let Some(nonce) = new_nonce() else {
+        return fail(COULD_NOT);
+    };
+    let _net = host.git_net.lock().await;
+    let step = match approved(host, scope, reviewed, RemoteOp::Push).await {
+        Ok(step) => step,
+        Err(done) => return done,
+    };
+    match send(host, &step, &nonce).await {
+        Ok(reply) | Err(reply) => reply,
+    }
+}
+
+async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply> {
+    let (Some(sha), Some(allowed)) = (step.ask.head.as_deref(), step.allowed.as_ref()) else {
+        return Err(fail(COULD_NOT));
+    };
+    let read = &*step.opened.read;
+    let (ctx, store, vetted) = (&step.ctx, &step.store, &step.vetted);
+    let branch = step.branch.as_str();
+    let fault = |f: NetFault| fault_of(step, &f);
+    let listed = (remote_net::ls_remote(ctx, read, store, vetted, branch).await).map_err(fault)?;
+    if listed.ended.exit != Some(0) || listed.ended.timed_out {
+        return Err(net_failed(step, &listed, nonce));
+    }
+    // The server's own answer decides the default branch: a worker can
+    // rewrite the local `origin/HEAD`.
+    let default = remote_default(&remote_net::raw(&listed));
+    if default.is_some_and(|name| name.eq_ignore_ascii_case(branch)) {
+        return Err(fail(&format!(
+            "refused: {} is the default branch of the remote (origin says so); nothing was sent. Push from another branch",
+            shown(branch)
+        )));
+    }
+    (remote_net::ensure_tip(ctx, read, store, vetted, branch).await).map_err(fault)?;
+    // The jailed export reads the real repo: under `git_write`, HEAD once more.
+    let incoming = {
+        let _writing = host.git_write.lock().await;
+        let head = head_of(&step.opened).await.map_err(|why| fail(&why))?;
+        if head != sha {
+            return Err(fail(HEAD_MOVED));
+        }
+        let export = remote_net::export(ctx, &step.opened.ctx, &step.opened.repo, store, sha, read);
+        export.await.map_err(fault)?
+    };
+    (remote_net::install_export(ctx, read, store, incoming, sha).await).map_err(fault)?;
+    let done = (remote_net::push(ctx, read, store, vetted, sha, allowed).await).map_err(fault)?;
+    let raw = remote_net::raw(&done);
+    let data = tidy_remote(nonce, &raw);
+    let sent = done.ended.exit == Some(0) && !done.ended.timed_out;
+    let rejected = match parse_push_porcelain(&raw) {
+        Some(PushResult::Rejected(failure)) => Some(failure),
+        _ => None,
+    };
+    if let Some(failure) = rejected.filter(|_| !sent || done.ended.exit != Some(0)) {
+        let notice = failure.notice(&step.url, step.op, branch, ctx.timeout);
+        return Err(ended(
+            ToolStatus::Error,
+            format!("{notice}\n{data}"),
+            &notice,
+        ));
+    }
+    if !sent {
+        return Err(net_failed(step, &done, nonce));
+    }
+    let line = match parse_push_porcelain(&raw) {
+        Some(PushResult::Pushed) => format!("pushed {} to origin/{}", short(sha), shown(branch)),
+        Some(PushResult::UpToDate) => {
+            format!(
+                "origin/{} already has {}: nothing to push",
+                shown(branch),
+                short(sha)
+            )
+        }
+        _ => {
+            return Err(fail(
+                "the push ended well but said nothing about the branch; run git_fetch to check",
+            ));
+        }
+    };
+    let text = if raw.trim().is_empty() {
+        line.clone()
+    } else {
+        format!("{line}\n{data}")
+    };
+    Ok(ended(ToolStatus::Ok, text, &line))
 }
