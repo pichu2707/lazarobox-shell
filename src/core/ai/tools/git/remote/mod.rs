@@ -306,9 +306,23 @@ pub fn export_input(sha: &str, tips: &[String]) -> Result<Vec<u8>, Refusal> {
     Ok(text.into_bytes())
 }
 
-/// The unjailed index of an export: strict, with the index in `idx`.
-pub fn index_pack_argv(store: &SafePath, idx: &SafePath, pack: &SafePath) -> Vec<String> {
-    let words = ["index-pack", "--strict", "-o", idx.as_str(), pack.as_str()];
+/// The unjailed index of an export: strict, with the index in `idx`, and a
+/// pack that gives up past `max_input` bytes (the worker wrote it).
+pub fn index_pack_argv(
+    store: &SafePath,
+    idx: &SafePath,
+    pack: &SafePath,
+    max_input: u64,
+) -> Vec<String> {
+    let max = format!("--max-input-size={max_input}");
+    let words = [
+        "index-pack",
+        "--strict",
+        &max,
+        "-o",
+        idx.as_str(),
+        pack.as_str(),
+    ];
     join(net_base(store), &words)
 }
 
@@ -1154,12 +1168,13 @@ mod tests {
         let store = SafePath::new(Path::new("/s/abc")).unwrap();
         let idx = SafePath::new(Path::new("/s/abc/incoming/e-1.idx")).unwrap();
         let pack = SafePath::new(Path::new("/s/abc/incoming/e-1.pack")).unwrap();
-        let argv = index_pack_argv(&store, &idx, &pack);
+        let argv = index_pack_argv(&store, &idx, &pack, 4096);
         assert_eq!(
-            argv[argv.len() - 5..],
+            argv[argv.len() - 6..],
             [
                 "index-pack",
                 "--strict",
+                "--max-input-size=4096",
                 "-o",
                 "/s/abc/incoming/e-1.idx",
                 "/s/abc/incoming/e-1.pack"

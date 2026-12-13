@@ -18,6 +18,10 @@ use crate::core::ai::tools::git::remote::{
     net_base, push_argv,
 };
 
+/// The data limit of the steps of these tests: every fetch, push and check
+/// here runs under it, so each one shows a normal step fits.
+const TEST_DATA_LIMIT: u64 = 1024 * 1024 * 1024;
+
 fn git_path() -> PathBuf {
     ["/usr/bin/git", "/bin/git"]
         .iter()
@@ -134,6 +138,7 @@ impl Fx {
             store_parent: self.sb.path("remote-git"),
             timeout: Duration::from_secs(60),
             fsize: 64 * 1024 * 1024,
+            data_limit: TEST_DATA_LIMIT,
             writable: vec![self.work.clone()],
             resolver: Arc::new(Fake::public()),
         })
@@ -986,6 +991,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
         store_parent: base_path.join("remote-git"),
         timeout: Duration::from_secs(60),
         fsize: 64 * 1024 * 1024,
+        data_limit: TEST_DATA_LIMIT,
         writable: vec![root.clone()],
         resolver: Arc::new(Fake::public()),
     })

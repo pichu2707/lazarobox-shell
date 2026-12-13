@@ -244,3 +244,108 @@ async fn an_empty_xdg_config_home_does_not_refuse_the_step() {
     let r = origins_ok(&ctx, &empty, &s).await;
     assert!(r.is_ok(), "{r:?}");
 }
+
+// --- 2. what the unjailed index-pack and rev-list may take from a worker's bytes ---
+
+#[tokio::test]
+async fn an_export_past_the_input_cap_is_refused_by_index_pack_itself() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(fx, &net, &s, "main").await;
+    // Over 20 kB of data that does not compress well.
+    jx.local_commits(&[]);
+    let mut x = 2_463_534_242u32;
+    let noise: String = (0..60_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            char::from(b'a' + (x % 26) as u8)
+        })
+        .collect();
+    std::fs::write(fx.work.join("noise.txt"), noise).unwrap();
+    fx.sb.git(&fx.work, &["add", "noise.txt"]);
+    let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    fx.sb.git(
+        &fx.work,
+        &[who[0], who[1], who[2], who[3], "commit", "-qm", "noise"],
+    );
+    let h = fx.sb.git(&fx.work, &["rev-parse", "HEAD"]);
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    let size = std::fs::metadata(out.pack()).unwrap().len();
+    assert!(size > 20_000, "control: a pack of {size} bytes");
+    // The same pack under a tight cap: the copy cap is not in play (the
+    // export is done), so only index-pack's own cap can refuse it.
+    let mut tight = net.clone();
+    tight.setup.fsize = 8 * 1024;
+    let before = pack_names(s.path());
+    let r = install_export(&tight, &read, &s, out, &h).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+    assert_eq!(pack_names(s.path()), before);
+    assert!(incoming_files(&s).is_empty());
+}
+
+/// A pack with one commit that claims `claimed` bytes (the zlib stream behind
+/// it is tiny) and no valid checksum: what a worker that writes the export
+/// could make. git allocates the claimed size before it reads the data.
+fn hostile_pack(claimed: u64) -> Vec<u8> {
+    let mut pack = b"PACK".to_vec();
+    pack.extend(2u32.to_be_bytes());
+    pack.extend(1u32.to_be_bytes());
+    // Type 1 (commit), then the size: 4 bits, then 7 bits per byte.
+    let mut size = claimed >> 4;
+    let mut byte = 0x10 | (claimed & 0x0f) as u8;
+    while size != 0 {
+        pack.push(byte | 0x80);
+        byte = (size & 0x7f) as u8;
+        size >>= 7;
+    }
+    pack.push(byte);
+    // zlib: a stored empty block.
+    pack.extend([0x78, 0x01, 0x01, 0, 0, 0xff, 0xff, 0, 0, 0, 1]);
+    pack.extend([0u8; 20]);
+    pack
+}
+
+fn put_in_incoming(s: &NetStore, bytes: &[u8]) -> Incoming {
+    use std::io::Write as _;
+    let (incoming, mut file) = s.new_export().unwrap();
+    file.write_all(bytes).unwrap();
+    incoming
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pack_that_claims_a_huge_object_is_refused_by_the_data_limit_with_a_notice() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let fx = fx();
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    assert_eq!(net.data_limit, GIB, "the tests run under 1 GiB");
+    let sha = "1".repeat(40);
+    let claim = hostile_pack(3 * GIB);
+    // The control: with room for the claim git allocates it (address space
+    // only: nothing touches it), then finds the data too short.
+    let mut roomy = net.clone();
+    roomy.setup.data_limit = 16 * GIB;
+    let incoming = put_in_incoming(&s, &claim);
+    let idx = SafePath::new(&incoming.idx()).unwrap();
+    let pack = SafePath::new(incoming.pack()).unwrap();
+    let argv = |net: &NetCtx| index_pack_argv(s.safe(), &idx, &pack, net.fsize);
+    let said = raw(&net_run(&roomy, &read, &s, argv(&roomy)).await.unwrap());
+    assert!(!said.contains("Out of memory"), "{said}");
+    // Under the limit the allocation is refused: git dies, nothing is kept.
+    let said = raw(&net_run(&net, &read, &s, argv(&net)).await.unwrap());
+    assert!(said.contains("Out of memory"), "{said}");
+    drop(incoming);
+    // Through the install: a visible failure, nothing installed.
+    let before = pack_names(s.path());
+    let incoming = put_in_incoming(&s, &claim);
+    let r = install_export(&net, &read, &s, incoming, &sha).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+    let fault = r.unwrap_err();
+    let notice = fault.notice(&fx.url(), RemoteOp::Push, "feat", Duration::from_secs(60));
+    assert!(!notice.is_empty(), "a visible notice");
+    assert_eq!(pack_names(s.path()), before);
+    assert!(incoming_files(&s).is_empty(), "{:?}", incoming_files(&s));
+}

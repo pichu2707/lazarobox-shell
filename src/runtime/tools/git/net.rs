@@ -40,6 +40,19 @@ pub use store::{Incoming, NetStore, create_private, store_parent, sweep_stores};
 
 type Read<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
 
+/// The data memory one network step may use (`RLIMIT_DATA`, per process): the
+/// heap and private writable mappings, thread stacks included. Git maps packs
+/// read-only, which it does not count (`RLIMIT_AS` would, and would break a
+/// normal fetch of a big repo). It bounds the one thing a hostile pack does: an
+/// object that claims a size git then allocates for whole (a commit, a tree or
+/// a delta; a blob past `core.bigFileThreshold` is streamed). Measured: a
+/// fetch's `index-pack --strict` of a 24 MB pack (4,600 commits) runs at 256
+/// MiB on a 32-core machine (the floor is about 8 MiB of stack per thread plus
+/// the object table); 4 GiB leaves room for a history of millions of commits.
+/// Only Linux enforces it (since 4.7); macOS ignores `RLIMIT_DATA`, so there it
+/// is not promised.
+pub const DATA_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
 /// Packs past which the store is packed together.
 const REPACK_AFTER: usize = 50;
 
@@ -59,6 +72,9 @@ pub struct NetSetup {
     pub timeout: Duration,
     /// `RLIMIT_FSIZE` of the step, in bytes.
     pub fsize: u64,
+    /// `RLIMIT_DATA` of the step, in bytes ([`DATA_LIMIT`] is the value to
+    /// use). Linux only: other systems do not enforce it.
+    pub data_limit: u64,
     /// Every place a worker can write, as the jail grants them (the root, the
     /// git dirs, the caches and the run's temp dir). The store parent is NOT
     /// one of them: no worker rule reaches it, so its config needs no
@@ -84,6 +100,9 @@ impl NetCtx {
         }
         if setup.fsize == 0 {
             return Err(NetFault::Env("fsize".to_owned()));
+        }
+        if setup.data_limit == 0 {
+            return Err(NetFault::Env("data_limit".to_owned()));
         }
         Ok(Self { setup })
     }
@@ -317,7 +336,7 @@ async fn exec(
         env,
         timeout: ctx.timeout,
     };
-    Ok(spawn_net(run, ctx.fsize).await?)
+    Ok(spawn_net(run, ctx.fsize, Some(ctx.data_limit)).await?)
 }
 
 /// The names that hold a file, a folder or a socket: none may lead into a
@@ -900,7 +919,7 @@ pub async fn install_export(
         ctx,
         read,
         store,
-        index_pack_argv(store.safe(), &idx_arg, &pack_arg),
+        index_pack_argv(store.safe(), &idx_arg, &pack_arg, ctx.fsize),
     );
     let indexed = indexed.await?;
     if !succeeded(&indexed) {

@@ -180,6 +180,7 @@ const SPAWN_LIBC_ALLOWED: &[&str] = &[
     "setrlimit",
     "rlimit",
     "RLIMIT_FSIZE",
+    "RLIMIT_DATA",
     "rlim_t",
 ];
 
@@ -1091,8 +1092,11 @@ mod tests {
     #[test]
     fn the_runner_may_start_a_session_and_cap_the_file_size() {
         let good = "fn f() { libc::setsid(); let l = libc::rlimit { rlim_cur: 1, rlim_max: 1 }; \
-                    libc::setrlimit(libc::RLIMIT_FSIZE, &l); }";
+                    libc::setrlimit(libc::RLIMIT_FSIZE, &l); \
+                    libc::setrlimit(libc::RLIMIT_DATA, &l); }";
         assert_eq!(planted(&[("runner.rs", good)]), Vec::<String>::new());
+        // `RLIMIT_AS` would count the packs git maps, and break a normal fetch.
+        assert!(!file_problems("runner.rs", "fn f() { libc::RLIMIT_AS }").is_empty());
         assert!(!file_problems("runner.rs", "fn f() { libc::kill(1, 0) }").is_empty());
     }
 
