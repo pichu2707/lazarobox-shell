@@ -36,7 +36,9 @@ use guard::{
     check_ssh_g, files_named_by, git_config_files, git_version, passwd_home, ssh_config_files,
     vet_files,
 };
-pub use store::{Incoming, NetStore, create_private, store_parent, sweep_stores};
+pub use store::{
+    Incoming, NetStore, STORES_MAX, create_private, evict_stores, store_parent, sweep_stores,
+};
 
 type Read<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
 
@@ -52,6 +54,12 @@ type Read<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
 /// Only Linux enforces it (since 4.7); macOS ignores `RLIMIT_DATA`, so there it
 /// is not promised.
 pub const DATA_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The most bytes one store may hold. Past it a step first packs the store,
+/// and is refused if it is still over (`NetFault::StoreTooBig`). With at most
+/// `STORES_MAX` stores the worst case is 16 x 4 GiB = 64 GiB; a repo whose
+/// history needs more is refused with a notice, not left to fill the disk.
+pub const STORE_MAX: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Packs past which the store is packed together.
 const REPACK_AFTER: usize = 50;
@@ -75,6 +83,9 @@ pub struct NetSetup {
     /// `RLIMIT_DATA` of the step, in bytes ([`DATA_LIMIT`] is the value to
     /// use). Linux only: other systems do not enforce it.
     pub data_limit: u64,
+    /// The most bytes one store may hold, after packing it ([`STORE_MAX`] is
+    /// the value to use).
+    pub store_max: u64,
     /// Every place a worker can write, as the jail grants them (the root, the
     /// git dirs, the caches and the run's temp dir). The store parent is NOT
     /// one of them: no worker rule reaches it, so its config needs no
@@ -103,6 +114,9 @@ impl NetCtx {
         }
         if setup.data_limit == 0 {
             return Err(NetFault::Env("data_limit".to_owned()));
+        }
+        if setup.store_max == 0 {
+            return Err(NetFault::Env("store_max".to_owned()));
         }
         Ok(Self { setup })
     }
@@ -144,6 +158,10 @@ pub enum NetFault {
     LocalHost(String),
     /// Another lazarobox holds the store of this repo.
     Busy,
+    /// `STORES_MAX` stores exist and every other one is in use.
+    StoresFull,
+    /// The store is over `store_max` even after packing; it holds the path.
+    StoreTooBig(PathBuf),
     /// A push went out, but the store could not record the new tip.
     TipNotKept,
     /// The store held an `objects/info/alternates` file: it was removed.
@@ -163,6 +181,15 @@ impl NetFault {
             }
             Self::Busy => {
                 "remote git is busy for this repo: another lazarobox is using its store, try again in a moment"
+            }
+            Self::StoresFull => {
+                "remote git keeps a copy of origin's history for each repo and the limit of repos is reached, with the others in use: try again later"
+            }
+            Self::StoreTooBig(path) => {
+                return format!(
+                    "the local copy of origin's history for this repo is too big, even packed: remove {} to start it again",
+                    path.display()
+                );
             }
             Self::TipNotKept => {
                 "the push went out, but the local copy of origin's history was not updated: run git_fetch before the next push"
@@ -438,6 +465,38 @@ async fn origins_ok(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<()
     check_origins(&output(&done)?, &ctx.writable, Some(&home)).map_err(NetFault::Origin)
 }
 
+/// Keeps the store under `store_max` bytes: past it the store is packed
+/// together (unjailed, no network), and if it is still over the step is
+/// refused with [`NetFault::StoreTooBig`], never left to grow.
+async fn check_size(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<(), NetFault> {
+    if tree_bytes(store.path())? <= ctx.store_max {
+        return Ok(());
+    }
+    output(&net_run(ctx, read, store, repack_argv(store.safe())).await?)?;
+    if tree_bytes(store.path())? <= ctx.store_max {
+        return Ok(());
+    }
+    Err(NetFault::StoreTooBig(store.path().to_path_buf()))
+}
+
+/// The bytes of every file under `dir`; links are counted as links, never
+/// followed.
+fn tree_bytes(dir: &Path) -> io::Result<u64> {
+    let (mut total, mut todo) = (0, vec![dir.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                todo.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// The one URL the run will use, after the global `insteadOf` (and, for a
 /// push, `pushInsteadOf`), validated again. Zero or several values are
 /// refused: the store config is the only source of the URL.
@@ -689,6 +748,7 @@ pub async fn vet(
 ) -> Result<Vetted, NetFault> {
     let version = check_git_version(ctx, read).await?;
     origins_ok(ctx, read, store).await?;
+    check_size(ctx, read, store).await?;
     let fetch = vet_url(ctx, read, store, false, version).await?;
     let push = if op == RemoteOp::Push {
         Some(vet_url(ctx, read, store, true, version).await?)

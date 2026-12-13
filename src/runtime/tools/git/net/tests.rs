@@ -139,6 +139,7 @@ impl Fx {
             timeout: Duration::from_secs(60),
             fsize: 64 * 1024 * 1024,
             data_limit: TEST_DATA_LIMIT,
+            store_max: STORE_MAX,
             writable: vec![self.work.clone()],
             resolver: Arc::new(Fake::public()),
         })
@@ -992,6 +993,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
         timeout: Duration::from_secs(60),
         fsize: 64 * 1024 * 1024,
         data_limit: TEST_DATA_LIMIT,
+        store_max: STORE_MAX,
         writable: vec![root.clone()],
         resolver: Arc::new(Fake::public()),
     })

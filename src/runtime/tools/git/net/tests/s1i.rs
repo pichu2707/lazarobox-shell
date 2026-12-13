@@ -349,3 +349,146 @@ async fn a_pack_that_claims_a_huge_object_is_refused_by_the_data_limit_with_a_no
     assert_eq!(pack_names(s.path()), before);
     assert!(incoming_files(&s).is_empty(), "{:?}", incoming_files(&s));
 }
+
+// --- 3. the stores do not grow without end ---
+
+/// [`hold_lock`], waiting out a lock that a process forked by a parallel test
+/// still holds for a moment (the flock lives in the open file, which a child
+/// shares until it execs).
+fn hold_when_free(dir: &Path) -> std::fs::File {
+    for _ in 0..100 {
+        let file = std::fs::File::open(dir).unwrap();
+        if super::store::lock(&file) {
+            return file;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("{} stayed locked", dir.display());
+}
+
+/// A store folder named by `n`, last used `age` days ago.
+fn stale_store(parent: &Path, n: u32, age: u64) -> PathBuf {
+    let dir = parent.join(format!("{n:032x}"));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    std::fs::write(dir.join("config"), "x").unwrap();
+    let used = dir.join("used");
+    std::fs::write(&used, "").unwrap();
+    let when = std::time::SystemTime::now() - Duration::from_secs(age * 24 * 3600);
+    let file = std::fs::File::options().write(true).open(&used).unwrap();
+    file.set_modified(when).unwrap();
+    dir
+}
+
+#[test]
+fn eviction_removes_the_oldest_unlocked_stores_until_the_new_one_fits() {
+    let parent = tempfile::tempdir().unwrap();
+    let at = parent.path();
+    let dirs: Vec<PathBuf> = (1..=5)
+        .map(|n| stale_store(at, n, 10 - u64::from(n)))
+        .collect();
+    // dirs[0] is the oldest and is in use; dirs[4] is the newest.
+    let held = hold_when_free(&dirs[0]);
+    let foreign = at.join("something-else");
+    std::fs::create_dir(&foreign).unwrap();
+    // Room for 3 counting the new one: two of the five stay.
+    let current = format!("{:032x}", 99);
+    assert!(evict_stores(at, 3, &current));
+    let left: Vec<bool> = dirs.iter().map(|d| d.exists()).collect();
+    assert_eq!(
+        left,
+        [true, false, false, false, true],
+        "oldest unlocked go"
+    );
+    assert!(
+        foreign.exists(),
+        "only folders named as a store are touched"
+    );
+    // Already fits: nothing more is removed.
+    assert!(evict_stores(at, 3, &current));
+    assert!(dirs[4].exists());
+    // The store being opened is never a candidate, however old.
+    let own = stale_store(at, 99, 400);
+    assert!(evict_stores(at, 3, &current));
+    assert!(own.exists());
+    // Every other one in use and no room: it does not fit.
+    let other = hold_when_free(&dirs[4]);
+    assert!(!evict_stores(at, 2, &current));
+    drop((held, other));
+}
+
+#[test]
+fn open_makes_room_by_evicting_and_is_refused_when_every_store_is_in_use() {
+    let fx = fx();
+    let parent = fx.sb.path("crowded");
+    let url = fx.url();
+    // STORES_MAX young stores, the first the oldest.
+    let dirs: Vec<PathBuf> = (1..=STORES_MAX as u32)
+        .map(|n| stale_store(&parent, n, 20 - u64::from(n)))
+        .collect();
+    let s = open_in(&fx, &parent, &url).unwrap();
+    assert!(!dirs[0].exists(), "the oldest made room");
+    assert!(dirs[1..].iter().all(|d| d.exists()));
+    let count = || std::fs::read_dir(&parent).unwrap().count();
+    assert_eq!(count(), STORES_MAX);
+    let first = s.path().to_path_buf();
+    drop(s);
+    // The same repo again: it exists, so nothing is evicted.
+    drop(open_retry(&fx, &parent, &url));
+    assert_eq!(count(), STORES_MAX);
+    // Every other store in use: refused with a notice of its own.
+    let mut in_use: Vec<&PathBuf> = dirs[1..].iter().collect();
+    in_use.push(&first);
+    let held: Vec<_> = in_use.into_iter().map(|d| hold_when_free(d)).collect();
+    let other = check_url("ssh://git@scratch.invalid/another.git").unwrap();
+    let r = open_in(&fx, &parent, &other);
+    assert!(matches!(r, Err(NetFault::StoresFull)), "{r:?}");
+    let notice = NetFault::StoresFull.notice(&url, RemoteOp::Fetch, "main", Duration::from_secs(1));
+    assert!(notice.contains("try again"), "{notice}");
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_store_over_its_cap_is_packed_and_refused_only_if_still_over() {
+    let fx = fx();
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(&fx, &net, &s, "main").await;
+    let pack_dir = s.path().join("objects/pack");
+    let bytes = || tree_bytes(s.path()).unwrap();
+    let one = bytes();
+    // A second pack with the same objects, under a name git accepts (40 hex):
+    // a repack drops it.
+    for entry in std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .collect::<Vec<_>>()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let copy = format!("pack-ffff{}", &name["pack-".len() + 4..]);
+        std::fs::copy(entry.path(), pack_dir.join(copy)).unwrap();
+    }
+    assert!(bytes() > one, "control: the duplicate pack is there");
+    // Over the cap by the duplicate: packed, and then it fits.
+    let mut roomy = net.clone();
+    roomy.setup.store_max = one + (bytes() - one) / 2;
+    let before = pack_names(s.path());
+    vet(&roomy, &read, &s, RemoteOp::Fetch).await.unwrap();
+    assert!(bytes() <= roomy.store_max, "packed: {} bytes", bytes());
+    assert!(pack_names(s.path()).len() < before.len());
+    // Over even when packed: refused, with the path to remove.
+    let mut tiny = net.clone();
+    tiny.setup.store_max = 16;
+    let r = vet(&tiny, &read, &s, RemoteOp::Fetch).await;
+    let Err(NetFault::StoreTooBig(path)) = &r else {
+        panic!("{r:?}");
+    };
+    assert_eq!(path, s.path());
+    let fault = r.unwrap_err();
+    let notice = fault.notice(&fx.url(), RemoteOp::Fetch, "main", Duration::from_secs(1));
+    assert!(notice.contains(&s.path().display().to_string()), "{notice}");
+    // Under the cap: nothing to do, nothing runs.
+    vet(&net, &read, &s, RemoteOp::Fetch).await.unwrap();
+}
