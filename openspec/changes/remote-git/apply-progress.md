@@ -1,0 +1,166 @@
+# Apply progress: remote-git
+
+## S1d (stacked on S1c, PR against `feat/remote-git-s1c`)
+
+Done (items 1 to 3 and 4b, 4c of the judgment-day round):
+
+- `Vetted` token and typed steps in `src/runtime/tools/git/net.rs`; `NetCtx` is built through `NetCtx::new(NetSetup)`.
+- `src/core/ai/tools/git/remote/resolve.rs`: `Resolver` trait, `SystemResolver`, `is_local`.
+- Pin: `Ssh.pin` in `env.rs` (`-o HostName=<ip> -o HostKeyAlias=<name>`), `http.curloptResolve` for https (needs git 2.37, else `NetFault::NoPin`).
+- `NetFailure::LocalAddress` and `NetFailure::ObjectsTooMany` with their notices.
+- Objects walk once in `vet`; per call only `identity_of` (objects and pack inode, alternates).
+- `exec` vets git, ssh and the ssh config; `NetScratch::create` vets the scratch parent.
+- `fetch.fsckObjects=true` in `NET_HARDENING`.
+
+Tests are in `net/tests.rs` (fake resolver, fake ssh, no DNS) and `resolve.rs`.
+
+Remaining (not done, the slice reached its size budget): 4a `getpwuid_r`, 4d fail-closed ssh `Include`, 5a and 5b fixes (both suspects confirmed from git-config(1) and ssh(1)).
+
+Known flake: `sweep_leaves_a_locked_scratch_alone` can see a flock held by a process a parallel test forked; the final sweep now retries for 2 s.
+
+## S1e (stacked on S1d)
+
+Round-2 items 1 to 6 done with strict TDD (tests first, failures recorded, then the fix). See `tasks.md` section S1e. Deferred (now S1h, not S1f): `getpwuid_r`, fail-closed ssh `Include`, relative `include.path`, `/etc/ssh/ssh_config` vetting. S1f became the object-store isolation (design section 11).
+
+## S1f (stacked on S1e, PR against `feat/remote-git-s1e`): store, fetch side, removals
+
+Mode: Strict TDD. Tasks 10.1 to 10.7 done.
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED (seen failing at runtime) | GREEN | TRIANGULATE | REFACTOR |
+|------|-----------|-------|------------|-------------------------------|-------|-------------|----------|
+| 10.4 `store_files`, `set_tip_argv`, `repack_argv` | `remote/mod.rs` | Unit | 74/74 net tests, remote unit tests | 3 tests failed against empty stubs; `repack_argv` 1 failed (overflow on the empty argv) | 3/3, then 1/1 | with and without push URL, sha256 and sha1, bad branch and bad sha | clean |
+| 10.1 store open (alternates, config, path, parent, busy, first use) | `net/tests.rs` | Integration | 74/74 | 8 tests failed against a stub `open` (`Err(Parent)`), `sweep_stores` (0) and `store_parent` (None) | 8/8 | link, three modes, file, fresh, writable parent; 31 d vs 29 d, locked, foreign name, max 8 | `open_waiting` retry (flock held by a forked test child) |
+| 10.5 `set_tip`, `repack`, fetch negotiation (A21) | `net/tests.rs` | Integration | 64/64 after the type swap (approval tests) | 3 failed against stubs (`set_tip` no-op, `repack` false): A21 on the missing tip ref, `set_tip`, `repack` | 3/3 | A21 two fetches; `set_tip` bad store, bad branches, unknown commit, nested branch; `repack` 1 pack vs 51 | clean |
+| 10.5 import is incremental (A22), unjailed step out of reach, planted store, 10.2 jail grants | `net/tests.rs` | Integration, unit | same | passed when first run: they check git and the finished design, not new code. Non-vacuity shown by a mutation (an alternates file written into the store): `unjailed_step_never_opens_a_path_outside_store` and `real_store_planted_during_the_network_step_has_no_effect` failed, then the mutation was reverted | 4/4 | A22 trace has `have <c1>`, `want <c2>`, no `want <c1>`, new pack holds only c2; jail test over 3 engines and 7 programs | clean |
+| 10.6 removals | `net/tests.rs`, `notice.rs`, `remote/mod.rs`, `audit.rs` | Approval | 74/74 before; 64/64 after the swap (old tests converted) | the audit test failed on `git/net/store.rs` before the allowlist was updated | green | `libc::kill` is now a refused name | clean |
+| A18, A19, A20 (design 11.8, S1g) | `remote/assume.rs` | Assumption (real git) | n/a | passed when first run (git behaviour, no production code); controls inside each test | 3/3 | A19 dangling link and corrupt object, with controls | clean |
+
+### Test summary
+
+- Net module: 74 tests before, 71 after (18 removed, 15 added). Policy module (`remote::`): 75 before, 79 after (4 pure tests added, 3 scratch tests removed, A18-A20 added). Removed: the walk, identities, window, pid sweep, chained-alternates refusals, A10.
+- Full suite: `cargo test --locked` 14218 passed in the lib, 0 failed; `cargo fmt --all -- --check` and `cargo clippy --all-targets --locked -- -D warnings` clean.
+- Flake fixed on the way: a store dropped and re-opened at once can see `Busy` for a moment (a child forked by a parallel test shares the flock until it execs); the tests wait for it.
+
+### Assumptions
+
+A18, A19, A20, A21, A22 all hold with the git on this host. None failed.
+
+### Not done (by design)
+
+The push side is S1g (`export`, `install_export`, `ls_remote_argv` gains `refs/heads/<b>`, runner stdin and file output). The S1h items were left alone, and `guard.rs` and `env.rs` are untouched.
+
+## S1g (stacked on S1f, PR against `feat/remote-git-s1f`): jailed push export and its verification
+
+Mode: Strict TDD. Tasks 11.1 to 11.4 done. Inert: nothing calls `export`, `install_export` or `ensure_tip` before S2.
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED (seen failing at runtime) | GREEN | TRIANGULATE | REFACTOR |
+|------|-----------|-------|------------|-------------------------------|-------|-------------|----------|
+| 11.1/11.3 `spawn_streaming` | `runner/tests.rs` | Integration (sh scripts) | 25 runner tests | 4 failed against a stub returning `Err("not written yet")` (3 on the error, 1 on the message) | 4/4 | stdin 3 inputs incl. 300 kB (larger than the pipe buffer), stderr kept apart, over the cap (kills the group, the sink got exactly the cap) and exactly at the cap, failing sink | `write_all` replaced by `io::copy` (the audit bans the name in the runner) |
+| 11.4 argv (`ls_remote_argv(branch)`, `remote_tip`, `tips_argv`, `parse_tips`, `export_argv`, `export_input`, `index_pack_argv`, `rev_parse_commit_argv`, `closure_argv`) | `remote/mod.rs` | Unit | 16/16 policy tests | 9 failed against empty stubs (2 existing tests too, through the new `ls_remote_argv`) | 25/25 | two branches, prefix branch `feat/xy`, forged sha, no tips vs tips, sha256-length names via `check_sha` | clean |
+| 11.4 notices | `remote/notice.rs` | Unit | 1 | 1 failed against empty text | 1/1 | three variants differ, none names the host | clean |
+| 11.2 store file and sweep (`create_private`, `new_export`, `Incoming`, `sweep_incoming`) | `net/tests.rs` | Integration | 71 net tests | 2 failed against stubs | 2/2 | file, link to a file, dangling link, second create; names unique, drop removes, sweep of a file, a link (target untouched) and a folder | `.rev` removed with the pack |
+| 11.2 export and install (over cap, corrupt, missing parent, other commit, closure incomplete, pinned non-commit, tip missing, bad sha, C locale) | `net/tests.rs` | Integration (fake jail helper) | 71 | 15 failed against stubs (`export` and `install_export` returned `Failed(Other)`) | 15/15 | cap +/- 1; each refusal also asserts the store packs and `incoming/` are as before and the remote tree is unchanged | `read` wrapped in `in_c` for the locale |
+| 11.2 push (only new objects, tip from ls-remote, tip set only after success, tip not kept, planted, secret blob) | `net/tests.rs` | Integration | same | same run | same | `push_sends_only_new_objects` compares pack contents with `rev-list`; `ensure_tip` for absent branch, current, moved; secret blob reaches the store (control) and not the remote | clean |
+
+Mutation checks (each fails a test, then reverted): no `rev-parse` check -> `export_of_other_commit_refused`; no closure walk -> `export_leaving_the_pinned_closure_incomplete_is_refused` (the first version of that test did not reach the walk: `index-pack file` does not install the pack, it needed `--stdin`); no tip after push -> 2 tests; no `over` check -> `export_over_cap_removed_notice`.
+
+### Findings
+
+- `index-pack --strict` already refuses a missing link (commit to parent, tree to blob), so the closure walk is a second wall. It matters only for a store that is already damaged (the pinned commit there, its tree missing); that is the test that needs it.
+- `index-pack -o` also writes `<name>.rev`. The store never installs it (`pack.readReverseIndex=false`); `Incoming` removes it.
+- `pack-objects` says `fatal: bad object <sha>` for a `--not` commit the repo lacks, and that string is not translated by git here. The export still runs with `LC_ALL=C` and without `LANG`/`LANGUAGE`: a version that translates it would turn "run git_fetch first" into the generic broken notice. Test: the helper writes the locale it saw.
+- `tokio::io::copy` for the stdin write: the audit forbids the name `write_all` in the runner.
+- The audit grows by `OpenOptions`, `remove_file` (net write names) and `libc::O_NOFOLLOW` (net libc names). `File::create_new` cannot set mode `0600` and `set_permissions` is banned, so `OpenOptions` is the one way.
+- Export tests need the repo under `$HOME` (the jail refuses `/tmp` roots): `Sandbox::in_home()`.
+
+### Test summary
+
+- `cargo test --locked`: all green (see the PR). `cargo fmt --all -- --check` and `cargo clippy --all-targets --locked -- -D warnings` clean.
+
+### Risks and not done
+
+- Size: the slice is about 450 production lines (the runner stream alone about 120), over the 400 line budget; it is one coherent unit (the stream, the store file and the checks cannot be tested apart).
+- The real `__jail-exec` helper was not run in these tests (fake helper that execs the program, like the git tests). The helper `exec`s the program with the inherited stdin, so the stdin pipe reaches it; an end-to-end check belongs to the S2 smoke test.
+- The host (S2) must call, per push: `vet(Push)`, `ensure_tip`, `export`, `install_export`, `push` (which sets the tip). A `TipNotKept` or `ExportNeedsFetch` is shown as its notice.
+- A branch pair `feat` and `feat/x` still cannot both have a tip (S1f limit); after a push this is `TipNotKept`.
+- `jailed_with` for the export runs with `watch=false` (a read-only verb): no watched-place changes are reported for it.
+
+Round-2 items 1 to 6 done with strict TDD (tests first, failures recorded, then the fix). See `tasks.md` section S1e. Deferred to S1f: `getpwuid_r`, fail-closed ssh `Include`, relative `include.path`, `/etc/ssh/ssh_config` vetting.
+
+## S1h (stacked on S1e; to be rebased onto S1f before merge)
+
+All of 12.1 to 12.8 done with strict TDD (each test written first and seen to fail at runtime, using stubs; see the evidence table). Branch `feat/remote-git-s1h`, inert.
+
+| Item | RED (runtime failure) | GREEN |
+|---|---|---|
+| 12.1 `getpwuid_r` | `passwd_home_grows_its_buffer_on_erange_and_stops_at_the_cap` (stub `home_of` gave None); audit test refused `getpwuid_r`, `passwd`, `ERANGE`, `uid_t` | `home_of(uid, start, max)` with ERANGE doubling to 64 KiB; allowlist now `getpwuid_r` (not `getpwuid`) |
+| 12.7 `is_own` | `is_own_treats_eafnosupport_as_not_own_and_every_other_error_as_own` | `own_via`: EAFNOSUPPORT on bind is "not own"; EMFILE, EACCES, ENOBUFS stay own |
+| 12.2 Include fail closed | 6 tests in `tests/s1h.rs` (unreadable, non-UTF-8, glob, chain depth, 70 files, tokens, relative, tilde, `~` in `files_named_by`, tilde known-hosts in a writable passwd home) | `ssh_config_files(user, home)` and `files_named_by(text, home)` return `Result`; quote-aware word split; `%`, `$`, `\`, `[`, `~user`, glob in a folder name are refused; relative = `~/.ssh`; directories are judged, not read |
+| 12.4 `-F` | `ssh_config_files` listed `/etc/ssh/ssh_config`; notice test with an empty stub | no system file listed; `notice::NO_SSH_CONFIG` |
+| 12.3 relative `include.path` | `a_relative_include_path_is_judged_against_the_including_files_directory` | resolved against the including file's directory (from `--show-origin`), then judged; `..`, `~user`, empty and command-line origins stay `Relative` |
+| 12.5 proxy | `a_remote_proxy_is_refused_at_vet`, `the_step_argv_clears_a_proxy_and_a_scoped_resolve_set_after_vetting` (real git `--get-urlmatch`) | `remote_proxy_argv` checked in `check_no_proxy`; `pinned()` adds `http.<url>.curloptResolve`, `http.proxy=`, `http.<url>.proxy=`, `remote.lbx.proxy=` |
+| 12.6 DNS | budget, host-carrying and five-concurrent tests (stubs gave 60 s, empty hosts, no cap) | `lookup_budget = min(timeout, 10 s)`; `LOOKUPS` atomic (cap 4) with a `Slot` released by the lookup thread, not by the timeout; `pin_gated` takes the gate so tests do not share the global; `LookupTimeout(String)`, `Unreachable(Option<String>)` |
+| 12.8 debts | `the_real_ssh_tests_skip_off_ci_and_fail_in_ci_when_ssh_is_missing` (stub returned None) | `s1h::real_ssh()` used by the three real-ssh tests |
+
+Characterization tests (no production change, so no RED): `teredo_with_a_local_server_or_a_local_client_is_local` (mutation check: flipping the client inversion makes it fail) and `is_own_is_asked_only_for_the_pinned_address`.
+
+Not done on purpose: the objects identity test debt, because S1f deletes that code.
+
+Gotchas:
+- A lookup that timed out keeps its blocking thread, so the in-flight slot is released by the thread, not by the timeout.
+- The audit skips test-only files only when the parent says `#[cfg(test)] mod x;`: `tests/s1h.rs` needs that mark.
+- Tests for S1h live in `net/tests/s1h.rs` to keep the merge with S1f small.
+
+## S1i (stacked on S1h; judgment day round 4)
+
+All ten fixes done with strict TDD (test first, seen to fail at runtime, then the fix). Branch `feat/remote-git-s1i`, inert. Tests: `net/tests/s1i.rs` and the unit tests next to each change.
+
+| Fix | RED (runtime failure) | GREEN |
+|---|---|---|
+| 1 Tip ref D/F conflict | `tips_of_a_branch_and_of_its_prefix_branch_coexist_in_any_order` (`feat/x` -> `Failed(Other)`), `pushing_feat_then_feat_x_then_feat_keeps_every_tip` (`TipNotKept`); then `the_longest_branch_name_still_gets_a_tip` failed for the first design (hex of a 200-byte name is past 255) | `tip_ref` = `refs/lbx/tip/<sha256(branch)>`; the old `TipNotKept` test now blocks the ref with a folder |
+| 2 Memory | runner: `spawn_net_data_limit_stops_a_step_that_allocates_past_it` (perl ate 300 MB under a 128 MiB limit); `index_pack_is_strict_...` (argv) and `an_export_past_the_input_cap_is_refused_by_index_pack_itself` (install `Ok`) | `RLIMIT_DATA` in `new_session_with_cap` (Linux), `NetSetup.data_limit`, `--max-input-size=<fsize>`; `a_pack_that_claims_a_huge_object_...` passes and fails when the limit is removed (mutation check) |
+| 3 Store growth | `eviction_removes_the_oldest_unlocked_stores_...` (nothing removed), `open_makes_room_...`, `a_store_over_its_cap_is_packed_and_refused_only_if_still_over` (stub `check_size` was `Ok`) | `evict_stores`, `STORES_MAX`, `check_size` in `vet`, `StoresFull`, `StoreTooBig` |
+| 4 CI skips | `a_skip_prints_off_ci_and_fails_in_ci` (stub did not panic) | `s1i::skip_at`/`skipped` at the four sites; the root skip too |
+| 5 `check_origins` | `a_path_that_cannot_be_resolved_is_refused_...` (dangling link `Ok`), `a_tilde_include_may_not_climb_out_of_the_home`, env `a_path_entry_that_cannot_be_resolved_...` | `nearest_real` moved to core, `OriginError::Unresolved`, `~/..` refused, `safe_path` drops unresolvable entries |
+| 6 `install_export` | `an_idx_rename_that_fails_after_the_pack_rename_leaves_no_orphan_pack` (orphan `.pack` left) | `Moved` drop guard from the first rename |
+| 7 `origins_ok` home | `the_step_home_is_...`, `an_empty_or_relative_xdg_config_home_is_unset` (stubs), `origins_ok_judges_a_tilde_include_against_the_step_home` (`Relative`), `an_empty_xdg_config_home_does_not_refuse_the_step` (`Config("git/config")`) | `step_home`, `step_xdg`; `vet` and `origins_ok` lost the `home` parameter |
+| 8 Audit per file | `each_net_file_may_use_what_it_uses_and_no_more` (net.rs accepted `DirBuilder`) | `NET_SIDE`, `STORE_SIDE`, `GUARD_SIDE`; `MAY_NET` removed |
+| 9 Open race | `a_lock_on_a_folder_that_was_swept_is_retried_once_then_busy` (1 try instead of 2) | `lock_dir` + `same_dir` (dev/ino against `symlink_metadata`) |
+| 10 Quotes | `an_include_word_with_a_quote_is_refused` (`Include a'b` listed `~/.ssh/a'b`) | `'` and `"` refused in `include_path` |
+
+Gotchas:
+- `RLIMIT_DATA` is per process and counts thread stacks: on a 32-core machine `index-pack` needs about 256 MiB for a 24 MB pack; the production value is 4 GiB (design "S1i notes"). macOS does not enforce it, so it is Linux only.
+- `index-pack --max-input-size` exists only as an option; `fetch` has no config for it (only `receive.maxInputSize`), so a fetch relies on `RLIMIT_FSIZE`.
+- Git ignores a pack whose name is not the exact hash length: the duplicate-pack test names its copy with 40 hex.
+- `repack` in a bare repo also writes a `.bitmap`.
+- The hash of the branch, not its hex: a 200-byte branch name (the cap) is a 400-character hex, past `NAME_MAX`.
+- Parallel tests that fork can hold a store lock for a moment (the flock lives in the open file): tests that take a lock wait for it (`hold_when_free`).
+- Production size: about 400 lines, the budget.
+
+### S1i round 5
+
+| Item | RED (runtime) | GREEN |
+|---|---|---|
+| Env and Origin notices | `env_notices_name_the_variable_and_the_remedy`, `origin_notices_carry_the_path_...`, `origins_ok_reports_the_offending_path` (generic texts) | `env_notice`, `origin_notice`, `Config(path)` text, `check_origins_at` |
+| fsize vs store_max | `store_max_above_fsize_is_refused_at_setup` (`Ok`), `a_repack_killed_by_the_file_size_limit_...` (`Failed(NoSpace)`) | `NetCtx::new` check, SIGXFSZ of the repack is `StoreTooBig`, `STORE_MAX` 1 GiB |
+| StoreTooBig text | `a_store_too_big_notice_says_the_history_is_over_the_limit_...` | limit carried, `human_bytes` |
+| Module doc | none (doc) | mod.rs lines 3-6 |
+| S2 must | none (docs) | tasks 3.23 to 3.26 |
+
+### S1i round 6
+
+- Notices: `paths_and_values_in_notices_are_cleaned_and_cut` failed on a raw newline in a path (`clean` keeps line breaks), so `shown` writes controls out; `the_ssh_word_notice_does_not_blame_a_writable_place`.
+- Reasons: `check_origins_at_gives_the_reason_and_the_path_that_was_refused` (mutation: `~/..` as `Relative` fails it), `origins_ok_reports_the_offending_path` asserts the exact reason and path.
+- SIGXFSZ: `only_the_file_size_signal_counts_as_hitting_the_limit` (mutation: constant 24 fails); with the `hit_fsize` branch disabled `a_repack_killed_by_the_file_size_limit_...` gives `Failed(NoSpace)`, so that test proves the branch.
+- The production change and its tests were written in the same pass for the reasons and the `Include` split, so their evidence is by mutation, not by a failing run before the code.
+
+### S1i round 7
+
+- RED (runtime): with the `SshConfig` variant and the expected-variant `refused()` helper in place, `an_include_that_cannot_be_read_or_decoded_is_refused`, `an_include_chain_past_the_depth_or_file_cap_is_refused` and `vet_files_names_an_unresolvable_path_apart_from_a_writable_one` failed with `Err(Config(..))`. Then guard.rs returned the new variant.
+- Mutation: cutting before redacting fails `shown_redacts_before_it_cuts` (`...ghp_AAA` survives); a `>=` in `hit_fsize` fails `only_the_file_size_signal_counts_as_hitting_the_limit` at `(None, Some(26))`.
+- `MIN_TOKEN` of redact is 8, so the straddling token has only 3 characters inside the cut; a run of 8 `A` cannot survive a cut-then-redact, so the test checks for `AAA`.
+- `sanitize::is_format` is not changed (shared); task 3.27 records the decision.
