@@ -34,8 +34,8 @@ use crate::{
                         NO_SSH_CONFIG, NetFailure, PushResult, host_key_alias_note,
                         parse_push_porcelain, shown, tidy_remote,
                     },
-                    object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_log_argv,
-                    remote_branch_argv, remote_default,
+                    object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_list_argv,
+                    outgoing_log_argv, parse_tips, remote_branch_argv, remote_default, remote_tip,
                     resolve::{Resolver, SystemResolver},
                     url::{RemoteUrl, check_url},
                 },
@@ -78,6 +78,13 @@ const TOO_DIRTY: &str =
 const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to fast-forward";
 const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
+/// The most outgoing commits a push may carry (see [`Net::outgoing_limit`]).
+pub(super) const OUTGOING_LIMIT: usize = 500;
+// The list of 500 full shas (sha256: 65 bytes a line) must fit what a git
+// step keeps of its output, or a cut list would read as a failure.
+const _: () = assert!(
+    OUTGOING_LIMIT * 65 < crate::core::ai::tools::run::HEAD + crate::core::ai::tools::run::TAIL
+);
 const NO_DEFAULT: &str = "refused: the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent. Push this branch yourself";
 const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
@@ -97,6 +104,9 @@ pub(super) struct Net {
     /// The origin URL the user approved last, per repo (its common git dir):
     /// kept only to flag a URL that changed since, never to skip a question.
     pub(super) approved: Mutex<HashMap<String, String>>,
+    /// The most outgoing commits a push may carry: the full list is kept to
+    /// check the push after the `y`, and git's captured output is bounded.
+    pub(super) outgoing_limit: usize,
 }
 
 impl Net {
@@ -108,6 +118,7 @@ impl Net {
             passwd_home: None,
             timeout: NET_TIMEOUT,
             approved: Mutex::default(),
+            outgoing_limit: OUTGOING_LIMIT,
         }
     }
 
@@ -368,22 +379,41 @@ async fn outgoing(
     branch: &str,
     sha: &str,
     have: bool,
-) -> Result<(Vec<String>, usize), String> {
+    limit: usize,
+) -> Result<(Vec<String>, usize, Vec<String>), String> {
     let dir = &opened.repo.dir;
-    let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| FAILED)?;
+    // Asked first: a push too big to list is refused with its own notice.
     let count = outgoing_count_argv(dir, branch, sha, have).map_err(|_| FAILED)?;
+    let count = text_of(opened, count, true).await;
+    let count = count.as_deref().and_then(parse_count).ok_or(FAILED)?;
+    if count > limit {
+        return Err(too_many(count, limit));
+    }
+    let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| FAILED)?;
+    let list = outgoing_list_argv(dir, branch, sha, have, limit + 1).map_err(|_| FAILED)?;
     let log = text_of(opened, log, true).await.ok_or(FAILED)?;
-    let count = text_of(opened, count, true)
-        .await
-        .as_deref()
-        .and_then(parse_count);
+    let list = text_of(opened, list, true).await.ok_or(FAILED)?;
+    let mut all = parse_tips(&list).map_err(|_| FAILED)?;
+    all.sort();
+    // The list is cut one past the limit: a push that grew since the count is
+    // still refused, never a cut list.
+    if all.len() > limit {
+        return Err(too_many(all.len(), limit));
+    }
     let subjects: Vec<String> = (log.split('\0'))
         .map(|subject| subject.trim_matches('\n'))
         .filter(|subject| !subject.is_empty())
         .map(shown)
         .collect();
-    let total = count.ok_or(FAILED)?.max(subjects.len());
-    Ok((subjects.clone(), total - subjects.len()))
+    let total = all.len().max(subjects.len());
+    Ok((subjects.clone(), total - subjects.len(), all))
+}
+
+/// The refusal of a push with more outgoing commits than can be verified.
+fn too_many(count: usize, limit: usize) -> String {
+    format!(
+        "refused: too many outgoing commits to verify ({count}, at most {limit}); push it yourself or split the branch"
+    )
 }
 
 /// Whether the repo keeps its objects as sha256.
@@ -449,7 +479,9 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
     let mut ask = RemoteAsk::new(op, shown_url, &branch).ok_or(NOT_SHOWN)?;
     ask.old.clone_from(&old);
     if let (RemoteOp::Push, Some(sha)) = (op, head.as_deref()) {
-        (ask.commits, ask.more) = outgoing(&opened, &branch, sha, old.is_some()).await?;
+        let limit = host.exec.net.outgoing_limit;
+        (ask.commits, ask.more, ask.outgoing) =
+            outgoing(&opened, &branch, sha, old.is_some(), limit).await?;
         if shown_url != vetted.fetch_url() {
             ask.notes.push(format!(
                 "the push goes to {}; origin's history is read from {}",
@@ -518,7 +550,11 @@ async fn approved(
     if asked.op != op {
         return Err(fail(COULD_NOT));
     }
-    let step = prepare(host, scope, op).await.map_err(|why| fail(&why))?;
+    let mut step = prepare(host, scope, op).await.map_err(|why| fail(&why))?;
+    // The push is judged against what the user read, not a recount.
+    step.ask.commits.clone_from(&asked.commits);
+    step.ask.more = asked.more;
+    step.ask.outgoing.clone_from(&asked.outgoing);
     let now = (&step.ask.url, &step.ask.branch, &step.ask.host);
     if now != (&asked.url, &asked.branch, &asked.host) {
         return Err(fail(CHANGED));
@@ -915,6 +951,12 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
         }
     }
     (remote_net::ensure_tip(ctx, read, store, vetted, branch, &listing).await).map_err(early)?;
+    let remote = remote_tip(&listing, branch);
+    if remote.is_none() {
+        // A new branch is counted and exported above the remote's default tip.
+        (remote_net::ensure_default_tip(ctx, read, store, vetted, &listing).await)
+            .map_err(early)?;
+    }
     // The jailed export reads the real repo: under `git_write`, HEAD once more.
     let incoming = {
         let _writing = host.git_write.lock().await;
@@ -926,6 +968,40 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
         export.await.map_err(fault)?
     };
     (remote_net::install_export(ctx, read, store, incoming, sha).await).map_err(fault)?;
+    // The question counted against local refs a worker can rewrite. The real
+    // set is counted in the store against what the remote reported: a push
+    // that would send more than the question showed ends here, unsent.
+    let limit = host.exec.net.outgoing_limit;
+    let count =
+        (remote_net::outgoing_count_in_store(ctx, read, store, branch, sha, remote.as_deref())
+            .await)
+            .map_err(early)?;
+    if count > limit {
+        return Err(fail(&format!(
+            "{}; nothing was sent",
+            too_many(count, limit)
+        )));
+    }
+    let real = (remote_net::outgoing_in_store(ctx, read, store, branch, sha, remote.as_deref())
+        .await)
+        .map_err(early)?;
+    // The user answered for exactly these commits: anything else that would go
+    // out, whatever the count, ends the push here.
+    let unshown = real
+        .iter()
+        .filter(|commit| step.ask.outgoing.binary_search(commit).is_err())
+        .count();
+    if unshown > 0 {
+        let how = if remote.is_some() {
+            "Run git_fetch and ask again."
+        } else {
+            "The branch is new on the remote and its base is not in the copy lazarobox keeps: check out the base branch, run git_fetch there, then come back and ask again."
+        };
+        return Err(fail(&format!(
+            "refused: the push to origin/{} would send more than the question showed ({unshown} commits that were not shown); nothing was sent. {how}",
+            shown(branch),
+        )));
+    }
     let done = (remote_net::push(ctx, read, store, vetted, sha, allowed).await).map_err(fault)?;
     let raw = remote_net::raw(&done);
     let data = tidy_remote(nonce, &raw);
