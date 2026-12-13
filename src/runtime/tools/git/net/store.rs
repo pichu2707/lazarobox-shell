@@ -109,6 +109,14 @@ pub struct NetStore {
 }
 
 impl NetStore {
+    /// The folder name of the store: the key of its repo and URL.
+    pub fn name(&self) -> String {
+        self.dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     /// Opens (or makes) the store of `common` (the canonical common git dir,
     /// only ever used as a name: it is never opened) and `url`, under
     /// `parent`, which must be private to us and outside every `writable`
