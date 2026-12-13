@@ -758,6 +758,8 @@ impl App {
     pub(super) fn offer_tools(&mut self, id: PaneId, request: &mut ChatRequest) {
         let families = self.offered_families(id);
         let connectors = self.chat_connectors(id);
+        // The run's rule (never looser than the chat's) sources the MCP set; the families use the chat's.
+        let rule = self.run_rule(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return;
         };
@@ -778,7 +780,9 @@ impl App {
         debug_assert!(request.tools != Tools::Off || request.connectors.is_none());
         request.github_read = request.tools != Tools::Off && chat.github_read();
         // Read on every send, so a change of the mode applies to the next turn.
-        request.local_only = request.tools != Tools::Off && self.ai.local_only();
+        request.local_only = (request.tools != Tools::Off)
+            .then(|| rule.by().cloned())
+            .flatten();
         request.drive_grant = (request.tools != Tools::Off)
             .then(|| chat.drive_grant().map(Path::to_path_buf))
             .flatten();

@@ -297,6 +297,30 @@ pub fn mcp_refused_local_only(name: &str) -> String {
     )
 }
 
+/// The notice of an MCP server that local-only mode does not start, as `by`
+/// requires it.
+pub fn mcp_refused_by(name: &str, by: &LocalOnlySource) -> String {
+    match by {
+        LocalOnlySource::User => mcp_refused_local_only(name),
+        _ => format!(
+            "{name}: MCP server not started: local only in this project, \
+             set local = true on its entry if it never calls out (local only by {})",
+            by.label()
+        ),
+    }
+}
+
+/// What `/github` and the GitHub row say while `by` requires local only.
+pub fn github_off_by(by: &LocalOnlySource) -> String {
+    match by {
+        LocalOnlySource::User => GITHUB_OFF_LOCAL_ONLY.to_owned(),
+        _ => format!(
+            "GitHub tools are off in this project (local only by {})",
+            by.label()
+        ),
+    }
+}
+
 /// The notice of a server a loadout names that is not in the user's config.
 pub fn mcp_not_configured(name: &str) -> String {
     format!("{name}: MCP server not started: it is not in your config ([[ai.mcp.servers]])")

@@ -53,7 +53,7 @@ impl App {
     /// source of the offered tools and of the context budget.
     pub(super) fn offered_families(&self, id: PaneId) -> FamilySet {
         let mut set = self.unnarrowed_families(id);
-        if self.ai.local_only() {
+        if self.chat_rule(id).required() {
             set = set.without(Family::Github);
         }
         self.narrow(id, set)
@@ -137,6 +137,7 @@ impl App {
     /// the chat folder. Nothing is sent, nothing is stored. A refusal that is
     /// known now says why at once; the dialog opens from the answer.
     pub(super) fn github_submit(&mut self, id: PaneId) -> Vec<Effect> {
+        let off = self.github_off(id);
         let blocker = self.github_blocker(id);
         let probing = self.github_probing.contains_key(&id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
@@ -151,8 +152,8 @@ impl App {
         }
         chat.composer_mut().clear();
         let folder = chat.origin_cwd().map(Path::to_path_buf);
-        let refusal = if self.ai.local_only() {
-            Some(LOCAL_ONLY.to_owned())
+        let refusal = if let Some(off) = off {
+            Some(off)
         } else if let Some(why) = blocker {
             Some(format!("{REFUSED}{why}"))
         } else if probing {
@@ -178,13 +179,20 @@ impl App {
         }]
     }
 
+    /// What `/github` says to chat `id` while its rule requires local only: the
+    /// global text, or the one that names the project source.
+    fn github_off(&self, id: PaneId) -> Option<String> {
+        let rule = self.chat_rule(id);
+        rule.by().map(crate::core::ai::config::github_off_by)
+    }
+
     /// Why `/github` does not apply to chat `id` now, or `None`: tools off,
     /// an orchestrating chat (its turns never offer the family), an engine
     /// that offers no tools, or the tools already on.
-    fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
+    pub(super) fn github_blocker(&self, id: PaneId) -> Option<&'static str> {
         let granted = (self.panes.get(&id).and_then(PaneState::chat_state))
             .is_some_and(ChatState::github_granted);
-        if self.ai.local_only() {
+        if self.github_off(id).is_some() {
             Some(LOCAL_ONLY)
         } else if !self.ai.tools_enabled() {
             Some(R_TOOLS_OFF)
@@ -297,7 +305,7 @@ impl App {
         let repo = self.github_repos.get(&id)?;
         let offers = self.offers_tools(id);
         (self.ai.tools_enabled()
-            && !self.ai.local_only()
+            && !self.chat_rule(id).required()
             && !self.ai.toggle(ToolToggle::Github)
             && !chat.github_granted()
             && offers

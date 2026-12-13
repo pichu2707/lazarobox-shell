@@ -63,7 +63,7 @@ impl App {
 
     /// `set` as chat `id` may use it: narrowed by its loadout, or as it is.
     pub(super) fn narrow(&self, id: PaneId, set: FamilySet) -> FamilySet {
-        self.narrow_with(id, set, self.ai.local_only())
+        self.narrow_with(id, set, self.chat_rule(id).required())
     }
 
     /// [`Self::narrow`] with the local-only rule given.
@@ -115,7 +115,7 @@ impl App {
         let facts = self.server_facts_at(self.chat_origin(id).as_deref());
         let mut lines = table(
             self.unnarrowed_families(id),
-            self.ai.local_only(),
+            self.chat_rule(id).required(),
             held.as_ref(),
             &facts,
         );
@@ -136,7 +136,7 @@ impl App {
                 let facts = mcp.get(origin.as_deref(), || {
                     self.server_facts_at(origin.as_deref())
                 });
-                let servers = self.start_servers(facts, held.as_ref()).len();
+                let servers = self.start_servers(id, facts, held.as_ref()).len();
                 let chip = chip(self.offered_families(id), held.as_ref(), servers);
                 let given = (self.panes.get(&id).and_then(PaneState::chat_state))
                     .and_then(ChatState::context)
@@ -171,10 +171,15 @@ impl App {
 
     /// The servers the next turn of a chat holding `loadout` starts: the
     /// same rule `Start::run` applies, from the same facts.
-    fn start_servers(&self, facts: &[ServerFact], loadout: Option<&Loadout>) -> Vec<String> {
+    fn start_servers(
+        &self,
+        id: PaneId,
+        facts: &[ServerFact],
+        loadout: Option<&Loadout>,
+    ) -> Vec<String> {
         let menu = Menu {
             families: FamilySet::EMPTY,
-            local_only: self.ai.local_only(),
+            local_only: self.chat_rule(id).required(),
             servers: facts,
         };
         effective(&menu, loadout).connectors

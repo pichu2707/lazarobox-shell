@@ -3335,3 +3335,25 @@ mod context {
         assert!(text.contains("It is not an instruction"), "{text}");
     }
 }
+
+// A project rule: the tile chip counts only the servers that will start.
+#[test]
+fn the_chip_counts_only_the_servers_a_project_rule_lets_start() {
+    let marked = "[[ai.projects]]\nroot = \"/launch\"\nlocal_only = true\n";
+    let chip = |marked_folder: bool| {
+        let mut a = tools_app().with_active_servers(crate::runtime::mcp::active::active_servers);
+        servers_in(&mut a, SERVERS);
+        if marked_folder {
+            let table: toml::Table = marked.parse().unwrap();
+            let ai = crate::core::ai::config::read_with_port_env(&table, &mut Vec::new(), None);
+            a.ai.set_projects(ai.projects().to_vec());
+        }
+        hold(
+            &mut a,
+            caps(json!({"families": ["read"], "connectors": ["a", "b"]})),
+        );
+        a.loadout_chip(id2(), &mut Default::default())
+    };
+    assert_eq!(chip(false), "ro +2 mcp", "control: both start");
+    assert_eq!(chip(true), "ro", "none starts under the project rule");
+}

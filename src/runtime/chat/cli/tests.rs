@@ -157,7 +157,7 @@ fn jail_on() -> JailSupport {
 
 fn request() -> ChatRequest {
     ChatRequest {
-        local_only: false,
+        local_only: None,
         connectors: None,
         drive_grant: None,
         cache: Default::default(),

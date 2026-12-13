@@ -35,7 +35,7 @@ fn pane(n: u32) -> PaneId {
 
 fn request(model: &str) -> ChatRequest {
     ChatRequest {
-        local_only: false,
+        local_only: None,
         connectors: None,
         drive_grant: None,
         cache: Default::default(),

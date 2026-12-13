@@ -46,7 +46,7 @@ pub(super) fn done() -> StreamEvent {
 
 pub(super) fn request(system: &str) -> ChatRequest {
     ChatRequest {
-        local_only: false,
+        local_only: None,
         connectors: None,
         drive_grant: None,
         cache: Default::default(),

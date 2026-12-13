@@ -151,7 +151,7 @@ async fn local_only_notice() {
     let servers = vec![fs, lab.fake.server("ga4", "report", "rows")];
     let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
     let mut req = turn_named(&["fs", "ga4"]);
-    req.local_only = true;
+    req.local_only = Some(crate::core::ai::config::LocalOnlySource::User);
     chats.send(pane(1), 1, req);
     assert_eq!(notices(&mut rx).await, ["mcp: started fs", &refusal("ga4")]);
     assert_eq!(external_names(&seen.lock().unwrap()[0]), ["fs__search"]);
@@ -172,7 +172,7 @@ async fn loadout_out_gives_no_notice() {
     ];
     let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
     let mut req = turn_named(&["a"]);
-    req.local_only = true;
+    req.local_only = Some(crate::core::ai::config::LocalOnlySource::User);
     // `a` is not local, so local-only refuses it; `ga4` and `d` are out only
     // because the loadout leaves them out, and that is not told.
     chats.send(pane(1), 1, req);
@@ -217,5 +217,24 @@ async fn the_next_turn_reads_the_loadout_again() {
     assert_eq!(notices(&mut rx).await, ["mcp: started b"]);
     assert!(gone(a_pid).await, "a leaves with the narrowing");
     assert_eq!(external_names(&seen.lock().unwrap()[1]), ["b__two"]);
+    chats.shutdown(Duration::from_secs(5)).await;
+}
+
+#[tokio::test]
+async fn a_project_rule_names_the_source_in_a_loadout_refusal_too() {
+    let lab = lab();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let servers = vec![lab.fake.server("ga4", "report", "rows")];
+    let (mut chats, mut rx) = open_chats(&lab, recording(&seen), servers);
+    let mut req = turn_named(&["ga4"]);
+    req.local_only = Some(crate::core::ai::config::LocalOnlySource::RepoFile {
+        path: "/w/acme/.lzr/policy.toml".into(),
+    });
+    chats.send(pane(1), 1, req);
+    assert_eq!(
+        notices(&mut rx).await,
+        [super::project_refusal("ga4", "/w/acme/.lzr/policy.toml")]
+    );
+    assert_eq!(server_pid(&lab, "ga4"), None);
     chats.shutdown(Duration::from_secs(5)).await;
 }
