@@ -200,3 +200,13 @@ Tasks done: 3.1, 3.2 (the missing named tests), 3.5 (worker caps). `Toolset::Cod
 TDD: `worker_caps_normal_only_not_proposer_not_readonly` RED (a normal code worker lacked the family) then GREEN. `only_plain_y_approves` and `held_y_never` pass on first run: the key gate already existed from S2 (3.7), so no RED is possible; they pin it. The negative regression `no_other_toolset_or_role_gets_git_fetch_under_a_full_menu` also passes at once for the same reason (its role list was already empty before the change). `git_remote_tests::remote()` now fails a skip in CI (`skip_at`, same pattern as 13.4).
 
 Docs: README and README.es: a Workers bullet in _Remote git_, and "first git tool that reaches a remote". CHANGELOG entry. Production lines: about 12.
+
+## S2c (branch `feat/remote-git-s2c`, base `feat/remote-git-s2b`)
+
+Tasks done: 3.15 to 3.20 and 3.23 to 3.26. 3.27 is left open on purpose (owner decision on `notice::shown`).
+
+TDD: each item has a test that failed at runtime first (a stub or the old code), then the change: `a_dbus_abstract_socket_address_is_refused`, `lacks_a_tip_matches_the_sha_the_export_names`, `the_closure_argv_does_not_grow_with_the_tips` (later folded into `the_checks_after_install_name_the_pinned_sha_and_the_tips`), `a_timeout_and_a_failure_read_differently`, `one_repo_with_hung_lookups_does_not_starve_another`, `a_configured_host_key_alias_is_reported_and_a_derived_one_is_not`, `only_vetted_stores_are_counted_and_evicted`, `open_says_when_it_evicted_a_store`, `net_base_bounds_the_memory_of_packing`.
+
+Measurements (3.23, 3.24; git 2.47.3, 241 MiB repo of ten 24 MiB blob versions, one thread count per row): `repack -adf` peak 539 MiB default; 333 MiB with `pack.windowMemory=256m pack.threads=1` (pack 25 MiB, as before); 29 MiB with `core.bigFileThreshold=16m` but a 241 MiB pack (no deltas), so it is not set. `index-pack --strict` of the 25 MiB pack: 124 MiB default, 52 MiB with one thread and a 32 MiB delta base cache; `bigFileThreshold` did not change it.
+
+Learned: 3.18 as written (stdin) needs stdin in `spawn_net`; the tips are refs of the locked store, so a glob does the same with a constant argv. The per-repo lookup gates leak one counter per repo per process (bounded by the repos used). The first test of `worker_caps` spawn hits `Paused` after three spawns in one run, so each case uses its own run.

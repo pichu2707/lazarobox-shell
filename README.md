@@ -1271,7 +1271,7 @@ After the commit, lazarobox compares the tree that was committed with the one yo
 - **Workers.** A `code` or `simple` worker may call `git_fetch` when **Git** and **Git write** are both on. A reader role, a `simple` worker that may not write and every worker under a read-only grant never get it. The question of a worker is answered in the chat only: a tile or the overview panel shows a notice and answers nothing.
 - **What it shows.** The result names the commits it moved (`old..new`) or says the branch is up to date. Whatever the remote prints comes back inside the untrusted-data wrapper. Every refusal and failure reaches you as a notice; none is silent.
 
-Residual risks: the remote sees your IP address and the branch name; a remote can send a large pack (the copy is capped and a failure is reported); and anything you approved is run with your credentials, so read the host in the question.
+Residual risks: the remote sees your IP address and the branch name; a remote can send a large pack (the copy is capped and a failure is reported); the memory limit of the network step applies to each of its processes and is not enforced on macOS, where only the size limits hold; and anything you approved is run with your credentials, so read the host in the question.
 
 #### Threat model of `run_command` and git
 

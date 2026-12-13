@@ -1441,6 +1441,54 @@ async fn env_paths_inside_a_writable_place_are_refused() {
     );
 }
 
+// An abstract socket has no path to judge: a bus address that names one
+// (`unix:abstract=`, alone or in a list) is refused, never passed on.
+#[tokio::test]
+async fn a_dbus_abstract_socket_address_is_refused() {
+    let fx = fx();
+    let s = fx.store();
+    let ctx = fx.ctx();
+    for value in [
+        "unix:abstract=/tmp/dbus-AAAAAAAAAA",
+        "unix:path=/run/user/1/bus;unix:abstract=/tmp/dbus-AAAA,guid=BBBB",
+        "abstract=/tmp/dbus-AAAA",
+    ] {
+        let read = |n: &str| {
+            if n == "DBUS_SESSION_BUS_ADDRESS" {
+                Some(OsString::from(value))
+            } else {
+                fx.read()(n)
+            }
+        };
+        let r = net_run(&ctx, &read, &s, fetched_sha_argv(s.safe())).await;
+        assert!(
+            matches!(&r, Err(NetFault::Env(name)) if name == "dbus_abstract"),
+            "{value}: {r:?}"
+        );
+        let notice = r
+            .unwrap_err()
+            .notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
+        assert!(notice.contains("abstract socket"), "{notice}");
+    }
+}
+
+// The export's complaint counts as "needs a fetch" only when it names one of
+// the tips it was told to leave out; a generic bad object or revision is a
+// broken export.
+#[test]
+fn lacks_a_tip_matches_the_sha_the_export_names() {
+    let tip = "a".repeat(40);
+    let other = "b".repeat(40);
+    let tips = [tip.clone()];
+    let says = |text: String| lacks_a_tip(text.as_bytes(), &tips);
+    assert!(says(format!("fatal: bad object {tip}")));
+    assert!(says(format!("fatal: Bad Revision '{tip}'")));
+    assert!(says(format!("fatal: {tip}: not a valid object name")));
+    assert!(!says(format!("fatal: bad object {other}")));
+    assert!(!says("fatal: bad object HEAD".to_owned()));
+    assert!(!says(format!("fatal: unable to read {tip}")));
+}
+
 /// Holds the store lock of `dir` until the returned file is dropped.
 fn hold_lock(dir: &Path) -> std::fs::File {
     let file = std::fs::File::open(dir).unwrap();
@@ -1837,6 +1885,43 @@ async fn vet_keeps_the_port_in_the_host_key_alias() {
         .await
         .unwrap();
     assert_eq!(kept.1, "mine.example.org");
+}
+
+// 3.20: a `HostKeyAlias` of the user's ssh config is reported, and the names
+// ssh derives itself (the host, `[host]:port`) are not.
+#[tokio::test]
+async fn a_configured_host_key_alias_is_reported_and_a_derived_one_is_not() {
+    let fx = fx();
+    let ctx = fx.ctx();
+    let s = fx.store();
+    let plain = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.unwrap();
+    assert_eq!(plain.host_key_alias(), None);
+    std::fs::write(
+        format!("{}.g", fx.ssh.display()),
+        "hostkeyalias mine.example.org\n",
+    )
+    .unwrap();
+    let named = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.unwrap();
+    assert_eq!(named.host_key_alias(), Some("mine.example.org"));
+    let port = check_url(&format!(
+        "ssh://git@scratch.invalid:2222{}",
+        fx.remote.display()
+    ))
+    .unwrap();
+    std::fs::remove_file(format!("{}.g", fx.ssh.display())).unwrap();
+    let other = NetStore::open(
+        &ctx.store_parent,
+        &ctx.writable,
+        &fx.work.join(".git"),
+        false,
+        &port,
+        None,
+    )
+    .unwrap();
+    let derived = vet(&ctx, &fx.read(), &other, RemoteOp::Fetch)
+        .await
+        .unwrap();
+    assert_eq!(derived.host_key_alias(), None);
 }
 
 // Item 5b: a lookup that timed out is its own failure, and sent nothing.

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use super::{
     exec_tests::{Asks, World, key},
-    git_remote::Net,
+    git_remote::{Net, unfinished},
     git_tests::{out_of, repo_world, sh, turn, write_set},
     *,
 };
@@ -506,4 +506,15 @@ async fn git_net_then_git_write_lock_order() {
     let out = call.await;
     assert!(!out.is_error, "{out:?}");
     assert_eq!(r.tip(), c2);
+}
+
+// 3.16: a step that ran out of time and a step that failed read differently,
+// and neither reads as an IO failure ("could not run git").
+#[test]
+fn a_timeout_and_a_failure_read_differently() {
+    let (timed, failed) = (unfinished(true), unfinished(false));
+    assert_ne!(timed, failed);
+    assert!(timed.contains("timed out"), "{timed}");
+    assert_ne!(timed, super::git::COULD_NOT);
+    assert_ne!(failed, super::git::COULD_NOT);
 }

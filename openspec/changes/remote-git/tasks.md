@@ -181,18 +181,18 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 ### S2 must (deferred from judgment day round 4)
 
 - [x] 3.14 Repack ordering: run `repack` at the point where it cannot drop what an import or an export is reading (judge A #3).
-- [ ] 3.15 The dbus abstract socket address (`unix:abstract=`) is judged like a path (or refused).
-- [ ] 3.16 Distinct notices for a step timeout and an IO failure (today both read as "failed").
-- [ ] 3.17 `lacks_a_tip` matches the sha the export names, not only the generic phrases.
-- [ ] 3.18 Argv growth for tips: with many tips the `--not` list goes on stdin, not argv (`closure_argv`).
-- [ ] 3.19 Per-repo gates for the DNS lookups (today one process-wide gate).
-- [ ] 3.20 A notice when a `HostKeyAlias` in the user's ssh config applies.
+- [x] 3.15 The dbus abstract socket address (`unix:abstract=`) is judged like a path (or refused). (S2c: refused with its own notice; an abstract socket has no path to judge.)
+- [x] 3.16 Distinct notices for a step timeout and an IO failure (today both read as "failed"). (S2c: `unfinished(timed_out)` in the host: "git timed out" vs "git failed"; the net step already had its own timeout notice.)
+- [x] 3.17 `lacks_a_tip` matches the sha the export names, not only the generic phrases. (S2c: the complaint must name one of the tips the export leaves out.)
+- [x] 3.18 Argv growth for tips: with many tips the `--not` list goes on stdin, not argv (`closure_argv`). (S2c: not on stdin: the unjailed `rev-list` names the tips by one `--glob=refs/lbx/tip/*`, so the argv is constant and `spawn_net` keeps stdin on /dev/null; the jailed export already used stdin.)
+- [x] 3.19 Per-repo gates for the DNS lookups (today one process-wide gate). (S2c: `gate_of(store name)`, one counter per repo; one counter is kept per repo seen by the process.)
+- [x] 3.20 A notice when a `HostKeyAlias` in the user's ssh config applies. (S2c: a note in the fetch question.)
 - [x] 3.21 The producer of `notice::NO_SSH_CONFIG` (shown when `ssh_config` is `None`).
 - [x] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
-- [ ] 3.23 Memory under `RLIMIT_DATA` for `repack` and `pack-objects` on big repos: measure it, and consider `pack.windowMemory`, `pack.threads` and `core.bigFileThreshold` in `net_base`.
-- [ ] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS).
-- [ ] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts).
-- [ ] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent).
+- [x] 3.23 Memory under `RLIMIT_DATA` for `repack` and `pack-objects` on big repos: measure it, and consider `pack.windowMemory`, `pack.threads` and `core.bigFileThreshold` in `net_base`. (S2c: measured, see the apply progress: `pack.windowMemory=256m`, `pack.threads=2`; no `core.bigFileThreshold`, it makes packs ten times bigger.)
+- [x] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS). (S2c: `core.deltaBaseCacheLimit=32m` and the thread bound for `index-pack`; the per-process and macOS limits are a documented residual risk in both READMEs, not a fix.)
+- [x] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts). (S2c: a store is a real folder, owned by us, with a regular `used` file; `open` writes `used` first.)
+- [x] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent). (S2c: `NetStore::evicted_note`, shown in the question.)
 - [ ] 3.27 Decide, with the owner, whether `notice::shown` (through `sanitize::clean`/`is_format`, shared code, not changed here) must also strip: variation selectors U+FE00-FE0F and U+E0100-E01EF, U+180E, U+034F, the Hangul fillers, U+FFF9-FFFB and U+2800.
 
 ## S3: Pull (PR 4)

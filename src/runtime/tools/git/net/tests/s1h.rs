@@ -503,3 +503,28 @@ fn the_real_ssh_tests_skip_off_ci_and_fail_in_ci_when_ssh_is_missing() {
     let in_ci = std::panic::catch_unwind(|| real_ssh_at(missing, true));
     assert!(in_ci.is_err(), "a missing ssh in CI must fail the run");
 }
+
+// 3.19: one lookup gate per repo. A repo whose lookups hang (its slots all
+// taken) leaves another repo's lookups free.
+#[tokio::test]
+async fn one_repo_with_hung_lookups_does_not_starve_another() {
+    let fx = fx();
+    let probe = Arc::new(Probe {
+        ips: vec!["203.0.113.7".parse().unwrap()],
+        ..Probe::default()
+    });
+    let ctx = probe_ctx(&fx, &probe, Duration::from_millis(200));
+    let url = || check_url("https://example.com/o/r.git").unwrap();
+    let (busy, free) = (gate_of("repo-aaaa-busy"), gate_of("repo-bbbb-free"));
+    assert!(!std::ptr::eq(busy, free));
+    assert!(std::ptr::eq(busy, gate_of("repo-aaaa-busy")));
+    busy.store(LOOKUPS_MAX, Ordering::SeqCst);
+    let stuck = pin_gated(&ctx, url(), names("a.example"), V, (busy, LOOKUPS_MAX)).await;
+    assert!(
+        matches!(stuck, Err(NetFault::Failed(NetFailure::LookupTimeout(_)))),
+        "{stuck:?}"
+    );
+    let other = pin_gated(&ctx, url(), names("b.example"), V, (free, LOOKUPS_MAX)).await;
+    assert!(other.is_ok(), "{other:?}");
+    busy.store(0, Ordering::SeqCst);
+}

@@ -28,7 +28,7 @@ use crate::{
                 Current, check_branch, current_branch_argv, parse_current,
                 remote::{
                     RemoteOp, check_sha,
-                    notice::{NO_SSH_CONFIG, shown, tidy_remote},
+                    notice::{NO_SSH_CONFIG, host_key_alias_note, shown, tidy_remote},
                     object_format_argv, origin_urls_argv, remote_branch_argv,
                     resolve::{Resolver, SystemResolver},
                     url::{RemoteUrl, check_url},
@@ -51,6 +51,7 @@ const FSIZE: u64 = 1024 * 1024 * 1024;
 
 const DETACHED: &str =
     "HEAD is detached: check out a branch first, git_fetch fetches the current branch of origin";
+const TIMED_OUT: &str = "git timed out";
 const NO_ORIGIN: &str =
     "this repo has no remote named origin: git_fetch uses only origin (no other remote is read)";
 const MANY_ORIGINS: &str =
@@ -114,6 +115,12 @@ struct Step {
     ask: RemoteAsk,
     /// The store holds no fetched commit yet: this is its first use.
     first: Option<String>,
+}
+
+/// Why a step that did not end well is told as it is: a step that ran out of
+/// time is not "git failed" (#973, 3.16).
+pub(super) fn unfinished(timed_out: bool) -> &'static str {
+    if timed_out { TIMED_OUT } else { FAILED }
 }
 
 fn told(fault: &NetFault, url: &RemoteUrl, branch: &str, timeout: Duration) -> String {
@@ -232,7 +239,7 @@ async fn origin_of(opened: &Opened) -> Result<RemoteUrl, String> {
     match (ended.exit, ended.timed_out) {
         (Some(0), false) => {}
         (Some(1), false) => return Err(NO_ORIGIN.to_owned()),
-        _ => return Err(FAILED.to_owned()),
+        _ => return Err(unfinished(ended.timed_out).to_owned()),
     }
     let raw = text(&ran);
     let mut values = raw.lines().filter(|line| !line.is_empty());
@@ -253,7 +260,7 @@ async fn current_branch(opened: &Opened) -> Result<String, String> {
             Ok(name)
         }
         Current::Detached => Err(DETACHED.to_owned()),
-        Current::Unknown => Err(FAILED.to_owned()),
+        Current::Unknown => Err(unfinished(ended.timed_out).to_owned()),
     }
 }
 
@@ -269,7 +276,7 @@ async fn local_tip(opened: &Opened, branch: &str) -> Result<Option<String>, Stri
             Ok(Some(sha))
         }
         (Some(1), false) => Ok(None),
-        _ => Err(FAILED.to_owned()),
+        _ => Err(unfinished(ended.timed_out).to_owned()),
     }
 }
 
@@ -325,7 +332,10 @@ async fn prepare(host: &ToolHost, scope: &TurnScope) -> Result<Step, String> {
         .last_approved(&common)
         .is_some_and(|last| last != ask.url);
     ask.notes.extend(first.clone());
+    ask.notes.extend(store.evicted_note());
     ask.notes.extend(note.map(str::to_owned));
+    ask.notes
+        .extend(vetted.host_key_alias().map(host_key_alias_note));
     ask.worker = worker_of(scope);
     Ok(Step {
         opened,
@@ -400,7 +410,7 @@ async fn go(host: &ToolHost, step: Step, nonce: &str) -> (Outcome, ToolStatus, S
     }
     let sha = match remote_net::fetched_sha(ctx, read, store, vetted).await {
         Ok(done) if done.ended.exit == Some(0) => remote_net::raw(&done).trim().to_owned(),
-        Ok(_) => return fail(FAILED),
+        Ok(done) => return fail(unfinished(done.ended.timed_out)),
         Err(f) => return fault(f),
     };
     if check_sha(&sha).is_err() {
@@ -419,7 +429,10 @@ async fn go(host: &ToolHost, step: Step, nonce: &str) -> (Outcome, ToolStatus, S
         Err(f) => return fault(f),
     };
     if ran.done.ended.exit != Some(0) || ran.done.ended.timed_out {
-        let reason = format!("{FAILED}: the import into your repo did not finish");
+        let reason = format!(
+            "{}: the import into your repo did not finish",
+            unfinished(ran.done.ended.timed_out)
+        );
         let body = format!(
             "{reason}\n{}",
             tidy_remote(nonce, &remote_net::raw(&ran.done))

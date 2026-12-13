@@ -98,7 +98,7 @@ impl PushBranch {
 /// the store has none, so only the system and global helpers apply, which is
 /// how the user's credentials reach the remote. The cost: a helper that is
 /// configured globally runs with the user's rights on every network step.
-pub const NET_HARDENING: [&str; 31] = [
+pub const NET_HARDENING: [&str; 34] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
@@ -130,6 +130,11 @@ pub const NET_HARDENING: [&str; 31] = [
     "pack.readReverseIndex=false",
     "fetch.unpackLimit=1",
     "transfer.unpackLimit=1",
+    // Bounds of `repack` and `pack-objects` memory (RLIMIT_DATA is per
+    // process): the delta window is per thread, so two threads hold 512 MiB.
+    "pack.windowMemory=256m",
+    "pack.threads=2",
+    "core.deltaBaseCacheLimit=32m",
 ];
 
 /// The start of every unjailed argv: the hardening, no pager, the store.
@@ -339,17 +344,15 @@ pub fn rev_parse_commit_argv(store: &SafePath, sha: &str) -> Result<Vec<String>,
 }
 
 /// The closure of `sha` above the store tips: exit 0 when none is missing.
-pub fn closure_argv(store: &SafePath, sha: &str, tips: &[String]) -> Result<Vec<String>, Refusal> {
+/// The tips are named by one glob over their refs (the store is locked, so
+/// they are the ones just listed), so the argv never grows with them.
+pub fn closure_argv(store: &SafePath, sha: &str) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
-    let mut words = vec!["rev-list", "--objects", "--quiet", sha];
-    if !tips.is_empty() {
-        words.push("--not");
-    }
-    for tip in tips {
-        check_sha(tip)?;
-        words.push(tip);
-    }
-    Ok(join(net_base(store), &words))
+    let glob = format!("--glob={TIPS}/*");
+    Ok(join(
+        net_base(store),
+        &["rev-list", "--objects", "--quiet", sha, "--not", &glob],
+    ))
 }
 
 /// Pushes one commit to one branch: no `+`, no tags, no delete.
@@ -777,10 +780,38 @@ mod tests {
         GitDir::new("/home/u/repo/.git", "/home/u/repo/.git").unwrap()
     }
 
+    // 3.23: measured on a 241 MiB repo of 24 MiB blobs, `repack -adf` peaked at
+    // 539 MiB by default, 333 MiB with a 256 MiB delta window on one thread and
+    // the same pack size; a `core.bigFileThreshold` of 16 MiB cut it to 29 MiB
+    // but made the pack ten times bigger (no deltas), so it is not set. The
+    // window is per thread, so both are bounded (RLIMIT_DATA is per process).
+    // 3.24: `index-pack` of a 25 MiB pack peaked at 124 MiB, and at 52 MiB on
+    // one thread with a 32 MiB delta base cache; threads and cache are bounded
+    // for it too. `core.bigFileThreshold` did not change it.
+    #[test]
+    fn net_base_bounds_the_memory_of_packing() {
+        let base = net_base(&scratch());
+        for bound in [
+            "pack.windowMemory=256m",
+            "pack.threads=2",
+            "core.deltaBaseCacheLimit=32m",
+        ] {
+            assert!(
+                base.windows(2).any(|w| w[0] == "-c" && w[1] == bound),
+                "{bound}"
+            );
+        }
+        assert!(
+            !NET_HARDENING
+                .iter()
+                .any(|s| s.starts_with("core.bigFileThreshold"))
+        );
+    }
+
     #[test]
     fn net_base_has_every_forced_c() {
         let base = net_base(&scratch());
-        assert_eq!(NET_HARDENING.len(), 31);
+        assert_eq!(NET_HARDENING.len(), 34);
         for setting in NET_HARDENING {
             assert!(
                 base.windows(2).any(|w| w[0] == "-c" && w[1] == setting),
@@ -1360,17 +1391,20 @@ mod tests {
                 &format!("{SHA}^{{commit}}")
             ]
         );
-        let walk = closure_argv(&store, SHA, &[SHA2.to_owned()]).unwrap();
+        // The tips are one glob, not a list: the argv does not grow with them.
+        let walk = closure_argv(&store, SHA).unwrap();
         assert_eq!(
             walk[walk.len() - 6..],
-            ["rev-list", "--objects", "--quiet", SHA, "--not", SHA2]
+            [
+                "rev-list",
+                "--objects",
+                "--quiet",
+                SHA,
+                "--not",
+                "--glob=refs/lbx/tip/*"
+            ]
         );
-        let bare = closure_argv(&store, SHA, &[]).unwrap();
-        assert_eq!(bare.last().unwrap(), SHA);
         assert_eq!(rev_parse_commit_argv(&store, "-x"), Err(Refusal::Sha));
-        assert_eq!(
-            closure_argv(&store, SHA, &["-x".to_owned()]),
-            Err(Refusal::Sha)
-        );
+        assert_eq!(closure_argv(&store, "-x"), Err(Refusal::Sha));
     }
 }

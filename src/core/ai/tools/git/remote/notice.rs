@@ -14,6 +14,14 @@ const REMOTE_CAP: usize = 2048;
 /// What to tell the user when the network step runs ssh without a config file
 /// of the user (`-F /dev/null`).
 pub const NO_SSH_CONFIG: &str = "your ssh Host blocks are not used (ssh runs with -F /dev/null)";
+/// What to tell the user when a `HostKeyAlias` of the ssh config applies: the
+/// host key is checked under that name, not under the host of the URL.
+pub fn host_key_alias_note(alias: &str) -> String {
+    format!(
+        "your ssh config sets HostKeyAlias {}: the host key is checked under that name",
+        shown(alias)
+    )
+}
 /// The number of SIGXFSZ (`RLIMIT_FSIZE`): the same on Linux and macOS.
 pub const SIGXFSZ: i32 = 25;
 /// Exit status of a process ended by SIGXFSZ, as a shell reports it.
@@ -553,6 +561,13 @@ mod tests {
 
     // S1h: with `-F` ssh does not read `/etc/ssh/ssh_config` either, so the
     // user must hear that their Host blocks do not apply.
+    #[test]
+    fn the_alias_note_names_the_alias_on_one_line() {
+        let note = host_key_alias_note("mine.example.org");
+        assert!(note.contains("HostKeyAlias mine.example.org"), "{note}");
+        assert!(!host_key_alias_note("a\nb\u{202e}").contains(['\n', '\u{202e}']));
+    }
+
     #[test]
     fn the_no_ssh_config_notice_says_the_host_blocks_are_not_used() {
         assert!(

@@ -303,6 +303,7 @@ fn env_notice(name: &str) -> String {
         "fsize" => "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
         "data_limit" => "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
         "store_max" => "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it".to_owned(),
+        "dbus_abstract" => "DBUS_SESSION_BUS_ADDRESS names an abstract socket, which cannot be judged like a path: remote git refuses it; use a `unix:path=` address or unset it".to_owned(),
         other => format!("{other} leads into a place a worker can write: set it to a private absolute path"),
     }
 }
@@ -396,6 +397,15 @@ impl Vetted {
         &self.fetch.url
     }
 
+    /// The `HostKeyAlias` of the user's ssh config when one applies to the
+    /// fetch host: the name ssh checks the host key under instead of the
+    /// host itself or `[host]:port` (#973, 3.20).
+    pub fn host_key_alias(&self) -> Option<&str> {
+        let Target { host, alias, .. } = &self.fetch;
+        let derived = alias == host || alias.starts_with(&format!("[{host}]:"));
+        (!derived).then_some(alias.as_str())
+    }
+
     /// The push URL (`pushInsteadOf` applied); only when vetted for a push.
     pub fn push_url(&self) -> Option<&RemoteUrl> {
         self.push.as_ref().map(|t| &t.url)
@@ -474,7 +484,8 @@ async fn exec(
 }
 
 /// The names that hold a file, a folder or a socket: none may lead into a
-/// place a worker can write. The bus address holds the path after `path=`.
+/// place a worker can write. The bus address holds the path after `path=`; an
+/// abstract address has no path to judge, so it is refused (#973, 3.15).
 fn vet_env_paths(env: &[(OsString, OsString)], writable: &[PathBuf]) -> Result<(), NetFault> {
     const NAMES: [&str; 7] = [
         "HOME",
@@ -489,6 +500,9 @@ fn vet_env_paths(env: &[(OsString, OsString)], writable: &[PathBuf]) -> Result<(
         let name = name.to_string_lossy();
         let text = value.to_string_lossy();
         let path = if name == "DBUS_SESSION_BUS_ADDRESS" {
+            if text.contains("abstract=") {
+                return Err(NetFault::Env("dbus_abstract".to_owned()));
+            }
             text.split(';').find_map(|a| {
                 a.split(',').find_map(|p| {
                     p.strip_prefix("unix:path=")
@@ -709,11 +723,25 @@ fn pick(ips: &[Ip]) -> Option<Ip> {
 /// How long one lookup may take: a budget of its own, never past the timeout
 /// of the step.
 const LOOKUP_BUDGET: Duration = Duration::from_secs(10);
-/// Lookups that may be running at once, process-wide.
+/// Lookups that may be running at once for one repo.
 const LOOKUPS_MAX: usize = 4;
-/// Lookups running now. A lookup that timed out keeps its thread until the
-/// resolver returns, so it is counted until then, not until the timeout.
-static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+// A lookup that timed out keeps its thread until the resolver returns, so it
+// is counted in its repo's gate until then, not until the timeout.
+
+/// The lookup gate of the repo whose store folder is `key`: one counter per
+/// repo, so a repo whose lookups hang cannot starve another repo's (#973,
+/// 3.19). One counter is kept for each repo seen by the process.
+fn gate_of(key: &str) -> &'static AtomicUsize {
+    static GATES: std::sync::Mutex<Vec<(String, &'static AtomicUsize)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, gate)) = gates.iter().find(|(name, _)| name == key) {
+        return gate;
+    }
+    let gate: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+    gates.push((key.to_owned(), gate));
+    gate
+}
 
 fn lookup_budget(timeout: Duration) -> Duration {
     timeout.min(LOOKUP_BUDGET)
@@ -743,8 +771,9 @@ async fn pin_target(
     url: RemoteUrl,
     names: (String, String),
     version: (u32, u32),
+    repo: &str,
 ) -> Result<Target, NetFault> {
-    pin_gated(ctx, url, names, version, (&LOOKUPS, LOOKUPS_MAX)).await
+    pin_gated(ctx, url, names, version, (gate_of(repo), LOOKUPS_MAX)).await
 }
 
 /// [`pin_target`] with its own lookup gate: the counter and its cap.
@@ -840,7 +869,7 @@ async fn vet_url(
         check_no_proxy(ctx, read, store, &url).await?;
     }
     let names = check_resolved_host(ctx, read, store, &url).await?;
-    let target = pin_target(ctx, url, names, version).await?;
+    let target = pin_target(ctx, url, names, version, &store.name()).await?;
     if target.url.scheme() != Scheme::Https {
         let text = ssh_g(ctx, read, store, &target.url, Some(&target)).await?;
         let host = text.lines().find_map(|l| l.strip_prefix("hostname "));
@@ -1011,12 +1040,16 @@ pub async fn tips(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<Vec<
 }
 
 /// Whether the jailed export said the real repo lacks a commit it was told
-/// to leave out (a store tip it never fetched).
-fn lacks_a_tip(stderr: &[u8]) -> bool {
+/// to leave out (a store tip it never fetched): the complaint must name one
+/// of `tips`, so a bad object or revision elsewhere is a broken export.
+fn lacks_a_tip(stderr: &[u8], tips: &[String]) -> bool {
     let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     ["bad object", "bad revision", "not a valid object"]
         .iter()
         .any(|sign| text.contains(sign))
+        && tips
+            .iter()
+            .any(|tip| text.contains(&tip.to_ascii_lowercase()))
 }
 
 /// The jailed export of `sha` over the store tips: `pack-objects` in the real
@@ -1033,7 +1066,8 @@ pub async fn export(
     read: Read<'_>,
 ) -> Result<Incoming, NetFault> {
     check_sha(sha).map_err(NetFault::Path)?;
-    let input = export_input(sha, &tips(net, read, store).await?).map_err(NetFault::Path)?;
+    let held = tips(net, read, store).await?;
+    let input = export_input(sha, &held).map_err(NetFault::Path)?;
     let (incoming, mut file) = store.new_export()?;
     let cap = net.fsize;
     // Its stderr is read for one sign: in the C locale, whatever the user's.
@@ -1059,7 +1093,7 @@ pub async fn export(
         return Err(NetFault::Failed(NetFailure::ExportTooBig));
     }
     if ended.exit != Some(0) || ended.timed_out {
-        let failure = if lacks_a_tip(&done.stderr) {
+        let failure = if lacks_a_tip(&done.stderr, &held) {
             NetFailure::ExportNeedsFetch
         } else {
             NetFailure::ExportBroken
@@ -1083,7 +1117,6 @@ pub async fn install_export(
 ) -> Result<(), NetFault> {
     let broken = || NetFault::Failed(NetFailure::ExportBroken);
     check_sha(sha).map_err(NetFault::Path)?;
-    let tips = tips(ctx, read, store).await?;
     let (pack, idx) = (export.pack(), export.idx());
     let (pack_arg, idx_arg) = (
         SafePath::new(pack).map_err(NetFault::Path)?,
@@ -1121,7 +1154,7 @@ pub async fn install_export(
         if !succeeded(&found) || raw(&found).trim() != sha {
             return Err(broken());
         }
-        let walk = closure_argv(store.safe(), sha, &tips).map_err(NetFault::Path)?;
+        let walk = closure_argv(store.safe(), sha).map_err(NetFault::Path)?;
         if !succeeded(&net_run(ctx, read, store, walk).await?) {
             return Err(broken());
         }
