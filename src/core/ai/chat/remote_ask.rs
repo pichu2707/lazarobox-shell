@@ -28,6 +28,10 @@ pub struct RemoteAsk {
     /// The origin URL is not the one the user approved last time in this
     /// session (a worker may have rewritten it).
     pub changed: bool,
+    /// Facts the host found that the user must read before answering, one
+    /// clean line each (the first use of the store, an ssh config that is
+    /// not used).
+    pub notes: Vec<String>,
     pub worker: Option<(WorkerKey, String)>,
 }
 
@@ -47,6 +51,7 @@ impl RemoteAsk {
             commits: Vec::new(),
             more: 0,
             changed: false,
+            notes: Vec::new(),
             worker: None,
         })
     }
@@ -76,10 +81,12 @@ impl RemoteAsk {
 
     /// The fact the user must see before answering, if any.
     pub fn notice(&self) -> Option<String> {
-        self.changed.then(|| {
+        let changed = self.changed.then(|| {
             "origin URL changed since you last approved it: read the URL before you answer"
                 .to_owned()
-        })
+        });
+        let lines: Vec<String> = changed.into_iter().chain(self.notes.clone()).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
@@ -130,6 +137,20 @@ mod tests {
             assert!(RemoteAsk::new(RemoteOp::Fetch, &token, "main").is_none());
         }
         assert!(RemoteAsk::new(RemoteOp::Fetch, &url, "main").is_some());
+    }
+
+    // The facts the host found are part of what `y` approves.
+    #[test]
+    fn the_hosts_notes_are_part_of_the_question_after_the_url_flag() {
+        let mut a = ask("https://example.com/o/r.git", "main");
+        a.notes = vec!["first".into(), "second".into()];
+        assert_eq!(a.notice().as_deref(), Some("first\nsecond"));
+        a.changed = true;
+        let notice = a.notice().unwrap();
+        let lines: Vec<&str> = notice.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("origin URL changed"), "{notice}");
+        assert_eq!(&lines[1..], ["first", "second"]);
     }
 
     // 3.11: a URL that is not the one approved last flags itself.

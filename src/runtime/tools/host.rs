@@ -283,6 +283,11 @@ pub struct ToolHost {
     /// share one index, so a commit's recheck of it and its `git commit`
     /// never interleave with an add.
     git_write: tokio::sync::Mutex<()>,
+    /// Held for the whole of a remote git step (#973), before `git_write`
+    /// when both are needed: lock order is always `git_net`, then
+    /// `git_write`, so a local write never waits behind a slow remote and the
+    /// two never deadlock.
+    git_net: tokio::sync::Mutex<()>,
     /// Local-only mode as saved now: a GitHub call is refused while it is on.
     local_only: AtomicBool,
 }
@@ -318,6 +323,7 @@ impl ToolHost {
             drives: std::sync::OnceLock::new(),
             judge_ask: Default::default(),
             git_write: Default::default(),
+            git_net: Default::default(),
             local_only: AtomicBool::new(false),
         })
     }
@@ -522,7 +528,7 @@ fn edit_asks(locality: Locality, path: &str) -> bool {
 /// Whether the call is a git write a worker may make (#979, #986): its
 /// refusal and its result are told in the worker's pane.
 fn worker_writes(call: &Call) -> bool {
-    call.is_git_branch() || call.is_git_stage()
+    call.is_git_branch() || call.is_git_stage() || call.is_git_remote()
 }
 
 /// The argument of a call told in a pane, as one clean line with no secret: a
@@ -1601,6 +1607,7 @@ mod exec;
 mod files;
 mod gate;
 mod git;
+mod git_remote;
 mod github;
 mod limit;
 pub(crate) use git::locate_git;
@@ -1617,6 +1624,8 @@ mod external_tests;
 mod files_tests;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod git_remote_tests;
 #[cfg(test)]
 mod git_tests;
 #[cfg(test)]

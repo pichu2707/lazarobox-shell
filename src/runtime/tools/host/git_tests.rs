@@ -28,7 +28,7 @@ fn git_set() -> FamilySet {
 }
 
 /// Whether the machine has a git the jail accepts (a system place).
-fn system_git() -> bool {
+pub(super) fn system_git() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
@@ -42,7 +42,7 @@ fn system_git() -> bool {
         })
 }
 
-fn sh(cwd: &Path, args: &[&str]) {
+pub(super) fn sh(cwd: &Path, args: &[&str]) {
     // No ambient git state: the test repo is the only one that counts.
     let out = Command::new("git")
         .args(["-c", "commit.gpgsign=false"])
@@ -68,7 +68,7 @@ fn sh(cwd: &Path, args: &[&str]) {
 
 /// A world whose project is a repo with one commit (`a.txt`, "one"), or
 /// `None` (with a line on stderr) when no usable git exists.
-fn repo_world() -> Option<World> {
+pub(super) fn repo_world() -> Option<World> {
     if !system_git() {
         eprintln!("skipped: no git in a system place");
         return None;
@@ -104,7 +104,7 @@ fn bare_world(jail: JailSupport) -> World {
     w
 }
 
-fn turn(
+pub(super) fn turn(
     w: &World,
     locality: Locality,
     asks: Arc<Asks>,
@@ -123,7 +123,7 @@ fn turn(
     w.host.dispatch(scope)
 }
 
-fn write_set() -> FamilySet {
+pub(super) fn write_set() -> FamilySet {
     git_set().with(Family::GitWrite)
 }
 
@@ -1655,7 +1655,7 @@ async fn a_hook_that_changes_the_tree_of_a_reauthor_is_reported() {
 // ---- #979: git_branch_delete ----
 
 /// What `git` prints for `args` in `cwd`, trimmed.
-fn out_of(cwd: &Path, args: &[&str]) -> String {
+pub(super) fn out_of(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
         .env_remove("GIT_DIR")

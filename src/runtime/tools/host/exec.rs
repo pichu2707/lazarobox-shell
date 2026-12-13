@@ -86,6 +86,8 @@ pub(super) struct Exec {
     pub(super) build_env: Mutex<Vec<(OsString, OsString)>>,
     /// Changes of runs that were dropped before they ended, by chat.
     pub(super) sinks: Mutex<HashMap<StageKey, Unreported>>,
+    /// What the network git steps (`git_fetch`) use; a test replaces it.
+    pub(super) net: super::git_remote::Net,
 }
 
 impl Exec {
@@ -98,6 +100,7 @@ impl Exec {
             read: Arc::new(|name| std::env::var_os(name)),
             build_env: Mutex::default(),
             sinks: Mutex::default(),
+            net: super::git_remote::Net::system(),
         }
     }
 

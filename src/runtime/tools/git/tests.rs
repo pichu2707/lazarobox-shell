@@ -765,7 +765,7 @@ mod origin {
         let git = home.path().join("git");
         crate::runtime::test_script::write_executable(
             &git,
-            &format!(
+            format!(
                 "#!/bin/sh\n{{ echo \"args=$*\"; env | sort; }} > {}\necho https://github.com/o/r.git\n",
                 log.display()
             ),
