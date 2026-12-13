@@ -9,7 +9,7 @@ Terms: "Read verbs" = status, diff, log. "Write verbs" = add, commit, the identi
 ## Requirements
 
 ### Requirement: Two toggles
-The read verbs MUST belong to the `Git` toggle and the write verbs to the `GitWrite` toggle. Both MUST be off by default. They are independent: `GitWrite` on with `Git` off offers only the write verbs. A verb whose toggle is off MUST NOT be registered or executed.
+The read verbs MUST belong to the `Git` toggle and the write verbs to the `GitWrite` toggle. Both MUST be off by default. They are independent: `GitWrite` on with `Git` off offers only the write verbs. A verb whose toggle is off MUST NOT be registered or executed. The remote verbs (`git_fetch`, `git_pull`, `git_push`) MUST need BOTH toggles on; with only one on they MUST NOT be registered or executed.
 
 #### Scenario: Defaults [auto]
 - GIVEN a config with no git toggles
@@ -21,11 +21,26 @@ The read verbs MUST belong to the `Git` toggle and the write verbs to the `GitWr
 - WHEN the tool list is built
 - THEN `git_status`, `git_diff` and `git_log` are present and `git_add` and `git_commit` are not
 
+#### Scenario: Remote verbs need both rows [S2, auto, unit]
+- GIVEN `GitWrite` on with `Git` off, and `Git` on with `GitWrite` off
+- WHEN the tool list is built
+- THEN `git_fetch`, `git_pull` and `git_push` are absent in both cases and a call to one is an error result
+
+#### Scenario: Both rows on [S2, auto, unit]
+- GIVEN `Git` and `GitWrite` on
+- WHEN the tool list is built
+- THEN the three remote verbs are present together with the read and local write verbs
+
 ### Requirement: Verb boundary
-Only status, diff, log, add, commit, the identity write (`git config --local` of `user.name` and `user.email` only) and the re-author of HEAD (`commit --amend --reset-author --no-edit`, with `for-each-ref --contains` as its check) MAY exist. No tool MUST run push, fetch, pull, checkout, switch, reset, clean, rebase, merge, stash, rm, mv, or any alias, and no tool MUST accept a free-form git argument list. Workers MUST NOT commit.
+Only status, diff, log, add, commit, the identity write (`git config --local` of `user.name` and `user.email` only), the re-author of HEAD (`commit --amend --reset-author --no-edit`, with `for-each-ref --contains` as its check) and the remote verbs of `git-remote` (`git_fetch`, `git_pull` as fetch plus `merge --ff-only`, and `git_push` of one sha to `origin`) MAY exist. No tool MUST run checkout, switch, reset, clean, rebase, any other merge, stash, rm, mv, clone, remote, or any alias, and no tool MUST accept a free-form git argument list. The remote verbs MUST NOT force, push tags, delete a ref, mirror, or use a remote other than `origin`. A worker MAY stage and commit its own work only with both Git and Git write on, and every add and commit asks the user (#987).
 
 #### Scenario: Unknown verb [auto]
-- GIVEN a call to `git_push`, `git_reset` or `git_run`
+- GIVEN a call to `git_reset`, `git_run` or `git_remote`
+- WHEN it is dispatched
+- THEN an error result is returned and nothing runs
+
+#### Scenario: Free-form remote arguments [S4, auto, unit]
+- GIVEN a call to `git_push` with `force`, `remote`, `refspec` or `args` keys
 - WHEN it is dispatched
 - THEN an error result is returned and nothing runs
 
@@ -33,6 +48,11 @@ Only status, diff, log, add, commit, the identity write (`git config --local` of
 - GIVEN an orchestrator worker
 - WHEN it calls `git_commit`
 - THEN the call is refused
+
+#### Scenario: Remote verbs in the boundary [S4, auto, unit]
+- GIVEN the registry with both rows on
+- WHEN the git tool names are listed
+- THEN `git_fetch`, `git_pull` and `git_push` are the only remote verbs, and a call to `git_pull` never runs a merge that is not `--ff-only`
 
 ### Requirement: Hardened execution
 Every git call MUST run in the root through the runner (same jail, no shell, cleared environment, process group, caps) with: `core.fsmonitor` off, no pager, no external diff, no textconv, the system config ignored, terminal prompts off, and optional locks off for status. A repository outside the root, or a root that is not a repository, MUST return an error result. Output MUST be redacted and wrapped as untrusted data and capped like a run.

@@ -213,4 +213,4 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 ## Archive (after S4)
 
-- [ ] 6.5 At archive, confirm `openspec/specs/git-tools/spec.md` no longer says "Workers MUST NOT commit" and lists the remote verbs.
+- [x] 6.5 At archive, confirm `openspec/specs/git-tools/spec.md` no longer says "Workers MUST NOT commit" and lists the remote verbs.
