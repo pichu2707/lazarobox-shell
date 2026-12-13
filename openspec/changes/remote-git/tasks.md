@@ -73,8 +73,8 @@ Follow-ups (not implemented in S1a): show a host in punycode in the ask; give th
 - [x] 7.1 ssh reads one vetted config (`-F`), `ProxyCommand=none`, `ProxyJump=none`; `ssh -G` runs with the same `-o` options; the files ssh reads (config, includes, known-hosts, agent socket) are canonicalized and refused under a worker place; `ssh -G` output with a proxy, local command or provider is refused (`guard.rs`).
 - [x] 7.2 Global git config places vetted whether or not they exist; env paths (HOME, XDG, SSH_AUTH_SOCK, DBUS, SSL_*) vetted; `git --version` gate; objects re-verified (alternates, dev/ino, links) before every unjailed call; scratch parent validated, scratch locked with `flock`, sweep skips locked folders.
 - [x] 7.3 Hardening: `pack.readReverseIndex=false`, `fetch.unpackLimit=1`, `transfer.unpackLimit=1`; protected: prod, production, stable, staging, gh-pages; more local suffixes (.lan .home .corp .intranet .test).
-- [ ] 7.4 Follow-up: a CI job that runs the remote-git tests on the minimum git (2.32).
-- [ ] 7.5 Follow-up: a jailed `pack-objects`/index step so that no worker-written pack is parsed unjailed (residual risk, see design.md). Superseded by S1g: the jailed export is now the design, and its pack is parsed once, by `index-pack --strict`, on lazarobox's own copy.
+- [x] 7.4 Follow-up, moved to #1069: a CI job that runs the remote-git tests on the minimum git (2.32).
+- [x] 7.5 Follow-up: a jailed `pack-objects`/index step so that no worker-written pack is parsed unjailed (residual risk, see design.md). Superseded by S1g: the jailed export is now the design, and its pack is parsed once, by `index-pack --strict`, on lazarobox's own copy.
 
 ## S1d: Judgment-day fixes (stacked on S1c)
 
@@ -82,11 +82,11 @@ Follow-ups (not implemented in S1a): show a host in punycode in the ask; give th
 - [x] 8.2 Local-resolving hosts: injectable `Resolver` (`remote/resolve.rs`); loopback, unspecified, link-local, private, ULA, CGNAT, multicast and the machine's own addresses are refused (`NetFailure::LocalAddress`); the connection is pinned to the vetted address (ssh `HostName` + `HostKeyAlias`, https `http.curloptResolve`, git 2.37).
 - [x] 8.3 `objects/` walk once per operation in `vet` (`spawn_blocking`), cheap identity per call (objects and pack inode, alternates absent, only NotFound counts as absent); past the cap `NetFailure::ObjectsTooMany`; entry errors propagate.
 - [x] 8.4b `fetch.fsckObjects=true` in `NET_HARDENING`.
-- [ ] 8.4a `passwd_home` with `getpwuid_r` and the audit allowlist. (Moved to S1h 12.1; 8.4d, 8.5a and 8.5b too.)
+- [x] 8.4a `passwd_home` with `getpwuid_r` and the audit allowlist. (Moved to S1h 12.1; 8.4d, 8.5a and 8.5b too.) Done as 12.1.
 - [x] 8.4c `vet_files` on git, ssh and the ssh config in `exec`, and on the scratch parent in `create`.
-- [ ] 8.4d `guard.rs` ssh `Include` fails closed (depth/file cap, unreadable or non-UTF-8 file, unexpandable glob or token), relative includes against `~/.ssh`, `~` against the passwd home, also in `files_named_by`.
-- [ ] 8.5a Git config relative `include.path` is resolved against the including file's directory (confirmed by git-config(1)); today it is refused as `Relative`.
-- [ ] 8.5b `ssh -F` makes ssh ignore `/etc/ssh/ssh_config` (confirmed by ssh(1)): stop vetting it, fix design.md line 220 and the notice for `ssh_config: None`. The doc comment in `env.rs` is already fixed.
+- [x] 8.4d `guard.rs` ssh `Include` fails closed (depth/file cap, unreadable or non-UTF-8 file, unexpandable glob or token), relative includes against `~/.ssh`, `~` against the passwd home, also in `files_named_by`. Done as 12.2.
+- [x] 8.5a Git config relative `include.path` is resolved against the including file's directory (confirmed by git-config(1)); today it is refused as `Relative`. Done as 12.3.
+- [x] 8.5b `ssh -F` makes ssh ignore `/etc/ssh/ssh_config` (confirmed by ssh(1)): stop vetting it, fix design.md line 220 and the notice for `ssh_config: None`. The doc comment in `env.rs` is already fixed. Done as 12.4.
 
 ## S1e: Judgment-day round 2 fixes (stacked on S1d)
 
@@ -207,7 +207,7 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 - [x] 5.2 RED worker: `worker_on_main_push_refused`, `worker_push_ask_chat_only`.
 - [x] 5.3 GREEN: `plan_push`, `push`, outgoing log, `parse_push_porcelain` use.
 - [x] 5.4 Docs: push rules, protected branches, counted-against-local-`origin/<b>` caveat in both READMEs, CHANGELOG.
-- [ ] 5.5 (partial: refusals only, see apply-progress; the `y` flows and the host-key notice need a real sshd or the owner's ssh config) Manual live check (`run-lazarobox` skill, isolated home, tmux; never the owner's real remotes): throwaway repo, LOCAL bare remote over the fake ssh script or a file path; ask each of fetch, pull, push, answer `y`, then check denial, protected-branch refusal and host-key notice.
+- [x] 5.5 Manual live check (`run-lazarobox` skill, isolated home, tmux; never the owner's real remotes): throwaway repo, LOCAL bare remote over the fake ssh script or a file path; ask each of fetch, pull, push, answer `y`, then check denial, protected-branch refusal and host-key notice. Done on 2026-12-13 with the 1.60.0 binary against a local bare remote: checks 1-6 passed (fetch, pull, push with `y`, denial, protected-branch refusal, host-key notice); check 7 (held key) skipped. It found #1059 and #1060, both fixed before release.
 
 - [x] 5.0 BLOCKING: gate the push on the default branch of the remote (`ls-remote --symref` HEAD) as well as the protected list: refuse when the pushed branch is the remote default. Run `origins_ok` again right before the push, after the fetch and import.
 
