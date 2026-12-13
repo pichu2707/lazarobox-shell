@@ -7,7 +7,7 @@ use crate::core::menu::AiChoice;
 
 use super::{
     Detection, Status,
-    config::{AiConfig, Assignment, ManagedServer, Task},
+    config::{AiConfig, Assignment, LocalOnlySource, ManagedServer, Task},
     hf::{Answer, Ask},
     ollama_lib,
     picker::{
@@ -15,6 +15,17 @@ use super::{
         task_label_in,
     },
 };
+
+/// The git project of the focused chat, for the `This project` row.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProjectFacts {
+    /// The project's root: the git root of the chat's folder (the main
+    /// repository of a linked worktree), resolved.
+    pub root: PathBuf,
+    /// What makes the chat local only besides an entry for exactly this root,
+    /// when something does: a repository file, a wider entry.
+    pub other: Option<LocalOnlySource>,
+}
 
 /// The AI draft, edited in the menu and written only on save.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -31,6 +42,8 @@ pub struct AiMenu {
     turns: Vec<(String, String)>,
     /// The focused chat is local only by a project rule alone.
     project_local: bool,
+    /// The focused chat's git project, when it has one.
+    project: Option<ProjectFacts>,
 }
 
 impl AiMenu {
@@ -44,11 +57,44 @@ impl AiMenu {
             download: None,
             turns: Vec::new(),
             project_local: false,
+            project: None,
         }
     }
 
     pub fn set_project_local(&mut self, on: bool) {
         self.project_local = on;
+    }
+
+    pub fn set_project(&mut self, project: Option<ProjectFacts>) {
+        self.project = project;
+    }
+
+    /// The value of the `This project` row: the draft's entry for the root,
+    /// and the other source that keeps the chat local either way.
+    pub fn project_value(&self) -> String {
+        let Some(project) = &self.project else {
+            return "no git project".to_owned();
+        };
+        let on = self.draft.project_on(&project.root);
+        let kind = match &project.other {
+            None => return if on { "local only" } else { "no rule" }.to_owned(),
+            Some(LocalOnlySource::RepoFile { .. }) => "the repository file",
+            Some(LocalOnlySource::Unresolved) => "an unresolved folder",
+            Some(_) => "another entry",
+        };
+        // The rule that holds first: the entry's own state comes after it.
+        let entry = if on { "entry on" } else { "no entry" };
+        format!("local only by {kind} · {entry}")
+    }
+
+    /// Flips the row; `false` when the focused chat has no git project.
+    pub fn toggle_project(&mut self) -> bool {
+        let Some(project) = &self.project else {
+            return false;
+        };
+        let on = self.draft.project_on(&project.root);
+        self.draft.set_project(&project.root, !on);
+        true
     }
 
     pub fn draft(&self) -> &AiConfig {

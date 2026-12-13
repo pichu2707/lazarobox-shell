@@ -149,6 +149,7 @@ fn cd_answer(a: &mut App, path: &str) -> Vec<Effect> {
             verdict: crate::core::ai::chat::folder::Verdict::Concrete,
             drive: false,
             main_repo: None,
+            project_root: None,
             policy: None,
         }),
     })

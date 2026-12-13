@@ -1,0 +1,23 @@
+---
+source: src/ui/components/menu.rs
+expression: "text(&draw(36, POPUP_H, &menu))"
+---
+┌ Menu ────────────────────────────┐
+│ ‹ Chat ›                         │
+│ Profile               programmer │
+│ Context                       on │
+│ Memory                       off │
+│ Local memory                  on │
+│ This project  local only by the… │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│                                  │
+│ j/k move · h/l change · s save ·…│
+└──────────────────────────────────┘

@@ -110,6 +110,7 @@ async fn a_probe_that_hangs_answers_not_found_after_the_bound() {
             verdict: Verdict::Concrete,
             drive: false,
             main_repo: None,
+            project_root: None,
             policy: None,
         })
     };
@@ -389,6 +390,7 @@ async fn one_stalled_candidate_does_not_take_the_others_with_it() {
             },
             drive: false,
             main_repo: None,
+            project_root: None,
             policy: None,
         }))
     };
@@ -568,6 +570,7 @@ fn slow_candidate(prober: &Prober, id: u64) {
                     verdict: Verdict::Concrete,
                     drive: false,
                     main_repo: None,
+                    project_root: None,
                     policy: None,
                 }))
             }
@@ -756,6 +759,36 @@ fn the_probe_carries_the_main_repository_of_a_task_worktree() {
     f.env.home = Some(f.root.clone().into_os_string());
     let probed = probe(&f.env, &tree).unwrap();
     assert_eq!(probed.main_repo, Some(main));
+}
+
+// project-engine-policy, Menu row `This project`: the root an entry would name.
+#[test]
+fn the_probe_names_the_project_root_a_row_entry_would_use() {
+    let mut f = fixture();
+    let (main, tree) = linked_worktree(&f.root);
+    f.env.home = Some(f.root.clone().into_os_string());
+    let plain = f.root.join("srv/plain");
+    fs::create_dir_all(plain.join(".git")).unwrap();
+    fs::create_dir_all(plain.join("src/deep")).unwrap();
+    let real = |path: &Path| fs::canonicalize(path).unwrap();
+    let root_of = |env: &_, path: &Path| probe(env, path).unwrap().project_root;
+    assert_eq!(root_of(&f.env, &plain.join("src/deep")), Some(real(&plain)));
+    assert_eq!(root_of(&f.env, &plain), Some(real(&plain)));
+    // A linked worktree names its main repository, like its rule does.
+    assert_eq!(root_of(&f.env, &tree.join("src")), Some(main));
+    // Outside git: no project.
+    assert_eq!(root_of(&f.env, &f.root.join("srv")), None);
+}
+
+#[test]
+fn a_repository_at_home_is_not_a_project() {
+    let mut f = fixture();
+    f.env.home = Some(f.root.clone().into_os_string());
+    fs::create_dir_all(f.root.join(".git")).unwrap();
+    assert_eq!(
+        probe(&f.env, &f.root.join("srv")).unwrap().project_root,
+        None
+    );
 }
 
 // Review W3: the common dir is the main repository's `.git`, or, for a bare

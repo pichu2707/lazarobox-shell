@@ -30,7 +30,7 @@ fn config(text: &str) -> AiConfig {
     ai
 }
 
-fn worker(id: u32, engine: &str, model: &str) -> AppEvent {
+pub(super) fn worker(id: u32, engine: &str, model: &str) -> AppEvent {
     let mut event = row(RUN, id, WorkerStatus::Running);
     if let OrchestraEvent::Worker(row) = &mut event {
         row.engine = engine.into();

@@ -33,6 +33,7 @@ fn probed(path: &str, policy: Option<RepoPolicy>) -> Probed {
         verdict: Verdict::Concrete,
         drive: false,
         main_repo: None,
+        project_root: None,
         policy,
     }
 }

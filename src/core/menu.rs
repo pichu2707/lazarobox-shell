@@ -22,7 +22,7 @@ use super::{
         marks::ToolMark,
         mcp_catalog::{checks::Probed, presence::Presence},
         mcp_secrets::{CLIENT_FILE, Refusal, SecretText},
-        menu::AiMenu,
+        menu::{AiMenu, ProjectFacts},
         ollama_lib::{self, Pull},
         picker::{
             BUSY, DeleteAsk, HINT_ASKING, HINT_CANCEL, InstallAsk, InstallReply, Level, Mark,
@@ -291,6 +291,10 @@ pub enum ItemKind {
     /// It never writes a config edit; Connect Google's append to
     /// `config.toml` is its own write, after `y` on its plan.
     Connectors,
+    /// `This project`: the focused chat's git project, local only or no rule.
+    /// A row of the AI draft (the project entries), written as the one entry
+    /// that changed.
+    Project,
 }
 
 /// The version shown on the Updates row. Tests see a fixed one, so a release
@@ -322,7 +326,12 @@ impl ItemKind {
     const fn needs_ai(&self) -> bool {
         matches!(
             self,
-            Self::Draft(_) | Self::Assign(_) | Self::AssignRoles | Self::HfAccount | Self::Usage
+            Self::Draft(_)
+                | Self::Assign(_)
+                | Self::AssignRoles
+                | Self::HfAccount
+                | Self::Usage
+                | Self::Project
         )
     }
 }
@@ -818,6 +827,10 @@ pub static CHAT_SECTION: Section = Section {
                 second: None,
             }),
         },
+        Item {
+            label: "This project",
+            kind: ItemKind::Project,
+        },
     ],
 };
 
@@ -927,6 +940,7 @@ fn choices() -> impl Iterator<Item = (&'static Item, &'static Choice)> {
             | ItemKind::Feedback
             | ItemKind::Usage
             | ItemKind::Connectors
+            | ItemKind::Project
             | ItemKind::Jobs => None,
         })
 }
@@ -937,6 +951,8 @@ pub const CHROME: u16 = 4;
 pub const TAB_BAR: usize = 1;
 /// The caution under the Tools tab for a family that can change files or run code.
 const CAUTION: &str = "Can change files or run code";
+/// What the footer says when `This project` is flipped with no git project.
+const NOTICE_NO_PROJECT: &str = "This project: focus a chat inside a git repository";
 /// What the footer says on `r` while local-only mode is on.
 const UPDATES_OFF: &str = "update checks are off while local only is on";
 /// What the footer says on `r` when `[updates] check` is false.
@@ -2202,6 +2218,20 @@ impl MenuState {
         }
     }
 
+    /// Tells the menu the git project of the focused chat (`None` for a shell
+    /// pane, a chat with no folder or one outside git): the `This project` row.
+    pub fn with_project(mut self, project: Option<ProjectFacts>) -> Self {
+        self.set_project(project);
+        self
+    }
+
+    /// `with_project` on an open menu: the focused chat changed.
+    pub fn set_project(&mut self, project: Option<ProjectFacts>) {
+        if let Some(ai) = &mut self.ai {
+            ai.set_project(project);
+        }
+    }
+
     /// Marks a detection run as in flight (the `refreshing…` cue).
     pub fn set_checking(&mut self, on: bool) {
         self.checking = on;
@@ -2459,6 +2489,7 @@ impl MenuState {
             | ItemKind::Feedback
             | ItemKind::Usage
             | ItemKind::Connectors
+            | ItemKind::Project
             | ItemKind::Jobs => None,
         }
     }
@@ -2550,6 +2581,16 @@ impl MenuState {
                                     _ => text,
                                 }
                             }),
+                            selected: self.selected == Some(index),
+                            enabled: true,
+                        };
+                        index += 1;
+                        row
+                    }
+                    ItemKind::Project => {
+                        let row = Row::Item {
+                            label: item.label,
+                            value: self.ai.as_ref().map(|ai| Cow::Owned(ai.project_value())),
                             selected: self.selected == Some(index),
                             enabled: true,
                         };
@@ -2735,7 +2776,12 @@ impl MenuState {
                 Some(ask) if !repeat => MenuCommand::HfAccount(ask),
                 _ => MenuCommand::None,
             },
-            KeyCode::Enter if repeat && (self.on_ai_row() || self.on_draft_row()) => {
+            KeyCode::Enter
+                if repeat
+                    && (self.on_ai_row()
+                        || self.on_draft_row()
+                        || matches!(self.selected_kind(), Some(ItemKind::Project))) =>
+            {
                 MenuCommand::None
             }
             KeyCode::Enter => self.cycle(true, config),
@@ -3156,6 +3202,12 @@ impl MenuState {
             }
             return MenuCommand::None;
         }
+        if let Some(ItemKind::Project) = self.selected_kind() {
+            if !self.ai.as_mut().is_some_and(AiMenu::toggle_project) {
+                self.notice = Some(NOTICE_NO_PROJECT.to_owned());
+            }
+            return MenuCommand::None;
+        }
         if let Some(ItemKind::Jobs) = self.selected_kind() {
             config.build_jobs = config.build_jobs.step(self.build_machine, forward);
             return MenuCommand::Changed;
@@ -3235,6 +3287,10 @@ impl MenuState {
             .and_then(AiMenu::changed_managed)
             .into_iter()
             .flat_map(managed_edits);
+        let projects = self
+            .ai
+            .iter()
+            .flat_map(|ai| ai.draft().project_edits(ai.original()));
         // The save order is the rank.
         let mut ranked: Vec<(u8, ConfigEdit)> = drafts.collect();
         ranked.sort_by_key(|(rank, _)| *rank);
@@ -3242,6 +3298,7 @@ impl MenuState {
             .chain(tasks)
             .chain(ranked.into_iter().map(|(_, edit)| edit))
             .chain(managed)
+            .chain(projects)
             .collect()
     }
 
@@ -3842,6 +3899,8 @@ mod approval_tests;
 mod idle_tests;
 #[cfg(test)]
 mod local_only_tests;
+#[cfg(test)]
+mod project_row_tests;
 #[cfg(test)]
 mod usage_limit_tests;
 #[cfg(test)]

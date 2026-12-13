@@ -895,6 +895,25 @@ mod tests {
         insta::assert_snapshot!(text(&draw(62, POPUP_H, &menu)));
     }
 
+    // project-engine-policy, Menu row `This project`: a rule the entry cannot
+    // undo is on the row, whole at 62 columns and cut by the fit when narrow.
+    #[test]
+    fn snapshot_this_project_row_names_the_repository_file() {
+        use crate::core::ai::{config::LocalOnlySource, menu::ProjectFacts};
+        let facts = ProjectFacts {
+            root: "/w/acme".into(),
+            other: Some(LocalOnlySource::RepoFile {
+                path: "/w/acme/.lzr/policy.toml".into(),
+            }),
+        };
+        let mut menu = fresh()
+            .with_ai(AiConfig::default(), None)
+            .with_project(Some(facts));
+        goto(&mut menu, "This project");
+        insta::assert_snapshot!(text(&draw(62, POPUP_H, &menu)));
+        insta::assert_snapshot!(text(&draw(36, POPUP_H, &menu)));
+    }
+
     #[test]
     fn the_ai_popup_is_62_wide_and_body_plus_chrome_high_in_both_views() {
         for menu in [mixed(), picker_of("code", 0), warned()] {

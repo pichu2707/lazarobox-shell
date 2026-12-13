@@ -279,6 +279,11 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
         .or_else(|| main_repo.as_deref().and_then(super::repo_policy::find));
     Ok(Probed {
         drive: roots.on_drive(&real),
+        project_root: main_repo
+            .clone()
+            .or_else(|| super::workspace::git_root(&real))
+            // HOME itself (a dotfiles repository) would mark every folder.
+            .filter(|root| std::fs::canonicalize(roots.home()).ok().as_ref() != Some(root)),
         main_repo,
         policy,
         path: real,

@@ -26,6 +26,10 @@ pub struct Probed {
     /// of its repository). `None` when it is not one, or the link cannot be
     /// read: the folder's own rule applies then, never a looser one.
     pub main_repo: Option<PathBuf>,
+    /// The project an entry of the menu's `This project` row would name: the
+    /// main repository of a linked worktree, else the git root of the folder.
+    /// `None` outside git.
+    pub project_root: Option<PathBuf>,
     /// The repository file that makes the folder local only, when one does
     /// (project-engine-policy, A repository file can only tighten).
     pub policy: Option<RepoPolicy>,

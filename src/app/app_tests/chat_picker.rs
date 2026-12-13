@@ -69,6 +69,7 @@ fn judged(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         verdict,
         drive: false,
         main_repo: None,
+        project_root: None,
         policy: None,
     })
 }
