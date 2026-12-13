@@ -120,7 +120,7 @@ fn split_words(args: &str) -> Option<Vec<String>> {
 /// (ssh reads one as the start of a quoted word, we as a letter) or a glob in
 /// a folder name cannot be expanded here, so the word is refused.
 fn include_path(word: &str, home: Option<&Path>) -> Result<PathBuf, NetFault> {
-    let refuse = || NetFault::Config(PathBuf::from(word));
+    let refuse = || NetFault::Include(word.to_owned());
     let (dirs, name) = word.rsplit_once('/').unwrap_or(("", word));
     if word.contains(['%', '$', '\\', '[', '\'', '"']) || dirs.contains(['*', '?']) {
         return Err(refuse());
@@ -150,7 +150,7 @@ fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
         let Some(args) = args.map(|a| a.trim_start_matches(['=', ' ', '\t'])) else {
             continue;
         };
-        let words = split_words(args).ok_or_else(|| NetFault::Config(PathBuf::from(args)))?;
+        let words = split_words(args).ok_or_else(|| NetFault::Include(args.to_owned()))?;
         for word in words {
             let path = include_path(&word, home)?;
             let name = path.file_name().map(|n| n.as_bytes().to_vec());
@@ -267,7 +267,7 @@ pub fn files_named_by(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, N
         .filter(|(key, _)| KEYS.contains(key))
     {
         for word in value.split_whitespace() {
-            let refuse = || NetFault::Config(PathBuf::from(word));
+            let refuse = || NetFault::Include(word.to_owned());
             if word.contains(['%', '$']) || (word.starts_with('~') && !word.starts_with("~/")) {
                 return Err(refuse());
             } else if let Some(rest) = word.strip_prefix("~/") {

@@ -14,9 +14,45 @@ const REMOTE_CAP: usize = 2048;
 /// What to tell the user when the network step runs ssh without a config file
 /// of the user (`-F /dev/null`).
 pub const NO_SSH_CONFIG: &str = "your ssh Host blocks are not used (ssh runs with -F /dev/null)";
-/// Exit status of a process ended by SIGXFSZ (`RLIMIT_FSIZE`), as a shell
-/// reports it.
-const EXIT_SIGXFSZ: i32 = 128 + 25;
+/// The number of SIGXFSZ (`RLIMIT_FSIZE`): the same on Linux and macOS.
+pub const SIGXFSZ: i32 = 25;
+/// Exit status of a process ended by SIGXFSZ, as a shell reports it.
+const EXIT_SIGXFSZ: i32 = 128 + SIGXFSZ;
+
+/// Whether a step ended on the file size limit: by the signal, or by the
+/// status a shell reports for it.
+pub fn hit_fsize(exit: Option<i32>, signal: Option<i32>) -> bool {
+    exit.or(signal.map(|s| 128 + s)) == Some(EXIT_SIGXFSZ)
+}
+
+/// A path or value from outside (a worker can influence it) as it may go into a
+/// notice: controls and bidi characters removed, secrets redacted, at most 120
+/// characters. An empty one reads `(empty)`.
+pub fn shown(text: &str) -> String {
+    const MAX: usize = 120;
+    // `clean` keeps line breaks and tabs: they are written out, one line.
+    let body: String = redact(&clean(text))
+        .text
+        .chars()
+        .flat_map(|c| {
+            let out: String = if c.is_control() {
+                c.escape_default().collect()
+            } else {
+                c.to_string()
+            };
+            out.chars().collect::<Vec<_>>()
+        })
+        .collect();
+    if body.is_empty() {
+        return "(empty)".to_owned();
+    }
+    if body.chars().count() <= MAX {
+        return body;
+    }
+    let mut cut: String = body.chars().take(MAX).collect();
+    cut.push('…');
+    cut
+}
 
 /// Why a network step failed, as far as its text tells.
 #[derive(Clone, PartialEq, Eq, Debug)]

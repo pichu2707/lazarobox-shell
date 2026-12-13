@@ -38,7 +38,10 @@ fn listed(fx: &Fx, text: &str) -> Result<Vec<PathBuf>, NetFault> {
 }
 
 fn refused(r: Result<Vec<PathBuf>, NetFault>, what: &str) {
-    assert!(matches!(r, Err(NetFault::Config(_))), "{what}: {r:?}");
+    assert!(
+        matches!(r, Err(NetFault::Config(_) | NetFault::Include(_))),
+        "{what}: {r:?}"
+    );
 }
 
 #[test]
@@ -142,7 +145,7 @@ fn files_named_by_ssh_g_resolve_tilde_against_the_passwd_home_and_refuse_the_res
         "identityagent $AGENT_DIR/sock\n",
     ] {
         let r = files_named_by(bad, Some(home));
-        assert!(matches!(r, Err(NetFault::Config(_))), "{bad}: {r:?}");
+        assert!(matches!(r, Err(NetFault::Include(_))), "{bad}: {r:?}");
     }
 }
 

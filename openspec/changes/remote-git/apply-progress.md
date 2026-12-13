@@ -150,3 +150,10 @@ Gotchas:
 | StoreTooBig text | `a_store_too_big_notice_says_the_history_is_over_the_limit_...` | limit carried, `human_bytes` |
 | Module doc | none (doc) | mod.rs lines 3-6 |
 | S2 must | none (docs) | tasks 3.23 to 3.26 |
+
+### S1i round 6
+
+- Notices: `paths_and_values_in_notices_are_cleaned_and_cut` failed on a raw newline in a path (`clean` keeps line breaks), so `shown` writes controls out; `the_ssh_word_notice_does_not_blame_a_writable_place`.
+- Reasons: `check_origins_at_gives_the_reason_and_the_path_that_was_refused` (mutation: `~/..` as `Relative` fails it), `origins_ok_reports_the_offending_path` asserts the exact reason and path.
+- SIGXFSZ: `only_the_file_size_signal_counts_as_hitting_the_limit` (mutation: constant 24 fails); with the `hit_fsize` branch disabled `a_repack_killed_by_the_file_size_limit_...` gives `Failed(NoSpace)`, so that test proves the branch.
+- The production change and its tests were written in the same pass for the reasons and the `Include` split, so their evidence is by mutation, not by a failing run before the code.

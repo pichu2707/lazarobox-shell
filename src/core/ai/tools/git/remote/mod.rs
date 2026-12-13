@@ -502,6 +502,9 @@ pub enum OriginError {
     /// A path whose real place cannot be found (a dangling link, a loop, a
     /// `..`): it could be made to lead anywhere later.
     Unresolved,
+    /// A value that cannot be expanded or judged here (`~user`, `..`, `~/`
+    /// without a home): it must be a literal absolute path.
+    Unjudgeable,
 }
 
 /// Checks the output of [`origins_argv`] (`config --show-origin -z --list`):
@@ -573,27 +576,30 @@ pub fn check_origins_at(
         let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], ""));
         let key = key.to_ascii_lowercase();
         if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
+            // `..` and `~user` cannot be judged: the value must be literal.
+            let climbs = |rest: &str| {
+                Path::new(rest)
+                    .components()
+                    .any(|c| c == Component::ParentDir)
+            };
             let path = match value.strip_prefix("~/") {
-                // `..` could leave the home for any place: refused unjudged.
-                Some(rest)
-                    if Path::new(rest)
-                        .components()
-                        .any(|c| c == Component::ParentDir) =>
-                {
-                    PathBuf::new()
+                Some(rest) if climbs(rest) => Err(OriginError::Unjudgeable),
+                Some(rest) => home.map(|h| h.join(rest)).ok_or(OriginError::Unjudgeable),
+                None if value.starts_with('~') || value.contains("..") => {
+                    Err(OriginError::Unjudgeable)
                 }
-                Some(rest) => home.map(|h| h.join(rest)).unwrap_or_default(),
-                // Relative to the directory of the file that holds the line;
-                // `..` and `~user` cannot be judged, so they stay refused.
-                None if value.starts_with('~') || value.contains("..") => PathBuf::new(),
+                // Relative to the directory of the file that holds the line.
                 None if Path::new(value).is_relative() => from
                     .and_then(Path::parent)
                     .filter(|_| !value.is_empty())
                     .map(|dir| dir.join(value))
-                    .unwrap_or_default(),
-                None => PathBuf::from(value),
+                    .ok_or(OriginError::Relative),
+                None => Ok(PathBuf::from(value)),
             };
-            judge(&path, value)?;
+            match path {
+                Ok(path) => judge(&path, &path.display().to_string())?,
+                Err(why) => return Err((why, PathBuf::from(value))),
+            }
         }
     }
     Ok(())
@@ -961,7 +967,7 @@ mod tests {
         }
         assert_eq!(
             check("include.path", "~/x.cfg", None),
-            Err(OriginError::Relative)
+            Err(OriginError::Unjudgeable)
         );
         assert_eq!(check("include.path", "~/x.cfg", Some(&home)), Ok(()));
         let in_work = check("include.path", "~/x.cfg", Some(&work));
@@ -989,9 +995,11 @@ mod tests {
             assert_eq!(check(&from, key, "extra.inc"), Ok(()), "{key}");
             assert_eq!(check(&from, key, "sub/extra.inc"), Ok(()), "{key}");
             assert_eq!(check(&from, key, "link/x.cfg"), Err(OriginError::Writable));
-            for bad in ["../work/x.cfg", "~bob/x", ""] {
-                assert_eq!(check(&from, key, bad), Err(OriginError::Relative), "{bad}");
+            for bad in ["../work/x.cfg", "~bob/x"] {
+                let r = check(&from, key, bad);
+                assert_eq!(r, Err(OriginError::Unjudgeable), "{bad}");
             }
+            assert_eq!(check(&from, key, ""), Err(OriginError::Relative));
         }
         // a command-line include has no file to be relative to
         let cli = check("command line:", "include.path", "extra.inc");
@@ -1039,11 +1047,51 @@ mod tests {
         for value in ["~/../work/later.cfg", "~/a/../../work/later.cfg", "~/.."] {
             let listing = entry("command line:", "include.path", Some(value));
             let r = check_origins(&listing, &writable, Some(&home));
-            assert_eq!(r, Err(OriginError::Relative), "{value}");
+            assert_eq!(r, Err(OriginError::Unjudgeable), "{value}");
         }
         // A name that only holds two dots is not a climb.
         let ok = entry("command line:", "include.path", Some("~/a..b/x.cfg"));
         assert_eq!(check_origins(&ok, &writable, Some(&home)), Ok(()));
+    }
+
+    // Round 6: the refused path comes back with the reason, exactly.
+    #[test]
+    fn check_origins_at_gives_the_reason_and_the_path_that_was_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let writable = [work.clone()];
+        let at = |raw: &str, home: Option<&Path>| check_origins_at(raw, &writable, home);
+        let include = |value: &str| entry("command line:", "include.path", Some(value));
+        let refused = |why, path: &str| Err((why, PathBuf::from(path)));
+        assert_eq!(at("", None), refused(OriginError::Malformed, ""));
+        assert_eq!(
+            at("file:/x\0core.x", None),
+            refused(OriginError::Malformed, "")
+        );
+        let rel = entry("file:rel/config", "core.x", Some("v"));
+        assert_eq!(at(&rel, None), refused(OriginError::Relative, "rel/config"));
+        let blob = entry("blob:abc", "core.x", Some("v"));
+        assert_eq!(at(&blob, None), refused(OriginError::Source, "blob:abc"));
+        for value in ["~bob/x", "~/../y", "a/../b"] {
+            let r = at(&include(value), Some(&home));
+            assert_eq!(r, refused(OriginError::Unjudgeable, value), "{value}");
+        }
+        let r = at(&include("~/x.cfg"), None);
+        assert_eq!(r, refused(OriginError::Unjudgeable, "~/x.cfg"));
+        assert_eq!(at(&include(""), None), refused(OriginError::Relative, ""));
+        // A writable include is shown as the absolute path that was judged.
+        let r = at(&include("~/x.cfg"), Some(&work));
+        assert_eq!(r, Err((OriginError::Writable, work.join("x.cfg"))));
+        let planted = work.join("later.cfg");
+        let r = at(&include(planted.to_str().unwrap()), None);
+        assert_eq!(r, Err((OriginError::Writable, planted)));
+        // The listing's own file that cannot be resolved.
+        let dangling = home.join("dangling");
+        std::os::unix::fs::symlink(work.join("later"), &dangling).unwrap();
+        let line = entry(&format!("file:{}", dangling.display()), "core.x", Some("v"));
+        assert_eq!(at(&line, None), Err((OriginError::Unresolved, dangling)));
     }
 
     fn file<'a>(files: &'a [(PathBuf, String)], name: &str) -> &'a str {

@@ -183,11 +183,11 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 - [ ] 3.19 Per-repo gates for the DNS lookups (today one process-wide gate).
 - [ ] 3.20 A notice when a `HostKeyAlias` in the user's ssh config applies.
 - [ ] 3.21 The producer of `notice::NO_SSH_CONFIG` (shown when `ssh_config` is `None`).
+- [ ] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
 - [ ] 3.23 Memory under `RLIMIT_DATA` for `repack` and `pack-objects` on big repos: measure it, and consider `pack.windowMemory`, `pack.threads` and `core.bigFileThreshold` in `net_base`.
 - [ ] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS).
 - [ ] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts).
 - [ ] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent).
-- [ ] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
 
 ## S3: Pull (PR 4)
 

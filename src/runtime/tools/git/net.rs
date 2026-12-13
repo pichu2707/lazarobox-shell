@@ -21,7 +21,7 @@ use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
 use crate::core::ai::tools::git::remote::notice::{
-    NetFailure, PushResult, classify, parse_push_porcelain,
+    NetFailure, PushResult, classify, hit_fsize, parse_push_porcelain, shown,
 };
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
@@ -62,9 +62,6 @@ pub const DATA_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 /// It may not pass `fsize` (1 GiB): a repack writes one pack, which that cap
 /// bounds, so a larger store would die by SIGXFSZ when it is packed.
 pub const STORE_MAX: u64 = 1024 * 1024 * 1024;
-
-/// The number of SIGXFSZ (`RLIMIT_FSIZE`), the same on Linux and macOS.
-const SIGXFSZ: i32 = 25;
 
 /// Packs past which the store is packed together.
 const REPACK_AFTER: usize = 50;
@@ -148,6 +145,10 @@ pub enum NetFault {
     Env(String),
     /// A config file, socket or known-hosts file in a place a worker can write.
     Config(PathBuf),
+    /// A word of the ssh config (an `Include`, a known-hosts file) that cannot
+    /// be expanded or judged here: a token, `~user`, a glob, a quote, an
+    /// unclosed quote or no home.
+    Include(String),
     /// `ssh -G` says ssh would run a proxy, a local command or a provider.
     SshOption(String),
     GitTooOld,
@@ -213,7 +214,13 @@ impl NetFault {
             Self::Config(path) => {
                 return format!(
                     "{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it",
-                    path.display()
+                    shown(&path.to_string_lossy())
+                );
+            }
+            Self::Include(word) => {
+                return format!(
+                    "{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote or no home): use a literal absolute path",
+                    shown(word)
                 );
             }
             Self::SshOption(_) => {
@@ -251,17 +258,20 @@ fn env_notice(name: &str) -> String {
     match name {
         "HOME" => "HOME is not an absolute path and no passwd home was found: set HOME to an absolute path".to_owned(),
         "writable" => "no place a worker can write was given to check against: this is a setup error of lazarobox, please report it".to_owned(),
-        "fsize" => "the file size limit of the network step is 0: set fsize above 0".to_owned(),
-        "data_limit" => "the memory limit of the network step is 0: set data_limit above 0".to_owned(),
-        "store_max" => "store_max must be above 0 and not above fsize (a repack cannot write a pack past fsize): set it in that range".to_owned(),
+        "fsize" => "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
+        "data_limit" => "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
+        "store_max" => "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it".to_owned(),
         other => format!("{other} leads into a place a worker can write: set it to a private absolute path"),
     }
 }
 
 /// Which git config path was refused, why, and the fix.
 fn origin_notice(why: OriginError, path: &Path) -> String {
-    let path = path.display();
+    let path = shown(&path.to_string_lossy());
     match why {
+        OriginError::Unjudgeable => {
+            format!("{path} cannot be expanded or judged here: use a literal absolute path")
+        }
         OriginError::Unresolved => {
             format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
         }
@@ -531,7 +541,7 @@ async fn check_size(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<()
     let done = net_run(ctx, read, store, repack_argv(store.safe())).await?;
     // A repack that hit the file size limit: the history does not fit.
     let too_big = || NetFault::StoreTooBig(store.path().to_path_buf(), ctx.store_max);
-    if done.ended.exit.or(done.ended.signal.map(|s| 128 + s)) == Some(128 + SIGXFSZ) {
+    if hit_fsize(done.ended.exit, done.ended.signal) {
         return Err(too_big());
     }
     output(&done)?;
