@@ -85,6 +85,9 @@ pub enum NetFailure {
     Fsck,
     NoSpace,
     Timeout,
+    /// A timeout in a step that runs before anything is sent (the listing of
+    /// the remote's branches, the fetch of its tip): nothing reached it.
+    TimeoutUnsent,
     /// An https proxy is set: it resolves the name, so the pin means nothing.
     ProxySet,
     /// The lookup of this host name did not finish: nothing was sent. The host
@@ -168,6 +171,15 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
 }
 
 impl NetFailure {
+    /// The same failure as seen from a step that runs before anything is
+    /// sent: a timeout there left the remote untouched.
+    pub fn before_send(self) -> Self {
+        match self {
+            Self::Timeout => Self::TimeoutUnsent,
+            other => other,
+        }
+    }
+
     /// The notice for the user and the model. The URL and the branch were
     /// validated, so they are safe to show.
     pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
@@ -211,6 +223,9 @@ impl NetFailure {
                 "{host} did not answer in {secs} s; the push may or may not have reached it: run git_fetch to check"
             ),
             Self::Timeout => format!("{host} did not answer in {secs} s; nothing changed locally"),
+            Self::TimeoutUnsent => {
+                format!("{host} did not answer in {secs} s; nothing was sent")
+            }
             Self::ProxySet => {
                 "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it"
                     .to_owned()
@@ -576,6 +591,17 @@ mod tests {
         );
         assert!(NO_SSH_CONFIG.contains("-F /dev/null"), "{NO_SSH_CONFIG}");
         assert!(!NO_SSH_CONFIG.contains('\n'));
+    }
+
+    // A timeout before the push is sent says so, for every operation.
+    #[test]
+    fn a_timeout_before_the_send_says_nothing_was_sent() {
+        let early = NetFailure::Timeout.before_send();
+        assert_eq!(early, NetFailure::TimeoutUnsent);
+        let text = early.notice(&url(), RemoteOp::Push, "b", LIMIT);
+        assert!(text.contains("nothing was sent"), "{text}");
+        assert!(!text.contains("may or may not"), "{text}");
+        assert_eq!(NetFailure::Declined.before_send(), NetFailure::Declined);
     }
 
     #[test]

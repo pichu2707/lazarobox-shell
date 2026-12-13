@@ -31,8 +31,8 @@ use crate::{
                     PushBranch, RemoteOp, check_push_branch, check_sha, count_dirty, dirty_argv,
                     head_commit_argv, is_ancestor_argv, merge_argv,
                     notice::{
-                        NO_SSH_CONFIG, PushResult, host_key_alias_note, parse_push_porcelain,
-                        shown, tidy_remote,
+                        NO_SSH_CONFIG, NetFailure, PushResult, host_key_alias_note,
+                        parse_push_porcelain, shown, tidy_remote,
                     },
                     object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_log_argv,
                     remote_branch_argv, remote_default,
@@ -78,6 +78,7 @@ const TOO_DIRTY: &str =
 const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to fast-forward";
 const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
+const NO_DEFAULT: &str = "refused: the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent. Push this branch yourself";
 const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
 /// How long the fast-forward may take: a `post-merge` hook runs in the jail.
@@ -559,8 +560,29 @@ fn fault_of(step: &Step, f: &NetFault) -> Reply {
 
 /// A network step that ended badly: the notice names the cause, the remote's
 /// own words follow as data.
+/// Like [`fault_of`] for a step that runs before anything is sent: a timeout
+/// there says nothing reached the remote.
+fn early_fault_of(step: &Step, f: &NetFault) -> Reply {
+    match f {
+        NetFault::Failed(failure) => {
+            let early = NetFault::Failed(failure.clone().before_send());
+            fault_of(step, &early)
+        }
+        other => fault_of(step, other),
+    }
+}
+
 fn net_failed(step: &Step, done: &crate::runtime::tools::runner::Done, nonce: &str) -> Reply {
-    let failure = remote_net::failure_of(done);
+    net_failure(step, remote_net::failure_of(done), done, nonce)
+}
+
+/// The failed step as the reply: the notice, then the remote's own words.
+fn net_failure(
+    step: &Step,
+    failure: NetFailure,
+    done: &crate::runtime::tools::runner::Done,
+    nonce: &str,
+) -> Reply {
     let notice = failure.notice(&step.url, step.op, &step.branch, step.ctx.timeout);
     let body = format!("{notice}\n{}", tidy_remote(nonce, &remote_net::raw(done)));
     ended(ToolStatus::Error, body, &notice)
@@ -864,20 +886,34 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     let (ctx, store, vetted) = (&step.ctx, &step.store, &step.vetted);
     let branch = step.branch.as_str();
     let fault = |f: NetFault| fault_of(step, &f);
-    let listed = (remote_net::ls_remote(ctx, read, store, vetted, branch).await).map_err(fault)?;
+    // Until the push itself runs nothing has been sent: a timeout says so.
+    let early = |f: NetFault| early_fault_of(step, &f);
+    let listed = (remote_net::ls_remote(ctx, read, store, vetted, branch).await).map_err(early)?;
     if listed.ended.exit != Some(0) || listed.ended.timed_out {
-        return Err(net_failed(step, &listed, nonce));
+        let failure = remote_net::failure_of(&listed).before_send();
+        return Err(net_failure(step, failure, &listed, nonce));
     }
+    let listing = remote_net::raw(&listed);
     // The server's own answer decides the default branch: a worker can
     // rewrite the local `origin/HEAD`.
-    let default = remote_default(&remote_net::raw(&listed));
-    if default.is_some_and(|name| name.eq_ignore_ascii_case(branch)) {
-        return Err(fail(&format!(
-            "refused: {} is the default branch of the remote (origin says so); nothing was sent. Push from another branch",
-            shown(branch)
-        )));
+    match remote_default(&listing) {
+        Some(name) if name.eq_ignore_ascii_case(branch) => {
+            return Err(fail(&format!(
+                "refused: {} is the default branch of the remote (origin says so); nothing was sent. Push from another branch",
+                shown(branch)
+            )));
+        }
+        Some(_) => {}
+        // No answer: only a remote with no branch at all has no default to
+        // protect. Anything else is refused, never assumed safe.
+        None => {
+            let empty = remote_net::is_empty(ctx, read, store, vetted).await;
+            if !empty.map_err(early)? {
+                return Err(fail(NO_DEFAULT));
+            }
+        }
     }
-    (remote_net::ensure_tip(ctx, read, store, vetted, branch).await).map_err(fault)?;
+    (remote_net::ensure_tip(ctx, read, store, vetted, branch, &listing).await).map_err(early)?;
     // The jailed export reads the real repo: under `git_write`, HEAD once more.
     let incoming = {
         let _writing = host.git_write.lock().await;

@@ -1173,5 +1173,44 @@ fn the_coordinator_never_delegates_git_write_or_github() {
     for tool in ["git_branch_delete", "git_add", "git_commit"] {
         assert!(got.contains(tool), "{got}");
     }
+    // #973 (verify W1): a worker may push, and the text says how it is bound.
+    assert!(!got.contains("never pushes"), "{got}");
+    for needle in ["git_push", "asks the user in the chat", "protected"] {
+        assert!(got.contains(needle), "{needle}: {got}");
+    }
     assert!(got.contains("identity"), "{got}");
+}
+
+// #973 (verify W1): a worker that holds the remote git family is told it may
+// fetch, pull and push, and that the user answers in the chat; the stage note
+// no longer says that pushing is chat-only for every worker.
+#[test]
+fn a_worker_with_remote_git_hears_how_it_works() {
+    use crate::core::ai::tools::registry::{Family, FamilySet};
+    let staged = FamilySet::EMPTY
+        .with(Family::Read)
+        .with(Family::Git)
+        .with(Family::GitStage);
+    let none = worker_git_note("be brief", staged);
+    assert!(!none.contains("git_push"), "{none}");
+    let got = worker_git_note("be brief", staged.with(Family::GitRemote));
+    for needle in [
+        "git_fetch",
+        "git_pull",
+        "git_push",
+        "asked in the chat",
+        "protected",
+        "never retry on your own",
+    ] {
+        assert!(got.contains(needle), "{needle}: {got}");
+    }
+    assert!(!got.contains("pushing"), "{got}");
+    assert!(got.is_ascii(), "{got}");
+    // Without the remote family nothing is said about the remote tools.
+    for text in [
+        worker_git_note("x", staged),
+        worker_git_note("x", FamilySet::EMPTY.with(Family::Git)),
+    ] {
+        assert!(!text.contains("git_fetch"), "{text}");
+    }
 }

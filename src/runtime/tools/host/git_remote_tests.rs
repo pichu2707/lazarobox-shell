@@ -40,6 +40,10 @@ esac; done
 [ -f "$0.fail" ] && { cat "$0.fail" >&2; exit 255; }
 for last; do :; done
 [ -f "$0.slow" ] && case "$last" in *receive-pack*) sleep 30;; esac
+case "$last" in *upload-pack*)
+  n=$(cat "$0.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.n"
+  [ -f "$0.slowread" ] && [ "$n" -ge "$(cat "$0.slowread")" ] && sleep 30;;
+esac
 sh -c "$last"; rc=$?
 [ -f "$0.after" ] && { sh "$0.after"; rm -f "$0.after"; }
 exit $rc
@@ -1283,6 +1287,64 @@ async fn canaries_hooks_none_on_fetch_pull_push() {
         };
         sh(&r.w.proj, &["config", "--local", key, &value]);
     }
+    // The hook a ref update fires: it may run, but only in the jail, so it
+    // writes inside the git dir of the root.
+    crate::runtime::test_script::write_executable(
+        &hooks.join("reference-transaction"),
+        format!(
+            "#!/bin/sh\ntouch '{}/.git/ref-transaction-ran'\n",
+            r.w.proj.display()
+        ),
+    );
+    let canary = |name: &str| {
+        let script = base.join(format!("canary-{name}"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}/{name}'\nexit 1\n", marks.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.display().to_string()
+    };
+    // `core.hooksPath` in the repo config names hooks outside the root; the
+    // jailed argv forces `.git/hooks`.
+    let evil = base.join("evil-hooks");
+    std::fs::create_dir_all(&evil).unwrap();
+    for name in ["reference-transaction", "post-merge", "pre-push"] {
+        crate::runtime::test_script::write_executable(
+            &evil.join(name),
+            format!("#!/bin/sh\ntouch '{}/evil-{name}'\n", marks.display()),
+        );
+    }
+    sh(
+        &r.w.proj,
+        &[
+            "config",
+            "--local",
+            "core.hooksPath",
+            evil.to_str().unwrap(),
+        ],
+    );
+    // An `includeIf` that matches this repo, and aliases in `.git/config`
+    // named like the verbs the steps run.
+    let cond = base.join("cond.inc");
+    std::fs::write(
+        &cond,
+        format!("[core]\n\tsshCommand = {}\n", canary("includeif")),
+    )
+    .unwrap();
+    let key = format!("includeIf.gitdir:{}/.git.path", r.w.proj.display());
+    sh(
+        &r.w.proj,
+        &["config", "--local", &key, cond.to_str().unwrap()],
+    );
+    for verb in ["push", "fetch", "merge", "ls-remote", "rev-parse", "log"] {
+        let value = format!("!{}", canary(&format!("alias-{verb}")));
+        sh(
+            &r.w.proj,
+            &["config", "--local", &format!("alias.{verb}"), &value],
+        );
+    }
     let run_ok = |out: Outcome, what: &str| assert!(!out.is_error, "{what}: {out:?}");
     run_ok(r.push(&yes()).await, "push");
     sh(&r.other, &["fetch", "-q", "origin"]);
@@ -1296,6 +1358,10 @@ async fn canaries_hooks_none_on_fetch_pull_push() {
     run_ok(r.pull(&yes()).await, "pull");
     let left: Vec<_> = std::fs::read_dir(&marks).unwrap().flatten().collect();
     assert!(left.is_empty(), "a canary ran outside the jail: {left:?}");
+    assert!(
+        r.w.proj.join(".git/ref-transaction-ran").exists(),
+        "reference-transaction runs in the jail"
+    );
 }
 
 // Design section 7: a push that ran out of time says the remote may or may
@@ -1366,4 +1432,147 @@ async fn worker_push_ask_chat_only() {
     );
     assert!(ApprovalAsk::GitRemote(ask.clone()).needs_full_view());
     assert_eq!(r.remote_ref("refs/heads/feat/worker"), sha);
+}
+
+/// How many times the fake ssh served an upload-pack (an `ls-remote` or a
+/// fetch), counted by the script itself.
+fn upload_packs(r: &Remote) -> u32 {
+    std::fs::read_to_string(format!("{}.n", r.ssh.display()))
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+// Verify W2: a remote that does not say which branch is its default (its HEAD
+// points at a branch that does not exist) but holds branches is refused,
+// before anything is sent, with a notice.
+#[tokio::test]
+async fn a_non_empty_remote_without_a_default_symref_refuses_the_push() {
+    let Some(r) = remote() else { return };
+    sh(&r.bare, &["symbolic-ref", "HEAD", "refs/heads/ghost"]);
+    r.feature("feat/nodefault");
+    let out = r.push(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("did not say which branch"), "{out:?}");
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/nodefault"), "");
+    let log = std::fs::read_to_string(&r.log).unwrap_or_default();
+    assert!(!log.contains("git-receive-pack"), "{log}");
+}
+
+// A remote with no branch at all has no default to protect: the first push
+// goes through.
+#[tokio::test]
+async fn an_empty_remote_takes_the_first_push() {
+    let Some(r) = remote() else { return };
+    let base = r.w.home.parent().unwrap().to_path_buf();
+    let empty = base.join("empty.git");
+    sh(&base, &["init", "-q", "--bare", empty.to_str().unwrap()]);
+    let url = format!("ssh://git@scratch.invalid{}", empty.display());
+    sh(&r.w.proj, &["remote", "set-url", "origin", &url]);
+    let sha = r.feature("feat/first");
+    let out = r.push(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    let got = out_of(&empty, &["rev-parse", "--verify", "refs/heads/feat/first"]);
+    assert_eq!(got, sha);
+}
+
+// Verify suggestion: `init.defaultBranch` of the repo protects a branch name
+// that no fixed list names, before any question or step.
+#[tokio::test]
+async fn init_default_branch_is_protected_before_the_ask() {
+    let Some(r) = remote() else { return };
+    sh(
+        &r.w.proj,
+        &["config", "--local", "init.defaultBranch", "Mainline"],
+    );
+    r.feature("mainline");
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert!(out.is_error && out.text.contains("protected"), "{out:?}");
+    assert!(asks.asked().is_empty(), "refused before the question");
+    assert!(!r.reached_the_remote());
+    assert_eq!(r.remote_ref("refs/heads/mainline"), "");
+}
+
+// Verify suggestion: a commit subject with terminal controls, a bidi override
+// and a very long line reaches the question only as plain, bounded text.
+#[tokio::test]
+async fn a_hostile_commit_subject_is_plain_text_in_the_question() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/hostile");
+    let long = "x".repeat(300);
+    r.commit("fix\u{1b}[2J\u{1b}]0;pwned\u{7} \u{202e}gnirts");
+    r.commit(&long);
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert!(!out.is_error, "{out:?}");
+    let ask = asked_remote(&asks);
+    let bad = |c: char| c.is_control() || c == '\u{202e}';
+    assert!(ask.commits.len() >= 3, "{ask:?}");
+    for subject in &ask.commits {
+        assert!(!subject.chars().any(bad), "{subject:?}");
+        assert!(subject.chars().count() <= 121, "{subject:?}");
+    }
+    assert!(ask.commits.iter().any(|s| s.contains("fix")), "{ask:?}");
+    let notice = ask.notice().unwrap();
+    assert!(!notice.chars().any(|c| bad(c) && c != '\n'), "{notice:?}");
+}
+
+// Verify suggestion: a timeout while the remote is asked where its branch is
+// happens before anything is sent, and the notice says so.
+#[tokio::test]
+async fn timeout_at_ls_remote_says_nothing_was_sent() {
+    let Some(mut r) = remote() else { return };
+    std::fs::write(format!("{}.slowread", r.ssh.display()), "1").unwrap();
+    Arc::get_mut(&mut r.w.host).unwrap().exec.net.timeout = Duration::from_secs(3);
+    r.feature("feat/slowls");
+    let out = r.push(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert!(!out.text.contains("may or may not"), "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/slowls"), "");
+}
+
+// The same one step later: the fetch that brings the remote's tip into the
+// store times out, and nothing was sent either.
+#[tokio::test]
+async fn timeout_at_ensure_tip_says_nothing_was_sent() {
+    let Some(mut r) = remote() else { return };
+    r.feature("feat/slowtip");
+    assert!(!r.push(&yes()).await.is_error);
+    sh(&r.other, &["fetch", "-q", "origin"]);
+    sh(
+        &r.other,
+        &[
+            "checkout",
+            "-q",
+            "-b",
+            "feat/slowtip",
+            "origin/feat/slowtip",
+        ],
+    );
+    sh(&r.other, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    sh(&r.other, &["push", "-q", "origin", "feat/slowtip"]);
+    let theirs = r.remote_ref("refs/heads/feat/slowtip");
+    r.commit("mine");
+    std::fs::write(format!("{}.n", r.ssh.display()), "0").unwrap();
+    std::fs::write(format!("{}.slowread", r.ssh.display()), "2").unwrap();
+    Arc::get_mut(&mut r.w.host).unwrap().exec.net.timeout = Duration::from_secs(3);
+    let out = r.push(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert!(!out.text.contains("may or may not"), "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/slowtip"), theirs);
+}
+
+// Verify suggestion: the push asks the remote where its branch is once; the
+// store tip is taken from that same listing.
+#[tokio::test]
+async fn a_push_lists_the_remote_once() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/once");
+    let out = r.push(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(upload_packs(&r), 1, "one ls-remote, no second listing");
 }

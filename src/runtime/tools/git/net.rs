@@ -28,8 +28,9 @@ use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, chec
 use crate::core::ai::tools::git::remote::{
     OriginError, PushBranch, REMOTE, Refusal, RemoteOp, SafePath, check_origins_at, check_sha,
     closure_argv, export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv,
-    import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips, proxy_argv, push_argv,
-    remote_proxy_argv, remote_tip, repack_argv, rev_parse_commit_argv, set_tip_argv, tips_argv,
+    heads_probe_argv, import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips,
+    proxy_argv, push_argv, remote_proxy_argv, remote_tip, repack_argv, rev_parse_commit_argv,
+    set_tip_argv, tips_argv,
 };
 use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
@@ -962,6 +963,20 @@ pub async fn ls_remote(
     step(ctx, read, store, vetted, false, argv).await
 }
 
+/// Whether the remote has no branch at all (`ls-remote --heads --exit-code`
+/// ends 2). Any other ending, a failure included, says it is not known to be
+/// empty.
+pub async fn is_empty(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    vetted: &Vetted,
+) -> Result<bool, NetFault> {
+    let argv = heads_probe_argv(store.safe());
+    let done = step(ctx, read, store, vetted, false, argv).await?;
+    Ok(done.ended.exit == Some(2) && !done.ended.timed_out)
+}
+
 /// Pushes one commit to one branch, to the vetted push URL.
 pub async fn push(
     ctx: &NetCtx,
@@ -1186,18 +1201,19 @@ impl Drop for Moved {
 }
 
 /// Makes sure the store holds what the remote's `branch` points at as a tip:
-/// asks the remote where `branch` is, and fetches it when no store tip is
-/// that commit (so the next export leaves its closure out). A branch the
-/// remote does not have needs nothing.
+/// reads where `branch` is from `listing` (the `ls-remote` of the caller, so
+/// the remote is asked once) and fetches it when no store tip is that commit
+/// (so the next export leaves its closure out). A branch the remote does not
+/// have needs nothing.
 pub async fn ensure_tip(
     ctx: &NetCtx,
     read: Read<'_>,
     store: &NetStore,
     vetted: &Vetted,
     branch: &str,
+    listing: &str,
 ) -> Result<(), NetFault> {
-    let listed = ls_remote(ctx, read, store, vetted, branch).await?;
-    let Some(remote) = remote_tip(&output(&listed)?, branch) else {
+    let Some(remote) = remote_tip(listing, branch) else {
         return Ok(());
     };
     if tips(ctx, read, store).await?.contains(&remote) {

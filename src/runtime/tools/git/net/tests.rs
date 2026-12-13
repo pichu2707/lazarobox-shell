@@ -3302,19 +3302,27 @@ async fn push_fills_store_tip_from_ls_remote_when_missing() {
         );
         text_of(&out.stdout).trim().to_owned()
     };
+    // The caller lists the remote once; `ensure_tip` reads that listing.
+    let ensure = |branch: &'static str| {
+        let (net, read, s, vetted) = (&net, &read, &s, &vetted);
+        async move {
+            let listed = ls_remote(net, read, s, vetted, branch).await.unwrap();
+            ensure_tip(net, read, s, vetted, branch, &raw(&listed)).await
+        }
+    };
     // A branch the remote does not have: nothing to fetch, nothing recorded.
-    ensure_tip(&net, &read, &s, &vetted, "feat").await.unwrap();
+    ensure("feat").await.unwrap();
     assert_eq!(tip("feat"), "");
     // The remote's branch is in the store, and is its tip, afterwards.
-    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    ensure("main").await.unwrap();
     assert_eq!(tip("main"), fx.c1);
     let used = fx.log().matches("git-upload-pack").count();
     // Current: only the listing asks the remote.
-    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    ensure("main").await.unwrap();
     assert_eq!(fx.log().matches("git-upload-pack").count(), used + 1);
     // The remote moved: the store follows.
     let c2 = advance_origin(&fx, "c2");
-    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    ensure("main").await.unwrap();
     assert_eq!(tip("main"), c2);
 }
 

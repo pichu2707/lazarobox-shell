@@ -265,6 +265,20 @@ pub fn ls_remote_argv(store: &SafePath, branch: &str) -> Result<Vec<String>, Ref
     Ok(join(net_base(store), &words))
 }
 
+/// Asks whether the remote has any branch at all: exit 0 when it does, 2 when
+/// it has none (`--exit-code`). Only a remote that says nothing about its
+/// default branch is asked, to tell an empty one from a broken one.
+pub fn heads_probe_argv(store: &SafePath) -> Vec<String> {
+    let words = [
+        "ls-remote",
+        "--heads",
+        "--exit-code",
+        "--end-of-options",
+        REMOTE,
+    ];
+    join(net_base(store), &words)
+}
+
 /// The sha the remote reports for `refs/heads/<branch>` in a `ls-remote`
 /// listing, when it names that one ref and a well-formed object name.
 pub fn remote_tip(listing: &str, branch: &str) -> Option<String> {
@@ -1458,6 +1472,16 @@ mod tests {
         assert_eq!(other.last().unwrap(), "refs/heads/main");
         assert_eq!(ls_remote_argv(&s, "-f"), Err(Refusal::Branch));
         assert_eq!(ls_remote_argv(&s, "refs/heads/x"), Err(Refusal::Branch));
+    }
+
+    #[test]
+    fn heads_probe_lists_heads_and_exits_2_when_there_are_none() {
+        let s = scratch();
+        let argv = heads_probe_argv(&s);
+        assert!(argv.iter().any(|w| w == "--heads"));
+        assert!(argv.iter().any(|w| w == "--exit-code"));
+        assert_eq!(argv.last().unwrap(), REMOTE);
+        assert!(pos(&argv, "--end-of-options") < pos(&argv, REMOTE));
     }
 
     #[test]
