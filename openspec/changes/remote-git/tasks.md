@@ -152,9 +152,14 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 ## GATE: Security review (blocks S2)
 
-- [ ] G.1 All 17 tests A1-A17 (1.6, 2.3) and canaries (2.5) green on CI and locally.
-- [ ] G.2 Fresh-context adversarial security review of S1a+S1b (env, argv, origins, scratch, canaries, [A1]-[A17]); findings recorded.
-- [ ] G.3 Every finding fixed (own PR if non-trivial) and merged before S2 starts. Owner sign-off on the review result.
+- [x] G.1 All 17 tests A1-A17 (1.6, 2.3) and canaries (2.5) green on CI and locally.
+- [x] G.2 Fresh-context adversarial security review of S1a+S1b (env, argv, origins, scratch, canaries, [A1]-[A17]); findings recorded.
+- [x] G.3 Every finding fixed (own PR if non-trivial) and merged before S2 starts. Owner sign-off on the review result.
+  - Signed off by the owner on 2026-12-13, after judgment day rounds 1-9 (APPROVED) and the S2-S4 verify reports.
+    - Accepted: the residual risks of design section 10 and the size exception for S2 (#1052, about 640 production lines).
+    - R2 (outgoing count against the local origin/<b>) is accepted for v1; a follow-up issue counts against ls-remote.
+    - 3.27 goes to its own PR (shared sanitize code).
+    - The live check 5.5 is done by the owner on a private remote before a release.
 
 ## S2: Fetch, family, ask, workers (PR 3)
 
