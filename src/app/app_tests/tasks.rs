@@ -150,16 +150,16 @@ fn replies_that_need_a_word_are_never_dropped() {
         (
             TasksReply::Saved {
                 store: store(&[]),
-                gitignore: Some(GitignoreOutcome::Failed("denied".into())),
+                gitignore: Some(GitignoreOutcome::ExcludeFailed("denied".into())),
             },
             "denied",
         ),
         (
             TasksReply::Saved {
                 store: store(&[]),
-                gitignore: Some(GitignoreOutcome::Added),
+                gitignore: Some(GitignoreOutcome::Excluded),
             },
-            ".gitignore",
+            "info/exclude",
         ),
         (
             TasksReply::Failed(Failure::Unavailable("gone".into())),
@@ -4306,13 +4306,13 @@ fn gitignore_merge_and_unblock_lines_are_all_kept() {
         PaneId::FIRST,
         TasksReply::Saved {
             store: sent,
-            gitignore: Some(GitignoreOutcome::Added),
+            gitignore: Some(GitignoreOutcome::Excluded),
         },
     ));
     let line = a.notice().unwrap_or_default();
     assert!(line.contains("moving #1 to done"), "{line}");
     assert!(line.contains("#2 is unblocked"), "{line}");
-    assert!(line.contains(".gitignore"), "{line}");
+    assert!(line.contains("info/exclude"), "{line}");
 }
 
 #[test]
@@ -4326,12 +4326,12 @@ fn the_merge_line_survives_a_gitignore_line_alone() {
         PaneId::FIRST,
         TasksReply::Saved {
             store: sent,
-            gitignore: Some(GitignoreOutcome::Added),
+            gitignore: Some(GitignoreOutcome::Excluded),
         },
     ));
     let line = a.notice().unwrap_or_default();
     assert!(
-        line.contains("moving #1 to done") && line.contains(".gitignore"),
+        line.contains("moving #1 to done") && line.contains("info/exclude"),
         "{line}"
     );
 }

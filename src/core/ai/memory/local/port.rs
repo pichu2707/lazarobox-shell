@@ -166,6 +166,9 @@ pub enum Failure {
     /// The memory thread could not start or has stopped: nothing is read or
     /// saved.
     Unavailable(String),
+    /// `.git/info/exclude` was changed (or refused) before this failure: the
+    /// line says so and the cause follows it.
+    AfterExclude(String, Box<Failure>),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -505,6 +508,18 @@ impl LocalReply {
             // The board says what it has to; the chats have nothing to add.
             Self::Tasks { .. } => Vec::new(),
             Self::Failed {
+                pane,
+                failure: Failure::AfterExclude(line, cause),
+            } => std::iter::once(line.clone())
+                .chain(
+                    Self::Failed {
+                        pane: *pane,
+                        failure: (**cause).clone(),
+                    }
+                    .lines(),
+                )
+                .collect(),
+            Self::Failed {
                 failure: Failure::ReadOnly(path),
                 ..
             } => {
@@ -674,7 +689,7 @@ mod tests {
             pane: PaneId::FIRST,
             id: "n-1".into(),
             cut: true,
-            gitignore: Some(GitignoreOutcome::Added),
+            gitignore: Some(GitignoreOutcome::Excluded),
             notice: None,
             note: None,
         };
@@ -682,7 +697,7 @@ mod tests {
             saved.lines(),
             [
                 CUT_LINE.to_owned(),
-                "added .lzr/ to .gitignore (remove the entry to share memory through git)"
+                "added .lzr/ to .git/info/exclude (remove the entry to share memory through git)"
                     .to_owned()
             ]
         );
@@ -926,7 +941,7 @@ mod tests {
             call: call(),
             store: "/r".into(),
             note: model_note(&long, "src/app"),
-            gitignore: Some(GitignoreOutcome::Added),
+            gitignore: Some(GitignoreOutcome::Excluded),
             notice: Some("a notice".into()),
         };
         let lines = saved.lines();
