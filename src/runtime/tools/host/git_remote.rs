@@ -332,6 +332,7 @@ async fn prepare(host: &ToolHost, scope: &TurnScope) -> Result<Step, String> {
         .last_approved(&common)
         .is_some_and(|last| last != ask.url);
     ask.notes.extend(first.clone());
+    ask.notes.extend(store.evicted_note());
     ask.notes.extend(note.map(str::to_owned));
     ask.notes
         .extend(vetted.host_key_alias().map(host_key_alias_note));

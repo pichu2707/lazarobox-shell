@@ -106,6 +106,7 @@ pub struct NetStore {
     safe: SafePath,
     _lock: File,
     created: bool,
+    evicted: usize,
 }
 
 impl NetStore {
@@ -140,7 +141,8 @@ impl NetStore {
         check_parent(parent)?;
         sweep_stores(parent);
         let name = key(&common, url);
-        if !evict_stores(parent, STORES_MAX, &name) {
+        let (fits, evicted) = evict_counted(parent, STORES_MAX, &name);
+        if !fits {
             return Err(NetFault::StoresFull);
         }
         let dir = parent.join(name);
@@ -160,8 +162,10 @@ impl NetStore {
                 .create(dir.join(rel))?;
         }
         sweep_incoming(&dir.join("incoming"));
-        let mut files = store_files(url, push_url, sha256);
-        files.push((PathBuf::from("used"), String::new()));
+        // `used` first: it marks the folder as ours, so a crash in between
+        // leaves nothing that is neither counted nor swept.
+        let mut files = vec![(PathBuf::from("used"), String::new())];
+        files.extend(store_files(url, push_url, sha256));
         for (rel, body) in files {
             replace(&dir, &rel, &body)?;
         }
@@ -172,6 +176,7 @@ impl NetStore {
             safe,
             _lock: guard,
             created,
+            evicted,
         })
     }
 
@@ -181,6 +186,16 @@ impl NetStore {
 
     pub fn safe(&self) -> &SafePath {
         &self.safe
+    }
+
+    /// The note for the user when `open` removed other stores to make room.
+    pub fn evicted_note(&self) -> Option<String> {
+        (self.evicted > 0).then(|| {
+            format!(
+                "remote git removed the copy of origin's history of {} other repo(s) to make room (it keeps at most {STORES_MAX})",
+                self.evicted
+            )
+        })
     }
 
     /// The one-time notice of a store that was just made.
@@ -294,8 +309,10 @@ pub fn sweep_stores(parent: &Path) -> usize {
     removed
 }
 
-/// The folders of `parent` named as a store (a real folder named by 32 hex
-/// characters), with the time they were last used (`used`, else the folder).
+/// The folders of `parent` that are stores: a real folder named by 32 hex
+/// characters, owned by us, that holds the `used` file `open` writes (a
+/// folder of anything else with such a name is not counted or evicted), with
+/// the time it was last used.
 fn named_stores(parent: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
     let Ok(entries) = fs::read_dir(parent) else {
         return Vec::new();
@@ -304,6 +321,7 @@ fn named_stores(parent: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
         .flatten()
         .filter(|entry| is_store_name(&entry.file_name()))
         .filter(|entry| entry.file_type().is_ok_and(|k| k.is_dir()))
+        .filter(|entry| is_ours(&entry.path()))
         .map(|entry| {
             let used = fs::metadata(entry.path().join("used"))
                 .or_else(|_| entry.metadata())
@@ -311,6 +329,16 @@ fn named_stores(parent: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
             (entry.path(), used.ok())
         })
         .collect()
+}
+
+/// Whether `dir` was made by `open`: owned by this user, with a regular
+/// `used` file (not a link) in it.
+fn is_ours(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let owned = fs::symlink_metadata(dir).is_ok_and(|m| m.uid() == me);
+    owned && fs::symlink_metadata(dir.join("used")).is_ok_and(|m| m.file_type().is_file())
 }
 
 fn is_store_name(name: &std::ffi::OsStr) -> bool {
@@ -322,6 +350,12 @@ fn is_store_name(name: &std::ffi::OsStr) -> bool {
 /// stores that are not locked, oldest `used` first, until at most `max` stores
 /// remain counting `current`. Returns whether it fits.
 pub fn evict_stores(parent: &Path, max: usize, current: &str) -> bool {
+    evict_counted(parent, max, current).0
+}
+
+/// [`evict_stores`], and how many stores it removed.
+fn evict_counted(parent: &Path, max: usize, current: &str) -> (bool, usize) {
+    let mut removed = 0;
     let mut others = named_stores(parent);
     others.retain(|(path, _)| path.file_name().is_some_and(|n| n != current));
     others.sort_by_key(|(_, used)| *used);
@@ -333,7 +367,8 @@ pub fn evict_stores(parent: &Path, max: usize, current: &str) -> bool {
         let held = File::open(&path);
         if held.as_ref().is_ok_and(lock) && fs::remove_dir_all(&path).is_ok() {
             total -= 1;
+            removed += 1;
         }
     }
-    total <= max
+    (total <= max, removed)
 }

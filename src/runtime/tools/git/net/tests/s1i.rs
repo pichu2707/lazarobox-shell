@@ -451,6 +451,42 @@ fn eviction_removes_the_oldest_unlocked_stores_until_the_new_one_fits() {
     drop((held, other));
 }
 
+// 3.25: only a folder lazarobox made counts and is evicted: a real folder
+// that holds its `used` file. A 32-hex folder of anything else is left alone.
+#[test]
+fn only_vetted_stores_are_counted_and_evicted() {
+    let parent = tempfile::tempdir().unwrap();
+    let at = parent.path();
+    let day = Duration::from_secs(24 * 3600);
+    let age = |path: &Path, days: u32| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - day * days)
+            .unwrap();
+    };
+    // Looks like a store by name, and is older than every real one.
+    let plain = at.join(format!("{:032x}", 50));
+    std::fs::create_dir(&plain).unwrap();
+    age(&plain, 300);
+    let file = at.join(format!("{:032x}", 51));
+    std::fs::write(&file, "x").unwrap();
+    let link = at.join(format!("{:032x}", 52));
+    std::fs::create_dir(&link).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", link.join("used")).unwrap();
+    let real: Vec<PathBuf> = (1..=3)
+        .map(|n| stale_store(at, n, 10 - u64::from(n)))
+        .collect();
+    let current = format!("{:032x}", 99);
+    // Room for 3 with the new one: only the real ones are counted, so one
+    // real store goes (the oldest) and nothing foreign does.
+    assert!(evict_stores(at, 3, &current));
+    let left: Vec<bool> = real.iter().map(|d| d.exists()).collect();
+    assert_eq!(left, [false, true, true]);
+    assert!(plain.exists() && file.exists() && link.exists());
+    assert_eq!(sweep_stores(at), 0);
+    assert!(plain.exists() && link.exists());
+}
+
 #[test]
 fn open_makes_room_by_evicting_and_is_refused_when_every_store_is_in_use() {
     let fx = fx();
@@ -480,6 +516,26 @@ fn open_makes_room_by_evicting_and_is_refused_when_every_store_is_in_use() {
     let notice = NetFault::StoresFull.notice(&url, RemoteOp::Fetch, "main", Duration::from_secs(1));
     assert!(notice.contains("try again"), "{notice}");
     drop(held);
+}
+
+// 3.26: when `open` evicts other stores to make room it says so, once, with
+// how many went; a quiet open says nothing.
+#[test]
+fn open_says_when_it_evicted_a_store() {
+    let fx = fx();
+    let parent = fx.sb.path("crowded-note");
+    let url = fx.url();
+    let _dirs: Vec<PathBuf> = (1..=STORES_MAX as u32)
+        .map(|n| stale_store(&parent, n, 20 - u64::from(n)))
+        .collect();
+    let s = open_in(&fx, &parent, &url).unwrap();
+    let note = s.evicted_note().expect("a store was evicted");
+    assert!(note.contains("1 other"), "{note}");
+    assert!(note.contains(&STORES_MAX.to_string()), "{note}");
+    assert!(!note.contains('\n'));
+    drop(s);
+    let again = open_retry(&fx, &parent, &url);
+    assert_eq!(again.evicted_note(), None, "nothing was evicted this time");
 }
 
 #[tokio::test]
