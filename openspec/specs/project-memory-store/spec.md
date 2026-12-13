@@ -47,7 +47,7 @@ Each note MUST carry an `area` and a `kind` from the closed list above; other ki
 - THEN the previous notes are intact and no truncated note is read as valid
 
 ### Requirement: Gitignore handling [S1]
-When lazarobox creates `.lzr/`, it MUST append the entry `.lzr/` to the root `.gitignore` and show the visible line `added .lzr/ to .gitignore (remove the entry to share memory through git)`. The edit MUST be append-only and idempotent: no edit when `.lzr` or `.lzr/` is already ignored by an existing line, no duplicate entry, and no rewrite of other lines. The `.gitignore` MUST be touched only when lazarobox creates `.lzr/`. If the edit fails, the visible line is `could not update .gitignore: <reason>; .lzr/ may be committed`, and the note is still saved.
+Before lazarobox creates `.lzr/` in a git repo, it MUST append the entry `.lzr/` to the repo's local `info/exclude` (in the common git folder, so worktrees share it) and MUST NOT edit any tracked file; it shows the visible line `added .lzr/ to .git/info/exclude (remove the entry to share memory through git)`. The edit MUST be append-only and idempotent: no edit when `.lzr` or `.lzr/` is already ignored by an existing line (`.gitignore` included, which is never removed from), no duplicate entry, and no rewrite of other lines. The exclude MUST be touched only when lazarobox creates `.lzr/`. If the edit fails, the visible line is `could not update .git/info/exclude: <reason>; .lzr/ may show as untracked`, and the note is still saved. Outside a git repo the entry goes to the folder's `.gitignore` as before, with `added .lzr/ to .gitignore (remove the entry to share memory through git)`.
 
 #### Scenario: Entry added
 - GIVEN a repo whose `.gitignore` has `target/` and a trailing newline

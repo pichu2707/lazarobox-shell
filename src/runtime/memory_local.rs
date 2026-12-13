@@ -279,6 +279,13 @@ fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
         {
             return Ok(*reply);
         }
+        // The local exclude goes in before `.lzr/` exists, so the tree is never
+        // dirty because of lazarobox's own folder. Idempotent: asked while the
+        // tasks file is missing, so an earlier attempt that left `.lzr/` behind
+        // never costs the entry.
+        let early = fs::symlink_metadata(&file)
+            .is_err()
+            .then(|| gitignore::ensure(&root));
         fs::create_dir_all(&lzr).map_err(|e| failure(&e, &root))?;
         let _lock = lock(&lzr.join("tasks.lock")).map_err(|e| match e.kind() {
             ErrorKind::TimedOut => Failure::Io("tasks are locked by another process".to_owned()),
@@ -295,11 +302,9 @@ fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
         };
         write_atomic(&file, store::encode(&store).as_bytes(), 0o644)
             .map_err(|e| failure(&e, &lzr))?;
-        // Idempotent: asked on every first write, so an earlier attempt that
-        // left `.lzr/` behind never costs the entry.
         Ok(TasksReply::Saved {
             store,
-            gitignore: first.then(|| gitignore::ensure(&root)),
+            gitignore: first.then(|| early.unwrap_or_else(|| gitignore::ensure(&root))),
         })
     };
     run().unwrap_or_else(TasksReply::Failed)
@@ -513,6 +518,8 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     plain_store(&root.store).map_err(|e| Failure::Io(e.to_string()))?;
     let lzr = root.store.join(STORE_DIR);
     let created = !lzr.exists();
+    // Before the folder exists: no untracked `.lzr/` window.
+    let ignored = created.then(|| gitignore::ensure(&root.store));
     let notes = lzr.join(NOTES_DIR);
     fs::create_dir_all(&notes)
         .map_err(|e| failure(&e, if created { &root.store } else { &lzr }))?;
@@ -545,13 +552,7 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         0o644,
     )
     .map_err(|e| failure(&e, &lzr))?;
-    Ok((
-        id,
-        cut,
-        created.then(|| gitignore::ensure(&root.store)),
-        notice,
-        shown.then_some(note),
-    ))
+    Ok((id, cut, ignored, notice, shown.then_some(note)))
 }
 
 /// Runs a pin, unpin or delete to its reply.
@@ -1452,41 +1453,126 @@ mod tests {
         assert!(notes.iter().all(|n| n.machine == id.trim()));
     }
 
+    fn exclude_of(rig: &Rig) -> String {
+        fs::read_to_string(rig.repo.join(".git/info/exclude")).unwrap_or_default()
+    }
+
     #[test]
-    fn the_gitignore_is_edited_only_when_the_folder_is_created() {
+    fn the_local_exclude_is_edited_only_when_the_folder_is_created() {
         let rig = Rig::new();
-        let gitignore = |reply: LocalReply| match reply {
+        let outcome = |reply: LocalReply| match reply {
             LocalReply::Saved { gitignore, .. } => gitignore,
             other => panic!("{other:?}"),
         };
-        assert_eq!(gitignore(rig.save("a")), Some(GitignoreOutcome::Created));
+        assert_eq!(outcome(rig.save("a")), Some(GitignoreOutcome::Excluded));
+        assert_eq!(exclude_of(&rig), ".lzr/\n");
+        assert!(!rig.repo.join(".gitignore").exists());
+        // The user shares the notes by removing the entry: it stays removed.
+        fs::write(rig.repo.join(".git/info/exclude"), "x\n").unwrap();
+        assert_eq!(outcome(rig.save("b")), None);
+        assert_eq!(exclude_of(&rig), "x\n");
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_repo_still_gets_the_gitignore_entry() {
+        let rig = Rig::new();
+        fs::remove_dir(rig.repo.join(".git")).unwrap();
+        let root = rig.root();
+        // No `.git`: the store root is the folder itself.
+        let note = NewNote::new("decision", ".", "a", Origin::User).unwrap();
+        let reply = handle(
+            Some(&rig.data),
+            None,
+            LocalCmd::Save {
+                pane: PANE,
+                root,
+                note,
+            },
+        );
+        let LocalReply::Saved { gitignore, .. } = reply else {
+            panic!("not saved");
+        };
+        assert_eq!(gitignore, Some(GitignoreOutcome::Created));
         assert_eq!(
             fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
             ".lzr/\n"
         );
-        // The user shares the notes by removing the entry: it stays removed.
-        fs::write(rig.repo.join(".gitignore"), "target/\n").unwrap();
-        assert_eq!(gitignore(rig.save("b")), None);
-        assert_eq!(
-            fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
-            "target/\n"
-        );
     }
 
     #[test]
-    fn a_read_only_gitignore_still_saves_the_note_and_says_so() {
+    fn a_read_only_exclude_still_saves_the_note_and_says_so() {
         if is_root() {
             return;
         }
         let rig = Rig::new();
-        let file = rig.repo.join(".gitignore");
-        fs::write(&file, "target/\n").unwrap();
+        fs::create_dir_all(rig.repo.join(".git/info")).unwrap();
+        let file = rig.repo.join(".git/info/exclude");
+        fs::write(&file, "x\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
         let LocalReply::Saved { gitignore, .. } = rig.save("a") else {
             panic!("not saved");
         };
-        assert!(matches!(gitignore, Some(GitignoreOutcome::Failed(_))));
+        assert!(matches!(
+            gitignore,
+            Some(GitignoreOutcome::ExcludeFailed(_))
+        ));
         assert_eq!(rig.counts(), (1, 0, 0, 0));
+    }
+
+    /// Runs the system git in `dir` with no user or system config. `None` when
+    /// there is no git; CI must have one.
+    fn git(dir: &Path, args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .ok()?;
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// A real repo with a tracked `.gitignore` and a clean tree, or `None`
+    /// without git.
+    fn clean_repo(rig: &Rig) -> Option<()> {
+        let dir = &rig.repo;
+        fs::remove_dir_all(dir.join(".git")).unwrap();
+        git(dir, &["init", "-q"])?;
+        git(dir, &["config", "user.name", "Repo Dev"])?;
+        git(dir, &["config", "user.email", "dev@example.com"])?;
+        fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        git(dir, &["add", "."])?;
+        git(dir, &["commit", "-q", "-m", "first"])?;
+        Some(())
+    }
+
+    #[test]
+    fn a_first_save_leaves_a_clean_repo_clean_and_excludes_lzr_locally() {
+        let rig = Rig::new();
+        if clean_repo(&rig).is_none() {
+            assert!(std::env::var_os("CI").is_none(), "CI must have git");
+            return;
+        }
+        assert!(matches!(rig.save("a"), LocalReply::Saved { .. }));
+        let status = git(
+            &rig.repo,
+            &["status", "--porcelain", "--untracked-files=normal"],
+        );
+        assert_eq!(status.as_deref(), Some(""), "the tree must stay clean");
+        assert_eq!(
+            fs::read_to_string(rig.repo.join(".git/info/exclude"))
+                .unwrap()
+                .lines()
+                .last(),
+            Some(".lzr/")
+        );
+        assert_eq!(
+            fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
+            "target/\n",
+            "a tracked file is never edited"
+        );
     }
 
     #[test]
@@ -2786,18 +2872,19 @@ mod tests {
         }
 
         #[test]
-        fn gitignore_added_on_create() {
+        fn exclude_added_on_create() {
             let rig = Rig::new();
             let outcome = |reply| match reply {
                 TasksReply::Saved { gitignore, .. } => gitignore,
                 other => panic!("{other:?}"),
             };
             let first = save(&rig, &rig.repo, store(0, "a"));
-            assert_eq!(outcome(first), Some(GitignoreOutcome::Created));
+            assert_eq!(outcome(first), Some(GitignoreOutcome::Excluded));
             assert_eq!(
-                fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
+                fs::read_to_string(rig.repo.join(".git/info/exclude")).unwrap(),
                 ".lzr/\n"
             );
+            assert!(!rig.repo.join(".gitignore").exists());
             assert_eq!(outcome(save(&rig, &rig.repo, store(1, "b"))), None);
         }
 
@@ -2851,15 +2938,15 @@ mod tests {
         }
 
         #[test]
-        fn gitignore_added_when_lzr_was_left_by_an_earlier_attempt() {
+        fn exclude_added_when_lzr_was_left_by_an_earlier_attempt() {
             let rig = Rig::new();
             fs::create_dir_all(rig.repo.join(".lzr")).unwrap();
             let TasksReply::Saved { gitignore, .. } = save(&rig, &rig.repo, store(0, "a")) else {
                 panic!("must save");
             };
-            assert_eq!(gitignore, Some(GitignoreOutcome::Created));
+            assert_eq!(gitignore, Some(GitignoreOutcome::Excluded));
             assert_eq!(
-                fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
+                fs::read_to_string(rig.repo.join(".git/info/exclude")).unwrap(),
                 ".lzr/\n"
             );
         }

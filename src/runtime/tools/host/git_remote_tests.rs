@@ -689,6 +689,43 @@ async fn ahead_of_origin_is_up_to_date_not_an_error() {
     assert_eq!(r.head(), local);
 }
 
+// #1059: the first chat saves project memory to `.lzr/`. That bookkeeping must
+// not make a repo the user never changed look dirty to git_pull.
+#[tokio::test]
+async fn pull_passes_the_clean_check_after_the_memory_save() {
+    use crate::core::{
+        ai::memory::local::{
+            note::{NewNote, Origin},
+            port::{LocalCmd, LocalReply, Root},
+        },
+        layout::PaneId,
+    };
+    let Some(r) = remote() else { return };
+    std::fs::write(r.w.proj.join(".gitignore"), "target/\n").unwrap();
+    sh(&r.w.proj, &["add", ".gitignore"]);
+    sh(&r.w.proj, &["commit", "-q", "-m", "ignore"]);
+    let data = r.w.home.parent().unwrap().join("memory-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let note = NewNote::new("decision", ".", "a note", Origin::User).unwrap();
+    let saved = crate::runtime::memory_local::handle(
+        Some(&data),
+        None,
+        LocalCmd::Save {
+            pane: PaneId::FIRST,
+            root: Root {
+                store: r.w.proj.clone(),
+                area: ".".into(),
+            },
+            note,
+        },
+    );
+    assert!(matches!(saved, LocalReply::Saved { .. }), "{saved:?}");
+    assert!(r.w.proj.join(".lzr").is_dir());
+    let out = r.pull(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains("up to date"), "{out:?}");
+}
+
 // Spec "A pull MUST merge the sha that the fetch returned": the remote moves
 // on after the pack was served; the merge still goes to the fetched commit.
 #[tokio::test]
