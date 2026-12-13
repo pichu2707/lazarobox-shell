@@ -7,12 +7,17 @@ use crate::core::ai::sanitize::is_format;
 const MAX_URL_BYTES: usize = 512;
 /// Name suffixes of this machine and its network: an sshd there would run
 /// the hooks of a repo a worker planted, as the user.
-const LOCAL_SUFFIXES: [&str; 5] = [
+const LOCAL_SUFFIXES: [&str; 10] = [
     ".localhost",
     ".local",
     ".internal",
     ".localdomain",
     ".home.arpa",
+    ".lan",
+    ".home",
+    ".corp",
+    ".intranet",
+    ".test",
 ];
 
 /// How the URL reaches the host.
@@ -72,6 +77,23 @@ impl RemoteUrl {
     pub fn host(&self) -> String {
         match &self.port {
             Some(port) => format!("{}:{port}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// The host name alone, without the port.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn port(&self) -> Option<&str> {
+        self.port.as_deref()
+    }
+
+    /// `user@host` or `host`, the destination argument of ssh.
+    pub fn ssh_target(&self) -> String {
+        match &self.user {
+            Some(user) => format!("{user}@{}", self.name),
             None => self.name.clone(),
         }
     }
@@ -198,7 +220,7 @@ fn user_ok_name(user: &str) -> bool {
 /// `0x` hex reads as an address (`127.1`, `2130706433`, `0x7f.1`), which
 /// covers link-local and metadata addresses too. A name is judged without
 /// its trailing dot, which is then refused.
-fn host_ok(host: &str) -> Result<(), UrlError> {
+pub fn host_ok(host: &str) -> Result<(), UrlError> {
     if host.starts_with('[') {
         return Err(if host.ends_with(']') {
             UrlError::IpLiteral
@@ -380,10 +402,15 @@ mod tests {
             "box.localdomain",
             "router.home.arpa",
             "home.arpa",
+            "nas.lan",
+            "pc.home",
+            "git.corp",
+            "wiki.intranet",
+            "ci.test",
         ] {
             assert_eq!(code(&ssh(host)), UrlError::LocalName, "{host}");
         }
-        for host in ["myhost", "box", "intranet"] {
+        for host in ["myhost", "box", "gitserver"] {
             assert_eq!(code(&ssh(host)), UrlError::NoDot, "{host}");
         }
         for host in [

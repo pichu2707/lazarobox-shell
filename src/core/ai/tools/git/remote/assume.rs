@@ -10,34 +10,45 @@ use super::notice::{PushResult, parse_push_porcelain};
 use super::url::check_url;
 use super::{
     OriginError, SafePath, check_origins, check_push_branch, fetch_argv, fetched_sha_argv,
-    import_argv, ls_remote_argv, merge_argv, push_argv, scratch_files,
+    import_argv, ls_remote_argv, merge_argv, push_argv, store_files,
 };
 use crate::core::ai::tools::git::GitDir;
 
 /// A temp `HOME` and the helpers to run git with a cleared environment.
-struct Sandbox {
-    dir: tempfile::TempDir,
+pub(crate) struct Sandbox {
+    pub(crate) dir: tempfile::TempDir,
 }
 
 impl Sandbox {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+    pub(crate) fn new() -> Self {
+        // The real path: on macOS `$TMPDIR` is under `/var`, a link to
+        // `/private/var`, and git and the stores name the real one.
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = tempfile::tempdir_in(tmp).unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         Self { dir }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    /// A sandbox under `$HOME`: the git jail refuses a root in `/tmp`.
+    pub(crate) fn in_home() -> Self {
+        let home = std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
+        let dir = tempfile::tempdir_in(home).unwrap();
+        std::fs::create_dir(dir.path().join("home")).unwrap();
+        Self { dir }
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
-    fn home(&self) -> PathBuf {
+    pub(crate) fn home(&self) -> PathBuf {
         self.path("home")
     }
 
     /// `git args` in `cwd`: a cleared environment, `HOME` in the sandbox, no
     /// system config, `GIT_CONFIG_GLOBAL=/dev/null` unless `env` sets another
     /// value (`None` removes it, as the design does for the real config).
-    fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
+    pub(crate) fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, Option<&str>)]) -> Output {
         let mut cmd = Command::new("git");
         cmd.current_dir(cwd).env_clear().args(args);
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -55,7 +66,7 @@ impl Sandbox {
         cmd.output().unwrap()
     }
 
-    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(&self, cwd: &Path, args: &[&str]) -> String {
         let out = self.run(cwd, args, &[]);
         assert!(
             out.status.success(),
@@ -66,7 +77,7 @@ impl Sandbox {
     }
 
     /// A repo on `main` with one commit per name in `files`.
-    fn repo(&self, name: &str, files: &[&str]) -> PathBuf {
+    pub(crate) fn repo(&self, name: &str, files: &[&str]) -> PathBuf {
         let dir = self.path(name);
         std::fs::create_dir(&dir).unwrap();
         self.git(&dir, &["init", "-q", "-b", "main"]);
@@ -76,7 +87,7 @@ impl Sandbox {
         dir
     }
 
-    fn commit(&self, repo: &Path, file: &str) -> String {
+    pub(crate) fn commit(&self, repo: &Path, file: &str) -> String {
         std::fs::write(repo.join(file), file).unwrap();
         self.git(repo, &["add", file]);
         let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
@@ -88,7 +99,7 @@ impl Sandbox {
     }
 
     /// An executable script that appends its name to `marker`.
-    fn script(&self, name: &str, marker: &Path, tail: &str) -> PathBuf {
+    pub(crate) fn script(&self, name: &str, marker: &Path, tail: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = self.path(name);
         let body = format!("#!/bin/sh\necho {name} >> '{}'\n{tail}\n", marker.display());
@@ -329,9 +340,8 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     let scratch_dir = sb.path("scratch");
     let scratch = SafePath::new(&scratch_dir).unwrap();
     let url = check_url("https://scratch.invalid/o/r.git").unwrap();
-    let objects = SafePath::new(&work.join(".git/objects")).unwrap();
     let mut rewritten = false;
-    for (name, body) in scratch_files(&url, None, &objects, false, &[]).unwrap() {
+    for (name, body) in store_files(&url, None, false) {
         // `url` is multi-valued: an extra `-c` value would be tried next to
         // this one, so the local path replaces it in the file itself.
         let had_url = body.contains(url.as_str());
@@ -347,7 +357,9 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
         std::fs::write(at, body).unwrap();
     }
     assert!(rewritten, "the scratch config held no URL to rewrite");
-    std::fs::create_dir_all(scratch_dir.join("refs/heads")).unwrap();
+    for dir in ["refs/heads", "objects/pack"] {
+        std::fs::create_dir_all(scratch_dir.join(dir)).unwrap();
+    }
     let local = |argv: Vec<String>| -> Vec<String> {
         let mut with = vec!["-c".to_owned(), "protocol.file.allow=always".to_owned()];
         with.extend(argv);
@@ -363,7 +375,10 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     let sha = run(&scratch_dir, local(fetched_sha_argv(&scratch)));
     assert_eq!(String::from_utf8(sha.stdout).unwrap().trim(), c1);
 
-    let listed = run(&scratch_dir, local(ls_remote_argv(&scratch)));
+    let listed = run(
+        &scratch_dir,
+        local(ls_remote_argv(&scratch, "main").unwrap()),
+    );
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(listed.contains("ref: refs/heads/main\tHEAD"), "{listed:?}");
 
@@ -375,11 +390,10 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     assert!(merged.status.success(), "{}", text(&merged));
     assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), c1);
 
-    sb.git(&work, &["checkout", "-q", "-b", "feat"]);
-    let c2 = sb.commit(&work, "c2");
+    // The store holds what the fetch brought, so that is what it can push.
     let pushed = run(
         &scratch_dir,
-        local(push_argv(&scratch, &c2, &check_push_branch("feat", &[]).unwrap()).unwrap()),
+        local(push_argv(&scratch, &c1, &check_push_branch("feat", &[]).unwrap()).unwrap()),
     );
     assert!(pushed.status.success(), "{}", text(&pushed));
     let out = String::from_utf8(pushed.stdout).unwrap();
@@ -388,7 +402,7 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
         Some(PushResult::Pushed),
         "{out:?}"
     );
-    assert_eq!(sb.git(&remote, &["rev-parse", "refs/heads/feat"]), c2);
+    assert_eq!(sb.git(&remote, &["rev-parse", "refs/heads/feat"]), c1);
 
     // The guard: an operand that looks like an option stays an operand.
     let marker = sb.path("upload.mark");
@@ -464,4 +478,231 @@ fn a12_cli_hookspath_beats_global() {
         !ran(&local_mark) && !ran(&global_mark),
         "a hook ran under -c core.hooksPath=/dev/null"
     );
+}
+
+// --- the assumptions of the object-store isolation (design 11.8) ---
+
+/// `git args` in `cwd` with `input` on stdin; the bytes of its stdout.
+pub(crate) fn with_stdin(sb: &Sandbox, cwd: &Path, args: &[&str], input: &[u8]) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd).env_clear().args(args);
+    cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", sb.home())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CEILING_DIRECTORIES", sb.dir.path());
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The object ids a pack file holds, read by `verify-pack -v` in `git_dir`.
+fn pack_objects(sb: &Sandbox, git_dir: &Path, idx: &Path) -> Vec<String> {
+    let dir = format!("--git-dir={}", git_dir.display());
+    let listed = sb.git(
+        sb.dir.path(),
+        &[&dir, "verify-pack", "-v", idx.to_str().unwrap()],
+    );
+    let mut ids: Vec<String> = listed
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|w| w.len() == 40 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// A new empty bare repo `name` in the sandbox.
+fn bare(sb: &Sandbox, name: &str) -> PathBuf {
+    sb.git(sb.dir.path(), &["init", "-q", "--bare", name]);
+    sb.path(name)
+}
+
+// A18: `pack-objects --revs --stdout` with `H --not T` on stdin gives a
+// non-thin pack of exactly closure(H) minus closure(T): an empty repo indexes
+// it, and it holds the three objects of the new commit and nothing of T.
+#[test]
+fn a18_pack_objects_revs_stdout_gives_exactly_the_new_closure() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo", &["c0", "c1"]);
+    let t = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let h = sb.commit(&repo, "c2");
+    let mut want: Vec<String> = sb
+        .git(&repo, &["rev-list", "--objects", &h, "--not", &t])
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect();
+    want.sort();
+    assert_eq!(want.len(), 3, "control: commit, tree and blob are new");
+    let input = format!("{h}\n--not\n{t}\n");
+    let made = with_stdin(
+        &sb,
+        &repo,
+        &["pack-objects", "--revs", "--stdout"],
+        input.as_bytes(),
+    );
+    assert!(made.status.success(), "{}", text(&made));
+    let empty = bare(&sb, "empty.git");
+    let indexed = with_stdin(&sb, &empty, &["index-pack", "--stdin"], &made.stdout);
+    assert!(indexed.status.success(), "a thin pack: {}", text(&indexed));
+    let name = String::from_utf8(indexed.stdout).unwrap();
+    let idx = empty.join(format!(
+        "objects/pack/pack-{}.idx",
+        name.trim().trim_start_matches("pack\t")
+    ));
+    assert_eq!(pack_objects(&sb, &empty, &idx), want);
+}
+
+// A19: `index-pack --strict` refuses a corrupt object and a dangling link;
+// the same packs go through without it, or complete.
+#[test]
+fn a19_index_pack_strict_refuses_a_corrupt_object_and_a_dangling_link() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("repo", &["c0"]);
+    let commit = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let tree = sb.git(&repo, &["rev-parse", "HEAD^{tree}"]);
+    let blob = sb.git(&repo, &["rev-parse", "HEAD:c0"]);
+    let pack_of = |ids: &[&str]| {
+        let made = with_stdin(
+            &sb,
+            &repo,
+            &["pack-objects", "--stdout"],
+            ids.join("\n").as_bytes(),
+        );
+        assert!(made.status.success(), "{}", text(&made));
+        made.stdout
+    };
+    let index = |name: &str, pack: &[u8], strict: bool| {
+        let empty = bare(&sb, name);
+        let file = sb.path(&format!("{name}.pack"));
+        std::fs::write(&file, pack).unwrap();
+        let mut args = vec!["index-pack"];
+        if strict {
+            args.push("--strict");
+        }
+        args.push(file.to_str().unwrap());
+        sb.run(&empty, &args, &[])
+    };
+    // a dangling link: the tree names a blob the pack does not hold
+    let dangling = pack_of(&[&commit, &tree]);
+    let refused = index("dangling.git", &dangling, true);
+    assert!(!refused.status.success(), "a dangling link went through");
+    assert!(
+        index("whole.git", &pack_of(&[&commit, &tree, &blob]), true)
+            .status
+            .success(),
+        "control: the whole pack is accepted"
+    );
+    // a corrupt object: a commit with a time zone git refuses (as in A15)
+    let bad = format!(
+        "tree {tree}\nauthor A <a@example.com> 1 +99999\ncommitter A <a@example.com> 1 +99999\n\nbad\n"
+    );
+    let made = with_stdin(
+        &sb,
+        &repo,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+            "--literally",
+        ],
+        bad.as_bytes(),
+    );
+    let corrupt = String::from_utf8(made.stdout).unwrap().trim().to_owned();
+    let pack = pack_of(&[&corrupt, &tree, &blob]);
+    assert!(!index("corrupt.git", &pack, true).status.success());
+    assert!(
+        index("lenient.git", &pack, false).status.success(),
+        "control: only --strict refuses it"
+    );
+}
+
+// A20: a push from a store without alternates that holds the remote tip sends
+// only the objects of H that the tip lacks (the remote keeps the pack it gets).
+#[test]
+fn a20_push_from_a_store_without_alternates_sends_only_h_minus_tip() {
+    let sb = Sandbox::new();
+    let other = sb.repo("other", &["c0", "c1"]);
+    let remote = bare(&sb, "remote.git");
+    let url = remote.to_str().unwrap();
+    sb.git(&other, &["push", "-q", url, "main"]);
+    sb.git(&remote, &["config", "receive.unpackLimit", "1"]);
+    let tip = sb.git(&other, &["rev-parse", "HEAD"]);
+    // the store: it fetched the tip, and has no alternates file
+    let store = bare(&sb, "store.git");
+    let dir = format!("--git-dir={}", store.display());
+    let fetched = sb.run(
+        sb.dir.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            &dir,
+            "fetch",
+            "-q",
+            url,
+            "+refs/heads/main:refs/lbx/in",
+        ],
+        &[],
+    );
+    assert!(fetched.status.success(), "{}", text(&fetched));
+    assert!(!store.join("objects/info/alternates").exists());
+    // H arrives as an export would: a pack of H minus the tip, indexed in the store
+    let h = sb.commit(&other, "c2");
+    let input = format!("{h}\n--not\n{tip}\n");
+    let made = with_stdin(
+        &sb,
+        &other,
+        &["pack-objects", "--revs", "--stdout"],
+        input.as_bytes(),
+    );
+    assert!(made.status.success(), "{}", text(&made));
+    let indexed = with_stdin(&sb, &store, &["index-pack", "--stdin"], &made.stdout);
+    assert!(indexed.status.success(), "{}", text(&indexed));
+    let packs = |git_dir: &Path| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(git_dir.join("objects/pack"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "idx"))
+            .collect();
+        found.sort();
+        found
+    };
+    let before = packs(&remote);
+    let spec = format!("{h}:refs/heads/feat");
+    let pushed = sb.run(
+        sb.dir.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            &dir,
+            "push",
+            "-q",
+            url,
+            &spec,
+        ],
+        &[],
+    );
+    assert!(pushed.status.success(), "{}", text(&pushed));
+    assert_eq!(sb.git(&remote, &["rev-parse", "refs/heads/feat"]), h);
+    let new: Vec<PathBuf> = packs(&remote)
+        .into_iter()
+        .filter(|p| !before.contains(p))
+        .collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    let mut want: Vec<String> = sb
+        .git(&other, &["rev-list", "--objects", &h, "--not", &tip])
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect();
+    want.sort();
+    assert_eq!(pack_objects(&sb, &remote, &new[0]), want);
 }

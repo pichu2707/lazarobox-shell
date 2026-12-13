@@ -1,6 +1,8 @@
 //! What the network step says when it fails: the cause in plain text, never
 //! the remote's own words (those only go out through [`tidy_remote`]).
 
+use std::time::Duration;
+
 use super::RemoteOp;
 use super::url::RemoteUrl;
 use crate::core::ai::memory::redact::redact;
@@ -9,25 +11,83 @@ use crate::core::ai::tools::label;
 
 /// The most remote text a result carries, in bytes.
 const REMOTE_CAP: usize = 2048;
-/// Exit status of a process ended by SIGXFSZ (`RLIMIT_FSIZE`), as a shell
-/// reports it.
-const EXIT_SIGXFSZ: i32 = 128 + 25;
+/// What to tell the user when the network step runs ssh without a config file
+/// of the user (`-F /dev/null`).
+pub const NO_SSH_CONFIG: &str = "your ssh Host blocks are not used (ssh runs with -F /dev/null)";
+/// The number of SIGXFSZ (`RLIMIT_FSIZE`): the same on Linux and macOS.
+pub const SIGXFSZ: i32 = 25;
+/// Exit status of a process ended by SIGXFSZ, as a shell reports it.
+const EXIT_SIGXFSZ: i32 = 128 + SIGXFSZ;
+
+/// Whether a step ended on the file size limit: by the signal, or by the
+/// status a shell reports for it.
+pub fn hit_fsize(exit: Option<i32>, signal: Option<i32>) -> bool {
+    exit_of(exit, signal) == Some(EXIT_SIGXFSZ)
+}
+
+/// The status a shell would report: the exit code, else `128 + signal`.
+pub fn exit_of(exit: Option<i32>, signal: Option<i32>) -> Option<i32> {
+    exit.or(signal.map(|s| 128 + s))
+}
+
+/// A path or value from outside (a worker can influence it) as it may go into a
+/// notice: controls and bidi characters removed, secrets redacted, at most 120
+/// characters. An empty one reads `(empty)`.
+pub fn shown(text: &str) -> String {
+    const MAX: usize = 120;
+    // `clean` keeps line breaks and tabs: they are written out, one line.
+    let body: String = redact(&clean(text))
+        .text
+        .chars()
+        .flat_map(|c| {
+            let out: String = if c.is_control() {
+                c.escape_default().collect()
+            } else {
+                c.to_string()
+            };
+            out.chars().collect::<Vec<_>>()
+        })
+        .collect();
+    if body.is_empty() {
+        return "(empty)".to_owned();
+    }
+    if body.chars().count() <= MAX {
+        return body;
+    }
+    let mut cut: String = body.chars().take(MAX).collect();
+    cut.push('…');
+    cut
+}
 
 /// Why a network step failed, as far as its text tells.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum NetFailure {
     HostKey,
     HostKeyChanged,
+    Redirect,
     PublicKey,
     Fido,
     NoCredentials,
     NonFastForward,
     Declined,
     NoRemoteRef,
-    Unreachable,
+    /// The host could not be reached: the one that was looked up (`None`:
+    /// the host of the URL, as the error text of the step says).
+    Unreachable(Option<String>),
     Fsck,
     NoSpace,
     Timeout,
+    /// An https proxy is set: it resolves the name, so the pin means nothing.
+    ProxySet,
+    /// The lookup of this host name did not finish: nothing was sent. The host
+    /// is the one looked up, which an ssh alias can make differ from the URL's.
+    LookupTimeout(String),
+    /// The jailed export went past its size cap: it was killed and dropped.
+    ExportTooBig,
+    /// The export failed, or what it made did not pass the unjailed checks.
+    ExportBroken,
+    /// The real repo lacks a commit the store holds as a tip of the branch.
+    ExportNeedsFetch,
     Other,
 }
 
@@ -46,7 +106,11 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
         .join("\n")
         .to_ascii_lowercase();
     let any = |signs: &[&str]| signs.iter().any(|s| text.contains(s));
-    let table: [(&[&str], NetFailure); 11] = [
+    let table: [(&[&str], NetFailure); 12] = [
+        (
+            &["returned error: 30", "redirecting to"],
+            NetFailure::Redirect,
+        ),
         (
             &["remote host identification has changed", "offending "],
             NetFailure::HostKeyChanged,
@@ -80,7 +144,7 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
                 "connection timed out",
                 "network is unreachable",
             ],
-            NetFailure::Unreachable,
+            NetFailure::Unreachable(None),
         ),
         (&["fsck"], NetFailure::Fsck),
         (
@@ -92,20 +156,24 @@ pub fn classify(stderr: &str, exit: Option<i32>, timed_out: bool) -> NetFailure 
         return NetFailure::NoSpace;
     }
     let hit = table.iter().find(|(signs, _)| any(signs));
-    hit.map_or(NetFailure::Other, |(_, failure)| *failure)
+    hit.map_or(NetFailure::Other, |(_, failure)| failure.clone())
 }
 
 impl NetFailure {
     /// The notice for the user and the model. The URL and the branch were
     /// validated, so they are safe to show.
-    pub fn notice(self, url: &RemoteUrl, op: RemoteOp, branch: &str) -> String {
+    pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
         let (host, hint) = (url.host(), url.ssh_hint());
+        let secs = limit.as_secs_f64().ceil() as u64;
         match self {
             Self::HostKey => format!(
                 "ssh does not know the key of {host}, the host of this repo's origin: try ssh once by hand (`{hint}`), check the fingerprint, then ask again"
             ),
             Self::HostKeyChanged => format!(
                 "the host key of {host} (the host of this repo's origin) changed: do not continue until you have verified it out of band"
+            ),
+            Self::Redirect => format!(
+                "{host} redirects this URL and redirects are not followed: set origin to the final URL (with `.git`), then ask again"
             ),
             Self::PublicKey => format!(
                 "ssh could not sign in to {host}, the host of this repo's origin: load the key in ssh-agent (`ssh-add`) or try ssh once by hand (`{hint}`). A passphrase key without the agent cannot be used here"
@@ -123,23 +191,42 @@ impl NetFailure {
                 "the remote refused the push (a protected branch or a server rule)".to_owned()
             }
             Self::NoRemoteRef => format!("origin has no branch {branch}"),
-            Self::Unreachable => format!("cannot reach {host}"),
+            Self::Unreachable(named) => {
+                format!("cannot reach {}", named.as_deref().unwrap_or(&host))
+            }
             Self::Fsck => {
                 "the remote sent objects that failed the integrity check; nothing was imported"
                     .to_owned()
             }
             Self::NoSpace => "not enough space for the download".to_owned(),
             Self::Timeout if op == RemoteOp::Push => format!(
-                "{host} did not answer in 120 s; the push may or may not have reached it: run git_fetch to check"
+                "{host} did not answer in {secs} s; the push may or may not have reached it: run git_fetch to check"
             ),
-            Self::Timeout => format!("{host} did not answer in 120 s; nothing changed locally"),
+            Self::Timeout => format!("{host} did not answer in {secs} s; nothing changed locally"),
+            Self::ProxySet => {
+                "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it"
+                    .to_owned()
+            }
+            Self::LookupTimeout(name) => {
+                format!("looking up {name} timed out; nothing was sent")
+            }
+            Self::ExportTooBig => {
+                "the export of your commit was too big: nothing was pushed".to_owned()
+            }
+            Self::ExportBroken => {
+                "the export of your commit failed verification: nothing was pushed".to_owned()
+            }
+            Self::ExportNeedsFetch => {
+                "your repo lacks commits that remote git already holds for this branch: run git_fetch first, then push again; nothing was pushed"
+                    .to_owned()
+            }
             Self::Other => "the remote step failed for a reason this tool does not know".to_owned(),
         }
     }
 }
 
 /// What `push --porcelain` said about the one ref.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PushResult {
     Pushed,
     UpToDate,
@@ -196,17 +283,17 @@ pub fn tidy_remote(nonce: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use crate::core::ai::tools::git::remote::url::{RemoteUrl, check_url};
 
     const HOST: &str = "example.com";
+    const LIMIT: Duration = Duration::from_secs(120);
 
     fn url() -> RemoteUrl {
         check_url("https://example.com/o/r.git").unwrap()
     }
 
     fn say(failure: NetFailure) -> String {
-        failure.notice(&url(), RemoteOp::Fetch, "feat/x")
+        failure.notice(&url(), RemoteOp::Fetch, "feat/x", LIMIT)
     }
 
     #[test]
@@ -237,7 +324,7 @@ mod tests {
                    git@h: Permission denied (publickey).";
         let failure = classify(err, Some(128), false);
         assert_eq!(failure, NetFailure::Fido);
-        assert!(say(failure).contains("touch"), "{}", say(failure));
+        assert!(say(failure.clone()).contains("touch"), "{}", say(failure));
     }
 
     #[test]
@@ -266,20 +353,23 @@ mod tests {
         ] {
             assert_eq!(
                 classify(err, Some(128), false),
-                NetFailure::Unreachable,
+                NetFailure::Unreachable(None),
                 "{err}"
             );
         }
-        assert_eq!(say(NetFailure::Unreachable), "cannot reach example.com");
+        assert_eq!(
+            say(NetFailure::Unreachable(None)),
+            "cannot reach example.com"
+        );
     }
 
     #[test]
     fn classify_timeout_fetch_vs_push() {
         let failure = classify("Could not resolve host: x", None, true);
         assert_eq!(failure, NetFailure::Timeout);
-        let fetch = failure.notice(&url(), RemoteOp::Fetch, "b");
-        let pull = failure.notice(&url(), RemoteOp::Pull, "b");
-        let push = failure.notice(&url(), RemoteOp::Push, "b");
+        let fetch = failure.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
+        let pull = failure.notice(&url(), RemoteOp::Pull, "b", LIMIT);
+        let push = failure.notice(&url(), RemoteOp::Push, "b", LIMIT);
         assert!(fetch.contains("nothing changed locally"), "{fetch}");
         assert_eq!(fetch, pull);
         assert!(push.contains("may or may not have reached it"), "{push}");
@@ -296,7 +386,7 @@ mod tests {
         let failure = classify(err, Some(128), false);
         assert_eq!(failure, NetFailure::Fsck);
         assert!(
-            say(failure).contains("nothing was imported"),
+            say(failure.clone()).contains("nothing was imported"),
             "{}",
             say(failure)
         );
@@ -343,7 +433,7 @@ mod tests {
         let same = out("=\trefs/heads/b:refs/heads/b\t[up to date]");
         assert_eq!(parse_push_porcelain(&same), Some(PushResult::UpToDate));
         assert_eq!(parse_push_porcelain("To x\nDone\n"), None);
-        let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x");
+        let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x", LIMIT);
         assert_eq!(nff, "origin/feat/x has commits you do not have: pull first");
     }
 
@@ -409,7 +499,10 @@ mod tests {
         let spoof = "remote: Host key verification failed\nremote: Permission denied (publickey)";
         assert_eq!(classify(spoof, Some(128), false), NetFailure::Other);
         let mixed = "remote: Authentication failed\nfatal: Could not resolve host: x";
-        assert_eq!(classify(mixed, Some(128), false), NetFailure::Unreachable);
+        assert_eq!(
+            classify(mixed, Some(128), false),
+            NetFailure::Unreachable(None)
+        );
         let indented = "  Remote: no space left on device";
         assert_eq!(classify(indented, Some(1), false), NetFailure::Other);
     }
@@ -440,10 +533,98 @@ mod tests {
     fn ssh_hint_in_the_ssh_notices() {
         let url = check_url("ssh://git@example.com:2222/o/r.git").unwrap();
         for failure in [NetFailure::HostKey, NetFailure::PublicKey] {
-            let text = failure.notice(&url, RemoteOp::Fetch, "b");
+            let text = failure.notice(&url, RemoteOp::Fetch, "b", LIMIT);
             assert!(text.contains("`ssh -p 2222 -T git@example.com`"), "{text}");
         }
-        let text = NetFailure::Unreachable.notice(&url, RemoteOp::Fetch, "b");
+        let text = NetFailure::Unreachable(None).notice(&url, RemoteOp::Fetch, "b", LIMIT);
         assert_eq!(text, "cannot reach example.com:2222");
+    }
+
+    // S1b decision: redirects are not followed, so the notice says what to do.
+    // Review round 2: the timeout in the notice is the one that was used.
+    #[test]
+    fn timeout_notice_names_the_limit_that_ran() {
+        for (op, secs) in [(RemoteOp::Fetch, 15), (RemoteOp::Push, 45)] {
+            let text = NetFailure::Timeout.notice(&url(), op, "b", Duration::from_secs(secs));
+            assert!(text.contains(&format!("{secs} s")), "{text}");
+            assert!(!text.contains("120 s"), "{text}");
+        }
+    }
+
+    // S1h: with `-F` ssh does not read `/etc/ssh/ssh_config` either, so the
+    // user must hear that their Host blocks do not apply.
+    #[test]
+    fn the_no_ssh_config_notice_says_the_host_blocks_are_not_used() {
+        assert!(
+            NO_SSH_CONFIG.contains("Host blocks are not used"),
+            "{NO_SSH_CONFIG}"
+        );
+        assert!(NO_SSH_CONFIG.contains("-F /dev/null"), "{NO_SSH_CONFIG}");
+        assert!(!NO_SSH_CONFIG.contains('\n'));
+    }
+
+    #[test]
+    fn proxy_and_lookup_notices() {
+        let proxy = NetFailure::ProxySet.notice(&url(), RemoteOp::Fetch, "b", LIMIT);
+        assert!(proxy.contains("https proxy is set"), "{proxy}");
+        // A lookup that timed out sent nothing, whatever the operation.
+        let lookup =
+            NetFailure::LookupTimeout(HOST.to_owned()).notice(&url(), RemoteOp::Push, "b", LIMIT);
+        assert!(
+            lookup.contains(HOST) && lookup.contains("nothing was sent"),
+            "{lookup}"
+        );
+        assert!(!lookup.contains("reached"), "{lookup}");
+    }
+
+    #[test]
+    fn classify_redirect_suggests_the_final_url() {
+        for err in [
+            "fatal: unable to access 'https://example.com/o/r/': The requested URL returned error: 301",
+            "warning: redirecting to https://example.com/o/r.git/",
+            "fatal: unable to access 'https://example.com/o/r/': The requested URL returned error: 308",
+        ] {
+            assert_eq!(
+                classify(err, Some(128), false),
+                NetFailure::Redirect,
+                "{err}"
+            );
+        }
+        let text = say(NetFailure::Redirect);
+        assert!(text.contains("redirects") && text.contains(HOST), "{text}");
+        assert!(
+            text.contains("final URL") && text.contains(".git"),
+            "{text}"
+        );
+        let denied = "fatal: unable to access 'https://x/': The requested URL returned error: 403";
+        assert_eq!(
+            classify(denied, Some(128), false),
+            NetFailure::NoCredentials
+        );
+    }
+
+    #[test]
+    fn export_failures_say_nothing_was_pushed_and_what_to_do() {
+        let big = say(NetFailure::ExportTooBig);
+        assert!(
+            big.contains("too big") && big.contains("nothing was pushed"),
+            "{big}"
+        );
+        let broken = say(NetFailure::ExportBroken);
+        assert!(
+            broken.contains("failed verification") && broken.contains("nothing was pushed"),
+            "{broken}"
+        );
+        let fetch = say(NetFailure::ExportNeedsFetch);
+        assert!(
+            fetch.contains("git_fetch") && fetch.contains("nothing was pushed"),
+            "{fetch}"
+        );
+        assert_ne!(big, broken);
+        assert_ne!(broken, fetch);
+        // None of them blames the host: they happen before any connection.
+        for text in [&big, &broken, &fetch] {
+            assert!(!text.contains(HOST), "{text}");
+        }
     }
 }
