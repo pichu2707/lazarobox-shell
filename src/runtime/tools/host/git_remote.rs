@@ -78,6 +78,7 @@ const TOO_DIRTY: &str =
 const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to fast-forward";
 const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
+const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
 /// How long the fast-forward may take: a `post-merge` hook runs in the jail.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -687,12 +688,7 @@ pub(super) async fn pull(
     let merged = {
         let _writing = host.git_write.lock().await;
         match bring_in(&step, &nonce).await {
-            Ok(mut changes) => fast_forward(&mut step, &sha, &nonce)
-                .await
-                .map(|(head, more)| {
-                    changes.extend(more);
-                    (head, changes)
-                }),
+            Ok(changes) => fast_forward(&mut step, &sha, &nonce, changes).await,
             Err(done) => Err(done),
         }
     };
@@ -727,55 +723,81 @@ async fn is_ancestor(opened: &Opened, ancestor: &str, of: &str) -> Result<bool, 
     }
 }
 
-/// The last checks and the merge, under `git_write`: HEAD is still the one
-/// the user read, the tree is still clean, and `sha` is ahead of HEAD. The
-/// result line and what the merge changed.
+/// A refusal that still tells what the import changed in hooks and config.
+fn refuse(opened: &Opened, changes: &mut Vec<Change>, why: &str, nonce: &str) -> Reply {
+    finish(
+        opened,
+        std::mem::take(changes),
+        (ToolStatus::Error, why),
+        why.to_owned(),
+        nonce,
+    )
+}
+
+/// The last checks and the merge, under `git_write`: the branch and HEAD are
+/// still the ones the user read, the tree is still clean, and `sha` is ahead
+/// of HEAD. `changes` is what the import changed: every way out carries it.
+/// The result line and everything the import and the merge changed.
 async fn fast_forward(
     step: &mut Step,
     sha: &str,
     nonce: &str,
+    mut changes: Vec<Change>,
 ) -> Result<(String, Vec<Change>), Reply> {
     let branch = step.branch.clone();
     let opened = &mut step.opened;
-    let head = head_of(opened).await.map_err(|why| fail(&why))?;
+    let head = head_of(opened)
+        .await
+        .map_err(|why| refuse(opened, &mut changes, &why, nonce))?;
     if step.ask.head.as_deref() != Some(head.as_str()) {
-        return Err(fail(HEAD_MOVED));
+        return Err(refuse(opened, &mut changes, HEAD_MOVED, nonce));
     }
-    check_clean(opened).await.map_err(|why| fail(&why))?;
+    // `merge --ff-only` moves whatever branch is current: the name is checked
+    // as well as the commit.
+    if current_branch(opened).await.ok().as_deref() != Some(branch.as_str()) {
+        return Err(refuse(opened, &mut changes, BRANCH_MOVED, nonce));
+    }
+    check_clean(opened)
+        .await
+        .map_err(|why| refuse(opened, &mut changes, &why, nonce))?;
     let shown_branch = shown(&branch);
     if head == sha {
         let line = format!(
             "origin/{shown_branch} is up to date: HEAD is at {}",
             short(sha)
         );
-        return Ok((line, Vec::new()));
+        return Ok((line, changes));
     }
     if !is_ancestor(opened, &head, sha)
         .await
-        .map_err(|why| fail(&why))?
+        .map_err(|why| refuse(opened, &mut changes, &why, nonce))?
     {
         // Ahead of origin is not a failure: there is nothing to merge.
         if is_ancestor(opened, sha, &head)
             .await
-            .map_err(|why| fail(&why))?
+            .map_err(|why| refuse(opened, &mut changes, &why, nonce))?
         {
             let line = format!(
                 "already up to date: your branch is ahead of origin/{shown_branch} ({})",
                 short(sha)
             );
-            return Ok((line, Vec::new()));
+            return Ok((line, changes));
         }
         let why = format!(
             "cannot fast-forward: your branch and origin/{shown_branch} have diverged. origin/{shown_branch} was fetched and kept at {}; HEAD did not move. Merge or rebase it yourself",
             short(sha)
         );
-        return Err(fail(&why));
+        return Err(refuse(opened, &mut changes, &why, nonce));
     }
-    let argv = merge_argv(&opened.repo.dir, sha).map_err(|_| fail(FAILED))?;
+    let argv = merge_argv(&opened.repo.dir, sha)
+        .map_err(|_| refuse(opened, &mut changes, FAILED, nonce))?;
     opened.ctx.timeout = MERGE_TIMEOUT;
-    let ran = exec(opened, argv, false).await.map_err(fail)?;
+    let ran = exec(opened, argv, false)
+        .await
+        .map_err(|why| refuse(opened, &mut changes, why, nonce))?;
     let ended = &ran.done.ended;
     let body = tidy_remote(nonce, &ran.done.capture.text());
+    changes.extend(ran.changes);
     if ended.exit != Some(0) || ended.timed_out {
         let reason = format!(
             "{}: the fast-forward did not finish; HEAD may not have moved",
@@ -784,7 +806,7 @@ async fn fast_forward(
         let text = format!("{reason}\n{body}");
         return Err(finish(
             opened,
-            ran.changes,
+            changes,
             (ToolStatus::Error, &reason),
             text,
             nonce,
@@ -797,11 +819,11 @@ async fn fast_forward(
                 short(&head),
                 short(sha)
             );
-            Ok((line, ran.changes))
+            Ok((line, changes))
         }
         _ => Err(finish(
             opened,
-            ran.changes,
+            changes,
             (ToolStatus::Error, NOT_AT_SHA),
             format!("{NOT_AT_SHA}\n{body}"),
             nonce,
