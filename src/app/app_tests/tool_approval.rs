@@ -2356,6 +2356,77 @@ fn a_workers_git_add_names_the_worker_and_its_y_goes_to_its_session() {
     }
 }
 
+/// The ask of `git_fetch` of `main` from a public host (#973).
+pub(super) fn remote_ask(
+    worker: Option<(crate::core::ai::orchestra::WorkerKey, String)>,
+) -> ApprovalAsk {
+    use crate::core::ai::{
+        chat::remote_ask::RemoteAsk,
+        tools::git::remote::{RemoteOp, url::check_url},
+    };
+    let url = check_url("https://github.com/o/r.git").unwrap();
+    let mut ask = RemoteAsk::new(RemoteOp::Fetch, &url, "main").unwrap();
+    ask.worker = worker;
+    ApprovalAsk::GitRemote(std::sync::Arc::new(ask))
+}
+
+// #973 (git-remote, Ask every time): every fetch asks again, in every approval
+// mode, with the host first and the whole URL; only `y` answers, once.
+#[test]
+fn each_fetch_asks_again_in_run_mode() {
+    use crate::core::ai::config::ApprovalMode;
+    for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
+        let (mut a, turn) = live();
+        super::tool_run::chat_mut(&mut a).set_approval_mode(mode);
+        for call in [1, 2] {
+            assert_eq!(announce(&mut a, turn, call, remote_ask(None)), Vec::new());
+            assert_eq!(pending(&a).map(|(ask, _)| ask), Some(remote_ask(None)));
+            let prompt = a.approval_prompt(id2()).unwrap();
+            assert!(
+                prompt
+                    .target
+                    .starts_with("fetch origin/main from github.com")
+            );
+            assert_eq!(prompt.command, "https://github.com/o/r.git", "{mode:?}");
+            assert_eq!(
+                a.update(key('y')),
+                vec![decision(turn, call, Decision::Sent)],
+                "{mode:?} call {call}"
+            );
+        }
+    }
+}
+
+// #973: `n` and Esc deny and nothing else runs.
+#[test]
+fn denied_paths_run_nothing() {
+    let (mut a, turn) = live();
+    announce(&mut a, turn, 1, remote_ask(None));
+    assert_eq!(
+        a.update(key('n')),
+        vec![decision(turn, 1, Decision::Denied("the user declined"))]
+    );
+    announce(&mut a, turn, 2, remote_ask(None));
+    assert_eq!(
+        a.update(super::chat_live::ctrl('c')).first(),
+        Some(&decision(turn, 2, Decision::Denied("cancelled")))
+    );
+}
+
+// #973: a key that is not an unmodified `y` never approves, and changing the
+// approval mode with the question open leaves it pending.
+#[test]
+fn mode_toggle_does_not_answer() {
+    use crate::core::ai::config::ApprovalMode;
+    let (mut a, turn) = live();
+    super::tool_run::chat_mut(&mut a).set_approval_mode(ApprovalMode::Ask);
+    announce(&mut a, turn, 1, remote_ask(None));
+    super::tool_run::chat_mut(&mut a).set_approval_mode(ApprovalMode::Run);
+    assert_eq!(pending(&a).map(|(ask, _)| ask), Some(remote_ask(None)));
+    assert_eq!(a.update(super::chat_live::ctrl('y')), Vec::new());
+    assert_eq!(pending(&a).map(|(ask, _)| ask), Some(remote_ask(None)));
+}
+
 fn github_ask(ollama_cloud: bool) -> ApprovalAsk {
     ApprovalAsk::GithubRead {
         repo: "o/r".into(),

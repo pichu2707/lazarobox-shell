@@ -165,4 +165,50 @@ mod tests {
             "{notice}"
         );
     }
+
+    /// The levels of the headings of a README, outside code blocks.
+    fn levels(readme: &str) -> Vec<usize> {
+        let mut fenced = false;
+        let mut out = Vec::new();
+        for line in readme.lines() {
+            if line.starts_with("```") {
+                fenced = !fenced;
+            } else if !fenced && line.starts_with('#') {
+                out.push(line.chars().take_while(|c| *c == '#').count());
+            }
+        }
+        out
+    }
+
+    /// The remote git section: from its heading to the next of its level.
+    fn remote_section<'a>(readme: &'a str, heading: &str) -> &'a str {
+        let from = readme.find(heading).expect("the section exists");
+        let rest = &readme[from + heading.len()..];
+        &rest[..rest.find("\n#### ").expect("a section follows")]
+    }
+
+    // Task 3.9: the two READMEs are one document in two languages: the same
+    // headings in the same order, and the remote git section says the same
+    // things (one bullet per rule, the same code spans a rule is made of).
+    #[test]
+    fn readmes_same_headings_and_code() {
+        let en = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
+        let es = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.es.md"));
+        assert_eq!(levels(en), levels(es), "the headings");
+        let en = remote_section(en, "#### Remote git: `git_fetch`");
+        let es = remote_section(es, "#### Git remoto: `git_fetch`");
+        let bullets = |text: &str| text.lines().filter(|l| l.starts_with("- ")).count();
+        assert_eq!(bullets(en), bullets(es), "one bullet per rule");
+        for word in [
+            "git_fetch",
+            "https",
+            "ssh",
+            "origin",
+            "insteadOf",
+            "includeIf",
+        ] {
+            let quoted = format!("`{word}`");
+            assert_eq!(en.contains(&quoted), es.contains(&quoted), "{word}");
+        }
+    }
 }
