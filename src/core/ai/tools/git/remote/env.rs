@@ -642,7 +642,11 @@ mod tests {
         let path = |entries: &[PathBuf]| std::env::join_paths(entries).unwrap();
         let kept = |entries: &[PathBuf]| safe_path(&path(entries), &writable);
         assert_eq!(kept(&[home.join("bin")]), Some(path(&[home.join("bin")])));
-        for bad in [home.join("dangling"), home.join("loop"), home.join("bin/../bin")] {
+        for bad in [
+            home.join("dangling"),
+            home.join("loop"),
+            home.join("bin/../bin"),
+        ] {
             assert_eq!(kept(std::slice::from_ref(&bad)), None, "{bad:?}");
             let both = kept(&[bad.clone(), home.join("bin")]);
             assert_eq!(both, Some(path(&[home.join("bin")])), "{bad:?}");

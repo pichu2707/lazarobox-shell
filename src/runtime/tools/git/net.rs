@@ -380,28 +380,43 @@ async fn check_git_version(ctx: &NetCtx, read: Read<'_>) -> Result<(u32, u32), N
     git_version(&output(&done)?).ok_or(NetFault::GitTooOld)
 }
 
+/// The home git reads in the step: the `HOME` of the step's environment (the
+/// one `net_env` passes), else the passwd home. No home at all is refused.
+fn step_home(read: Read<'_>, passwd: Option<PathBuf>) -> Result<PathBuf, NetFault> {
+    absolute(read, "HOME")
+        .or(passwd)
+        .ok_or_else(|| NetFault::Env("HOME".to_owned()))
+}
+
+/// What `net_env` passes for a path variable: absolute values only.
+fn absolute(read: Read<'_>, name: &str) -> Option<PathBuf> {
+    read(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The `XDG_CONFIG_HOME` git reads in the step (empty and relative values are
+/// not passed, so they count as unset).
+fn step_xdg(read: Read<'_>) -> Option<PathBuf> {
+    absolute(read, "XDG_CONFIG_HOME")
+}
+
 /// Checks every config file the store would read (`origins_argv`):
 /// none may be in a place a worker can write, directly, through a link or
 /// through an include. Run it before each network step.
-async fn origins_ok(
-    ctx: &NetCtx,
-    read: Read<'_>,
-    store: &NetStore,
-    home: Option<&Path>,
-) -> Result<(), NetFault> {
-    let homes = [
-        read("HOME").map(PathBuf::from),
-        ctx.passwd_home.clone().or_else(passwd_home),
-    ];
-    let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
-    for home in homes.iter().flatten() {
+async fn origins_ok(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<(), NetFault> {
+    let passwd = ctx.passwd_home.clone().or_else(passwd_home);
+    let home = step_home(read, passwd.clone())?;
+    let xdg = step_xdg(read);
+    // Git reads the step's home; ssh, and a step without `HOME`, the passwd one.
+    for home in [Some(&home), passwd.as_ref()].into_iter().flatten() {
         vet_files(
             &git_config_files(home, xdg.as_deref(), Path::new("/etc")),
             &ctx.writable,
         )?;
     }
     let done = net_run(ctx, read, store, origins_argv(store.safe())).await?;
-    check_origins(&output(&done)?, &ctx.writable, home).map_err(NetFault::Origin)
+    check_origins(&output(&done)?, &ctx.writable, Some(&home)).map_err(NetFault::Origin)
 }
 
 /// The one URL the run will use, after the global `insteadOf` (and, for a
@@ -646,17 +661,15 @@ async fn vet_url(
 
 /// The only way to a [`Vetted`]: the git version, the config files, the
 /// effective URL (and, for a push, the push URL: `pushInsteadOf` can send it
-/// elsewhere), and for each URL its resolved host and addresses. `home` is for
-/// `~/` includes.
+/// elsewhere), and for each URL its resolved host and addresses.
 pub async fn vet(
     ctx: &NetCtx,
     read: Read<'_>,
     store: &NetStore,
     op: RemoteOp,
-    home: Option<&Path>,
 ) -> Result<Vetted, NetFault> {
     let version = check_git_version(ctx, read).await?;
-    origins_ok(ctx, read, store, home).await?;
+    origins_ok(ctx, read, store).await?;
     let fetch = vet_url(ctx, read, store, false, version).await?;
     let push = if op == RemoteOp::Push {
         Some(vet_url(ctx, read, store, true, version).await?)

@@ -179,13 +179,13 @@ async fn a_remote_proxy_is_refused_at_vet() {
     let (s, ctx) = (fx.store(), fx.ctx());
     let https = "[url \"https://pull.example.com/\"]\n\tinsteadOf = ssh://git@scratch.invalid/\n";
     global_config(&fx, &format!("{https}[remote \"lbx\"]\n\tproxy =\n"));
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(r.is_ok(), "an empty remote proxy means none: {r:?}");
     global_config(
         &fx,
         &format!("{https}[remote \"lbx\"]\n\tproxy = http://p.invalid:3128\n"),
     );
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(
         matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
         "{r:?}"

@@ -892,12 +892,12 @@ async fn store_config_is_the_only_url_source() {
 async fn origins_ok_refuses_a_global_config_a_worker_can_write() {
     let fx = fx();
     let s = fx.store();
-    assert!(origins_ok(&fx.ctx(), &fx.read(), &s, None).await.is_ok());
+    assert!(origins_ok(&fx.ctx(), &fx.read(), &s).await.is_ok());
     let planted = fx.work.join("evil.cfg");
     std::fs::write(&planted, "[core]\n\tsshCommand = x\n").unwrap();
     let global = fx.sb.home().join(".gitconfig");
     std::os::unix::fs::symlink(&planted, &global).unwrap();
-    let r = origins_ok(&fx.ctx(), &fx.read(), &s, None).await;
+    let r = origins_ok(&fx.ctx(), &fx.read(), &s).await;
     assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
     std::fs::remove_file(&global).unwrap();
     std::fs::write(
@@ -908,7 +908,7 @@ async fn origins_ok_refuses_a_global_config_a_worker_can_write() {
         ),
     )
     .unwrap();
-    let r = origins_ok(&fx.ctx(), &fx.read(), &s, None).await;
+    let r = origins_ok(&fx.ctx(), &fx.read(), &s).await;
     assert!(
         matches!(r, Err(NetFault::Origin(OriginError::Writable))),
         "{r:?}"
@@ -1264,13 +1264,9 @@ async fn origins_ok_refuses_a_writable_global_git_config_place() {
     let mut ctx = fx.ctx();
     ctx.setup.writable = vec![std::fs::canonicalize(&fx.work).unwrap()];
     ctx.setup.passwd_home = Some(fx.sb.home());
-    assert!(
-        origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home()))
-            .await
-            .is_ok()
-    );
+    assert!(origins_ok(&ctx, &fx.read(), &s).await.is_ok());
     ctx.setup.passwd_home = Some(ctx.setup.writable[0].clone());
-    let r = origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home())).await;
+    let r = origins_ok(&ctx, &fx.read(), &s).await;
     assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
 }
 
@@ -1371,11 +1367,7 @@ async fn the_store_parent_is_outside_every_jail_grant_and_origins_ok_passes() {
     let mut ctx = fx.ctx();
     ctx.setup.writable = granted;
     ctx.setup.passwd_home = Some(fx.sb.home());
-    assert!(
-        origins_ok(&ctx, &fx.read(), &s, Some(&fx.sb.home()))
-            .await
-            .is_ok()
-    );
+    assert!(origins_ok(&ctx, &fx.read(), &s).await.is_ok());
 }
 
 // Env values that name a file or a socket may not lead into a worker place.
@@ -1446,7 +1438,7 @@ async fn vet_pins_ssh_to_the_resolved_address_under_the_known_name() {
     let fx = fx();
     let s = fx.store();
     let (ctx, read) = (fx.ctx(), fx.read());
-    let vetted = vet(&ctx, &read, &s, RemoteOp::Fetch, None).await.unwrap();
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Fetch).await.unwrap();
     assert_eq!(vetted.fetch_url().host(), "scratch.invalid");
     assert!(vetted.push_url().is_none());
     let done = fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
@@ -1476,31 +1468,17 @@ async fn vet_refuses_a_host_that_resolves_to_this_machine_or_its_network() {
         "::ffff:10.0.0.1",
     ] {
         let ctx = with_resolver(&fx, Fake::all(&[ip]));
-        let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+        let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
         assert!(matches!(r, Err(NetFault::LocalHost(_))), "{ip}: {r:?}");
     }
     // an address of this machine's own interfaces, public as it looks
     let mut own = Fake::all(&["198.51.100.20"]);
     own.own = vec!["198.51.100.20".parse().unwrap()];
-    let r = vet(
-        &with_resolver(&fx, own),
-        &fx.read(),
-        &s,
-        RemoteOp::Fetch,
-        None,
-    )
-    .await;
+    let r = vet(&with_resolver(&fx, own), &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(matches!(r, Err(NetFault::LocalHost(_))));
     // one local address among public ones refuses the host
     let mixed = Fake::all(&["203.0.113.7", "10.0.0.1"]);
-    let r = vet(
-        &with_resolver(&fx, mixed),
-        &fx.read(),
-        &s,
-        RemoteOp::Fetch,
-        None,
-    )
-    .await;
+    let r = vet(&with_resolver(&fx, mixed), &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(matches!(r, Err(NetFault::LocalHost(_))));
     let notice = NetFault::LocalHost("scratch.invalid".to_owned()).notice(
         &fx.url(),
@@ -1529,14 +1507,10 @@ async fn vet_a_push_vets_the_push_url_too() {
         vec!["10.0.0.1".parse().unwrap()],
     ));
     let ctx = with_resolver(&fx, resolver);
-    assert!(
-        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
-            .await
-            .is_ok()
-    );
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await;
+    assert!(vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.is_ok());
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await;
     assert!(matches!(r, Err(NetFault::LocalHost(_))), "{r:?}");
-    let ok = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Push, None)
+    let ok = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Push)
         .await
         .unwrap();
     assert_eq!(ok.push_url().unwrap().host(), "push.example.com");
@@ -1548,7 +1522,7 @@ async fn a_step_needs_a_token_of_its_own_store_and_a_push_token_to_push() {
     let other = check_url("ssh://git@other.invalid/o/r.git").unwrap();
     let (a, b) = (fx.store(), open_retry(&fx, &fx.ctx().store_parent, &other));
     let (ctx, read) = (fx.ctx(), fx.read());
-    let vetted = vet(&ctx, &read, &a, RemoteOp::Fetch, None).await.unwrap();
+    let vetted = vet(&ctx, &read, &a, RemoteOp::Fetch).await.unwrap();
     let r = fetch(&ctx, &read, &b, &vetted, "main").await;
     assert!(matches!(r, Err(NetFault::NotVetted)), "{r:?}");
     let branch = check_push_branch("feat/x", &[]).unwrap();
@@ -1676,14 +1650,12 @@ async fn vet_refuses_an_https_target_behind_a_proxy() {
     https_global(&fx, "");
     let (s, ctx) = (fx.store(), fx.ctx());
     assert!(
-        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
-            .await
-            .is_ok(),
+        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.is_ok(),
         "control"
     );
     for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         let read = read_with(&fx, name, "http://proxy.invalid:3128");
-        let r = vet(&ctx, &read, &s, RemoteOp::Fetch, None).await;
+        let r = vet(&ctx, &read, &s, RemoteOp::Fetch).await;
         assert!(
             matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
             "{name}: {r:?}"
@@ -1694,7 +1666,7 @@ async fn vet_refuses_an_https_target_behind_a_proxy() {
         "[http \"https://pull.example.com/\"]\n\tproxy = socks5://p.invalid:1080\n",
     ] {
         https_global(&fx, config);
-        let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+        let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
         assert!(
             matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
             "{config}: {r:?}"
@@ -1702,15 +1674,13 @@ async fn vet_refuses_an_https_target_behind_a_proxy() {
     }
     https_global(&fx, "[http]\n\tproxy =\n");
     assert!(
-        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
-            .await
-            .is_ok(),
+        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.is_ok(),
         "empty means none"
     );
     // an ssh target does not go through an https proxy
     std::fs::write(fx.sb.home().join(".gitconfig"), "").unwrap();
     let read = read_with(&fx, "HTTPS_PROXY", "http://proxy.invalid:3128");
-    assert!(vet(&ctx, &read, &s, RemoteOp::Fetch, None).await.is_ok());
+    assert!(vet(&ctx, &read, &s, RemoteOp::Fetch).await.is_ok());
 }
 
 // Item 1: URL-scoped `http.<url>.followRedirects` beats a plain `-c`, so the
@@ -1758,7 +1728,7 @@ async fn an_https_target_cannot_be_made_to_follow_redirects_by_scoped_config() {
 async fn vet_runs_ssh_g_again_with_the_pin_options() {
     let fx = fx();
     let s = fx.store();
-    vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Fetch, None)
+    vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Fetch)
         .await
         .unwrap();
     let log = fx.log();
@@ -1795,7 +1765,7 @@ async fn vet_refuses_a_match_block_that_only_fires_for_the_pinned_address() {
         None,
     )
     .unwrap();
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(matches!(r, Err(NetFault::SshOption(_))), "{r:?}");
 }
 
@@ -1818,9 +1788,7 @@ async fn vet_keeps_the_port_in_the_host_key_alias() {
         None,
     )
     .unwrap();
-    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
-        .await
-        .unwrap();
+    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.unwrap();
     let done = fetch(&ctx, &fx.read(), &s, &vetted, "main").await.unwrap();
     assert!(succeeded(&done), "{}", text(&done));
     let log = fx.log();
@@ -1846,7 +1814,7 @@ async fn a_dns_timeout_is_its_own_failure_and_never_says_a_push_may_have_gone_ou
     slow.delay = Duration::from_millis(2500);
     let mut ctx = with_resolver(&fx, slow);
     ctx.setup.timeout = Duration::from_secs(1);
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await;
     let Err(fault) = r else { panic!("{r:?}") };
     assert!(
         matches!(fault, NetFault::Failed(NetFailure::LookupTimeout(_))),
@@ -1871,7 +1839,7 @@ async fn the_local_address_notice_names_the_push_host_or_the_ssh_hostname() {
         vec!["10.0.0.1".parse().unwrap()],
     ));
     let ctx = with_resolver(&fx, resolver);
-    let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None).await else {
+    let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await else {
         panic!()
     };
     let notice = fault.notice(&fx.url(), RemoteOp::Push, "main", ctx.timeout);
@@ -1887,7 +1855,7 @@ async fn the_local_address_notice_names_the_push_host_or_the_ssh_hostname() {
         vec!["192.168.0.9".parse().unwrap()],
     ));
     let ctx = with_resolver(&fx, resolver);
-    let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await else {
+    let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await else {
         panic!()
     };
     let notice = fault.notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
@@ -1903,15 +1871,11 @@ async fn vet_refuses_an_https_target_when_git_cannot_pin_it() {
     let mut ctx = fx.ctx();
     ctx.setup.git = script;
     let s = fx.store();
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(matches!(r, Err(NetFault::NoPin)), "{r:?}");
     // an ssh target does not need it
     std::fs::write(fx.sb.home().join(".gitconfig"), "").unwrap();
-    assert!(
-        vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None)
-            .await
-            .is_ok()
-    );
+    assert!(vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.is_ok());
 }
 
 // Item 6: every step carries the pin of its own target in the argv git gets.
@@ -1932,7 +1896,7 @@ async fn every_step_pins_its_https_target_in_the_argv() {
     let mut ctx = with_resolver(&fx, resolver);
     ctx.setup.git = script;
     let (s, read) = (fx.store(), fx.read());
-    let vetted = vet(&ctx, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Push).await.unwrap();
     fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
     ls_remote(&ctx, &read, &s, &vetted, "main").await.unwrap();
     fetched_sha(&ctx, &read, &s, &vetted).await.unwrap();
@@ -2230,7 +2194,7 @@ fn git_dir_arg(path: &Path) -> String {
 /// A vetted fetch of `branch` into the store, its tip recorded: returns the sha.
 async fn bring(fx: &Fx, ctx: &NetCtx, s: &NetStore, branch: &str) -> String {
     let read = fx.read();
-    let vetted = vet(ctx, &read, s, RemoteOp::Fetch, None).await.unwrap();
+    let vetted = vet(ctx, &read, s, RemoteOp::Fetch).await.unwrap();
     let done = fetch(ctx, &read, s, &vetted, branch).await.unwrap();
     assert!(succeeded(&done), "{}", text(&done));
     let sha = fetched_sha(ctx, &read, s, &vetted).await.unwrap();
@@ -2291,9 +2255,7 @@ async fn fetch_negotiates_with_store_tips_second_fetch_incremental() {
     let (ctx, s) = (fx.ctx(), fx.store());
     let gd = git_dir_arg(s.path());
     assert_eq!(bring(&fx, &ctx, &s, "main").await, fx.c1);
-    let tip = fx
-        .sb
-        .git(s.path(), &[&gd, "rev-parse", &tip_ref("main")]);
+    let tip = fx.sb.git(s.path(), &[&gd, "rev-parse", &tip_ref("main")]);
     assert_eq!(tip, fx.c1, "the tip of the fetched branch is recorded");
     let refs = fx
         .sb
@@ -2315,8 +2277,7 @@ async fn fetch_negotiates_with_store_tips_second_fetch_incremental() {
     let again: Vec<_> = received.iter().filter(|o| known.contains(o)).collect();
     assert!(again.is_empty(), "downloaded again: {again:?}");
     assert_eq!(
-        fx.sb
-            .git(s.path(), &[&gd, "rev-parse", &tip_ref("main")]),
+        fx.sb.git(s.path(), &[&gd, "rev-parse", &tip_ref("main")]),
         c2
     );
 }
@@ -2430,9 +2391,7 @@ async fn unjailed_step_never_opens_a_path_outside_store() {
     assert!(std::fs::read_dir(fx.work.join(".git")).is_err(), "control");
     assert_eq!(bring(&fx, &ctx, &s, "main").await, fx.c1);
     let branch = check_push_branch("feat", &[]).unwrap();
-    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Push, None)
-        .await
-        .unwrap();
+    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await.unwrap();
     let done = push(&ctx, &fx.read(), &s, &vetted, &fx.c1, &branch)
         .await
         .unwrap();
@@ -2461,7 +2420,7 @@ async fn real_store_planted_during_the_network_step_has_no_effect() {
     ctx.setup.timeout = Duration::from_secs(20);
     let s = fx.store();
     let read = fx.read();
-    let vetted = vet(&ctx, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Push).await.unwrap();
     let fetched = fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
     assert!(succeeded(&fetched), "{}", text(&fetched));
     let sha = fetched_sha(&ctx, &read, &s, &vetted).await.unwrap();
@@ -2503,7 +2462,7 @@ async fn set_tip_needs_a_vetted_store_and_a_commit_it_holds() {
     let (ctx, read, s) = (fx.ctx(), fx.read(), fx.store());
     let other = check_url("ssh://git@other.invalid/o/r.git").unwrap();
     let elsewhere = open_retry(&fx, &ctx.store_parent, &other);
-    let vetted = vet(&ctx, &read, &s, RemoteOp::Fetch, None).await.unwrap();
+    let vetted = vet(&ctx, &read, &s, RemoteOp::Fetch).await.unwrap();
     let sha = bring(&fx, &ctx, &s, "main").await;
     let r = set_tip(&ctx, &read, &elsewhere, &vetted, "main", &sha).await;
     assert!(matches!(r, Err(NetFault::NotVetted)), "{r:?}");
@@ -2786,7 +2745,7 @@ impl Jx {
 
     async fn push_feat(&self, net: &NetCtx, s: &NetStore, sha: &str) -> Done {
         let read = self.fx.read();
-        let vetted = vet(net, &read, s, RemoteOp::Push, None).await.unwrap();
+        let vetted = vet(net, &read, s, RemoteOp::Push).await.unwrap();
         let branch = check_push_branch("feat", &[]).unwrap();
         push(net, &read, s, &vetted, sha, &branch).await.unwrap()
     }
@@ -2884,7 +2843,7 @@ async fn tips_lists_what_the_store_holds_as_tips() {
         tips(&net, &read, &s).await.unwrap(),
         std::slice::from_ref(&c1)
     );
-    let vetted = vet(&net, &read, &s, RemoteOp::Fetch, None).await.unwrap();
+    let vetted = vet(&net, &read, &s, RemoteOp::Fetch).await.unwrap();
     set_tip(&net, &read, &s, &vetted, "other/x", &c1)
         .await
         .unwrap();
@@ -3156,7 +3115,7 @@ async fn export_refuses_a_value_that_is_not_a_sha() {
 async fn push_fills_store_tip_from_ls_remote_when_missing() {
     let fx = fx();
     let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
-    let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let vetted = vet(&net, &read, &s, RemoteOp::Push).await.unwrap();
     let gd = git_dir_arg(s.path());
     let tip = |branch: &str| {
         let r = tip_ref(branch);
@@ -3204,7 +3163,7 @@ async fn push_sets_the_store_tip_only_after_the_remote_took_it() {
     crate::runtime::test_script::write_executable(&hook, "#!/bin/sh\nexit 1\n");
     let out = jx.export(&net, &s, &h).await.unwrap();
     install_export(&net, &read, &s, out, &h).await.unwrap();
-    let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let vetted = vet(&net, &read, &s, RemoteOp::Push).await.unwrap();
     let branch = check_push_branch("feat", &[]).unwrap();
     let r = push(&net, &read, &s, &vetted, &h, &branch).await;
     assert!(r.is_ok_and(|done| !succeeded(&done)));
@@ -3222,7 +3181,7 @@ async fn a_tip_that_cannot_be_kept_after_a_push_is_a_visible_notice() {
     let fx = &jx.fx;
     let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
     let c1 = bring(fx, &net, &s, "main").await;
-    let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let vetted = vet(&net, &read, &s, RemoteOp::Push).await.unwrap();
     // A non-empty folder where the tip ref goes: git cannot write the ref.
     let blocked = s.path().join(tip_ref("feat/x"));
     std::fs::create_dir_all(&blocked).unwrap();

@@ -543,7 +543,11 @@ pub fn check_origins(
         if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
             let path = match value.strip_prefix("~/") {
                 // `..` could leave the home for any place: refused unjudged.
-                Some(rest) if Path::new(rest).components().any(|c| c == Component::ParentDir) => {
+                Some(rest)
+                    if Path::new(rest)
+                        .components()
+                        .any(|c| c == Component::ParentDir) =>
+                {
                     PathBuf::new()
                 }
                 Some(rest) => home.map(|h| h.join(rest)).unwrap_or_default(),

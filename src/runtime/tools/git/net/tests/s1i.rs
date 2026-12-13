@@ -12,7 +12,7 @@ async fn tips_of_a_branch_and_of_its_prefix_branch_coexist_in_any_order() {
     let fx = fx();
     let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
     let c1 = bring(&fx, &net, &s, "main").await;
-    let vetted = vet(&net, &read, &s, RemoteOp::Fetch, None).await.unwrap();
+    let vetted = vet(&net, &read, &s, RemoteOp::Fetch).await.unwrap();
     for branch in ["feat", "feat/x", "feat", "g/h/i", "g/h", "g"] {
         let r = set_tip(&net, &read, &s, &vetted, branch, &c1).await;
         assert!(r.is_ok(), "{branch}: {r:?}");
@@ -31,15 +31,17 @@ async fn pushing_feat_then_feat_x_then_feat_keeps_every_tip() {
     let out = jx.export(&net, &s, &h).await.unwrap();
     install_export(&net, &read, &s, out, &h).await.unwrap();
     for name in ["feat", "feat/x", "feat"] {
-        let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+        let vetted = vet(&net, &read, &s, RemoteOp::Push).await.unwrap();
         let branch = check_push_branch(name, &[]).unwrap();
         let done = push(&net, &read, &s, &vetted, &h, &branch).await;
         let done = done.unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert!(succeeded(&done), "{name}: {}", text(&done));
         // The remote cannot hold both names at once: the branch is merged and
         // deleted there, the store keeps its tip.
-        fx.sb
-            .git(&fx.remote, &["update-ref", "-d", &format!("refs/heads/{name}")]);
+        fx.sb.git(
+            &fx.remote,
+            &["update-ref", "-d", &format!("refs/heads/{name}")],
+        );
     }
     let held = tips(&net, &read, &s).await.unwrap();
     assert_eq!(held.iter().filter(|t| **t == h).count(), 2, "{held:?}");
@@ -78,7 +80,12 @@ fn an_include_word_with_a_quote_is_refused() {
     let fx = fx();
     // A single quote in a word, bare or inside double quotes; an unclosed
     // double quote.
-    for text in ["Include a'b\n", "Include 'a'\n", "Include \"it's\"\n", "Include x/\"y\n"] {
+    for text in [
+        "Include a'b\n",
+        "Include 'a'\n",
+        "Include \"it's\"\n",
+        "Include x/\"y\n",
+    ] {
         let (file, home) = s1h::user_ssh(&fx, text);
         let r = ssh_config_files(Some(&file), Some(&home));
         assert!(matches!(r, Err(NetFault::Config(_))), "{text:?}: {r:?}");
@@ -107,7 +114,10 @@ fn a_lock_on_a_folder_that_was_swept_is_retried_once_then_busy() {
     .unwrap();
     assert_eq!(once.get(), 2, "one retry");
     assert!(made);
-    assert!(store::same_dir_of(&lock, &dir), "the lock is on the live folder");
+    assert!(
+        store::same_dir_of(&lock, &dir),
+        "the lock is on the live folder"
+    );
     drop(lock);
     // It keeps happening: busy, not a lock on nothing.
     let r = store::lock_dir(&dir, swept);
@@ -133,7 +143,12 @@ async fn an_idx_rename_that_fails_after_the_pack_rename_leaves_no_orphan_pack() 
     std::fs::copy(out.pack(), &copy).unwrap();
     let said = fx.sb.git(
         &fx.work,
-        &["index-pack", "-o", fx.sb.path("copy.idx").to_str().unwrap(), copy.to_str().unwrap()],
+        &[
+            "index-pack",
+            "-o",
+            fx.sb.path("copy.idx").to_str().unwrap(),
+            copy.to_str().unwrap(),
+        ],
     );
     let hash = said.trim().trim_start_matches("pack\t").to_owned();
     // A folder with a file in it where the idx goes: `rename` cannot replace it.
@@ -145,4 +160,87 @@ async fn an_idx_rename_that_fails_after_the_pack_rename_leaves_no_orphan_pack() 
     assert!(r.is_err(), "the idx cannot be put in place: {r:?}");
     assert_eq!(pack_names(s.path()), before, "no orphan pack-{hash}.pack");
     assert!(incoming_files(&s).is_empty(), "{:?}", incoming_files(&s));
+}
+
+// --- 7. the origin check reads the home the step runs with ---
+
+#[test]
+fn the_step_home_is_its_home_variable_else_the_passwd_home_else_a_fault() {
+    let env = |home: &'static str| move |n: &str| (n == "HOME").then(|| OsString::from(home));
+    let passwd = Some(PathBuf::from("/home/pw"));
+    let of = |home: &'static str, pw: Option<PathBuf>| step_home(&env(home), pw);
+    assert_eq!(
+        of("/home/step", passwd.clone()).unwrap(),
+        Path::new("/home/step")
+    );
+    // not passed to git (empty or relative): git falls back to the passwd home
+    for odd in ["", "rel/home"] {
+        assert_eq!(
+            of(odd, passwd.clone()).unwrap(),
+            Path::new("/home/pw"),
+            "{odd}"
+        );
+    }
+    let none = step_home(&|_: &str| None, passwd);
+    assert_eq!(none.unwrap(), Path::new("/home/pw"));
+    let nowhere = step_home(&|_: &str| None, None);
+    assert!(matches!(nowhere, Err(NetFault::Env(name)) if name == "HOME"));
+    let notice = NetFault::Env("HOME".to_owned()).notice(
+        &check_url("https://example.com/o/r.git").unwrap(),
+        RemoteOp::Fetch,
+        "main",
+        Duration::from_secs(1),
+    );
+    assert!(!notice.is_empty());
+}
+
+#[test]
+fn an_empty_or_relative_xdg_config_home_is_unset() {
+    let xdg = |value: &'static str| {
+        step_xdg(&move |n: &str| (n == "XDG_CONFIG_HOME").then(|| OsString::from(value)))
+    };
+    assert_eq!(xdg("/x/cfg"), Some(PathBuf::from("/x/cfg")));
+    assert_eq!(xdg(""), None);
+    assert_eq!(xdg("rel"), None);
+    assert_eq!(step_xdg(&|_: &str| None), None);
+}
+
+#[tokio::test]
+async fn origins_ok_judges_a_tilde_include_against_the_step_home() {
+    let fx = fx();
+    let (ctx, s) = (fx.ctx(), fx.store());
+    let home = fx.sb.home();
+    std::fs::write(home.join("inc.cfg"), "").unwrap();
+    std::fs::write(home.join(".gitconfig"), "[include]\n\tpath = ~/inc.cfg\n").unwrap();
+    let r = origins_ok(&ctx, &fx.read(), &s).await;
+    assert!(r.is_ok(), "{r:?}");
+    // The include a worker plants: the same `~/` path, with the step home
+    // inside a place it writes, is refused (the global file is in it too).
+    let planted = fx.work.join("later.cfg");
+    std::fs::write(
+        home.join(".gitconfig"),
+        format!("[include]\n\tpath = {}\n", planted.display()),
+    )
+    .unwrap();
+    let r = origins_ok(&ctx, &fx.read(), &s).await;
+    assert!(
+        matches!(r, Err(NetFault::Origin(OriginError::Writable))),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_xdg_config_home_does_not_refuse_the_step() {
+    let fx = fx();
+    let (ctx, s) = (fx.ctx(), fx.store());
+    let base = fx.read();
+    let empty = move |n: &str| {
+        if n == "XDG_CONFIG_HOME" {
+            Some(OsString::new())
+        } else {
+            base(n)
+        }
+    };
+    let r = origins_ok(&ctx, &empty, &s).await;
+    assert!(r.is_ok(), "{r:?}");
 }
