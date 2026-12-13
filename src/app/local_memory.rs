@@ -97,6 +97,7 @@ fn write_failure(failure: &Failure) -> &'static str {
         Failure::ReadOnly(_) => note_tool::READ_ONLY,
         Failure::Io(_) => note_tool::WRITE_FAILED,
         Failure::Unavailable(_) => note_tool::UNAVAILABLE,
+        Failure::AfterExclude(_, cause) => write_failure(cause),
     }
 }
 

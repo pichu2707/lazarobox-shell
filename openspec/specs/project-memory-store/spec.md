@@ -46,31 +46,56 @@ Each note MUST carry an `area` and a `kind` from the closed list above; other ki
 - WHEN the store is read again
 - THEN the previous notes are intact and no truncated note is read as valid
 
-### Requirement: Gitignore handling [S1]
-Before lazarobox creates `.lzr/` in a git repo, it MUST append the entry `.lzr/` to the repo's local `info/exclude` (in the common git folder, so worktrees share it) and MUST NOT edit any tracked file; it shows the visible line `added .lzr/ to .git/info/exclude (remove the entry to share memory through git)`. The edit MUST be append-only and idempotent: no edit when `.lzr` or `.lzr/` is already ignored by an existing line (`.gitignore` included, which is never removed from), no duplicate entry, and no rewrite of other lines. The exclude MUST be touched only when lazarobox creates `.lzr/`. If the edit fails, the visible line is `could not update .git/info/exclude: <reason>; .lzr/ may show as untracked`, and the note is still saved. Outside a git repo the entry goes to the folder's `.gitignore` as before, with `added .lzr/ to .gitignore (remove the entry to share memory through git)`.
+### Requirement: Local exclude handling [S1]
+Before lazarobox creates `.lzr/`, it MUST append the entry `.lzr/` to the repo's local `info/exclude` (in the common git folder, so worktrees share it) and MUST NOT edit any tracked file, the root `.gitignore` included. It shows the visible line `added .lzr/ to .git/info/exclude (remove the entry to share memory through git)`. The entry MUST be written before `.lzr/` exists, so there is no moment with an untracked `.lzr/`. The edit MUST be append-only and idempotent: no edit when `.lzr` or `.lzr/` is already ignored by an existing line of `.gitignore` or `info/exclude` (those lines are never removed), no duplicate entry, and no rewrite of other lines. The exclude MUST be touched only when lazarobox creates `.lzr/`. `.git`, `.git/info` and `info/exclude` MUST each be checked and never followed through a link. A `.git` file is believed only when it names a folder inside a real `.git/modules/` or `.git/worktrees/`; a separate git folder or a nested submodule is refused, not guessed. If the edit fails or is refused, the visible line is `could not update .git/info/exclude: <reason>; .lzr/ may show as untracked; add .lzr/ to .gitignore or .git/info/exclude yourself`, and the note is still saved. If the save fails after the exclude was changed or refused, the same line is still shown, before the failure line.
 
 #### Scenario: Entry added
-- GIVEN a repo whose `.gitignore` has `target/` and a trailing newline
+- GIVEN a repo with a tracked `.gitignore` and a clean tree
 - WHEN `.lzr/` is created
-- THEN the file ends with `target/\n.lzr/\n` and the visible line above is shown
+- THEN `.git/info/exclude` ends with `.lzr/\n`, `git status --porcelain` is empty, the tracked `.gitignore` is unchanged and the visible line above is shown
+
+#### Scenario: Written before the folder exists
+- GIVEN a repo where `.lzr/` cannot be created
+- WHEN a note is saved
+- THEN the exclude holds the entry, `.lzr/` does not exist, and the visible lines are the exclude line and `memory not saved: <path> is read-only`
 
 #### Scenario: No trailing newline
-- GIVEN a `.gitignore` whose last line is `target/` with no newline
+- GIVEN an `info/exclude` whose last line has no newline
 - WHEN `.lzr/` is created
-- THEN a newline is added before `.lzr/`, and every other byte is unchanged
+- THEN a newline (of the file's own kind, `\n` or `\r\n`) is added before `.lzr/`, and every other byte is unchanged
 
 #### Scenario: Already ignored
-- GIVEN a `.gitignore` containing `.lzr` (or `.lzr/`)
+- GIVEN a `.gitignore` or `info/exclude` containing `.lzr` (or `.lzr/`)
 - WHEN `.lzr/` is created
-- THEN the file is unchanged and no duplicate is added
+- THEN no file is changed and no duplicate is added
 
-#### Scenario: No `.gitignore`
-- GIVEN a repo with no `.gitignore`
+#### Scenario: No `info` folder or exclude file
+- GIVEN a repo whose `.git/info` does not exist
 - WHEN `.lzr/` is created
-- THEN a `.gitignore` containing only `.lzr/` is created and the visible line is shown
+- THEN `.git/info/exclude` is created holding only `.lzr/`
+
+#### Scenario: Linked worktree
+- GIVEN a checkout whose `.git` file names a folder under `<common>/.git/worktrees/` with a valid `commondir`
+- WHEN `.lzr/` is created
+- THEN the entry goes to `<common>/info/exclude`
+
+#### Scenario: Untrusted `.git` refused
+- GIVEN a `.git` file that names a folder outside `.git/modules/` and `.git/worktrees/` (a separate git folder), a nested submodule, or a `commondir` that leaves the git folder
+- WHEN `.lzr/` is created
+- THEN no exclude is written, the visible line is the refusal line above naming that the `.git` entry cannot be trusted, and the note is still saved
+
+#### Scenario: Links refused
+- GIVEN `.git`, `.git/info` or `info/exclude` is a symbolic link (also a dangling one)
+- WHEN `.lzr/` is created
+- THEN nothing is written through the link and the refusal line is shown
+
+#### Scenario: Exclude cannot be written
+- GIVEN an `info/exclude` that is read-only, a FIFO or larger than 1 MiB
+- WHEN `.lzr/` is created
+- THEN the file is unchanged and the visible line is `could not update .git/info/exclude: <reason>; ...`
 
 #### Scenario: Sharing by removing the entry
-- GIVEN the user removed `.lzr/` from `.gitignore` and `.lzr/` already exists
+- GIVEN the user removed `.lzr/` from `info/exclude` and `.lzr/` already exists
 - WHEN another note is saved
 - THEN the entry is not added again and no line is shown
 

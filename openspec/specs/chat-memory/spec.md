@@ -535,7 +535,7 @@ The chat MUST accept `/memory why` (see memory-retrieval) in S1, and `/memory` (
 - THEN the notice above is shown and `.lzr/` is untouched
 
 ### Requirement: Every memory outcome is visible [S1]
-No memory outcome MAY fail or be ignored silently. Each of save, skip, refusal, `.gitignore` edit, redaction, foreign notes ignored, unreadable notes skipped, read-only repo, no git repo, summary failure and engram unavailable (only when engram memory is enabled) MUST produce a visible, display-only line (see project-memory-store for the strings). Missing or disabled engram MUST produce no line. These lines are `Entry::System`: never sent to the model, never stored as notes.
+No memory outcome MAY fail or be ignored silently. Each of save, skip, refusal, `.git/info/exclude` edit, redaction, foreign notes ignored, unreadable notes skipped, read-only repo, no git repo, summary failure and engram unavailable (only when engram memory is enabled) MUST produce a visible, display-only line (see project-memory-store for the strings). Missing or disabled engram MUST produce no line. These lines are `Entry::System`: never sent to the model, never stored as notes.
 
 #### Scenario: One line per outcome [auto]
 - GIVEN a run that hits read-only, redaction, 2 foreign notes and 1 unreadable note

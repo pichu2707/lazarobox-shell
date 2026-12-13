@@ -26,7 +26,7 @@ baseline.
 
 ### Fixed
 
-- **Project memory no longer dirties the repo (#1059).** The first save kept `.lzr/` out of git by editing the tracked `.gitignore`, so `git_pull` refused a repo you never changed (the untracked `.lzr/` did the same before the edit). The entry now goes to the repository's local `.git/info/exclude` (through the common git folder, so worktrees work), written before `.lzr/` is created, and the notice says `added .lzr/ to .git/info/exclude`; if it cannot be written the chat says so. A repo that already lists `.lzr/` in its `.gitignore` is left as it is, and a folder that is not a git repo keeps the `.gitignore` entry.
+- **Project memory no longer dirties the repo (#1059).** The first save kept `.lzr/` out of git by editing the tracked `.gitignore`, so `git_pull` refused a repo you never changed (the untracked `.lzr/` did the same before the edit). The entry now goes to the repository's local `.git/info/exclude` (through the common git folder, so worktrees work), written before `.lzr/` is created, and the notice says `added .lzr/ to .git/info/exclude`; if it cannot be written the chat says so. A repo that already lists `.lzr/` in its `.gitignore` is left as it is. `.git`, `.git/info` and `info/exclude` are never followed through a link; a separate git folder or nested submodule is refused with a notice that says to add the entry yourself, and the exclude line still shows when the save fails afterwards.
 - **A menu value being edited no longer overflows its row when it has wide characters (#1039).** The tail of an edited value was cut by characters, not by cells, so CJK text or emoji could run past the row. It is now cut to the cells the row has.
 
 ## [1.60.0] - 2026-12-12

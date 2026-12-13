@@ -520,39 +520,47 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
     let created = !lzr.exists();
     // Before the folder exists: no untracked `.lzr/` window.
     let ignored = created.then(|| gitignore::ensure(&root.store));
-    let notes = lzr.join(NOTES_DIR);
-    fs::create_dir_all(&notes)
-        .map_err(|e| failure(&e, if created { &root.store } else { &lzr }))?;
-    let (machine, notice) = machine_id(data).map_err(|e| failure(&e, data))?;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let (cut, shown) = (new.cut, new.origin != Origin::Summary);
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let id = ledger::note_id(&machine, nanos, counter, &new.text);
-    let old = new
-        .topic
-        .as_deref()
-        .and_then(|topic| note_of_topic(&notes, &existing, topic));
-    let mut note = LocalNote::from_new(new, id, machine, (nanos / 1_000_000_000) as i64);
-    if let Some(old) = old {
-        // The same topic is the same note: it keeps its file, its birth and
-        // its pin, and its text is replaced.
-        (note.id, note.created, note.pinned) = (old.id, old.created, old.pinned);
-    }
-    let id = note.id.clone();
-    let mut mine = Ledger::default();
-    mine.record(&note);
-    let merged = mine.merged(existing);
-    write_atomic(&ledger_file, merged.to_json().as_bytes(), 0o600)
-        .map_err(|e| failure(&e, data))?;
-    write_atomic(
-        &notes.join(format!("{id}.json")),
-        note.to_json().as_bytes(),
-        0o644,
-    )
-    .map_err(|e| failure(&e, &lzr))?;
-    Ok((id, cut, ignored, notice, shown.then_some(note)))
+    let line = ignored.as_ref().and_then(GitignoreOutcome::line);
+    let rest = || -> Result<Saved, Failure> {
+        let notes = lzr.join(NOTES_DIR);
+        fs::create_dir_all(&notes)
+            .map_err(|e| failure(&e, if created { &root.store } else { &lzr }))?;
+        let (machine, notice) = machine_id(data).map_err(|e| failure(&e, data))?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let (cut, shown) = (new.cut, new.origin != Origin::Summary);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = ledger::note_id(&machine, nanos, counter, &new.text);
+        let old = new
+            .topic
+            .as_deref()
+            .and_then(|topic| note_of_topic(&notes, &existing, topic));
+        let mut note = LocalNote::from_new(new, id, machine, (nanos / 1_000_000_000) as i64);
+        if let Some(old) = old {
+            // The same topic is the same note: it keeps its file, its birth and
+            // its pin, and its text is replaced.
+            (note.id, note.created, note.pinned) = (old.id, old.created, old.pinned);
+        }
+        let id = note.id.clone();
+        let mut mine = Ledger::default();
+        mine.record(&note);
+        let merged = mine.merged(existing);
+        write_atomic(&ledger_file, merged.to_json().as_bytes(), 0o600)
+            .map_err(|e| failure(&e, data))?;
+        write_atomic(
+            &notes.join(format!("{id}.json")),
+            note.to_json().as_bytes(),
+            0o644,
+        )
+        .map_err(|e| failure(&e, &lzr))?;
+        Ok((id, cut, ignored, notice, shown.then_some(note)))
+    };
+    // The exclude is already changed: a failure after that still says so.
+    rest().map_err(|failure| match line {
+        Some(line) => Failure::AfterExclude(line, Box::new(failure)),
+        None => failure,
+    })
 }
 
 /// Runs a pin, unpin or delete to its reply.
@@ -1453,6 +1461,14 @@ mod tests {
         assert!(notes.iter().all(|n| n.machine == id.trim()));
     }
 
+    /// The failure under the exclude line a failed save carries.
+    fn bare(failure: Failure) -> Failure {
+        match failure {
+            Failure::AfterExclude(_, cause) => *cause,
+            other => other,
+        }
+    }
+
     fn exclude_of(rig: &Rig) -> String {
         fs::read_to_string(rig.repo.join(".git/info/exclude")).unwrap_or_default()
     }
@@ -1474,32 +1490,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_is_not_a_repo_still_gets_the_gitignore_entry() {
-        let rig = Rig::new();
-        fs::remove_dir(rig.repo.join(".git")).unwrap();
-        let root = rig.root();
-        // No `.git`: the store root is the folder itself.
-        let note = NewNote::new("decision", ".", "a", Origin::User).unwrap();
-        let reply = handle(
-            Some(&rig.data),
-            None,
-            LocalCmd::Save {
-                pane: PANE,
-                root,
-                note,
-            },
-        );
-        let LocalReply::Saved { gitignore, .. } = reply else {
-            panic!("not saved");
-        };
-        assert_eq!(gitignore, Some(GitignoreOutcome::Created));
-        assert_eq!(
-            fs::read_to_string(rig.repo.join(".gitignore")).unwrap(),
-            ".lzr/\n"
-        );
-    }
-
-    #[test]
     fn a_read_only_exclude_still_saves_the_note_and_says_so() {
         if is_root() {
             return;
@@ -1517,6 +1507,34 @@ mod tests {
             Some(GitignoreOutcome::ExcludeFailed(_))
         ));
         assert_eq!(rig.counts(), (1, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_failed_save_still_tells_that_the_exclude_was_changed() {
+        if is_root() {
+            return;
+        }
+        let rig = Rig::new();
+        fs::create_dir_all(rig.repo.join(".git/info")).unwrap();
+        // `.lzr/` cannot be made, but the git folder can still be written.
+        fs::set_permissions(&rig.repo, fs::Permissions::from_mode(0o555)).unwrap();
+        let reply = rig.save("a");
+        fs::set_permissions(&rig.repo, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(reply, LocalReply::Failed { .. }), "{reply:?}");
+        assert!(!rig.repo.join(".lzr").exists());
+        // The entry is written before `.lzr/` exists.
+        assert_eq!(exclude_of(&rig), ".lzr/\n");
+        let lines = reply.lines();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("added .lzr/ to .git/info/exclude")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("is read-only")),
+            "{lines:?}"
+        );
     }
 
     /// Runs the system git in `dir` with no user or system config. `None` when
@@ -1588,7 +1606,7 @@ mod tests {
             panic!("{reply:?}");
         };
         assert_eq!(
-            failure,
+            bare(failure),
             Failure::ReadOnly(rig.repo.to_string_lossy().into_owned())
         );
         assert!(!rig.repo.join(".lzr").exists() && !rig.repo.join(".gitignore").exists());
@@ -1892,7 +1910,7 @@ mod tests {
         let LocalReply::Failed { failure, .. } = rig.save("one") else {
             panic!("saved without a machine id");
         };
-        assert!(matches!(failure, Failure::Io(why) if why.contains("machine id")));
+        assert!(matches!(bare(failure), Failure::Io(why) if why.contains("machine id")));
     }
 
     #[test]
