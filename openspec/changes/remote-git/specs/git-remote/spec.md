@@ -6,7 +6,7 @@ Let a model or worker reach `origin` with the user's own credentials (`git_fetch
 
 Slice tags: S1a = pure policy, S1b = unjailed runner and scratch repo, S2 = `git_fetch`, S3 = `git_pull`, S4 = `git_push`, S5 = worker plumbing. Test tags: [auto, unit] = `cargo test`, pure functions; [auto, integration] = `cargo test` with tempdir bare repos, no network; [manual] = real machine with a private `origin`. No automated test uses the network. Tokens in tests are obvious filler (`AAAA...ZZZZ`).
 
-Terms: "scratch repo" = a bare repository made fresh by lazarobox in its own temporary folder (clean config, no hooks, read-only alternates to the real objects). "Network step" = the only git call that runs outside the jail. "Jailed step" = any git call that touches the user's repository.
+Terms: "store" (formerly "scratch repo") = a persistent bare repository per real repo and origin URL. Lazarobox writes its config, HEAD and refs, and only lazarobox and its own unjailed git write it. It has a clean config, no hooks and NO alternates (amended by design section 11). "Worker-writable place" = any path a jail grant lets a worker write. "Network step" = the only git call that runs outside the jail. "Jailed step" = any git call that touches the user's repository.
 
 ## Requirements
 
@@ -69,18 +69,82 @@ Only the remote named `origin` MUST be used. Its URL MUST be read from the repos
 - WHEN `git_fetch` is called
 - THEN the first returns a notice that no `origin` exists, the second uses only `origin`
 
-### Requirement: Scratch repo is the only unjailed surface
-The network step MUST run only against a scratch repo made fresh by lazarobox for that call. It MUST NOT open, read or write the user's repository, its config, its hooks or its working tree. The user's repo MUST be changed only by jailed git steps. Objects of the real repo MAY be visible to the scratch repo only through read-only alternates.
+### Requirement: The store is the only unjailed surface
+Every unjailed git call MUST run only in the store. It MUST NOT open, read or write any path in a worker-writable place: the user's repository, its object store, config, hooks and working tree included. The store MUST NOT have an `objects/info/alternates` file, and lazarobox MUST refuse a store that has one. The user's repo MUST be changed only by jailed git steps. Objects MUST reach the store only from the vetted remote or from a jailed export that passed the verification below.
 
-#### Scenario: Real repo untouched by the network step [S1b, auto, integration]
+#### Scenario: Real repo untouched by the network step [S1b, amended S1f, auto, integration]
 - GIVEN a repo with a snapshot of `.git` file hashes before the network step
 - WHEN the network step runs against a tempdir bare `origin`
-- THEN no file under the real `.git` changed during that step, and its cwd and every path argument are inside the scratch repo
+- THEN no file under the real `.git` changed during that step, and its cwd and every path argument are inside the store
 
-#### Scenario: Scratch is fresh and clean [S1b, auto, integration]
-- GIVEN two consecutive calls
-- WHEN each creates its scratch repo
-- THEN the paths differ, each holds an empty hooks dir and a config with only the forced keys, and it is removed after the call
+#### Scenario: Real object store planted during the network step has no effect [S1g, auto, integration]
+- GIVEN a fake ssh that, once the connection starts, plants in the real repo an `objects/info/alternates` file pointing at a second repo holding a secret blob, a FIFO in an objects fanout dir, and a link in `objects/pack`
+- WHEN `git_fetch` and then `git_push` run to a tempdir bare `origin`
+- THEN both finish (no hang past the step timeout), the remote holds exactly the closure of the pinned sha, and the secret blob is absent from the remote
+
+#### Scenario: No alternates in the store [S1f, auto, integration]
+- GIVEN a store into which a test wrote `objects/info/alternates`
+- WHEN the next remote operation opens it
+- THEN it is refused with a notice and no network step runs
+
+#### Scenario: Store config is lazarobox's [S1f, auto, integration]
+- GIVEN two consecutive operations on the same repo
+- WHEN each opens the store
+- THEN the path is the same, `hooks/` is empty, and `config` holds only the forced keys and the current URL. A key written into it between the two operations is gone
+
+### Requirement: Store location and ownership
+The store MUST live under `$XDG_STATE_HOME/lazarobox/remote-git/` (default `~/.local/state/...`), keyed per canonical common dir and fetch URL. Its parent MUST be a real directory owned by the user with no group or other access. It MUST be outside every worker-writable place, and no jail grant MUST include it (the jailed import gets it read-only). An operation MUST hold an exclusive lock on its store. Stores unused for 30 days and not locked MUST be removed by the sweep.
+
+#### Scenario: No jail grant reaches the store [S1f, auto, unit]
+- GIVEN every jail spec lazarobox builds (chat, worker, toolchain, git)
+- WHEN their grants are listed
+- THEN none is writable at or under the store root, and the jailed import lists it only as read-only
+
+#### Scenario: Bad parent refused [S1f, auto, integration]
+- GIVEN a store parent that is a link, owned by another user, or has mode `0755`
+- WHEN a remote operation opens the store
+- THEN it is refused with a notice and nothing runs
+
+#### Scenario: Busy store [S1f, auto, integration]
+- GIVEN a store locked by another process
+- WHEN a remote operation opens it
+- THEN it ends with a "remote git is busy for this repo" notice, never silently
+
+### Requirement: Fetch negotiates against the store
+A fetch MUST negotiate using the store's own refs (`refs/lbx/tip/<b>`). Lazarobox MUST write these refs only after a vetted fetch or a successful push. The first fetch for a repo and URL MAY download the branch history once, and lazarobox MUST show a one-time notice naming the store path. Later fetches MUST download only objects the store lacks.
+
+#### Scenario: Second fetch is incremental [S1f, auto, integration]
+- GIVEN a store filled by a first fetch, and one new commit on `origin`
+- WHEN `git_fetch` runs again
+- THEN the remote is asked only for that commit's new objects (the pack received holds no object that was in the store)
+
+#### Scenario: First use notice [S2, auto, integration]
+- GIVEN a repo with no store yet
+- WHEN `git_fetch` runs
+- THEN the result carries a one-time notice naming the store path, and a second fetch does not repeat it
+
+### Requirement: Push sends a verified jailed export
+A push MUST build its objects in the jail (`pack-objects --revs --stdout` of the pinned sha, minus the store tips). It MUST carry them to the store only through a pipe, into a file lazarobox creates (exclusive create, no link following, `0600`), with a size cap. Before the push, the unjailed side MUST check the file with `index-pack --strict`. The pinned sha MUST be a commit in the store, and its closure above the store tips MUST be complete. The push argv MUST use the pinned sha, never a value read from the export. Any failure MUST end with a notice, remove the file and send nothing.
+
+#### Scenario: Export over the cap [S1g, auto, integration]
+- GIVEN a jailed export that writes more than the cap
+- WHEN the push runs
+- THEN the export is killed, the file is removed, the notice says the export was too big, and nothing is pushed
+
+#### Scenario: Corrupt or incomplete export [S1g, auto, integration]
+- GIVEN an export replaced (by a fake jail) with a pack holding a corrupt object, and then with one missing the parent of the pinned commit
+- WHEN the push runs
+- THEN each is refused before any network step, the notice says the export failed verification, and the remote is unchanged
+
+#### Scenario: Export of another commit [S1g, auto, integration]
+- GIVEN a fake jail that exports a valid pack of a different commit
+- WHEN the push of the pinned sha runs
+- THEN it is refused (the pinned sha is not in the store) and the remote is unchanged
+
+#### Scenario: Push sends only the new objects [S1g, auto, integration]
+- GIVEN a remote branch at R in the store, and two local commits on top
+- WHEN `git_push` runs
+- THEN the export holds only the objects of those two commits, and the remote receives no object reachable from R
 
 ### Requirement: Hardened network environment
 Every unjailed call MUST run with a rebuilt environment: scrubbed `PATH`, `HOME`, `XDG_CONFIG_HOME`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR` and proxy variables only from an allowlist; every inherited `GIT_*` variable dropped; `GIT_TERMINAL_PROMPT=0`; an empty `GIT_ASKPASS`; `GIT_SSH_COMMAND` set to `ssh -o BatchMode=yes`; null stdin; a new session; a timeout. It MUST force `core.hooksPath=/dev/null`, `protocol.allow=never` with `https` and `ssh` set to `always`, `transfer.fsckObjects=true`, `gc.auto=0` and `maintenance.auto=false`. The root-owned system gitconfig applies; the user's global `pre-push` hooks and `includeIf` sections do not.
@@ -99,6 +163,40 @@ Every unjailed call MUST run with a rebuilt environment: scrubbed `PATH`, `HOME`
 - GIVEN a remote that would ask for a password, and a stub that sleeps past the timeout
 - WHEN the network step runs
 - THEN no prompt is shown, stdin is null, and the call ends at the timeout with a notice
+
+### Requirement: Config, proxy and resolver checks fail closed
+- ssh `Include` handling MUST refuse any of these: going past the file or depth cap, an unreadable or non-UTF-8 file, a glob it cannot expand, or a token it cannot expand. Relative includes MUST resolve against `~/.ssh` (user file) or `/etc/ssh` (system file), with `~` taken from the password database.
+- A relative git `include.path` MUST resolve against the directory of the including file before it is judged.
+- With `-F`, `/etc/ssh/ssh_config` MUST NOT be vetted as read. The `-F /dev/null` notice MUST say that the user's ssh Host blocks are not used.
+- An https step MUST refuse `remote.lbx.proxy`. It MUST pass empty `http.proxy` and `http.<url>.proxy`, and a scoped `http.<url>.curloptResolve`.
+- Lookups MUST have their own time budget, shorter than the network timeout, and a cap on lookups in flight.
+- Lookup-timeout and unreachable notices MUST name their host.
+- `EAFNOSUPPORT` in the own-address check MUST mean "not own".
+
+#### Scenario: Include failures refused [S1h, auto, unit]
+- GIVEN user ssh configs with an unreadable include, a non-UTF-8 include, `Include conf.d/*` where `conf.d` cannot be read, an include chain past the depth cap, and `Include ~/x` where `$HOME` differs from the passwd home
+- WHEN the files ssh reads are listed
+- THEN the first four are refused, and the last resolves under the passwd home
+
+#### Scenario: Relative git include [S1h, auto, unit]
+- GIVEN `~/.gitconfig` with `[include] path = extra.inc`
+- WHEN the origins are checked
+- THEN `~/extra.inc` is judged (accepted outside writable places, refused inside), not refused as relative
+
+#### Scenario: Proxy set after vetting [S1h, auto, integration]
+- GIVEN a global `remote.lbx.proxy`, and in another run a global `http.<url>.proxy` added between vet and the step
+- WHEN the https step runs
+- THEN the first is refused at vet, and the second has no effect because the step argv clears it
+
+#### Scenario: Slow resolver [S1h, auto, unit]
+- GIVEN a fake resolver that blocks, and five concurrent lookups
+- WHEN they run
+- THEN each ends within the lookup budget with a notice naming its host, and no more than the cap run at once
+
+#### Scenario: IPv6 disabled [S1h, auto, unit]
+- GIVEN an own-address check whose v6 socket fails with `EAFNOSUPPORT`, and another failing with `EMFILE`
+- WHEN a pinned v6 address is checked
+- THEN the first is "not own", and the second fails closed
 
 ### Requirement: No token pass-through
 `GH_TOKEN` and `GITHUB_TOKEN` MUST NOT be passed to the network step. Credentials MUST come only from the user's credential helper (read from the real global config) or the ssh-agent.
@@ -145,7 +243,7 @@ The URL and, for push, the sha MUST be pinned from the answered ask. If the orig
 - THEN the push is refused, and the remote ref is unchanged
 
 ### Requirement: git_fetch
-`git_fetch` MUST fetch the current branch from the pinned `origin` URL into the scratch repo in the network step, then fetch from the scratch repo into the real repo in a jailed step (`protocol.file` allowed for that call only, scratch read-only), updating `refs/remotes/origin/<branch>`. It MUST NOT fetch tags, submodules or other branches, and MUST NOT change the working tree or the current branch.
+`git_fetch` MUST fetch the current branch from the pinned `origin` URL into the store in the network step, then fetch from the store into the real repo in a jailed step (`protocol.file` allowed for that call only, scratch read-only), updating `refs/remotes/origin/<branch>`. It MUST NOT fetch tags, submodules or other branches, and MUST NOT change the working tree or the current branch.
 
 #### Scenario: Remote ref updated [S2, auto, integration]
 - GIVEN a tempdir bare `origin` with a new commit on `main`

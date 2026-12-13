@@ -32,17 +32,23 @@ impl Resolver for SystemResolver {
             Ip::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
             Ip::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
         };
-        UdpSocket::bind((any, 0))
-            .and_then(|socket| {
-                socket.connect((ip, 9))?;
-                socket.local_addr()
-            })
-            .is_ok_and(|local| local.ip() == ip)
+        own_via(ip, UdpSocket::bind((any, 0)))
     }
 }
 
+/// [`Resolver::is_own`] on a socket that was bound already. A socket that
+/// cannot be made says nothing, so the address counts as own (fail closed);
+/// no route to it means it is not ours.
+fn own_via(ip: Ip, bound: io::Result<UdpSocket>) -> bool {
+    let Ok(socket) = bound else { return true };
+    socket
+        .connect((ip, 9))
+        .and_then(|()| socket.local_addr())
+        .is_ok_and(|local| local.ip() == ip)
+}
+
 fn v4_local(a: Ipv4Addr) -> bool {
-    let [first, second, ..] = a.octets();
+    let [first, second, third, _] = a.octets();
     a.is_unspecified()
         || a.is_loopback()
         || a.is_private()
@@ -51,6 +57,13 @@ fn v4_local(a: Ipv4Addr) -> bool {
         || a.is_multicast()
         || first == 0
         || (first == 100 && (64..128).contains(&second))
+        || (first == 192 && second == 0 && third == 0)
+        || (first == 198 && (18..20).contains(&second))
+        || first >= 240
+}
+
+fn v4_of(high: u16, low: u16) -> Ipv4Addr {
+    Ipv4Addr::new((high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8)
 }
 
 /// Whether `ip` is in a range that is not the public internet: loopback,
@@ -62,15 +75,25 @@ pub fn is_local(ip: Ip) -> bool {
         Ip::V4(a) => v4_local(a),
         Ip::V6(a) => {
             let s = a.segments();
-            let tail = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+            let tail = v4_of(s[6], s[7]);
             let embedded = (s[..5] == [0; 5] && matches!(s[5], 0 | 0xffff))
                 || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0; 4]);
+            // 6to4 holds the IPv4 in segments 1-2; Teredo, the server in 2-3
+            // and the client (inverted) in 6-7.
+            let six_to_four = s[0] == 0x2002 && v4_local(v4_of(s[1], s[2]));
+            let teredo = s[0] == 0x2001
+                && s[1] == 0
+                && (v4_local(v4_of(s[2], s[3])) || v4_local(v4_of(!s[6], !s[7])));
             a.is_unspecified()
                 || a.is_loopback()
                 || a.is_multicast()
                 || s[0] & 0xffc0 == 0xfe80
+                || s[0] & 0xffc0 == 0xfec0
                 || s[0] & 0xfe00 == 0xfc00
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
                 || (embedded && v4_local(tail))
+                || six_to_four
+                || teredo
         }
     }
 }
@@ -133,6 +156,42 @@ mod tests {
         ] {
             assert!(!is_local(ip(text)), "{text}");
         }
+    }
+
+    // Review round 2: more ranges that are not the public internet.
+    #[test]
+    fn reserved_and_embedded_ranges_are_local() {
+        for text in [
+            "192.0.0.8",
+            "198.18.0.1",
+            "198.19.255.255",
+            "240.0.0.1",
+            "250.1.2.3",
+            "fec0::1",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "2002:0a00:1::",
+            "2001::7f00:1:0:0",
+        ] {
+            assert!(is_local(ip(text)), "{text}");
+        }
+        for text in [
+            "198.20.0.1",
+            "239.0.0.1",
+            "2002:0808:0808::1",
+            "2001:db8::1",
+        ] {
+            assert_eq!(is_local(ip(text)), text == "239.0.0.1", "{text}");
+        }
+    }
+
+    // A socket that cannot be made says nothing: the address is refused.
+    #[test]
+    fn is_own_fails_closed_when_the_socket_cannot_be_made() {
+        let broken = Err(io::Error::other("no socket"));
+        assert!(own_via(ip("203.0.113.7"), broken));
+        let socket = UdpSocket::bind("127.0.0.1:0");
+        assert!(!own_via(ip("203.0.113.7"), socket));
     }
 
     #[test]
