@@ -375,7 +375,7 @@ Net effect: about 240 lines of race-narrowing code removed. The remaining checks
   - Platforms: Linux enforces `RLIMIT_DATA` (since 4.7). macOS does not, so the limit is only set on Linux and is not promised elsewhere. The data limit is not a defence on macOS; there remain the FSIZE cap, the input cap and the timeout.
 - **Store growth.**
   - At most `STORES_MAX` (16) stores under the parent. `open` evicts the oldest (`used`) stores that are not locked until the one being opened fits, never the one being opened; if every other one is in use it is `NetFault::StoresFull`, with a notice.
-  - A store holds at most `STORE_MAX` (4 GiB, `NetSetup.store_max`). `vet` measures the store tree (files, links not followed); past the cap it runs `repack -a -d -q` (unjailed, no network) and measures again; still over is `NetFault::StoreTooBig(path)` and the notice names the folder to remove. The worst case on disk is `STORES_MAX x STORE_MAX` = 64 GiB.
+  - A store holds at most `STORE_MAX` (1 GiB, `NetSetup.store_max`, never above `fsize`: a repack writes one pack and `RLIMIT_FSIZE` bounds it; `NetCtx::new` refuses a larger value, and a repack killed by SIGXFSZ is `StoreTooBig`, not "full disk"). `vet` measures the store tree (files, links not followed); past the cap it runs `repack -a -d -q` (unjailed, no network) and measures again; still over is `NetFault::StoreTooBig(path)` and the notice names the folder to remove. The worst case on disk is `STORES_MAX x STORE_MAX` = 16 GiB. The notice says the history itself is over the limit and that removing the folder only resets the copy.
 - **Audit.** `MAY_NET` is gone: `git/net.rs` (`write_all`, `remove_file`, `rename`; no `libc` name), `git/net/store.rs` (the store's writes, `flock`, `O_NOFOLLOW`) and `git/net/guard.rs` (no write; only `geteuid`, `getpwuid_r`, `passwd`, `ERANGE`, `uid_t`) each have their own list, with negative tests per file.
 - **Origin check.** `nearest_real` moved to `core/.../remote` and the guard re-exports it. `check_origins` and the `PATH` filter resolve with it and fail closed: a dangling link, a loop or a `..` is refused (`OriginError::Unresolved`; a `PATH` entry is dropped). A `~/` include with `..` is refused. `origins_ok` takes its home from the step's `HOME` (absolute values only, as `net_env` passes it), else the passwd home, else `NetFault::Env("HOME")`; an empty or relative `XDG_CONFIG_HOME` counts as unset.
 - **Install.** The pack and index moved by `install_export` are held by a drop guard from the first rename on, so a failed idx rename leaves no `pack-<hash>.pack`.
@@ -386,3 +386,8 @@ Net effect: about 240 lines of race-narrowing code removed. The remaining checks
 ### Deferred to S2 (the "S2 must" list is in tasks.md)
 
 Repack ordering, the dbus abstract address, distinct timeout and IO notices, `lacks_a_tip` matching the sha, argv growth for tips, per-repo lookup gates, the `HostKeyAlias` notice and the `NO_SSH_CONFIG` producer.
+
+### Round 5 notes
+
+- `Env(name)`, `Origin(why, path)`, `Config(path)` and `StoreTooBig(path, limit)` notices name the variable or path and the remedy (`env_notice`, `origin_notice`). `check_origins_at` returns the refused path; `check_origins` keeps its old shape.
+- A 4 GiB `STORE_MAX` (first S1i value) was wrong: it was above the 1 GiB `fsize`. It is 1 GiB now.

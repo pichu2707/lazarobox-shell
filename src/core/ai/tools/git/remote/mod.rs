@@ -1,6 +1,8 @@
 //! Remote git (#973), the pure policy: which URL, which words and which
 //! environment the one unjailed network step may use, and how its failures
-//! read. Nothing here spawns a process or reads a file.
+//! read. Nothing here spawns a process; the only reads of the file system are
+//! the checks that resolve a path (`nearest_real`, used by `check_origins` and
+//! the `PATH` filter), and they only look.
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -522,25 +524,39 @@ pub fn check_origins(
     writable: &[PathBuf],
     home: Option<&Path>,
 ) -> Result<(), OriginError> {
+    check_origins_at(raw, writable, home).map_err(|(why, _)| why)
+}
+
+/// [`check_origins`], with the path (or value) that was refused: empty when
+/// the listing itself is malformed.
+pub fn check_origins_at(
+    raw: &str,
+    writable: &[PathBuf],
+    home: Option<&Path>,
+) -> Result<(), (OriginError, PathBuf)> {
     let body = raw.strip_suffix('\0').filter(|b| !b.is_empty());
-    let parts: Vec<&str> = body.ok_or(OriginError::Malformed)?.split('\0').collect();
+    let malformed = || (OriginError::Malformed, PathBuf::new());
+    let parts: Vec<&str> = body.ok_or_else(malformed)?.split('\0').collect();
     if !parts.len().is_multiple_of(2) {
-        return Err(OriginError::Malformed);
+        return Err(malformed());
     }
     // The places themselves are ours: one that cannot be resolved is kept as
     // it is. A judged path that cannot be resolved is refused.
     let real = |p: &Path| nearest_real(p).unwrap_or_else(|_| p.to_path_buf());
     let places: Vec<PathBuf> = writable.iter().flat_map(|w| [w.clone(), real(w)]).collect();
-    let judge = |path: &Path| {
+    let judge = |path: &Path, shown: &str| {
+        let refuse = |why| Err((why, PathBuf::from(shown)));
         if !path.is_absolute() {
-            return Err(OriginError::Relative);
+            return refuse(OriginError::Relative);
         }
-        let resolved = nearest_real(path).map_err(|_| OriginError::Unresolved)?;
+        let Ok(resolved) = nearest_real(path) else {
+            return refuse(OriginError::Unresolved);
+        };
         let under = places
             .iter()
             .any(|w| path.starts_with(w) || resolved.starts_with(w));
         if under {
-            Err(OriginError::Writable)
+            refuse(OriginError::Writable)
         } else {
             Ok(())
         }
@@ -549,10 +565,10 @@ pub fn check_origins(
         let from = match pair[0].strip_prefix("file:") {
             Some(file) => Some(Path::new(file)),
             None if pair[0] == "command line:" => None,
-            None => return Err(OriginError::Source),
+            None => return Err((OriginError::Source, PathBuf::from(pair[0]))),
         };
         if let Some(file) = from {
-            judge(file)?;
+            judge(file, &file.display().to_string())?;
         }
         let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], ""));
         let key = key.to_ascii_lowercase();
@@ -577,7 +593,7 @@ pub fn check_origins(
                     .unwrap_or_default(),
                 None => PathBuf::from(value),
             };
-            judge(&path)?;
+            judge(&path, value)?;
         }
     }
     Ok(())

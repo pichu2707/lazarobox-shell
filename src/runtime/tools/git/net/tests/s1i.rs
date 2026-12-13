@@ -242,7 +242,7 @@ async fn origins_ok_judges_a_tilde_include_against_the_step_home() {
     .unwrap();
     let r = origins_ok(&ctx, &fx.read(), &s).await;
     assert!(
-        matches!(r, Err(NetFault::Origin(OriginError::Writable))),
+        matches!(r, Err(NetFault::Origin(OriginError::Writable, _))),
         "{r:?}"
     );
 }
@@ -500,7 +500,7 @@ async fn a_store_over_its_cap_is_packed_and_refused_only_if_still_over() {
     let mut tiny = net.clone();
     tiny.setup.store_max = 16;
     let r = vet(&tiny, &read, &s, RemoteOp::Fetch).await;
-    let Err(NetFault::StoreTooBig(path)) = &r else {
+    let Err(NetFault::StoreTooBig(path, _)) = &r else {
         panic!("{r:?}");
     };
     assert_eq!(path, s.path());
@@ -509,4 +509,128 @@ async fn a_store_over_its_cap_is_packed_and_refused_only_if_still_over() {
     assert!(notice.contains(&s.path().display().to_string()), "{notice}");
     // Under the cap: nothing to do, nothing runs.
     vet(&net, &read, &s, RemoteOp::Fetch).await.unwrap();
+}
+
+// --- round 5: notices that say what and how to fix it ---
+
+fn say(fault: &NetFault) -> String {
+    let url = check_url("https://example.com/o/r.git").unwrap();
+    fault.notice(&url, RemoteOp::Fetch, "main", Duration::from_secs(1))
+}
+
+#[test]
+fn env_notices_name_the_variable_and_the_remedy() {
+    let env = |name: &str| say(&NetFault::Env(name.to_owned()));
+    assert_eq!(
+        env("HOME"),
+        "HOME is not an absolute path and no passwd home was found: set HOME to an absolute path"
+    );
+    assert_eq!(
+        env("writable"),
+        "no place a worker can write was given to check against: this is a setup error of lazarobox, please report it"
+    );
+    assert_eq!(
+        env("fsize"),
+        "the file size limit of the network step is 0: set fsize above 0"
+    );
+    assert_eq!(
+        env("data_limit"),
+        "the memory limit of the network step is 0: set data_limit above 0"
+    );
+    assert_eq!(
+        env("store_max"),
+        "store_max must be above 0 and not above fsize (a repack cannot write a pack past fsize): set it in that range"
+    );
+    assert_eq!(
+        env("SSH_AUTH_SOCK"),
+        "SSH_AUTH_SOCK leads into a place a worker can write: set it to a private absolute path"
+    );
+}
+
+#[test]
+fn origin_notices_carry_the_path_and_say_how_to_fix_it() {
+    let origin = |why, path: &str| say(&NetFault::Origin(why, PathBuf::from(path)));
+    assert_eq!(
+        origin(OriginError::Unresolved, "/h/.gitconfig"),
+        "/h/.gitconfig cannot be resolved (dangling link, loop or ..): fix or remove it"
+    );
+    assert_eq!(
+        origin(OriginError::Relative, "inc/x.cfg"),
+        "inc/x.cfg is not an absolute path in your git config: write it as an absolute path"
+    );
+    assert_eq!(
+        origin(OriginError::Writable, "/w/evil.cfg"),
+        "/w/evil.cfg is in a place a worker can write: remote git refuses to read it"
+    );
+    assert_eq!(
+        origin(OriginError::Malformed, ""),
+        "the list of your git config files could not be read: remote git refuses it"
+    );
+    assert_eq!(
+        origin(OriginError::Source, "blob:abc"),
+        "blob:abc is a git config source other than a file: remote git refuses it"
+    );
+}
+
+#[tokio::test]
+async fn origins_ok_reports_the_offending_path() {
+    let fx = fx();
+    let (ctx, s) = (fx.ctx(), fx.store());
+    let home = fx.sb.home();
+    std::os::unix::fs::symlink(fx.work.join("later"), home.join(".gitconfig")).unwrap();
+    let r = origins_ok(&ctx, &fx.read(), &s).await;
+    let Err(fault) = r else { panic!("{r:?}") };
+    let text = say(&fault);
+    assert!(text.contains("gitconfig"), "{text}");
+}
+
+#[test]
+fn a_store_too_big_notice_says_the_history_is_over_the_limit_and_removing_only_resets() {
+    let path = PathBuf::from("/s/abc");
+    let gib = say(&NetFault::StoreTooBig(path.clone(), 1 << 30));
+    assert_eq!(
+        gib,
+        "the history of this repo is over the 1 GiB the local copy may hold, even packed: removing /s/abc only resets the copy and the next fetch will refuse again"
+    );
+    let mib = say(&NetFault::StoreTooBig(path, 5 << 20));
+    assert!(mib.contains("over the 5 MiB"), "{mib}");
+}
+
+// --- round 5: a repack is bounded by fsize ---
+
+#[test]
+fn store_max_above_fsize_is_refused_at_setup() {
+    let fx = fx();
+    let mut setup = fx.ctx().setup.clone();
+    setup.store_max = setup.fsize + 1;
+    let r = NetCtx::new(setup.clone());
+    assert!(
+        matches!(&r, Err(NetFault::Env(name)) if name == "store_max"),
+        "{r:?}"
+    );
+    setup.store_max = setup.fsize;
+    assert!(NetCtx::new(setup).is_ok(), "equal is fine");
+}
+
+#[tokio::test]
+async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_disk() {
+    let fx = fx();
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(&fx, &net, &s, "main").await;
+    let pack_dir = s.path().join("objects/pack");
+    for entry in std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .collect::<Vec<_>>()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let copy = format!("pack-ffff{}", &name["pack-".len() + 4..]);
+        std::fs::copy(entry.path(), pack_dir.join(copy)).unwrap();
+    }
+    // The cap is below what the repack writes, and the store is over its own.
+    let mut tight = net.clone();
+    tight.setup.fsize = 1024;
+    tight.setup.store_max = 2048;
+    let r = vet(&tight, &read, &s, RemoteOp::Fetch).await;
+    assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
 }

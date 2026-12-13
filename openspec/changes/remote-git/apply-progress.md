@@ -140,3 +140,13 @@ Gotchas:
 - The hash of the branch, not its hex: a 200-byte branch name (the cap) is a 400-character hex, past `NAME_MAX`.
 - Parallel tests that fork can hold a store lock for a moment (the flock lives in the open file): tests that take a lock wait for it (`hold_when_free`).
 - Production size: about 400 lines, the budget.
+
+### S1i round 5
+
+| Item | RED (runtime) | GREEN |
+|---|---|---|
+| Env and Origin notices | `env_notices_name_the_variable_and_the_remedy`, `origin_notices_carry_the_path_...`, `origins_ok_reports_the_offending_path` (generic texts) | `env_notice`, `origin_notice`, `Config(path)` text, `check_origins_at` |
+| fsize vs store_max | `store_max_above_fsize_is_refused_at_setup` (`Ok`), `a_repack_killed_by_the_file_size_limit_...` (`Failed(NoSpace)`) | `NetCtx::new` check, SIGXFSZ of the repack is `StoreTooBig`, `STORE_MAX` 1 GiB |
+| StoreTooBig text | `a_store_too_big_notice_says_the_history_is_over_the_limit_...` | limit carried, `human_bytes` |
+| Module doc | none (doc) | mod.rs lines 3-6 |
+| S2 must | none (docs) | tasks 3.23 to 3.26 |

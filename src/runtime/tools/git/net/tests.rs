@@ -139,7 +139,7 @@ impl Fx {
             timeout: Duration::from_secs(60),
             fsize: 64 * 1024 * 1024,
             data_limit: TEST_DATA_LIMIT,
-            store_max: STORE_MAX,
+            store_max: 32 * 1024 * 1024,
             writable: vec![self.work.clone()],
             resolver: Arc::new(Fake::public()),
         })
@@ -916,7 +916,7 @@ async fn origins_ok_refuses_a_global_config_a_worker_can_write() {
     .unwrap();
     let r = origins_ok(&fx.ctx(), &fx.read(), &s).await;
     assert!(
-        matches!(r, Err(NetFault::Origin(OriginError::Writable))),
+        matches!(r, Err(NetFault::Origin(OriginError::Writable, _))),
         "{r:?}"
     );
 }
@@ -993,7 +993,7 @@ async fn import_brings_the_fetched_commit_into_the_real_repo() {
         timeout: Duration::from_secs(60),
         fsize: 64 * 1024 * 1024,
         data_limit: TEST_DATA_LIMIT,
-        store_max: STORE_MAX,
+        store_max: 32 * 1024 * 1024,
         writable: vec![root.clone()],
         resolver: Arc::new(Fake::public()),
     })
