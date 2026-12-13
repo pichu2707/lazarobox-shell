@@ -1190,6 +1190,12 @@ fn git_config_files_are_the_three_places_and_the_xdg_one() {
 fn check_ssh_g_refuses_commands_and_providers() {
     let clean = "hostname real.example.net\nproxycommand none\nproxyjump none\npermitlocalcommand no\nknownhostscommand none\nsecuritykeyprovider internal\npkcs11provider none\n";
     assert!(check_ssh_g(clean).is_ok());
+    // The ssh of macOS reports its own library by default.
+    let apple = clean.replace(
+        "securitykeyprovider internal",
+        "securitykeyprovider /usr/lib/ssh-keychain.dylib",
+    );
+    assert!(check_ssh_g(&apple).is_ok());
     for bad in [
         "proxycommand nc -x proxy %h %p",
         "proxyjump jump.example.net",
@@ -1349,7 +1355,9 @@ async fn the_store_parent_is_outside_every_jail_grant_and_origins_ok_passes() {
     use crate::core::ai::toolchain::{Layout, Vars};
     use crate::core::ai::tools::allow::Program;
     use crate::runtime::tools::git::jail_spec;
-    let fx = fx();
+    // Under `$HOME`: the jail refuses a root in `/tmp`, where the runners put
+    // the plain sandbox.
+    let fx = fx_with(Sandbox::in_home());
     let root = std::fs::canonicalize(&fx.work).unwrap();
     let layout = Layout {
         tool: Program::Cargo,
@@ -2225,6 +2233,11 @@ fn packs(fx: &Fx, git_dir: &Path) -> Vec<(String, Vec<String>)> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "idx"))
+        // A temporary index of a process that is still writing is no pack yet.
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"pack-"))
+        })
         .collect();
     idx.sort();
     idx.iter()
@@ -2338,11 +2351,26 @@ async fn jailed_import_reads_store_ro_incremental() {
     let dir = crate::core::ai::tools::git::GitDir::new(gd.to_str().unwrap(), gd.to_str().unwrap())
         .unwrap();
     let import = |trace: &Path| {
-        let mut argv = vec!["-c".to_owned(), "fetch.unpackLimit=1".to_owned()];
+        // No auto maintenance: on the runners a detached `gc` repacked the
+        // work repo after the fetch, so its packs were not the fetch's.
+        let mut argv: Vec<String> = [
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         argv.extend(import_argv(&dir, s.safe(), "main").unwrap());
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-        fx.sb
-            .run(&fx.work, &args, &[("GIT_TRACE_PACKET", trace.to_str())])
+        let procs = fx.sb.path("procs.trace");
+        let env = [
+            ("GIT_TRACE_PACKET", trace.to_str()),
+            ("GIT_TRACE2", procs.to_str()),
+        ];
+        fx.sb.run(&fx.work, &args, &env)
     };
     let first_trace = fx.sb.path("first.trace");
     let out = import(&first_trace);
@@ -2383,7 +2411,11 @@ async fn jailed_import_reads_store_ro_incremental() {
         .flat_map(|(_, objects)| objects)
         .collect();
     assert!(new.contains(&&c2), "{new:?}");
-    assert!(new.iter().all(|o| !known.contains(o)), "re-sent: {new:?}");
+    let ran = std::fs::read_to_string(fx.sb.path("procs.trace")).unwrap_or_default();
+    assert!(
+        new.iter().all(|o| !known.contains(o)),
+        "re-sent: {new:?}\n{ran}"
+    );
 }
 
 // D18: the unjailed git never opens a path of the real repo. Its whole root has

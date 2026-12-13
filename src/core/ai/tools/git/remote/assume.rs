@@ -21,7 +21,10 @@ pub(crate) struct Sandbox {
 
 impl Sandbox {
     pub(crate) fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // The real path: on macOS `$TMPDIR` is under `/var`, a link to
+        // `/private/var`, and git and the stores name the real one.
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let dir = tempfile::tempdir_in(tmp).unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         Self { dir }
     }

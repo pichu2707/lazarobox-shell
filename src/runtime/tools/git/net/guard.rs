@@ -242,6 +242,11 @@ pub fn git_config_files(home: &Path, xdg: Option<&Path>, system: &Path) -> Vec<P
     ]
 }
 
+/// What the ssh that Apple ships reports for `SecurityKeyProvider` with no
+/// config at all. The library is in `/usr/lib`, in the signed system volume, so
+/// naming it is not naming a program of the user.
+const APPLE_KEY_PROVIDER: &str = "/usr/lib/ssh-keychain.dylib";
+
 /// Refuses what `ssh -G` says ssh would run: a proxy, a local command, a
 /// known-hosts program, a PKCS#11 or security-key provider library.
 pub fn check_ssh_g(text: &str) -> Result<(), NetFault> {
@@ -254,7 +259,7 @@ pub fn check_ssh_g(text: &str) -> Result<(), NetFault> {
             }
             "localcommand" => true,
             "permitlocalcommand" => value == "yes",
-            "securitykeyprovider" => !matches!(value, "internal" | "none"),
+            "securitykeyprovider" => !matches!(value, "internal" | "none" | APPLE_KEY_PROVIDER),
             _ => false,
         };
         if bad {

@@ -17,7 +17,8 @@ fn passwd_home_grows_its_buffer_on_erange_and_stops_at_the_cap() {
     assert_eq!(home_of(uid, 1, PW_MAX), Some(wide), "ERANGE retries");
     assert_eq!(home_of(uid, 1, 1), None, "a buffer that cannot grow fails");
     assert_eq!(passwd_home(), home_of(uid, PW_START, PW_MAX));
-    assert_eq!(home_of(libc::uid_t::MAX - 1, PW_START, PW_MAX), None);
+    // Not `uid_t::MAX - 1`: macOS names it `nobody`, with a home.
+    assert_eq!(home_of(libc::uid_t::MAX / 2 - 7, PW_START, PW_MAX), None);
 }
 
 // --- 12.2 ssh Include fails closed; 12.4 -F ---

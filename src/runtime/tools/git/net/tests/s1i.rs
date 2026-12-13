@@ -141,8 +141,19 @@ fn a_lock_on_a_folder_that_was_swept_is_retried_once_then_busy() {
     let r = store::lock_dir(&dir, swept);
     assert!(matches!(r, Err(NetFault::Busy)), "{r:?}");
     // No race: one try.
+    // A process forked by a parallel test may still share the lock of the
+    // earlier call for a moment (see [`hold_when_free`]): wait it out.
     let tries = std::cell::Cell::new(0);
-    store::lock_dir(&dir, |_| tries.set(tries.get() + 1)).unwrap();
+    for _ in 0..100 {
+        tries.set(0);
+        match store::lock_dir(&dir, |_| tries.set(tries.get() + 1)) {
+            Err(NetFault::Busy) => std::thread::sleep(Duration::from_millis(20)),
+            other => {
+                other.unwrap();
+                break;
+            }
+        }
+    }
     assert_eq!(tries.get(), 1);
 }
 
@@ -304,6 +315,7 @@ async fn an_export_past_the_input_cap_is_refused_by_index_pack_itself() {
     assert!(incoming_files(&s).is_empty());
 }
 
+#[cfg(target_os = "linux")]
 /// A pack with one commit that claims `claimed` bytes (the zlib stream behind
 /// it is tiny) and no valid checksum: what a worker that writes the export
 /// could make. git allocates the claimed size before it reads the data.
@@ -326,6 +338,7 @@ fn hostile_pack(claimed: u64) -> Vec<u8> {
     pack
 }
 
+#[cfg(target_os = "linux")]
 fn put_in_incoming(s: &NetStore, bytes: &[u8]) -> Incoming {
     use std::io::Write as _;
     let (incoming, mut file) = s.new_export().unwrap();

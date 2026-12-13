@@ -828,9 +828,16 @@ async fn net(text: &str) -> Done {
 
 #[tokio::test]
 async fn spawn_net_new_session_group_kill() {
-    let done =
-        net("echo $$; ps -o sid= -o pgid= -p $$; sleep 300 >/dev/null 2>&1 & echo $!; exit 0")
-            .await;
+    // The macOS ps has no `sid` keyword: there only the group is read (the
+    // session is covered by `a13_setsid_dev_tty_enxio`).
+    #[cfg(target_os = "linux")]
+    const IDS: &str = "-o sid= -o pgid=";
+    #[cfg(not(target_os = "linux"))]
+    const IDS: &str = "-o pgid=";
+    let done = net(&format!(
+        "echo $$; ps {IDS} -p $$; sleep 300 >/dev/null 2>&1 & echo $!; exit 0"
+    ))
+    .await;
     let text = done.capture.text();
     let mut lines = text.lines().map(str::trim);
     let (pid, ids, grandchild) = (
@@ -838,11 +845,12 @@ async fn spawn_net_new_session_group_kill() {
         lines.next().unwrap(),
         lines.next().unwrap(),
     );
-    assert_eq!(
-        ids.split_whitespace().collect::<Vec<_>>(),
-        [pid, pid],
-        "{text}"
-    );
+    let want = if cfg!(target_os = "linux") {
+        vec![pid, pid]
+    } else {
+        vec![pid]
+    };
+    assert_eq!(ids.split_whitespace().collect::<Vec<_>>(), want, "{text}");
     // SAFETY: getsid has no preconditions; 0 asks about this process.
     assert_ne!(pid, unsafe { libc::getsid(0) }.to_string());
     assert!(
@@ -865,8 +873,10 @@ async fn spawn_net_fsize_limit() {
     let mut run = script("dd if=/dev/zero of=big bs=1k count=4096 2>/dev/null; echo rc=$?");
     run.cwd = dir.path().canonicalize().unwrap();
     let done = spawn_net(run.clone(), 64 * 1024, None).await.unwrap();
-    // The shell reports a child that SIGXFSZ ended as 128 + 25.
-    assert_eq!(done.capture.text().trim(), "rc=153");
+    // The shell reports a child that SIGXFSZ ended as 128 + 25. The macOS sh
+    // also prints a "Filesize limit exceeded" job line before it.
+    let said = done.capture.text();
+    assert_eq!(said.trim().lines().last(), Some("rc=153"), "{said}");
     assert_eq!(
         std::fs::metadata(run.cwd.join("big")).unwrap().len(),
         64 * 1024
@@ -906,10 +916,12 @@ async fn spawn_net_null_stdin() {
 async fn a13_setsid_dev_tty_enxio() {
     let probe = "( : </dev/tty ) 2>&1 && echo opened";
     let done = net(probe).await;
+    // ENXIO reads "No such device or address" in glibc and "Device not
+    // configured" in the macOS libc.
+    let said = done.capture.text();
     assert!(
-        done.capture.text().contains("No such device or address"),
-        "{}",
-        done.capture.text()
+        said.contains("No such device or address") || said.contains("Device not configured"),
+        "{said}"
     );
     // The control: where this test has a terminal, a plain run does open it.
     if std::fs::File::open("/dev/tty").is_ok() {
