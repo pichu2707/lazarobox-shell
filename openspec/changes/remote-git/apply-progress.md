@@ -210,3 +210,14 @@ TDD: each item has a test that failed at runtime first (a stub or the old code),
 Measurements (3.23, 3.24; git 2.47.3, 241 MiB repo of ten 24 MiB blob versions, one thread count per row): `repack -adf` peak 539 MiB default; 333 MiB with `pack.windowMemory=256m pack.threads=1` (pack 25 MiB, as before); 29 MiB with `core.bigFileThreshold=16m` but a 241 MiB pack (no deltas), so it is not set. `index-pack --strict` of the 25 MiB pack: 124 MiB default, 52 MiB with one thread and a 32 MiB delta base cache; `bigFileThreshold` did not change it.
 
 Learned: 3.18 as written (stdin) needs stdin in `spawn_net`; the tips are refs of the locked store, so a glob does the same with a constant argv. The per-repo lookup gates leak one counter per repo per process (bounded by the repos used). The first test of `worker_caps` spawn hits `Paused` after three spawns in one run, so each case uses its own run.
+
+
+## S3 (branch `feat/remote-git-s3`, base `feat/remote-git-s2c`)
+
+Tasks done: 4.1, 4.2, 4.3. Also a fix asked by the S2c verify, its own commit: `NetStore::open` wrote `used` after the folder and its empty dirs, so a crash in between left a folder that 3.25 ignores forever; `used` is now the first file written under the lock (the window between the make and the lock leaves an empty folder only).
+
+What changed: `Call::GitPull` (unit, family `GitRemote`, parse, registry, arms), `plan_remote(op)` and `pull` in `host/git_remote.rs` (`prepare` takes the op; a pull checks a clean tree and reads HEAD before the question; `approved` re-checks URL, branch, host and HEAD after `y`), `go` split into `bring` (network, sha, tip), `bring_in` (jailed import) and, for pull, `fast_forward` under `git_write` (HEAD again, clean again, `merge-base --is-ancestor`, `merge --ff-only <fetched sha>`, HEAD == sha). Pure: `head_commit_argv`, `dirty_argv`, `is_ancestor_argv`, `count_dirty`. Workers: no new code, the family is the cap (S2b); tests list `git_pull` beside `git_fetch`.
+
+TDD: the store fix and every pull test failed at runtime first (`unknown tool` for the host tests; the registry test failed on a missing definition), then GREEN. Passed first time because earlier slices built the gate: the worker cap and key-gate tests need nothing new (the family and the ask are op-agnostic). `merge_sha_is_fetched_not_reread` cannot move the local ref between the import and the merge (no seam); it makes the remote move on after the pack was served and checks HEAD is the fetched sha, and the code never reads a ref for the merge.
+
+Deviation: in the jail stand-in of the tests no jail exists, so `canaries_none_on_pull_post_merge_jailed_only` proves what it can: no outside marker from config or from `pre-push`, `post-checkout`, `post-fetch`, `pre-auto-gc`, and `post-merge` runs through the jailed path only (a marker inside the root).

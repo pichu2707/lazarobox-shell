@@ -195,8 +195,21 @@ mod tests {
         let en = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
         let es = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.es.md"));
         assert_eq!(levels(en), levels(es), "the headings");
-        let en = remote_section(en, "#### Remote git: `git_fetch`");
-        let es = remote_section(es, "#### Git remoto: `git_fetch`");
+        for (heading_en, heading_es) in [
+            (
+                "#### Remote git: `git_fetch`",
+                "#### Git remoto: `git_fetch`",
+            ),
+            ("#### Remote git: `git_pull`", "#### Git remoto: `git_pull`"),
+        ] {
+            same_section(
+                remote_section(en, heading_en),
+                remote_section(es, heading_es),
+            );
+        }
+    }
+
+    fn same_section(en: &str, es: &str) {
         let bullets = |text: &str| text.lines().filter(|l| l.starts_with("- ")).count();
         assert_eq!(bullets(en), bullets(es), "one bullet per rule");
         for word in [
