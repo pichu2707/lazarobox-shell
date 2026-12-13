@@ -397,6 +397,15 @@ impl Vetted {
         &self.fetch.url
     }
 
+    /// The `HostKeyAlias` of the user's ssh config when one applies to the
+    /// fetch host: the name ssh checks the host key under instead of the
+    /// host itself or `[host]:port` (#973, 3.20).
+    pub fn host_key_alias(&self) -> Option<&str> {
+        let Target { host, alias, .. } = &self.fetch;
+        let derived = alias == host || alias.starts_with(&format!("[{host}]:"));
+        (!derived).then_some(alias.as_str())
+    }
+
     /// The push URL (`pushInsteadOf` applied); only when vetted for a push.
     pub fn push_url(&self) -> Option<&RemoteUrl> {
         self.push.as_ref().map(|t| &t.url)

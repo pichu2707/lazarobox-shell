@@ -28,7 +28,7 @@ use crate::{
                 Current, check_branch, current_branch_argv, parse_current,
                 remote::{
                     RemoteOp, check_sha,
-                    notice::{NO_SSH_CONFIG, shown, tidy_remote},
+                    notice::{NO_SSH_CONFIG, host_key_alias_note, shown, tidy_remote},
                     object_format_argv, origin_urls_argv, remote_branch_argv,
                     resolve::{Resolver, SystemResolver},
                     url::{RemoteUrl, check_url},
@@ -333,6 +333,8 @@ async fn prepare(host: &ToolHost, scope: &TurnScope) -> Result<Step, String> {
         .is_some_and(|last| last != ask.url);
     ask.notes.extend(first.clone());
     ask.notes.extend(note.map(str::to_owned));
+    ask.notes
+        .extend(vetted.host_key_alias().map(host_key_alias_note));
     ask.worker = worker_of(scope);
     Ok(Step {
         opened,

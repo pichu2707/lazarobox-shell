@@ -1887,6 +1887,43 @@ async fn vet_keeps_the_port_in_the_host_key_alias() {
     assert_eq!(kept.1, "mine.example.org");
 }
 
+// 3.20: a `HostKeyAlias` of the user's ssh config is reported, and the names
+// ssh derives itself (the host, `[host]:port`) are not.
+#[tokio::test]
+async fn a_configured_host_key_alias_is_reported_and_a_derived_one_is_not() {
+    let fx = fx();
+    let ctx = fx.ctx();
+    let s = fx.store();
+    let plain = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.unwrap();
+    assert_eq!(plain.host_key_alias(), None);
+    std::fs::write(
+        format!("{}.g", fx.ssh.display()),
+        "hostkeyalias mine.example.org\n",
+    )
+    .unwrap();
+    let named = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.unwrap();
+    assert_eq!(named.host_key_alias(), Some("mine.example.org"));
+    let port = check_url(&format!(
+        "ssh://git@scratch.invalid:2222{}",
+        fx.remote.display()
+    ))
+    .unwrap();
+    std::fs::remove_file(format!("{}.g", fx.ssh.display())).unwrap();
+    let other = NetStore::open(
+        &ctx.store_parent,
+        &ctx.writable,
+        &fx.work.join(".git"),
+        false,
+        &port,
+        None,
+    )
+    .unwrap();
+    let derived = vet(&ctx, &fx.read(), &other, RemoteOp::Fetch)
+        .await
+        .unwrap();
+    assert_eq!(derived.host_key_alias(), None);
+}
+
 // Item 5b: a lookup that timed out is its own failure, and sent nothing.
 #[tokio::test]
 async fn a_dns_timeout_is_its_own_failure_and_never_says_a_push_may_have_gone_out() {
