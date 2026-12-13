@@ -70,6 +70,48 @@ While the menu is open over a focused chat whose rule requires local because of 
 - WHEN the menu opens on the Models tab
 - THEN the `general` row ends with ` · off in this project` and the picker of that row still lists claude
 
+### Requirement: Menu row `This project` [P6]
+The Chat tab of the menu MUST have a row `This project` as its last row (after `Local memory`), for the git project of the focused chat (Q6 b). It is on the Chat tab, not under `Local only`, because the Models tab is the tallest view and binds the popup height: a row there would grow the popup of every tab and the smallest terminal that shows it. Its texts and states are:
+
+- The row's project is the git root of the focused chat's folder, or the main repository of the linked worktree the folder lies in. It is the same root the chat's rule is judged by, found when the folder is set. A shell pane, no chat, a chat with no folder yet, and a chat whose folder is in no git repository have no project: the row shows `no git project` and Enter, Space, `h` and `l` change nothing and say `This project: focus a chat inside a git repository` in the footer.
+- With a project, the row shows `no rule` or `local only`, and the keys that cycle a draft row flip it. `local only` means the user's draft has an `[[ai.projects]]` entry for exactly that root with `local_only = true`; `no rule` means it has none. The flip changes only the draft, like every row; Esc discards it and `s` saves it.
+- A rule the entry cannot undo MUST be visible on the row. When another source makes the chat local only without an entry for exactly this root (the repository file `.lzr/policy.toml`, a wider entry such as `~/clients`, or an entry whose root could not be resolved) the row leads with that rule, as `local only by {kind} · no entry` or, when the draft has the entry, `local only by {kind} · entry on`, with `{kind}` one of `the repository file`, `another entry`, `an unresolved folder` (the rule that holds comes first, so a narrow popup cuts the entry's state, not the rule). A user entry never loosens it: the flip still adds or removes the entry (it is the user's choice, and it stays when the file goes), and the chat stays local. The global switch has its own row and is not repeated here.
+- Saving writes only the difference: a root turned on adds `[[ai.projects]]` with `root` (the absolute, resolved path of the project, never `~`) and `local_only = true`, or sets `local_only = true` in the entry that already names that root; a root turned off deletes the entries that name it and have `local_only` other than `false`. Every other byte of `config.toml` (comments, order, spacing, other entries, entries that are not valid) stays. An entry an older text names with `~` matches the project by its resolved place, and is the one edited. A save that does not touch a project writes nothing about projects (menu save byte-identical).
+- A failed write (read-only file, unparseable file, `ai.projects` not an array of tables) keeps the menu open and says why in the footer, like every failed save; nothing is applied.
+
+#### Scenario: Row for a project without a rule [auto]
+- GIVEN a focused chat in `/w/acme/src`, whose git root is `/w/acme`, and no entry
+- WHEN the menu opens on the Chat tab
+- THEN the row `This project` reads `no rule`
+
+#### Scenario: Turning it on and saving [auto]
+- GIVEN the same chat and `config.toml` with comments and one other entry
+- WHEN the row is flipped and `s` is pressed
+- THEN the file gains `[[ai.projects]]` with `root = "/w/acme"` and `local_only = true` after the last existing entry, every other byte is the same, and the chat shows the ` LOCAL ` badge
+
+#### Scenario: Repository file forces it [auto]
+- GIVEN a chat whose folder has `.lzr/policy.toml` with `local_only = true` and no entry
+- WHEN the menu opens, and then the row is flipped on and off
+- THEN the row reads `local only by the repository file · no entry`, then `local only by the repository file · entry on`, then the first text again; the chat is local only throughout
+
+#### Scenario: No git project [auto]
+- GIVEN a focused chat in a folder with no git repository
+- WHEN the menu opens and Enter is pressed on the row
+- THEN the row reads `no git project`, the footer says `This project: focus a chat inside a git repository` and nothing is saved
+
+### Requirement: A saved project rule applies to every open chat [P6]
+After the menu saved a change of `[[ai.projects]]`, the rule of every open chat MUST be judged against the saved entries at once (design D4), not at the next start: the badge, the status text, the refusals, the GitHub family and the MCP set of the next turn follow it. A run that is live in a chat that became local follows design D6 (cloud workers stop with `stopped: this project is local only`). A chat that is busy (design D8) MUST NOT see its rule change under a running turn: the save that would make a busy chat local is refused with `not saved: a chat in this project is busy ({reason}); try again when it is idle`, the menu stays open and nothing is written. A save that only loosens (an entry removed) is never refused for that reason: a turn started under the stricter rule offers fewer tools, never more.
+
+#### Scenario: Two chats under one root [auto]
+- GIVEN two idle chats in `/w/acme` and `/w/acme/src`, and the row saved as `local only`
+- WHEN the menu closes
+- THEN both show the badge and a send on `claude` in either is refused naming `ai.projects root /w/acme`
+
+#### Scenario: A busy chat holds the save back [auto]
+- GIVEN a chat in `/w/acme` whose model is answering, and the row flipped on from another chat of the same root
+- WHEN `s` is pressed
+- THEN nothing is written, the footer says `not saved: a chat in this project is busy (the model is answering); try again when it is idle`, and once the chat is idle the save goes through
+
 ### Requirement: A repository file can only tighten [P3]
 The repository file is `.lzr/policy.toml` (Q1, recommended a). It MUST be looked for in the chat folder and in each parent up to and including the git root of the chat folder (the walk of the workspace block); outside a git repository only in the chat folder itself. Its only key is `local_only` in the table `[ai]`; `true` makes the chat's rule require local, `false` or a missing key adds no rule. The file MUST NOT be able to enable an engine, a tool, an MCP server, a network call or a process, and MUST NOT loosen any other source. Its content MUST NOT be sent to any engine or written to a log. It MUST be read with a cap of 4 KiB, without blocking, and a symlinked `.lzr` directory or `policy.toml` MUST NOT be followed. A file that cannot be read, is not a regular file, is larger than the cap, is not valid TOML, has `local_only` of another type than boolean, or has any other key MUST make the chat's rule require local (fail closed, Q5) and MUST add, once per folder set, the system line `{path}: {problem} (this project is local only until this is fixed)`, with `{problem}` one of `cannot be read`, `not a regular file`, `larger than 4 KiB`, `not valid TOML`, `ai.local_only: expected true or false`, `unknown key: {key}`.
 
@@ -153,7 +195,7 @@ A shell pane MUST NOT get a project rule: it runs no AI engine. Its status bar s
 - THEN the statusline is the one rendered without this capability
 
 ### Requirement: Selectable, stated in the README [P1, P3]
-The rule MUST be changed only by the user: by editing `[[ai.projects]]` (or, from P6, the menu) and by adding, editing or deleting the repository file. lazarobox MUST NOT create, edit or delete either by itself. No refusal text MUST tell the user how to remove a rule. The README section "🛡️ Tus datos: qué sale de tu máquina" MUST say, in Spanish: that the project rule is a choice the user makes, not a lock, and that a locked version is planned (#659); that it never allows a cloud engine the global switch refuses; how to write an entry; from P3, that a repository file can only make a project stricter, that deleting it removes the rule, and that builds before P3 ignore it in silence; from which version each is enforced; that the rule follows the chat folder, not files read from other chats (Q7).
+The rule MUST be changed only by the user: by editing `[[ai.projects]]` (or, from P6, the row `This project` of the menu: the only write lazarobox makes to it, on the user's own flip and save) and by adding, editing or deleting the repository file. lazarobox MUST NOT create, edit or delete either by itself. No refusal text MUST tell the user how to remove a rule. The README section "🛡️ Tus datos: qué sale de tu máquina" MUST say, in Spanish: that the project rule is a choice the user makes, not a lock, and that a locked version is planned (#659); that it never allows a cloud engine the global switch refuses; how to write an entry; from P3, that a repository file can only make a project stricter, that deleting it removes the rule, and that builds before P3 ignore it in silence; from which version each is enforced; that the rule follows the chat folder, not files read from other chats (Q7).
 
 #### Scenario: README states it [manual]
 - GIVEN the README after P3

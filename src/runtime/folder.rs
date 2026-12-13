@@ -279,6 +279,12 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
         .or_else(|| main_repo.as_deref().and_then(super::repo_policy::find));
     Ok(Probed {
         drive: roots.on_drive(&real),
+        project_root: main_repo
+            .clone()
+            .or_else(|| super::workspace::git_root(&real))
+            // HOME itself (a dotfiles repository) or a folder above it would
+            // mark every folder under it.
+            .filter(|root| !roots.home().starts_with(root)),
         main_repo,
         policy,
         path: real,

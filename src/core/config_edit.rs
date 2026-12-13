@@ -1,9 +1,9 @@
 //! Pure edit of `config.toml` text: changes only the menu-owned keys and
 //! keeps everything else byte-for-byte (comments, order, whitespace).
 
-use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use super::config::ConfigEdit;
+use super::config::{ConfigEdit, PROJECT_OFF, PROJECTS_TABLE};
 
 /// Why an edit was refused; nothing is written in either case.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,19 +53,11 @@ pub fn apply_edit(existing: Option<&str>, edits: &[ConfigEdit]) -> Result<String
             set_root_key(&mut doc, edit)?;
             continue;
         }
-        // Comments of a file with no entries are the document's trailing
-        // text; they move in front of the first table written.
-        let mut head = doc.as_table().is_empty().then(|| {
-            let mut head = doc.trailing().as_str().unwrap_or_default().to_owned();
-            if !head.is_empty() {
-                if !head.ends_with('\n') {
-                    head.push('\n');
-                }
-                head.push('\n');
-            }
-            doc.set_trailing("");
-            head
-        });
+        if edit.is_project() {
+            project_entry(&mut doc, edit)?;
+            continue;
+        }
+        let mut head = take_head(&mut doc);
         let table = walk_to_table(&mut doc, edit, &mut head)?;
         set_key(table, edit)?;
     }
@@ -84,6 +76,135 @@ pub fn apply_edit(existing: Option<&str>, edits: &[ConfigEdit]) -> Result<String
     }
     out.push_str(&text[done..]);
     Ok(out)
+}
+
+/// Comments of a file with no entries are the document's trailing text; they
+/// move in front of the first table written. `None` when the file has entries.
+fn take_head(doc: &mut DocumentMut) -> Option<String> {
+    doc.as_table().is_empty().then(|| {
+        let mut head = doc.trailing().as_str().unwrap_or_default().to_owned();
+        if !head.is_empty() {
+            if !head.ends_with('\n') {
+                head.push('\n');
+            }
+            head.push('\n');
+        }
+        doc.set_trailing("");
+        head
+    })
+}
+
+/// A project edit (see [`ConfigEdit::project`]): `local_only = true` in the
+/// `[[ai.projects]]` entry that names the root, a new entry when none does, or
+/// the removal of the entries that name it and are not `local_only = false`.
+/// Nothing else in the file is touched; a removal that finds nothing is a no-op.
+fn project_entry(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), EditError> {
+    let root = edit.value.as_ref();
+    let named = |entry: &Table| entry.get("root").and_then(Item::as_str) == Some(root);
+    if edit.key == PROJECT_OFF {
+        let Some(ai) = doc.get_mut("ai") else {
+            return Ok(());
+        };
+        let ai = ai.as_table_like_mut().ok_or(EditError::NotATable("ai"))?;
+        let Some(item) = ai.get_mut("projects") else {
+            return Ok(());
+        };
+        let list = item
+            .as_array_of_tables_mut()
+            .ok_or(EditError::NotATable(PROJECTS_TABLE))?;
+        let off = |entry: &Table| {
+            named(entry) && entry.get("local_only").and_then(Item::as_bool) != Some(false)
+        };
+        // Comment lines above a removed entry stay: with the next entry, or
+        // at the end of the file when none follows.
+        let mut orphans = String::new();
+        for at in (0..list.len()).rev() {
+            if !list.get(at).is_some_and(off) {
+                continue;
+            }
+            let notes = list
+                .get(at)
+                .and_then(|entry| entry.decor().prefix())
+                .and_then(|prefix| prefix.as_str())
+                .filter(|prefix| prefix.contains('#'))
+                .map(str::to_owned);
+            list.remove(at);
+            let Some(notes) = notes else { continue };
+            match list.get_mut(at) {
+                Some(next) => {
+                    let own = next
+                        .decor()
+                        .prefix()
+                        .and_then(|prefix| prefix.as_str())
+                        .unwrap_or_default();
+                    let joined = format!("{notes}{own}");
+                    next.decor_mut().set_prefix(joined);
+                }
+                None => orphans.insert_str(0, &notes),
+            }
+        }
+        if list.is_empty() {
+            ai.remove("projects");
+        }
+        if !orphans.is_empty() {
+            let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+            doc.set_trailing(format!("{trailing}{orphans}"));
+        }
+        // Only a table the file never spelled out goes with its last entry.
+        let implicit = doc
+            .get("ai")
+            .and_then(Item::as_table)
+            .is_some_and(Table::is_implicit);
+        if implicit
+            && doc
+                .get("ai")
+                .and_then(Item::as_table)
+                .is_some_and(Table::is_empty)
+        {
+            doc.remove("ai");
+        }
+        return Ok(());
+    }
+    let mut head = take_head(doc);
+    let ai = match doc.entry("ai").or_insert_with(|| {
+        let mut ai = Table::new();
+        ai.set_implicit(true);
+        Item::Table(ai)
+    }) {
+        Item::Table(table) => table,
+        _ => return Err(EditError::NotATable("ai")),
+    };
+    let list = match ai
+        .entry("projects")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+    {
+        Item::ArrayOfTables(list) => list,
+        _ => return Err(EditError::NotATable(PROJECTS_TABLE)),
+    };
+    if let Some(entry) = list.iter_mut().find(|entry| named(entry)) {
+        let on = Value::from(true);
+        match entry.get_mut("local_only") {
+            Some(slot) => {
+                let mut on = on;
+                if let Some(old) = slot.as_value() {
+                    *on.decor_mut() = old.decor().clone();
+                }
+                *slot = Item::Value(on);
+            }
+            None => {
+                entry.insert("local_only", Item::Value(on));
+            }
+        }
+        return Ok(());
+    }
+    let mut entry = Table::new();
+    entry.insert("root", Item::Value(Value::from(root)));
+    entry.insert("local_only", Item::Value(Value::from(true)));
+    if let Some(head) = head.take() {
+        entry.decor_mut().set_prefix(head);
+    }
+    list.push(entry);
+    Ok(())
 }
 
 /// Writes `edit.key` in `table`. An existing value is replaced in its slot so
@@ -1655,6 +1776,169 @@ other = 1
         let out = apply_edit(Some(&existing), &local_only("true")).unwrap();
         assert!(out.contains(projects), "{out:?}");
         assert!(out.contains("local_only = true"), "{out:?}");
+    }
+
+    // Spec (project-engine-policy, Menu row `This project`): the row adds or
+    // removes one entry and keeps every other byte.
+    fn project(root: &str, on: bool) -> [ConfigEdit; 1] {
+        [ConfigEdit::project(root, on)]
+    }
+
+    #[test]
+    fn a_project_is_added_to_a_missing_file() {
+        let out = apply_edit(None, &project("/w/acme", true)).unwrap();
+        assert_eq!(
+            out,
+            "[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n"
+        );
+    }
+
+    #[test]
+    fn a_project_is_added_after_the_last_entry_and_every_other_byte_stays() {
+        let before = "# mine\n[ai]\nengine = \"claude\"  # main\n\n\
+            [[ai.projects]]\nroot = \"~/a\" # keep\nlocal_only = true\n";
+        let after = "\n[statusline]\nposition = \"top\"\n";
+        let added = "\n[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n";
+        let out = apply_edit(Some(&format!("{before}{after}")), &project("/w/acme", true)).unwrap();
+        assert_eq!(out, format!("{before}{added}{after}"));
+    }
+
+    #[test]
+    fn a_project_turned_on_twice_adds_one_entry() {
+        let once = apply_edit(None, &project("/w/acme", true)).unwrap();
+        let twice = apply_edit(Some(&once), &project("/w/acme", true)).unwrap();
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn an_entry_that_says_false_is_turned_on_in_place() {
+        let existing = "[[ai.projects]]\n# why\nroot = \"/w/acme\"\nlocal_only = false # off\n";
+        let out = apply_edit(Some(existing), &project("/w/acme", true)).unwrap();
+        assert_eq!(
+            out,
+            "[[ai.projects]]\n# why\nroot = \"/w/acme\"\nlocal_only = true # off\n"
+        );
+    }
+
+    #[test]
+    fn a_project_without_local_only_gets_the_key() {
+        let existing = "[[ai.projects]]\nroot = \"/w/acme\"\n";
+        let out = apply_edit(Some(existing), &project("/w/acme", true)).unwrap();
+        assert_eq!(
+            out,
+            "[[ai.projects]]\nroot = \"/w/acme\"\nlocal_only = true\n"
+        );
+    }
+
+    #[test]
+    fn a_project_is_removed_and_the_others_stay() {
+        let a = "[[ai.projects]]\nroot = \"/w/a\" # a\nlocal_only = true\n";
+        let b = "[[ai.projects]]\nroot = \"/w/b\"\nlocal_only = true\n";
+        let existing =
+            format!("[ai]\nengine = \"claude\"\n\n{a}\n{b}\n[statusline]\nposition = \"top\"\n");
+        let out = apply_edit(Some(&existing), &project("/w/b", false)).unwrap();
+        assert_eq!(
+            out,
+            format!("[ai]\nengine = \"claude\"\n\n{a}\n[statusline]\nposition = \"top\"\n")
+        );
+    }
+
+    #[test]
+    fn removing_every_duplicate_of_a_root_leaves_the_rest() {
+        let existing = "[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n\n\
+            [[ai.projects]]\nroot = \"/w/a\"\nlocal_only = \"yes\"\n\n\
+            [[ai.projects]]\nroot = \"/w/a\"\nlocal_only = false\n";
+        let out = apply_edit(Some(existing), &project("/w/a", false)).unwrap();
+        // The blank line before the survivor is its own.
+        assert_eq!(
+            out,
+            "\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = false\n"
+        );
+    }
+
+    #[test]
+    fn removing_the_last_entry_removes_the_array_and_an_empty_ai_table() {
+        let out = apply_edit(None, &project("/w/a", true)).unwrap();
+        assert_eq!(apply_edit(Some(&out), &project("/w/a", false)).unwrap(), "");
+        let with_ai =
+            "[ai]\nengine = \"claude\"\n\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n";
+        assert_eq!(
+            apply_edit(Some(with_ai), &project("/w/a", false)).unwrap(),
+            "[ai]\nengine = \"claude\"\n"
+        );
+    }
+
+    // Review W2: an explicit `[ai]` header and its comments are the user's.
+    #[test]
+    fn removing_the_last_entry_keeps_an_explicit_ai_header_and_its_comments() {
+        let existing = "# my ai notes\n[ai]\n# keep me\n\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n";
+        let out = apply_edit(Some(existing), &project("/w/a", false)).unwrap();
+        assert_eq!(out, "# my ai notes\n[ai]\n# keep me\n\n");
+    }
+
+    #[test]
+    fn comments_above_a_removed_entry_move_to_the_next_one() {
+        let existing = "[[ai.projects]]\n# about a\nroot = \"/w/a\"\nlocal_only = true\n\n\
+            # about b\n[[ai.projects]]\nroot = \"/w/b\"\nlocal_only = true\n";
+        let out = apply_edit(Some(existing), &project("/w/a", false)).unwrap();
+        assert!(
+            out.contains("# about b\n[[ai.projects]]\nroot = \"/w/b\""),
+            "{out:?}"
+        );
+        let first = "# about a\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n\n[[ai.projects]]\nroot = \"/w/b\"\n";
+        let out = apply_edit(Some(first), &project("/w/a", false)).unwrap();
+        assert!(
+            out.starts_with("# about a\n\n[[ai.projects]]\nroot = \"/w/b\""),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn removing_a_project_that_is_not_there_changes_nothing() {
+        let existing = "# c\n[ai]\nengine = \"claude\"\n";
+        assert_eq!(
+            apply_edit(Some(existing), &project("/w/a", false)).unwrap(),
+            existing
+        );
+        assert_eq!(apply_edit(None, &project("/w/a", false)).unwrap(), "");
+    }
+
+    #[test]
+    fn comments_of_a_file_without_entries_stay_above_the_new_project() {
+        let out = apply_edit(Some("# my config\n"), &project("/w/a", true)).unwrap();
+        assert_eq!(
+            out,
+            "# my config\n\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n"
+        );
+    }
+
+    #[test]
+    fn a_project_edit_keeps_crlf() {
+        let existing = "[ai]\r\nengine = \"claude\"\r\n";
+        let out = apply_edit(Some(existing), &project("/w/a", true)).unwrap();
+        assert!(
+            out.contains("\r\n[[ai.projects]]\r\nroot = \"/w/a\"\r\n"),
+            "{out:?}"
+        );
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+    }
+
+    #[test]
+    fn projects_that_are_not_an_array_of_tables_refuse_the_edit() {
+        for existing in [
+            "[ai]\nprojects = 3\n",
+            "[ai]\nprojects = [{ root = \"/a\" }]\n",
+        ] {
+            assert_eq!(
+                apply_edit(Some(existing), &project("/w/a", true)),
+                Err(EditError::NotATable("ai.projects")),
+                "{existing:?}"
+            );
+        }
+        assert_eq!(
+            apply_edit(Some("ai = 3\n"), &project("/w/a", true)),
+            Err(EditError::NotATable("ai"))
+        );
     }
 
     // Spec (config-persistence): a save never writes a level. An entry with

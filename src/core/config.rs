@@ -125,6 +125,22 @@ impl ConfigEdit {
         }
     }
 
+    /// The menu's `This project` row: turn the `[[ai.projects]]` entry that
+    /// names `root` (as written) on or off. Not a key edit: the entry is an
+    /// array-of-tables item, handled by `apply_edit`.
+    pub fn project(root: &str, on: bool) -> Self {
+        Self {
+            table: PROJECTS_TABLE,
+            key: if on { PROJECT_ON } else { PROJECT_OFF },
+            value: Cow::Owned(root.to_owned()),
+        }
+    }
+
+    /// Whether this is a [`ConfigEdit::project`] edit.
+    pub fn is_project(&self) -> bool {
+        self.table == PROJECTS_TABLE
+    }
+
     /// The one rewrite made on load: `ai.tools.approval` back to `"ask"` in a
     /// file that still holds the removed `"auto"` (design D13). It lives here
     /// so the runtime never names the approval mode (design D19).
@@ -189,6 +205,15 @@ impl ConfigEdit {
             || (self.table == ORCHESTRATOR_TABLE && matches!(self.key, "enabled" | "acknowledged"))
     }
 }
+
+/// The array of tables of the project entries; the table of a project edit.
+pub const PROJECTS_TABLE: &str = "ai.projects";
+
+/// The key of a project edit that turns an entry on.
+pub const PROJECT_ON: &str = "local_only";
+
+/// The key of a project edit that removes an entry.
+pub const PROJECT_OFF: &str = "remove";
 
 /// The dotted table of the llama-server lazarobox manages.
 pub const LLAMACPP_TABLE: &str = "ai.servers.llamacpp";

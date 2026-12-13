@@ -47,9 +47,9 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## P6 (optional) Menu row `This project` (Q6) — 150-250 lines (needs #668 S2)
 
-- [ ] 6.1 Decide Q6 (b); spec the row, its place and its texts before code.
-- [ ] 6.2 RED/GREEN: the row toggles an entry for the focused chat's git root; save adds or removes only that `[[ai.projects]]` entry, every other byte kept (config-persistence).
-- [ ] 6.3 RED/GREEN: after the save, every open chat's rule is recomputed (design D4); a busy chat is deferred until it is idle, or the host's late refusals take the per-chat rule first (design D8).
+- [x] 6.1 Decide Q6 (b); spec the row, its place and its texts before code. Done in the spec (project-engine-policy, Menu row `This project` and A saved project rule applies to every open chat): the row is the last of the **Chat** tab (the Models tab binds the popup height, so a row there would grow every tab); `no rule` / `local only` for the git root of the focused chat, `no git project` when it has none (footer `This project: focus a chat inside a git repository`), and a rule the entry cannot undo (repository file, wider entry, unresolved folder) leads the value as `local only by {kind} · no entry|entry on`.
+- [x] 6.2 RED/GREEN: the row toggles an entry for the focused chat's git root; save adds or removes only that `[[ai.projects]]` entry, every other byte kept (config-persistence). New `ConfigEdit::project` handled by `apply_edit` (array-of-tables edit), `AiConfig::{project_on, set_project, project_edits}`, `Probed.project_root`, `ItemKind::Project`. A failed write shows its reason in the menu footer.
+- [x] 6.3 RED/GREEN: after the save, every open chat's rule is recomputed (design D4); a busy chat is deferred until it is idle, or the host's late refusals take the per-chat rule first (design D8). Decision: defer, by refusing the save while a chat that would become local is busy (design D8, P6 decision); a live run of an idle chat that became local goes through `tighten_run`.
 
 ## Later (other changes)
 

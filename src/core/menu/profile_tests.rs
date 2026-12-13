@@ -60,7 +60,7 @@ fn the_profile_row_opens_the_chat_tab() {
         .filter(|i| matches!(&i.kind, ItemKind::Draft(c) if c.key() == "profile"))
         .count();
     assert_eq!(kinds, 1);
-    assert_eq!(CHAT_SECTION.items.len(), 4);
+    assert_eq!(CHAT_SECTION.items.len(), 5);
 }
 
 // Spec (config-menu): Task rows in order, Wrap.
@@ -75,7 +75,7 @@ fn profile_opens_the_chat_tab_before_context_in_navigation() {
     press(&mut m, 'k');
     assert_eq!(
         selected_label(&m),
-        "Local memory",
+        "This project",
         "wraps inside the Chat tab"
     );
 }

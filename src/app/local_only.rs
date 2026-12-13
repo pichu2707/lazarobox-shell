@@ -7,6 +7,7 @@ use crate::core::ai::config::{
 };
 use crate::core::ai::{
     chat::engine::{Availability, global_rule, refused_by_local_only},
+    menu::ProjectFacts,
     sanitize::clean,
 };
 
@@ -16,6 +17,21 @@ impl App {
     /// of the linked worktree it lies in. A chat with no folder yet has no
     /// project (it cannot send anyway).
     pub(super) fn chat_rule(&self, id: PaneId) -> LocalRule {
+        self.chat_rule_in(id, self.ai.projects())
+    }
+
+    /// `chat_rule` judged against `entries` instead of the saved ones (the
+    /// menu's draft, to see what a save would change).
+    pub(super) fn chat_rule_in(&self, id: PaneId, entries: &[ProjectEntry]) -> LocalRule {
+        local_rule(
+            self.ai.local_only().then(|| self.ai.local_only_source()),
+            self.chat_project(id, entries),
+        )
+    }
+
+    /// The project source of chat `id`: an entry of `entries`, else the
+    /// repository file. Never the global switch.
+    fn chat_project(&self, id: PaneId, entries: &[ProjectEntry]) -> Option<LocalOnlySource> {
         let folder = self
             .panes
             .get(&id)
@@ -26,34 +42,72 @@ impl App {
             .get(&id)
             .and_then(PaneState::chat_state)
             .is_some_and(ChatState::unresolved)
-            && self.ai.projects().iter().any(ProjectEntry::local_only);
-        let project = if unresolved {
-            Some(LocalOnlySource::Unresolved)
-        } else {
-            folder.and_then(|folder| {
-                project_source(self.ai.projects(), folder)
-                    .or_else(|| {
-                        // A task's worktree is a sibling of its repository: it
-                        // takes the rule of the main repository.
-                        let repos = self.main_repos.get(folder)?;
-                        repos
-                            .iter()
-                            .find_map(|repo| project_source(self.ai.projects(), repo))
-                    })
-                    // The repository file comes last, and only tightens.
-                    .or_else(|| {
-                        self.repo_policies
-                            .get(&id)
-                            .map(|policy| LocalOnlySource::RepoFile {
-                                path: clean(&policy.path().to_string_lossy()),
-                            })
-                    })
-            })
-        };
-        local_rule(
-            self.ai.local_only().then(|| self.ai.local_only_source()),
-            project,
-        )
+            && entries.iter().any(ProjectEntry::local_only);
+        if unresolved {
+            return Some(LocalOnlySource::Unresolved);
+        }
+        folder.and_then(|folder| {
+            project_source(entries, folder)
+                .or_else(|| {
+                    // A task's worktree is a sibling of its repository: it
+                    // takes the rule of the main repository.
+                    let repos = self.main_repos.get(folder)?;
+                    repos.iter().find_map(|repo| project_source(entries, repo))
+                })
+                // The repository file comes last, and only tightens.
+                .or_else(|| {
+                    self.repo_policies
+                        .get(&id)
+                        .map(|policy| LocalOnlySource::RepoFile {
+                            path: clean(&policy.path().to_string_lossy()),
+                        })
+                })
+        })
+    }
+
+    /// The git project of the focused chat for the menu's `This project` row:
+    /// its root, and what keeps the chat local besides an entry for exactly
+    /// that root. `None` for a shell pane or a chat with no project.
+    pub(super) fn project_facts(&self) -> Option<ProjectFacts> {
+        let id = self.tab().focus;
+        let folder = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)?
+            .origin_cwd()?;
+        let root = self.project_roots.get(folder)?;
+        let others: Vec<ProjectEntry> = self
+            .ai
+            .projects()
+            .iter()
+            .filter(|entry| !entry.names(root))
+            .cloned()
+            .collect();
+        Some(ProjectFacts {
+            root: root.clone(),
+            other: self.chat_project(id, &others),
+        })
+    }
+
+    /// Why a menu save cannot go now: it would make a chat local that is busy
+    /// (design D8). A chat's rule must not move under a running turn, and the
+    /// tool host's late refusals read only the global switch. A save that only
+    /// loosens is never refused.
+    pub(super) fn project_save_refused(&self) -> Option<String> {
+        self.project_draft_refused(&self.menu.as_ref()?.ai_draft())
+    }
+
+    /// `project_save_refused` for the draft `draft`.
+    pub(super) fn project_draft_refused(&self, draft: &AiConfig) -> Option<String> {
+        let reason = self.panes.iter().find_map(|(&id, pane)| {
+            pane.chat_state()?;
+            let tightens = !self.chat_rule(id).required()
+                && self.chat_rule_in(id, draft.projects()).required();
+            tightens.then(|| self.folder_busy(id)).flatten()
+        })?;
+        Some(format!(
+            "not saved: a chat in this project is busy ({reason}); try again when it is idle"
+        ))
     }
 
     /// The rule the run of chat `id` is judged by: its rule at start or the
@@ -94,6 +148,29 @@ impl App {
             policy: Box::new((rule, self.engines.clone())),
             project: true,
         })
+    }
+
+    /// The rule of every open chat, to compare with it after a menu save.
+    pub(super) fn chat_rules(&self) -> Vec<(PaneId, LocalRule)> {
+        let chats = self
+            .panes
+            .iter()
+            .filter(|(_, pane)| pane.chat_state().is_some());
+        chats.map(|(&id, _)| (id, self.chat_rule(id))).collect()
+    }
+
+    /// The menu saved entries: a chat that is local now and was not has its
+    /// live run tightened as a move into a local project does (design D6).
+    pub(super) fn retighten_runs(&mut self, before: Vec<(PaneId, LocalRule)>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for (id, before) in before {
+            // The global switch has its own sweep (`stop_cloud_work`).
+            let by_project = !matches!(self.chat_rule(id).by(), None | Some(LocalOnlySource::User));
+            if !before.required() && by_project {
+                effects.extend(self.tighten_run(id, &before));
+            }
+        }
+        effects
     }
 
     /// The chat's own folder was set: its rule takes what the latest probe of

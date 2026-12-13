@@ -1254,6 +1254,9 @@ pub struct App {
     /// Probed folders that lie in a linked git worktree, with the main
     /// repository each belongs to (project-engine-policy).
     main_repos: HashMap<PathBuf, Vec<PathBuf>>,
+    /// The project root the menu's `This project` row names for a probed
+    /// folder (its git root, or the main repository of a linked worktree).
+    project_roots: HashMap<PathBuf, PathBuf>,
     /// What the latest probe of a folder found (`None`: no file). Only a
     /// confirmed folder set of a chat takes it into `repo_policies`.
     probed_policies: HashMap<PathBuf, Option<RepoPolicy>>,
@@ -1514,6 +1517,7 @@ impl App {
             cd_requests: HashMap::new(),
             follow_folders: HashMap::new(),
             main_repos: HashMap::new(),
+            project_roots: HashMap::new(),
             probed_policies: HashMap::new(),
             repo_policies: HashMap::new(),
             run_rules: HashMap::new(),
@@ -2437,6 +2441,7 @@ impl App {
                         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
                         drive: false,
                         main_repo: None,
+                        project_root: None,
                         policy: None,
                     }),
                 })),
@@ -2707,8 +2712,10 @@ impl App {
         // The menu survives a focus move, a pane exit and a `/cd`: its mark
         // follows the chat that is focused now.
         let project_local = self.menu.is_some() && self.status_project_local_only();
+        let project = self.menu.is_some().then(|| self.project_facts()).flatten();
         if let Some(menu) = self.menu.as_mut() {
             menu.set_project_local(project_local);
+            menu.set_project(project);
         }
         if observes {
             effects.extend(self.observe_agents());
@@ -2817,6 +2824,7 @@ impl App {
             MenuState::open(&self.config)
                 .with_ai(self.ai.clone(), self.engines.clone())
                 .with_project_local(self.status_project_local_only())
+                .with_project(self.project_facts())
                 .with_update(self.update.clone())
                 .with_installed(self.installed.clone())
                 .with_download(self.download.clone())
@@ -2860,6 +2868,7 @@ impl App {
         let mut lowered = Vec::new();
         let mut turned_on = false;
         let local_was = self.ai.memory.local;
+        let mut held = None;
         if let Some(menu) = self.menu.take() {
             // The wizard goes with the menu: its download must not run on.
             stop_download = menu.install_downloading();
@@ -2874,7 +2883,17 @@ impl App {
                     let github = self.ai.toggle(crate::core::ai::config::ToolToggle::Github);
                     let was_local_only = self.ai.local_only();
                     let saved = write::GRANTS.map(|toggle| self.ai.toggle(toggle));
-                    self.ai = menu.ai_draft();
+                    let rules = self.chat_rules();
+                    let mut draft = menu.ai_draft();
+                    // The write was answered later: a chat that became busy
+                    // meanwhile keeps its rule until the next start.
+                    if let Some(why) = self.project_draft_refused(&draft) {
+                        draft.keep_projects_of(&self.ai);
+                        held = Some(why.replace("not saved", "saved, but not applied"));
+                    }
+                    self.ai = draft;
+                    // A saved project entry applies to every open chat now.
+                    lowered.extend(self.retighten_runs(rules));
                     // A saved Write or Exec toggle that changed makes its grant
                     // moot or unwanted: it ends either way.
                     for (toggle, before) in write::GRANTS.into_iter().zip(saved) {
@@ -2932,6 +2951,9 @@ impl App {
         }
         if stop_download {
             effects.push(Effect::Install(InstallAsk::Cancel));
+        }
+        if held.is_some() {
+            self.notice = held;
         }
         // Last, so its notice is the one shown.
         if let Some((before, idle, local_only)) = saved_over {
@@ -3009,6 +3031,10 @@ impl App {
     }
 
     fn on_menu_key(&mut self, key: &KeyEvent, repeat: bool) -> Vec<Effect> {
+        // The draft is what was written: it waits for the answer of its save.
+        if self.saves.contains(&SaveFor::Menu) {
+            return Vec::new();
+        }
         let turns = self.running_turns();
         let Some(menu) = self.menu.as_mut() else {
             debug_assert!(false, "MENU mode without menu state");
@@ -3276,6 +3302,13 @@ impl App {
             .as_ref()
             .map(|menu| menu.edits(&self.config))
             .unwrap_or_default();
+        if let Some(why) = self.project_save_refused() {
+            if let Some(menu) = self.menu.as_mut() {
+                menu.set_error(why);
+            }
+            self.dirty = true;
+            return Vec::new();
+        }
         if edits.is_empty() {
             self.close_menu(Outcome::Saved)
         } else {
@@ -8507,14 +8540,15 @@ mod app_tests {
     }
 
     #[test]
-    fn a_double_s_requests_two_identical_saves() {
+    fn a_second_s_while_the_save_is_out_is_ignored() {
         let mut a = menu_app();
         a.update(key('l'));
         let first = a.update(key('s'));
         let_go();
         let second = a.update(key('s'));
         assert_eq!(first, vec![Effect::SaveConfig(vec![statusline_top_edit()])]);
-        assert_eq!(second, first);
+        // The draft is what was written: the menu waits for the answer.
+        assert_eq!(second, vec![]);
     }
 
     // Spec: config-persistence Save closes.
@@ -10010,6 +10044,8 @@ mod app_tests {
     mod local_only_calls;
 
     mod project_calls;
+    /// The `This project` menu row (project-engine-policy, P6).
+    mod project_menu;
     /// A project entry makes one chat local only (project-engine-policy).
     mod project_rule;
     mod project_run;

@@ -219,3 +219,94 @@ fn a_tilde_root_without_a_home_is_reported_with_its_index() {
     let none = config.resolve_projects(Some(Path::new("/home/u")), &|_| None);
     assert!(none.is_empty());
 }
+
+// Menu row `This project` (project-engine-policy, P6).
+mod menu_row {
+    use super::*;
+
+    fn resolved(text: &str) -> AiConfig {
+        let (mut config, problems) = read_text(text);
+        assert!(problems.is_empty(), "{problems:?}");
+        config.resolve_projects(Some(Path::new("/h")), &|_| None);
+        config
+    }
+
+    #[test]
+    fn an_entry_names_a_root_by_its_resolved_place_not_by_its_text() {
+        let config = resolved("[[ai.projects]]\nroot = \"~/acme\"\nlocal_only = true\n");
+        assert!(config.project_on(Path::new("/h/acme")));
+        assert!(
+            !config.project_on(Path::new("/h/acme/src")),
+            "exact, not under"
+        );
+        assert!(!config.project_on(Path::new("/h")), "exact, not above");
+    }
+
+    #[test]
+    fn an_entry_that_says_false_is_not_on() {
+        let config = resolved("[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = false\n");
+        assert!(!config.project_on(Path::new("/w/a")));
+    }
+
+    #[test]
+    fn turning_a_root_on_adds_an_entry_written_as_the_absolute_path() {
+        let mut config = resolved("");
+        config.set_project(Path::new("/w/a"), true);
+        assert_eq!(roots(&config), vec![("/w/a".to_owned(), true)]);
+        assert!(config.project_on(Path::new("/w/a")));
+        assert_eq!(
+            project_source(config.projects(), Path::new("/w/a/src")),
+            project("/w/a")
+        );
+    }
+
+    #[test]
+    fn turning_on_an_entry_that_says_false_flips_it_and_adds_nothing() {
+        let mut config = resolved("[[ai.projects]]\nroot = \"~/a\"\nlocal_only = false\n");
+        config.set_project(Path::new("/h/a"), true);
+        assert_eq!(roots(&config), vec![("~/a".to_owned(), true)]);
+    }
+
+    #[test]
+    fn turning_a_root_off_removes_its_entries_and_keeps_the_others() {
+        let mut config = resolved(
+            "[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n\n\
+             [[ai.projects]]\nroot = \"~/b\"\nlocal_only = true\n\n\
+             [[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n",
+        );
+        config.set_project(Path::new("/w/a"), false);
+        assert_eq!(roots(&config), vec![("~/b".to_owned(), true)]);
+        assert!(!config.project_on(Path::new("/w/a")));
+        assert!(config.project_on(Path::new("/h/b")));
+    }
+
+    #[test]
+    fn the_edits_are_the_difference_by_root_as_written() {
+        let before = resolved(
+            "[[ai.projects]]\nroot = \"~/a\"\nlocal_only = true\n\n\
+             [[ai.projects]]\nroot = \"/w/b\"\nlocal_only = false\n",
+        );
+        assert!(before.project_edits(&before).is_empty());
+        let mut after = before.clone();
+        after.set_project(Path::new("/h/a"), false);
+        after.set_project(Path::new("/w/b"), true);
+        after.set_project(Path::new("/w/c"), true);
+        assert_eq!(
+            after.project_edits(&before),
+            vec![
+                ConfigEdit::project("~/a", false),
+                ConfigEdit::project("/w/b", true),
+                ConfigEdit::project("/w/c", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_flip_there_and_back_writes_nothing() {
+        let before = resolved("");
+        let mut after = before.clone();
+        after.set_project(Path::new("/w/a"), true);
+        after.set_project(Path::new("/w/a"), false);
+        assert!(after.project_edits(&before).is_empty());
+    }
+}

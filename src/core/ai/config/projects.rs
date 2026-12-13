@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use super::{AiConfig, LocalOnlySource};
-use crate::core::config::note_unknown_keys;
+use crate::core::config::{ConfigEdit, note_unknown_keys};
 
 /// One `[[ai.projects]]` entry.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -145,6 +145,78 @@ impl AiConfig {
             entry.places = std::iter::once(literal).chain(real).collect();
         }
         problems
+    }
+}
+
+impl ProjectEntry {
+    /// Whether the entry names exactly `root`, by any of its places.
+    pub fn names(&self, root: &Path) -> bool {
+        self.places.iter().any(|place| place == root)
+    }
+}
+
+impl AiConfig {
+    /// Whether an entry that names exactly `root` (by any of its places) makes
+    /// it local only.
+    pub fn project_on(&self, root: &Path) -> bool {
+        self.projects
+            .iter()
+            .any(|entry| entry.local_only && entry.names(root))
+    }
+
+    /// Takes the entries of `other` (a save whose rule change must wait).
+    pub fn keep_projects_of(&mut self, other: &AiConfig) {
+        self.projects = other.projects.clone();
+    }
+
+    /// Turns the entries that name exactly `root` on or off (the menu's
+    /// `This project` row): on flips the first entry that names it, or adds
+    /// one written as the absolute path; off drops the ones that are on.
+    pub fn set_project(&mut self, root: &Path, on: bool) {
+        if !on {
+            self.projects
+                .retain(|entry| !(entry.local_only && entry.names(root)));
+        } else if !self.project_on(root) {
+            if let Some(entry) = self.projects.iter_mut().find(|entry| entry.names(root)) {
+                entry.local_only = true;
+            } else {
+                self.projects.push(ProjectEntry {
+                    root: root.to_string_lossy().into_owned(),
+                    index: self.projects.len(),
+                    local_only: true,
+                    places: vec![root.to_path_buf()],
+                });
+            }
+        }
+    }
+
+    /// The edits that take `before`'s entries to this config's, by root as
+    /// written: the ones turned off first, then the ones turned on.
+    pub fn project_edits(&self, before: &AiConfig) -> Vec<ConfigEdit> {
+        let on = |config: &AiConfig, root: &str| {
+            config
+                .projects
+                .iter()
+                .any(|entry| entry.local_only && entry.root == root)
+        };
+        let mut edits: Vec<ConfigEdit> = Vec::new();
+        let mut push = |root: &str, now: bool| {
+            let edit = ConfigEdit::project(root, now);
+            if !edits.contains(&edit) {
+                edits.push(edit);
+            }
+        };
+        for entry in before.projects.iter().filter(|entry| entry.local_only) {
+            if !on(self, &entry.root) {
+                push(&entry.root, false);
+            }
+        }
+        for entry in self.projects.iter().filter(|entry| entry.local_only) {
+            if !on(before, &entry.root) {
+                push(&entry.root, true);
+            }
+        }
+        edits
     }
 }
 

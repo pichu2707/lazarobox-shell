@@ -158,6 +158,7 @@ fn concrete(path: &str) -> Result<Probed, Refusal> {
         verdict: Verdict::Concrete,
         drive: false,
         main_repo: None,
+        project_root: None,
         policy: None,
     })
 }
@@ -277,6 +278,7 @@ fn a_typed_outside_folder_is_not_allowed() {
             verdict: Verdict::Outside,
             drive: false,
             main_repo: None,
+            project_root: None,
             policy: None,
         }),
     );
@@ -352,6 +354,7 @@ fn a_broad_folder_typed_by_the_user_is_confirmed_with_a_note() {
             verdict: Verdict::Home,
             drive: false,
             main_repo: None,
+            project_root: None,
             policy: None,
         }),
     );
@@ -643,6 +646,7 @@ fn probed_as(path: &str, verdict: Verdict) -> Result<Probed, Refusal> {
         verdict,
         drive: false,
         main_repo: None,
+        project_root: None,
         policy: None,
     })
 }

@@ -102,7 +102,7 @@ fn warned() -> MenuState {
 // Spec (config-menu): Sections and items are data, Descriptor integrity.
 #[test]
 fn the_memory_descriptor_is_well_formed_and_precedes_local_memory() {
-    let memory = &CHAT_SECTION.items[CHAT_SECTION.items.len() - 2];
+    let memory = &CHAT_SECTION.items[2];
     assert_eq!(memory.label, "Memory");
     let ItemKind::Draft(AiChoice {
         value: DraftValue::Flag(row),
@@ -114,7 +114,16 @@ fn the_memory_descriptor_is_well_formed_and_precedes_local_memory() {
     assert_eq!((row.table, row.key), ("ai.memory", "enabled"));
     assert_eq!(row.values, ["off", "on"]);
     let labels: Vec<_> = CHAT_SECTION.items.iter().map(|i| i.label).collect();
-    assert_eq!(labels, ["Profile", "Context", "Memory", "Local memory"]);
+    assert_eq!(
+        labels,
+        [
+            "Profile",
+            "Context",
+            "Memory",
+            "Local memory",
+            "This project"
+        ]
+    );
 }
 
 // Spec: Navigation, Task rows in order, Wrap.
@@ -122,10 +131,18 @@ fn the_memory_descriptor_is_well_formed_and_precedes_local_memory() {
 fn navigation_visits_memory_last_on_the_chat_tab_and_wraps() {
     let mut menu = fresh();
     menu.goto("Profile");
-    for label in ["Context", "Memory", "Local memory", "Profile"] {
+    for label in [
+        "Context",
+        "Memory",
+        "Local memory",
+        "This project",
+        "Profile",
+    ] {
         press(&mut menu, KeyCode::Char('j'));
         assert_eq!(selected_label(&menu), label);
     }
+    press(&mut menu, KeyCode::Up);
+    assert_eq!(selected_label(&menu), "This project");
     press(&mut menu, KeyCode::Up);
     assert_eq!(selected_label(&menu), "Local memory");
     press(&mut menu, KeyCode::Up);

@@ -428,6 +428,56 @@ mod tests {
         );
     }
 
+    // project-engine-policy, Menu row `This project`: a saved entry reads back
+    // as the entry that was written, the file's other bytes stay, and a file
+    // with `ai.projects` of the wrong shape is refused with a footer text.
+    #[test]
+    fn a_saved_project_reads_back_and_a_removal_restores_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_in(&dir);
+        let before = "# mine\n[statusline]\nposition = \"top\" # keep\n";
+        fs::write(&path, before).unwrap();
+        assert_eq!(
+            save_config(Some(&path), &[ConfigEdit::project("/w/acme", true)]),
+            Ok(())
+        );
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(before), "{text:?}");
+        let parsed = Config::parse(&text).unwrap();
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        assert_eq!(parsed.ai.projects().len(), 1);
+        assert_eq!(parsed.ai.projects()[0].root(), "/w/acme");
+        assert!(parsed.ai.projects()[0].local_only());
+        assert_eq!(
+            save_config(Some(&path), &[ConfigEdit::project("/w/acme", false)]),
+            Ok(())
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_project_save_into_a_file_with_the_wrong_shape_says_why_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_in(&dir);
+        for (text, message) in [
+            (
+                "[ai]\nprojects = 3\n",
+                "config.toml: ai.projects is not a table; fix it before saving",
+            ),
+            (
+                "[ai\nprojects = []\n",
+                "config.toml has errors; fix it before saving",
+            ),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(
+                save_config(Some(&path), &[ConfigEdit::project("/w/acme", true)]),
+                Err(message.to_owned())
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
     // ADR CM-12: a symlinked config is written through.
     #[test]
     fn a_symlinked_config_is_written_through() {

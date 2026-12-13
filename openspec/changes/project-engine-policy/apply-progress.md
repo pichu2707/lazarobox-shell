@@ -151,3 +151,52 @@ Production lines: about 75 added, 20 changed (tests, fixtures and docs excluded)
 | W2 chip | `the_chip_counts_only_the_servers_a_project_rule_lets_start` (loadout.rs) | real RED: `ro +2 mcp` where `ro` was expected; `start_servers` takes the pane and reads `chat_rule` |
 | W3 move path | `a_chat_moved_into_a_marked_project_loses_github_and_refuses_the_command` | mutation M7 (`github_blocker` reading `ai.local_only()`) fails it; `github_blocker` is `pub(super)` for the test; the move is `apply_folder` (the confirm step of `/cd` is covered by chat_folder tests) |
 | S1, S2 | n/a | comment at `offer_tools`; D8 note on the menu probe and Google link |
+
+
+## P6 Menu row `This project` (PR feat/project-policy-p6, from `origin/main`)
+
+Mode: Strict TDD (`cargo test --locked`). Tasks 6.1-6.3 done. Q6 option (b) chosen by the owner on 2026-12-13; Q7 stays (a).
+
+### Spec decisions (6.1)
+
+- Place: last row of the **Chat** tab, not under `Local only`: the Models tab is the tallest view (`VIEW_BODY`), so a row there grows the popup of every tab and moves the smallest terminal that shows it (about 60 snapshots). The Chat tab has room.
+- Value: `no rule` / `local only` (the draft has an entry that names exactly the project root, matched by resolved place); `no git project` for a shell pane, a chat with no folder or a folder outside git (and for HOME itself, a dotfiles repository), with the footer `This project: focus a chat inside a git repository` on a flip.
+- A rule the entry cannot undo (repository file, wider entry, unresolved folder) leads the value: `local only by {the repository file|another entry|an unresolved folder} · no entry|entry on`. The entry can still be added or removed; the chat stays local. The global switch is not repeated.
+- Write: root as the absolute resolved path (the main repository for a linked worktree); on adds the entry or sets `local_only = true` in the entry that names the root; off removes the entries that name it and are not `local_only = false`.
+
+### D8 decision (6.3)
+
+Defer, by refusing the save. The late refusals of the tool host read one app-wide flag; moving them to a per-chat rule needs a per-turn cell, an effect and a map by pane, and an MCP set already started would stay up. `project_save_refused` judges every open chat against the draft entries and refuses (`not saved: a chat in this project is busy ({reason}); try again when it is idle`, menu stays open, nothing written) when a chat that is not local would become local and `folder_busy` says it is busy. A save that only loosens is never refused. Design D8 records it.
+
+### TDD Cycle Evidence
+
+| Task | Test | Layer | RED | GREEN | Triangulation |
+|---|---|---|---|---|---|
+| 6.2 write path | `config_edit::tests` (12 new: missing file, append after last entry, twice, flip false in place, no key, remove, duplicates, last entry removes array and empty `ai`, absent no-op, comment-only file, CRLF, wrong shape) | pure | 10 failed at runtime (stub `ConfigEdit::project` fell into the key path: `NotATable` / `[ai.projects]` written) | `project_entry` in `apply_edit`, `take_head` extracted | blank-line cases corrected to what TOML keeps |
+| 6.2 entries | `config/projects/tests.rs::menu_row` (7) | pure | 5 failed (stubs returned false / no-op) | `project_on`, `set_project`, `project_edits` | exact vs under vs above, `~` entry matched by place, flip there and back |
+| 6.2 row | `menu/project_row_tests.rs` (10) | menu | 7 failed (empty value) | `ItemKind::Project`, `AiMenu::project_value/toggle_project`, `cycle`, `edits` | every cycle key, Enter not repeating (mutation: removing the arm fails), focus change keeps the draft |
+| 6.2 probe | `runtime/folder/tests.rs` (2) | runtime, temp dirs | 1 failed (`None`) | `Probed.project_root` | plain repo, linked worktree, outside git, HOME repo (mutation: removing the filter fails) |
+| 6.2/6.3 app | `app_tests/project_menu.rs` (9) | app | 9 failed (no facts, no refusal, no retighten) | `project_facts`, `chat_project`/`chat_rule_in`, `project_save_refused`, `retighten_runs`, `project_roots` | wider entry, repo file, global not repeated, busy refused then idle, loosen never held (mutation `tightens = true` fails), two chats under one root, live cloud worker stopped (mutation: dropping `retighten_runs` fails) |
+| 6.2 file | `config_write` (2) | runtime, temp dir | passes on arrival (characterization of the integration) | n/a | round trip through `Config::parse`, wrong shape and parse error give footer texts |
+| UI | `snapshot_this_project_row_names_the_repository_file` (62 and 36 columns) | TestBackend + insta | new | n/a | the rule that holds comes first, so the narrow cut drops the entry state |
+
+Existing tests changed for the new fifth row of the Chat tab: row counts, wrap order, 4 Chat snapshots.
+
+Production lines: about 430 added and 48 removed in `src/` outside tests (344 added without comments and blank lines). Over the 150-250 estimate because the write path (a new array-of-tables edit, about 100) and the app refactor of `chat_rule` were not in it. Kept as one PR (under 400 net); the split would have been write path then row and app.
+
+### Deviations and risks
+
+- Row on the Chat tab, not the Models tab (reason above).
+- An inline `projects = [{...}]` or a non-table `ai` is refused with a footer text (not rewritten).
+- The comment-only removal case keeps the blank line that belongs to the next entry.
+- The global-switch turn-on sweep is untouched; `retighten_runs` skips a chat whose new rule is the global source.
+
+### P6 follow-up (verify W1-W3, S1)
+
+| Item | Test | RED |
+|---|---|---|
+| W1 second flip | `the_menu_ignores_input_until_the_answer_of_its_save_arrives` | failed at runtime (`no rule` instead of `local only`); keys are ignored while `SaveFor::Menu` is pending (`a_double_s...` test updated to the new rule) |
+| W1 busy at answer | `a_chat_that_became_busy_before_the_answer_keeps_its_rule` | failed (chat became local); `close_menu(Saved)` rechecks, keeps the old entries and says `saved, but not applied: ...` |
+| W2 | `removing_the_last_entry_keeps_an_explicit_ai_header_and_its_comments`, `comments_above_a_removed_entry_move_to_the_next_one` | header and comments lost; now only an implicit `ai` goes, comments above a removed entry move to the next entry or the end of the file |
+| W3 | `a_repository_above_home_is_not_a_project` | failed (root was the ancestor of HOME); filter is `!home.starts_with(root)` (covers `/`) |
+| S1 | README en/es Chat tab list | n/a |

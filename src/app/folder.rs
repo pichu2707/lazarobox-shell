@@ -255,6 +255,9 @@ impl App {
             // must not loosen a rule a better one established.
             // Every repository read for a path is kept, so editing the `.git`
             // file between probes cannot swap a covered one for another.
+            if let Some(root) = &probed.project_root {
+                self.project_roots.insert(probed.path.clone(), root.clone());
+            }
             if let Some(repo) = &probed.main_repo {
                 let known = self.main_repos.entry(probed.path.clone()).or_default();
                 if !known.contains(repo) {

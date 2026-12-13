@@ -24,6 +24,7 @@ fn drive(path: &str) -> Result<Probed, Refusal> {
         verdict: Verdict::Concrete,
         drive: true,
         main_repo: None,
+        project_root: None,
         policy: None,
     })
 }
@@ -34,6 +35,7 @@ fn judged(path: &str, verdict: Verdict, drive: bool) -> Result<Probed, Refusal> 
         verdict,
         drive,
         main_repo: None,
+        project_root: None,
         policy: None,
     })
 }

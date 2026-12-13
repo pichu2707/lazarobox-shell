@@ -142,6 +142,7 @@ fn probed(path: &str, main_repo: Option<&str>) -> Probed {
         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
         drive: false,
         main_repo: main_repo.map(Into::into),
+        project_root: None,
         policy: None,
     }
 }
@@ -321,6 +322,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
         verdict: crate::core::ai::chat::folder::Verdict::Concrete,
         drive: false,
         main_repo: None,
+        project_root: None,
         policy: None,
     };
     a.update(AppEvent::FoldersProbed {
@@ -344,6 +346,7 @@ fn picking_the_folder_the_chat_is_in_clears_the_unresolved_flag() {
             verdict: crate::core::ai::chat::folder::Verdict::Concrete,
             drive: false,
             main_repo: None,
+            project_root: None,
             policy: None,
         }),
     });
