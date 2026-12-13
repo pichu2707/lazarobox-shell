@@ -575,6 +575,7 @@ fn failure_line(failure: &Failure) -> String {
     match failure {
         Failure::ReadOnly(folder) => format!("tasks: {folder} cannot be written"),
         Failure::Io(why) | Failure::Unavailable(why) => format!("tasks: {why}"),
+        Failure::AfterExclude(_, cause) => failure_line(cause),
     }
 }
 
