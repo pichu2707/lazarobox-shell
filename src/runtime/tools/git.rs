@@ -10,6 +10,7 @@
 //! 2.32 or newer, as `GIT_CONFIG_GLOBAL` needs.
 
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -299,6 +300,23 @@ async fn jailed(
     read: Read<'_>,
     watch: bool,
 ) -> Result<Ran, Fault> {
+    let (done, _leftovers, changes) =
+        jailed_with(ctx, dirs, argv, read_verb, read, watch, spawn_core).await?;
+    Ok(Ran { done, changes })
+}
+
+/// [`jailed`] with the way the program is started given: `start` runs the
+/// helper (the spawn core, or a streaming one for the export). Returns what
+/// it gave back, the private folders that stayed and the watched changes.
+async fn jailed_with<T, F: Future<Output = io::Result<T>>>(
+    ctx: &Ctx,
+    dirs: &Dirs,
+    argv: Vec<String>,
+    read_verb: bool,
+    read: Read<'_>,
+    watch: bool,
+    start: impl FnOnce(Run) -> F,
+) -> Result<(T, Vec<PathBuf>, Vec<Change>), Fault> {
     let scratch = Scratch::unique(&ctx.scratch_parent, "git")?;
     let layout = Layout {
         // The placeholder only picks the program places (the toolchain's rx
@@ -346,7 +364,7 @@ async fn jailed(
     } else {
         None
     };
-    let done = spawn_core(Run {
+    let done = start(Run {
         program: ctx.helper.clone(),
         argv: args.render(),
         cwd: ctx.root.clone(),
@@ -361,8 +379,7 @@ async fn jailed(
         }
         None => Vec::new(),
     };
-    scratch.finish();
-    Ok(Ran { done, changes })
+    Ok((done, scratch.finish(), changes))
 }
 
 /// Runs one git call (an argv from `core/ai/tools/git`) in the repo's jail.
@@ -573,6 +590,8 @@ pub fn status_output(done: &Done) -> Output {
         Output::Text(String::from_utf8_lossy(&done.capture.bytes()).into_owned())
     }
 }
+
+pub mod net;
 
 #[cfg(test)]
 mod tests;
