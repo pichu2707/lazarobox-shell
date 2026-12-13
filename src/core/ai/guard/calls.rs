@@ -62,6 +62,7 @@ pub fn reaches_network(call: &Call) -> bool {
         | Call::GitCommitReauthor
         | Call::GitBranchDelete { .. }
         | Call::GitFetch
+        | Call::GitPull
         | Call::Orchestra(_)
         | Call::Github(_)
         | Call::MemoryNote(_) => false,
