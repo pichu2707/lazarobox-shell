@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::nearest_real;
+
 /// Names copied from the parent when it sets them. The Secret Service ones
 /// stay because `gh` and `git-credential-libsecret` need them; the helper is
 /// the user's own and a worker cannot write it (the origin check covers that).
@@ -69,8 +71,21 @@ pub struct Ssh<'a> {
     /// option is left out, no other one.
     pub known_hosts_command: bool,
     /// The one config file ssh reads (`-F`), already vetted by the caller;
-    /// `None` reads `/dev/null`. The system config stays in force.
+    /// `None` reads `/dev/null`. With `-F` ssh ignores `/etc/ssh/ssh_config`
+    /// (ssh(1)), so the system config is not read either way, and with `None`
+    /// no `Host` block of the user applies.
     pub config: Option<&'a Path>,
+    /// The vetted address of the host, so ssh connects there and not to
+    /// whatever the name leads to a moment later.
+    pub pin: Option<SshPin<'a>>,
+}
+
+/// `-o HostName=<ip> -o HostKeyAlias=<alias>`: connect to `ip`, look the host
+/// key up under the name the user knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SshPin<'a> {
+    pub ip: &'a str,
+    pub alias: &'a str,
 }
 
 impl<'a> From<&'a Path> for Ssh<'a> {
@@ -79,6 +94,7 @@ impl<'a> From<&'a Path> for Ssh<'a> {
             path,
             known_hosts_command: true,
             config: None,
+            pin: None,
         }
     }
 }
@@ -109,6 +125,7 @@ fn ssh_command(ssh: Ssh) -> Result<OsString, String> {
         ""
     };
     let config = config_arg(ssh)?;
+    let pin = pin_options(ssh)?;
     let quote = |text: &str| text.replace('\'', "'\\''");
     let config = if config == "/dev/null" {
         config
@@ -116,10 +133,39 @@ fn ssh_command(ssh: Ssh) -> Result<OsString, String> {
         format!("'{}'", quote(&config))
     };
     Ok(format!(
-        "'{}' -F {config} {SSH_OPTIONS}{extra}{NO_PROXY}",
+        "'{}' -F {config} {SSH_OPTIONS}{extra}{NO_PROXY}{pin}",
         quote(program)
     )
     .into())
+}
+
+/// The pin options, or nothing. The address and the alias are plain text a
+/// shell reads as one word each.
+fn pin_options(ssh: Ssh) -> Result<String, String> {
+    let Some(pin) = ssh.pin else {
+        return Ok(String::new());
+    };
+    if !pin_valid(pin) {
+        return Err(SSH_COMMAND.to_owned());
+    }
+    // `[host]:port` holds glob characters, so a shell gets it quoted.
+    let alias = if pin.alias.contains('[') {
+        format!("'{}'", pin.alias)
+    } else {
+        pin.alias.to_owned()
+    };
+    Ok(format!(" -o HostName={} -o HostKeyAlias={alias}", pin.ip))
+}
+
+/// An address and an alias (a name, or `[name]:port`) that are plain text.
+fn pin_valid(pin: SshPin) -> bool {
+    let plain = |text: &str, extra: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    plain(pin.ip, ".:") && plain(pin.alias, ".-[]:")
 }
 
 /// The path after `-F`: absolute, UTF-8, no control character.
@@ -149,6 +195,13 @@ pub fn ssh_g_args(ssh: Ssh) -> Vec<String> {
     for word in format!("{SSH_OPTIONS}{known}").split(" -o ") {
         args.push("-o".to_owned());
         args.push(word.trim_start_matches("-o ").to_owned());
+    }
+    if let Some(pin) = ssh.pin.filter(|pin| pin_valid(*pin)) {
+        let words = [
+            format!("HostName={}", pin.ip),
+            format!("HostKeyAlias={}", pin.alias),
+        ];
+        args.extend(words.into_iter().flat_map(|w| ["-o".to_owned(), w]));
     }
     args
 }
@@ -192,15 +245,18 @@ pub fn apply<'a>(
 /// `raw` without its relative entries and the ones in a writable place; `None`
 /// when none is left.
 fn safe_path(raw: &OsString, writable: &[PathBuf]) -> Option<OsString> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| nearest_real(p).unwrap_or_else(|_| p.to_path_buf());
     let places: Vec<PathBuf> = writable.iter().flat_map(|w| [w.clone(), real(w)]).collect();
+    // An entry that cannot be resolved (a dangling link, a loop, a `..`) is
+    // dropped: it could be made to lead into a writable place later.
     let kept: Vec<PathBuf> = std::env::split_paths(raw)
         .filter(|entry| {
-            let resolved = real(entry);
             entry.is_absolute()
-                && !places
-                    .iter()
-                    .any(|w| entry.starts_with(w) || resolved.starts_with(w))
+                && nearest_real(entry).is_ok_and(|resolved| {
+                    !places
+                        .iter()
+                        .any(|w| entry.starts_with(w) || resolved.starts_with(w))
+                })
         })
         .collect();
     if kept.is_empty() {
@@ -282,11 +338,13 @@ mod tests {
                 ("PAGER", "evil"),
                 ("DISPLAY", ":0"),
                 ("SSH_ASKPASS", "/evil"),
+                ("SSH_SK_PROVIDER", "/evil.so"),
                 ("SSH_AUTH_SOCK", "/run/agent"),
             ],
             &[],
         );
         for name in [
+            "SSH_SK_PROVIDER",
             "GIT_DIR",
             "GIT_CONFIG_COUNT",
             "GIT_EXEC_PATH",
@@ -375,6 +433,7 @@ mod tests {
             path: ssh(),
             known_hosts_command: true,
             config: Some(cfg),
+            pin: None,
         };
         let cmd = net_env(&|_| None, ssh, &[]).unwrap();
         let cmd = get(&cmd, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
@@ -388,6 +447,7 @@ mod tests {
         );
         let odd = Ssh {
             config: Some(Path::new("/h/it's/config")),
+            pin: None,
             ..ssh
         };
         assert!(
@@ -398,6 +458,7 @@ mod tests {
         );
         let relative = Ssh {
             config: Some(Path::new("config")),
+            pin: None,
             ..ssh
         };
         assert!(net_env(&|_| None, relative, &[]).is_err());
@@ -411,6 +472,7 @@ mod tests {
             path: ssh(),
             known_hosts_command: true,
             config: Some(Path::new("/c")),
+            pin: None,
         };
         let args = ssh_g_args(ssh);
         assert_eq!(&args[..3], ["-F", "/c", "-o"]);
@@ -570,6 +632,31 @@ mod tests {
     }
 
     #[test]
+    fn a_path_entry_that_cannot_be_resolved_or_leads_into_a_writable_place_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        // A link to a folder a worker can create later.
+        std::os::unix::fs::symlink(work.join("later"), home.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(home.join("loop"), home.join("loop")).unwrap();
+        let writable = [work.clone()];
+        let path = |entries: &[PathBuf]| std::env::join_paths(entries).unwrap();
+        let kept = |entries: &[PathBuf]| safe_path(&path(entries), &writable);
+        assert_eq!(kept(&[home.join("bin")]), Some(path(&[home.join("bin")])));
+        for bad in [
+            home.join("dangling"),
+            home.join("loop"),
+            home.join("bin/../bin"),
+        ] {
+            assert_eq!(kept(std::slice::from_ref(&bad)), None, "{bad:?}");
+            let both = kept(&[bad.clone(), home.join("bin")]);
+            assert_eq!(both, Some(path(&[home.join("bin")])), "{bad:?}");
+        }
+        assert_eq!(kept(&[work.join("later")]), None);
+    }
+
+    #[test]
     fn net_env_refuses_an_unusable_ssh_path() {
         use std::os::unix::ffi::OsStrExt;
         let bad: [&Path; 4] = [
@@ -629,11 +716,13 @@ mod tests {
             path: ssh(),
             known_hosts_command: false,
             config: None,
+            pin: None,
         };
         let modern = Ssh {
             path: ssh(),
             known_hosts_command: true,
             config: None,
+            pin: None,
         };
         let env = net_env(&|_| None, old, &[]).unwrap();
         let cmd = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
@@ -649,6 +738,79 @@ mod tests {
             check_net_env(&env, modern),
             Err("GIT_SSH_COMMAND".to_owned())
         );
+    }
+
+    // Review (judgment day): the connection goes to the vetted address, and the
+    // host key is looked up under the name the user knows.
+    #[test]
+    fn ssh_pin_adds_hostname_and_hostkeyalias_and_refuses_odd_values() {
+        let pin = |ip, alias| Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+            config: None,
+            pin: Some(SshPin { ip, alias }),
+        };
+        let env = net_env(&|_| None, pin("203.0.113.7", "git.example.com"), &[]).unwrap();
+        let command = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(
+            command.ends_with(" -o HostName=203.0.113.7 -o HostKeyAlias=git.example.com"),
+            "{command}"
+        );
+        assert!(check_net_env(&env, pin("203.0.113.7", "git.example.com")).is_ok());
+        assert!(check_net_env(&env, pin("203.0.113.8", "git.example.com")).is_err());
+        for (ip, alias) in [
+            ("1.2.3.4; id", "h.example"),
+            ("1.2.3.4", "a b"),
+            ("", "h"),
+            ("::1", "$h"),
+        ] {
+            assert!(
+                net_env(&|_| None, pin(ip, alias), &[]).is_err(),
+                "{ip} {alias}"
+            );
+        }
+        let plain = net_env(&|_| None, ssh(), &[]).unwrap();
+        let plain = get(&plain, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(!plain.contains("HostName"), "{plain}");
+    }
+
+    // Review round 2: `[host]:port` is a valid alias, quoted for the shell and
+    // plain in the argv of `ssh -G`.
+    #[test]
+    fn a_host_and_port_alias_is_quoted_and_reaches_ssh_g() {
+        let pin = SshPin {
+            ip: "203.0.113.7",
+            alias: "[git.example.com]:2222",
+        };
+        let ssh = Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+            config: None,
+            pin: Some(pin),
+        };
+        let env = net_env(&|_| None, ssh, &[]).unwrap();
+        let command = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(
+            command.ends_with(" -o HostKeyAlias='[git.example.com]:2222'"),
+            "{command}"
+        );
+        assert!(check_net_env(&env, ssh).is_ok());
+        let args = ssh_g_args(ssh);
+        assert!(args.windows(2).any(|w| w == ["-o", "HostName=203.0.113.7"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-o", "HostKeyAlias=[git.example.com]:2222"])
+        );
+        for alias in ["[a b]:22", "[h];id:22", "$(x)"] {
+            let odd = Ssh {
+                pin: Some(SshPin {
+                    ip: "1.2.3.4",
+                    alias,
+                }),
+                ..ssh
+            };
+            assert!(net_env(&|_| None, odd, &[]).is_err(), "{alias}");
+        }
     }
 
     #[test]

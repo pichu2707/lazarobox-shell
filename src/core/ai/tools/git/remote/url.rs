@@ -81,6 +81,11 @@ impl RemoteUrl {
         }
     }
 
+    /// The host name alone, without the port.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn port(&self) -> Option<&str> {
         self.port.as_deref()
     }
