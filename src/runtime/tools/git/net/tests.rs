@@ -817,9 +817,16 @@ async fn real_ssh_g_reads_config_alias() {
     let s = fx.store();
     let evil = check_url("ssh://git@evil.example.com/o/r.git").unwrap();
     let r = check_resolved_host(&ctx, &fx.read(), &s, &evil).await;
+    let said = std::process::Command::new(&ctx.setup.ssh)
+        .args(["-G", "-F"])
+        .arg(ctx.setup.ssh_config.as_deref().unwrap())
+        .arg("evil.example.com")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     assert!(
         matches!(r, Err(NetFault::Url(UrlError::IpLiteral))),
-        "{r:?}"
+        "{r:?}\n{said}"
     );
     let fine = check_url("git@fine.example.com:o/r.git").unwrap();
     assert!(
@@ -1196,6 +1203,11 @@ fn check_ssh_g_refuses_commands_and_providers() {
         "securitykeyprovider /usr/lib/ssh-keychain.dylib",
     );
     assert!(check_ssh_g(&apple).is_ok());
+    let unbuilt = clean.replace(
+        "securitykeyprovider internal",
+        "securitykeyprovider $SSH_SK_PROVIDER",
+    );
+    assert!(check_ssh_g(&unbuilt).is_ok());
     for bad in [
         "proxycommand nc -x proxy %h %p",
         "proxyjump jump.example.net",
@@ -2940,7 +2952,9 @@ async fn export_over_cap_removed_notice() {
     let jx = jx();
     let fx = &jx.fx;
     let mut net = fx.ctx();
-    net.setup.fsize = 2048;
+    // The cap also limits the files git itself writes: on macOS the git of the
+    // system writes more than 2 KiB in a step, so the cap is above that.
+    net.setup.fsize = 8 * 1024;
     let s = fx.store();
     let h = jx.local_commits(&["w1"]);
     jx.lie(&vec![b'x'; 10_000]);

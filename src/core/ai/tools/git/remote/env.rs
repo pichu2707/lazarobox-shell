@@ -338,11 +338,13 @@ mod tests {
                 ("PAGER", "evil"),
                 ("DISPLAY", ":0"),
                 ("SSH_ASKPASS", "/evil"),
+                ("SSH_SK_PROVIDER", "/evil.so"),
                 ("SSH_AUTH_SOCK", "/run/agent"),
             ],
             &[],
         );
         for name in [
+            "SSH_SK_PROVIDER",
             "GIT_DIR",
             "GIT_CONFIG_COUNT",
             "GIT_EXEC_PATH",

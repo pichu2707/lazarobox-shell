@@ -242,9 +242,15 @@ pub fn git_config_files(home: &Path, xdg: Option<&Path>, system: &Path) -> Vec<P
     ]
 }
 
-/// What the ssh that Apple ships reports for `SecurityKeyProvider` with no
-/// config at all. The library is in `/usr/lib`, in the signed system volume, so
-/// naming it is not naming a program of the user.
+/// What an ssh built without its own security-key library reports for
+/// `SecurityKeyProvider` with no config at all (the ssh of macOS is one): the
+/// name of a variable, not a path. The worker environment never holds
+/// `SSH_SK_PROVIDER` (`NET_PASSED` leaves it out, and a test pins that), so it
+/// expands to nothing.
+const ENV_KEY_PROVIDER: &str = "$SSH_SK_PROVIDER";
+/// What the ssh that Apple ships may report instead. The library is in
+/// `/usr/lib`, in the signed system volume, so naming it is not naming a
+/// program of the user.
 const APPLE_KEY_PROVIDER: &str = "/usr/lib/ssh-keychain.dylib";
 
 /// Refuses what `ssh -G` says ssh would run: a proxy, a local command, a
@@ -259,7 +265,10 @@ pub fn check_ssh_g(text: &str) -> Result<(), NetFault> {
             }
             "localcommand" => true,
             "permitlocalcommand" => value == "yes",
-            "securitykeyprovider" => !matches!(value, "internal" | "none" | APPLE_KEY_PROVIDER),
+            "securitykeyprovider" => !matches!(
+                value,
+                "internal" | "none" | ENV_KEY_PROVIDER | APPLE_KEY_PROVIDER
+            ),
             _ => false,
         };
         if bad {
