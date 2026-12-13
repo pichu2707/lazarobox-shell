@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.61.0] - 2026-12-13
+
 ### Added
 
 - **Menu row `This project` marks a project local only (#658, P6).** The last row of the Chat tab reads `no rule` or `local only` for the git project of the focused chat (its git root, or the main repository of a linked worktree) and flips it; a save adds or removes only that `[[ai.projects]]` entry and keeps every other byte of `config.toml`, and every open chat follows the saved entry at once, with a live run handled as a move into a local project is. A repository file, a wider entry or an unresolved folder that keeps the chat local anyway is named on the row (`local only by the repository file · no entry`), since an entry never loosens it. A save that would make a busy chat local is refused (`not saved: a chat in this project is busy (…); try again when it is idle`) so a rule never moves under a running turn; a failed write says why in the menu. The tool host keeps reading only the global switch for its late refusals: that is safe because of this refusal (design D8).
@@ -3535,7 +3537,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.60.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.0...HEAD
+[1.61.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.57.0...v1.58.0
