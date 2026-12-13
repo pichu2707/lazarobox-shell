@@ -339,17 +339,15 @@ pub fn rev_parse_commit_argv(store: &SafePath, sha: &str) -> Result<Vec<String>,
 }
 
 /// The closure of `sha` above the store tips: exit 0 when none is missing.
-pub fn closure_argv(store: &SafePath, sha: &str, tips: &[String]) -> Result<Vec<String>, Refusal> {
+/// The tips are named by one glob over their refs (the store is locked, so
+/// they are the ones just listed), so the argv never grows with them.
+pub fn closure_argv(store: &SafePath, sha: &str) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
-    let mut words = vec!["rev-list", "--objects", "--quiet", sha];
-    if !tips.is_empty() {
-        words.push("--not");
-    }
-    for tip in tips {
-        check_sha(tip)?;
-        words.push(tip);
-    }
-    Ok(join(net_base(store), &words))
+    let glob = format!("--glob={TIPS}/*");
+    Ok(join(
+        net_base(store),
+        &["rev-list", "--objects", "--quiet", sha, "--not", &glob],
+    ))
 }
 
 /// Pushes one commit to one branch: no `+`, no tags, no delete.
@@ -1360,17 +1358,20 @@ mod tests {
                 &format!("{SHA}^{{commit}}")
             ]
         );
-        let walk = closure_argv(&store, SHA, &[SHA2.to_owned()]).unwrap();
+        // The tips are one glob, not a list: the argv does not grow with them.
+        let walk = closure_argv(&store, SHA).unwrap();
         assert_eq!(
             walk[walk.len() - 6..],
-            ["rev-list", "--objects", "--quiet", SHA, "--not", SHA2]
+            [
+                "rev-list",
+                "--objects",
+                "--quiet",
+                SHA,
+                "--not",
+                "--glob=refs/lbx/tip/*"
+            ]
         );
-        let bare = closure_argv(&store, SHA, &[]).unwrap();
-        assert_eq!(bare.last().unwrap(), SHA);
         assert_eq!(rev_parse_commit_argv(&store, "-x"), Err(Refusal::Sha));
-        assert_eq!(
-            closure_argv(&store, SHA, &["-x".to_owned()]),
-            Err(Refusal::Sha)
-        );
+        assert_eq!(closure_argv(&store, "-x"), Err(Refusal::Sha));
     }
 }
