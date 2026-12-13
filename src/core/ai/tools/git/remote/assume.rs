@@ -9,8 +9,8 @@ use std::process::{Command, Output};
 use super::notice::{PushResult, parse_push_porcelain};
 use super::url::check_url;
 use super::{
-    OriginError, check_origins, fetch_argv, fetched_sha_argv, import_argv, ls_remote_argv,
-    merge_argv, push_argv, scratch_files,
+    OriginError, SafePath, check_origins, check_push_branch, fetch_argv, fetched_sha_argv,
+    import_argv, ls_remote_argv, merge_argv, push_argv, scratch_files,
 };
 use crate::core::ai::tools::git::GitDir;
 
@@ -226,7 +226,7 @@ fn a6_file_allow_always_beats_protocol_allow_never() {
     let work = sb.repo("work", &[]);
     let gd = work.join(".git");
     let dir = GitDir::new(gd.to_str().unwrap(), gd.to_str().unwrap()).unwrap();
-    let argv = import_argv(&dir, &source.join(".git"), "main").unwrap();
+    let argv = import_argv(&dir, &SafePath::new(&source.join(".git")).unwrap(), "main").unwrap();
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     let out = sb.run(&work, &args, &[]);
     assert!(out.status.success(), "{}", text(&out));
@@ -267,7 +267,7 @@ fn a7_unset_global_reads_both_files_show_origin_lists_includes() {
     )
     .unwrap();
     std::fs::write(xdg.join("git/config"), "[b]\n\ttwo = 2\n").unwrap();
-    let list = ["config", "--show-origin", "--name-only", "-z", "--list"];
+    let list = ["config", "--show-origin", "-z", "--list"];
     let env = [
         ("GIT_CONFIG_GLOBAL", None),
         ("XDG_CONFIG_HOME", Some(xdg.to_str().unwrap())),
@@ -281,13 +281,16 @@ fn a7_unset_global_reads_both_files_show_origin_lists_includes() {
         (inc.display().to_string(), "c.three"),
     ] {
         assert!(
-            raw.contains(&format!("file:{origin}\0{key}\0")),
+            raw.contains(&format!("file:{origin}\0{key}\n")),
             "{key} from {origin} in {raw:?}"
         );
     }
-    assert_eq!(check_origins(&raw, &[sb.path("elsewhere")]), Ok(()));
     assert_eq!(
-        check_origins(&raw, std::slice::from_ref(&inc)),
+        check_origins(&raw, &[sb.path("elsewhere")], Some(&sb.home())),
+        Ok(())
+    );
+    assert_eq!(
+        check_origins(&raw, std::slice::from_ref(&inc), Some(&sb.home())),
         Err(OriginError::Writable)
     );
     let one = [
@@ -323,9 +326,10 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     let c1 = sb.commit(&other, "c1");
     sb.git(&other, &["push", "-q", remote.to_str().unwrap(), "main"]);
 
-    let scratch = sb.path("scratch");
+    let scratch_dir = sb.path("scratch");
+    let scratch = SafePath::new(&scratch_dir).unwrap();
     let url = check_url("https://scratch.invalid/o/r.git").unwrap();
-    let objects = work.join(".git/objects");
+    let objects = SafePath::new(&work.join(".git/objects")).unwrap();
     let mut rewritten = false;
     for (name, body) in scratch_files(&url, None, &objects, false, &[]).unwrap() {
         // `url` is multi-valued: an extra `-c` value would be tried next to
@@ -338,12 +342,12 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
             "{name:?} still names the URL"
         );
         rewritten |= had_url;
-        let at = scratch.join(name);
+        let at = scratch_dir.join(name);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, body).unwrap();
     }
     assert!(rewritten, "the scratch config held no URL to rewrite");
-    std::fs::create_dir_all(scratch.join("refs/heads")).unwrap();
+    std::fs::create_dir_all(scratch_dir.join("refs/heads")).unwrap();
     let local = |argv: Vec<String>| -> Vec<String> {
         let mut with = vec!["-c".to_owned(), "protocol.file.allow=always".to_owned()];
         with.extend(argv);
@@ -354,12 +358,12 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
         sb.run(cwd, &args, &[])
     };
 
-    let fetched = run(&scratch, local(fetch_argv(&scratch, "main").unwrap()));
+    let fetched = run(&scratch_dir, local(fetch_argv(&scratch, "main").unwrap()));
     assert!(fetched.status.success(), "{}", text(&fetched));
-    let sha = run(&scratch, local(fetched_sha_argv(&scratch)));
+    let sha = run(&scratch_dir, local(fetched_sha_argv(&scratch)));
     assert_eq!(String::from_utf8(sha.stdout).unwrap().trim(), c1);
 
-    let listed = run(&scratch, local(ls_remote_argv(&scratch)));
+    let listed = run(&scratch_dir, local(ls_remote_argv(&scratch)));
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(listed.contains("ref: refs/heads/main\tHEAD"), "{listed:?}");
 
@@ -373,7 +377,10 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
 
     sb.git(&work, &["checkout", "-q", "-b", "feat"]);
     let c2 = sb.commit(&work, "c2");
-    let pushed = run(&scratch, local(push_argv(&scratch, &c2, "feat").unwrap()));
+    let pushed = run(
+        &scratch_dir,
+        local(push_argv(&scratch, &c2, &check_push_branch("feat", &[]).unwrap()).unwrap()),
+    );
     assert!(pushed.status.success(), "{}", text(&pushed));
     let out = String::from_utf8(pushed.stdout).unwrap();
     assert_eq!(
