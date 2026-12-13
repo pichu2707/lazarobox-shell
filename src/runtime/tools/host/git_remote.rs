@@ -361,7 +361,8 @@ async fn push_allowed(opened: &Opened, branch: &str) -> Result<PushBranch, Strin
 
 /// The newest outgoing subjects (at most [`OUTGOING_SHOWN`], each one clean
 /// line) and how many more there are. Counted against the local
-/// `refs/remotes/origin/<branch>` when it exists.
+/// `refs/remotes/origin/<branch>` when it exists, else against every local
+/// `refs/remotes/origin/*` ref.
 async fn outgoing(
     opened: &Opened,
     branch: &str,

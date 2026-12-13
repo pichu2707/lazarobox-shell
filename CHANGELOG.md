@@ -27,6 +27,7 @@ baseline.
 ### Fixed
 
 - **A menu value being edited no longer overflows its row when it has wide characters (#1039).** The tail of an edited value was cut by characters, not by cells, so CJK text or emoji could run past the row. It is now cut to the cells the row has.
+- **`git_push` no longer lists the whole history for a branch that is new on the remote (#1060).** With no local `origin/<branch>`, every reachable commit counted as outgoing (one new commit on top of `main` asked about 69). It now counts against every local `origin/*` ref, and the question says "counted against the local origin refs". It is still a local count (risk R2); counting against the remote tip is #1057.
 
 ## [1.60.0] - 2026-12-12
 
