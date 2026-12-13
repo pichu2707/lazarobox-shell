@@ -17,14 +17,15 @@ fn passwd_home_grows_its_buffer_on_erange_and_stops_at_the_cap() {
     assert_eq!(home_of(uid, 1, PW_MAX), Some(wide), "ERANGE retries");
     assert_eq!(home_of(uid, 1, 1), None, "a buffer that cannot grow fails");
     assert_eq!(passwd_home(), home_of(uid, PW_START, PW_MAX));
-    assert_eq!(home_of(libc::uid_t::MAX - 1, PW_START, PW_MAX), None);
+    // Not `uid_t::MAX - 1`: macOS names it `nobody`, with a home.
+    assert_eq!(home_of(libc::uid_t::MAX / 2 - 7, PW_START, PW_MAX), None);
 }
 
 // --- 12.2 ssh Include fails closed; 12.4 -F ---
 
 /// A user ssh config with `text` in a sandbox passwd home (`~/.ssh/config`).
 /// Returns the config file and the passwd home.
-fn user_ssh(fx: &Fx, text: &str) -> (PathBuf, PathBuf) {
+pub(super) fn user_ssh(fx: &Fx, text: &str) -> (PathBuf, PathBuf) {
     let home = fx.sb.path("pw-home");
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     let file = home.join(".ssh/config");
@@ -37,8 +38,17 @@ fn listed(fx: &Fx, text: &str) -> Result<Vec<PathBuf>, NetFault> {
     ssh_config_files(Some(&file), Some(&home))
 }
 
-fn refused(r: Result<Vec<PathBuf>, NetFault>, what: &str) {
-    assert!(matches!(r, Err(NetFault::Config(_))), "{what}: {r:?}");
+/// The refusal must be this variant, not any refusal.
+fn refused(r: Result<Vec<PathBuf>, NetFault>, what: &str, want: impl Fn(&NetFault) -> bool) {
+    assert!(matches!(&r, Err(fault) if want(fault)), "{what}: {r:?}");
+}
+
+fn ssh_why(why: SshConfigWhy) -> impl Fn(&NetFault) -> bool {
+    move |fault| matches!(fault, NetFault::SshConfig(_, got) if *got == why)
+}
+
+fn is_include(fault: &NetFault) -> bool {
+    matches!(fault, NetFault::Include(_))
 }
 
 #[test]
@@ -48,12 +58,21 @@ fn an_include_that_cannot_be_read_or_decoded_is_refused() {
     std::fs::create_dir_all(&ssh).unwrap();
     // `plain/x`: a regular file in the place of a folder (ENOTDIR, not "missing").
     std::fs::write(ssh.join("plain"), "").unwrap();
-    refused(listed(&fx, "Include plain/x\n"), "unreadable include");
+    refused(
+        listed(&fx, "Include plain/x\n"),
+        "unreadable include",
+        ssh_why(SshConfigWhy::Unreadable),
+    );
     std::fs::write(ssh.join("binary"), [0xff, 0xfe, 0x00]).unwrap();
-    refused(listed(&fx, "Include binary\n"), "non-UTF-8 include");
+    refused(
+        listed(&fx, "Include binary\n"),
+        "non-UTF-8 include",
+        ssh_why(SshConfigWhy::NotUtf8),
+    );
     refused(
         listed(&fx, "Include plain/*\n"),
         "glob in an unreadable dir",
+        ssh_why(SshConfigWhy::Unreadable),
     );
     // controls: a missing literal and a missing glob folder are listed, not read
     let ok = listed(&fx, "Include nothere\nInclude gone/*\n").unwrap();
@@ -73,9 +92,17 @@ fn an_include_chain_past_the_depth_or_file_cap_is_refused() {
         listed(&fx, "Include c0\n")
     };
     assert!(chain(3).is_ok(), "a short chain is fine");
-    refused(chain(12), "a chain past the depth cap");
+    refused(
+        chain(12),
+        "a chain past the depth cap",
+        ssh_why(SshConfigWhy::TooDeep),
+    );
     let many: String = (0..70).map(|n| format!("Include m{n}\n")).collect();
-    refused(listed(&fx, &many), "more files than the cap");
+    refused(
+        listed(&fx, &many),
+        "more files than the cap",
+        ssh_why(SshConfigWhy::TooMany),
+    );
 }
 
 #[test]
@@ -89,7 +116,7 @@ fn an_include_token_or_glob_that_cannot_be_expanded_is_refused() {
         "Include conf.[ab]\n",
         "Include \"unterminated\n",
     ] {
-        refused(listed(&fx, text), text);
+        refused(listed(&fx, text), text, is_include);
     }
     let ssh = fx.sb.path("pw-home/.ssh");
     let ok = listed(&fx, "Include \"my dir/f\"\n").unwrap();
@@ -108,7 +135,11 @@ fn relative_includes_read_against_the_ssh_dir_and_tilde_against_the_passwd_home(
     assert!(files.contains(&home.join(".ssh/rel")), "{files:?}");
     assert!(files.contains(&home.join("x")), "{files:?}");
     // without a passwd home, nothing relative or `~` can be judged
-    refused(ssh_config_files(Some(&elsewhere), None), "no passwd home");
+    refused(
+        ssh_config_files(Some(&elsewhere), None),
+        "no passwd home",
+        is_include,
+    );
 }
 
 #[test]
@@ -142,7 +173,7 @@ fn files_named_by_ssh_g_resolve_tilde_against_the_passwd_home_and_refuse_the_res
         "identityagent $AGENT_DIR/sock\n",
     ] {
         let r = files_named_by(bad, Some(home));
-        assert!(matches!(r, Err(NetFault::Config(_))), "{bad}: {r:?}");
+        assert!(matches!(r, Err(NetFault::Include(_))), "{bad}: {r:?}");
     }
 }
 
@@ -179,13 +210,13 @@ async fn a_remote_proxy_is_refused_at_vet() {
     let (s, ctx) = (fx.store(), fx.ctx());
     let https = "[url \"https://pull.example.com/\"]\n\tinsteadOf = ssh://git@scratch.invalid/\n";
     global_config(&fx, &format!("{https}[remote \"lbx\"]\n\tproxy =\n"));
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(r.is_ok(), "an empty remote proxy means none: {r:?}");
     global_config(
         &fx,
         &format!("{https}[remote \"lbx\"]\n\tproxy = http://p.invalid:3128\n"),
     );
-    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch, None).await;
+    let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
     assert!(
         matches!(r, Err(NetFault::Failed(NetFailure::ProxySet))),
         "{r:?}"

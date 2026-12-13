@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -21,6 +21,9 @@ use crate::runtime::engram::serve::state_dir;
 /// Stores swept per call, and how long one may go unused.
 const SWEEP_MAX: usize = 8;
 const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Stores kept under the parent. A new one past this evicts the oldest ones
+/// that are not in use; with all of them in use it is refused.
+pub const STORES_MAX: usize = 16;
 /// The folders a bare repo needs, empty (no hook can be in `hooks`).
 const EMPTY_DIRS: [&str; 5] = [
     "hooks",
@@ -51,6 +54,49 @@ fn key(common: &SafePath, url: &RemoteUrl) -> String {
 pub(super) fn lock(file: &File) -> bool {
     // SAFETY: flock on a descriptor this process owns.
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// Whether `file` (open on a folder) is still the folder at `dir`: a sweep that
+/// took the lock first removes the folder, and a lock on that is worth nothing.
+fn same_dir(file: &File, dir: &Path) -> io::Result<bool> {
+    let (held, at) = (file.metadata()?, fs::symlink_metadata(dir));
+    // A folder that is gone, or a link in its place, is not the one we hold.
+    Ok(at.is_ok_and(|at| (at.dev(), at.ino()) == (held.dev(), held.ino())))
+}
+
+/// [`same_dir`] for a test: false when it cannot tell.
+#[cfg(test)]
+pub(super) fn same_dir_of(file: &File, dir: &Path) -> bool {
+    same_dir(file, dir).unwrap_or(false)
+}
+
+/// Makes `dir` if it is missing, opens it and takes its lock, and checks that
+/// the locked folder is the one at `dir`. A sweep can remove a store between
+/// the make and the lock: that gets one more try, then the store is busy.
+/// `after_lock(try)` runs after each lock, before the check (a test seam).
+/// Returns the lock and whether this made the folder.
+pub(super) fn lock_dir(
+    dir: &Path,
+    mut after_lock: impl FnMut(u32),
+) -> Result<(File, bool), NetFault> {
+    let mut made = false;
+    for attempt in 0..2 {
+        made |= match DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(e) => return Err(e.into()),
+        };
+        check_parent(dir)?;
+        let guard = File::open(dir)?;
+        if !lock(&guard) {
+            return Err(NetFault::Busy);
+        }
+        after_lock(attempt);
+        if same_dir(&guard, dir)? {
+            return Ok((guard, made));
+        }
+    }
+    Err(NetFault::Busy)
 }
 
 /// A store, locked while this lives (one operation at a time per repo).
@@ -85,17 +131,12 @@ impl NetStore {
             .create(parent)?;
         check_parent(parent)?;
         sweep_stores(parent);
-        let dir = parent.join(key(&common, url));
-        let created = match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(e) => return Err(e.into()),
-        };
-        check_parent(&dir)?;
-        let guard = File::open(&dir)?;
-        if !lock(&guard) {
-            return Err(NetFault::Busy);
+        let name = key(&common, url);
+        if !evict_stores(parent, STORES_MAX, &name) {
+            return Err(NetFault::StoresFull);
         }
+        let dir = parent.join(name);
+        let (guard, created) = lock_dir(&dir, |_| {})?;
         match fs::symlink_metadata(dir.join("objects/info/alternates")) {
             Ok(_) => {
                 fs::remove_dir_all(&dir)?;
@@ -227,30 +268,64 @@ fn sweep_incoming(incoming: &Path) {
 /// most [`SWEEP_MAX`] per call; returns how many. Only real folders named as a
 /// store are touched.
 pub fn sweep_stores(parent: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return 0;
-    };
     let mut removed = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let named = name.to_str().is_some_and(|n| {
-            n.len() == 32 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        });
-        if removed == SWEEP_MAX || !named || !entry.file_type().is_ok_and(|k| k.is_dir()) {
-            continue;
+    for (path, used) in named_stores(parent) {
+        if removed == SWEEP_MAX {
+            break;
         }
-        let used = fs::metadata(entry.path().join("used"))
-            .or_else(|_| entry.metadata())
-            .and_then(|m| m.modified());
-        let old = used.is_ok_and(|t| {
+        let old = used.is_some_and(|t| {
             SystemTime::now()
                 .duration_since(t)
                 .is_ok_and(|age| age > STALE_AFTER)
         });
-        let held = File::open(entry.path());
-        if old && held.as_ref().is_ok_and(lock) && fs::remove_dir_all(entry.path()).is_ok() {
+        let held = File::open(&path);
+        if old && held.as_ref().is_ok_and(lock) && fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+/// The folders of `parent` named as a store (a real folder named by 32 hex
+/// characters), with the time they were last used (`used`, else the folder).
+fn named_stores(parent: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| is_store_name(&entry.file_name()))
+        .filter(|entry| entry.file_type().is_ok_and(|k| k.is_dir()))
+        .map(|entry| {
+            let used = fs::metadata(entry.path().join("used"))
+                .or_else(|_| entry.metadata())
+                .and_then(|m| m.modified());
+            (entry.path(), used.ok())
+        })
+        .collect()
+}
+
+fn is_store_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// Makes room for the store `current` (which may not exist yet): removes the
+/// stores that are not locked, oldest `used` first, until at most `max` stores
+/// remain counting `current`. Returns whether it fits.
+pub fn evict_stores(parent: &Path, max: usize, current: &str) -> bool {
+    let mut others = named_stores(parent);
+    others.retain(|(path, _)| path.file_name().is_some_and(|n| n != current));
+    others.sort_by_key(|(_, used)| *used);
+    let mut total = others.len() + 1;
+    for (path, _) in others {
+        if total <= max {
+            break;
+        }
+        let held = File::open(&path);
+        if held.as_ref().is_ok_and(lock) && fs::remove_dir_all(&path).is_ok() {
+            total -= 1;
+        }
+    }
+    total <= max
 }

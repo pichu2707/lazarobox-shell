@@ -21,12 +21,12 @@ use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
 use crate::core::ai::tools::git::remote::notice::{
-    NetFailure, PushResult, classify, parse_push_porcelain,
+    NetFailure, PushResult, classify, exit_of, hit_fsize, parse_push_porcelain, shown,
 };
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
 use crate::core::ai::tools::git::remote::{
-    OriginError, PushBranch, REMOTE, Refusal, RemoteOp, SafePath, check_origins, check_sha,
+    OriginError, PushBranch, REMOTE, Refusal, RemoteOp, SafePath, check_origins_at, check_sha,
     closure_argv, export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv,
     import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips, proxy_argv, push_argv,
     remote_proxy_argv, remote_tip, repack_argv, rev_parse_commit_argv, set_tip_argv, tips_argv,
@@ -36,9 +36,32 @@ use guard::{
     check_ssh_g, files_named_by, git_config_files, git_version, passwd_home, ssh_config_files,
     vet_files,
 };
-pub use store::{Incoming, NetStore, create_private, store_parent, sweep_stores};
+pub use store::{
+    Incoming, NetStore, STORES_MAX, create_private, evict_stores, store_parent, sweep_stores,
+};
 
 type Read<'a> = &'a (dyn Fn(&str) -> Option<OsString> + Sync);
+
+/// The data memory one network step may use (`RLIMIT_DATA`, per process): the
+/// heap and private writable mappings, thread stacks included. Git maps packs
+/// read-only, which it does not count (`RLIMIT_AS` would, and would break a
+/// normal fetch of a big repo). It bounds the one thing a hostile pack does: an
+/// object that claims a size git then allocates for whole (a commit, a tree or
+/// a delta; a blob past `core.bigFileThreshold` is streamed). Measured: a
+/// fetch's `index-pack --strict` of a 24 MB pack (4,600 commits) runs at 256
+/// MiB on a 32-core machine (the floor is about 8 MiB of stack per thread plus
+/// the object table); 4 GiB leaves room for a history of millions of commits.
+/// Only Linux enforces it (since 4.7); macOS ignores `RLIMIT_DATA`, so there it
+/// is not promised.
+pub const DATA_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The most bytes one store may hold. Past it a step first packs the store,
+/// and is refused if it is still over (`NetFault::StoreTooBig`). With at most
+/// `STORES_MAX` stores the worst case is 16 x 1 GiB = 16 GiB; a repo whose
+/// history needs more is refused with a notice, not left to fill the disk.
+/// It may not pass `fsize` (1 GiB): a repack writes one pack, which that cap
+/// bounds, so a larger store would die by SIGXFSZ when it is packed.
+pub const STORE_MAX: u64 = 1024 * 1024 * 1024;
 
 /// Packs past which the store is packed together.
 const REPACK_AFTER: usize = 50;
@@ -59,6 +82,12 @@ pub struct NetSetup {
     pub timeout: Duration,
     /// `RLIMIT_FSIZE` of the step, in bytes.
     pub fsize: u64,
+    /// `RLIMIT_DATA` of the step, in bytes ([`DATA_LIMIT`] is the value to
+    /// use). Linux only: other systems do not enforce it.
+    pub data_limit: u64,
+    /// The most bytes one store may hold, after packing it ([`STORE_MAX`] is
+    /// the value to use).
+    pub store_max: u64,
     /// Every place a worker can write, as the jail grants them (the root, the
     /// git dirs, the caches and the run's temp dir). The store parent is NOT
     /// one of them: no worker rule reaches it, so its config needs no
@@ -85,6 +114,13 @@ impl NetCtx {
         if setup.fsize == 0 {
             return Err(NetFault::Env("fsize".to_owned()));
         }
+        if setup.data_limit == 0 {
+            return Err(NetFault::Env("data_limit".to_owned()));
+        }
+        // A repack writes one pack, which `fsize` caps.
+        if setup.store_max == 0 || setup.store_max > setup.fsize {
+            return Err(NetFault::Env("store_max".to_owned()));
+        }
         Ok(Self { setup })
     }
 }
@@ -97,6 +133,20 @@ impl Deref for NetCtx {
     }
 }
 
+/// Why an ssh config file (or a path to vet) cannot be followed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SshConfigWhy {
+    /// It, or a folder an `Include` glob lists, cannot be read.
+    Unreadable,
+    NotUtf8,
+    /// More than `guard::MAX_FILES` files.
+    TooMany,
+    /// `Include` nested past `guard::MAX_DEPTH` levels.
+    TooDeep,
+    /// Its real place cannot be found (a dangling link, a loop, a `..`).
+    Unresolved,
+}
+
 /// Why a step was refused or failed.
 #[derive(Debug)]
 pub enum NetFault {
@@ -104,10 +154,18 @@ pub enum NetFault {
     Jail(Fault),
     Path(Refusal),
     Url(UrlError),
-    Origin(OriginError),
+    /// Why, and the path or value that was refused.
+    Origin(OriginError, PathBuf),
     Env(String),
-    /// A config file, socket or known-hosts file in a place a worker can write.
+    /// A config file, socket or known-hosts file in a place a worker can write
+    /// (and nothing else: the other causes have their own variants).
     Config(PathBuf),
+    /// An ssh config file that cannot be followed, for the reason given.
+    SshConfig(PathBuf, SshConfigWhy),
+    /// A word of the ssh config (an `Include`, a known-hosts file) that cannot
+    /// be expanded or judged here: a token, `~user`, a glob, a quote, an
+    /// unclosed quote or no home.
+    Include(String),
     /// `ssh -G` says ssh would run a proxy, a local command or a provider.
     SshOption(String),
     GitTooOld,
@@ -125,6 +183,10 @@ pub enum NetFault {
     LocalHost(String),
     /// Another lazarobox holds the store of this repo.
     Busy,
+    /// `STORES_MAX` stores exist and every other one is in use.
+    StoresFull,
+    /// The store is over `store_max` even after packing; it holds the path.
+    StoreTooBig(PathBuf, u64),
     /// A push went out, but the store could not record the new tip.
     TipNotKept,
     /// The store held an `objects/info/alternates` file: it was removed.
@@ -145,6 +207,16 @@ impl NetFault {
             Self::Busy => {
                 "remote git is busy for this repo: another lazarobox is using its store, try again in a moment"
             }
+            Self::StoresFull => {
+                "remote git keeps a copy of origin's history for each repo and the limit of repos is reached, with the others in use: try again later"
+            }
+            Self::StoreTooBig(path, limit) => {
+                return format!(
+                    "the history of this repo is over the {} the local copy may hold, even packed: removing {} only resets the copy and the next fetch will refuse again",
+                    human_bytes(*limit),
+                    shown(&path.to_string_lossy())
+                );
+            }
             Self::TipNotKept => {
                 "the push went out, but the local copy of origin's history was not updated: run git_fetch before the next push"
             }
@@ -153,13 +225,21 @@ impl NetFault {
             }
             Self::Path(why) => why.reason(),
             Self::Url(why) => why.reason(),
-            Self::Origin(_) => {
-                "a git config file that a worker could write would be read: remote git refuses it"
-            }
+            Self::Origin(why, path) => return origin_notice(*why, path),
             Self::ManyUrls => "origin does not resolve to exactly one URL: remote git refuses it",
-            Self::Env(_) => "the environment of the network step was refused",
-            Self::Config(_) => {
-                "a config file, socket or known-hosts file that a worker could write would be used: remote git refuses it"
+            Self::Env(name) => return env_notice(name),
+            Self::Config(path) => {
+                return format!(
+                    "{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it",
+                    shown(&path.to_string_lossy())
+                );
+            }
+            Self::SshConfig(path, why) => return ssh_config_notice(path, *why),
+            Self::Include(word) => {
+                return format!(
+                    "{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home): use a literal absolute path",
+                    shown(word)
+                );
             }
             Self::SshOption(_) => {
                 "your ssh config sets a proxy, a local command or a key provider: remote git refuses it until you opt in"
@@ -181,6 +261,79 @@ impl NetFault {
     }
 }
 
+/// What is wrong with an ssh config file and how to fix it.
+fn ssh_config_notice(path: &Path, why: SshConfigWhy) -> String {
+    let path = shown(&path.to_string_lossy());
+    match why {
+        SshConfigWhy::Unreadable => format!(
+            "{path} cannot be read (permissions, or not a file or folder): fix it or remove it from your ssh config"
+        ),
+        SshConfigWhy::NotUtf8 => format!(
+            "{path} is not valid UTF-8 text, so it cannot be read as an ssh config: fix or remove it"
+        ),
+        SshConfigWhy::TooMany => format!(
+            "your ssh config includes more than {} files (at {path}): shorten the Include list",
+            guard::MAX_FILES
+        ),
+        SshConfigWhy::TooDeep => format!(
+            "your ssh config nests Include more than {} levels deep (at {path}): flatten the chain",
+            guard::MAX_DEPTH
+        ),
+        SshConfigWhy::Unresolved => {
+            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
+        }
+    }
+}
+
+/// A limit as the user reads it: whole GiB or MiB when it is one.
+fn human_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    match bytes {
+        b if b >= MIB << 10 && b.is_multiple_of(MIB << 10) => format!("{} GiB", b >> 30),
+        b if b >= MIB && b.is_multiple_of(MIB) => format!("{} MiB", b >> 20),
+        b => format!("{b} bytes"),
+    }
+}
+
+/// What a refused setting or variable is and how to fix it.
+fn env_notice(name: &str) -> String {
+    match name {
+        "HOME" => "HOME is not an absolute path and no passwd home was found: set HOME to an absolute path".to_owned(),
+        "writable" => "no place a worker can write was given to check against: this is a setup error of lazarobox, please report it".to_owned(),
+        "fsize" => "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
+        "data_limit" => "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
+        "store_max" => "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it".to_owned(),
+        other => format!("{other} leads into a place a worker can write: set it to a private absolute path"),
+    }
+}
+
+/// Which git config path was refused, why, and the fix.
+fn origin_notice(why: OriginError, path: &Path) -> String {
+    let path = shown(&path.to_string_lossy());
+    match why {
+        OriginError::Unjudgeable => {
+            format!("{path} cannot be expanded or judged here: use a literal absolute path")
+        }
+        OriginError::Unresolved => {
+            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
+        }
+        OriginError::Relative => {
+            format!(
+                "{path} is not an absolute path in your git config: write it as an absolute path"
+            )
+        }
+        OriginError::Writable => {
+            format!("{path} is in a place a worker can write: remote git refuses to read it")
+        }
+        OriginError::Malformed => {
+            "the list of your git config files could not be read: remote git refuses it".to_owned()
+        }
+        OriginError::Source => {
+            format!("{path} is a git config source other than a file: remote git refuses it")
+        }
+    }
+}
+
 impl From<io::Error> for NetFault {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
@@ -196,7 +349,7 @@ pub fn raw(done: &Done) -> String {
 /// counts as `128 + n`, so SIGXFSZ reads as a full disk) and the timeout.
 pub fn failure_of(done: &Done) -> NetFailure {
     let ended = &done.ended;
-    let exit = ended.exit.or(ended.signal.map(|s| 128 + s));
+    let exit = exit_of(ended.exit, ended.signal);
     classify(&raw(done), exit, ended.timed_out)
 }
 
@@ -317,7 +470,7 @@ async fn exec(
         env,
         timeout: ctx.timeout,
     };
-    Ok(spawn_net(run, ctx.fsize).await?)
+    Ok(spawn_net(run, ctx.fsize, Some(ctx.data_limit)).await?)
 }
 
 /// The names that hold a file, a folder or a socket: none may lead into a
@@ -380,28 +533,82 @@ async fn check_git_version(ctx: &NetCtx, read: Read<'_>) -> Result<(u32, u32), N
     git_version(&output(&done)?).ok_or(NetFault::GitTooOld)
 }
 
+/// The home git reads in the step: the `HOME` of the step's environment (the
+/// one `net_env` passes), else the passwd home. No home at all is refused.
+fn step_home(read: Read<'_>, passwd: Option<PathBuf>) -> Result<PathBuf, NetFault> {
+    absolute(read, "HOME")
+        .or(passwd)
+        .ok_or_else(|| NetFault::Env("HOME".to_owned()))
+}
+
+/// What `net_env` passes for a path variable: absolute values only.
+fn absolute(read: Read<'_>, name: &str) -> Option<PathBuf> {
+    read(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The `XDG_CONFIG_HOME` git reads in the step (empty and relative values are
+/// not passed, so they count as unset).
+fn step_xdg(read: Read<'_>) -> Option<PathBuf> {
+    absolute(read, "XDG_CONFIG_HOME")
+}
+
 /// Checks every config file the store would read (`origins_argv`):
 /// none may be in a place a worker can write, directly, through a link or
 /// through an include. Run it before each network step.
-async fn origins_ok(
-    ctx: &NetCtx,
-    read: Read<'_>,
-    store: &NetStore,
-    home: Option<&Path>,
-) -> Result<(), NetFault> {
-    let homes = [
-        read("HOME").map(PathBuf::from),
-        ctx.passwd_home.clone().or_else(passwd_home),
-    ];
-    let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
-    for home in homes.iter().flatten() {
+async fn origins_ok(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<(), NetFault> {
+    let passwd = ctx.passwd_home.clone().or_else(passwd_home);
+    let home = step_home(read, passwd.clone())?;
+    let xdg = step_xdg(read);
+    // Git reads the step's home; ssh, and a step without `HOME`, the passwd one.
+    for home in [Some(&home), passwd.as_ref()].into_iter().flatten() {
         vet_files(
             &git_config_files(home, xdg.as_deref(), Path::new("/etc")),
             &ctx.writable,
         )?;
     }
     let done = net_run(ctx, read, store, origins_argv(store.safe())).await?;
-    check_origins(&output(&done)?, &ctx.writable, home).map_err(NetFault::Origin)
+    check_origins_at(&output(&done)?, &ctx.writable, Some(&home))
+        .map_err(|(why, path)| NetFault::Origin(why, path))
+}
+
+/// Keeps the store under `store_max` bytes: past it the store is packed
+/// together (unjailed, no network), and if it is still over the step is
+/// refused with [`NetFault::StoreTooBig`], never left to grow.
+async fn check_size(ctx: &NetCtx, read: Read<'_>, store: &NetStore) -> Result<(), NetFault> {
+    if tree_bytes(store.path())? <= ctx.store_max {
+        return Ok(());
+    }
+    let done = net_run(ctx, read, store, repack_argv(store.safe())).await?;
+    // A repack that hit the file size limit: the history does not fit.
+    let too_big = || NetFault::StoreTooBig(store.path().to_path_buf(), ctx.store_max);
+    if hit_fsize(done.ended.exit, done.ended.signal) {
+        return Err(too_big());
+    }
+    output(&done)?;
+    if tree_bytes(store.path())? <= ctx.store_max {
+        return Ok(());
+    }
+    Err(too_big())
+}
+
+/// The bytes of every file under `dir`; links are counted as links, never
+/// followed.
+fn tree_bytes(dir: &Path) -> io::Result<u64> {
+    let (mut total, mut todo) = (0, vec![dir.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                todo.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// The one URL the run will use, after the global `insteadOf` (and, for a
@@ -646,17 +853,16 @@ async fn vet_url(
 
 /// The only way to a [`Vetted`]: the git version, the config files, the
 /// effective URL (and, for a push, the push URL: `pushInsteadOf` can send it
-/// elsewhere), and for each URL its resolved host and addresses. `home` is for
-/// `~/` includes.
+/// elsewhere), and for each URL its resolved host and addresses.
 pub async fn vet(
     ctx: &NetCtx,
     read: Read<'_>,
     store: &NetStore,
     op: RemoteOp,
-    home: Option<&Path>,
 ) -> Result<Vetted, NetFault> {
     let version = check_git_version(ctx, read).await?;
-    origins_ok(ctx, read, store, home).await?;
+    origins_ok(ctx, read, store).await?;
+    check_size(ctx, read, store).await?;
     let fetch = vet_url(ctx, read, store, false, version).await?;
     let push = if op == RemoteOp::Push {
         Some(vet_url(ctx, read, store, true, version).await?)
@@ -887,7 +1093,7 @@ pub async fn install_export(
         ctx,
         read,
         store,
-        index_pack_argv(store.safe(), &idx_arg, &pack_arg),
+        index_pack_argv(store.safe(), &idx_arg, &pack_arg, ctx.fsize),
     );
     let indexed = indexed.await?;
     if !succeeded(&indexed) {
@@ -901,9 +1107,14 @@ pub async fn install_export(
         .path()
         .join("objects/pack")
         .join(format!("pack-{hash}"));
-    let existed = name.with_extension("pack").exists();
-    std::fs::rename(pack, name.with_extension("pack"))?;
-    std::fs::rename(&idx, name.with_extension("idx"))?;
+    // From the first rename on, what was moved is removed on any way out but
+    // success (a pack the store already had stays).
+    let mut moved = Moved {
+        files: [name.with_extension("pack"), name.with_extension("idx")],
+        armed: !name.with_extension("pack").exists(),
+    };
+    std::fs::rename(pack, &moved.files[0])?;
+    std::fs::rename(&idx, &moved.files[1])?;
     let checked = async {
         let rev = rev_parse_commit_argv(store.safe(), sha).map_err(NetFault::Path)?;
         let found = net_run(ctx, read, store, rev).await?;
@@ -917,11 +1128,25 @@ pub async fn install_export(
         Ok(())
     };
     let result = checked.await;
-    if result.is_err() && !existed {
-        let _ = std::fs::remove_file(name.with_extension("idx"));
-        let _ = std::fs::remove_file(name.with_extension("pack"));
-    }
+    moved.armed &= result.is_err();
     result
+}
+
+/// The pack and index an install moved into `objects/pack`: removed when this
+/// drops while `armed`, so no way out of the install leaves an orphan.
+struct Moved {
+    files: [PathBuf; 2],
+    armed: bool,
+}
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        if self.armed {
+            for file in &self.files {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
 }
 
 /// Makes sure the store holds what the remote's `branch` points at as a tip:

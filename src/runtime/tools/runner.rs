@@ -354,8 +354,8 @@ pub async fn spawn_core(run: Run) -> io::Result<Done> {
 /// so ssh and git cannot open `/dev/tty` and take the screen; the session
 /// leader is also the group leader, so the group kill works) and no file it
 /// writes may pass `fsize` bytes (a hostile pack cannot fill the disk).
-pub async fn spawn_net(run: Run, fsize: u64) -> io::Result<Done> {
-    spawn_with(run, None, Some(fsize)).await
+pub async fn spawn_net(run: Run, fsize: u64, data: Option<u64>) -> io::Result<Done> {
+    spawn_with(run, None, Some((fsize, data))).await
 }
 
 /// [`spawn_core`], handing the program `status` as descriptor [`STATUS_FD`]
@@ -363,7 +363,7 @@ pub async fn spawn_net(run: Run, fsize: u64) -> io::Result<Done> {
 async fn spawn_with(
     run: Run,
     status: Option<io::PipeWriter>,
-    fsize: Option<u64>,
+    caps: Option<(u64, Option<u64>)>,
 ) -> io::Result<Done> {
     let started = Instant::now();
     let (reader, writer) = io::pipe()?;
@@ -377,11 +377,11 @@ async fn spawn_with(
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .kill_on_drop(true);
-    match fsize {
+    match caps {
         None => {
             command.process_group(0);
         }
-        Some(limit) => new_session_with_cap(&mut command, limit),
+        Some((fsize, data)) => new_session_with_cap(&mut command, fsize, data),
     }
     if let Some(status) = &status {
         command.env(STATUS_FD_VAR, STATUS_FD.to_string());
@@ -437,19 +437,31 @@ async fn spawn_with(
     })
 }
 
-/// `setsid` and an `RLIMIT_FSIZE` of `limit` bytes in the child, before exec.
-fn new_session_with_cap(command: &mut Command, limit: u64) {
-    let cap = libc::rlimit {
-        rlim_cur: limit as libc::rlim_t,
-        rlim_max: limit as libc::rlim_t,
+/// `setsid`, an `RLIMIT_FSIZE` of `limit` bytes and, on Linux, an
+/// `RLIMIT_DATA` of `data` bytes in the child, before exec. `RLIMIT_DATA`
+/// counts the heap and private writable mappings and not the read-only
+/// mappings of packs; macOS does not enforce it, so it is not set there.
+fn new_session_with_cap(command: &mut Command, limit: u64, data: Option<u64>) {
+    let cap = |bytes: u64| libc::rlimit {
+        rlim_cur: bytes as libc::rlim_t,
+        rlim_max: bytes as libc::rlim_t,
     };
+    let (fsize, data) = (cap(limit), data.map(cap));
     // SAFETY: the closure only calls `setsid` and `setrlimit`, which are
-    // async-signal-safe, and reads `cap`, which is plain data.
+    // async-signal-safe, and reads plain data.
     unsafe {
         command.pre_exec(move || {
-            if libc::setsid() == -1 || libc::setrlimit(libc::RLIMIT_FSIZE, &cap) == -1 {
+            if libc::setsid() == -1 || libc::setrlimit(libc::RLIMIT_FSIZE, &fsize) == -1 {
                 return Err(io::Error::last_os_error());
             }
+            #[cfg(target_os = "linux")]
+            if let Some(data) = &data
+                && libc::setrlimit(libc::RLIMIT_DATA, data) == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = &data;
             Ok(())
         });
     }

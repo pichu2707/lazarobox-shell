@@ -7,47 +7,24 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use super::NetFault;
+use super::{NetFault, SshConfigWhy};
+
+fn ssh_config(path: &Path, why: SshConfigWhy) -> NetFault {
+    NetFault::SshConfig(path.to_path_buf(), why)
+}
 
 /// Most config files followed through `Include` (ssh allows 16 levels).
-const MAX_FILES: usize = 64;
-const MAX_DEPTH: usize = 6;
+pub(super) const MAX_FILES: usize = 64;
+pub(super) const MAX_DEPTH: usize = 6;
 /// The oldest git the design was checked on.
 const GIT_MIN: (u32, u32) = (2, 32);
 
-/// Where `path` really is: its longest existing ancestor, canonical, with the
-/// part that does not exist yet put back. A path that is relative, has `..`,
-/// or ends in a dangling link is an error.
-pub fn nearest_real(path: &Path) -> io::Result<PathBuf> {
-    let bad = |_| io::Error::from(io::ErrorKind::InvalidInput);
-    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
-        return Err(bad(()));
-    }
-    let (mut at, mut tail) = (path.to_path_buf(), Vec::new());
-    loop {
-        match std::fs::canonicalize(&at) {
-            Ok(mut real) => {
-                real.extend(tail.iter().rev());
-                return Ok(real);
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(&at).is_ok() {
-                    return Err(e);
-                }
-                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
-                    return Err(e);
-                };
-                tail.push(name.to_owned());
-                at = parent.to_path_buf();
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
+pub use crate::core::ai::tools::git::remote::nearest_real;
 
-/// Refuses every file that is, or would be, in a place a worker can write.
+/// Refuses every file that is, or would be, in a place a worker can write
+/// (`Config`), or whose real place cannot be found (`SshConfig`, unresolved).
 pub fn vet_files(files: &[PathBuf], writable: &[PathBuf]) -> Result<(), NetFault> {
     let places: Vec<PathBuf> = writable
         .iter()
@@ -56,7 +33,8 @@ pub fn vet_files(files: &[PathBuf], writable: &[PathBuf]) -> Result<(), NetFault
     for file in files {
         match nearest_real(file) {
             Ok(real) if !places.iter().any(|w| real.starts_with(w)) => {}
-            _ => return Err(NetFault::Config(file.clone())),
+            Ok(_) => return Err(NetFault::Config(file.clone())),
+            Err(_) => return Err(ssh_config(file, SshConfigWhy::Unresolved)),
         }
     }
     Ok(())
@@ -144,12 +122,13 @@ fn split_words(args: &str) -> Option<Vec<String>> {
 }
 
 /// The path an `Include` word means: `~/` is the passwd home, a relative path
-/// is read against `~/.ssh`. A token (`%`, `$`), `~user`, a backslash or a
-/// glob in a folder name cannot be expanded here, so the word is refused.
+/// is read against `~/.ssh`. A token (`%`, `$`), `~user`, a backslash, a quote
+/// (ssh reads one as the start of a quoted word, we as a letter) or a glob in
+/// a folder name cannot be expanded here, so the word is refused.
 fn include_path(word: &str, home: Option<&Path>) -> Result<PathBuf, NetFault> {
-    let refuse = || NetFault::Config(PathBuf::from(word));
+    let refuse = || NetFault::Include(word.to_owned());
     let (dirs, name) = word.rsplit_once('/').unwrap_or(("", word));
-    if word.contains(['%', '$', '\\', '[']) || dirs.contains(['*', '?']) {
+    if word.contains(['%', '$', '\\', '[', '\'', '"']) || dirs.contains(['*', '?']) {
         return Err(refuse());
     }
     if let Some(rest) = word.strip_prefix("~/") {
@@ -177,7 +156,7 @@ fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
         let Some(args) = args.map(|a| a.trim_start_matches(['=', ' ', '\t'])) else {
             continue;
         };
-        let words = split_words(args).ok_or_else(|| NetFault::Config(PathBuf::from(args)))?;
+        let words = split_words(args).ok_or_else(|| NetFault::Include(args.to_owned()))?;
         for word in words {
             let path = include_path(&word, home)?;
             let name = path.file_name().map(|n| n.as_bytes().to_vec());
@@ -190,11 +169,11 @@ fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
             found.push(dir.to_path_buf());
             match std::fs::read_dir(dir) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(NetFault::Config(dir.to_path_buf())),
+                Err(_) => return Err(ssh_config(dir, SshConfigWhy::Unreadable)),
                 Ok(entries) => {
                     let mut hits = Vec::new();
                     for entry in entries {
-                        let entry = entry.map_err(|_| NetFault::Config(dir.to_path_buf()))?;
+                        let entry = entry.map_err(|_| ssh_config(dir, SshConfigWhy::Unreadable))?;
                         if glob(&name, entry.file_name().as_bytes()) {
                             hits.push(entry.path());
                         }
@@ -212,7 +191,8 @@ fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
 /// is one) and each `Include`, followed to a bounded depth. Missing files stay
 /// in the list; the system config is not read with `-F` (ssh(1)), so it is
 /// not listed. It fails closed: past the caps, an unreadable or non-UTF-8
-/// file, or an include that cannot be expanded is a [`NetFault::Config`].
+/// file is a [`NetFault::SshConfig`], and an include that cannot be expanded
+/// is a [`NetFault::Include`].
 pub fn ssh_config_files(
     user: Option<&Path>,
     home: Option<&Path>,
@@ -224,21 +204,27 @@ pub fn ssh_config_files(
             continue;
         }
         if files.len() >= MAX_FILES {
-            return Err(NetFault::Config(file));
+            return Err(ssh_config(&file, SshConfigWhy::TooMany));
         }
-        let bad = || NetFault::Config(file.clone());
+        let bad = |why| ssh_config(&file, why);
         match std::fs::metadata(&file) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
-                let text = std::fs::read_to_string(&file).map_err(|_| bad())?;
+                let text = std::fs::read_to_string(&file).map_err(|e| {
+                    bad(if e.kind() == io::ErrorKind::InvalidData {
+                        SshConfigWhy::NotUtf8
+                    } else {
+                        SshConfigWhy::Unreadable
+                    })
+                })?;
                 let found = includes(&text, home)?;
                 if depth >= MAX_DEPTH && !found.is_empty() {
-                    return Err(bad());
+                    return Err(bad(SshConfigWhy::TooDeep));
                 }
                 queue.extend(found.into_iter().map(|f| (f, depth + 1)));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(bad()),
+            Err(_) => return Err(bad(SshConfigWhy::Unreadable)),
         }
         files.push(file);
     }
@@ -256,6 +242,17 @@ pub fn git_config_files(home: &Path, xdg: Option<&Path>, system: &Path) -> Vec<P
     ]
 }
 
+/// What an ssh built without its own security-key library reports for
+/// `SecurityKeyProvider` with no config at all (the ssh of macOS is one): the
+/// name of a variable, not a path. The worker environment never holds
+/// `SSH_SK_PROVIDER` (`NET_PASSED` leaves it out, and a test pins that), so it
+/// expands to nothing.
+const ENV_KEY_PROVIDER: &str = "$SSH_SK_PROVIDER";
+/// What the ssh that Apple ships may report instead. The library is in
+/// `/usr/lib`, in the signed system volume, so naming it is not naming a
+/// program of the user.
+const APPLE_KEY_PROVIDER: &str = "/usr/lib/ssh-keychain.dylib";
+
 /// Refuses what `ssh -G` says ssh would run: a proxy, a local command, a
 /// known-hosts program, a PKCS#11 or security-key provider library.
 pub fn check_ssh_g(text: &str) -> Result<(), NetFault> {
@@ -268,7 +265,10 @@ pub fn check_ssh_g(text: &str) -> Result<(), NetFault> {
             }
             "localcommand" => true,
             "permitlocalcommand" => value == "yes",
-            "securitykeyprovider" => !matches!(value, "internal" | "none"),
+            "securitykeyprovider" => !matches!(
+                value,
+                "internal" | "none" | ENV_KEY_PROVIDER | APPLE_KEY_PROVIDER
+            ),
             _ => false,
         };
         if bad {
@@ -294,7 +294,7 @@ pub fn files_named_by(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, N
         .filter(|(key, _)| KEYS.contains(key))
     {
         for word in value.split_whitespace() {
-            let refuse = || NetFault::Config(PathBuf::from(word));
+            let refuse = || NetFault::Include(word.to_owned());
             if word.contains(['%', '$']) || (word.starts_with('~') && !word.starts_with("~/")) {
                 return Err(refuse());
             } else if let Some(rest) = word.strip_prefix("~/") {

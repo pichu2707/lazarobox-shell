@@ -137,6 +137,19 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
   - Not done, by design: the objects identity test (`identity_of`) only concerns code that S1f deletes.
   - Tests for every 12.x item, as in the spec "Config, proxy and resolver checks fail closed".
 
+## S1i: Judgment day round 4 fixes (stacked on S1h; design "S1i notes")
+
+- [x] 13.1 Tip ref `refs/lbx/tip/<sha256(branch)>` (no file/folder conflict); D15 updated.
+- [x] 13.2 Memory of the unjailed steps: `index-pack --max-input-size`, `RLIMIT_DATA` (Linux only; measured), a hostile-pack test.
+- [x] 13.3 Store growth: `STORES_MAX` eviction of the oldest unlocked stores, `store_max` per store with repack then refusal.
+- [x] 13.4 A skipped import, `jail_spec` or D18 test fails in CI.
+- [x] 13.5 `check_origins` and the `PATH` filter resolve with `nearest_real` and fail closed; `~/..` refused.
+- [x] 13.6 `install_export` removes a half-installed pack (drop guard).
+- [x] 13.7 `origins_ok` home from the step's `HOME`; empty `XDG_CONFIG_HOME` is unset.
+- [x] 13.8 Audit allowlists per file.
+- [x] 13.9 Open/sweep race: dev/ino check after the lock.
+- [x] 13.10 Quotes refused in an ssh `Include` word.
+
 ## GATE: Security review (blocks S2)
 
 - [ ] G.1 All 17 tests A1-A17 (1.6, 2.3) and canaries (2.5) green on CI and locally.
@@ -159,6 +172,23 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 - [ ] 3.11 The approval question renders the full URL (scheme and user), and flags "origin URL changed since you last approved it".
 - [ ] 3.12 Every `git config --local` read runs with `--no-includes`, a pinned file and a cleared env.
 - [ ] 3.13 `NetCtx` setup: `passwd_home()`, the ssh config path (`~/.ssh/config` of the passwd home, when it exists), `check_git_version`, `ssh_known_hosts_command`; run `origins_ok` and `check_resolved_host` before each net step.
+
+### S2 must (deferred from judgment day round 4)
+
+- [ ] 3.14 Repack ordering: run `repack` at the point where it cannot drop what an import or an export is reading (judge A #3).
+- [ ] 3.15 The dbus abstract socket address (`unix:abstract=`) is judged like a path (or refused).
+- [ ] 3.16 Distinct notices for a step timeout and an IO failure (today both read as "failed").
+- [ ] 3.17 `lacks_a_tip` matches the sha the export names, not only the generic phrases.
+- [ ] 3.18 Argv growth for tips: with many tips the `--not` list goes on stdin, not argv (`closure_argv`).
+- [ ] 3.19 Per-repo gates for the DNS lookups (today one process-wide gate).
+- [ ] 3.20 A notice when a `HostKeyAlias` in the user's ssh config applies.
+- [ ] 3.21 The producer of `notice::NO_SSH_CONFIG` (shown when `ssh_config` is `None`).
+- [ ] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
+- [ ] 3.23 Memory under `RLIMIT_DATA` for `repack` and `pack-objects` on big repos: measure it, and consider `pack.windowMemory`, `pack.threads` and `core.bigFileThreshold` in `net_base`.
+- [ ] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS).
+- [ ] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts).
+- [ ] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent).
+- [ ] 3.27 Decide, with the owner, whether `notice::shown` (through `sanitize::clean`/`is_format`, shared code, not changed here) must also strip: variation selectors U+FE00-FE0F and U+E0100-E01EF, U+180E, U+034F, the Hangul fillers, U+FFF9-FFFB and U+2800.
 
 ## S3: Pull (PR 4)
 
