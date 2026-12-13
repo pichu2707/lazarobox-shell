@@ -594,3 +594,78 @@ fn a_stripped_simple_worker_has_no_git_writes() {
     assert!(!families.contains(Family::GitStage), "{families:?}");
     assert!(!families.contains(Family::GitBranch), "{families:?}");
 }
+
+// #973 S2b: the remote verbs reach a normal `code` or `simple` worker only. A
+// proposer worker (a stripped `simple`), a read-only goal, a reader role, the
+// orchestrator and a menu without both git rows never hold them.
+#[test]
+fn worker_caps_normal_only_not_proposer_not_readonly() {
+    let now = Instant::now();
+    let held = |run: &Run, id| run.spec(id).unwrap().families.contains(Family::GitRemote);
+    let mut run = run_with(FamilySet::ALL);
+    let code = run.spawn(now, Task::Code, "write").unwrap();
+    let mut run_simple = run_with(FamilySet::ALL);
+    let simple = run_simple.spawn(now, Task::Simple, "do it").unwrap();
+    let mut run_review = run_with(FamilySet::ALL);
+    let review = run_review.spawn(now, Task::Review, "look").unwrap();
+    assert!(held(&run, code), "a normal code worker");
+    assert!(held(&run_simple, simple), "a normal simple worker");
+    assert!(!held(&run_review, review), "a reader role");
+    assert!(
+        !Toolset::Orchestrator
+            .capped(FamilySet::ALL)
+            .contains(Family::GitRemote)
+    );
+    for menu in [
+        FamilySet::ALL.without(Family::GitWrite),
+        FamilySet::ALL.without(Family::Git),
+    ] {
+        assert!(
+            !Toolset::Code.capped(menu).contains(Family::GitRemote),
+            "{menu:?}"
+        );
+        assert!(
+            !Toolset::Simple.capped(menu).contains(Family::GitRemote),
+            "{menu:?}"
+        );
+    }
+    let mut run_proposer = run_with(FamilySet::ALL);
+    run_proposer.read_only_for_tests();
+    let proposer = run_proposer.spawn(now, Task::Simple, "explain").unwrap();
+    let mut run_reader = run_with(FamilySet::ALL);
+    run_reader.read_only_for_tests();
+    let reader = run_reader.spawn(now, Task::Review, "look again").unwrap();
+    assert!(!held(&run_proposer, proposer), "a stripped simple worker");
+    assert!(!held(&run_reader, reader), "a read-only goal");
+}
+
+// #973 S2b: the ceiling is `FamilySet::ALL`, so only the role's own families
+// keep `git_fetch` from a worker. Whatever the role or the grant, a worker
+// that is not a normal `code` or `simple` one never holds it.
+#[test]
+fn no_other_toolset_or_role_gets_git_fetch_under_a_full_menu() {
+    for toolset in [Toolset::ReadOnly, Toolset::Orchestrator] {
+        assert!(
+            !toolset.capped(FamilySet::ALL).contains(Family::GitRemote),
+            "{toolset:?}"
+        );
+    }
+    for task in [Task::General, Task::Chat, Task::Review, Task::Summarize] {
+        let mut run = run_with(FamilySet::ALL);
+        let id = run.spawn(Instant::now(), task, "look").unwrap();
+        let families = run.spec(id).unwrap().families;
+        assert!(!families.contains(Family::GitRemote), "{task:?}");
+    }
+    for task in [Task::Code, Task::Simple] {
+        let mut run = run_with(FamilySet::ALL);
+        run.read_only_for_tests();
+        let Ok(id) = run.spawn(Instant::now(), task, "x") else {
+            continue; // refused: it runs nothing
+        };
+        let families = run.spec(id).unwrap().families;
+        assert!(
+            !families.contains(Family::GitRemote),
+            "{task:?} on a read-only goal"
+        );
+    }
+}

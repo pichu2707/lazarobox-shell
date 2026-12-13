@@ -192,3 +192,11 @@ Branch `feat/remote-git-s2` (base `main`). Tasks done: 3.3, 3.4, 3.6 (fetch only
 - Production size is about 640 lines (heuristic: tests, comments and blank lines left out), above the 400 budget: the call, the family, the ask and the host are one unit that cannot ship in parts without offering a tool that does nothing.
 - Task 3.27 stays an open question for the owner (`notice::shown` and `sanitize::is_format`); not decided here.
 
+
+## S2b (branch `feat/remote-git-s2b`, base `feat/remote-git-s2`)
+
+Tasks done: 3.1, 3.2 (the missing named tests), 3.5 (worker caps). `Toolset::Code` and `Toolset::Simple` list `Family::GitRemote`; `Toolset::capped` drops it without both git rows and `capped_families` drops it when the worker is stripped (a proposer-style `simple`) or the goal is read-only. Reader roles and the orchestrator never list it. Worker asks stay chat-only (S2 `worker_git_asks`).
+
+TDD: `worker_caps_normal_only_not_proposer_not_readonly` RED (a normal code worker lacked the family) then GREEN. `only_plain_y_approves` and `held_y_never` pass on first run: the key gate already existed from S2 (3.7), so no RED is possible; they pin it. The negative regression `no_other_toolset_or_role_gets_git_fetch_under_a_full_menu` also passes at once for the same reason (its role list was already empty before the change). `git_remote_tests::remote()` now fails a skip in CI (`skip_at`, same pattern as 13.4).
+
+Docs: README and README.es: a Workers bullet in _Remote git_, and "first git tool that reaches a remote". CHANGELOG entry. Production lines: about 12.

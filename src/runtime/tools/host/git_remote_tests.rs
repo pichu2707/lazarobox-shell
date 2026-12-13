@@ -65,8 +65,28 @@ struct Remote {
     stores: PathBuf,
 }
 
+/// Says a test skips, with its reason. In CI (`ci`) a skip is a failure: the
+/// check it stands for would otherwise pass without ever running.
+fn skip_at(ci: bool, why: &str) {
+    assert!(!ci, "CI must not skip: {why}");
+    eprintln!("SKIP: {why}");
+}
+
+#[test]
+fn a_skip_prints_off_ci_and_fails_in_ci() {
+    skip_at(false, "no such thing here");
+    let in_ci = std::panic::catch_unwind(|| skip_at(true, "no such thing here"));
+    assert!(in_ci.is_err());
+}
+
 fn remote() -> Option<Remote> {
-    let mut w = repo_world()?;
+    let Some(mut w) = repo_world() else {
+        skip_at(
+            std::env::var_os("CI").is_some(),
+            "no usable git for the remote tests",
+        );
+        return None;
+    };
     let base = w.home.parent().unwrap().to_path_buf();
     let (bare, other) = (base.join("remote.git"), base.join("other"));
     let p = |path: &PathBuf| path.to_str().unwrap().to_owned();

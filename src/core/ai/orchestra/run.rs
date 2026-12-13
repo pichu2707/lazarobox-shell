@@ -1222,7 +1222,7 @@ impl Run {
 
     /// A toolset under the menu's ceiling, without Write and Exec when
     /// `strip`. Without the git writes (add, commit, branch delete) too when
-    /// `strip` or `read_only` (#986): a worker that may not write files gets
+    /// `strip` or `read_only` (#986, #973): a worker that may not write files gets
     /// no way to change the repository.
     fn capped_families(
         toolset: Toolset,
@@ -1234,7 +1234,10 @@ impl Run {
             capped = capped.without(Family::Write).without(Family::Exec);
         }
         if strip || read_only {
-            capped = capped.without(Family::GitStage).without(Family::GitBranch);
+            capped = capped
+                .without(Family::GitStage)
+                .without(Family::GitBranch)
+                .without(Family::GitRemote);
         }
         capped
     }

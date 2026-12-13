@@ -163,11 +163,11 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 ## S2: Fetch, family, ask, workers (PR 3)
 
-- [ ] 3.1 RED `core/ai/tools/registry.rs`: `remote_tools_need_git_and_gitwrite`, `fetch_extra_args_key_error`, `worker_caps_normal_only_not_proposer_not_readonly`, `familyset_u32_all_families_fit`.
-- [ ] 3.2 RED `core/ai/chat/approval.rs`: `remote_ask_needs_full_view`, `remote_ask_is_worker_label`, `answers_itself_none`, `only_plain_y_approves`, `held_y_never`, `ask_shows_host_first_redacted_one_line`.
+- [x] 3.1 RED `core/ai/tools/registry.rs`: `remote_tools_need_git_and_gitwrite`, `fetch_extra_args_key_error`, `worker_caps_normal_only_not_proposer_not_readonly`, `familyset_u32_all_families_fit`.
+- [x] 3.2 RED `core/ai/chat/approval.rs`: `remote_ask_needs_full_view`, `remote_ask_is_worker_label`, `answers_itself_none`, `only_plain_y_approves`, `held_y_never`, `ask_shows_host_first_redacted_one_line`.
 - [x] 3.3 RED app: `each_fetch_asks_again_in_run_mode`, `denied_paths_run_nothing`, `tile_and_panel_y_never_answer_remote`, `worker_ask_chat_only_notice`, `mode_toggle_does_not_answer`. (S2: worker_ask_chat_only_notice covered by the worker asks of `worker_git_asks` (panel and tile))
 - [x] 3.4 RED host `git_remote.rs` (fake ssh, temp bare): `fetch_updates_origin_ref_tree_head_unchanged`, `fetch_up_to_date`, `fetch_no_tags`, `fetch_only_origin_notice_no_origin`, `url_pinned_insteadof_shown_equals_used`, `url_changed_after_ask_refused`, `error_never_silent_missing_origin_path`, `hostile_remote_text_wrapped`, `git_net_then_git_write_lock_order`, `canaries_none_on_fetch`.
-- [ ] 3.5 GREEN: widen `FamilySet` to `u32`; `Family::GitRemote` linked from `GitWrite`; caps in `orchestra/mod.rs`, `orchestra/run.rs`.
+- [x] 3.5 GREEN: widen `FamilySet` to `u32`; `Family::GitRemote` linked from `GitWrite`; caps in `orchestra/mod.rs`, `orchestra/run.rs`. (S2b: the widening and the link were done in S2; S2b adds the worker caps: `code` and `simple` only, taken away when stripped or under a read-only grant.)
 - [x] 3.6 GREEN: `Call::GitFetch{branch}`, `GitPull`, `GitPush` parse; `registry.rs`, `guard/calls.rs`, `app/tool.rs`, `app/run.rs`, `runtime/tools/fs.rs`, `host.rs`, `host/files.rs`, `chat/prompts.rs`. (S2: only `git_fetch` parses in S2; pull and push come with S3/S4; `GitFetch` is a unit call (the spec says no arguments))
 - [x] 3.7 GREEN: `RemoteAsk`, `ApprovalAsk::GitRemote`, renderer, key gate in `chat/approval.rs`.
 - [x] 3.8 GREEN: `host/git_remote.rs` `plan_fetch`, `fetch` (reviewed re-check, import under `git_write`); `git_net` mutex.
