@@ -1,5 +1,5 @@
 //! The ask of a remote git tool (#973): what the user reads before `git_fetch`
-//! (later `git_pull` and `git_push`) reaches `origin` with their credentials.
+//! (`git_pull`, `git_push`) reaches `origin` with their credentials.
 //! Pure: the host fills it from the repo and the network step, this only
 //! decides what the question says. Nothing in it comes from the remote.
 
@@ -58,6 +58,9 @@ impl RemoteAsk {
 
     /// The first line: what happens, to which branch, and the host first.
     pub fn target(&self) -> String {
+        if self.op == RemoteOp::Push {
+            return self.push_target();
+        }
         let (verb, to, tail) = match self.op {
             RemoteOp::Fetch => (
                 "fetch",
@@ -74,6 +77,31 @@ impl RemoteAsk {
         format!("{verb} origin/{} {to} {} ({tail})", self.branch, self.host)
     }
 
+    /// The first line of a push: the commit, the host first, the count and
+    /// what it is counted against (a worker can rewrite the local ref).
+    fn push_target(&self) -> String {
+        let branch = &self.branch;
+        let sha = self
+            .head
+            .as_deref()
+            .and_then(|h| h.get(..7))
+            .unwrap_or("HEAD");
+        let total = self.commits.len() + self.more;
+        let count = if total == 1 {
+            "1 commit".to_owned()
+        } else {
+            format!("{total} commits")
+        };
+        let against = match self.old {
+            Some(_) => format!("counted against the local origin/{branch}"),
+            None => format!("origin/{branch} is not known locally, so the whole history counts"),
+        };
+        format!(
+            "push {sha} to {}: origin/{branch} ({count}; {against}; your credentials are used; nothing is forced)",
+            self.host
+        )
+    }
+
     /// The second line: the whole URL.
     pub fn command(&self) -> String {
         self.url.clone()
@@ -85,7 +113,16 @@ impl RemoteAsk {
             "origin URL changed since you last approved it: read the URL before you answer"
                 .to_owned()
         });
-        let lines: Vec<String> = changed.into_iter().chain(self.notes.clone()).collect();
+        let outgoing =
+            (!self.commits.is_empty()).then(|| "commits to send, newest first:".to_owned());
+        let more = (self.more > 0).then(|| format!("and {} more", self.more));
+        let lines: Vec<String> = changed
+            .into_iter()
+            .chain(self.notes.clone())
+            .chain(outgoing)
+            .chain(self.commits.iter().map(|subject| format!("  {subject}")))
+            .chain(more)
+            .collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
@@ -153,6 +190,41 @@ mod tests {
         assert_eq!(&lines[1..], ["first", "second"]);
     }
 
+    // Spec (git-remote, Ask every time): a push names the commit, the host
+    // first, the count and that it is counted against the local ref; the
+    // subjects follow, at most the ones the host gave, then "and N more".
+    #[test]
+    fn a_push_question_names_the_sha_the_count_and_the_outgoing_subjects() {
+        let url = check_url("https://example.com/o/r.git").unwrap();
+        let mut a = RemoteAsk::new(RemoteOp::Push, &url, "feat/x").unwrap();
+        a.head = Some("0123456789abcdef0123456789abcdef01234567".into());
+        a.old = Some("f".repeat(40));
+        a.commits = vec!["second".into(), "first".into()];
+        a.more = 3;
+        let target = a.target();
+        assert!(target.starts_with("push 0123456 to example.com: origin/feat/x (5 commits; counted against the local origin/feat/x;"), "{target}");
+        assert!(!target.contains('\n'));
+        let notice = a.notice().unwrap();
+        let lines: Vec<&str> = notice.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "commits to send, newest first:",
+                "  second",
+                "  first",
+                "and 3 more"
+            ]
+        );
+        a.old = None;
+        a.commits = vec!["only".into()];
+        a.more = 0;
+        let fresh = a.target();
+        assert!(
+            fresh.contains("(1 commit; origin/feat/x is not known locally"),
+            "{fresh}"
+        );
+    }
+
     // 3.11: a URL that is not the one approved last flags itself.
     #[test]
     fn a_changed_url_is_flagged_in_the_question() {
@@ -201,6 +273,7 @@ mod tests {
                 "#### Git remoto: `git_fetch`",
             ),
             ("#### Remote git: `git_pull`", "#### Git remoto: `git_pull`"),
+            ("#### Remote git: `git_push`", "#### Git remoto: `git_push`"),
         ] {
             same_section(
                 remote_section(en, heading_en),

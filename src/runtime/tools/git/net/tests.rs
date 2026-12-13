@@ -2555,6 +2555,23 @@ async fn unjailed_step_never_opens_a_path_outside_store() {
     assert!(succeeded(&done), "{}", text(&done));
 }
 
+// Task 5.0: the config files are judged again right before the push, after
+// the fetch and the import took time: a global config that became a link into
+// a place a worker writes stops the push before anything is sent.
+#[tokio::test]
+async fn origins_are_checked_again_right_before_the_push() {
+    let fx = fx();
+    let (ctx, s) = (fx.ctx(), fx.store());
+    let branch = check_push_branch("feat", &[]).unwrap();
+    assert_eq!(bring(&fx, &ctx, &s, "main").await, fx.c1);
+    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await.unwrap();
+    let planted = fx.work.join("evil.cfg");
+    std::fs::write(&planted, "[core]\n\tsshCommand = x\n").unwrap();
+    std::os::unix::fs::symlink(&planted, fx.sb.home().join(".gitconfig")).unwrap();
+    let r = push(&ctx, &fx.read(), &s, &vetted, &fx.c1, &branch).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+}
+
 // Spec "Real object store planted during the network step has no effect": once
 // the connection starts, a second repo's objects are linked in as alternates,
 // a FIFO and a pack link appear. The step finishes, and nothing of it is read.
@@ -3285,19 +3302,27 @@ async fn push_fills_store_tip_from_ls_remote_when_missing() {
         );
         text_of(&out.stdout).trim().to_owned()
     };
+    // The caller lists the remote once; `ensure_tip` reads that listing.
+    let ensure = |branch: &'static str| {
+        let (net, read, s, vetted) = (&net, &read, &s, &vetted);
+        async move {
+            let listed = ls_remote(net, read, s, vetted, branch).await.unwrap();
+            ensure_tip(net, read, s, vetted, branch, &raw(&listed)).await
+        }
+    };
     // A branch the remote does not have: nothing to fetch, nothing recorded.
-    ensure_tip(&net, &read, &s, &vetted, "feat").await.unwrap();
+    ensure("feat").await.unwrap();
     assert_eq!(tip("feat"), "");
     // The remote's branch is in the store, and is its tip, afterwards.
-    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    ensure("main").await.unwrap();
     assert_eq!(tip("main"), fx.c1);
     let used = fx.log().matches("git-upload-pack").count();
     // Current: only the listing asks the remote.
-    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    ensure("main").await.unwrap();
     assert_eq!(fx.log().matches("git-upload-pack").count(), used + 1);
     // The remote moved: the store follows.
     let c2 = advance_origin(&fx, "c2");
-    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    ensure("main").await.unwrap();
     assert_eq!(tip("main"), c2);
 }
 

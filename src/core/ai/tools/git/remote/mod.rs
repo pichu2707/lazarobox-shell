@@ -265,6 +265,20 @@ pub fn ls_remote_argv(store: &SafePath, branch: &str) -> Result<Vec<String>, Ref
     Ok(join(net_base(store), &words))
 }
 
+/// Asks whether the remote has any branch at all: exit 0 when it does, 2 when
+/// it has none (`--exit-code`). Only a remote that says nothing about its
+/// default branch is asked, to tell an empty one from a broken one.
+pub fn heads_probe_argv(store: &SafePath) -> Vec<String> {
+    let words = [
+        "ls-remote",
+        "--heads",
+        "--exit-code",
+        "--end-of-options",
+        REMOTE,
+    ];
+    join(net_base(store), &words)
+}
+
 /// The sha the remote reports for `refs/heads/<branch>` in a `ls-remote`
 /// listing, when it names that one ref and a well-formed object name.
 pub fn remote_tip(listing: &str, branch: &str) -> Option<String> {
@@ -273,6 +287,60 @@ pub fn remote_tip(listing: &str, branch: &str) -> Option<String> {
         let (sha, found) = line.split_once('\t')?;
         (found == name && check_sha(sha).is_ok()).then(|| sha.to_owned())
     })
+}
+
+/// The branch the server calls its default, in a `ls-remote --symref`
+/// listing (`ref: refs/heads/main<TAB>HEAD`); a plain branch name only.
+pub fn remote_default(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let (symref, name) = line.split_once('\t')?;
+        let branch = symref.strip_prefix("ref: refs/heads/")?;
+        (name == "HEAD" && check_name(branch).is_ok()).then(|| branch.to_owned())
+    })
+}
+
+/// What a push would send, counted against the local `origin/<branch>` (or
+/// the whole history of `sha` when there is none): the revision range.
+fn outgoing_range(branch: &str, sha: &str, have: bool) -> Result<String, Refusal> {
+    check_name(branch)?;
+    check_sha(sha)?;
+    Ok(if have {
+        format!("refs/remotes/origin/{branch}..{sha}")
+    } else {
+        sha.to_owned()
+    })
+}
+
+/// The newest `max` subjects of the outgoing commits, NUL-ended.
+pub fn outgoing_log_argv(
+    dir: &GitDir,
+    branch: &str,
+    sha: &str,
+    have: bool,
+    max: usize,
+) -> Result<Vec<String>, Refusal> {
+    let range = outgoing_range(branch, sha, have)?;
+    let limit = format!("--max-count={max}");
+    let words = [
+        "log",
+        "--no-show-signature",
+        "--format=%s%x00",
+        &limit,
+        &range,
+        "--",
+    ];
+    Ok(join(base(dir), &words))
+}
+
+/// How many commits the push would send.
+pub fn outgoing_count_argv(
+    dir: &GitDir,
+    branch: &str,
+    sha: &str,
+    have: bool,
+) -> Result<Vec<String>, Refusal> {
+    let range = outgoing_range(branch, sha, have)?;
+    Ok(join(base(dir), &["rev-list", "--count", &range, "--"]))
 }
 
 /// The tips the store holds (one object name per line).
@@ -811,6 +879,42 @@ mod tests {
         assert_eq!(is_ancestor_argv(&gd(), "HEAD", "-x"), Err(Refusal::Sha));
         assert_eq!(count_dirty(""), (0, 0));
         assert_eq!(count_dirty(" M a.txt\0?? b\0A  c\0"), (2, 1));
+    }
+
+    #[test]
+    fn remote_default_reads_the_symref_line_only() {
+        let listing =
+            format!("ref: refs/heads/trunk-x\tHEAD\n{SHA}\tHEAD\n{SHA}\trefs/heads/feat\n");
+        assert_eq!(remote_default(&listing).as_deref(), Some("trunk-x"));
+        assert_eq!(remote_default(&format!("{SHA}\tHEAD\n")), None);
+        // Only a plain branch counts; a tag or an option-like name does not.
+        assert_eq!(remote_default("ref: refs/tags/v1\tHEAD\n"), None);
+        assert_eq!(remote_default("ref: refs/heads/-f\tHEAD\n"), None);
+        assert_eq!(remote_default("ref: refs/heads/main\trefs/heads/x\n"), None);
+    }
+
+    #[test]
+    fn outgoing_argvs_name_a_range_and_refuse_loose_input() {
+        let log = outgoing_log_argv(&gd(), "feat/x", SHA, true, 10).unwrap();
+        let range = format!("refs/remotes/origin/feat/x..{SHA}");
+        assert!(
+            log.contains(&range) && log.contains(&"--max-count=10".to_owned()),
+            "{log:?}"
+        );
+        assert_eq!(log.last().map(String::as_str), Some("--"));
+        let all = outgoing_count_argv(&gd(), "feat/x", SHA, false).unwrap();
+        assert!(
+            all.contains(&SHA.to_owned()) && !all.iter().any(|w| w.contains("..")),
+            "{all:?}"
+        );
+        assert_eq!(
+            outgoing_log_argv(&gd(), "-f", SHA, true, 10),
+            Err(Refusal::Branch)
+        );
+        assert_eq!(
+            outgoing_count_argv(&gd(), "feat", "HEAD", true),
+            Err(Refusal::Sha)
+        );
     }
 
     #[test]
@@ -1368,6 +1472,16 @@ mod tests {
         assert_eq!(other.last().unwrap(), "refs/heads/main");
         assert_eq!(ls_remote_argv(&s, "-f"), Err(Refusal::Branch));
         assert_eq!(ls_remote_argv(&s, "refs/heads/x"), Err(Refusal::Branch));
+    }
+
+    #[test]
+    fn heads_probe_lists_heads_and_exits_2_when_there_are_none() {
+        let s = scratch();
+        let argv = heads_probe_argv(&s);
+        assert!(argv.iter().any(|w| w == "--heads"));
+        assert!(argv.iter().any(|w| w == "--exit-code"));
+        assert_eq!(argv.last().unwrap(), REMOTE);
+        assert!(pos(&argv, "--end-of-options") < pos(&argv, REMOTE));
     }
 
     #[test]
