@@ -94,7 +94,10 @@ struct Fx {
 /// `other` (c0), a clone `work` of it, a bare `remote.git` holding c1 on
 /// `main`, and a fake ssh. `work` has c0 only.
 fn fx() -> Fx {
-    let sb = Sandbox::new();
+    fx_with(Sandbox::new())
+}
+
+fn fx_with(sb: Sandbox) -> Fx {
     let other = sb.repo("other", &["c0"]);
     sb.git(
         sb.dir.path(),
@@ -528,7 +531,7 @@ async fn fake_ssh_fetch_end_to_end() {
     );
     let sha = fx.run(&s, fetched_sha_argv(s.safe())).await;
     assert_eq!(text(&sha).trim(), fx.c1);
-    let listed = fx.run(&s, ls_remote_argv(s.safe())).await;
+    let listed = fx.run(&s, ls_remote_argv(s.safe(), "main").unwrap()).await;
     assert!(
         text(&listed).contains("ref: refs/heads/main\tHEAD"),
         "{}",
@@ -1943,7 +1946,7 @@ async fn every_step_pins_its_https_target_in_the_argv() {
     let (s, read) = (fx.store(), fx.read());
     let vetted = vet(&ctx, &read, &s, RemoteOp::Push, None).await.unwrap();
     fetch(&ctx, &read, &s, &vetted, "main").await.unwrap();
-    ls_remote(&ctx, &read, &s, &vetted).await.unwrap();
+    ls_remote(&ctx, &read, &s, &vetted, "main").await.unwrap();
     fetched_sha(&ctx, &read, &s, &vetted).await.unwrap();
     let branch = check_push_branch("feat/x", &[]).unwrap();
     let sha = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
@@ -2680,4 +2683,683 @@ fn no_jail_grant_reaches_the_store_root() {
         assert!(![&spec.rwx, &spec.rw].iter().any(|w| w.contains(&store)));
         assert!(!spec.rw_files.iter().any(|f| f.starts_with(&root)));
     }
+}
+
+// --- S1g: the jailed export and its verification (design 11.4, 11.5) ---
+
+use crate::core::ai::tools::git::remote::assume::with_stdin;
+use crate::core::ai::tools::git::{GitDir, GitError};
+use crate::runtime::tools::git::{Ctx, Repo};
+use crate::runtime::tools::runner::Unreported;
+
+/// A fake jail helper: it skips the jail options, then runs what the test
+/// chose. `<helper>.plant` runs first (a worker that plants files); then
+/// `<helper>.pack` is sent as stdout (an exporter that lies), else the real
+/// program runs.
+const FAKE_JAIL: &str = r#"#!/bin/sh
+while [ "$1" != "--" ]; do shift; done; shift
+echo "$LC_ALL|$LANG|$LANGUAGE" > "$0.locale"
+[ -f "$0.plant" ] && sh "$0.plant"
+if [ -f "$0.pack" ]; then cat > /dev/null; cat "$0.pack"; exit 0; fi
+exec "$@"
+"#;
+
+/// The fixture of the export tests: a sandbox under `$HOME` (the jail refuses
+/// a root in `/tmp`), the jail context over `work`, and the fake helper.
+struct Jx {
+    fx: Fx,
+    jail: Ctx,
+    repo: Repo,
+    helper: PathBuf,
+}
+
+fn jx() -> Jx {
+    let fx = fx_with(Sandbox::in_home());
+    let helper = fx.sb.path("jail-helper");
+    crate::runtime::test_script::write_executable(&helper, FAKE_JAIL);
+    let git = std::fs::canonicalize(git_path()).unwrap();
+    let jail = Ctx {
+        helper: helper.clone(),
+        git,
+        home: std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap(),
+        root: fx.work.clone(),
+        scratch_parent: fx.sb.path("jail-tmp"),
+        timeout: Duration::from_secs(60),
+        unreported: Unreported::default(),
+    };
+    let gd = fx.work.join(".git");
+    let dir = GitDir::new(gd.to_str().unwrap(), gd.to_str().unwrap()).unwrap();
+    let repo = Repo {
+        dir,
+        dirs: Dirs::default(),
+        identity: Err(GitError::Identity),
+        configured_hooks: String::new(),
+    };
+    Jx {
+        fx,
+        jail,
+        repo,
+        helper,
+    }
+}
+
+impl Jx {
+    /// `work` gets c1 (what the remote holds), then one commit per name.
+    fn local_commits(&self, names: &[&str]) -> String {
+        let sb = &self.fx.sb;
+        let remote = self.fx.remote.to_str().unwrap();
+        sb.git(&self.fx.work, &["pull", "-q", "--ff-only", remote, "main"]);
+        let mut sha = self.fx.c1.clone();
+        for name in names {
+            sha = sb.commit(&self.fx.work, name);
+        }
+        sha
+    }
+
+    /// What the fake helper sends instead of running the program.
+    fn lie(&self, pack: &[u8]) {
+        std::fs::write(format!("{}.pack", self.helper.display()), pack).unwrap();
+    }
+
+    /// `git pack-objects --stdout` of the object ids in `ids`, run in `work`.
+    fn pack_of(&self, ids: &[&str]) -> Vec<u8> {
+        let made = with_stdin(
+            &self.fx.sb,
+            &self.fx.work,
+            &["pack-objects", "--stdout"],
+            ids.join("\n").as_bytes(),
+        );
+        assert!(made.status.success(), "{}", text_of(&made.stderr));
+        made.stdout
+    }
+
+    /// The objects of `h` that `tip` lacks, sorted.
+    fn new_objects(&self, h: &str, tip: &str) -> Vec<String> {
+        let listed = self
+            .fx
+            .sb
+            .git(&self.fx.work, &["rev-list", "--objects", h, "--not", tip]);
+        let mut ids: Vec<String> = listed
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn export(&self, net: &NetCtx, s: &NetStore, sha: &str) -> Result<Incoming, NetFault> {
+        export(net, &self.jail, &self.repo, s, sha, &self.fx.read()).await
+    }
+
+    async fn push_feat(&self, net: &NetCtx, s: &NetStore, sha: &str) -> Done {
+        let read = self.fx.read();
+        let vetted = vet(net, &read, s, RemoteOp::Push, None).await.unwrap();
+        let branch = check_push_branch("feat", &[]).unwrap();
+        push(net, &read, s, &vetted, sha, &branch).await.unwrap()
+    }
+}
+
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn incoming_files(s: &NetStore) -> Vec<String> {
+    files_of(&s.path().join("incoming"))
+}
+
+/// The pack names of a git dir (what an install or a push adds).
+fn pack_names(git_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(git_dir.join("objects/pack"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn is_failure(r: &Result<(), NetFault>, want: NetFailure) -> bool {
+    matches!(r, Err(NetFault::Failed(got)) if *got == want)
+}
+
+#[test]
+fn export_file_created_excl_nofollow_0600() {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let (file, outside) = (sb.path("export.pack"), sb.path("outside"));
+    let mut made = create_private(&file).unwrap();
+    made.write_all(b"pack").unwrap();
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // Exclusive: a second create finds the file and leaves it as it is.
+    let again = create_private(&file).unwrap_err();
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&file).unwrap(), b"pack");
+    // No link is followed: a link to a file that exists, or to one that does
+    // not, is refused and its target is not written or created.
+    std::fs::write(&outside, "mine").unwrap();
+    let (live, dangling) = (sb.path("live"), sb.path("dangling"));
+    std::os::unix::fs::symlink(&outside, &live).unwrap();
+    std::os::unix::fs::symlink(sb.path("nowhere"), &dangling).unwrap();
+    assert!(create_private(&live).is_err());
+    assert!(create_private(&dangling).is_err());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+    assert!(!sb.path("nowhere").exists());
+}
+
+#[test]
+fn incoming_names_are_unique_removed_on_drop_and_swept_when_stale() {
+    let fx = fx();
+    let s = fx.store();
+    let (a, _fa) = s.new_export().unwrap();
+    let (b, _fb) = s.new_export().unwrap();
+    assert_ne!(a.pack(), b.pack());
+    assert_eq!(a.pack().parent().unwrap(), s.path().join("incoming"));
+    assert_eq!(a.idx().extension().unwrap(), "idx");
+    std::fs::write(a.idx(), "idx").unwrap();
+    let kept = a.pack().to_path_buf();
+    drop(a);
+    assert!(!kept.exists() && incoming_files(&s).len() == 1);
+    // A crashed run left files: the next open (under the lock) sweeps them,
+    // links included, and touches nothing outside.
+    let outside = fx.sb.path("outside");
+    std::fs::write(&outside, "mine").unwrap();
+    let inc = s.path().join("incoming");
+    std::fs::write(inc.join("export-1-1.pack"), "half").unwrap();
+    std::os::unix::fs::symlink(&outside, inc.join("export-1-2.pack")).unwrap();
+    std::fs::create_dir(inc.join("junk")).unwrap();
+    std::fs::write(inc.join("junk/x"), "x").unwrap();
+    drop((_fb, b, s));
+    let s = fx.store();
+    assert_eq!(
+        std::fs::read_dir(s.path().join("incoming"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn tips_lists_what_the_store_holds_as_tips() {
+    let fx = fx();
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    assert_eq!(tips(&net, &read, &s).await.unwrap(), Vec::<String>::new());
+    let c1 = bring(&fx, &net, &s, "main").await;
+    assert_eq!(
+        tips(&net, &read, &s).await.unwrap(),
+        std::slice::from_ref(&c1)
+    );
+    let vetted = vet(&net, &read, &s, RemoteOp::Fetch, None).await.unwrap();
+    set_tip(&net, &read, &s, &vetted, "other/x", &c1)
+        .await
+        .unwrap();
+    assert_eq!(tips(&net, &read, &s).await.unwrap(), [c1.clone(), c1]);
+}
+
+#[tokio::test]
+async fn push_sends_only_new_objects() {
+    let jx = jx();
+    let fx = &jx.fx;
+    fx.sb
+        .git(&fx.remote, &["config", "receive.unpackLimit", "1"]);
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    let c1 = bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1", "w2"]);
+    let want = jx.new_objects(&h, &c1);
+    assert_eq!(want.len(), 6, "control: two commits, two trees, two blobs");
+    let before = packs(fx, s.path());
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    install_export(&net, &read, &s, out, &h).await.unwrap();
+    // The export holds the objects of the two commits and nothing of c1.
+    let added: Vec<_> = packs(fx, s.path())
+        .into_iter()
+        .filter(|(n, _)| !before.iter().any(|(old, _)| old == n))
+        .collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    let mut got = added[0].1.clone();
+    got.sort();
+    assert_eq!(got, want);
+    assert!(incoming_files(&s).is_empty(), "{:?}", incoming_files(&s));
+    // The remote receives them, and no object reachable from c1.
+    let remote_before = packs(fx, &fx.remote);
+    let pushed = jx.push_feat(&net, &s, &h).await;
+    assert!(succeeded(&pushed), "{}", text(&pushed));
+    assert_eq!(fx.sb.git(&fx.remote, &["rev-parse", "refs/heads/feat"]), h);
+    let sent: Vec<_> = packs(fx, &fx.remote)
+        .into_iter()
+        .filter(|(n, _)| !remote_before.iter().any(|(old, _)| old == n))
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let mut sent = sent[0].1.clone();
+    sent.sort();
+    assert_eq!(sent, want);
+}
+
+#[tokio::test]
+async fn export_over_cap_removed_notice() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let mut net = fx.ctx();
+    net.setup.fsize = 2048;
+    let s = fx.store();
+    let h = jx.local_commits(&["w1"]);
+    jx.lie(&vec![b'x'; 10_000]);
+    let before = tree(fx.remote.as_path());
+    let r = jx.export(&net, &s, &h).await;
+    assert!(
+        matches!(&r, Err(NetFault::Failed(NetFailure::ExportTooBig))),
+        "{r:?}"
+    );
+    let notice = r
+        .unwrap_err()
+        .notice(&fx.url(), RemoteOp::Push, "feat", Duration::from_secs(60));
+    assert!(
+        notice.contains("too big") && notice.contains("nothing was pushed"),
+        "{notice}"
+    );
+    assert!(incoming_files(&s).is_empty(), "{:?}", incoming_files(&s));
+    assert_eq!(tree(fx.remote.as_path()), before);
+    // Exactly the cap is fine (control: the cap is not off by one).
+    net.setup.fsize = 10_000;
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    assert_eq!(std::fs::metadata(out.pack()).unwrap().len(), 10_000);
+}
+
+#[tokio::test]
+async fn export_corrupt_object_refused() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(fx, &net, &s, "main").await;
+    let tree_id = fx.sb.git(&fx.work, &["rev-parse", "HEAD^{tree}"]);
+    // A commit with a time zone git refuses (as in A15 and A19).
+    let bad = format!(
+        "tree {tree_id}\nauthor A <a@example.com> 1 +99999\ncommitter A <a@example.com> 1 +99999\n\nbad\n"
+    );
+    let made = with_stdin(
+        &fx.sb,
+        &fx.work,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+            "--literally",
+        ],
+        bad.as_bytes(),
+    );
+    let corrupt = text_of(&made.stdout).trim().to_owned();
+    jx.lie(&jx.pack_of(&[&corrupt]));
+    let (before, remote) = (pack_names(s.path()), tree(&fx.remote));
+    let out = jx.export(&net, &s, &corrupt).await.unwrap();
+    let r = install_export(&net, &read, &s, out, &corrupt).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+    let notice = r
+        .unwrap_err()
+        .notice(&fx.url(), RemoteOp::Push, "feat", Duration::from_secs(60));
+    assert!(notice.contains("failed verification"), "{notice}");
+    assert_eq!(pack_names(s.path()), before);
+    assert!(incoming_files(&s).is_empty());
+    assert_eq!(tree(&fx.remote), remote);
+}
+
+#[tokio::test]
+async fn export_missing_parent_refused() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1", "w2"]);
+    // Only the commit, tree and blob of w2: its parent w1 is nowhere.
+    let w1 = fx.sb.git(&fx.work, &["rev-parse", "HEAD~1"]);
+    let all = jx.new_objects(&h, &w1);
+    assert_eq!(all.len(), 3, "control: w2 alone is three objects");
+    let ids: Vec<&str> = all.iter().map(String::as_str).collect();
+    jx.lie(&jx.pack_of(&ids));
+    let before = pack_names(s.path());
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    let r = install_export(&net, &read, &s, out, &h).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+    assert_eq!(
+        pack_names(s.path()),
+        before,
+        "the installed pack is removed"
+    );
+    assert!(incoming_files(&s).is_empty());
+}
+
+#[tokio::test]
+async fn export_of_other_commit_refused() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    let c1 = bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1"]);
+    // A whole, valid pack of a different commit (a sibling on top of c1).
+    fx.sb.git(&fx.work, &["checkout", "-q", "-b", "side", &c1]);
+    let alt = fx.sb.commit(&fx.work, "alt");
+    fx.sb.git(&fx.work, &["checkout", "-q", "main"]);
+    let ids = jx.new_objects(&alt, &c1);
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    jx.lie(&jx.pack_of(&ids));
+    let (before, remote) = (pack_names(s.path()), tree(&fx.remote));
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    let r = install_export(&net, &read, &s, out, &h).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+    assert_eq!(pack_names(s.path()), before);
+    assert_eq!(tree(&fx.remote), remote);
+    // Control: the same pack is accepted when it is the pinned commit's...
+    let out = jx.export(&net, &s, &alt).await.unwrap();
+    install_export(&net, &read, &s, out, &alt).await.unwrap();
+    // ...and a pinned sha that is in the store but is not a commit is refused.
+    let alt_tree = fx
+        .sb
+        .git(&fx.work, &["rev-parse", &format!("{alt}^{{tree}}")]);
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    let r = install_export(&net, &read, &s, out, &alt_tree).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+}
+
+#[tokio::test]
+async fn export_leaving_the_pinned_closure_incomplete_is_refused() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1"]);
+    // The store already holds the commit `h` alone (its tree is nowhere), as a
+    // damaged store would; the export brings an unrelated blob that is whole.
+    let put = with_stdin(
+        &fx.sb,
+        s.path(),
+        &["index-pack", "--stdin"],
+        &jx.pack_of(&[&h]),
+    );
+    assert!(put.status.success(), "{}", text_of(&put.stderr));
+    let blob = fx.sb.git(&fx.work, &["rev-parse", "HEAD:w1"]);
+    jx.lie(&jx.pack_of(&[&blob]));
+    let before = pack_names(s.path());
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    let r = install_export(&net, &read, &s, out, &h).await;
+    assert!(is_failure(&r, NetFailure::ExportBroken), "{r:?}");
+    assert_eq!(pack_names(s.path()), before, "what it installed is removed");
+}
+
+#[tokio::test]
+async fn tip_missing_in_real_repo_fetch_first_notice() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s) = (fx.ctx(), fx.store());
+    // The store holds c1 as a tip, and the real repo (at c0) has never seen it.
+    let c1 = bring(fx, &net, &s, "main").await;
+    let h = fx.sb.commit(&fx.work, "w1");
+    let r = jx.export(&net, &s, &h).await;
+    assert!(
+        matches!(&r, Err(NetFault::Failed(NetFailure::ExportNeedsFetch))),
+        "{r:?}"
+    );
+    let notice = r
+        .unwrap_err()
+        .notice(&fx.url(), RemoteOp::Push, "feat", Duration::from_secs(60));
+    assert!(notice.contains("run git_fetch first"), "{notice}");
+    assert!(incoming_files(&s).is_empty());
+    // Control: once the real repo has the tip, the same export works.
+    fx.sb.git(
+        &fx.work,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "pull",
+            "-q",
+            "--no-rebase",
+            "--no-edit",
+            fx.remote.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let h = fx.sb.git(&fx.work, &["rev-parse", "HEAD"]);
+    assert_ne!(h, c1);
+    assert!(jx.export(&net, &s, &h).await.is_ok());
+}
+
+#[tokio::test]
+async fn the_export_runs_in_the_c_locale_so_its_failure_reads_the_same_everywhere() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s) = (fx.ctx(), fx.store());
+    bring(fx, &net, &s, "main").await;
+    let h = fx.sb.commit(&fx.work, "w1");
+    let base = fx.read();
+    let localized = move |name: &str| match name {
+        "LC_ALL" | "LANG" => Some(OsString::from("es_ES.UTF-8")),
+        "LANGUAGE" => Some(OsString::from("es")),
+        other => base(other),
+    };
+    let r = export(&net, &jx.jail, &jx.repo, &s, &h, &localized).await;
+    assert!(
+        matches!(&r, Err(NetFault::Failed(NetFailure::ExportNeedsFetch))),
+        "{r:?}"
+    );
+    // What the jail saw: the C locale, and no other language variable.
+    let seen = std::fs::read_to_string(format!("{}.locale", jx.helper.display())).unwrap();
+    assert_eq!(seen.trim(), "C||");
+}
+
+#[tokio::test]
+async fn export_refuses_a_value_that_is_not_a_sha() {
+    let jx = jx();
+    let (net, s) = (jx.fx.ctx(), jx.fx.store());
+    let r = jx.export(&net, &s, "--all").await;
+    assert!(matches!(r, Err(NetFault::Path(_))), "{r:?}");
+    assert!(incoming_files(&s).is_empty());
+}
+
+#[tokio::test]
+async fn push_fills_store_tip_from_ls_remote_when_missing() {
+    let fx = fx();
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let gd = git_dir_arg(s.path());
+    let tip = |branch: &str| {
+        let r = format!("refs/lbx/tip/{branch}");
+        let out = fx.sb.run(
+            s.path(),
+            &[&gd, "rev-parse", "--verify", "--quiet", &r],
+            &[],
+        );
+        text_of(&out.stdout).trim().to_owned()
+    };
+    // A branch the remote does not have: nothing to fetch, nothing recorded.
+    ensure_tip(&net, &read, &s, &vetted, "feat").await.unwrap();
+    assert_eq!(tip("feat"), "");
+    // The remote's branch is in the store, and is its tip, afterwards.
+    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    assert_eq!(tip("main"), fx.c1);
+    let used = fx.log().matches("git-upload-pack").count();
+    // Current: only the listing asks the remote.
+    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    assert_eq!(fx.log().matches("git-upload-pack").count(), used + 1);
+    // The remote moved: the store follows.
+    let c2 = advance_origin(&fx, "c2");
+    ensure_tip(&net, &read, &s, &vetted, "main").await.unwrap();
+    assert_eq!(tip("main"), c2);
+}
+
+#[tokio::test]
+async fn push_sets_the_store_tip_only_after_the_remote_took_it() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1"]);
+    let gd = git_dir_arg(s.path());
+    let tip = || {
+        let out = fx.sb.run(
+            s.path(),
+            &[&gd, "rev-parse", "--verify", "--quiet", "refs/lbx/tip/feat"],
+            &[],
+        );
+        text_of(&out.stdout).trim().to_owned()
+    };
+    // The remote refuses: no tip.
+    let hook = fx.remote.join("hooks/pre-receive");
+    crate::runtime::test_script::write_executable(&hook, "#!/bin/sh\nexit 1\n");
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    install_export(&net, &read, &s, out, &h).await.unwrap();
+    let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+    let branch = check_push_branch("feat", &[]).unwrap();
+    let r = push(&net, &read, &s, &vetted, &h, &branch).await;
+    assert!(r.is_ok_and(|done| !succeeded(&done)));
+    assert_eq!(tip(), "");
+    // The remote takes it: the tip is the pushed sha.
+    std::fs::remove_file(&hook).unwrap();
+    let done = push(&net, &read, &s, &vetted, &h, &branch).await.unwrap();
+    assert!(succeeded(&done), "{}", text(&done));
+    assert_eq!(tip(), h);
+}
+
+#[tokio::test]
+async fn a_tip_that_cannot_be_kept_after_a_push_is_a_visible_notice() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    let c1 = bring(fx, &net, &s, "main").await;
+    let vetted = vet(&net, &read, &s, RemoteOp::Push, None).await.unwrap();
+    // `feat` has a tip file, so `feat/x` cannot have one (a ref directory).
+    set_tip(&net, &read, &s, &vetted, "feat", &c1)
+        .await
+        .unwrap();
+    let branch = check_push_branch("feat/x", &[]).unwrap();
+    let r = push(&net, &read, &s, &vetted, &c1, &branch).await;
+    let fault = r.unwrap_err();
+    assert!(matches!(fault, NetFault::TipNotKept), "{fault:?}");
+    let notice = fault.notice(&fx.url(), RemoteOp::Push, "feat/x", Duration::from_secs(60));
+    assert!(
+        notice.contains("went out") && notice.contains("git_fetch"),
+        "{notice}"
+    );
+    // The push did go out.
+    assert_eq!(
+        fx.sb.git(&fx.remote, &["rev-parse", "refs/heads/feat/x"]),
+        c1
+    );
+}
+
+/// What a worker plants in the real repo's objects: alternates to a second
+/// repo, a FIFO in a fanout folder and a link into `objects/pack`.
+fn plant_script(objects: &Path, theirs: &Path) -> String {
+    format!(
+        "o='{o}'\nmkdir -p \"$o/info\" \"$o/ab\"\necho '{t}' > \"$o/info/alternates\"\n\
+         mkfifo \"$o/ab/cdef0123456789abcdef0123456789abcdef01\" 2>/dev/null\n\
+         for f in '{t}'/pack/*; do ln -sf \"$f\" \"$o/pack/pack-evil.${{f##*.}}\"; done\n",
+        o = objects.display(),
+        t = theirs.display()
+    )
+}
+
+#[tokio::test]
+async fn planted_alternates_fifo_and_pack_link_during_step_no_effect() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let secret = fx.sb.repo("secret", &["secret-file"]);
+    let blob = fx.sb.git(&secret, &["rev-parse", "HEAD:secret-file"]);
+    fx.sb.git(&secret, &["repack", "-ad", "-q"]);
+    let objects = fx.work.join(".git/objects");
+    let plant = plant_script(&objects, &secret.join(".git/objects"));
+    // The worker plants while the jailed export runs, and again while ssh
+    // connects (the fetch and the push).
+    std::fs::write(format!("{}.plant", jx.helper.display()), &plant).unwrap();
+    std::fs::write(format!("{}.plant", fx.ssh.display()), &plant).unwrap();
+    let mut net = fx.ctx();
+    net.setup.timeout = Duration::from_secs(20);
+    let (s, read) = (fx.store(), fx.read());
+    let c1 = bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1"]);
+    let mut jail = jx.jail.clone();
+    jail.timeout = Duration::from_secs(20);
+    let out = export(&net, &jail, &jx.repo, &s, &h, &read).await.unwrap();
+    install_export(&net, &read, &s, out, &h).await.unwrap();
+    let pushed = jx.push_feat(&net, &s, &h).await;
+    assert!(succeeded(&pushed), "{}", text(&pushed));
+    // The plant happened, and it works on the real repo (the control)...
+    assert!(objects.join("info/alternates").exists());
+    assert!(
+        objects
+            .join("ab/cdef0123456789abcdef0123456789abcdef01")
+            .exists()
+    );
+    fx.sb.git(&fx.work, &["cat-file", "-e", &blob]);
+    // ...but the remote holds exactly the closure of the pinned sha.
+    let mut remote: Vec<String> = fx
+        .sb
+        .git(&fx.remote, &["rev-list", "--objects", "--all"])
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect();
+    remote.sort();
+    let mut want: Vec<String> = fx
+        .sb
+        .git(&fx.work, &["rev-list", "--objects", &h])
+        .lines()
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect();
+    want.sort();
+    assert_eq!(remote, want);
+    assert!(c1.len() >= 40);
+    for git_dir in [s.path(), fx.remote.as_path()] {
+        let seen = fx.sb.run(
+            fx.sb.dir.path(),
+            &[&git_dir_arg(git_dir), "cat-file", "-e", &blob],
+            &[],
+        );
+        assert!(!seen.status.success(), "the secret blob is in {git_dir:?}");
+    }
+}
+
+#[tokio::test]
+async fn secret_blob_of_second_repo_never_reaches_remote() {
+    let jx = jx();
+    let fx = &jx.fx;
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    let c1 = bring(fx, &net, &s, "main").await;
+    let h = jx.local_commits(&["w1"]);
+    // A lying exporter adds a blob of another repo to the pack of `h`.
+    let made = with_stdin(
+        &fx.sb,
+        &fx.work,
+        &["hash-object", "-w", "--stdin"],
+        b"secret-file",
+    );
+    let blob = text_of(&made.stdout).trim().to_owned();
+    let mut ids = jx.new_objects(&h, &c1);
+    ids.push(blob.clone());
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    jx.lie(&jx.pack_of(&ids));
+    let out = jx.export(&net, &s, &h).await.unwrap();
+    install_export(&net, &read, &s, out, &h).await.unwrap();
+    // Control: the extra object is in the store...
+    let in_store = fx.sb.run(
+        fx.sb.dir.path(),
+        &[&git_dir_arg(s.path()), "cat-file", "-e", &blob],
+        &[],
+    );
+    assert!(
+        in_store.status.success(),
+        "control: the blob is in the store"
+    );
+    // ...and a push still carries only the closure of the pinned sha.
+    let pushed = jx.push_feat(&net, &s, &h).await;
+    assert!(succeeded(&pushed), "{}", text(&pushed));
+    let seen = fx.sb.run(
+        fx.sb.dir.path(),
+        &[&git_dir_arg(&fx.remote), "cat-file", "-e", &blob],
+        &[],
+    );
+    assert!(!seen.status.success(), "the blob reached the remote");
+    assert_eq!(fx.sb.git(&fx.remote, &["rev-parse", "refs/heads/feat"]), h);
 }

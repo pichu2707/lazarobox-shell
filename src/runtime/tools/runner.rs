@@ -586,6 +586,128 @@ pub async fn spawn_capped(run: Run, stdout_cap: usize) -> io::Result<Split> {
     })
 }
 
+/// What [`spawn_streaming`] saw: how the program ended, its first
+/// [`STDERR_CAP`] bytes of stderr, and whether stdout went past the cap.
+#[derive(Debug)]
+pub struct Streamed {
+    pub ended: Ended,
+    pub stderr: Vec<u8>,
+    pub over: bool,
+}
+
+/// The bytes of stdout handed to a sink, up to a cap.
+struct Capped<F> {
+    sink: F,
+    left: u64,
+    over: bool,
+}
+
+impl<F: FnMut(&[u8]) -> io::Result<()>> Capped<F> {
+    /// Hands the sink what fits under the cap; the rest sets `over`.
+    fn push(&mut self, chunk: &[u8]) -> io::Result<()> {
+        let take = usize::try_from(self.left).map_or(chunk.len(), |left| left.min(chunk.len()));
+        if take > 0 {
+            (self.sink)(&chunk[..take])?;
+            self.left -= take as u64;
+        }
+        self.over |= take < chunk.len();
+        Ok(())
+    }
+}
+
+/// Starts `run` for the jailed export of remote git (#973): `stdin` is fed to
+/// the program, its stdout goes to `sink` in chunks (at most `cap` bytes in
+/// all: past that the group is killed and `over` is set), and its stderr is
+/// kept apart (its first [`STDERR_CAP`] bytes). A sink error kills the group
+/// and is returned. Dropping the future kills the whole process group.
+pub async fn spawn_streaming(
+    run: Run,
+    stdin: Vec<u8>,
+    cap: u64,
+    sink: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<Streamed> {
+    let ((out_r, out_w), (err_r, err_w)) = (io::pipe()?, io::pipe()?);
+    let mut command = Command::new(&run.program);
+    command
+        .args(&run.argv)
+        .current_dir(&run.cwd)
+        .env_clear()
+        .envs(run.env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::piped())
+        .stdout(out_w)
+        .stderr(err_w)
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = spawn(&mut command).await?;
+    // The command holds the write ends: until it is gone the pipes never end.
+    drop(command);
+    // Its own task: a program that reads late must not hold the reads below.
+    // The write ends with the program (a broken pipe) or when it is done.
+    if let Some(mut pipe) = child.stdin.take() {
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut stdin.as_slice(), &mut pipe).await;
+        });
+    }
+    let pid = child.id().and_then(|id| libc::pid_t::try_from(id).ok());
+    let Some(mut group) = pid.and_then(GroupKill::new) else {
+        return Err(io::Error::other("could not own the process group"));
+    };
+    let pid = pid.expect("a group exists only for a known pid");
+    let receiver = |fd: io::PipeReader| Receiver::from_file(File::from(OwnedFd::from(fd)));
+    let (mut out_pipe, mut err_pipe) = (receiver(out_r)?, receiver(err_r)?);
+    let mut out = Capped {
+        sink,
+        left: cap,
+        over: false,
+    };
+    let (mut err, mut chunk, mut out_open) = (Lane::new(STDERR_CAP), vec![0u8; CHUNK], true);
+    let exit = wait_exit_unreaped(pid);
+    let deadline = tokio::time::sleep(run.timeout);
+    tokio::pin!(exit, deadline);
+    let mut timed_out = false;
+    while (out_open || err.open) && !out.over {
+        tokio::select! {
+            read = out_pipe.read(&mut chunk), if out_open => match read {
+                Ok(n) if n > 0 => out.push(&chunk[..n])?,
+                _ => out_open = false,
+            },
+            read = err_pipe.read(&mut err.chunk), if err.open => err.feed(read),
+            _ = &mut exit => break,
+            _ = &mut deadline => {
+                timed_out = true;
+                break;
+            }
+        }
+    }
+    let status = bounded(group.kill_and_reap(&mut child), REAP).await?;
+    // What was written last is still in the pipes: read it, for at most DRAIN.
+    let rest = async {
+        while (out_open && !out.over) || err.open {
+            tokio::select! {
+                read = out_pipe.read(&mut chunk), if out_open && !out.over => match read {
+                    Ok(n) if n > 0 => out.push(&chunk[..n])?,
+                    _ => out_open = false,
+                },
+                read = err_pipe.read(&mut err.chunk), if err.open => err.feed(read),
+            }
+        }
+        io::Result::Ok(())
+    };
+    if let Ok(done) = tokio::time::timeout(DRAIN, rest).await {
+        done?;
+    }
+    Ok(Streamed {
+        ended: Ended {
+            exit: status.code(),
+            signal: status.signal(),
+            timed_out,
+            cancelled: false,
+        },
+        stderr: err.kept,
+        over: out.over,
+    })
+}
+
 /// How long the final kill-and-reap may take. After SIGKILL it is immediate;
 /// a process stuck in the kernel is not, and must not hold the caller.
 const REAP: Duration = Duration::from_secs(5);

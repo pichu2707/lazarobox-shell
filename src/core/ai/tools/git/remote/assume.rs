@@ -26,6 +26,14 @@ impl Sandbox {
         Self { dir }
     }
 
+    /// A sandbox under `$HOME`: the git jail refuses a root in `/tmp`.
+    pub(crate) fn in_home() -> Self {
+        let home = std::fs::canonicalize(std::env::var_os("HOME").unwrap()).unwrap();
+        let dir = tempfile::tempdir_in(home).unwrap();
+        std::fs::create_dir(dir.path().join("home")).unwrap();
+        Self { dir }
+    }
+
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
@@ -364,7 +372,10 @@ fn a8_end_of_options_fetch_push_merge_lsremote() {
     let sha = run(&scratch_dir, local(fetched_sha_argv(&scratch)));
     assert_eq!(String::from_utf8(sha.stdout).unwrap().trim(), c1);
 
-    let listed = run(&scratch_dir, local(ls_remote_argv(&scratch)));
+    let listed = run(
+        &scratch_dir,
+        local(ls_remote_argv(&scratch, "main").unwrap()),
+    );
     let listed = String::from_utf8(listed.stdout).unwrap();
     assert!(listed.contains("ref: refs/heads/main\tHEAD"), "{listed:?}");
 
@@ -469,7 +480,7 @@ fn a12_cli_hookspath_beats_global() {
 // --- the assumptions of the object-store isolation (design 11.8) ---
 
 /// `git args` in `cwd` with `input` on stdin; the bytes of its stdout.
-fn with_stdin(sb: &Sandbox, cwd: &Path, args: &[&str], input: &[u8]) -> Output {
+pub(crate) fn with_stdin(sb: &Sandbox, cwd: &Path, args: &[&str], input: &[u8]) -> Output {
     use std::io::Write;
     use std::process::Stdio;
     let mut cmd = Command::new("git");
