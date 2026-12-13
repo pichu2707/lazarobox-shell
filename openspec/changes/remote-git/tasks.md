@@ -202,7 +202,7 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 - [x] 5.2 RED worker: `worker_on_main_push_refused`, `worker_push_ask_chat_only`.
 - [x] 5.3 GREEN: `plan_push`, `push`, outgoing log, `parse_push_porcelain` use.
 - [x] 5.4 Docs: push rules, protected branches, counted-against-local-`origin/<b>` caveat in both READMEs, CHANGELOG.
-- [ ] 5.5 Manual live check (`run-lazarobox` skill, isolated home, tmux; never the owner's real remotes): throwaway repo, LOCAL bare remote over the fake ssh script or a file path; ask each of fetch, pull, push, answer `y`, then check denial, protected-branch refusal and host-key notice.
+- [ ] 5.5 (partial: refusals only, see apply-progress; the `y` flows and the host-key notice need a real sshd or the owner's ssh config) Manual live check (`run-lazarobox` skill, isolated home, tmux; never the owner's real remotes): throwaway repo, LOCAL bare remote over the fake ssh script or a file path; ask each of fetch, pull, push, answer `y`, then check denial, protected-branch refusal and host-key notice.
 
 - [x] 5.0 BLOCKING: gate the push on the default branch of the remote (`ls-remote --symref` HEAD) as well as the protected list: refuse when the pushed branch is the remote default. Run `origins_ok` again right before the push, after the fetch and import.
 
