@@ -378,9 +378,15 @@ pub fn import_argv(dir: &GitDir, store: &SafePath, branch: &str) -> Result<Vec<S
         store.as_str().to_owned(),
         format!("+{INCOMING}:refs/remotes/origin/{branch}"),
     );
+    // No detached `gc` or maintenance that outlives the import and repacks the
+    // user's repo behind it (the unjailed steps force the same two).
     let words = [
         "-c",
         "protocol.file.allow=always",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
         "fetch",
         "--no-tags",
         "--no-recurse-submodules",
@@ -390,6 +396,34 @@ pub fn import_argv(dir: &GitDir, store: &SafePath, branch: &str) -> Result<Vec<S
         &spec,
     ];
     Ok(join(base(dir), &words))
+}
+
+/// The read of `remote.origin.url` (every value) from the repo's own config
+/// file, in the jail: the file is named, includes are not followed, and no
+/// global or system file is in play. Exit 1 means no such key.
+pub fn origin_urls_argv(dir: &GitDir) -> Vec<String> {
+    let file = dir.config_file();
+    let words = [
+        "config",
+        "--no-includes",
+        "--file",
+        &file,
+        "--get-all",
+        "remote.origin.url",
+    ];
+    join(base(dir), &words)
+}
+
+/// The hash the repo uses (`sha1` or `sha256`), for the store's `config`.
+pub fn object_format_argv(dir: &GitDir) -> Vec<String> {
+    join(base(dir), &["rev-parse", "--show-object-format"])
+}
+
+/// The commit of the local `refs/remotes/origin/<branch>`; exit 1 when none.
+pub fn remote_branch_argv(dir: &GitDir, branch: &str) -> Result<Vec<String>, Refusal> {
+    check_name(branch)?;
+    let tip = format!("refs/remotes/origin/{branch}^{{commit}}");
+    Ok(join(base(dir), &["rev-parse", "--verify", "--quiet", &tip]))
 }
 
 /// The jailed fast-forward to the fetched commit.
@@ -1123,6 +1157,63 @@ mod tests {
         assert!(!config.contains("objectformat") && !config.contains("alternate"));
         let bare = store_files(&url(), None, false);
         assert!(!file(&bare, "config").contains("pushurl"));
+    }
+
+    // 3.12: a `config --local` read of the repo names the file, follows no
+    // include and leaves the global files out; the hooks pin and hardening of
+    // every jailed call come first.
+    #[test]
+    fn the_origin_read_is_pinned_to_the_repo_config_without_includes() {
+        let dir = gd();
+        let argv = origin_urls_argv(&dir);
+        let at = pos(&argv, "config");
+        assert_eq!(
+            argv[at..],
+            [
+                "config",
+                "--no-includes",
+                "--file",
+                "/home/u/repo/.git/config",
+                "--get-all",
+                "remote.origin.url"
+            ]
+        );
+        assert!(argv.starts_with(&base(&dir)));
+        assert_eq!(
+            object_format_argv(&dir)[pos(&object_format_argv(&dir), "rev-parse")..],
+            ["rev-parse", "--show-object-format"]
+        );
+        let branch = remote_branch_argv(&dir, "feat/x").unwrap();
+        assert_eq!(
+            branch[pos(&branch, "rev-parse")..],
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/feat/x^{commit}"
+            ]
+        );
+        assert_eq!(remote_branch_argv(&dir, "-f"), Err(Refusal::Branch));
+    }
+
+    // Judgment day (S1i, both judges): the jailed import runs in the user's
+    // repo, so it must not start a detached `gc` or `maintenance` that outlives
+    // it, as `NET_HARDENING` keeps from the unjailed steps.
+    #[test]
+    fn the_jailed_import_disables_auto_gc_and_maintenance() {
+        let argv = import_argv(&gd(), &scratch(), "feat/x").unwrap();
+        let fetch = pos(&argv, "fetch");
+        for setting in ["gc.auto=0", "maintenance.auto=false"] {
+            let at = argv
+                .windows(2)
+                .position(|w| w[0] == "-c" && w[1] == setting)
+                .unwrap_or_else(|| panic!("{setting} missing in {argv:?}"));
+            assert!(at < fetch, "{setting} must come before fetch: {argv:?}");
+        }
+        // Both are also in the unjailed hardening, so the two sides agree.
+        for setting in ["gc.auto=0", "maintenance.auto=false"] {
+            assert!(NET_HARDENING.contains(&setting));
+        }
     }
 
     #[test]
