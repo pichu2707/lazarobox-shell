@@ -26,6 +26,7 @@ baseline.
 
 ### Fixed
 
+- **Remote git notices and questions strip invisible fillers (#1058).** Variation selectors, the grapheme joiner, the Hangul fillers and the braille blank no longer ride into a notice or into the question of `git_fetch`, `git_pull` and `git_push`; a URL or branch that holds one is refused instead of asked. U+FE0F stays after an emoji. The shared sanitizer is unchanged, so chat text keeps its emoji.
 - **A menu value being edited no longer overflows its row when it has wide characters (#1039).** The tail of an edited value was cut by characters, not by cells, so CJK text or emoji could run past the row. It is now cut to the cells the row has.
 
 ## [1.60.0] - 2026-12-12
