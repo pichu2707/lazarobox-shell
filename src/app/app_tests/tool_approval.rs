@@ -2427,6 +2427,36 @@ fn mode_toggle_does_not_answer() {
     assert_eq!(pending(&a).map(|(ask, _)| ask), Some(remote_ask(None)));
 }
 
+// #973: only an unmodified lowercase `y` approves a remote ask.
+#[test]
+fn only_plain_y_approves() {
+    let (mut a, turn) = live();
+    announce(&mut a, turn, 1, remote_ask(None));
+    for other in [
+        key('Y'),
+        key(' '),
+        key('a'),
+        plain(KeyCode::Enter),
+        super::chat_live::ctrl('y'),
+    ] {
+        assert_eq!(a.update(other.clone()), Vec::new(), "{other:?}");
+        assert_eq!(pending(&a).map(|(ask, _)| ask), Some(remote_ask(None)));
+    }
+    assert_eq!(a.update(key('y')), vec![decision(turn, 1, Decision::Sent)]);
+}
+
+// #973: a `y` that is held (auto-repeat) never approves a remote ask.
+#[test]
+fn held_y_never() {
+    let (mut a, turn) = live();
+    announce(&mut a, turn, 1, remote_ask(None));
+    let held = super::chat_live::repeat(KeyCode::Char('y'), KeyModifiers::NONE);
+    for _ in 0..5 {
+        assert_eq!(a.update(held.clone()), Vec::new());
+    }
+    assert_eq!(pending(&a).map(|(ask, _)| ask), Some(remote_ask(None)));
+}
+
 fn github_ask(ollama_cloud: bool) -> ApprovalAsk {
     ApprovalAsk::GithubRead {
         repo: "o/r".into(),
