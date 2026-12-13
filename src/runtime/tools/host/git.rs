@@ -42,14 +42,14 @@ use crate::{
     },
 };
 
-const COULD_NOT: &str = "could not run git";
+pub(super) const COULD_NOT: &str = "could not run git";
 const NOT_A_REPO: &str = "the project is not a git repository";
 pub(super) const NO_GIT: &str =
     "git was not found in a place the sandbox can grant (such as /usr/bin)";
 const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
 pub(super) const REPO_REFUSED: &str = "the repository location is not available";
 const TOO_LARGE: &str = "the output is too large to list";
-const FAILED: &str = "git failed";
+pub(super) const FAILED: &str = "git failed";
 const TOO_MANY_PATHS: &str = "too many or too long paths to show in the question; add fewer";
 const NO_MATCH: &str = "no file matches those paths";
 const NOTHING_STAGED: &str = "nothing is staged";
@@ -82,7 +82,7 @@ const IDENTITY_NOT_CONFIRMED: &str =
     "the commit identity could not be confirmed after the write; check .git/config";
 
 /// The worker that raised the call and its label, `None` for a chat.
-fn worker_of(scope: &TurnScope) -> Option<(WorkerKey, String)> {
+pub(super) fn worker_of(scope: &TurnScope) -> Option<(WorkerKey, String)> {
     let worker = scope.read_scope.as_ref()?;
     Some((worker.key(), worker.ask_label()))
 }
@@ -125,15 +125,19 @@ fn git_failed(raw: &str, nonce: &str) -> (Outcome, ToolStatus, String) {
 }
 
 /// An opened repository: the run context and what the preflight found.
-struct Opened {
-    ctx: Ctx,
-    repo: runtime::Repo,
-    read: super::exec::Reader,
-    unreported: crate::runtime::tools::runner::Unreported,
+pub(super) struct Opened {
+    pub(super) ctx: Ctx,
+    pub(super) repo: runtime::Repo,
+    pub(super) read: super::exec::Reader,
+    pub(super) unreported: crate::runtime::tools::runner::Unreported,
 }
 
 /// Runs one argv in the repo's jail.
-async fn exec(opened: &Opened, argv: Vec<String>, read_verb: bool) -> Result<Ran, &'static str> {
+pub(super) async fn exec(
+    opened: &Opened,
+    argv: Vec<String>,
+    read_verb: bool,
+) -> Result<Ran, &'static str> {
     runtime::run(&opened.ctx, &opened.repo, argv, read_verb, &*opened.read)
         .await
         .map_err(fault_text)
@@ -142,7 +146,7 @@ async fn exec(opened: &Opened, argv: Vec<String>, read_verb: bool) -> Result<Ran
 /// What every git verb needs before it can ask: a chat that can stage or a
 /// worker with git (#973), a jail, a root the path guard allows (on a Windows
 /// drive, the folder the user granted) and no batch waiting.
-async fn ready(host: &ToolHost, scope: &TurnScope) -> Result<(), Cow<'static, str>> {
+pub(super) async fn ready(host: &ToolHost, scope: &TurnScope) -> Result<(), Cow<'static, str>> {
     let Some(key) = scope.git_key() else {
         return Err(refusal_text(ToolError::UnknownTool).into());
     };
@@ -190,6 +194,7 @@ pub(super) async fn plan(
     }
     ready(host, scope).await?;
     match call {
+        Call::GitFetch => super::git_remote::plan_fetch(host, scope).await.map(Some),
         Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
         Call::GitCommit { message } => (plan_commit(host, scope, message).await)
             .map(Some)
@@ -298,6 +303,10 @@ pub(super) async fn run(
     call: &Call,
     reviewed: Option<ApprovalAsk>,
 ) -> (Outcome, ToolStatus, String) {
+    // The network verbs take their own locks, in their own order (#973).
+    if matches!(call, Call::GitFetch) {
+        return super::git_remote::fetch(host, scope, reviewed).await;
+    }
     let fail = |why: &str| ended(ToolStatus::Error, why.to_owned(), why);
     // Without a nonce the output cannot be wrapped, so nothing may start.
     let Some(nonce) = new_nonce() else {
@@ -772,7 +781,7 @@ async fn commit(
 }
 
 /// The text of a git run that ended well, or `None`.
-async fn text_of(opened: &Opened, argv: Vec<String>, read_verb: bool) -> Option<String> {
+pub(super) async fn text_of(opened: &Opened, argv: Vec<String>, read_verb: bool) -> Option<String> {
     let ran = exec(opened, argv, read_verb).await.ok()?;
     match runtime::status_output(&ran.done) {
         Output::Text(raw) => Some(raw),
@@ -811,7 +820,7 @@ async fn drift_of(opened: &Opened, before: &str, amend: bool) -> Option<(String,
 }
 
 /// The result of a write verb, with the watched places it changed.
-fn finish(
+pub(super) fn finish(
     opened: &Opened,
     mut changes: Vec<Change>,
     (status, summary): (ToolStatus, &str),
@@ -827,7 +836,7 @@ fn finish(
 
 /// The preflight of the repository of a chat or a worker's run: the run
 /// context and what git says.
-async fn open(host: &ToolHost, scope: &TurnScope) -> Result<Opened, &'static str> {
+pub(super) async fn open(host: &ToolHost, scope: &TurnScope) -> Result<Opened, &'static str> {
     let key = scope.git_key().ok_or(COULD_NOT)?;
     let helper = host.exec.helper.clone().ok_or(COULD_NOT)?;
     let parent = scratch_parent(host).ok_or(COULD_NOT)?;
@@ -947,7 +956,7 @@ pub(crate) fn locate_git(path: &std::ffi::OsStr) -> Option<PathBuf> {
     find_git(path).or_else(|| find_git(std::ffi::OsStr::new(SYSTEM_PATH)))
 }
 
-fn executable(candidate: &Path) -> Option<PathBuf> {
+pub(super) fn executable(candidate: &Path) -> Option<PathBuf> {
     let real = fs::canonicalize(candidate).ok()?;
     let meta = fs::metadata(&real).ok()?;
     (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(real)

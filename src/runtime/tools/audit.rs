@@ -616,9 +616,18 @@ pub fn scan(src: &str, allow: &Allow) -> Vec<String> {
             && ident(k + 2) == Some("unix")
             && t.get(k + 3) == Some(&Tok::Path)
             && ident(k + 4) == Some("pipe");
+        // `git::net` is the remote git module of this crate (it starts nothing
+        // itself: the runner does), not a socket API. Only that exact path
+        // is let through, with `git::net::<name>` for a name that is no
+        // socket type: `std::net` and `tokio::net` stay banned.
+        let git_net = name == "net"
+            && k >= 2
+            && t[k - 1] == Tok::Path
+            && ident(k - 2) == Some("git")
+            && !matches!(ident(k + 2), Some(n) if PROCESS_NET.contains(&n));
+        let spawns = allow.spawn && name == "process";
         if BANNED_IN_PATH.contains(&name)
-            && !(allow.spawn && name == "process")
-            && !pipe
+            && !(spawns || pipe || git_net)
             && (after_path || before_path)
         {
             found.push(format!("path segment `{name}`"));
@@ -951,6 +960,28 @@ mod tests {
         }
     }
 
+    // Remote git (#973, S2): the host names the git network module
+    // (`git::net`) to call it. Only that path is allowed: `std::net` and
+    // `tokio::net` stay banned wherever the file sits.
+    #[test]
+    fn the_git_net_module_may_be_named_and_no_socket_path_may() {
+        let named = "use crate::runtime::tools::git::net::{NetCtx, vet}; \
+                     fn f() { git::net::fetch(a) }";
+        assert_eq!(
+            planted(&[("host/git_remote.rs", named)]),
+            Vec::<String>::new()
+        );
+        for bad in [
+            "use std::net::TcpStream; fn f() {}",
+            "fn f() { tokio::net::UnixStream::connect(a) }",
+            "fn f() { std::net::TcpListener::bind(a) }",
+            "use net::TcpStream; fn f() {}",
+            "fn f() { git::net::TcpStream::connect(a) }",
+        ] {
+            assert!(!planted(&[("host/git_remote.rs", bad)]).is_empty(), "{bad}");
+        }
+    }
+
     #[test]
     fn the_runner_may_start_a_process_and_nothing_else_and_others_may_not() {
         let spawns = "fn f() { tokio::process::Command::new(p).spawn(); libc::pid_t::MAX; \
@@ -1279,7 +1310,7 @@ mod tests {
     fn each_banned_use_is_seen() {
         for bad in [
             "fn f() { std::process::exit(1) }",
-            "use std::net::TcpStream;",
+            "use std::net::TcpStream; fn f() {}",
             "fn f() { std::fs::write(p, b) }",
             "fn f() { fs::remove_dir_all(p) }",
             "fn f() { fs::copy(a, b) }",

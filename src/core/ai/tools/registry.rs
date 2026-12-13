@@ -24,6 +24,10 @@ pub enum Family {
     /// under the menu's Git and Git write rows, each asking the user. A chat
     /// gets them with `GitWrite`: see [`FamilySet::with`].
     GitStage,
+    /// `git_fetch` (#973): the network verbs of git. A chat gets it with
+    /// `GitWrite` ([`FamilySet::with`]), and it is offered only while `Git` is
+    /// on too: the verbs need both rows.
+    GitRemote,
     /// `run_in_pane`: types into the user's shell, so only a chat gets it.
     Pane,
     /// `list_panes` and `read_pane`: the pane reads, which the coordinator
@@ -46,12 +50,13 @@ pub enum Family {
 }
 
 /// The bits `GitWrite` brings and takes away with it.
-const LINKED: u16 = 1 << Family::GitBranch as u16 | 1 << Family::GitStage as u16;
+const LINKED: u32 =
+    1 << Family::GitBranch as u32 | 1 << Family::GitStage as u32 | 1 << Family::GitRemote as u32;
 
 /// Which families are on: a bitset, one bit per [`Family`]. The single gate
 /// for what is offered and what a call may name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct FamilySet(u16);
+pub struct FamilySet(u32);
 
 impl FamilySet {
     pub const EMPTY: FamilySet = FamilySet(0);
@@ -74,18 +79,18 @@ impl FamilySet {
         .with(Family::IssueDraft);
 
     /// This set minus `family`.
-    /// Taking `GitWrite` away takes `GitBranch` and `GitStage` with it, as
+    /// Taking `GitWrite` away takes `GitBranch`, `GitStage` and `GitRemote` with it, as
     /// [`Self::with`] brought them.
     pub const fn without(self, family: Family) -> FamilySet {
         let extra = match family {
             Family::GitWrite => LINKED,
             _ => 0,
         };
-        FamilySet(self.0 & !(1 << family as u16) & !extra)
+        FamilySet(self.0 & !(1 << family as u32) & !extra)
     }
 
-    /// This set plus `family`. `GitWrite` brings `GitBranch` (#979) and
-    /// `GitStage` (#986) with it: a chat that may write git may add, commit
+    /// This set plus `family`. `GitWrite` brings `GitBranch` (#979),
+    /// `GitStage` (#986) and `GitRemote` (#973) with it: a chat that may write git may add, commit
     /// and delete a merged branch, and a worker never holds `GitWrite`, only
     /// those two by themselves.
     pub const fn with(self, family: Family) -> FamilySet {
@@ -93,7 +98,7 @@ impl FamilySet {
             Family::GitWrite => LINKED,
             _ => 0,
         };
-        FamilySet(self.0 | 1 << family as u16 | extra)
+        FamilySet(self.0 | 1 << family as u32 | extra)
     }
 
     /// The families in either set.
@@ -106,8 +111,18 @@ impl FamilySet {
         FamilySet(self.0 & other.0)
     }
 
+    /// Whether `family` is on. The remote verbs need both git rows (#973), so
+    /// `GitRemote` counts only with `Git` beside it: one gate for the list,
+    /// the parse and the host, however the set was made.
     pub const fn contains(self, family: Family) -> bool {
-        self.0 & (1 << family as u16) != 0
+        const fn bit(f: Family) -> u32 {
+            1 << f as u32
+        }
+        let want = match family {
+            Family::GitRemote => bit(Family::GitRemote) | bit(Family::Git),
+            other => bit(other),
+        };
+        self.0 & want == want
     }
 }
 
@@ -483,7 +498,7 @@ mod tests {
         assert!(without["properties"].get("timeout_secs").is_none());
     }
 
-    const EVERY_FAMILY: [Family; 15] = [
+    const EVERY_FAMILY: [Family; 16] = [
         Family::Read,
         Family::Search,
         Family::Write,
@@ -492,6 +507,7 @@ mod tests {
         Family::GitWrite,
         Family::GitBranch,
         Family::GitStage,
+        Family::GitRemote,
         Family::Pane,
         Family::PaneRead,
         Family::Orchestra,
@@ -512,7 +528,8 @@ mod tests {
         assert_eq!(a.intersect(FamilySet::ALL), a);
         assert_eq!(a.intersect(FamilySet::EMPTY), FamilySet::EMPTY);
         for family in EVERY_FAMILY {
-            let meet = FamilySet::ALL.intersect(FamilySet::EMPTY.with(family));
+            // `Git` rides along: the remote family reports itself only with it.
+            let meet = FamilySet::ALL.intersect(FamilySet::EMPTY.with(Family::Git).with(family));
             assert_eq!(meet.contains(family), FamilySet::ALL.contains(family));
         }
     }
@@ -528,9 +545,11 @@ mod tests {
                 // `GitStage` (#986).
                 let linked = family == Family::GitWrite
                     && matches!(other, Family::GitBranch | Family::GitStage);
+                // The remote verbs report themselves only beside `Git`.
+                let alone = other == Family::GitRemote;
                 assert_eq!(
                     only.contains(other),
-                    other == family || linked,
+                    (other == family || linked) && !alone,
                     "{family:?}/{other:?}"
                 );
             }
@@ -576,6 +595,37 @@ mod tests {
         let stage = FamilySet::EMPTY.with(Family::GitStage);
         assert!(!stage.contains(Family::GitWrite) && !stage.contains(Family::GitBranch));
         assert!(!FamilySet::LEGACY.contains(Family::GitStage));
+    }
+
+    // #973 (git-remote, Toggles and tool set): the remote verbs need both git
+    // rows, so the family reports itself only with `Git` beside it.
+    #[test]
+    fn remote_tools_need_git_and_gitwrite() {
+        let both = FamilySet::EMPTY.with(Family::Git).with(Family::GitWrite);
+        assert!(both.contains(Family::GitRemote));
+        let write_only = FamilySet::EMPTY.with(Family::GitWrite);
+        assert!(!write_only.contains(Family::GitRemote));
+        let read_only = FamilySet::EMPTY.with(Family::Git);
+        assert!(!read_only.contains(Family::GitRemote));
+        // Taking either row away takes the remote verbs with it.
+        assert!(!both.without(Family::Git).contains(Family::GitRemote));
+        assert!(!both.without(Family::GitWrite).contains(Family::GitRemote));
+        // The family alone, with no row on, is nothing.
+        let alone = FamilySet::EMPTY.with(Family::GitRemote);
+        assert!(!alone.contains(Family::GitRemote));
+        assert!(!alone.contains(Family::GitWrite));
+        assert!(FamilySet::ALL.contains(Family::GitRemote));
+        assert!(!FamilySet::LEGACY.contains(Family::GitRemote));
+    }
+
+    // The set was a `u16` with one spare bit left; the remote family takes it
+    // and the set grows to a `u32`.
+    #[test]
+    fn familyset_u32_all_families_fit() {
+        assert_eq!(std::mem::size_of::<FamilySet>(), 4);
+        for (bit, family) in EVERY_FAMILY.iter().enumerate() {
+            assert_eq!(*family as usize, bit, "{family:?} is its own bit");
+        }
     }
 
     #[test]

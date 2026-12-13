@@ -755,6 +755,38 @@ mod origin {
         ));
     }
 
+    // 3.12 (#973): the `--local` read follows no include and reads no global or
+    // system file, whatever the parent's environment holds. A stand-in git
+    // records what it was started with.
+    #[tokio::test]
+    async fn the_local_read_follows_no_include_and_reads_no_global_config() {
+        let (dir, home) = repo(Some("https://github.com/o/r.git"));
+        let log = home.path().join("seen");
+        let git = home.path().join("git");
+        crate::runtime::test_script::write_executable(
+            &git,
+            format!(
+                "#!/bin/sh\n{{ echo \"args=$*\"; env | sort; }} > {}\necho https://github.com/o/r.git\n",
+                log.display()
+            ),
+        );
+        let got = origin_url(&git, dir.path(), Some(home.path().as_os_str())).await;
+        assert!(matches!(got, Ok(Origin::Url(_))), "{got:?}");
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            seen.contains("args=config --local --no-includes "),
+            "{seen}"
+        );
+        for pinned in [
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_CONFIG_SYSTEM=/dev/null",
+            "GIT_CONFIG_NOSYSTEM=1",
+        ] {
+            assert!(seen.lines().any(|l| l == pinned), "{pinned} in {seen}");
+        }
+        assert!(!seen.contains("XDG_CONFIG_HOME"), "{seen}");
+    }
+
     #[tokio::test]
     async fn a_subfolder_and_a_linked_worktree_read_the_common_config() {
         if git_path().is_none() {

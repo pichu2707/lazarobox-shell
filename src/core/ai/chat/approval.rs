@@ -18,6 +18,7 @@ use crate::core::ai::{
     chat::{
         BlockWhy,
         engine::{CallId, Decision},
+        remote_ask::RemoteAsk,
         review::{self, BatchReview, CommitReview, ScreenReview},
         review_view::ReviewView,
     },
@@ -259,6 +260,12 @@ pub enum ApprovalAsk {
         unmerged: Option<usize>,
         worker: Option<(WorkerKey, String)>,
     },
+    /// Reach `origin` with the user's own credentials (`git_fetch`, later
+    /// pull and push, #973). The host builds it after its checks and keeps it
+    /// to compare with what runs after `y`. Never routed by the approval
+    /// mode: every mode asks, no tile or panel answers it, and a held key
+    /// never approves.
+    GitRemote(Arc<RemoteAsk>),
     /// Record the index as a commit. The user reads the message, the signing
     /// notice and the whole staged diff in the review view; it is never routed
     /// by the approval mode, so no mode approves it. A worker's (#986) is
@@ -381,23 +388,29 @@ impl ApprovalAsk {
             | Self::GitAdd { worker, .. } => worker.is_some(),
             Self::Batch(review) => review.label().is_some(),
             Self::Commit(commit) => commit.review().label().is_some(),
+            Self::GitRemote(remote) => remote.worker.is_some(),
             _ => false,
         }
     }
 
     /// Whether the ask has its own view or facts the user must see: the
     /// agent overview never answers it. A worker's git write (add, commit,
-    /// branch delete) is answered in its chat only (#986).
+    /// branch delete) is answered in its chat only (#986), and so is every
+    /// remote ask, a chat's own or a worker's: the URL is read in the chat
+    /// (#973).
     pub fn needs_full_view(&self) -> bool {
         matches!(
             self,
-            Self::GitAdd {
-                worker: Some(_),
-                ..
-            } | Self::GitBranchDelete {
-                worker: Some(_),
-                ..
-            } | Self::Batch(_)
+            Self::GitRemote(_)
+                | Self::GitAdd {
+                    worker: Some(_),
+                    ..
+                }
+                | Self::GitBranchDelete {
+                    worker: Some(_),
+                    ..
+                }
+                | Self::Batch(_)
                 | Self::Commit(_)
                 | Self::Screen { .. }
                 | Self::Folder { .. }
@@ -422,6 +435,7 @@ impl ApprovalAsk {
             | Self::GitAdd { worker, .. } => worker.as_ref().map(|(key, _)| *key),
             Self::Batch(review) => review.worker(),
             Self::Commit(commit) => commit.review().worker(),
+            Self::GitRemote(remote) => remote.worker.as_ref().map(|(key, _)| *key),
             _ => None,
         }
     }
@@ -562,6 +576,8 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         | Call::GitCommitReauthor
         // The host reads the branch and builds the delete ask itself.
         | Call::GitBranchDelete { .. }
+        // The host reads origin and builds the remote ask itself (#973).
+        | Call::GitFetch
         | Call::Github(_)
         // The app saves it on its own: no prompt, only the screening.
         | Call::MemoryNote(_)
@@ -3265,6 +3281,51 @@ mod tests {
         };
         assert!(add(who()).needs_full_view() && delete(who()).needs_full_view());
         assert!(!add(None).needs_full_view() && !delete(None).needs_full_view());
+    }
+
+    fn remote(worker: Option<(crate::core::ai::orchestra::WorkerKey, String)>) -> ApprovalAsk {
+        use crate::core::ai::tools::git::remote::{RemoteOp, url::check_url};
+        let url = check_url("https://example.com/o/r.git").unwrap();
+        let mut ask = RemoteAsk::new(RemoteOp::Fetch, &url, "main").unwrap();
+        ask.worker = worker;
+        ApprovalAsk::GitRemote(Arc::new(ask))
+    }
+
+    // Spec (git-remote, No mode or tile answers): a remote ask needs the full
+    // view, a chat's own as much as a worker's: no tile or panel answers it.
+    #[test]
+    fn remote_ask_needs_full_view() {
+        use crate::core::ai::orchestra::WorkerKey;
+        assert!(remote(None).needs_full_view());
+        assert!(remote(Some((WorkerKey::for_test(1, 2), "l".into()))).needs_full_view());
+    }
+
+    // The worker label and the session the answer goes to are the ask's own.
+    #[test]
+    fn remote_ask_is_worker_label() {
+        use crate::core::ai::orchestra::WorkerKey;
+        let key = WorkerKey::for_test(1, 2);
+        let ask = remote(Some((key, "2/3 code ollama>llama3:8b".into())));
+        assert!(ask.is_worker());
+        assert_eq!(ask.worker(), Some(key));
+        let own = remote(None);
+        assert!(!own.is_worker());
+        assert_eq!(own.worker(), None);
+    }
+
+    // No mode answers a remote ask: it falls through every `answers_itself`
+    // arm, and the route is a prompt in every mode and origin.
+    #[test]
+    fn answers_itself_none() {
+        let ask = remote(None);
+        for mode in [ApprovalMode::Ask, ApprovalMode::Run] {
+            for blocked in [false, true] {
+                assert_eq!(answers_itself(&ask, mode, blocked, &[]), None);
+            }
+            for origin in [Origin::Tool, Origin::Block] {
+                assert_eq!(route(&ask, origin, mode, FREE), Route::Prompt(None));
+            }
+        }
     }
 
     #[test]

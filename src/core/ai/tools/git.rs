@@ -140,6 +140,17 @@ impl GitDir {
     pub fn hooks(&self) -> String {
         format!("{}/hooks", self.common)
     }
+
+    /// The repo's own config file (the common dir's), the one a pinned read
+    /// names with `--file`.
+    pub fn config_file(&self) -> String {
+        format!("{}/config", self.common)
+    }
+
+    /// The common git dir, only ever used as a name (the store key).
+    pub fn common(&self) -> &str {
+        &self.common
+    }
 }
 
 /// The commit author: the repo's effective identity, that is `git config

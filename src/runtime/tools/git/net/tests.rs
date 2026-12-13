@@ -2363,18 +2363,10 @@ async fn jailed_import_reads_store_ro_incremental() {
     let dir = crate::core::ai::tools::git::GitDir::new(gd.to_str().unwrap(), gd.to_str().unwrap())
         .unwrap();
     let import = |trace: &Path| {
-        // No auto maintenance: on the runners a detached `gc` repacked the
-        // work repo after the fetch, so its packs were not the fetch's.
-        let mut argv: Vec<String> = [
-            "-c",
-            "fetch.unpackLimit=1",
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "maintenance.auto=false",
-        ]
-        .map(str::to_owned)
-        .to_vec();
+        // The production argv as it is (it switches off auto gc and
+        // maintenance itself). `fetch.unpackLimit=1` is only for counting:
+        // a small fetch would otherwise be loose objects, not a pack.
+        let mut argv: Vec<String> = ["-c", "fetch.unpackLimit=1"].map(str::to_owned).to_vec();
         argv.extend(import_argv(&dir, s.safe(), "main").unwrap());
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
         let procs = fx.sb.path("procs.trace");

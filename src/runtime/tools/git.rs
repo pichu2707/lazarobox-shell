@@ -528,14 +528,26 @@ pub async fn origin_url(git: &Path, dir: &Path, home: Option<&OsStr>) -> Result<
     let mut env: Vec<(OsString, OsString)> = vec![
         ("LC_ALL".into(), "C".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        // A local read has no use for the global or system files: none is read.
+        ("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
     ];
     env.extend(home.map(|home| ("HOME".into(), home.to_owned())));
     let done = spawn_core(Run {
         program: git.to_owned(),
-        argv: ["config", "--local", "-z", "--get", "remote.origin.url"]
-            .map(OsString::from)
-            .to_vec(),
+        // The repo's own file, no include followed (`--local` alone does not
+        // say so for every git).
+        argv: [
+            "config",
+            "--local",
+            "--no-includes",
+            "-z",
+            "--get",
+            "remote.origin.url",
+        ]
+        .map(OsString::from)
+        .to_vec(),
         cwd: dir.to_owned(),
         env,
         timeout: Duration::from_secs(10),

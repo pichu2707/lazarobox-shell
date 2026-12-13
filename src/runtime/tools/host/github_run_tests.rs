@@ -101,6 +101,7 @@ fn rig_core(
         drives: Default::default(),
         judge_ask: Default::default(),
         git_write: Default::default(),
+        git_net: Default::default(),
         local_only: Default::default(),
     });
     // Without `gh` on the login PATH git is still found in the system places.

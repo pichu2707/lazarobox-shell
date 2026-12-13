@@ -133,6 +133,8 @@ pub(super) fn gate(scope: &TurnScope, call: &Call) -> Result<(), &'static str> {
         || (call.is_git_write() && !scope.families.contains(Family::GitWrite))
         || (call.is_git_stage() && !scope.families.contains(Family::GitStage))
         || (call.is_git_branch() && !scope.families.contains(Family::GitBranch))
+        // Both git rows: `contains` needs `Git` beside `GitRemote` (#973).
+        || (call.is_git_remote() && !scope.families.contains(Family::GitRemote))
         || (call.is_github() && !scope.families.contains(Family::Github))
         || (matches!(call, Call::IssueDraft(_)) && !scope.families.contains(Family::IssueDraft))
         || (matches!(call, Call::MemoryNote(_)) && !scope.families.contains(Family::Memory))

@@ -1450,6 +1450,7 @@ pub(super) fn worker_git_asks() -> Vec<ApprovalAsk> {
             unmerged: None,
             worker: Some(who()),
         },
+        super::tool_approval::remote_ask(Some(who())),
     ]
 }
 

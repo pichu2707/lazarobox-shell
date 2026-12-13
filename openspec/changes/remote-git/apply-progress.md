@@ -164,3 +164,31 @@ Gotchas:
 - Mutation: cutting before redacting fails `shown_redacts_before_it_cuts` (`...ghp_AAA` survives); a `>=` in `hit_fsize` fails `only_the_file_size_signal_counts_as_hitting_the_limit` at `(None, Some(26))`.
 - `MIN_TOKEN` of redact is 8, so the straddling token has only 3 characters inside the cut; a run of 8 `A` cannot survive a cut-then-redact, so the test checks for `AAA`.
 - `sanitize::is_format` is not changed (shared); task 3.27 records the decision.
+
+## S2: git_fetch, family, ask, host (partial)
+
+Branch `feat/remote-git-s2` (base `main`). Tasks done: 3.3, 3.4, 3.6 (fetch only), 3.7, 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14, 3.21, 3.22. Left for later slices: 3.1 and 3.2 (their registry and approval tests exist but the worker-caps test and `only_plain_y_approves`/`held_y_never` names do not), 3.5 (worker caps in the orchestra), 3.15 to 3.20, 3.23 to 3.27.
+
+### TDD cycle evidence
+
+| Item | RED (runtime) | GREEN | REFACTOR |
+|---|---|---|---|
+| Family and call | `remote_tools_need_git_and_gitwrite`, `git_fetch_is_offered_only_with_git_and_git_write_on`, `fetch_extra_args_key_error` failed (no family/call) | `Family::GitRemote`, `FamilySet(u32)`, `Call::GitFetch` | `const fn bit` for the linked contains |
+| Remote ask | `ask_shows_host_first_redacted_one_line`, `a_changed_url_is_flagged_in_the_question` | `RemoteAsk`, `ApprovalAsk::GitRemote`, prompt arms | notes field joins the notice |
+| Pinned reads | `the_origin_read_is_pinned_to_the_repo_config_without_includes`, `the_local_read_follows_no_include_and_reads_no_global_config`, `the_jailed_import_disables_auto_gc_and_maintenance` | argv builders; `origin_url` hardened | test-only gc workaround dropped |
+| Audit | `the_git_net_module_may_be_named_and_no_socket_path_may` ("path segment `net`") | `git::net` exemption in `scan` | clippy: bool simplified |
+| Host fetch | 14 of 16 `git_remote_tests` failed against the `not yet` stub (the other 2 are refusals that hold before any code) | `git_remote.rs` plan, prepare, fetch, import under `git_write`, repack | `Net` seam on `Exec` for tests |
+| App | `each_fetch_asks_again_in_run_mode`, `denied_paths_run_nothing`, `mode_toggle_does_not_answer`, worker remote ask in `worker_git_asks` (panel and tile) | prompt arm and tool.rs arm | none |
+| READMEs | `readmes_same_headings_and_code` | both READMEs, same section | test compares headings and bullets only (code comments are translated) |
+
+### Deviations and notes
+
+- `Call::GitFetch` is a unit variant (spec: no arguments), not `GitFetch{branch}`.
+- Only `git_fetch` is registered; pull and push parse in S3 and S4.
+- The first-use notice is shown while the store holds no tip (not `first_use()`, which the plan would consume).
+- The ssh config of the passwd home is used when it exists; else `NO_SSH_CONFIG` is shown in the question every time.
+- Origin URL "changed" flag is kept in memory per repo for the session.
+- Worker plumbing (3.5) is not in this slice: no worker gets `git_fetch` yet; the README says nothing about workers.
+- Production size is about 640 lines (heuristic: tests, comments and blank lines left out), above the 400 budget: the call, the family, the ask and the host are one unit that cannot ship in parts without offering a tool that does nothing.
+- Task 3.27 stays an open question for the owner (`notice::shown` and `sanitize::is_format`); not decided here.
+

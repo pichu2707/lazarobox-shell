@@ -29,7 +29,7 @@ The read verbs MUST belong to the `Git` toggle and the write verbs to the `GitWr
 - THEN the three remote verbs are present together with the read and local write verbs
 
 ### Requirement: Verb boundary
-Only status, diff, log, add, commit, the identity write (`git config --local` of `user.name` and `user.email` only), the re-author of HEAD (`commit --amend --reset-author --no-edit`, with `for-each-ref --contains` as its check) and the remote verbs of `git-remote` (`git_fetch`, `git_pull` as fetch plus `merge --ff-only`, and `git_push` of one sha to `origin`) MAY exist. No tool MUST run checkout, switch, reset, clean, rebase, any other merge, stash, rm, mv, clone, remote, or any alias, and no tool MUST accept a free-form git argument list. The remote verbs MUST NOT force, push tags, delete a ref, mirror, or use a remote other than `origin`. Workers MUST NOT commit.
+Only status, diff, log, add, commit, the identity write (`git config --local` of `user.name` and `user.email` only), the re-author of HEAD (`commit --amend --reset-author --no-edit`, with `for-each-ref --contains` as its check) and the remote verbs of `git-remote` (`git_fetch`, `git_pull` as fetch plus `merge --ff-only`, and `git_push` of one sha to `origin`) MAY exist. No tool MUST run checkout, switch, reset, clean, rebase, any other merge, stash, rm, mv, clone, remote, or any alias, and no tool MUST accept a free-form git argument list. The remote verbs MUST NOT force, push tags, delete a ref, mirror, or use a remote other than `origin`. A worker MAY stage and commit its own work only with both Git and Git write on, and every add and commit asks the user (#987).
 (Previously: push, fetch, pull and merge were all forbidden; no remote verb existed.)
 
 #### Scenario: Unknown verb [auto]
