@@ -160,30 +160,30 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 - [ ] 3.1 RED `core/ai/tools/registry.rs`: `remote_tools_need_git_and_gitwrite`, `fetch_extra_args_key_error`, `worker_caps_normal_only_not_proposer_not_readonly`, `familyset_u32_all_families_fit`.
 - [ ] 3.2 RED `core/ai/chat/approval.rs`: `remote_ask_needs_full_view`, `remote_ask_is_worker_label`, `answers_itself_none`, `only_plain_y_approves`, `held_y_never`, `ask_shows_host_first_redacted_one_line`.
-- [ ] 3.3 RED app: `each_fetch_asks_again_in_run_mode`, `denied_paths_run_nothing`, `tile_and_panel_y_never_answer_remote`, `worker_ask_chat_only_notice`, `mode_toggle_does_not_answer`.
-- [ ] 3.4 RED host `git_remote.rs` (fake ssh, temp bare): `fetch_updates_origin_ref_tree_head_unchanged`, `fetch_up_to_date`, `fetch_no_tags`, `fetch_only_origin_notice_no_origin`, `url_pinned_insteadof_shown_equals_used`, `url_changed_after_ask_refused`, `error_never_silent_missing_origin_path`, `hostile_remote_text_wrapped`, `git_net_then_git_write_lock_order`, `canaries_none_on_fetch`.
+- [x] 3.3 RED app: `each_fetch_asks_again_in_run_mode`, `denied_paths_run_nothing`, `tile_and_panel_y_never_answer_remote`, `worker_ask_chat_only_notice`, `mode_toggle_does_not_answer`. (S2: worker_ask_chat_only_notice covered by the worker asks of `worker_git_asks` (panel and tile))
+- [x] 3.4 RED host `git_remote.rs` (fake ssh, temp bare): `fetch_updates_origin_ref_tree_head_unchanged`, `fetch_up_to_date`, `fetch_no_tags`, `fetch_only_origin_notice_no_origin`, `url_pinned_insteadof_shown_equals_used`, `url_changed_after_ask_refused`, `error_never_silent_missing_origin_path`, `hostile_remote_text_wrapped`, `git_net_then_git_write_lock_order`, `canaries_none_on_fetch`.
 - [ ] 3.5 GREEN: widen `FamilySet` to `u32`; `Family::GitRemote` linked from `GitWrite`; caps in `orchestra/mod.rs`, `orchestra/run.rs`.
-- [ ] 3.6 GREEN: `Call::GitFetch{branch}`, `GitPull`, `GitPush` parse; `registry.rs`, `guard/calls.rs`, `app/tool.rs`, `app/run.rs`, `runtime/tools/fs.rs`, `host.rs`, `host/files.rs`, `chat/prompts.rs`.
-- [ ] 3.7 GREEN: `RemoteAsk`, `ApprovalAsk::GitRemote`, renderer, key gate in `chat/approval.rs`.
-- [ ] 3.8 GREEN: `host/git_remote.rs` `plan_fetch`, `fetch` (reviewed re-check, import under `git_write`); `git_net` mutex.
-- [ ] 3.9 Docs: new "Remote git" section in `README.md` + `README.es.md` (tools, ask each time, both rows, `origin` only, https/ssh only, no token env, helper or ssh-agent, ssh once by hand, residual risks of design section 10, chained alternates refused, global `pre-push`/`includeIf` not applied, `hasconfig` matches URL only); CHANGELOG `[Unreleased]`. Test `readmes_same_headings_and_code`.
-- [ ] 3.10 Docs fix of the stale "Workers MUST NOT commit" sentence (made false by #987): edit it in this change's delta `openspec/changes/remote-git/specs/git-tools/spec.md` here in S2 (the archive then merges it over `openspec/specs/git-tools/spec.md:25`); also fix any README sentence saying workers cannot commit. Archive task 6.5 checks the merged main spec.
+- [x] 3.6 GREEN: `Call::GitFetch{branch}`, `GitPull`, `GitPush` parse; `registry.rs`, `guard/calls.rs`, `app/tool.rs`, `app/run.rs`, `runtime/tools/fs.rs`, `host.rs`, `host/files.rs`, `chat/prompts.rs`. (S2: only `git_fetch` parses in S2; pull and push come with S3/S4; `GitFetch` is a unit call (the spec says no arguments))
+- [x] 3.7 GREEN: `RemoteAsk`, `ApprovalAsk::GitRemote`, renderer, key gate in `chat/approval.rs`.
+- [x] 3.8 GREEN: `host/git_remote.rs` `plan_fetch`, `fetch` (reviewed re-check, import under `git_write`); `git_net` mutex.
+- [x] 3.9 Docs: new "Remote git" section in `README.md` + `README.es.md` (tools, ask each time, both rows, `origin` only, https/ssh only, no token env, helper or ssh-agent, ssh once by hand, residual risks of design section 10, chained alternates refused, global `pre-push`/`includeIf` not applied, `hasconfig` matches URL only); CHANGELOG `[Unreleased]`. Test `readmes_same_headings_and_code`.
+- [x] 3.10 Docs fix of the stale "Workers MUST NOT commit" sentence (made false by #987): edit it in this change's delta `openspec/changes/remote-git/specs/git-tools/spec.md` here in S2 (the archive then merges it over `openspec/specs/git-tools/spec.md:25`); also fix any README sentence saying workers cannot commit. Archive task 6.5 checks the merged main spec.
 
-- [ ] 3.11 The approval question renders the full URL (scheme and user), and flags "origin URL changed since you last approved it".
-- [ ] 3.12 Every `git config --local` read runs with `--no-includes`, a pinned file and a cleared env.
-- [ ] 3.13 `NetCtx` setup: `passwd_home()`, the ssh config path (`~/.ssh/config` of the passwd home, when it exists), `check_git_version`, `ssh_known_hosts_command`; run `origins_ok` and `check_resolved_host` before each net step.
+- [x] 3.11 The approval question renders the full URL (scheme and user), and flags "origin URL changed since you last approved it".
+- [x] 3.12 Every `git config --local` read runs with `--no-includes`, a pinned file and a cleared env.
+- [x] 3.13 `NetCtx` setup: `passwd_home()`, the ssh config path (`~/.ssh/config` of the passwd home, when it exists), `check_git_version`, `ssh_known_hosts_command`; run `origins_ok` and `check_resolved_host` before each net step.
 
 ### S2 must (deferred from judgment day round 4)
 
-- [ ] 3.14 Repack ordering: run `repack` at the point where it cannot drop what an import or an export is reading (judge A #3).
+- [x] 3.14 Repack ordering: run `repack` at the point where it cannot drop what an import or an export is reading (judge A #3).
 - [ ] 3.15 The dbus abstract socket address (`unix:abstract=`) is judged like a path (or refused).
 - [ ] 3.16 Distinct notices for a step timeout and an IO failure (today both read as "failed").
 - [ ] 3.17 `lacks_a_tip` matches the sha the export names, not only the generic phrases.
 - [ ] 3.18 Argv growth for tips: with many tips the `--not` list goes on stdin, not argv (`closure_argv`).
 - [ ] 3.19 Per-repo gates for the DNS lookups (today one process-wide gate).
 - [ ] 3.20 A notice when a `HostKeyAlias` in the user's ssh config applies.
-- [ ] 3.21 The producer of `notice::NO_SSH_CONFIG` (shown when `ssh_config` is `None`).
-- [ ] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
+- [x] 3.21 The producer of `notice::NO_SSH_CONFIG` (shown when `ssh_config` is `None`).
+- [x] 3.22 `NetSetup` in S2 uses `DATA_LIMIT`, `STORE_MAX` and the 1 GiB `fsize`; the host shows `StoresFull` and `StoreTooBig` as notices.
 - [ ] 3.23 Memory under `RLIMIT_DATA` for `repack` and `pack-objects` on big repos: measure it, and consider `pack.windowMemory`, `pack.threads` and `core.bigFileThreshold` in `net_base`.
 - [ ] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS).
 - [ ] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts).
