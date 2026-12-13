@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::nearest_real;
+
 /// Names copied from the parent when it sets them. The Secret Service ones
 /// stay because `gh` and `git-credential-libsecret` need them; the helper is
 /// the user's own and a worker cannot write it (the origin check covers that).
@@ -243,15 +245,18 @@ pub fn apply<'a>(
 /// `raw` without its relative entries and the ones in a writable place; `None`
 /// when none is left.
 fn safe_path(raw: &OsString, writable: &[PathBuf]) -> Option<OsString> {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = |p: &Path| nearest_real(p).unwrap_or_else(|_| p.to_path_buf());
     let places: Vec<PathBuf> = writable.iter().flat_map(|w| [w.clone(), real(w)]).collect();
+    // An entry that cannot be resolved (a dangling link, a loop, a `..`) is
+    // dropped: it could be made to lead into a writable place later.
     let kept: Vec<PathBuf> = std::env::split_paths(raw)
         .filter(|entry| {
-            let resolved = real(entry);
             entry.is_absolute()
-                && !places
-                    .iter()
-                    .any(|w| entry.starts_with(w) || resolved.starts_with(w))
+                && nearest_real(entry).is_ok_and(|resolved| {
+                    !places
+                        .iter()
+                        .any(|w| entry.starts_with(w) || resolved.starts_with(w))
+                })
         })
         .collect();
     if kept.is_empty() {
@@ -333,11 +338,13 @@ mod tests {
                 ("PAGER", "evil"),
                 ("DISPLAY", ":0"),
                 ("SSH_ASKPASS", "/evil"),
+                ("SSH_SK_PROVIDER", "/evil.so"),
                 ("SSH_AUTH_SOCK", "/run/agent"),
             ],
             &[],
         );
         for name in [
+            "SSH_SK_PROVIDER",
             "GIT_DIR",
             "GIT_CONFIG_COUNT",
             "GIT_EXEC_PATH",
@@ -622,6 +629,31 @@ mod tests {
         let mut env = build(&[("HOME", "/home/u")], &[]);
         env.push(("HOME".into(), "/home/other".into()));
         assert_eq!(check_net_env(&env, ssh()), Err("HOME".to_owned()));
+    }
+
+    #[test]
+    fn a_path_entry_that_cannot_be_resolved_or_leads_into_a_writable_place_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (work, home) = (dir.path().join("work"), dir.path().join("home"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        // A link to a folder a worker can create later.
+        std::os::unix::fs::symlink(work.join("later"), home.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(home.join("loop"), home.join("loop")).unwrap();
+        let writable = [work.clone()];
+        let path = |entries: &[PathBuf]| std::env::join_paths(entries).unwrap();
+        let kept = |entries: &[PathBuf]| safe_path(&path(entries), &writable);
+        assert_eq!(kept(&[home.join("bin")]), Some(path(&[home.join("bin")])));
+        for bad in [
+            home.join("dangling"),
+            home.join("loop"),
+            home.join("bin/../bin"),
+        ] {
+            assert_eq!(kept(std::slice::from_ref(&bad)), None, "{bad:?}");
+            let both = kept(&[bad.clone(), home.join("bin")]);
+            assert_eq!(both, Some(path(&[home.join("bin")])), "{bad:?}");
+        }
+        assert_eq!(kept(&[work.join("later")]), None);
     }
 
     #[test]

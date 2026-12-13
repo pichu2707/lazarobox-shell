@@ -180,18 +180,26 @@ const SPAWN_LIBC_ALLOWED: &[&str] = &[
     "setrlimit",
     "rlimit",
     "RLIMIT_FSIZE",
+    "RLIMIT_DATA",
     "rlim_t",
 ];
 
-/// The git network files: `git/net/store.rs` writes the files of the store (by
-/// hand, so `git init` never reads a template), through a temp file and a
-/// rename, and sweeps the stores unused for 30 days. They start nothing:
-/// `runner.rs` does.
-const MAY_NET: &[&str] = &["git/net.rs", "git/net/guard.rs", "git/net/store.rs"];
+// The git network files. Each one gets its own list: `git/net/store.rs`
+// writes the files of the store (by hand, so `git init` never reads a
+// template), through a temp file and a rename, locks it and sweeps the stores
+// unused for 30 days; `git/net.rs` moves an installed pack, removes it and
+// streams an export into a file; `git/net/guard.rs` only reads (the password
+// database for the home, and the files it vets). They start nothing:
+// `runner.rs` does.
 
 /// The only `FS_WRITE` names (and `fs::` calls) `git/net.rs` may use.
-const NET_WRITE: &[&str] = &[
-    "create_dir_all",
+const NET_WRITE: &[&str] = &["write_all", "remove_file", "rename"];
+
+/// `git/net.rs` uses no `libc` name.
+const NET_LIBC_ALLOWED: &[&str] = &[];
+
+/// The only `FS_WRITE` names (and `fs::` calls) `git/net/store.rs` may use.
+const STORE_WRITE: &[&str] = &[
     "DirBuilder",
     "File",
     "create_new",
@@ -202,16 +210,13 @@ const NET_WRITE: &[&str] = &[
     "OpenOptions",
 ];
 
-/// The only `libc::` names `git/net.rs` may use: the lock of a store, and the
-/// no-follow flag of the export file.
-const NET_LIBC_ALLOWED: &[&str] = &[
-    "flock",
-    "LOCK_EX",
-    "LOCK_NB",
-    "geteuid",
-    "getpwuid",
-    "O_NOFOLLOW",
-];
+/// The only `libc::` names `git/net/store.rs` may use: the lock of a store and
+/// the no-follow flag of the export file.
+const STORE_LIBC_ALLOWED: &[&str] = &["flock", "LOCK_EX", "LOCK_NB", "O_NOFOLLOW"];
+
+/// The only `libc::` names `git/net/guard.rs` may use: the password database
+/// (`getpwuid_r`) for the home of the user. It writes nothing.
+const GUARD_LIBC_ALLOWED: &[&str] = &["geteuid", "getpwuid_r", "passwd", "ERANGE", "uid_t"];
 
 /// What one file may do.
 pub struct Allow {
@@ -267,12 +272,30 @@ pub const SCRATCH_SIDE: Allow = Allow {
     syscall: "",
 };
 
-/// The git network file: may write its scratch files, nothing else.
+/// `git/net.rs`: moves, removes and fills the files of an export.
 pub const NET_SIDE: Allow = Allow {
     spawn: false,
     fs_write: true,
     only: Some(NET_WRITE),
     libc: NET_LIBC_ALLOWED,
+    syscall: "",
+};
+
+/// `git/net/store.rs`: the files of the store, and its lock.
+pub const STORE_SIDE: Allow = Allow {
+    spawn: false,
+    fs_write: true,
+    only: Some(STORE_WRITE),
+    libc: STORE_LIBC_ALLOWED,
+    syscall: "",
+};
+
+/// `git/net/guard.rs`: no write at all, only the password database.
+pub const GUARD_SIDE: Allow = Allow {
+    spawn: false,
+    fs_write: true,
+    only: Some(&[]),
+    libc: GUARD_LIBC_ALLOWED,
     syscall: "",
 };
 
@@ -723,8 +746,12 @@ pub fn file_problems(rel: &str, src: &str) -> Vec<String> {
         &WRITE_SIDE
     } else if MAY_SCRATCH.contains(&rel) {
         &SCRATCH_SIDE
-    } else if MAY_NET.contains(&rel) {
+    } else if rel == "git/net.rs" {
         &NET_SIDE
+    } else if rel == "git/net/store.rs" {
+        &STORE_SIDE
+    } else if rel == "git/net/guard.rs" {
+        &GUARD_SIDE
     } else if MAY_SPAWN.contains(&rel) {
         &SPAWN_SIDE
     } else {
@@ -977,17 +1004,68 @@ mod tests {
         assert!(!file_problems("search.rs", "fn f() { DirBuilder::new(); }").is_empty());
     }
 
-    // Remote git (#973): the network files write the files of the store and sweep
-    // old ones; the runner may start a new session and cap file size.
+    // Remote git (#973), S1i: each network file may use only what it needs.
+    const NET_GOOD: &str = "fn f() { std::fs::rename(a, b); std::fs::remove_file(p); \
+                            f.write_all(b); }";
+    const STORE_GOOD: &str = "fn f() { DirBuilder::new(); File::create_new(p); f.write_all(b); \
+                              std::fs::remove_dir_all(p); std::fs::rename(a, b); \
+                              std::fs::remove_file(p); OpenOptions::new(); libc::O_NOFOLLOW; \
+                              libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB); }";
+    const GUARD_GOOD: &str = "fn f() { let mut e: libc::passwd = zeroed(); \
+                              libc::getpwuid_r(u, &mut e, b, n, &mut f); libc::ERANGE; \
+                              let u: libc::uid_t = libc::geteuid(); }";
+
     #[test]
-    fn the_net_files_may_write_the_store_and_lock_it_and_no_more() {
-        let good = "fn f() { std::fs::create_dir_all(p); DirBuilder::new(); File::create_new(p); \
-                    f.write_all(b); std::fs::remove_dir_all(p); std::fs::rename(a, b); \
-                    std::fs::remove_file(p); OpenOptions::new(); libc::O_NOFOLLOW; \
-                    libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB); }";
-        for file in ["git/net.rs", "git/net/store.rs"] {
+    fn each_net_file_may_use_what_it_uses_and_no_more() {
+        for (file, good) in [
+            ("git/net.rs", NET_GOOD),
+            ("git/net/store.rs", STORE_GOOD),
+            ("git/net/guard.rs", GUARD_GOOD),
+        ] {
             assert_eq!(planted(&[(file, good)]), Vec::<String>::new(), "{file}");
         }
+        // What belongs to another net file is refused here.
+        let others: [(&str, &[&str]); 3] = [
+            (
+                "git/net.rs",
+                &[
+                    "fn f() { DirBuilder::new() }",
+                    "fn f() { OpenOptions::new() }",
+                    "fn f() { std::fs::remove_dir_all(p) }",
+                    "fn f() { File::create_new(p) }",
+                    "fn f() { libc::flock(fd, libc::LOCK_EX) }",
+                    "fn f() { libc::O_NOFOLLOW }",
+                    "fn f() { libc::getpwuid_r(u, e, b, n, f) }",
+                    "fn f() { libc::geteuid() }",
+                ],
+            ),
+            (
+                "git/net/guard.rs",
+                &[
+                    "fn f() { std::fs::rename(a, b) }",
+                    "fn f() { std::fs::remove_file(p) }",
+                    "fn f() { f.write_all(b) }",
+                    "fn f() { DirBuilder::new() }",
+                    "fn f() { OpenOptions::new() }",
+                    "fn f() { libc::flock(fd, libc::LOCK_EX) }",
+                    "fn f() { libc::O_NOFOLLOW }",
+                ],
+            ),
+            (
+                "git/net/store.rs",
+                &[
+                    "fn f() { libc::getpwuid_r(u, e, b, n, f) }",
+                    "fn f() { libc::geteuid() }",
+                    "fn f() { let u: libc::uid_t = 1; }",
+                ],
+            ),
+        ];
+        for (file, bad) in others {
+            for text in bad {
+                assert!(!file_problems(file, text).is_empty(), "{file}: {text}");
+            }
+        }
+        // Nothing of any file, for all three.
         for bad in [
             "fn f() { std::fs::write(p, b) }",
             "fn f() { std::fs::create_dir(p) }",
@@ -997,20 +1075,28 @@ mod tests {
             "fn f() { libc::unlinkat(a, p, 0) }",
             "fn f() { libc::setsid() }",
             "fn f() { libc::kill(pid, 0) }",
+            "fn f() { libc::getpwuid(1) }",
             "fn f() { Command::new(\"git\") }",
         ] {
-            assert!(!file_problems("git/net.rs", bad).is_empty(), "{bad}");
+            for file in ["git/net.rs", "git/net/guard.rs", "git/net/store.rs"] {
+                assert!(!file_problems(file, bad).is_empty(), "{file}: {bad}");
+            }
         }
         // The same text in any other file earns nothing.
-        assert!(!planted(&[("net.rs", good)]).is_empty());
-        assert!(!planted(&[("git.rs", good)]).is_empty());
+        for good in [NET_GOOD, STORE_GOOD, GUARD_GOOD] {
+            assert!(!planted(&[("net.rs", good)]).is_empty());
+            assert!(!planted(&[("git.rs", good)]).is_empty());
+        }
     }
 
     #[test]
     fn the_runner_may_start_a_session_and_cap_the_file_size() {
         let good = "fn f() { libc::setsid(); let l = libc::rlimit { rlim_cur: 1, rlim_max: 1 }; \
-                    libc::setrlimit(libc::RLIMIT_FSIZE, &l); }";
+                    libc::setrlimit(libc::RLIMIT_FSIZE, &l); \
+                    libc::setrlimit(libc::RLIMIT_DATA, &l); }";
         assert_eq!(planted(&[("runner.rs", good)]), Vec::<String>::new());
+        // `RLIMIT_AS` would count the packs git maps, and break a normal fetch.
+        assert!(!file_problems("runner.rs", "fn f() { libc::RLIMIT_AS }").is_empty());
         assert!(!file_problems("runner.rs", "fn f() { libc::kill(1, 0) }").is_empty());
     }
 
