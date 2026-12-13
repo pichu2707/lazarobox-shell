@@ -356,6 +356,21 @@ pub fn outgoing_count_argv(
     Ok(join(base(dir), &words))
 }
 
+/// Every commit the push would send, one full sha per line (the same range as
+/// [`outgoing_count_argv`]): what the question is checked against after the `y`.
+pub fn outgoing_list_argv(
+    dir: &GitDir,
+    branch: &str,
+    sha: &str,
+    have: bool,
+) -> Result<Vec<String>, Refusal> {
+    let range = outgoing_range(branch, sha, have)?;
+    let mut words = vec!["rev-list"];
+    words.extend(range.iter().map(String::as_str));
+    words.push("--");
+    Ok(join(base(dir), &words))
+}
+
 /// The tips the store holds (one object name per line).
 pub fn tips_argv(store: &SafePath) -> Vec<String> {
     let prefix = format!("{TIPS}/");
@@ -436,7 +451,7 @@ pub fn closure_argv(store: &SafePath, sha: &str) -> Result<Vec<String>, Refusal>
     ))
 }
 
-/// How many commits of `sha` the remote lacks, counted in the store: above
+/// The commits of `sha` the remote lacks, listed in the store: above
 /// `remote` (the tip the remote reported for the branch, held as a store tip)
 /// or, when the branch is not on the remote, above every store tip but the
 /// branch's own (a stale one must not hide commits). Never the user's repo.
@@ -447,12 +462,7 @@ pub fn store_outgoing_argv(
     remote: Option<&str>,
 ) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
-    let mut words = vec![
-        "rev-list".to_owned(),
-        "--count".to_owned(),
-        sha.to_owned(),
-        "--not".to_owned(),
-    ];
+    let mut words = vec!["rev-list".to_owned(), sha.to_owned(), "--not".to_owned()];
     match remote {
         Some(tip) => {
             check_sha(tip)?;
@@ -1591,17 +1601,16 @@ mod tests {
         let store = SafePath::new(Path::new("/s/abc")).unwrap();
         let above = store_outgoing_argv(&store, SHA, "feat/x", Some(SHA2)).unwrap();
         assert_eq!(
-            above[above.len() - 6..],
-            ["rev-list", "--count", SHA, "--not", SHA2, "--"]
+            above[above.len() - 5..],
+            ["rev-list", SHA, "--not", SHA2, "--"]
         );
         assert!(above.contains(&"--git-dir=/s/abc".to_owned()));
         let tip = tip_ref("feat/x").unwrap();
         let new = store_outgoing_argv(&store, SHA, "feat/x", None).unwrap();
         assert_eq!(
-            new[new.len() - 7..],
+            new[new.len() - 6..],
             [
                 "rev-list".to_owned(),
-                "--count".to_owned(),
                 SHA.to_owned(),
                 "--not".to_owned(),
                 format!("--exclude={tip}"),
@@ -1621,6 +1630,16 @@ mod tests {
             store_outgoing_argv(&store, SHA, "-x", None),
             Err(Refusal::Branch)
         );
+    }
+
+    #[test]
+    fn a_hostile_head_symref_or_sha_is_not_a_default_or_a_tip() {
+        for name in ["--upload-pack=x", "a..b", "a b", "x;rm", "-x", "a\u{1b}[2J"] {
+            let listing = format!("ref: refs/heads/{name}\tHEAD\n{SHA}\tHEAD\n");
+            assert_eq!(remote_default(&listing), None, "{name:?}");
+        }
+        assert_eq!(remote_head("--all\tHEAD\n"), None);
+        assert_eq!(remote_head(&format!("{SHA};x\tHEAD\n")), None);
     }
 
     #[test]

@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
-use crate::core::ai::tools::git::parse_count;
 use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
@@ -1257,8 +1256,8 @@ async fn ensure_ref(
     set_tip(ctx, read, store, vetted, branch, got.trim()).await
 }
 
-/// How many commits of `sha` the remote lacks, counted in the store (never in
-/// the user's repo): above the remote's `branch` tip, or above the store tips.
+/// The commits of `sha` the remote lacks, listed in the store (never in the
+/// user's repo): above the remote's `branch` tip, or above the store tips.
 pub async fn outgoing_in_store(
     ctx: &NetCtx,
     read: Read<'_>,
@@ -1266,10 +1265,10 @@ pub async fn outgoing_in_store(
     branch: &str,
     sha: &str,
     remote: Option<&str>,
-) -> Result<usize, NetFault> {
+) -> Result<Vec<String>, NetFault> {
     let argv = store_outgoing_argv(store.safe(), sha, branch, remote).map_err(NetFault::Path)?;
     let done = net_run(ctx, read, store, argv).await?;
-    parse_count(&output(&done)?).ok_or(NetFault::Failed(NetFailure::ExportBroken))
+    parse_tips(&output(&done)?).map_err(NetFault::Path)
 }
 
 /// The jailed import: fetches the store into

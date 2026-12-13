@@ -25,6 +25,9 @@ pub struct RemoteAsk {
     /// Push: the outgoing subjects, at most 10.
     pub commits: Vec<String>,
     pub more: usize,
+    /// Push: every outgoing commit, full shas sorted (what the push is checked
+    /// against after the `y`; the question shows only the newest 10).
+    pub outgoing: Vec<String>,
     /// The origin URL is not the one the user approved last time in this
     /// session (a worker may have rewritten it).
     pub changed: bool,
@@ -50,6 +53,7 @@ impl RemoteAsk {
             head: None,
             commits: Vec::new(),
             more: 0,
+            outgoing: Vec::new(),
             changed: false,
             notes: Vec::new(),
             worker: None,

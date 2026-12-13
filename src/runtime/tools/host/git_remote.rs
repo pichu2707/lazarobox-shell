@@ -26,7 +26,7 @@ use crate::{
             allow::Program,
             git::{
                 Current, base_branch_argv, check_branch, current_branch_argv, default_branch_argv,
-                parse_base, parse_count, parse_current,
+                parse_base, parse_current,
                 remote::{
                     PushBranch, RemoteOp, check_push_branch, check_sha, count_dirty, dirty_argv,
                     head_commit_argv, is_ancestor_argv, merge_argv,
@@ -34,8 +34,8 @@ use crate::{
                         NO_SSH_CONFIG, NetFailure, PushResult, host_key_alias_note,
                         parse_push_porcelain, shown, tidy_remote,
                     },
-                    object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_log_argv,
-                    remote_branch_argv, remote_default, remote_tip,
+                    object_format_argv, origin_urls_argv, outgoing_list_argv, outgoing_log_argv,
+                    parse_tips, remote_branch_argv, remote_default, remote_tip,
                     resolve::{Resolver, SystemResolver},
                     url::{RemoteUrl, check_url},
                 },
@@ -79,7 +79,6 @@ const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to f
 const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
 const NO_DEFAULT: &str = "refused: the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent. Push this branch yourself";
-const NOT_COUNTED: &str = "refused: the commits this push would send could not be counted against the remote; nothing was sent";
 const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
 /// How long the fast-forward may take: a `post-merge` hook runs in the jail.
@@ -369,22 +368,21 @@ async fn outgoing(
     branch: &str,
     sha: &str,
     have: bool,
-) -> Result<(Vec<String>, usize), String> {
+) -> Result<(Vec<String>, usize, Vec<String>), String> {
     let dir = &opened.repo.dir;
     let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| FAILED)?;
-    let count = outgoing_count_argv(dir, branch, sha, have).map_err(|_| FAILED)?;
+    let list = outgoing_list_argv(dir, branch, sha, have).map_err(|_| FAILED)?;
     let log = text_of(opened, log, true).await.ok_or(FAILED)?;
-    let count = text_of(opened, count, true)
-        .await
-        .as_deref()
-        .and_then(parse_count);
+    let list = text_of(opened, list, true).await.ok_or(FAILED)?;
+    let mut all = parse_tips(&list).map_err(|_| FAILED)?;
+    all.sort();
     let subjects: Vec<String> = (log.split('\0'))
         .map(|subject| subject.trim_matches('\n'))
         .filter(|subject| !subject.is_empty())
         .map(shown)
         .collect();
-    let total = count.ok_or(FAILED)?.max(subjects.len());
-    Ok((subjects.clone(), total - subjects.len()))
+    let total = all.len().max(subjects.len());
+    Ok((subjects.clone(), total - subjects.len(), all))
 }
 
 /// Whether the repo keeps its objects as sha256.
@@ -450,7 +448,8 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
     let mut ask = RemoteAsk::new(op, shown_url, &branch).ok_or(NOT_SHOWN)?;
     ask.old.clone_from(&old);
     if let (RemoteOp::Push, Some(sha)) = (op, head.as_deref()) {
-        (ask.commits, ask.more) = outgoing(&opened, &branch, sha, old.is_some()).await?;
+        (ask.commits, ask.more, ask.outgoing) =
+            outgoing(&opened, &branch, sha, old.is_some()).await?;
         if shown_url != vetted.fetch_url() {
             ask.notes.push(format!(
                 "the push goes to {}; origin's history is read from {}",
@@ -523,6 +522,7 @@ async fn approved(
     // The push is judged against what the user read, not a recount.
     step.ask.commits.clone_from(&asked.commits);
     step.ask.more = asked.more;
+    step.ask.outgoing.clone_from(&asked.outgoing);
     let now = (&step.ask.url, &step.ask.branch, &step.ask.host);
     if now != (&asked.url, &asked.branch, &asked.host) {
         return Err(fail(CHANGED));
@@ -941,12 +941,22 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     // that would send more than the question showed ends here, unsent.
     let real = (remote_net::outgoing_in_store(ctx, read, store, branch, sha, remote.as_deref())
         .await)
-        .map_err(|_| fail(NOT_COUNTED))?;
-    let shown_total = step.ask.commits.len() + step.ask.more;
-    if real > shown_total {
+        .map_err(early)?;
+    // The user answered for exactly these commits: anything else that would go
+    // out, whatever the count, ends the push here.
+    let unshown = real
+        .iter()
+        .filter(|commit| step.ask.outgoing.binary_search(commit).is_err())
+        .count();
+    if unshown > 0 {
+        let how = if remote.is_some() {
+            "Run git_fetch and ask again."
+        } else {
+            "The branch is new on the remote and its base is not in the copy lazarobox keeps: check out the base branch, run git_fetch there, then come back and ask again."
+        };
         return Err(fail(&format!(
-            "refused: the push to origin/{} would send more than the question showed ({real} commits against {shown_total}); nothing was sent. Run git_fetch and ask again",
-            shown(branch)
+            "refused: the push to origin/{} would send more than the question showed ({unshown} commits that were not shown); nothing was sent. {how}",
+            shown(branch),
         )));
     }
     let done = (remote_net::push(ctx, read, store, vetted, sha, allowed).await).map_err(fault)?;
