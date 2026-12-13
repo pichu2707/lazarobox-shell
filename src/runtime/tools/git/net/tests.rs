@@ -2555,6 +2555,23 @@ async fn unjailed_step_never_opens_a_path_outside_store() {
     assert!(succeeded(&done), "{}", text(&done));
 }
 
+// Task 5.0: the config files are judged again right before the push, after
+// the fetch and the import took time: a global config that became a link into
+// a place a worker writes stops the push before anything is sent.
+#[tokio::test]
+async fn origins_are_checked_again_right_before_the_push() {
+    let fx = fx();
+    let (ctx, s) = (fx.ctx(), fx.store());
+    let branch = check_push_branch("feat", &[]).unwrap();
+    assert_eq!(bring(&fx, &ctx, &s, "main").await, fx.c1);
+    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await.unwrap();
+    let planted = fx.work.join("evil.cfg");
+    std::fs::write(&planted, "[core]\n\tsshCommand = x\n").unwrap();
+    std::os::unix::fs::symlink(&planted, fx.sb.home().join(".gitconfig")).unwrap();
+    let r = push(&ctx, &fx.read(), &s, &vetted, &fx.c1, &branch).await;
+    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+}
+
 // Spec "Real object store planted during the network step has no effect": once
 // the connection starts, a second repo's objects are linked in as alternates,
 // a FIFO and a pack link appear. The step finishes, and nothing of it is read.

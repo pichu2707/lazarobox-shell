@@ -972,6 +972,9 @@ pub async fn push(
     branch: &PushBranch,
 ) -> Result<Done, NetFault> {
     let argv = push_argv(store.safe(), sha, branch).map_err(NetFault::Path)?;
+    // The fetch, the import and the export took time since `vet`: the config
+    // files are judged once more, right before anything is sent (#973, 5.0).
+    origins_ok(ctx, read, store).await?;
     let done = step(ctx, read, store, vetted, true, argv).await?;
     // The remote has it: the next export leaves its closure out. The push went
     // out whatever happens here, so a failure is its own visible fault.
