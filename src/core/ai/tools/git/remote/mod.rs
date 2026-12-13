@@ -446,12 +446,14 @@ pub fn set_tip_argv(store: &SafePath, branch: &str, sha: &str) -> Result<Vec<Str
     Ok(join(net_base(store), &["update-ref", &tip, sha]))
 }
 
-/// The ref that holds the tip of `branch`: the branch name in hex, as one
-/// path component, so `feat` and `feat/x` never meet as a file and a folder.
+/// The ref that holds the tip of `branch`: the SHA-256 of the name in hex, as
+/// one path component of fixed length, so `feat` and `feat/x` never meet as a
+/// file and a folder, and a name of the longest size still fits a file name
+/// (its own hex would not).
 pub fn tip_ref(branch: &str) -> Result<String, Refusal> {
+    use sha2::{Digest, Sha256};
     check_name(branch)?;
-    let hex: String = branch.bytes().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("{TIPS}/{hex}"))
+    Ok(format!("{TIPS}/{:x}", Sha256::digest(branch.as_bytes())))
 }
 
 /// Where `path` really is: its longest existing ancestor, canonical, with the
@@ -1087,7 +1089,14 @@ mod tests {
         let store = SafePath::new(Path::new("/s/abc")).unwrap();
         let argv = set_tip_argv(&store, "feat/x", SHA).unwrap();
         let tail = &argv[argv.len() - 3..];
-        assert_eq!(tail, ["update-ref", "refs/lbx/tip/666561742f78", SHA]);
+        assert_eq!(
+            tail,
+            [
+                "update-ref",
+                "refs/lbx/tip/79b4cc554b80dca6f3dc57a8b275ba7a8b7b6f54608ce21dd90e5874c491c19d",
+                SHA
+            ]
+        );
         assert!(argv.contains(&"--git-dir=/s/abc".to_owned()));
         assert_eq!(set_tip_argv(&store, "-x", SHA), Err(Refusal::Branch));
         assert_eq!(set_tip_argv(&store, "main", "zz"), Err(Refusal::Sha));

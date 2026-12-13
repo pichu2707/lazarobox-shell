@@ -242,7 +242,7 @@ The unjailed git reads the real `<common>/objects` through the scratch alternate
 | # | Decision | Rejected alternatives | Rationale |
 |---|---|---|---|
 | D14 | The per-call scratch becomes a **persistent per-repo store**: a bare repo written by lazarobox, with no alternates file | Per-call scratch with alternates to the real store (today) | Removes the race at its root. The store's own refs are the negotiation base, so fetches stay incremental. |
-| D15 | **Fetch negotiation: the store's refs** (`refs/lbx/tip/<b>`, written only after a vetted fetch or push). The first fetch of a repo downloads the branch history once | (a) Refs-only haves made from vetted shas. (b) Full fetch every time. (c) Shallow scratch (`depth=1`) | (a) Git sends `have` only for commits it holds, and a ref to a missing object is a broken repo, not a hint. (b) Each fetch re-downloads the whole history: the 1 GiB FSIZE cap breaks big repos, and a push would also need a full-closure export every time. (c) The jailed import from a shallow source needs `--update-shallow` once the history is missing locally, and that makes the user's repo shallow. The store costs disk (about the fetched history of the touched branches) and buys small fetches, small pushes and a negotiation base the worker cannot touch. |
+| D15 | **Fetch negotiation: the store's refs** (`refs/lbx/tip/<sha256(b)>`: the SHA-256 of the branch name in hex, one path component of fixed length, so `feat` and `feat/x` never conflict as a file and a folder; written only after a vetted fetch or push). The first fetch of a repo downloads the branch history once | (a) Refs-only haves made from vetted shas. (b) Full fetch every time. (c) Shallow scratch (`depth=1`) | (a) Git sends `have` only for commits it holds, and a ref to a missing object is a broken repo, not a hint. (b) Each fetch re-downloads the whole history: the 1 GiB FSIZE cap breaks big repos, and a push would also need a full-closure export every time. (c) The jailed import from a shallow source needs `--update-shallow` once the history is missing locally, and that makes the user's repo shallow. The store costs disk (about the fetched history of the touched branches) and buys small fetches, small pushes and a negotiation base the worker cannot touch. |
 | D16 | **Push: jailed export over a pipe.** A jailed `pack-objects --revs --stdout` (revs on stdin: `<sha>`, `--not`, store tips) writes to stdout. Lazarobox streams the bytes into a file it created in the store | Jailed `push`/`fetch` into the store (the jail would need write access to a place the unjailed git reads). A jail-written handoff file (link and replace races) | The jail is never granted write access to the store. The only handoff is a pipe, and the file is lazarobox's own copy, so it cannot change after the copy. |
 | D17 | **Verify before push**: size cap while copying, `index-pack --strict`, a connectivity walk, and the pinned sha must be a commit | Trust the jailed exporter | The exporter runs the worker's config inside the jail, so its output is untrusted input, like a remote's pack. |
 | D18 | **Delete** the objects walk, the identities, the window and their faults | Narrow the race with ctime and per-directory identities | ctime/identity checks only shrink the window: the read still happens after the last check. Accepting the risk was also rejected, because it is a confidentiality leak to a remote. |
@@ -258,7 +258,7 @@ Confidentiality bound: a push carries only objects in the closure of the pinned 
   - No `toolchain_spec`/`jail_spec` grant includes it. A test asserts this for every jail kind.
   - The jailed import gets it as `Dirs.ro` only.
 - One `flock` on `<key>/` for the whole operation (another lazarobox instance gets a notice "remote git is busy for this repo"). `git_net` still serializes inside one process.
-- Contents: `HEAD`, `config` (rewritten per operation: temp file then `rename`), empty `hooks/`, `refs/lbx/tip/<b>`, `refs/lbx/in`, `objects/`, `incoming/` (0700), and `used` (touched per operation).
+- Contents: `HEAD`, `config` (rewritten per operation: temp file then `rename`), empty `hooks/`, `refs/lbx/tip/<sha256(b)>`, `refs/lbx/in`, `objects/`, `incoming/` (0700), and `used` (touched per operation).
 - Defence in depth: `objects/info/alternates` must not exist (`NotFound` only), or the store is refused and recreated.
 - Sweep: stores whose `used` is older than 30 days and that are not locked are removed, at most 8 per call. Per-call `gitnet-*` scratch dirs and their pid sweep go away.
 - Packs: when `objects/pack` holds more than 50 packs, an unjailed `repack -a -d -q` runs in the store under the same lock (hardened base, no network). It reads only the store.
@@ -273,7 +273,7 @@ lazarobox            store (unjailed git)          remote        jail (real repo
   │ vet (version, origins, URL, host, pin) ───────────────────────┐
   │ fetch +refs/heads/<b>:refs/lbx/in ──► negotiates with refs/lbx/tip/* ──► server
   │ rev-parse refs/lbx/in^{commit} = S
-  │ update-ref refs/lbx/tip/<b> S
+  │ update-ref refs/lbx/tip/<sha256(b)> S
   │ [git_write] import: fetch <store> +refs/lbx/in:refs/remotes/origin/<b> ─────► (store ro)
   │ pull: status, is-ancestor, merge --ff-only S ─────────────────────────────────►
   └ unlock
@@ -291,7 +291,7 @@ lazarobox            store (unjailed git)          remote        jail (real repo
   │ index-pack --strict incoming/export-<n>.pack → rename idx/pack into objects/pack
   │ rev-parse --verify H^{commit} == H (pinned); rev-list --objects H --not <tips> ok
   │ push --porcelain lbx H:refs/heads/<b> ─────────────► server
-  │ update-ref refs/lbx/tip/<b> H
+  │ update-ref refs/lbx/tip/<sha256(b)> H
   └ unlock
 ```
 
@@ -353,7 +353,7 @@ Net effect: about 240 lines of race-narrowing code removed. The remaining checks
 - `store_parent(read)` gives `$XDG_STATE_HOME/lazarobox/remote-git`, else `$HOME/.local/state/lazarobox/remote-git` (the engram `state_dir` rule). `SHARED_IN_HOME` refuses `.local/state` as a grant by itself; the test `no_jail_grant_reaches_the_store_root` shows that no engine (Claude, Codex, Gemini), toolchain, or git spec lists the store root or any folder above or below it, and the import lists one store in `ro` only.
 - `sweep_stores` removes `<32 hex>` folders unused for 30 days and not locked, at most 8 per call, from `open`. `used` is the clock, the folder time when it is missing.
 - `set_tip(vetted, branch, sha)` is `update-ref refs/lbx/tip/<b> <sha>` (unjailed, in the store, no network) and needs the token of the same store. `repack` runs `repack -a -d -q` past 50 packs (every fetch keeps one pack: `fetch.unpackLimit=1`). The host (S2) calls both after `fetched_sha`; a failed `set_tip` is a visible notice, never silent.
-- Known limit: `refs/lbx/tip/<b>` is a file tree, so branches `feat` and `feat/x` cannot both have a tip (git's directory/file conflict). `set_tip` for the second one fails visibly and the next fetch of it is simply less incremental. Encoding the branch in the ref name would remove it; not done here.
+- Known limit (removed in S1i): `refs/lbx/tip/<b>` was a file tree, so branches `feat` and `feat/x` could not both have a tip (git's directory/file conflict). The ref is now `refs/lbx/tip/<sha256(b)>`.
 - `first_use()` returns the one-time notice naming the store path (only the open that made the store); showing it is S2's.
 - The audit: `git/net/store.rs` joins `MAY_NET`; the net allowlist gains `DirBuilder` and `rename`, and loses `kill`, `ESRCH`, `pid_t`, `getpid` (the pid sweep is gone).
 - Deleted: the objects walk, identities, window and their faults, the pid sweep, and the A10 test (a bare repo pushing from alternates; A20 replaces it in S1g). The planted-during-the-step scenario is covered here for fetch and for a push of what the store holds (`real_store_planted_during_the_network_step_has_no_effect`); S1g repeats it with the jailed export.
@@ -365,3 +365,24 @@ Net effect: about 240 lines of race-narrowing code removed. The remaining checks
 - The stream is `runner::spawn_streaming(run, stdin, cap, sink)`: stdin bytes in, stdout to a sink (at most `cap`, then the group is killed), stderr apart and short. The sink is a closure over the file `NetStore::new_export` made (`create_private`: `create_new`, `O_NOFOLLOW`, `0600`, in `incoming/`). `Incoming` removes `.pack`, `.idx` and `.rev` when dropped; `open` empties `incoming/` under the lock.
 - `install_export` order: `index-pack --strict -o`, rename `.pack` then `.idx` to `pack-<hash>` (hash from index-pack's output, 40 or 64 hex), `rev-parse --verify H^{commit}` must print H, `rev-list --objects --quiet H --not <tips>` must exit 0. A failure removes what it installed unless the store already had that pack. `index-pack --strict` also refuses a missing link, so the walk guards a store that is already damaged.
 - Failures: `ExportTooBig`, `ExportBroken`, `ExportNeedsFetch` (the jail's stderr names a bad object: a store tip the real repo lacks; the export runs with `LC_ALL=C`) and `NetFault::TipNotKept` (the push went out, the tip could not be written).
+
+## S1i notes (judgment day round 4, design 11.9)
+
+- **Tip ref (D15).** `tip_ref(branch)` is `refs/lbx/tip/<sha256 of the branch name, hex>`. The first design (the name in hex) broke at the longest branch name (200 bytes, 400 hex characters, past the 255 of a file name; found while testing). The hash is one path component of 64 characters, so no file/folder conflict whatever order `feat`, `feat/x`, `feat` are pushed, and no length problem. `tips_argv` and `parse_tips` read object names only, so they did not change.
+- **Memory of the unjailed steps that parse worker bytes.** Two limits:
+  - `index-pack --strict --max-input-size=<fsize>` for the export (the copy cap and `RLIMIT_FSIZE` stay).
+  - `RLIMIT_DATA` of `DATA_LIMIT` (4 GiB) on every net spawn (`spawn_net(run, fsize, Some(data))`). `RLIMIT_DATA` counts the heap and private writable mappings (thread stacks too) and NOT the read-only mappings of packs, so a normal fetch of a big repo is unaffected; `RLIMIT_AS` would count the packs and is refused by the audit. It bounds what a hostile pack does: an object that claims a size git allocates for whole (commit, tree, delta; a blob past `core.bigFileThreshold` is streamed). Measured on this machine (git 2.47, 32 cores): `index-pack --strict` of a 24 MB pack of 4,600 commits runs at 256 MiB and fails at 128 MiB (thread stacks, about 8 MiB each); a pack claiming a 3 GiB commit is refused at 1 GiB with `fatal: Out of memory, malloc failed` and loads when the limit is above the claim. Every ordinary test of this module runs under a 1 GiB limit, so a normal fetch, push, export and `rev-list` fit.
+  - Platforms: Linux enforces `RLIMIT_DATA` (since 4.7). macOS does not, so the limit is only set on Linux and is not promised elsewhere. The data limit is not a defence on macOS; there remain the FSIZE cap, the input cap and the timeout.
+- **Store growth.**
+  - At most `STORES_MAX` (16) stores under the parent. `open` evicts the oldest (`used`) stores that are not locked until the one being opened fits, never the one being opened; if every other one is in use it is `NetFault::StoresFull`, with a notice.
+  - A store holds at most `STORE_MAX` (4 GiB, `NetSetup.store_max`). `vet` measures the store tree (files, links not followed); past the cap it runs `repack -a -d -q` (unjailed, no network) and measures again; still over is `NetFault::StoreTooBig(path)` and the notice names the folder to remove. The worst case on disk is `STORES_MAX x STORE_MAX` = 64 GiB.
+- **Audit.** `MAY_NET` is gone: `git/net.rs` (`write_all`, `remove_file`, `rename`; no `libc` name), `git/net/store.rs` (the store's writes, `flock`, `O_NOFOLLOW`) and `git/net/guard.rs` (no write; only `geteuid`, `getpwuid_r`, `passwd`, `ERANGE`, `uid_t`) each have their own list, with negative tests per file.
+- **Origin check.** `nearest_real` moved to `core/.../remote` and the guard re-exports it. `check_origins` and the `PATH` filter resolve with it and fail closed: a dangling link, a loop or a `..` is refused (`OriginError::Unresolved`; a `PATH` entry is dropped). A `~/` include with `..` is refused. `origins_ok` takes its home from the step's `HOME` (absolute values only, as `net_env` passes it), else the passwd home, else `NetFault::Env("HOME")`; an empty or relative `XDG_CONFIG_HOME` counts as unset.
+- **Install.** The pack and index moved by `install_export` are held by a drop guard from the first rename on, so a failed idx rename leaves no `pack-<hash>.pack`.
+- **Open race.** After the lock, the held folder's device and inode must equal `symlink_metadata(dir)`; a mismatch (a sweep removed it between the make and the lock) gets one retry, then `NetFault::Busy`.
+- **Include words.** `'` and `"` in an ssh `Include` word are refused (ssh reads a quote as the start of a quoted word, we as a letter).
+- **CI skips.** The import, `jail_spec` and D18 tests that skip fail instead when `CI` is set (`s1i::skipped`).
+
+### Deferred to S2 (the "S2 must" list is in tasks.md)
+
+Repack ordering, the dbus abstract address, distinct timeout and IO notices, `lacks_a_tip` matching the sha, argv growth for tips, per-repo lookup gates, the `HostKeyAlias` notice and the `NO_SSH_CONFIG` producer.

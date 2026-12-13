@@ -22,6 +22,24 @@ async fn tips_of_a_branch_and_of_its_prefix_branch_coexist_in_any_order() {
 }
 
 #[tokio::test]
+async fn the_longest_branch_name_still_gets_a_tip() {
+    use crate::core::ai::tools::git::MAX_BRANCH_BYTES;
+    let fx = fx();
+    let (net, s, read) = (fx.ctx(), fx.store(), fx.read());
+    let c1 = bring(&fx, &net, &s, "main").await;
+    let vetted = vet(&net, &read, &s, RemoteOp::Fetch).await.unwrap();
+    // One path component of at most 255 bytes, whatever the name.
+    let name = "a".repeat(MAX_BRANCH_BYTES);
+    let r = set_tip(&net, &read, &s, &vetted, &name, &c1).await;
+    assert!(r.is_ok(), "{r:?}");
+    let mut nested = "a/".repeat(MAX_BRANCH_BYTES / 2 - 1);
+    nested.push('b');
+    let r = set_tip(&net, &read, &s, &vetted, &nested, &c1).await;
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(tips(&net, &read, &s).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn pushing_feat_then_feat_x_then_feat_keeps_every_tip() {
     let jx = jx();
     let fx = &jx.fx;

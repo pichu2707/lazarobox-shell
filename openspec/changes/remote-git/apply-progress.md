@@ -114,3 +114,29 @@ Gotchas:
 - A lookup that timed out keeps its blocking thread, so the in-flight slot is released by the thread, not by the timeout.
 - The audit skips test-only files only when the parent says `#[cfg(test)] mod x;`: `tests/s1h.rs` needs that mark.
 - Tests for S1h live in `net/tests/s1h.rs` to keep the merge with S1f small.
+
+## S1i (stacked on S1h; judgment day round 4)
+
+All ten fixes done with strict TDD (test first, seen to fail at runtime, then the fix). Branch `feat/remote-git-s1i`, inert. Tests: `net/tests/s1i.rs` and the unit tests next to each change.
+
+| Fix | RED (runtime failure) | GREEN |
+|---|---|---|
+| 1 Tip ref D/F conflict | `tips_of_a_branch_and_of_its_prefix_branch_coexist_in_any_order` (`feat/x` -> `Failed(Other)`), `pushing_feat_then_feat_x_then_feat_keeps_every_tip` (`TipNotKept`); then `the_longest_branch_name_still_gets_a_tip` failed for the first design (hex of a 200-byte name is past 255) | `tip_ref` = `refs/lbx/tip/<sha256(branch)>`; the old `TipNotKept` test now blocks the ref with a folder |
+| 2 Memory | runner: `spawn_net_data_limit_stops_a_step_that_allocates_past_it` (perl ate 300 MB under a 128 MiB limit); `index_pack_is_strict_...` (argv) and `an_export_past_the_input_cap_is_refused_by_index_pack_itself` (install `Ok`) | `RLIMIT_DATA` in `new_session_with_cap` (Linux), `NetSetup.data_limit`, `--max-input-size=<fsize>`; `a_pack_that_claims_a_huge_object_...` passes and fails when the limit is removed (mutation check) |
+| 3 Store growth | `eviction_removes_the_oldest_unlocked_stores_...` (nothing removed), `open_makes_room_...`, `a_store_over_its_cap_is_packed_and_refused_only_if_still_over` (stub `check_size` was `Ok`) | `evict_stores`, `STORES_MAX`, `check_size` in `vet`, `StoresFull`, `StoreTooBig` |
+| 4 CI skips | `a_skip_prints_off_ci_and_fails_in_ci` (stub did not panic) | `s1i::skip_at`/`skipped` at the four sites; the root skip too |
+| 5 `check_origins` | `a_path_that_cannot_be_resolved_is_refused_...` (dangling link `Ok`), `a_tilde_include_may_not_climb_out_of_the_home`, env `a_path_entry_that_cannot_be_resolved_...` | `nearest_real` moved to core, `OriginError::Unresolved`, `~/..` refused, `safe_path` drops unresolvable entries |
+| 6 `install_export` | `an_idx_rename_that_fails_after_the_pack_rename_leaves_no_orphan_pack` (orphan `.pack` left) | `Moved` drop guard from the first rename |
+| 7 `origins_ok` home | `the_step_home_is_...`, `an_empty_or_relative_xdg_config_home_is_unset` (stubs), `origins_ok_judges_a_tilde_include_against_the_step_home` (`Relative`), `an_empty_xdg_config_home_does_not_refuse_the_step` (`Config("git/config")`) | `step_home`, `step_xdg`; `vet` and `origins_ok` lost the `home` parameter |
+| 8 Audit per file | `each_net_file_may_use_what_it_uses_and_no_more` (net.rs accepted `DirBuilder`) | `NET_SIDE`, `STORE_SIDE`, `GUARD_SIDE`; `MAY_NET` removed |
+| 9 Open race | `a_lock_on_a_folder_that_was_swept_is_retried_once_then_busy` (1 try instead of 2) | `lock_dir` + `same_dir` (dev/ino against `symlink_metadata`) |
+| 10 Quotes | `an_include_word_with_a_quote_is_refused` (`Include a'b` listed `~/.ssh/a'b`) | `'` and `"` refused in `include_path` |
+
+Gotchas:
+- `RLIMIT_DATA` is per process and counts thread stacks: on a 32-core machine `index-pack` needs about 256 MiB for a 24 MB pack; the production value is 4 GiB (design "S1i notes"). macOS does not enforce it, so it is Linux only.
+- `index-pack --max-input-size` exists only as an option; `fetch` has no config for it (only `receive.maxInputSize`), so a fetch relies on `RLIMIT_FSIZE`.
+- Git ignores a pack whose name is not the exact hash length: the duplicate-pack test names its copy with 40 hex.
+- `repack` in a bare repo also writes a `.bitmap`.
+- The hash of the branch, not its hex: a 200-byte branch name (the cap) is a 400-character hex, past `NAME_MAX`.
+- Parallel tests that fork can hold a store lock for a moment (the flock lives in the open file): tests that take a lock wait for it (`hold_when_free`).
+- Production size: about 400 lines, the budget.
