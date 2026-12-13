@@ -16,7 +16,10 @@ use super::{
 };
 use crate::core::ai::{
     chat::remote_ask::RemoteAsk,
-    tools::git::remote::resolve::{Ip, Resolver},
+    tools::git::remote::{
+        RemoteOp,
+        resolve::{Ip, Resolver},
+    },
     tools::registry::{Family, FamilySet},
 };
 
@@ -36,7 +39,9 @@ for a; do case "$a" in
 esac; done
 [ -f "$0.fail" ] && { cat "$0.fail" >&2; exit 255; }
 for last; do :; done
-exec sh -c "$last"
+sh -c "$last"; rc=$?
+[ -f "$0.after" ] && { sh "$0.after"; rm -f "$0.after"; }
+exit $rc
 "#;
 
 /// Every host leads to one public address.
@@ -136,9 +141,28 @@ impl Remote {
     }
 
     async fn call(&self, asks: &Arc<Asks>) -> Outcome {
+        self.run(Call::GitFetch, asks).await
+    }
+
+    async fn pull(&self, asks: &Arc<Asks>) -> Outcome {
+        self.run(Call::GitPull, asks).await
+    }
+
+    async fn run(&self, call: Call, asks: &Arc<Asks>) -> Outcome {
         turn(&self.w, Locality::Local, asks.clone(), write_set())
-            .call(Call::GitFetch)
+            .call(call)
             .await
+    }
+
+    fn head(&self) -> String {
+        out_of(&self.w.proj, &["rev-parse", "HEAD"])
+    }
+
+    /// Whether the fake ssh was started for a git step (an upload-pack).
+    fn reached_the_remote(&self) -> bool {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .contains("git-upload-pack")
     }
 
     fn url(&self) -> String {
@@ -517,4 +541,243 @@ fn a_timeout_and_a_failure_read_differently() {
     assert!(timed.contains("timed out"), "{timed}");
     assert_ne!(timed, super::git::COULD_NOT);
     assert_ne!(failed, super::git::COULD_NOT);
+}
+
+// --- git_pull (S3) ---
+
+// Spec "Fast-forward": a clean tree two commits behind ends on the fetched
+// sha, with no merge commit.
+#[tokio::test]
+async fn pull_ff_two_commits_no_merge_commit() {
+    let Some(r) = remote() else { return };
+    let before = r.head();
+    r.advance("second");
+    let c3 = r.advance("third");
+    let asks = yes();
+    let out = r.pull(&asks).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(r.head(), c3);
+    assert_eq!(r.tip(), c3);
+    let merges = out_of(
+        &r.w.proj,
+        &["rev-list", "--merges", &format!("{before}..HEAD")],
+    );
+    assert_eq!(merges, "", "no merge commit");
+    assert_eq!(
+        out_of(
+            &r.w.proj,
+            &["rev-list", "--count", &format!("{before}..HEAD")]
+        ),
+        "2"
+    );
+    assert!(out.text.contains(&c3[..7]), "{out:?}");
+    let ask = asked_remote(&asks);
+    assert_eq!(ask.op, RemoteOp::Pull);
+    assert!(ask.target().starts_with("pull origin/"), "{}", ask.target());
+}
+
+// Spec "Dirty tree refused": a modified tracked file ends before the ask and
+// before any network step.
+#[tokio::test]
+async fn dirty_tracked_refused_before_ask() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    std::fs::write(r.w.proj.join("a.txt"), "changed\n").unwrap();
+    let asks = yes();
+    let out = r.pull(&asks).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("tracked files have changes"), "{out:?}");
+    assert!(asks.asked().is_empty(), "refused before the question");
+    assert!(!r.reached_the_remote());
+    assert_eq!(r.tip(), "");
+}
+
+// The same for a staged change, which the first test does not cover.
+#[tokio::test]
+async fn staged_change_refused_before_ask() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    std::fs::write(r.w.proj.join("a.txt"), "staged\n").unwrap();
+    sh(&r.w.proj, &["add", "a.txt"]);
+    let asks = yes();
+    let out = r.pull(&asks).await;
+    assert!(
+        out.is_error && out.text.contains("tracked files"),
+        "{out:?}"
+    );
+    assert!(asks.asked().is_empty() && !r.reached_the_remote());
+}
+
+// Spec "Dirty tree refused": an untracked file counts too.
+#[tokio::test]
+async fn untracked_refused_before_ask() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    std::fs::write(r.w.proj.join("new.txt"), "x\n").unwrap();
+    let asks = yes();
+    let out = r.pull(&asks).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("untracked files"), "{out:?}");
+    assert!(asks.asked().is_empty());
+    assert!(!r.reached_the_remote());
+    assert_eq!(r.tip(), "");
+}
+
+// Spec "Non-fast-forward refused": local and remote commits diverge. HEAD
+// stays, the fetched ref is kept, and the notice says it cannot fast-forward.
+#[tokio::test]
+async fn non_ff_refused_ref_kept_notice() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    let local = r.head();
+    let remote_tip = r.advance("remote");
+    let out = r.pull(&yes()).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("fast-forward"), "{out:?}");
+    assert!(out.text.contains("kept"), "{out:?}");
+    assert_eq!(r.head(), local, "HEAD unchanged");
+    assert_eq!(r.tip(), remote_tip, "the fetched ref is kept");
+}
+
+// A branch that is only ahead of origin is not a failure: nothing to merge.
+#[tokio::test]
+async fn ahead_of_origin_is_up_to_date_not_an_error() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["commit", "-q", "--allow-empty", "-m", "local"]);
+    let local = r.head();
+    let out = r.pull(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert!(out.text.contains("up to date"), "{out:?}");
+    assert_eq!(r.head(), local);
+}
+
+// Spec "A pull MUST merge the sha that the fetch returned": the remote moves
+// on after the pack was served; the merge still goes to the fetched commit.
+#[tokio::test]
+async fn merge_sha_is_fetched_not_reread() {
+    let Some(r) = remote() else { return };
+    let fetched = r.advance("second");
+    let late = r.other.display();
+    std::fs::write(
+        format!("{}.after", r.ssh.display()),
+        format!(
+            "git -C '{late}' -c user.name=Late -c user.email=late@example.com commit -q --allow-empty -m late && git -C '{late}' push -q origin HEAD\n"
+        ),
+    )
+    .unwrap();
+    let out = r.pull(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(r.head(), fetched, "HEAD is the fetched sha");
+    assert_eq!(r.tip(), fetched);
+    let remote_now = out_of(&r.other, &["rev-parse", "HEAD"]);
+    assert_ne!(remote_now, fetched, "the remote did move on");
+}
+
+/// Commits locally while the question is open, then says `y`.
+struct Commits(PathBuf);
+
+impl Approver for Commits {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        sh(&self.0, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+// Spec "HEAD moved after the ask": the pull is refused before any network
+// step and nothing changes.
+#[tokio::test]
+async fn head_moved_after_ask_refused() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, r.w.proj.clone());
+    scope.approver = Arc::new(Commits(r.w.proj.clone()));
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let out = r.w.host.dispatch(scope).call(Call::GitPull).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(
+        out.text.contains("HEAD moved after the question"),
+        "{out:?}"
+    );
+    assert!(!r.reached_the_remote());
+    assert_eq!(r.tip(), "");
+}
+
+// Spec "Lock held": another git_write holder makes the pull wait, never run
+// beside it; it finishes when the holder lets go.
+#[tokio::test]
+async fn lock_held_waits_or_refuses() {
+    let Some(r) = remote() else { return };
+    let c2 = r.advance("second");
+    let writing = r.w.host.git_write.lock().await;
+    let asks = yes();
+    let call = r.pull(&asks);
+    tokio::pin!(call);
+    let waited = tokio::time::timeout(Duration::from_secs(8), &mut call).await;
+    assert!(waited.is_err(), "the merge must wait for git_write");
+    assert_ne!(r.head(), c2, "nothing merged while the lock was held");
+    drop(writing);
+    let out = call.await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(r.head(), c2);
+}
+
+// Spec "Hook canaries" and "Config canaries" for pull: nothing runs outside
+// the jail. The net steps run no hook at all; the merge runs `post-merge` in
+// the jail (the stand-in helper here), where it may write inside the root.
+#[tokio::test]
+async fn canaries_none_on_pull_post_merge_jailed_only() {
+    let Some(r) = remote() else { return };
+    let base = r.w.home.parent().unwrap().to_path_buf();
+    let marks = base.join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let canary = |name: &str| {
+        let script = base.join(format!("canary-{name}"));
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}/{name}'\nexit 1\n", marks.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script.display().to_string()
+    };
+    for (key, value) in [
+        ("core.sshCommand", canary("sshcommand")),
+        ("credential.helper", format!("!{}", canary("credential"))),
+        ("core.fsmonitor", canary("fsmonitor")),
+        ("core.askPass", canary("askpass")),
+        ("core.alternateRefsCommand", canary("alternaterefs")),
+        ("uploadpack.packObjectsHook", canary("packobjects")),
+        ("url.ssh://evil.invalid/.insteadOf", r.url()),
+    ] {
+        sh(&r.w.proj, &["config", "--local", key, &value]);
+    }
+    let hooks = r.w.proj.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for name in ["pre-push", "post-checkout", "post-fetch", "pre-auto-gc"] {
+        crate::runtime::test_script::write_executable(
+            &hooks.join(name),
+            format!("#!/bin/sh\ntouch '{}/hook-{name}'\n", marks.display()),
+        );
+    }
+    // The one hook a fast-forward merge runs: in the jail, inside the root.
+    crate::runtime::test_script::write_executable(
+        &hooks.join("post-merge"),
+        format!("#!/bin/sh\ntouch '{}/post-merge-ran'\n", r.w.proj.display()),
+    );
+    let c2 = r.advance("second");
+    let out = r.pull(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(r.head(), c2);
+    let left: Vec<_> = std::fs::read_dir(&marks).unwrap().flatten().collect();
+    assert!(left.is_empty(), "a canary ran outside the jail: {left:?}");
+    assert!(
+        r.w.proj.join("post-merge-ran").exists(),
+        "post-merge runs in the jail"
+    );
 }
