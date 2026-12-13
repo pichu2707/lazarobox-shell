@@ -65,6 +65,14 @@ Review of S1a (two independent security reviews, #991 and #993): every finding i
 
 Follow-ups (not implemented in S1a): show a host in punycode in the ask; give the fsck notice the raw text as wrapped data; detect SIGXFSZ from the signal instead of the shell exit code 153; refuse a `~/` include when `HOME` is unset instead of reading it as relative.
 
+## S1c: Review gate fixes (stacked on S1b)
+
+- [x] 7.1 ssh reads one vetted config (`-F`), `ProxyCommand=none`, `ProxyJump=none`; `ssh -G` runs with the same `-o` options; the files ssh reads (config, includes, known-hosts, agent socket) are canonicalized and refused under a worker place; `ssh -G` output with a proxy, local command or provider is refused (`guard.rs`).
+- [x] 7.2 Global git config places vetted whether or not they exist; env paths (HOME, XDG, SSH_AUTH_SOCK, DBUS, SSL_*) vetted; `git --version` gate; objects re-verified (alternates, dev/ino, links) before every unjailed call; scratch parent validated, scratch locked with `flock`, sweep skips locked folders.
+- [x] 7.3 Hardening: `pack.readReverseIndex=false`, `fetch.unpackLimit=1`, `transfer.unpackLimit=1`; protected: prod, production, stable, staging, gh-pages; more local suffixes (.lan .home .corp .intranet .test).
+- [ ] 7.4 Follow-up: a CI job that runs the remote-git tests on the minimum git (2.32).
+- [ ] 7.5 Follow-up: a jailed `pack-objects`/index step so that no worker-written pack is parsed unjailed (residual risk, see design.md).
+
 ## GATE: Security review (blocks S2)
 
 - [ ] G.1 All 17 tests A1-A17 (1.6, 2.3) and canaries (2.5) green on CI and locally.
@@ -84,6 +92,10 @@ Follow-ups (not implemented in S1a): show a host in punycode in the ask; give th
 - [ ] 3.9 Docs: new "Remote git" section in `README.md` + `README.es.md` (tools, ask each time, both rows, `origin` only, https/ssh only, no token env, helper or ssh-agent, ssh once by hand, residual risks of design section 10, chained alternates refused, global `pre-push`/`includeIf` not applied, `hasconfig` matches URL only); CHANGELOG `[Unreleased]`. Test `readmes_same_headings_and_code`.
 - [ ] 3.10 Docs fix of the stale "Workers MUST NOT commit" sentence (made false by #987): edit it in this change's delta `openspec/changes/remote-git/specs/git-tools/spec.md` here in S2 (the archive then merges it over `openspec/specs/git-tools/spec.md:25`); also fix any README sentence saying workers cannot commit. Archive task 6.5 checks the merged main spec.
 
+- [ ] 3.11 The approval question renders the full URL (scheme and user), and flags "origin URL changed since you last approved it".
+- [ ] 3.12 Every `git config --local` read runs with `--no-includes`, a pinned file and a cleared env.
+- [ ] 3.13 `NetCtx` setup: `passwd_home()`, the ssh config path (`~/.ssh/config` of the passwd home, when it exists), `check_git_version`, `ssh_known_hosts_command`; run `origins_ok` and `check_resolved_host` before each net step.
+
 ## S3: Pull (PR 4)
 
 - [ ] 4.1 RED `host/git_remote.rs`: `pull_ff_two_commits_no_merge_commit`, `dirty_tracked_refused_before_ask`, `untracked_refused_before_ask`, `non_ff_refused_ref_kept_notice`, `merge_sha_is_fetched_not_reread`, `head_moved_after_ask_refused`, `lock_held_waits_or_refuses`, `canaries_none_on_pull_post_merge_jailed_only`.
@@ -97,6 +109,8 @@ Follow-ups (not implemented in S1a): show a host in punycode in the ask; give th
 - [ ] 5.3 GREEN: `plan_push`, `push`, outgoing log, `parse_push_porcelain` use.
 - [ ] 5.4 Docs: push rules, protected branches, counted-against-local-`origin/<b>` caveat in both READMEs, CHANGELOG.
 - [ ] 5.5 Manual live check (`run-lazarobox` skill, isolated home, tmux; never the owner's real remotes): throwaway repo, LOCAL bare remote over the fake ssh script or a file path; ask each of fetch, pull, push, answer `y`, then check denial, protected-branch refusal and host-key notice.
+
+- [ ] 5.0 BLOCKING: gate the push on the default branch of the remote (`ls-remote --symref` HEAD) as well as the protected list: refuse when the pushed branch is the remote default. Run `origins_ok` again right before the push, after the fetch and import.
 
 ## Archive (after S4)
 

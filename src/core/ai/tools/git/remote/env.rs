@@ -48,6 +48,9 @@ const SSH_OPTIONS: &str = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o Upda
     -o VerifyHostKeyDNS=no";
 /// Added last, on an ssh that knows it (OpenSSH 8.5): no known-hosts program.
 const KNOWN_HOSTS_COMMAND: &str = " -o KnownHostsCommand=none";
+/// Added last: whatever the config says, the connection has no proxy. The
+/// vetting refuses a config that asks for one; this is the second wall.
+const NO_PROXY: &str = " -o ProxyCommand=none -o ProxyJump=none";
 /// Values that name a file or a socket: they must be absolute.
 const ABSOLUTE: [&str; 6] = [
     "HOME",
@@ -65,6 +68,9 @@ pub struct Ssh<'a> {
     /// `KnownHostsCommand` needs OpenSSH 8.5; on an older ssh only that
     /// option is left out, no other one.
     pub known_hosts_command: bool,
+    /// The one config file ssh reads (`-F`), already vetted by the caller;
+    /// `None` reads `/dev/null`. The system config stays in force.
+    pub config: Option<&'a Path>,
 }
 
 impl<'a> From<&'a Path> for Ssh<'a> {
@@ -72,6 +78,7 @@ impl<'a> From<&'a Path> for Ssh<'a> {
         Self {
             path,
             known_hosts_command: true,
+            config: None,
         }
     }
 }
@@ -101,7 +108,49 @@ fn ssh_command(ssh: Ssh) -> Result<OsString, String> {
     } else {
         ""
     };
-    Ok(format!("'{}' {SSH_OPTIONS}{extra}", program.replace('\'', "'\\''")).into())
+    let config = config_arg(ssh)?;
+    let quote = |text: &str| text.replace('\'', "'\\''");
+    let config = if config == "/dev/null" {
+        config
+    } else {
+        format!("'{}'", quote(&config))
+    };
+    Ok(format!(
+        "'{}' -F {config} {SSH_OPTIONS}{extra}{NO_PROXY}",
+        quote(program)
+    )
+    .into())
+}
+
+/// The path after `-F`: absolute, UTF-8, no control character.
+fn config_arg(ssh: Ssh) -> Result<String, String> {
+    match ssh.config {
+        None => Ok("/dev/null".to_owned()),
+        Some(path) => path
+            .to_str()
+            .filter(|p| path.is_absolute() && !p.chars().any(char::is_control))
+            .map(str::to_owned)
+            .ok_or_else(|| SSH_COMMAND.to_owned()),
+    }
+}
+
+/// The arguments of `ssh -G`: the same config and `-o` options as the real
+/// connection, without the proxy overrides (a proxy in the config must show).
+pub fn ssh_g_args(ssh: Ssh) -> Vec<String> {
+    let mut args = vec![
+        "-F".to_owned(),
+        config_arg(ssh).unwrap_or_else(|_| "/dev/null".to_owned()),
+    ];
+    let known = if ssh.known_hosts_command {
+        KNOWN_HOSTS_COMMAND
+    } else {
+        ""
+    };
+    for word in format!("{SSH_OPTIONS}{known}").split(" -o ") {
+        args.push("-o".to_owned());
+        args.push(word.trim_start_matches("-o ").to_owned());
+    }
+    args
 }
 
 /// The environment of the network step, in a fixed order. `PATH` keeps the
@@ -250,7 +299,10 @@ mod tests {
         }
         let ssh = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
         assert_ne!(ssh, "evil");
-        assert!(ssh.starts_with("'/usr/bin/ssh' -o BatchMode=yes "), "{ssh}");
+        assert!(
+            ssh.starts_with("'/usr/bin/ssh' -F /dev/null -o BatchMode=yes "),
+            "{ssh}"
+        );
         assert_eq!(get(&env, "GIT_TERMINAL_PROMPT").unwrap(), "0");
         assert_eq!(get(&env, "LC_ALL").unwrap(), "C");
     }
@@ -299,19 +351,81 @@ mod tests {
     #[test]
     fn ssh_command_fixed_batchmode() {
         let env = build(&[], &[]);
-        let want = "'/usr/bin/ssh' -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
+        let want = "'/usr/bin/ssh' -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
                     -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes \
                     -o PermitLocalCommand=no -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none \
-                    -o VerifyHostKeyDNS=no -o KnownHostsCommand=none";
+                    -o VerifyHostKeyDNS=no -o KnownHostsCommand=none \
+                    -o ProxyCommand=none -o ProxyJump=none";
         assert_eq!(get(&env, "GIT_SSH_COMMAND").unwrap(), want);
         let quoted = net_env(&|_| None, Path::new("/opt/o'dd dir/ssh"), &[]).unwrap();
         let cmd = get(&quoted, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
         assert!(
-            cmd.starts_with("'/opt/o'\\''dd dir/ssh' -o BatchMode=yes"),
+            cmd.starts_with("'/opt/o'\\''dd dir/ssh' -F /dev/null -o BatchMode=yes"),
             "{cmd}"
         );
         assert_eq!(get(&env, "SSH_ASKPASS_REQUIRE").unwrap(), "never");
         assert_eq!(get(&env, "GCM_INTERACTIVE").unwrap(), "never");
+    }
+
+    // Review C1: ssh reads one vetted config file, and no proxy can come from it.
+    #[test]
+    fn ssh_command_names_the_vetted_config_and_forces_no_proxy() {
+        let cfg = Path::new("/home/u/.ssh/config");
+        let ssh = Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+            config: Some(cfg),
+        };
+        let cmd = net_env(&|_| None, ssh, &[]).unwrap();
+        let cmd = get(&cmd, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
+        assert!(
+            cmd.starts_with("'/usr/bin/ssh' -F '/home/u/.ssh/config' -o BatchMode=yes"),
+            "{cmd}"
+        );
+        assert!(
+            cmd.ends_with("-o ProxyCommand=none -o ProxyJump=none"),
+            "{cmd}"
+        );
+        let odd = Ssh {
+            config: Some(Path::new("/h/it's/config")),
+            ..ssh
+        };
+        assert!(
+            net_env(&|_| None, odd, &[])
+                .unwrap()
+                .iter()
+                .any(|(_, v)| v.to_str().unwrap().contains("-F '/h/it'\\''s/config'"))
+        );
+        let relative = Ssh {
+            config: Some(Path::new("config")),
+            ..ssh
+        };
+        assert!(net_env(&|_| None, relative, &[]).is_err());
+    }
+
+    // `ssh -G` gets the options of the real connection, without the proxy
+    // overrides, so a proxy in the config shows in its output and is refused.
+    #[test]
+    fn ssh_g_args_are_the_connection_options_without_proxy_overrides() {
+        let ssh = Ssh {
+            path: ssh(),
+            known_hosts_command: true,
+            config: Some(Path::new("/c")),
+        };
+        let args = ssh_g_args(ssh);
+        assert_eq!(&args[..3], ["-F", "/c", "-o"]);
+        assert!(args.contains(&"StrictHostKeyChecking=yes".to_owned()));
+        assert!(args.contains(&"KnownHostsCommand=none".to_owned()));
+        assert!(!args.iter().any(|a| a.starts_with("Proxy")));
+        let old = ssh_g_args(Ssh {
+            known_hosts_command: false,
+            ..ssh
+        });
+        assert!(!old.contains(&"KnownHostsCommand=none".to_owned()));
+        assert_eq!(
+            ssh_g_args(Ssh::from(Path::new("/usr/bin/ssh")))[..2],
+            ["-F", "/dev/null"]
+        );
     }
 
     #[test]
@@ -505,7 +619,7 @@ mod tests {
         let env = build(&[], &[]);
         let cmd = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();
         assert!(!cmd.contains("IdentitiesOnly"), "{cmd}");
-        assert!(cmd.contains("-o ControlMaster=no") && cmd.ends_with("-o KnownHostsCommand=none"));
+        assert!(cmd.contains("-o ControlMaster=no") && cmd.contains("-o KnownHostsCommand=none"));
     }
 
     // S1b decision: on ssh older than 8.5 only KnownHostsCommand is left out.
@@ -514,10 +628,12 @@ mod tests {
         let old = Ssh {
             path: ssh(),
             known_hosts_command: false,
+            config: None,
         };
         let modern = Ssh {
             path: ssh(),
             known_hosts_command: true,
+            config: None,
         };
         let env = net_env(&|_| None, old, &[]).unwrap();
         let cmd = get(&env, "GIT_SSH_COMMAND").unwrap().to_str().unwrap();

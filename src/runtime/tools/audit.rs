@@ -186,7 +186,7 @@ const SPAWN_LIBC_ALLOWED: &[&str] = &[
 /// The git network file: it writes the files of its scratch repo (by hand,
 /// so `git init` never reads a template) and sweeps the stale ones of dead
 /// processes. It starts nothing: `runner.rs` does.
-const MAY_NET: &[&str] = &["git/net.rs"];
+const MAY_NET: &[&str] = &["git/net.rs", "git/net/guard.rs"];
 
 /// The only `FS_WRITE` names (and `fs::` calls) `git/net.rs` may use.
 const NET_WRITE: &[&str] = &[
@@ -199,7 +199,9 @@ const NET_WRITE: &[&str] = &[
 
 /// The only `libc::` names `git/net.rs` may use: a signal 0 asks whether a
 /// pid is alive.
-const NET_LIBC_ALLOWED: &[&str] = &["kill", "ESRCH", "getpid", "pid_t"];
+const NET_LIBC_ALLOWED: &[&str] = &[
+    "kill", "ESRCH", "getpid", "pid_t", "flock", "LOCK_EX", "LOCK_NB", "geteuid", "getpwuid",
+];
 
 /// What one file may do.
 pub struct Allow {
