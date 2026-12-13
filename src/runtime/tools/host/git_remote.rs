@@ -35,7 +35,7 @@ use crate::{
                         parse_push_porcelain, shown, tidy_remote,
                     },
                     object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_log_argv,
-                    remote_branch_argv, remote_default,
+                    remote_branch_argv, remote_default, remote_tip,
                     resolve::{Resolver, SystemResolver},
                     url::{RemoteUrl, check_url},
                 },
@@ -79,6 +79,7 @@ const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to f
 const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
 const NO_DEFAULT: &str = "refused: the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent. Push this branch yourself";
+const NOT_COUNTED: &str = "refused: the commits this push would send could not be counted against the remote; nothing was sent";
 const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
 /// How long the fast-forward may take: a `post-merge` hook runs in the jail.
@@ -518,7 +519,10 @@ async fn approved(
     if asked.op != op {
         return Err(fail(COULD_NOT));
     }
-    let step = prepare(host, scope, op).await.map_err(|why| fail(&why))?;
+    let mut step = prepare(host, scope, op).await.map_err(|why| fail(&why))?;
+    // The push is judged against what the user read, not a recount.
+    step.ask.commits.clone_from(&asked.commits);
+    step.ask.more = asked.more;
     let now = (&step.ask.url, &step.ask.branch, &step.ask.host);
     if now != (&asked.url, &asked.branch, &asked.host) {
         return Err(fail(CHANGED));
@@ -915,6 +919,12 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
         }
     }
     (remote_net::ensure_tip(ctx, read, store, vetted, branch, &listing).await).map_err(early)?;
+    let remote = remote_tip(&listing, branch);
+    if remote.is_none() {
+        // A new branch is counted and exported above the remote's default tip.
+        (remote_net::ensure_default_tip(ctx, read, store, vetted, &listing).await)
+            .map_err(early)?;
+    }
     // The jailed export reads the real repo: under `git_write`, HEAD once more.
     let incoming = {
         let _writing = host.git_write.lock().await;
@@ -926,6 +936,19 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
         export.await.map_err(fault)?
     };
     (remote_net::install_export(ctx, read, store, incoming, sha).await).map_err(fault)?;
+    // The question counted against local refs a worker can rewrite. The real
+    // set is counted in the store against what the remote reported: a push
+    // that would send more than the question showed ends here, unsent.
+    let real = (remote_net::outgoing_in_store(ctx, read, store, branch, sha, remote.as_deref())
+        .await)
+        .map_err(|_| fail(NOT_COUNTED))?;
+    let shown_total = step.ask.commits.len() + step.ask.more;
+    if real > shown_total {
+        return Err(fail(&format!(
+            "refused: the push to origin/{} would send more than the question showed ({real} commits against {shown_total}); nothing was sent. Run git_fetch and ask again",
+            shown(branch)
+        )));
+    }
     let done = (remote_net::push(ctx, read, store, vetted, sha, allowed).await).map_err(fault)?;
     let raw = remote_net::raw(&done);
     let data = tidy_remote(nonce, &raw);

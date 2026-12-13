@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
+use crate::core::ai::tools::git::parse_count;
 use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
@@ -29,8 +30,8 @@ use crate::core::ai::tools::git::remote::{
     OriginError, PushBranch, REMOTE, Refusal, RemoteOp, SafePath, check_origins_at, check_sha,
     closure_argv, export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv,
     heads_probe_argv, import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips,
-    proxy_argv, push_argv, remote_proxy_argv, remote_tip, repack_argv, rev_parse_commit_argv,
-    set_tip_argv, tips_argv,
+    proxy_argv, push_argv, remote_default, remote_head, remote_proxy_argv, remote_tip, repack_argv,
+    rev_parse_commit_argv, set_tip_argv, store_outgoing_argv, tips_argv,
 };
 use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
@@ -1216,12 +1217,59 @@ pub async fn ensure_tip(
     let Some(remote) = remote_tip(listing, branch) else {
         return Ok(());
     };
-    if tips(ctx, read, store).await?.contains(&remote) {
+    ensure_ref(ctx, read, store, vetted, branch, &remote).await
+}
+
+/// For a branch the remote does not have: makes sure the store holds the
+/// remote's default branch tip (the `HEAD` line of `listing`), so a new branch
+/// is counted and exported above what the remote really has.
+pub async fn ensure_default_tip(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    vetted: &Vetted,
+    listing: &str,
+) -> Result<(), NetFault> {
+    let (Some(name), Some(tip)) = (remote_default(listing), remote_head(listing)) else {
+        return Ok(());
+    };
+    ensure_ref(ctx, read, store, vetted, &name, &tip).await
+}
+
+/// Holds `remote` as the store tip of `branch`, fetching it when missing.
+async fn ensure_ref(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    vetted: &Vetted,
+    branch: &str,
+    remote: &str,
+) -> Result<(), NetFault> {
+    if tips(ctx, read, store)
+        .await?
+        .iter()
+        .any(|tip| tip == remote)
+    {
         return Ok(());
     }
     output(&fetch(ctx, read, store, vetted, branch).await?)?;
     let got = output(&fetched_sha(ctx, read, store, vetted).await?)?;
     set_tip(ctx, read, store, vetted, branch, got.trim()).await
+}
+
+/// How many commits of `sha` the remote lacks, counted in the store (never in
+/// the user's repo): above the remote's `branch` tip, or above the store tips.
+pub async fn outgoing_in_store(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    branch: &str,
+    sha: &str,
+    remote: Option<&str>,
+) -> Result<usize, NetFault> {
+    let argv = store_outgoing_argv(store.safe(), sha, branch, remote).map_err(NetFault::Path)?;
+    let done = net_run(ctx, read, store, argv).await?;
+    parse_count(&output(&done)?).ok_or(NetFault::Failed(NetFailure::ExportBroken))
 }
 
 /// The jailed import: fetches the store into

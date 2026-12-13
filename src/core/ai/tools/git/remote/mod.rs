@@ -289,6 +289,15 @@ pub fn remote_tip(listing: &str, branch: &str) -> Option<String> {
     })
 }
 
+/// The sha the remote reports for `HEAD` in a `ls-remote` listing, when it is
+/// a well-formed object name.
+pub fn remote_head(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let (sha, name) = line.split_once('\t')?;
+        (name == "HEAD" && check_sha(sha).is_ok()).then(|| sha.to_owned())
+    })
+}
+
 /// The branch the server calls its default, in a `ls-remote --symref`
 /// listing (`ref: refs/heads/main<TAB>HEAD`); a plain branch name only.
 pub fn remote_default(listing: &str) -> Option<String> {
@@ -425,6 +434,39 @@ pub fn closure_argv(store: &SafePath, sha: &str) -> Result<Vec<String>, Refusal>
         net_base(store),
         &["rev-list", "--objects", "--quiet", sha, "--not", &glob],
     ))
+}
+
+/// How many commits of `sha` the remote lacks, counted in the store: above
+/// `remote` (the tip the remote reported for the branch, held as a store tip)
+/// or, when the branch is not on the remote, above every store tip but the
+/// branch's own (a stale one must not hide commits). Never the user's repo.
+pub fn store_outgoing_argv(
+    store: &SafePath,
+    sha: &str,
+    branch: &str,
+    remote: Option<&str>,
+) -> Result<Vec<String>, Refusal> {
+    check_sha(sha)?;
+    let mut words = vec![
+        "rev-list".to_owned(),
+        "--count".to_owned(),
+        sha.to_owned(),
+        "--not".to_owned(),
+    ];
+    match remote {
+        Some(tip) => {
+            check_sha(tip)?;
+            words.push(tip.to_owned());
+        }
+        None => {
+            words.push(format!("--exclude={}", tip_ref(branch)?));
+            words.push(format!("--glob={TIPS}/*"));
+        }
+    }
+    words.push("--".to_owned());
+    let mut argv = net_base(store);
+    argv.extend(words);
+    Ok(argv)
 }
 
 /// Pushes one commit to one branch: no `+`, no tags, no delete.
@@ -1542,6 +1584,50 @@ mod tests {
         );
         assert_eq!(export_input("--all", &tips), Err(Refusal::Sha));
         assert_eq!(export_input(SHA, &["-x".to_owned()]), Err(Refusal::Sha));
+    }
+
+    #[test]
+    fn store_outgoing_counts_in_the_store_above_the_remote_tip_or_the_store_tips() {
+        let store = SafePath::new(Path::new("/s/abc")).unwrap();
+        let above = store_outgoing_argv(&store, SHA, "feat/x", Some(SHA2)).unwrap();
+        assert_eq!(
+            above[above.len() - 6..],
+            ["rev-list", "--count", SHA, "--not", SHA2, "--"]
+        );
+        assert!(above.contains(&"--git-dir=/s/abc".to_owned()));
+        let tip = tip_ref("feat/x").unwrap();
+        let new = store_outgoing_argv(&store, SHA, "feat/x", None).unwrap();
+        assert_eq!(
+            new[new.len() - 7..],
+            [
+                "rev-list".to_owned(),
+                "--count".to_owned(),
+                SHA.to_owned(),
+                "--not".to_owned(),
+                format!("--exclude={tip}"),
+                "--glob=refs/lbx/tip/*".to_owned(),
+                "--".to_owned()
+            ]
+        );
+        assert_eq!(
+            store_outgoing_argv(&store, "--all", "x", None),
+            Err(Refusal::Sha)
+        );
+        assert_eq!(
+            store_outgoing_argv(&store, SHA, "x", Some("-x")),
+            Err(Refusal::Sha)
+        );
+        assert_eq!(
+            store_outgoing_argv(&store, SHA, "-x", None),
+            Err(Refusal::Branch)
+        );
+    }
+
+    #[test]
+    fn remote_head_reads_the_head_line_sha() {
+        let listing = format!("ref: refs/heads/main\tHEAD\n{SHA}\tHEAD\n{SHA2}\trefs/heads/x\n");
+        assert_eq!(remote_head(&listing).as_deref(), Some(SHA));
+        assert_eq!(remote_head("zz\tHEAD\n"), None);
     }
 
     #[test]

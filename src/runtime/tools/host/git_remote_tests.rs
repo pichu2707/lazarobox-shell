@@ -1228,6 +1228,15 @@ async fn new_branch_counts_against_known_origin_refs() {
     r.commit("second");
     let main = format!("refs/remotes/origin/{}", r.branch);
     sh(&r.w.proj, &["update-ref", &main, "HEAD"]);
+    sh(
+        &r.w.proj,
+        &[
+            "push",
+            "-q",
+            r.bare.to_str().unwrap(),
+            &format!("HEAD:refs/heads/{}", r.branch),
+        ],
+    );
     r.feature("feat/fresh");
     let asks = yes();
     let out = r.push(&asks).await;
@@ -1242,6 +1251,75 @@ async fn new_branch_counts_against_known_origin_refs() {
         target.contains("counted against the local origin refs"),
         "{target}"
     );
+}
+
+// #1057 (R2): a worker rewrites the local `origin/<b>` to HEAD, so the question
+// shows no outgoing commit while the remote lacks two. The real set is
+// counted against the remote's own tip after the `y`: the push is refused with
+// a notice and nothing reaches the remote.
+#[tokio::test]
+async fn a_rewritten_local_origin_ref_cannot_shrink_the_push() {
+    let Some(r) = remote() else { return };
+    let base = r.head();
+    sh(
+        &r.other,
+        &["push", "-q", "origin", "HEAD:refs/heads/feat/rewrite"],
+    );
+    sh(&r.w.proj, &["checkout", "-q", "-b", "feat/rewrite"]);
+    sh(
+        &r.w.proj,
+        &["update-ref", "refs/remotes/origin/feat/rewrite", &base],
+    );
+    r.commit("one");
+    r.commit("two");
+    // The worker's rewrite: the local origin ref now equals HEAD.
+    sh(
+        &r.w.proj,
+        &["update-ref", "refs/remotes/origin/feat/rewrite", "HEAD"],
+    );
+    let before = remote_refs(&r);
+    let asks = yes();
+    let out = r.push(&asks).await;
+    let ask = asked_remote(&asks);
+    assert_eq!(
+        (ask.commits.len(), ask.more),
+        (0, 0),
+        "the question: {ask:?}"
+    );
+    assert!(out.is_error, "{out:?}");
+    assert!(
+        out.text.contains("more than the question showed"),
+        "{out:?}"
+    );
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert!(out.text.contains("git_fetch"), "{out:?}");
+    assert_eq!(remote_refs(&r), before, "nothing reached the remote");
+    let log = std::fs::read_to_string(&r.log).unwrap_or_default();
+    assert!(!log.contains("git-receive-pack"), "{log}");
+}
+
+// #1057: a new branch on a remote that has `main` counts against the remote's
+// default tip, so one commit on top of a main the user knows goes through.
+#[tokio::test]
+async fn a_new_branch_on_a_remote_with_main_goes_through_when_the_count_matches() {
+    let Some(r) = remote() else { return };
+    r.commit("second");
+    let main = format!("refs/remotes/origin/{}", r.branch);
+    sh(&r.w.proj, &["update-ref", &main, "HEAD"]);
+    sh(
+        &r.w.proj,
+        &[
+            "push",
+            "-q",
+            r.bare.to_str().unwrap(),
+            &format!("HEAD:refs/heads/{}", r.branch),
+        ],
+    );
+    let sha = r.feature("feat/fresh2");
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/fresh2"), sha);
 }
 
 // #1060: with no origin ref at all (an empty remote) there is nothing to
@@ -1616,12 +1694,21 @@ async fn timeout_at_ensure_tip_says_nothing_was_sent() {
 }
 
 // Verify suggestion: the push asks the remote where its branch is once; the
-// store tip is taken from that same listing.
+// store tip is taken from that same listing. A branch the remote already has,
+// whose tip the store holds, makes one connection in all.
 #[tokio::test]
 async fn a_push_lists_the_remote_once() {
     let Some(r) = remote() else { return };
     r.feature("feat/once");
     let out = r.push(&yes()).await;
     assert!(!out.is_error, "{out:?}");
-    assert_eq!(upload_packs(&r), 1, "one ls-remote, no second listing");
+    // The first push of a branch: the listing, and the fetch of the remote's
+    // default tip that the real count is made above (#1057).
+    assert_eq!(upload_packs(&r), 2, "a new branch: listing + default tip");
+    let more = r.commit("again");
+    std::fs::write(format!("{}.n", r.ssh.display()), "0").unwrap();
+    let out = r.push(&yes()).await;
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/once"), more);
+    assert_eq!(upload_packs(&r), 1, "a known branch: one listing, no fetch");
 }
