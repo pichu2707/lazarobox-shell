@@ -69,3 +69,55 @@ Production change: about 45 added lines. fmt, clippy `-D warnings` and `cargo te
 | S8 cleanup | `dropping_the_folder_state_forgets_the_pane_policy_and_unused_previews` failed: the pane's policy and an unused staged folder stayed | `drop_folder_state` removes the pane's `repo_policies` entry and keeps only staged folders some chat is in (a staged folder is probed again right before it is used) |
 
 About 18 production lines. fmt, clippy `-D warnings` and `cargo test --locked` (14845 lib tests) pass.
+
+## P4 Orchestrator runs, folder changes, resume (PR feat/project-policy-p4, stacked on P3)
+
+Mode: Strict TDD (`cargo test --locked`). Tasks 4.1-4.4 done. Production lines: about 112 added, 18 changed (tests, fixtures and docs excluded).
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED | GREEN | Triangulation | Refactor |
+|---|---|---|---|---|---|---|---|
+| 4.1 run keeps its rule | `src/app/app_tests/project_run.rs` | App | 14848 lib tests green at the P3 base | Compile failure (`App::run_rule`, `Effect::OrchLocalOnly::project` missing); then, with `tighten_run` stubbed to `None` and `run_rule` to the chat's rule, 3 of 6 failed at runtime (the roster not handed over, the rule lost after moving out) | `App::run_rule`, `run_rules` (recorded at a run's start and on each folder change), `LocalRule::or`; relaunch, override choice and the swept roster use `run_rule` | started marked then moved out; moved in then out; no run; moved to looser; already local | `OrchLocalOnly` carries the `LocalRule` instead of the config |
+| 4.2 `/cd` stops cloud workers | same + `src/runtime/orchestra/tests.rs` | App + runtime | same | Compile failure (`StoppedBy`, `stop_refused` missing) | `App::tighten_run` from `change_folder` emits `OrchLocalOnly { project: true }`; `RunManager::stop_refused(by)`; notices `worker N: stopped: this project is local only` and `run ended: the project's local only rule stopped its last worker` | worker line and run-end line; global texts unchanged (existing tests) | `local_only_on` is a wrapper over `stop_refused(Global)` |
+| 4.3 resume | `src/app/app_tests/chat_folder.rs` | App | same | Passes on arrival: the resume already goes through `restore_folder` and `chat_rule` (P1, P3); coverage test, no behaviour change | none needed | marked stored folder; unmarked stored folder | none |
+| 4.4 docs | n/a | docs | n/a | n/a | README.md and README.es.md (same place, same order), CHANGELOG | n/a | n/a |
+
+Final run: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` (14854 lib tests passed, 3 ignored) all pass; no `.snap.new`.
+
+### Design notes
+
+- The run's start rule lives in `App::run_rules` by pane: written at a new run's start (a continuation keeps the stricter of the stored and the current one), and on each folder change while a run is live (lazily, from the rule before the move, for a run the app did not start, such as a resumed one). It is only read while the chat has a live run, and is dropped with the pane's folder state. Nothing is stored on disk.
+- `tighten_run` runs in `change_folder`, so open, `/cd`, pick and resume all take the same path. It emits `OrchLocalOnly` only when the run's rule did not require local and the new one does; the run manager sweeps queued and running workers on engines `refused_by_rule` names, and moving to a looser folder emits nothing.
+- The coordinator turn itself follows the chat's current rule (`turn_availability`), as in P1: D6 speaks of spawns, retries and relaunches.
+
+### Deviations and risks
+
+- None from the spec. A stored folder that cannot be used (unavailable, or the chat is busy at the resume) leaves the conversation in the pane's folder; its rule is that folder's. Judging the stored path's own entry in that case would need a stored mark on the chat, which the spec forbids (nothing stored), so it is left as is.
+
+### P4 follow-up (verify W2-W5, S1, S2, risk c)
+
+Mutation evidence (each mutation applied, the tests run, the mutation reverted):
+
+| Item | Test (`src/app/app_tests/project_run.rs` unless noted) | RED / mutation result |
+|---|---|---|
+| W2 override gate | `an_override_to_a_cloud_engine_is_refused_after_the_chat_left_the_project` | `run_rule` -> `chat_rule` in `choose_override`: fails |
+| W2 relaunch roster | `a_relaunch_after_the_chat_left_the_project_keeps_cloud_roles_refused` | `run_rule` -> `chat_rule` in the `Relaunch` roster: fails |
+| W2 swept roster (`stop_cloud_work`) | none possible | equivalent mutant: that code runs only with the global switch on, so `chat_rule` and `run_rule` both give the global source; the call keeps `run_rule` for consistency |
+| W3 continuation | `a_continuation_after_the_chat_left_the_project_keeps_cloud_roles_refused` | `run_rule` -> `chat_rule` on the `Some(_)` branch of `turn_effect`: fails |
+| W4 effect to run manager | `src/runtime/orchestra/tests.rs::the_project_policy_of_the_app_stops_a_cloud_worker_with_the_exact_notice`, through the new `RunManager::apply_policy` that `Chats::local_only_on` now calls | forcing `by` to Global: fails (notice text differs) |
+| Risk c coordinator turns | `a_cloud_coordinator_turn_of_a_run_is_refused_after_the_chat_left_the_project`, `a_cloud_coordinator_turn_without_a_run_follows_the_chat_rule` | real RED: the turn was sent to `claude` (`OrchestrateSend`); then `turn_availability` takes `run_rule`; mutating it back fails |
+| Risk c visible refusal | same test | after the fix the refusal was silent (the live run's hint covers the engine guidance), so `chat_submit` writes the guidance line in the transcript (live run and `LocalOnly` only), composer kept |
+| S1 | `the_start_rule_goes_when_the_run_ends` | real RED (entry stayed); removing the `run_rules.remove` on `Ended` fails it |
+
+Docs: spec (run-end line, worker line, coordinator-turn rule, new scenario `Coordinator turn after moving out`), design D6 (coordinator turns), README en/es and CHANGELOG (coordinator included; the stored-folder exception named).
+
+### P4 follow-up 2 (delta verify W6, W7, S6)
+
+| Item | Test (`src/app/app_tests/project_run.rs`) | Evidence |
+|---|---|---|
+| W6 side runs and summary | `side_runs_and_the_summary_of_a_live_run_stay_local_after_the_chat_left_the_project`; `side_runs_and_the_summary_without_a_run_follow_the_chat_rule` | RED at runtime (both availabilities were `Ready` on claude); `side_availability` and `chat_availability` now take `run_rule` (which is `chat_rule` with no live run) |
+| W7 guard | `a_refused_send_without_a_run_adds_no_system_line` | mutating the `orch_run().is_some()` guard in `chat_submit` to `true` fails it; reverted |
+| S6 | n/a | README (both languages) names the `run ended: ...` line |
+
+Visible notice: the summary draft already gives `cannot_summarize` with the guidance; a refused compaction or digest sends nothing and adds no line, as under the global switch (they are not user actions, and the turn itself is refused visibly).

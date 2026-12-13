@@ -57,7 +57,7 @@ use crate::core::{
             codex::CodexDecoder,
             engine::{
                 Answer, CallId, ChatError, ChatRequest, Decision, OrchSend, StreamEvent, Tools,
-                locality, refused_by_local_only,
+                locality,
             },
             gemini::GeminiDecoder,
             opencode::OpencodeDecoder,
@@ -1477,15 +1477,13 @@ impl Chats {
         pane: PaneId,
         roster: Roster,
         policy: (
-            crate::core::ai::config::AiConfig,
+            crate::core::ai::config::LocalRule,
             Option<crate::core::ai::Detection>,
         ),
+        project: bool,
     ) {
         if let Some(orchestra) = &self.orchestra {
-            let (config, detection) = policy;
-            orchestra.local_only_on(pane, roster, |engine, model| {
-                refused_by_local_only(&config, detection.as_ref(), engine, model)
-            });
+            orchestra.apply_policy(pane, roster, policy, project);
         }
     }
 

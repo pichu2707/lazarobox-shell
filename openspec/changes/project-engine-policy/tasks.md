@@ -34,10 +34,10 @@ Order follows the proposal's slices. Each slice is one PR under about 400 produc
 
 ## P4 Orchestrator runs, folder changes, resume — 100-170 lines (needs #668 S1, S4)
 
-- [ ] 4.1 RED/GREEN: a run keeps the rule of its origin at start; later spawns, retries and relaunches use that rule OR the current one (design D6).
-- [ ] 4.2 RED/GREEN: `/cd` into a local project while cloud workers run: they end with `stopped: this project is local only`; local workers go on; `/cd` to a looser folder changes nothing for the run.
-- [ ] 4.3 RED/GREEN: a conversation stored in a marked folder resumed from an unmarked pane is local only; stored rows unchanged; nothing about the rule is stored (project-engine-policy, Resumed conversations).
-- [ ] 4.4 Docs: README: what happens to a run when the chat moves.
+- [x] 4.1 RED/GREEN: a run keeps the rule of its origin at start; later spawns, retries and relaunches use that rule OR the current one (design D6).
+- [x] 4.2 RED/GREEN: `/cd` into a local project while cloud workers run: they end with `stopped: this project is local only`; local workers go on; `/cd` to a looser folder changes nothing for the run.
+- [x] 4.3 RED/GREEN: a conversation stored in a marked folder resumed from an unmarked pane is local only; stored rows unchanged; nothing about the rule is stored (project-engine-policy, Resumed conversations).
+- [x] 4.4 Docs: README: what happens to a run when the chat moves.
 
 ## P5 Per-chat model calls (needs #668 S5, S6) — 60-120 lines
 

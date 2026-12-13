@@ -584,6 +584,7 @@ impl App {
                 }
                 if chat.orch_run() == Some(run) {
                     chat.set_orch_run(None);
+                    self.run_rules.remove(&id);
                 }
             }
         }
@@ -996,7 +997,7 @@ impl App {
             (chat.orch_overrides()).map_or_else(|| self.ai.clone(), |o| o.apply(&self.ai));
         config.set(task, assignment.clone());
         let engines = self.engines.as_ref();
-        let rule = self.chat_rule(id);
+        let rule = self.run_rule(id);
         let ready = availability_under(task, &config, &rule, engines, self.jail);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
@@ -1021,7 +1022,7 @@ impl App {
                 note.push_str("; saved as the llama.cpp model");
             }
         }
-        let choice = UserChoice::Relaunch(self.roster(&config, &self.chat_rule(id)));
+        let choice = UserChoice::Relaunch(self.roster(&config, &self.run_rule(id)));
         effects.push(Effect::OrchDecide {
             pane: id,
             run,
@@ -1377,7 +1378,7 @@ impl App {
             availability_under(
                 Task::Orchestrate,
                 &self.ai,
-                &self.chat_rule(id),
+                &self.run_rule(id),
                 self.engines.as_ref(),
                 self.jail,
             )
@@ -1441,7 +1442,14 @@ impl App {
         // what the user picked in the old run's alert. Those overrides stay
         // with the old run, which lives on if this one cannot start; the new
         // run's first event ends them.
-        let roster = self.roster(&self.ai, &self.chat_rule(id));
+        // A new run keeps the rule of the folder it starts in; a continuation
+        // keeps the stricter of that and the chat's now.
+        let rule = match attach {
+            Some(_) => self.run_rule(id),
+            None => self.chat_rule(id),
+        };
+        let roster = self.roster(&self.ai, &rule);
+        self.run_rules.insert(id, rule);
         let deadline = Duration::from_secs(u64::from(self.ai.orchestrator.worker_timeout_secs));
         let limits = self.run_limits();
         // The goal is what the user typed; a continuation keeps the run's.

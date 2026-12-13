@@ -50,7 +50,7 @@ impl App {
         } else {
             Task::Chat
         };
-        let rule = self.chat_rule(id);
+        let rule = self.run_rule(id);
         availability_under(task, &self.ai, &rule, self.engines.as_ref(), self.jail)
     }
 

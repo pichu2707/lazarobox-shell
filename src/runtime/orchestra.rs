@@ -315,6 +315,33 @@ pub const LIFT_NOTE: &str = "lazarobox: the user lifted the step gates for this 
 /// goes out.
 const NO_NONCE: &str = "the result cannot be wrapped now";
 
+/// Why workers of a live run are stopped for their engine.
+#[derive(Clone, Copy)]
+pub enum StoppedBy {
+    /// The global switch was turned on.
+    Global,
+    /// The chat moved into a project that is local only.
+    Project,
+}
+
+impl StoppedBy {
+    /// The reason a stopped worker's notice gives.
+    fn worker(self) -> &'static str {
+        match self {
+            Self::Global => "local only is on",
+            Self::Project => "this project is local only",
+        }
+    }
+
+    /// What the notice of a run left with no worker names.
+    fn run(self) -> &'static str {
+        match self {
+            Self::Global => "local only",
+            Self::Project => "the project's local only rule",
+        }
+    }
+}
+
 /// What an orchestrator turn hands its run when it starts. Nothing is asked:
 /// the run starts at once (agent-orchestrator, Read scope of a run).
 pub struct OrchScope {
@@ -1764,6 +1791,42 @@ impl RunManager {
         roster: Roster,
         refused: impl Fn(&str, Option<&str>) -> bool,
     ) {
+        self.stop_refused(pane, roster, StoppedBy::Global, refused);
+    }
+
+    /// What `Effect::OrchLocalOnly` carries, applied: the run takes `roster` and
+    /// its workers on an engine `rule` refuses are stopped, worded for the
+    /// project rule when `project` is set.
+    pub fn apply_policy(
+        self: &Arc<Self>,
+        pane: PaneId,
+        roster: Roster,
+        policy: (
+            crate::core::ai::config::LocalRule,
+            Option<crate::core::ai::Detection>,
+        ),
+        project: bool,
+    ) {
+        let (rule, detection) = policy;
+        let by = if project {
+            StoppedBy::Project
+        } else {
+            StoppedBy::Global
+        };
+        self.stop_refused(pane, roster, by, |engine, model| {
+            crate::core::ai::chat::engine::refused_by_rule(&rule, detection.as_ref(), engine, model)
+        });
+    }
+
+    /// [`Self::local_only_on`] for either cause: the global switch, or the
+    /// chat's folder moving into a local project (`by` words the lines).
+    pub fn stop_refused(
+        self: &Arc<Self>,
+        pane: PaneId,
+        roster: Roster,
+        by: StoppedBy,
+        refused: impl Fn(&str, Option<&str>) -> bool,
+    ) {
         let (run, swept) = {
             let mut runs = lock(&self.runs);
             let Some(live) = runs.get_mut(&pane) else {
@@ -1795,7 +1858,7 @@ impl RunManager {
             let mut swept = false;
             for (id, _) in stale {
                 if self.cancel_in(pane, live, id) == CancelOutcome::Cancelled {
-                    let text = format!("worker {}: stopped: local only is on", id.0);
+                    let text = format!("worker {}: stopped: {}", id.0, by.worker());
                     self.send(pane, OrchestraEvent::Notice { text });
                     swept = true;
                 }
@@ -1806,7 +1869,7 @@ impl RunManager {
         // swept ends here, with a line, instead of staying open.
         self.settle(pane, run);
         if swept && !self.is_live(pane, run) {
-            let text = "run ended: local only stopped its last worker".to_owned();
+            let text = format!("run ended: {} stopped its last worker", by.run());
             self.send(pane, OrchestraEvent::Notice { text });
         }
     }

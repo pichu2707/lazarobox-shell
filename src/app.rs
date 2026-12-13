@@ -7,7 +7,7 @@ use std::{
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 
 use crate::core::{
-    ai::config::RepoPolicy,
+    ai::config::{LocalRule, RepoPolicy},
     ai::{
         Detection,
         agents::{AgentClock, AgentKey},
@@ -614,7 +614,11 @@ pub enum Effect {
     OrchLocalOnly {
         pane: PaneId,
         roster: crate::core::ai::orchestra::run::Roster,
-        policy: Box<(AiConfig, Option<Detection>)>,
+        /// The rule the workers are judged by, and the detection.
+        policy: Box<(LocalRule, Option<Detection>)>,
+        /// The project rule did it (a folder change), not the global switch:
+        /// the notices say so.
+        project: bool,
     },
     /// The user's answer to the tool call `call` of turn `turn` of chat `pane`
     /// (the approval overlay, or a check that failed on `y`). A call that
@@ -1257,6 +1261,9 @@ pub struct App {
     /// the chat's own folder is set (open, `/cd`, pick, resume), so another
     /// chat's probe or a preview never changes it.
     repo_policies: HashMap<PaneId, RepoPolicy>,
+    /// The rule each chat's run started with, kept while the chat's folder
+    /// moves: a run is never less local than it began (design D6).
+    run_rules: HashMap<PaneId, LocalRule>,
     /// The last token handed to a folder probe.
     folder_seq: u64,
     /// The chats whose open steps (memory, prompt, list) wait for the folder
@@ -1509,6 +1516,7 @@ impl App {
             main_repos: HashMap::new(),
             probed_policies: HashMap::new(),
             repo_policies: HashMap::new(),
+            run_rules: HashMap::new(),
             folder_seq: 0,
             hostname: None,
             dir_exists: |_| true,
@@ -10003,6 +10011,7 @@ mod app_tests {
 
     /// A project entry makes one chat local only (project-engine-policy).
     mod project_rule;
+    mod project_run;
     mod repo_policy;
 
     /// The Feedback row of the Settings tab (config-menu).

@@ -6,7 +6,7 @@ use crate::core::ai::config::{
     LocalOnlySource, LocalRule, ProjectEntry, RepoPolicy, local_rule, project_source,
 };
 use crate::core::ai::{
-    chat::engine::{Availability, refused_by_local_only},
+    chat::engine::{Availability, global_rule, refused_by_local_only},
     sanitize::clean,
 };
 
@@ -54,6 +54,46 @@ impl App {
             self.ai.local_only().then(|| self.ai.local_only_source()),
             project,
         )
+    }
+
+    /// The rule the run of chat `id` is judged by: its rule at start or the
+    /// chat's current one, whichever requires local. Without a run, the
+    /// chat's own rule.
+    pub(super) fn run_rule(&self, id: PaneId) -> LocalRule {
+        let now = self.chat_rule(id);
+        let live = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .is_some_and(|chat| chat.orch_run().is_some());
+        match self.run_rules.get(&id) {
+            Some(start) if live => now.or(start),
+            _ => now,
+        }
+    }
+
+    /// The chat's folder is about to change from a folder whose rule was
+    /// `before`: the run keeps the stricter rule, and a run that was not local
+    /// and now is hands its workers the roster of the new rule, so the ones on
+    /// a refused engine stop (design D6).
+    pub(super) fn tighten_run(&mut self, id: PaneId, before: &LocalRule) -> Option<Effect> {
+        let chat = self.panes.get(&id).and_then(PaneState::chat_state)?;
+        chat.orch_run()?;
+        let config = chat
+            .orch_overrides()
+            .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
+        let start = self.run_rules.get(&id).unwrap_or(before).clone();
+        let rule = self.chat_rule(id).or(&start);
+        self.run_rules.insert(id, rule.clone());
+        if start.required() || !rule.required() {
+            return None;
+        }
+        Some(Effect::OrchLocalOnly {
+            pane: id,
+            roster: self.roster(&config, &rule),
+            policy: Box::new((rule, self.engines.clone())),
+            project: true,
+        })
     }
 
     /// The chat's own folder was set: its rule takes what the latest probe of
@@ -121,7 +161,7 @@ impl App {
                 let config = chat
                     .orch_overrides()
                     .map_or_else(|| self.ai.clone(), |over| over.apply(&self.ai));
-                let roster = self.roster(&config, &self.chat_rule(id));
+                let roster = self.roster(&config, &self.run_rule(id));
                 match roster.get(Task::Orchestrate) {
                     _ if turn_refused => {
                         cancelled.push((id, engine.to_owned(), compaction.is_some()));
@@ -175,7 +215,8 @@ impl App {
             effects.push(Effect::OrchLocalOnly {
                 pane,
                 roster,
-                policy: Box::new((self.ai.clone(), self.engines.clone())),
+                policy: Box::new((global_rule(&self.ai), self.engines.clone())),
+                project: false,
             });
         }
         effects

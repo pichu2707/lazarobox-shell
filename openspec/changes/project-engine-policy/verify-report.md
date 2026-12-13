@@ -160,3 +160,145 @@ Head ae6a8fcc, PR #1044 now targets main (#1042 merged). `cargo fmt --check` and
 - S1 closed: tests for a bare `.lzr`, permission denied (skipped as root) and the real probe. Spec scenario for the worktree added.
 - Regressions: none found. Names the file in the refusal, once-per-folder-set line and global > entry > file order are unchanged.
 - Still open: W4 (README names no version), S2 closed, S3 (`O_NOFOLLOW`), S4 (status text), S5 (nested repos).
+
+---
+
+# Verify report: Project engine policy, slice P4 (tasks 4.1-4.4)
+
+Change: project-engine-policy (#658). Slice: P4, PR #1046 (feat/project-policy-p4, stacked on #1044), commit ae7e13ff. Mode: openspec, Strict TDD.
+
+## Verdict: PASS WITH WARNINGS (0 CRITICAL, 5 WARNING, 4 SUGGESTION)
+
+No path found where a run, worker, retry, relaunch or override choice reaches a cloud engine after the chat moved into a local project, or when it was started from one. The warnings are test gaps on the boundary and three accepted-by-spec leaks of the coordinator and resume.
+
+## Evidence
+
+- `cargo fmt --all -- --check`: clean. `cargo clippy --all-targets --locked -- -D warnings`: clean.
+- `cargo test --locked`: 14854 passed, 0 failed, 3 ignored. No `.snap.new`.
+- P4 tests ran: 6 in `project_run`, 2 resume tests in `chat_folder`, 1 in `runtime/orchestra/tests.rs`.
+- Tasks 4.1-4.4 are all `[x]`; code state matches.
+
+## Strict TDD compliance
+
+| Check | Result |
+|---|---|
+| TDD Cycle Evidence table in apply-progress | Present, all 4 tasks |
+| Tests exist for each row | Yes |
+| GREEN confirmed by a run now | Yes (14854 pass) |
+| Triangulation | 4.1: 6 cases; 4.2: worker line plus run-end line; 4.3: marked and unmarked |
+| RED at runtime | WARNING W1 (process): production code was written before a runtime RED. RED was proved afterwards by stubbing `tighten_run` to `None` and `run_rule` to the chat's rule (3 of 6 failed). Task 4.3 passed on arrival (coverage test, no behaviour change); acceptable and declared. |
+
+Mutation check by me (reverted with `git checkout src`, tree clean):
+
+| Mutation | Result |
+|---|---|
+| `LocalRule::or` returns `self` always | 2 tests fail (the move-out tests): bites |
+| `run_rule` replaced by `chat_rule` at the relaunch roster (src/app/orchestra.rs:1024), the override choice (src/app/orchestra.rs:999) and the sweep roster (src/app/local_only.rs:164) | 14854 pass: NOT covered (W2) |
+| `Some(_) => self.run_rule(id)` replaced by `chat_rule` in `turn_effect` (src/app/orchestra.rs:1447) | 14854 pass: NOT covered (W3) |
+
+## Spec compliance matrix
+
+| Requirement / scenario | Test | Result |
+|---|---|---|
+| Run keeps rule at start; stricter of start and current (`or`) | `a_run_started_in_a_marked_folder_stays_local_after_the_chat_moves_out`, `a_run_that_moved_into_a_marked_folder_and_out_stays_local` | COMPLIANT for `run_rule` itself; the consumers are partly untested (W2, W3) |
+| Move into a marked project mid-run | `moving_into_a_marked_project_hands_the_run_a_refusing_roster` (app effect) plus `a_worker_stopped_by_the_project_rule_says_the_project_is_local_only` (runtime) | COMPLIANT, but the two halves are tested separately; no test joins `OrchLocalOnly` to the manager (W4) |
+| Local workers go on; looser folder changes nothing | `moving_to_a_looser_or_equal_folder_changes_nothing_for_the_run`; sweep only judges by `refused_by_rule` | COMPLIANT |
+| Move out does not loosen (worker refused naming the entry) | roster `LocalOnly { by: acme }` asserted for `Task::Code`; the refusal text itself is P1 | COMPLIANT |
+| Resume from another pane | `a_conversation_stored_in_a_marked_folder_resumes_local_only` (+ unmarked twin) | COMPLIANT (stored rows count checked, nothing stored for the rule) |
+| Global texts unchanged | existing `local_only_on` tests pass; `StoppedBy::Global` gives `local only is on` and `local only`, identical to before | COMPLIANT |
+| README.md and README.es.md in sync, CHANGELOG | same place and content in both; CHANGELOG states the same behaviour plus the run-end line | COMPLIANT (see W5, S3) |
+
+## Adversarial review
+
+- **Same-boundary paths.** `chat_rule` remains only where the chat itself is judged (chat turn, compaction, coordinator turn, the new-run start). Every spawn, retry, relaunch, override choice and swept roster uses `run_rule` or the roster set by `stop_refused` (`live.run.set_roster`, plus `bar` for retries). No cloud path found.
+- **`LocalRule::or`** (src/core/ai/config/projects.rs): returns `self` if it requires local, else `other`. Never looser than either input. It keeps the current rule's source when both are local, so the notice may name the new source instead of the start one: cosmetic.
+- **`run_rules` staleness.** The entry is only read while the chat has a live run, and every coordinator turn, including a resume, rewrites it (src/app/orchestra.rs:1451). A stale entry can only be stricter or equal for a live run, so the failure direction is safe. It is never removed when a run ends (only with the pane): S1.
+- **4.2 workers really stopped.** `stop_refused` calls `cancel_in` for queued and running workers, queued first, so a promoted worker is not one about to be cancelled; a worker mid-turn is cancelled (test uses `Script::Hang`). Barred workers cannot retry. Notice text is exactly `worker N: stopped: this project is local only` (spec). The run-end line `run ended: the project's local only rule stopped its last worker` is not in the spec: S2.
+- **`OrchLocalOnly` now carries a `LocalRule`.** `refused_by_local_only(cfg, ..)` is `refused_by_rule(&global_rule(cfg), ..)`, so the global sweep is identical. The global sweep still judges by the global rule only, which is right: the project part already holds from the roster in place.
+- **Risk (a) resume escape.** When the stored folder cannot be used, the conversation stays under the pane's folder. The spec says "the rule of the folder it resumes in", so this is compliant, but the stored conversation of a local project may then go to a cloud engine from an unmarked pane (W5). Storing a mark is forbidden by the spec.
+- **Risk (b) lazy start rule.** For a run the app did not start, the first folder change uses the rule before the move as the start rule. Correct when the run was created in that chat folder; a run whose origin rule differs from the chat's earlier history is not recoverable without storing it. Accepted. A move that happens before any entry exists (a run adopted after the move) takes the later rule: low.
+- **Risk (c) coordinator follows the current rule only.** A run started in a local project, then the chat moved out, lets the next coordinator turn go to a cloud `orchestrate` engine, which then reads the worker results of the local project. The spec (line 30, "the chat's rule") and D6 (spawns, retries, relaunches) allow it, so it is not a violation, but the README sentence "moving out of a local project never loosens a run" is stronger than the behaviour (W5).
+- **Race.** Between `change_folder` and the runtime applying `OrchLocalOnly`, a spawn already in flight could start on a refused engine; the same window exists for the global switch. S4.
+
+## Issues
+
+### CRITICAL
+
+None.
+
+### WARNING
+
+- W1 (process): GREEN before a runtime RED; RED proved afterwards by stubbing. Tests do bite for `tighten_run` and `or`.
+- W2 (tests): the relaunch roster (src/app/orchestra.rs:1024), the override choice availability (src/app/orchestra.rs:999) and the sweep roster (src/app/local_only.rs:164) can regress to `chat_rule` with all 14854 tests green. These are the spec's "relaunch" and "run-scoped override" paths. Add an app test: run started in a marked folder, chat moved out, relaunch or override choice on a cloud engine is refused.
+- W3 (tests): the continuation branch `Some(_) => self.run_rule(id)` in `turn_effect` (src/app/orchestra.rs:1447) is untested; it decides the roster of the next coordinator send of a live run.
+- W4 (tests): no test joins `Effect::OrchLocalOnly` (project = true) to `RunManager::stop_refused` through `Chats::local_only_on` (src/runtime/chat.rs:1476); the `project` flag to `StoppedBy` mapping is untested end to end.
+- W5 (docs and spec gap): README.md and README.es.md and the CHANGELOG say moving out never loosens a run and that a resumed conversation "is local only too". Both have exceptions: the coordinator turn follows the current rule only (risk c), and a stored folder that cannot be used leaves the pane's rule (risk a). Say so in the README, or decide in the spec that the coordinator turn of a run also takes `run_rule`.
+
+### SUGGESTION
+
+- S1: drop the pane's `run_rules` entry when its run ends, to remove the stale state.
+- S2: add the run-end line text for the project cause to the spec (it exists in code, CHANGELOG and tests only).
+- S3: the README does not mention the `run ended: ...` line that the CHANGELOG does.
+- S4: note the in-flight spawn window in the design, as for the global switch.
+
+## Next
+
+`sdd-apply` for W2, W3, W4 (tests only) and the W5 wording, then `sdd-archive` once P5 and P6 land. No CRITICAL: P4 may merge after W2-W5 are accepted or fixed.
+
+# Delta verify: P4 follow-up (commit 16b9df74, PR #1046)
+
+Scope: `git diff e0d04697..16b9df74` as rebased (commit 16b9df74 on top of 3ce2bee2). Mode: openspec, Strict TDD.
+
+## Verdict: PASS WITH WARNINGS (0 CRITICAL, 2 WARNING, 3 SUGGESTION)
+
+W2, W3, W4, S1, S2 and W5 of the first P4 verify are closed. The owner-intent change (coordinator turns of a live run use `run_rule`) holds: no path found where a coordinator turn of a live run reaches a cloud engine after a move out of a local project, except the side runs listed in W6.
+
+## Evidence
+
+- `cargo fmt --all -- --check`: clean. `cargo clippy --all-targets --locked -- -D warnings`: clean.
+- `cargo test --locked` (CARGO_INCREMENTAL=0): lib 14861 passed, 0 failed, 3 ignored; all other targets pass. Tree clean afterwards, `target` removed.
+- Mutations (one at a time, `git checkout src` after each, full lib run):
+
+| Mutation | Result |
+|---|---|
+| `run_rule` to `chat_rule`, override choice (src/app/orchestra.rs:1000) | 1 fails: `an_override_to_a_cloud_engine_is_refused_after_the_chat_left_the_project` |
+| same, relaunch roster (src/app/orchestra.rs:1025) | 1 fails: `a_relaunch_after_the_chat_left_the_project_keeps_cloud_roles_refused` |
+| same, `turn_availability` (src/app/orchestra.rs:1381) | 1 fails: `a_cloud_coordinator_turn_of_a_run_is_refused_after_the_chat_left_the_project` |
+| same, continuation branch of `turn_effect` (src/app/orchestra.rs:1448) | 1 fails: `a_continuation_after_the_chat_left_the_project_keeps_cloud_roles_refused` |
+| same, sweep roster in `stop_cloud_work` (src/app/local_only.rs:164) | 14861 pass: equivalent mutant (see below) |
+| `run_rules.remove` on `Ended` deleted (src/app/orchestra.rs:587) | 1 fails: `the_start_rule_goes_when_the_run_ends` |
+| `StoppedBy` mapping forced to Global in `RunManager::apply_policy` | 1 fails: `the_project_policy_of_the_app_stops_a_cloud_worker_with_the_exact_notice` |
+| new `chat_submit` branch: `orch_run().is_some()` replaced by `false` | 1 fails: the coordinator refusal test |
+| new `chat_submit` branch: `orch_run().is_some()` replaced by `true` | 14861 pass: NOT covered (W7) |
+
+## Findings per item
+
+- **W2 closed.** Override and relaunch each have a test that bites. The sweep claim is CONFIRMED: `stop_cloud_work` has one caller (src/app.rs:2913, only when the global switch turned on). Then `chat_rule` already requires local with the global source first (`local_rule` puts global first, src/core/ai/config/projects.rs:96-100), and `LocalRule::or` returns `self` when it requires local (projects.rs:89-91). So `run_rule == chat_rule` there: same roster, same `by`. Equivalent mutant.
+- **W3 closed.** The continuation test bites on src/app/orchestra.rs:1448.
+- **W4 closed.** `RunManager::apply_policy` (src/runtime/orchestra.rs:1797) is the glue `Chats::local_only_on` now calls (src/runtime/chat.rs:1486). The test calls it with the project rule and asserts the exact notice `worker 1: stopped: this project is local only` and `WorkerStatus::Cancelled`. Caveat: it calls `apply_policy` directly, not the `Effect::OrchLocalOnly` to `Chats` hop; that hop is now a one-line delegation, accepted.
+- **Item 4 (owner intent).**
+  - Can a coordinator turn of a live run reach a cloud engine after a move out? No. `turn_availability` uses `run_rule` (live run: stricter of start and now). Queue drains, resume, typed runs and the GitHub path all go through `turn_availability` (src/app/chat.rs:868/1003, run_resume.rs:180/298, typed_run.rs:229, github.rs:207). The start rule is written at every coordinator send (src/app/orchestra.rs:1452), so it cannot be stale-loose.
+  - Refusal visible? Yes: the transcript gets the project text `claude: cloud engine, not used in this project (local only by ai.projects root /w/acme): pick a local engine in the menu (Ctrl+Space m)`, asserted exactly.
+  - Composer text kept? Yes, `assert_eq!(composer(&a), "next")`; the branch returns before `send_text`, which is what clears it.
+  - Bypass? Only the side runs in W6. No run: `run_rule` falls back to `chat_rule` (`a_cloud_coordinator_turn_without_a_run_follows_the_chat_rule`).
+  - New line only in that case? By reading, yes: it needs `orch_run().is_some()` and `Availability::LocalOnly`; `push_system_once` avoids repeats. But the `orch_run` guard is not pinned by a test (W7). It also fires for a live run refused by the global switch (global text), which is consistent.
+- **S1 closed** (removal on `Ended`, test bites). `drop_folder_state` already removed it with the pane.
+- **S2 closed.** Spec requirement text now has the worker line, the run-end line and the coordinator rule, plus the scenario `Coordinator turn after moving out`. design.md D6 has a "Coordinator turns" bullet.
+- **W5 closed.** README.md and README.es.md carry the same two additions in the same place: the coordinator-turn sentence and the resume exception (a stored folder that cannot be used leaves the pane's folder rule; matches src/app/folder.rs:455-470). The Spanish uses neutral forms ("se rechaza", "se olvida"), no voseo. CHANGELOG states the same two points accurately. Residual: S3 of the first verify (README does not mention the `run ended: ...` line) is still open.
+
+## New findings
+
+### WARNING
+
+- W6 (bypass, side runs): compaction, digest and the summary draft of a live run use `chat_rule`, not `run_rule` (`side_availability`, src/app/compact.rs:53; `chat_availability`, src/app/summary.rs:43). After a move out of a local project, with a live run, the conversation (which holds worker results the coordinator received) can go to a cloud `summarize` or `chat` engine. The spec text only names coordinator turns, so this is a gap in the intent, not a spec violation. Decide: use `run_rule` there too, or document it.
+- W7 (tests): the guard `chat.orch_run().is_some()` on the new transcript line (src/app/chat.rs:659) is not covered: replacing it with `true` keeps 14861 tests green. Without a live run the line would also appear for any LocalOnly refusal, where the hint on screen is meant to be the only signal. Add a test: a chat with no run and a refused engine pushes no system line.
+
+### SUGGESTION
+
+- S5: `LocalRule::or` keeps the current rule's source when both are local, so the notice may name the new source rather than the start one (cosmetic, carried over).
+- S6: README does not mention the `run ended: the project's local only rule stopped its last worker` line (S3 of the first verify, still open).
+- S7: the W4 test enters at `RunManager::apply_policy`; a test through `Chats::local_only_on` would join the last hop.
+
+## Next
+
+`sdd-apply` for W7 (one test) and a decision on W6; neither blocks the merge by the spec text. Then `sdd-archive` once P5 and P6 land.
