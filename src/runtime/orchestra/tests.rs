@@ -3154,7 +3154,8 @@ async fn a_code_worker_is_offered_the_write_tools_and_no_more() {
             "git_add",
             "git_commit",
             "git_branch_delete",
-            "git_fetch"
+            "git_fetch",
+            "git_pull"
         ]
     );
     assert!(!names.iter().any(|name| name == "run_in_pane"));

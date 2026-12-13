@@ -429,6 +429,58 @@ pub fn remote_branch_argv(dir: &GitDir, branch: &str) -> Result<Vec<String>, Ref
     Ok(join(base(dir), &["rev-parse", "--verify", "--quiet", &tip]))
 }
 
+/// The commit HEAD points at; exit 1 when there is none.
+pub fn head_commit_argv(dir: &GitDir) -> Vec<String> {
+    join(
+        base(dir),
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+}
+
+/// Every change a pull would trip over: tracked changes (staged or not) and
+/// untracked files, one NUL-ended record each. No renames, so a record is one
+/// path; ignored files are not listed.
+pub fn dirty_argv(dir: &GitDir) -> Vec<String> {
+    let words = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=normal",
+    ];
+    join(base(dir), &words)
+}
+
+/// Whether `ancestor` is reachable from `of` (exit 0), or not (exit 1).
+pub fn is_ancestor_argv(dir: &GitDir, ancestor: &str, of: &str) -> Result<Vec<String>, Refusal> {
+    for rev in [ancestor, of] {
+        if rev != "HEAD" {
+            check_sha(rev)?;
+        }
+    }
+    let words = [
+        "merge-base",
+        "--is-ancestor",
+        "--end-of-options",
+        ancestor,
+        of,
+    ];
+    Ok(join(base(dir), &words))
+}
+
+/// How many records of a `dirty_argv` output are tracked changes and how many
+/// are untracked files.
+pub fn count_dirty(raw: &str) -> (usize, usize) {
+    let records = raw.split('\0').filter(|r| !r.is_empty());
+    records.fold((0, 0), |(tracked, untracked), r| {
+        if r.starts_with("?? ") {
+            (tracked, untracked + 1)
+        } else {
+            (tracked + 1, untracked)
+        }
+    })
+}
+
 /// The jailed fast-forward to the fetched commit.
 pub fn merge_argv(dir: &GitDir, sha: &str) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
@@ -744,6 +796,21 @@ mod tests {
         let refspec = format!("{SHA}:refs/heads/feat/x");
         let argv = push_argv(&s, SHA, &branch("feat/x")).unwrap();
         assert_eq!(argv.last(), Some(&refspec));
+    }
+
+    #[test]
+    fn pull_argvs_are_read_only_and_refuse_loose_revisions() {
+        let head = head_commit_argv(&gd());
+        assert!(head.ends_with(&["HEAD^{commit}".to_owned()]), "{head:?}");
+        let dirty = dirty_argv(&gd());
+        assert!(dirty.contains(&"--no-renames".to_owned()), "{dirty:?}");
+        assert!(dirty.contains(&"-z".to_owned()), "{dirty:?}");
+        let anc = is_ancestor_argv(&gd(), "HEAD", SHA).unwrap();
+        assert!(pos(&anc, "--end-of-options") < pos(&anc, SHA), "{anc:?}");
+        assert_eq!(is_ancestor_argv(&gd(), "--all", SHA), Err(Refusal::Sha));
+        assert_eq!(is_ancestor_argv(&gd(), "HEAD", "-x"), Err(Refusal::Sha));
+        assert_eq!(count_dirty(""), (0, 0));
+        assert_eq!(count_dirty(" M a.txt\0?? b\0A  c\0"), (2, 1));
     }
 
     #[test]

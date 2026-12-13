@@ -2103,6 +2103,28 @@ fn store_has_no_alternates_and_refuses_one() {
     assert!(!path.join(alt).exists());
 }
 
+// S2c verify: a crash between making the folder and writing `used` left a
+// folder that no count, eviction or sweep ever saw (3.25 ignores a folder with
+// no `used`). The failure is made here by a file where the folder `objects`
+// must go: `open` stops after the lock, as a crash would.
+#[test]
+fn a_store_that_failed_to_open_still_has_used_so_it_is_swept() {
+    let fx = fx();
+    let parent = fx.ctx().store_parent.clone();
+    let s = fx.store();
+    let path = s.path().to_path_buf();
+    drop(s);
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(path.join("objects"), "not a folder").unwrap();
+    assert!(open_waiting(&fx, &parent, &fx.url()).is_err());
+    assert!(
+        path.join("used").is_file(),
+        "a folder `open` made must carry `used` before anything else can fail"
+    );
+}
+
 #[test]
 fn store_config_rewritten_each_op() {
     let fx = fx();

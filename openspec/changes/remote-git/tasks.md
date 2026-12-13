@@ -197,9 +197,9 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 ## S3: Pull (PR 4)
 
-- [ ] 4.1 RED `host/git_remote.rs`: `pull_ff_two_commits_no_merge_commit`, `dirty_tracked_refused_before_ask`, `untracked_refused_before_ask`, `non_ff_refused_ref_kept_notice`, `merge_sha_is_fetched_not_reread`, `head_moved_after_ask_refused`, `lock_held_waits_or_refuses`, `canaries_none_on_pull_post_merge_jailed_only`.
-- [ ] 4.2 GREEN: `plan_pull`, `pull` (status clean, `merge-base --is-ancestor`, `merge --ff-only`), notices.
-- [ ] 4.3 Docs: pull rules in both READMEs, CHANGELOG.
+- [x] 4.1 RED `host/git_remote.rs`: `pull_ff_two_commits_no_merge_commit`, `dirty_tracked_refused_before_ask`, `untracked_refused_before_ask`, `non_ff_refused_ref_kept_notice`, `merge_sha_is_fetched_not_reread`, `head_moved_after_ask_refused`, `lock_held_waits_or_refuses`, `canaries_none_on_pull_post_merge_jailed_only`.
+- [x] 4.2 GREEN: `plan_pull`, `pull` (status clean, `merge-base --is-ancestor`, `merge --ff-only`), notices.
+- [x] 4.3 Docs: pull rules in both READMEs, CHANGELOG.
 
 ## S4: Push (PR 5)
 

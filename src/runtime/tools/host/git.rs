@@ -29,7 +29,7 @@ use crate::{
         toolchain::{SYSTEM_RX, env::scrub},
         tools::{
             Call, ToolError,
-            git::{self as pure, GitError},
+            git::{self as pure, GitError, remote::RemoteOp},
             label,
             mcp::refusal_text,
             paths::REFUSED,
@@ -194,7 +194,12 @@ pub(super) async fn plan(
     }
     ready(host, scope).await?;
     match call {
-        Call::GitFetch => super::git_remote::plan_fetch(host, scope).await.map(Some),
+        Call::GitFetch => super::git_remote::plan_remote(host, scope, RemoteOp::Fetch)
+            .await
+            .map(Some),
+        Call::GitPull => super::git_remote::plan_remote(host, scope, RemoteOp::Pull)
+            .await
+            .map(Some),
         Call::GitAdd { paths } => plan_add(host, scope, paths).await.map(Some),
         Call::GitCommit { message } => (plan_commit(host, scope, message).await)
             .map(Some)
@@ -304,8 +309,10 @@ pub(super) async fn run(
     reviewed: Option<ApprovalAsk>,
 ) -> (Outcome, ToolStatus, String) {
     // The network verbs take their own locks, in their own order (#973).
-    if matches!(call, Call::GitFetch) {
-        return super::git_remote::fetch(host, scope, reviewed).await;
+    match call {
+        Call::GitFetch => return super::git_remote::fetch(host, scope, reviewed).await,
+        Call::GitPull => return super::git_remote::pull(host, scope, reviewed).await,
+        _ => {}
     }
     let fail = |why: &str| ended(ToolStatus::Error, why.to_owned(), why);
     // Without a nonce the output cannot be wrapped, so nothing may start.

@@ -578,6 +578,7 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         | Call::GitBranchDelete { .. }
         // The host reads origin and builds the remote ask itself (#973).
         | Call::GitFetch
+        | Call::GitPull
         | Call::Github(_)
         // The app saves it on its own: no prompt, only the screening.
         | Call::MemoryNote(_)

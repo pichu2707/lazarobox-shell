@@ -147,6 +147,11 @@ impl NetStore {
         }
         let dir = parent.join(name);
         let (guard, created) = lock_dir(&dir, |_| {})?;
+        // `used` is what marks a folder as ours (`named_stores`), so it is the
+        // first thing written under the lock: a failure or a crash after this
+        // leaves a store that is counted, evicted and swept. The one window
+        // left is between the make and the lock, an empty folder at most.
+        replace(&dir, Path::new("used"), "")?;
         match fs::symlink_metadata(dir.join("objects/info/alternates")) {
             Ok(_) => {
                 fs::remove_dir_all(&dir)?;
@@ -162,8 +167,7 @@ impl NetStore {
                 .create(dir.join(rel))?;
         }
         sweep_incoming(&dir.join("incoming"));
-        // `used` first: it marks the folder as ours, so a crash in between
-        // leaves nothing that is neither counted nor swept.
+        // `used` is written again last, so its time is this operation's.
         let mut files = vec![(PathBuf::from("used"), String::new())];
         files.extend(store_files(url, push_url, sha256));
         for (rel, body) in files {
