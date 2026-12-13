@@ -461,8 +461,31 @@ pub fn store_outgoing_argv(
     branch: &str,
     remote: Option<&str>,
 ) -> Result<Vec<String>, Refusal> {
+    store_outgoing(store, sha, branch, remote, false)
+}
+
+/// How many commits [`store_outgoing_argv`] lists: asked first, so a push too
+/// big to list is refused with its own notice.
+pub fn store_outgoing_count_argv(
+    store: &SafePath,
+    sha: &str,
+    branch: &str,
+    remote: Option<&str>,
+) -> Result<Vec<String>, Refusal> {
+    store_outgoing(store, sha, branch, remote, true)
+}
+
+fn store_outgoing(
+    store: &SafePath,
+    sha: &str,
+    branch: &str,
+    remote: Option<&str>,
+    count: bool,
+) -> Result<Vec<String>, Refusal> {
     check_sha(sha)?;
-    let mut words = vec!["rev-list".to_owned(), sha.to_owned(), "--not".to_owned()];
+    let mut words = vec!["rev-list".to_owned()];
+    words.extend(count.then(|| "--count".to_owned()));
+    words.extend([sha.to_owned(), "--not".to_owned()]);
     match remote {
         Some(tip) => {
             check_sha(tip)?;
@@ -1640,6 +1663,16 @@ mod tests {
         }
         assert_eq!(remote_head("--all\tHEAD\n"), None);
         assert_eq!(remote_head(&format!("{SHA};x\tHEAD\n")), None);
+    }
+
+    #[test]
+    fn store_outgoing_count_only_adds_count() {
+        let store = SafePath::new(Path::new("/s/abc")).unwrap();
+        let list = store_outgoing_argv(&store, SHA, "x", Some(SHA2)).unwrap();
+        let count = store_outgoing_count_argv(&store, SHA, "x", Some(SHA2)).unwrap();
+        let mut with = list.clone();
+        with.insert(list.len() - 4, "--count".to_owned());
+        assert_eq!(count, with);
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
+use crate::core::ai::tools::git::parse_count;
 use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
@@ -30,7 +31,7 @@ use crate::core::ai::tools::git::remote::{
     closure_argv, export_argv, export_input, fetch_argv, fetched_sha_argv, get_url_argv,
     heads_probe_argv, import_argv, index_pack_argv, ls_remote_argv, origins_argv, parse_tips,
     proxy_argv, push_argv, remote_default, remote_head, remote_proxy_argv, remote_tip, repack_argv,
-    rev_parse_commit_argv, set_tip_argv, store_outgoing_argv, tips_argv,
+    rev_parse_commit_argv, set_tip_argv, store_outgoing_argv, store_outgoing_count_argv, tips_argv,
 };
 use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
@@ -1254,6 +1255,22 @@ async fn ensure_ref(
     output(&fetch(ctx, read, store, vetted, branch).await?)?;
     let got = output(&fetched_sha(ctx, read, store, vetted).await?)?;
     set_tip(ctx, read, store, vetted, branch, got.trim()).await
+}
+
+/// How many commits [`outgoing_in_store`] would list.
+pub async fn outgoing_count_in_store(
+    ctx: &NetCtx,
+    read: Read<'_>,
+    store: &NetStore,
+    branch: &str,
+    sha: &str,
+    remote: Option<&str>,
+) -> Result<usize, NetFault> {
+    let argv =
+        store_outgoing_count_argv(store.safe(), sha, branch, remote).map_err(NetFault::Path)?;
+    let done = net_run(ctx, read, store, argv).await?;
+    let count = parse_count(&output(&done)?);
+    count.ok_or(NetFault::Failed(NetFailure::ExportBroken))
 }
 
 /// The commits of `sha` the remote lacks, listed in the store (never in the

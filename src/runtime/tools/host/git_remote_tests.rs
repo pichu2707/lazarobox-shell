@@ -1341,13 +1341,41 @@ async fn a_merge_that_swaps_a_commit_for_another_is_refused() {
     );
     assert!(out.text.contains("nothing was sent"), "{out:?}");
     assert_eq!(remote_refs(&r), before, "nothing reached the remote");
+    let log = std::fs::read_to_string(&r.log).unwrap_or_default();
+    assert!(!log.contains("git-receive-pack"), "{log}");
 }
 
-// #1057: a new branch whose base has a local `origin/<base>` the store has no
-// tip for cannot be checked by `git_fetch` of the new branch: the refusal says
-// to check out the base branch, fetch there and come back.
+// #1057: more outgoing commits than the limit cannot be verified: the push is
+// refused before the question, with a notice that names the limit, never the
+// generic failure.
 #[tokio::test]
-async fn a_new_branch_with_an_unknown_base_says_to_fetch_the_base() {
+async fn a_push_over_the_outgoing_limit_is_refused_before_the_question() {
+    let Some(mut r) = remote() else { return };
+    r.feature("feat/big");
+    for n in 0..4 {
+        r.commit(&format!("more {n}"));
+    }
+    let all = out_of(&r.w.proj, &["rev-list", "--count", "HEAD"]);
+    Arc::get_mut(&mut r.w.host).unwrap().exec.net.outgoing_limit = 3;
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert!(out.is_error, "{out:?}");
+    assert!(
+        out.text.contains(&format!(
+            "too many outgoing commits to verify ({all}, at most 3)"
+        )),
+        "{out:?}"
+    );
+    assert!(out.text.contains("smaller steps"), "{out:?}");
+    assert!(asks.asked().is_empty(), "no question: {:?}", asks.asked());
+    assert_eq!(r.remote_ref("refs/heads/feat/big"), "");
+    assert!(!r.reached_the_remote(), "nothing reached the remote");
+}
+
+// #1057: a local `origin/<base>` that is ahead of the remote: the real set
+// holds commits the question did not show, and the notice says what to do.
+#[tokio::test]
+async fn a_new_branch_above_a_local_origin_ref_the_remote_lacks_is_refused() {
     let Some(r) = remote() else { return };
     r.commit("second");
     let main = format!("refs/remotes/origin/{}", r.branch);
@@ -1362,6 +1390,34 @@ async fn a_new_branch_with_an_unknown_base_says_to_fetch_the_base() {
     assert!(out.text.contains("check out the base branch"), "{out:?}");
     assert!(out.text.contains("nothing was sent"), "{out:?}");
     assert_eq!(r.remote_ref("refs/heads/feat/nobase"), "");
+}
+
+// #1057: the base of a new branch is a non-default branch the remote has and
+// the store lacks (only the default tip is fetched): the real set holds the
+// base's commits, and the notice says to fetch the base branch.
+#[tokio::test]
+async fn a_new_branch_on_a_non_default_base_the_store_lacks_says_to_fetch_it() {
+    let Some(r) = remote() else { return };
+    sh(&r.other, &["checkout", "-q", "-b", "feat/base"]);
+    let base = r.advance_on("feat/base", "base work");
+    sh(
+        &r.w.proj,
+        &["fetch", "-q", r.bare.to_str().unwrap(), "feat/base"],
+    );
+    sh(
+        &r.w.proj,
+        &["update-ref", "refs/remotes/origin/feat/base", &base],
+    );
+    sh(&r.w.proj, &["checkout", "-q", "-b", "feat/child", &base]);
+    r.commit("child");
+    let asks = yes();
+    let out = r.push(&asks).await;
+    let ask = asked_remote(&asks);
+    assert_eq!(ask.commits.len() + ask.more, 1, "the question: {ask:?}");
+    assert!(out.is_error, "{out:?}");
+    assert!(out.text.contains("check out the base branch"), "{out:?}");
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert_eq!(r.remote_ref("refs/heads/feat/child"), "");
 }
 
 // #1057: the fetch of the remote's default tip for a new branch times out:
