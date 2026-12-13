@@ -299,15 +299,21 @@ pub fn remote_default(listing: &str) -> Option<String> {
     })
 }
 
-/// What a push would send, counted against the local `origin/<branch>` (or
-/// the whole history of `sha` when there is none): the revision range.
-fn outgoing_range(branch: &str, sha: &str, have: bool) -> Result<String, Refusal> {
+/// What a push would send, counted against the local `origin/<branch>` or,
+/// when there is none (a branch new on the remote), against every local
+/// `refs/remotes/origin/*` ref; with none of those either, all of `sha`'s
+/// history. The revision words, one argv entry each.
+fn outgoing_range(branch: &str, sha: &str, have: bool) -> Result<Vec<String>, Refusal> {
     check_name(branch)?;
     check_sha(sha)?;
     Ok(if have {
-        format!("refs/remotes/origin/{branch}..{sha}")
+        vec![format!("refs/remotes/origin/{branch}..{sha}")]
     } else {
-        sha.to_owned()
+        vec![
+            sha.to_owned(),
+            "--not".to_owned(),
+            "--remotes=origin".to_owned(),
+        ]
     })
 }
 
@@ -321,14 +327,9 @@ pub fn outgoing_log_argv(
 ) -> Result<Vec<String>, Refusal> {
     let range = outgoing_range(branch, sha, have)?;
     let limit = format!("--max-count={max}");
-    let words = [
-        "log",
-        "--no-show-signature",
-        "--format=%s%x00",
-        &limit,
-        &range,
-        "--",
-    ];
+    let mut words = vec!["log", "--no-show-signature", "--format=%s%x00", &limit];
+    words.extend(range.iter().map(String::as_str));
+    words.push("--");
     Ok(join(base(dir), &words))
 }
 
@@ -340,7 +341,10 @@ pub fn outgoing_count_argv(
     have: bool,
 ) -> Result<Vec<String>, Refusal> {
     let range = outgoing_range(branch, sha, have)?;
-    Ok(join(base(dir), &["rev-list", "--count", &range, "--"]))
+    let mut words = vec!["rev-list", "--count"];
+    words.extend(range.iter().map(String::as_str));
+    words.push("--");
+    Ok(join(base(dir), &words))
 }
 
 /// The tips the store holds (one object name per line).
@@ -902,11 +906,12 @@ mod tests {
             "{log:?}"
         );
         assert_eq!(log.last().map(String::as_str), Some("--"));
+        // No local `origin/<b>`: the commit minus every `origin/*` ref, each
+        // one argv word, no user text as an option.
         let all = outgoing_count_argv(&gd(), "feat/x", SHA, false).unwrap();
-        assert!(
-            all.contains(&SHA.to_owned()) && !all.iter().any(|w| w.contains("..")),
-            "{all:?}"
-        );
+        let tail: Vec<&str> = all.iter().rev().take(4).rev().map(String::as_str).collect();
+        assert_eq!(tail, [SHA, "--not", "--remotes=origin", "--"], "{all:?}");
+        assert!(!all.iter().any(|w| w.contains("..")), "{all:?}");
         assert_eq!(
             outgoing_log_argv(&gd(), "-f", SHA, true, 10),
             Err(Refusal::Branch)

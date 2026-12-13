@@ -94,7 +94,7 @@ impl RemoteAsk {
         };
         let against = match self.old {
             Some(_) => format!("counted against the local origin/{branch}"),
-            None => format!("origin/{branch} is not known locally, so the whole history counts"),
+            None => "counted against the local origin refs".to_owned(),
         };
         format!(
             "push {sha} to {}: origin/{branch} ({count}; {against}; your credentials are used; nothing is forced)",
@@ -176,6 +176,44 @@ mod tests {
         assert!(RemoteAsk::new(RemoteOp::Fetch, &url, "main").is_some());
     }
 
+    // #1058: a URL or branch with an invisible character is not asked.
+    #[test]
+    fn a_branch_with_an_invisible_character_is_not_asked() {
+        let url = check_url("https://example.com/o/r.git").unwrap();
+        for c in [
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{e0100}',
+            '\u{180e}',
+            '\u{034f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{3164}',
+            '\u{ffa0}',
+            '\u{fff9}',
+            '\u{fffb}',
+            '\u{2800}',
+        ] {
+            let branch = format!("fe{c}at");
+            assert!(
+                RemoteAsk::new(RemoteOp::Fetch, &url, &branch).is_none(),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+    }
+
+    #[test]
+    fn a_url_with_an_invisible_character_is_not_asked() {
+        for c in ['\u{fe0f}', '\u{e0100}', '\u{3164}', '\u{2800}', '\u{034f}'] {
+            let raw = format!("https://exa{c}mple.com/o/r.git");
+            // The URL check may already refuse it: then nothing reaches the ask.
+            if let Ok(url) = check_url(&raw) {
+                assert!(RemoteAsk::new(RemoteOp::Fetch, &url, "main").is_none());
+            }
+        }
+    }
+
     // The facts the host found are part of what `y` approves.
     #[test]
     fn the_hosts_notes_are_part_of_the_question_after_the_url_flag() {
@@ -220,7 +258,7 @@ mod tests {
         a.more = 0;
         let fresh = a.target();
         assert!(
-            fresh.contains("(1 commit; origin/feat/x is not known locally"),
+            fresh.contains("(1 commit; counted against the local origin refs;"),
             "{fresh}"
         );
     }
