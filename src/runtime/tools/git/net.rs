@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::{Ctx, Dirs, Fault, Ran, Repo, jailed, jailed_with};
+use crate::core::ai::tools::git::remote::dbus::{DbusFault, dbus_paths};
 use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
@@ -158,6 +159,8 @@ pub enum NetFault {
     /// Why, and the path or value that was refused.
     Origin(OriginError, PathBuf),
     Env(String),
+    /// The session bus address cannot be judged (#1063).
+    Dbus(DbusFault),
     /// A config file, socket or known-hosts file in a place a worker can write
     /// (and nothing else: the other causes have their own variants).
     Config(PathBuf),
@@ -229,6 +232,7 @@ impl NetFault {
             Self::Origin(why, path) => return origin_notice(*why, path),
             Self::ManyUrls => "origin does not resolve to exactly one URL: remote git refuses it",
             Self::Env(name) => return env_notice(name),
+            Self::Dbus(why) => return dbus_notice(why),
             Self::Config(path) => {
                 return format!(
                     "{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it",
@@ -304,8 +308,44 @@ fn env_notice(name: &str) -> String {
         "fsize" => "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
         "data_limit" => "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
         "store_max" => "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it".to_owned(),
-        "dbus_abstract" => "DBUS_SESSION_BUS_ADDRESS names an abstract socket, which cannot be judged like a path: remote git refuses it; use a `unix:path=` address or unset it".to_owned(),
         other => format!("{other} leads into a place a worker can write: set it to a private absolute path"),
+    }
+}
+
+/// Why the session bus address was refused and the fix.
+fn dbus_notice(why: &DbusFault) -> String {
+    const FIX: &str = "use a `unix:path=` address or unset it";
+    match why {
+        DbusFault::Empty => format!(
+            "DBUS_SESSION_BUS_ADDRESS is empty or has an empty alternative: remote git refuses it; {FIX}"
+        ),
+        DbusFault::Malformed(part) => format!(
+            "DBUS_SESSION_BUS_ADDRESS has a part that is not `transport:key=value` ({}): remote git refuses it; {FIX}",
+            shown(part)
+        ),
+        DbusFault::Escape(value) => format!(
+            "DBUS_SESSION_BUS_ADDRESS has a value with bad escaping ({}): remote git refuses it; {FIX}",
+            shown(value)
+        ),
+        DbusFault::Transport(name) => format!(
+            "DBUS_SESSION_BUS_ADDRESS uses the transport {}, which may run a program or find its socket elsewhere and cannot be judged: remote git refuses it; {FIX}",
+            shown(name)
+        ),
+        DbusFault::Key(transport, key) => format!(
+            "DBUS_SESSION_BUS_ADDRESS has the key {} for {}, which cannot be judged: remote git refuses it; {FIX}",
+            shown(key),
+            shown(transport)
+        ),
+        DbusFault::Abstract => format!(
+            "DBUS_SESSION_BUS_ADDRESS names an abstract socket, which cannot be judged like a path: remote git refuses it; {FIX}"
+        ),
+        DbusFault::Runtime => format!(
+            "DBUS_SESSION_BUS_ADDRESS says runtime=yes but XDG_RUNTIME_DIR is not an absolute path: remote git refuses it; set XDG_RUNTIME_DIR or {FIX}"
+        ),
+        DbusFault::Relative(path) => format!(
+            "DBUS_SESSION_BUS_ADDRESS names a path that is not absolute ({}): remote git refuses it; {FIX}",
+            shown(path)
+        ),
     }
 }
 
@@ -485,40 +525,37 @@ async fn exec(
 }
 
 /// The names that hold a file, a folder or a socket: none may lead into a
-/// place a worker can write. The bus address holds the path after `path=`; an
-/// abstract address has no path to judge, so it is refused (#973, 3.15).
+/// place a worker can write. The bus address is parsed whole (every
+/// alternative, every path-like key, decoded; #1063): what cannot be judged is
+/// refused, an abstract socket included (#973, 3.15).
 fn vet_env_paths(env: &[(OsString, OsString)], writable: &[PathBuf]) -> Result<(), NetFault> {
-    const NAMES: [&str; 7] = [
+    const NAMES: [&str; 6] = [
         "HOME",
         "XDG_CONFIG_HOME",
         "XDG_RUNTIME_DIR",
         "SSH_AUTH_SOCK",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
-        "DBUS_SESSION_BUS_ADDRESS",
     ];
+    let vet = |name: &str, path: &str| {
+        if path.starts_with('/') && vet_files(&[PathBuf::from(path)], writable).is_err() {
+            return Err(NetFault::Env(name.to_owned()));
+        }
+        Ok(())
+    };
+    let runtime = env
+        .iter()
+        .find(|(n, _)| n == "XDG_RUNTIME_DIR")
+        .map(|(_, v)| v.to_string_lossy().into_owned());
     for (name, value) in env {
         let name = name.to_string_lossy();
         let text = value.to_string_lossy();
-        let path = if name == "DBUS_SESSION_BUS_ADDRESS" {
-            if text.contains("abstract=") {
-                return Err(NetFault::Env("dbus_abstract".to_owned()));
+        if name == "DBUS_SESSION_BUS_ADDRESS" {
+            for path in dbus_paths(&text, runtime.as_deref()).map_err(NetFault::Dbus)? {
+                vet(&name, &path)?;
             }
-            text.split(';').find_map(|a| {
-                a.split(',').find_map(|p| {
-                    p.strip_prefix("unix:path=")
-                        .or_else(|| p.strip_prefix("path="))
-                })
-            })
-        } else {
-            Some(text.as_ref())
-        };
-        if let (true, Some(path)) = (
-            NAMES.contains(&name.as_ref()),
-            path.filter(|p| p.starts_with('/')),
-        ) && vet_files(&[PathBuf::from(path)], writable).is_err()
-        {
-            return Err(NetFault::Env(name.into_owned()));
+        } else if NAMES.contains(&name.as_ref()) {
+            vet(&name, &text)?;
         }
     }
     Ok(())

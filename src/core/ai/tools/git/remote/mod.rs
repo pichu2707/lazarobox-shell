@@ -12,6 +12,7 @@ use url::RemoteUrl;
 
 #[cfg(test)]
 pub(crate) mod assume;
+pub mod dbus;
 pub mod env;
 pub mod notice;
 pub mod resolve;

@@ -26,6 +26,8 @@ baseline.
 
 ### Fixed
 
+- **Remote git judges every D-Bus address it could use (#1063).** The check of `DBUS_SESSION_BUS_ADDRESS` before the unjailed git runs judged only the first `path=`. It now parses every `;`-separated alternative, decodes the `%XX` escapes, and judges every `path`, `dir`, `tmpdir` and `noncefile` value, and `runtime=yes` as `$XDG_RUNTIME_DIR/bus`. An empty address, bad escaping, a relative path, an abstract socket, an unknown key and any transport other than `unix`, `tcp` and `nonce-tcp` (`unixexec`, `launchd`, `systemd`, `autolaunch`) are refused with a notice that names the cause.
+
 - **A menu value being edited no longer overflows its row when it has wide characters (#1039).** The tail of an edited value was cut by characters, not by cells, so CJK text or emoji could run past the row. It is now cut to the cells the row has.
 
 ## [1.60.0] - 2026-12-12

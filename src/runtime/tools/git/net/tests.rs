@@ -1451,7 +1451,6 @@ async fn a_dbus_abstract_socket_address_is_refused() {
     for value in [
         "unix:abstract=/tmp/dbus-AAAAAAAAAA",
         "unix:path=/run/user/1/bus;unix:abstract=/tmp/dbus-AAAA,guid=BBBB",
-        "abstract=/tmp/dbus-AAAA",
     ] {
         let read = |n: &str| {
             if n == "DBUS_SESSION_BUS_ADDRESS" {
@@ -1462,13 +1461,118 @@ async fn a_dbus_abstract_socket_address_is_refused() {
         };
         let r = net_run(&ctx, &read, &s, fetched_sha_argv(s.safe())).await;
         assert!(
-            matches!(&r, Err(NetFault::Env(name)) if name == "dbus_abstract"),
+            matches!(&r, Err(NetFault::Dbus(DbusFault::Abstract))),
             "{value}: {r:?}"
         );
         let notice = r
             .unwrap_err()
             .notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
         assert!(notice.contains("abstract socket"), "{notice}");
+    }
+}
+
+// Runs the network step with `DBUS_SESSION_BUS_ADDRESS` (and optionally
+// `XDG_RUNTIME_DIR`) set to the given values and returns the outcome.
+async fn run_with_bus(
+    fx: &Fx,
+    ctx: &NetCtx,
+    bus: &str,
+    runtime: Option<&str>,
+) -> Result<Done, NetFault> {
+    let s = fx.store();
+    let read = |n: &str| match n {
+        "DBUS_SESSION_BUS_ADDRESS" => Some(OsString::from(bus)),
+        "XDG_RUNTIME_DIR" if runtime.is_some() => runtime.map(OsString::from),
+        _ => fx.read()(n),
+    };
+    net_run(ctx, &read, &s, fetched_sha_argv(s.safe())).await
+}
+
+// Every alternative of a bus address is judged, every key that names a place
+// is judged, and the values are judged decoded (#1063).
+#[tokio::test]
+async fn every_dbus_alternative_and_path_key_is_judged() {
+    let fx = fx();
+    let work = std::fs::canonicalize(&fx.work).unwrap();
+    let w = work.display().to_string();
+    let mut ctx = fx.ctx();
+    ctx.setup.writable = vec![work.clone()];
+    let escaped = w.replace('/', "%2f");
+    for (bus, runtime) in [
+        (format!("unix:path=/run/user/1/bus;unix:path={w}/bus"), None),
+        (
+            format!("unix:path=/run/user/1/bus,guid=AAAA;unix:path={w}/bus"),
+            None,
+        ),
+        (format!("unix:path={escaped}%2fbus"), None),
+        (format!("unix:dir={w}"), None),
+        (format!("unix:tmpdir={w}"), None),
+        ("unix:runtime=yes".to_owned(), Some(w.as_str())),
+        (
+            format!(
+                "tcp:host=localhost,port=1;nonce-tcp:host=localhost,port=1,noncefile={w}/nonce"
+            ),
+            None,
+        ),
+    ] {
+        let r = run_with_bus(&fx, &ctx, &bus, runtime).await;
+        assert!(
+            matches!(&r, Err(NetFault::Env(n))
+                if n == "DBUS_SESSION_BUS_ADDRESS" || (runtime.is_some() && n == "XDG_RUNTIME_DIR")),
+            "{bus}: {r:?}"
+        );
+    }
+}
+
+// An address that cannot be judged is refused, each with its own notice.
+#[tokio::test]
+async fn a_dbus_address_that_cannot_be_judged_is_refused_with_a_notice() {
+    let fx = fx();
+    let ctx = fx.ctx();
+    for (bus, runtime, word) in [
+        ("unixexec:path=/bin/sh,argv1=-c", None, "unixexec"),
+        (
+            "unix:path=/run/user/1/bus;launchd:env=SOCK",
+            None,
+            "launchd",
+        ),
+        ("unix:path=/run/user/1/bus,color=red", None, "color"),
+        ("unix:path=/run/user/1/b%zzus", None, "escaping"),
+        ("unix:path=/run/user/1/b%2", None, "escaping"),
+        ("unix:path=/run/user/1/bus;", None, "empty"),
+        ("", None, "empty"),
+        ("   ", None, "empty"),
+        ("unix:runtime=yes", None, "XDG_RUNTIME_DIR"),
+    ] {
+        let r = run_with_bus(&fx, &ctx, bus, runtime).await;
+        assert!(matches!(&r, Err(NetFault::Dbus(_))), "{bus}: {r:?}");
+        let notice = r
+            .unwrap_err()
+            .notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
+        assert!(notice.contains(word), "{bus}: {notice}");
+    }
+}
+
+// A good multi-alternative address, a plain tcp one and `runtime=yes` with a
+// private runtime dir all pass.
+#[tokio::test]
+async fn a_judgeable_dbus_address_passes() {
+    let fx = fx();
+    let mut ctx = fx.ctx();
+    let work = std::fs::canonicalize(&fx.work).unwrap();
+    ctx.setup.writable = vec![work];
+    for (bus, runtime) in [
+        (
+            "unix:path=/run/user/1000/bus;unix:path=/run/user/1000/other%2fbus,guid=AAAA",
+            None,
+        ),
+        (
+            "unix:runtime=yes;tcp:host=localhost,port=4000",
+            Some("/run/user/1000"),
+        ),
+    ] {
+        let r = run_with_bus(&fx, &ctx, bus, runtime).await;
+        assert!(r.is_ok(), "{bus}: {r:?}");
     }
 }
 
