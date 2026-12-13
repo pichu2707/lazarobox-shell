@@ -773,10 +773,15 @@ fn each_toolset_maps_to_its_families() {
         .with(Family::GitStage);
     assert_eq!(Toolset::ReadOnly.families(), worker);
     // The reads, the write family (S7) and Exec (W6), nothing else.
+    // `git_fetch` (#973) joins the two roles that write.
     assert_eq!(
         Toolset::Code.families(),
-        worker.with(Family::Write).with(Family::Exec)
+        worker
+            .with(Family::Write)
+            .with(Family::Exec)
+            .with(Family::GitRemote)
     );
+    assert!(!Toolset::ReadOnly.families().contains(Family::GitRemote));
     let orchestrator = Toolset::Orchestrator.families();
     // The pane reads join the coordinator (W11); `run_in_pane` never does.
     assert_eq!(

@@ -3076,7 +3076,9 @@ mod tests {
             "propose_batch",
             "run_command",
         ];
-        let code: Vec<_> = read.iter().chain(&write).chain(&git).copied().collect();
+        let mut code: Vec<_> = read.iter().chain(&write).chain(&git).copied().collect();
+        // `git_fetch` (#973): the two writing roles only.
+        code.push("git_fetch");
         assert_eq!(names(&registry_for(Toolset::Code)), code);
     }
 

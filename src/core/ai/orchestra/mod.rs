@@ -110,8 +110,9 @@ impl Toolset {
     /// chat pane may type into the user's session. The coordinator gets
     /// `PaneRead`, asked as in a chat (W11); a worker gets no pane tool.
     /// Every worker reads git (#973), may delete a merged local branch (#979)
-    /// and may add and commit (#986, see [`Self::capped`]); the identity, the
-    /// re-author and GitHub stay chat-only.
+    /// and may add and commit (#986, see [`Self::capped`]); only a `code` or
+    /// `simple` worker may fetch (#973), and its ask is answered in the chat.
+    /// The identity, the re-author and GitHub stay chat-only.
     pub fn families(self) -> FamilySet {
         let read = FamilySet::EMPTY.with(Family::Read);
         let worker = read
@@ -120,11 +121,15 @@ impl Toolset {
             .with(Family::GitStage);
         match self {
             Self::ReadOnly => worker,
-            Self::Code => worker.with(Family::Write).with(Family::Exec),
+            Self::Code => worker
+                .with(Family::Write)
+                .with(Family::Exec)
+                .with(Family::GitRemote),
             // `Clarify` has no toggle: the ceiling never takes it away.
             Self::Simple => worker
                 .with(Family::Write)
                 .with(Family::Exec)
+                .with(Family::GitRemote)
                 .with(Family::Clarify),
             Self::Orchestrator => read.with(Family::PaneRead).with(Family::Orchestra),
         }
@@ -143,7 +148,10 @@ impl Toolset {
         if menu.contains(Family::Git) && menu.contains(Family::GitWrite) {
             capped
         } else {
-            capped.without(Family::GitBranch).without(Family::GitStage)
+            capped
+                .without(Family::GitBranch)
+                .without(Family::GitStage)
+                .without(Family::GitRemote)
         }
     }
 
