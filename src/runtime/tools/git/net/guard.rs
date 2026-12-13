@@ -9,17 +9,22 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::NetFault;
+use super::{NetFault, SshConfigWhy};
+
+fn ssh_config(path: &Path, why: SshConfigWhy) -> NetFault {
+    NetFault::SshConfig(path.to_path_buf(), why)
+}
 
 /// Most config files followed through `Include` (ssh allows 16 levels).
-const MAX_FILES: usize = 64;
-const MAX_DEPTH: usize = 6;
+pub(super) const MAX_FILES: usize = 64;
+pub(super) const MAX_DEPTH: usize = 6;
 /// The oldest git the design was checked on.
 const GIT_MIN: (u32, u32) = (2, 32);
 
 pub use crate::core::ai::tools::git::remote::nearest_real;
 
-/// Refuses every file that is, or would be, in a place a worker can write.
+/// Refuses every file that is, or would be, in a place a worker can write
+/// (`Config`), or whose real place cannot be found (`SshConfig`, unresolved).
 pub fn vet_files(files: &[PathBuf], writable: &[PathBuf]) -> Result<(), NetFault> {
     let places: Vec<PathBuf> = writable
         .iter()
@@ -28,7 +33,8 @@ pub fn vet_files(files: &[PathBuf], writable: &[PathBuf]) -> Result<(), NetFault
     for file in files {
         match nearest_real(file) {
             Ok(real) if !places.iter().any(|w| real.starts_with(w)) => {}
-            _ => return Err(NetFault::Config(file.clone())),
+            Ok(_) => return Err(NetFault::Config(file.clone())),
+            Err(_) => return Err(ssh_config(file, SshConfigWhy::Unresolved)),
         }
     }
     Ok(())
@@ -163,11 +169,11 @@ fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
             found.push(dir.to_path_buf());
             match std::fs::read_dir(dir) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(NetFault::Config(dir.to_path_buf())),
+                Err(_) => return Err(ssh_config(dir, SshConfigWhy::Unreadable)),
                 Ok(entries) => {
                     let mut hits = Vec::new();
                     for entry in entries {
-                        let entry = entry.map_err(|_| NetFault::Config(dir.to_path_buf()))?;
+                        let entry = entry.map_err(|_| ssh_config(dir, SshConfigWhy::Unreadable))?;
                         if glob(&name, entry.file_name().as_bytes()) {
                             hits.push(entry.path());
                         }
@@ -185,7 +191,8 @@ fn includes(text: &str, home: Option<&Path>) -> Result<Vec<PathBuf>, NetFault> {
 /// is one) and each `Include`, followed to a bounded depth. Missing files stay
 /// in the list; the system config is not read with `-F` (ssh(1)), so it is
 /// not listed. It fails closed: past the caps, an unreadable or non-UTF-8
-/// file, or an include that cannot be expanded is a [`NetFault::Config`].
+/// file is a [`NetFault::SshConfig`], and an include that cannot be expanded
+/// is a [`NetFault::Include`].
 pub fn ssh_config_files(
     user: Option<&Path>,
     home: Option<&Path>,
@@ -197,21 +204,27 @@ pub fn ssh_config_files(
             continue;
         }
         if files.len() >= MAX_FILES {
-            return Err(NetFault::Config(file));
+            return Err(ssh_config(&file, SshConfigWhy::TooMany));
         }
-        let bad = || NetFault::Config(file.clone());
+        let bad = |why| ssh_config(&file, why);
         match std::fs::metadata(&file) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
-                let text = std::fs::read_to_string(&file).map_err(|_| bad())?;
+                let text = std::fs::read_to_string(&file).map_err(|e| {
+                    bad(if e.kind() == io::ErrorKind::InvalidData {
+                        SshConfigWhy::NotUtf8
+                    } else {
+                        SshConfigWhy::Unreadable
+                    })
+                })?;
                 let found = includes(&text, home)?;
                 if depth >= MAX_DEPTH && !found.is_empty() {
-                    return Err(bad());
+                    return Err(bad(SshConfigWhy::TooDeep));
                 }
                 queue.extend(found.into_iter().map(|f| (f, depth + 1)));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(bad()),
+            Err(_) => return Err(bad(SshConfigWhy::Unreadable)),
         }
         files.push(file);
     }

@@ -22,7 +22,12 @@ const EXIT_SIGXFSZ: i32 = 128 + SIGXFSZ;
 /// Whether a step ended on the file size limit: by the signal, or by the
 /// status a shell reports for it.
 pub fn hit_fsize(exit: Option<i32>, signal: Option<i32>) -> bool {
-    exit.or(signal.map(|s| 128 + s)) == Some(EXIT_SIGXFSZ)
+    exit_of(exit, signal) == Some(EXIT_SIGXFSZ)
+}
+
+/// The status a shell would report: the exit code, else `128 + signal`.
+pub fn exit_of(exit: Option<i32>, signal: Option<i32>) -> Option<i32> {
+    exit.or(signal.map(|s| 128 + s))
 }
 
 /// A path or value from outside (a worker can influence it) as it may go into a

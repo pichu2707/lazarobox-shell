@@ -398,3 +398,9 @@ Repack ordering, the dbus abstract address, distinct timeout and IO notices, `la
 - `OriginError::Unjudgeable` is `~user`, `..`, `~/..` and `~/x` without a home ("cannot be expanded or judged here: use a literal absolute path"); `Relative` is a plain relative path or an empty value. A `Writable` include shows the absolute path that was judged.
 - `NetFault::Include(word)` is a token, `~user`, glob, quote, unclosed quote or missing home in an ssh config word; it no longer reads as "in a place a worker can write" (that stays `Config(path)`).
 - One SIGXFSZ constant and `hit_fsize(exit, signal)` in `notice.rs`.
+
+### Round 7 notes
+
+- `NetFault::Config(path)` is only the writable-place verdict. `NetFault::SshConfig(path, why)` names the other causes (`SshConfigWhy`): unreadable, not UTF-8, more than `MAX_FILES` files, `Include` deeper than `MAX_DEPTH`, and a path that cannot be resolved (also from `vet_files`). Each has its own text and goes through `shown`.
+- A dangling link that `vet_files` meets is now `SshConfig(.., Unresolved)`, not `Config`.
+- `shown` redacts before it cuts: a secret that straddles the 120-character cut is redacted whole. The `Include` text also names a trailing `/`.

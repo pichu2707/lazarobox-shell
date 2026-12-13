@@ -188,6 +188,7 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 - [ ] 3.24 Per-process total and macOS memory bounds for the fetch's `index-pack` (`RLIMIT_DATA` is per process and not enforced on macOS).
 - [ ] 3.25 Count and evict only stores that were vetted (today any 32-hex folder under the parent counts).
 - [ ] 3.26 A note in the eviction notice: when `open` evicts a store, say so (today it is silent).
+- [ ] 3.27 Decide, with the owner, whether `notice::shown` (through `sanitize::clean`/`is_format`, shared code, not changed here) must also strip: variation selectors U+FE00-FE0F and U+E0100-E01EF, U+180E, U+034F, the Hangul fillers, U+FFF9-FFFB and U+2800.
 
 ## S3: Pull (PR 4)
 

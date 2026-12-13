@@ -157,3 +157,10 @@ Gotchas:
 - Reasons: `check_origins_at_gives_the_reason_and_the_path_that_was_refused` (mutation: `~/..` as `Relative` fails it), `origins_ok_reports_the_offending_path` asserts the exact reason and path.
 - SIGXFSZ: `only_the_file_size_signal_counts_as_hitting_the_limit` (mutation: constant 24 fails); with the `hit_fsize` branch disabled `a_repack_killed_by_the_file_size_limit_...` gives `Failed(NoSpace)`, so that test proves the branch.
 - The production change and its tests were written in the same pass for the reasons and the `Include` split, so their evidence is by mutation, not by a failing run before the code.
+
+### S1i round 7
+
+- RED (runtime): with the `SshConfig` variant and the expected-variant `refused()` helper in place, `an_include_that_cannot_be_read_or_decoded_is_refused`, `an_include_chain_past_the_depth_or_file_cap_is_refused` and `vet_files_names_an_unresolvable_path_apart_from_a_writable_one` failed with `Err(Config(..))`. Then guard.rs returned the new variant.
+- Mutation: cutting before redacting fails `shown_redacts_before_it_cuts` (`...ghp_AAA` survives); a `>=` in `hit_fsize` fails `only_the_file_size_signal_counts_as_hitting_the_limit` at `(None, Some(26))`.
+- `MIN_TOKEN` of redact is 8, so the straddling token has only 3 characters inside the cut; a run of 8 `A` cannot survive a cut-then-redact, so the test checks for `AAA`.
+- `sanitize::is_format` is not changed (shared); task 3.27 records the decision.

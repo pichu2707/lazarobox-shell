@@ -581,7 +581,7 @@ async fn origins_ok_reports_the_offending_path() {
     std::os::unix::fs::symlink(fx.work.join("later"), &global).unwrap();
     let r = origins_ok(&ctx, &fx.read(), &s).await;
     assert!(
-        matches!(&r, Err(NetFault::Config(p)) if *p == global),
+        matches!(&r, Err(NetFault::SshConfig(p, SshConfigWhy::Unresolved)) if *p == global),
         "{r:?}"
     );
     // An include that names a file a worker can write: reason and path.
@@ -648,9 +648,9 @@ fn the_ssh_word_notice_does_not_blame_a_writable_place() {
     let text = say(&NetFault::Include("%d/x".to_owned()));
     assert_eq!(
         text,
-        "%d/x in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote or no home): use a literal absolute path"
+        "%d/x in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home): use a literal absolute path"
     );
-    assert!(!text.contains("worker"));
+    assert!(text.contains("trailing /") && !text.contains("worker"));
     let text = say(&NetFault::Origin(
         OriginError::Unjudgeable,
         PathBuf::from("~bob/x"),
@@ -678,6 +678,9 @@ fn only_the_file_size_signal_counts_as_hitting_the_limit() {
         (Some(1), None),
         (None, Some(9)),
         (None, Some(24)),
+        (None, Some(26)),
+        (Some(152), None),
+        (Some(154), None),
         (Some(128), None),
         (None, None),
     ] {
@@ -734,4 +737,89 @@ async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_di
     tight.setup.store_max = 2048;
     let r = vet(&tight, &read, &s, RemoteOp::Fetch).await;
     assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
+}
+
+// --- round 7: every cause has its own text ---
+
+#[test]
+fn each_ssh_config_cause_has_its_own_exact_text() {
+    use super::super::guard::{MAX_DEPTH, MAX_FILES};
+    let at = |why| say(&NetFault::SshConfig(PathBuf::from("/h/.ssh/c"), why));
+    assert_eq!(
+        at(SshConfigWhy::Unreadable),
+        "/h/.ssh/c cannot be read (permissions, or not a file or folder): fix it or remove it from your ssh config"
+    );
+    assert_eq!(
+        at(SshConfigWhy::NotUtf8),
+        "/h/.ssh/c is not valid UTF-8 text, so it cannot be read as an ssh config: fix or remove it"
+    );
+    assert_eq!(
+        at(SshConfigWhy::TooMany),
+        format!(
+            "your ssh config includes more than {MAX_FILES} files (at /h/.ssh/c): shorten the Include list"
+        )
+    );
+    assert_eq!(
+        at(SshConfigWhy::TooDeep),
+        format!(
+            "your ssh config nests Include more than {MAX_DEPTH} levels deep (at /h/.ssh/c): flatten the chain"
+        )
+    );
+    assert_eq!(
+        at(SshConfigWhy::Unresolved),
+        "/h/.ssh/c cannot be resolved (dangling link, loop or ..): fix or remove it"
+    );
+    // Hostile paths are cleaned here too.
+    let text = say(&NetFault::SshConfig(
+        PathBuf::from("/h/\x1b[2J\nx"),
+        SshConfigWhy::Unreadable,
+    ));
+    assert!(!text.chars().any(char::is_control), "{text:?}");
+}
+
+#[test]
+fn vet_files_names_an_unresolvable_path_apart_from_a_writable_one() {
+    let fx = fx();
+    let dangling = fx.sb.path("dangling");
+    std::os::unix::fs::symlink(fx.work.join("later"), &dangling).unwrap();
+    let r = vet_files(std::slice::from_ref(&dangling), &[fx.sb.path("elsewhere")]);
+    assert!(
+        matches!(&r, Err(NetFault::SshConfig(p, SshConfigWhy::Unresolved)) if *p == dangling),
+        "{r:?}"
+    );
+    let r = vet_files(&[fx.work.join("x")], std::slice::from_ref(&fx.work));
+    assert!(
+        matches!(&r, Err(NetFault::Config(p)) if *p == fx.work.join("x")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn an_empty_path_or_word_reads_empty_in_every_notice() {
+    for fault in [
+        NetFault::Config(PathBuf::new()),
+        NetFault::Include(String::new()),
+        NetFault::SshConfig(PathBuf::new(), SshConfigWhy::Unreadable),
+        NetFault::StoreTooBig(PathBuf::new(), 1 << 30),
+    ] {
+        assert!(say(&fault).contains("(empty)"), "{}", say(&fault));
+    }
+}
+
+#[test]
+fn shown_redacts_before_it_cuts() {
+    use crate::core::ai::tools::git::remote::notice::shown;
+    // A token that straddles the cut (only 3 of its characters fit in 120, short
+    // of the 8 that redact needs): cutting first would leave them.
+    let text = format!("{}/ghp_{}", "a".repeat(112), "A".repeat(40));
+    let out = shown(&text);
+    assert!(!out.contains("AAA"), "{out}");
+    // The cut: 120 characters stay, 121 are cut to 120 and an ellipsis.
+    let exact = "b".repeat(120);
+    assert_eq!(shown(&exact), exact);
+    let over = "b".repeat(121);
+    assert_eq!(shown(&over), format!("{}…", "b".repeat(120)));
+    // Characters, not bytes.
+    let wide = "é".repeat(121);
+    assert_eq!(shown(&wide), format!("{}…", "é".repeat(120)));
 }

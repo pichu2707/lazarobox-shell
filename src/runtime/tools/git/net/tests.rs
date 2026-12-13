@@ -1122,7 +1122,13 @@ fn vet_files_refuses_places_a_worker_can_write() {
         let at = alias.with_file_name(name);
         link(&target, &at);
         let r = vet_files(&[at], &writable);
-        assert!(matches!(r, Err(NetFault::Config(_))), "{name}: {r:?}");
+        // A live link into a writable place is that; a dangling one cannot be
+        // resolved at all, and says so.
+        let fine = match name {
+            "live" => matches!(r, Err(NetFault::Config(_))),
+            _ => matches!(r, Err(NetFault::SshConfig(_, SshConfigWhy::Unresolved))),
+        };
+        assert!(fine, "{name}: {r:?}");
     }
     let dir_link = fx.sb.path("dirlink");
     link(&work, &dir_link);

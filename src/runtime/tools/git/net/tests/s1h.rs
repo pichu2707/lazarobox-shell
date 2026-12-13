@@ -37,11 +37,17 @@ fn listed(fx: &Fx, text: &str) -> Result<Vec<PathBuf>, NetFault> {
     ssh_config_files(Some(&file), Some(&home))
 }
 
-fn refused(r: Result<Vec<PathBuf>, NetFault>, what: &str) {
-    assert!(
-        matches!(r, Err(NetFault::Config(_) | NetFault::Include(_))),
-        "{what}: {r:?}"
-    );
+/// The refusal must be this variant, not any refusal.
+fn refused(r: Result<Vec<PathBuf>, NetFault>, what: &str, want: impl Fn(&NetFault) -> bool) {
+    assert!(matches!(&r, Err(fault) if want(fault)), "{what}: {r:?}");
+}
+
+fn ssh_why(why: SshConfigWhy) -> impl Fn(&NetFault) -> bool {
+    move |fault| matches!(fault, NetFault::SshConfig(_, got) if *got == why)
+}
+
+fn is_include(fault: &NetFault) -> bool {
+    matches!(fault, NetFault::Include(_))
 }
 
 #[test]
@@ -51,12 +57,21 @@ fn an_include_that_cannot_be_read_or_decoded_is_refused() {
     std::fs::create_dir_all(&ssh).unwrap();
     // `plain/x`: a regular file in the place of a folder (ENOTDIR, not "missing").
     std::fs::write(ssh.join("plain"), "").unwrap();
-    refused(listed(&fx, "Include plain/x\n"), "unreadable include");
+    refused(
+        listed(&fx, "Include plain/x\n"),
+        "unreadable include",
+        ssh_why(SshConfigWhy::Unreadable),
+    );
     std::fs::write(ssh.join("binary"), [0xff, 0xfe, 0x00]).unwrap();
-    refused(listed(&fx, "Include binary\n"), "non-UTF-8 include");
+    refused(
+        listed(&fx, "Include binary\n"),
+        "non-UTF-8 include",
+        ssh_why(SshConfigWhy::NotUtf8),
+    );
     refused(
         listed(&fx, "Include plain/*\n"),
         "glob in an unreadable dir",
+        ssh_why(SshConfigWhy::Unreadable),
     );
     // controls: a missing literal and a missing glob folder are listed, not read
     let ok = listed(&fx, "Include nothere\nInclude gone/*\n").unwrap();
@@ -76,9 +91,17 @@ fn an_include_chain_past_the_depth_or_file_cap_is_refused() {
         listed(&fx, "Include c0\n")
     };
     assert!(chain(3).is_ok(), "a short chain is fine");
-    refused(chain(12), "a chain past the depth cap");
+    refused(
+        chain(12),
+        "a chain past the depth cap",
+        ssh_why(SshConfigWhy::TooDeep),
+    );
     let many: String = (0..70).map(|n| format!("Include m{n}\n")).collect();
-    refused(listed(&fx, &many), "more files than the cap");
+    refused(
+        listed(&fx, &many),
+        "more files than the cap",
+        ssh_why(SshConfigWhy::TooMany),
+    );
 }
 
 #[test]
@@ -92,7 +115,7 @@ fn an_include_token_or_glob_that_cannot_be_expanded_is_refused() {
         "Include conf.[ab]\n",
         "Include \"unterminated\n",
     ] {
-        refused(listed(&fx, text), text);
+        refused(listed(&fx, text), text, is_include);
     }
     let ssh = fx.sb.path("pw-home/.ssh");
     let ok = listed(&fx, "Include \"my dir/f\"\n").unwrap();
@@ -111,7 +134,11 @@ fn relative_includes_read_against_the_ssh_dir_and_tilde_against_the_passwd_home(
     assert!(files.contains(&home.join(".ssh/rel")), "{files:?}");
     assert!(files.contains(&home.join("x")), "{files:?}");
     // without a passwd home, nothing relative or `~` can be judged
-    refused(ssh_config_files(Some(&elsewhere), None), "no passwd home");
+    refused(
+        ssh_config_files(Some(&elsewhere), None),
+        "no passwd home",
+        is_include,
+    );
 }
 
 #[test]

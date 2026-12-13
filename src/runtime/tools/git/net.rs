@@ -21,7 +21,7 @@ use crate::core::ai::tools::git::remote::env::{
     Ssh, SshPin, check_net_env, net_env, ssh_g_args, supports_known_hosts_command,
 };
 use crate::core::ai::tools::git::remote::notice::{
-    NetFailure, PushResult, classify, hit_fsize, parse_push_porcelain, shown,
+    NetFailure, PushResult, classify, exit_of, hit_fsize, parse_push_porcelain, shown,
 };
 use crate::core::ai::tools::git::remote::resolve::{Ip, Resolver, is_local};
 use crate::core::ai::tools::git::remote::url::{RemoteUrl, Scheme, UrlError, check_url, host_ok};
@@ -133,6 +133,20 @@ impl Deref for NetCtx {
     }
 }
 
+/// Why an ssh config file (or a path to vet) cannot be followed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SshConfigWhy {
+    /// It, or a folder an `Include` glob lists, cannot be read.
+    Unreadable,
+    NotUtf8,
+    /// More than `guard::MAX_FILES` files.
+    TooMany,
+    /// `Include` nested past `guard::MAX_DEPTH` levels.
+    TooDeep,
+    /// Its real place cannot be found (a dangling link, a loop, a `..`).
+    Unresolved,
+}
+
 /// Why a step was refused or failed.
 #[derive(Debug)]
 pub enum NetFault {
@@ -143,8 +157,11 @@ pub enum NetFault {
     /// Why, and the path or value that was refused.
     Origin(OriginError, PathBuf),
     Env(String),
-    /// A config file, socket or known-hosts file in a place a worker can write.
+    /// A config file, socket or known-hosts file in a place a worker can write
+    /// (and nothing else: the other causes have their own variants).
     Config(PathBuf),
+    /// An ssh config file that cannot be followed, for the reason given.
+    SshConfig(PathBuf, SshConfigWhy),
     /// A word of the ssh config (an `Include`, a known-hosts file) that cannot
     /// be expanded or judged here: a token, `~user`, a glob, a quote, an
     /// unclosed quote or no home.
@@ -197,7 +214,7 @@ impl NetFault {
                 return format!(
                     "the history of this repo is over the {} the local copy may hold, even packed: removing {} only resets the copy and the next fetch will refuse again",
                     human_bytes(*limit),
-                    path.display()
+                    shown(&path.to_string_lossy())
                 );
             }
             Self::TipNotKept => {
@@ -217,9 +234,10 @@ impl NetFault {
                     shown(&path.to_string_lossy())
                 );
             }
+            Self::SshConfig(path, why) => return ssh_config_notice(path, *why),
             Self::Include(word) => {
                 return format!(
-                    "{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote or no home): use a literal absolute path",
+                    "{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home): use a literal absolute path",
                     shown(word)
                 );
             }
@@ -240,6 +258,30 @@ impl NetFault {
             Self::Io(_) | Self::Jail(_) => "the network step could not be started",
         };
         fixed.to_owned()
+    }
+}
+
+/// What is wrong with an ssh config file and how to fix it.
+fn ssh_config_notice(path: &Path, why: SshConfigWhy) -> String {
+    let path = shown(&path.to_string_lossy());
+    match why {
+        SshConfigWhy::Unreadable => format!(
+            "{path} cannot be read (permissions, or not a file or folder): fix it or remove it from your ssh config"
+        ),
+        SshConfigWhy::NotUtf8 => format!(
+            "{path} is not valid UTF-8 text, so it cannot be read as an ssh config: fix or remove it"
+        ),
+        SshConfigWhy::TooMany => format!(
+            "your ssh config includes more than {} files (at {path}): shorten the Include list",
+            guard::MAX_FILES
+        ),
+        SshConfigWhy::TooDeep => format!(
+            "your ssh config nests Include more than {} levels deep (at {path}): flatten the chain",
+            guard::MAX_DEPTH
+        ),
+        SshConfigWhy::Unresolved => {
+            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
+        }
     }
 }
 
@@ -307,7 +349,7 @@ pub fn raw(done: &Done) -> String {
 /// counts as `128 + n`, so SIGXFSZ reads as a full disk) and the timeout.
 pub fn failure_of(done: &Done) -> NetFailure {
     let ended = &done.ended;
-    let exit = ended.exit.or(ended.signal.map(|s| 128 + s));
+    let exit = exit_of(ended.exit, ended.signal);
     classify(&raw(done), exit, ended.timed_out)
 }
 
