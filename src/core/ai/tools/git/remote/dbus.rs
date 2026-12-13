@@ -16,8 +16,9 @@ pub enum DbusFault {
     Malformed(String),
     /// A `%` not followed by two hex digits, or a value that is not text.
     Escape(String),
-    /// A transport that runs a program or finds its socket by other means
-    /// (`unixexec`, `launchd`, `systemd`, `autolaunch`, or an unknown one).
+    /// Any transport but `unix`: it runs a program, finds its socket by other
+    /// means or names an endpoint that is not a file (`unixexec`, `launchd`,
+    /// `systemd`, `autolaunch`, `tcp`, `nonce-tcp`, or an unknown one).
     Transport(String),
     /// A key that could name a place and is not known: transport and key.
     Key(String, String),
@@ -49,13 +50,14 @@ fn alternative(alt: &str, runtime: Option<&str>, paths: &mut Vec<String>) -> Res
     let (transport, rest) = alt
         .split_once(':')
         .ok_or_else(|| DbusFault::Malformed(alt.to_owned()))?;
-    // `tcp` names a host and a port, no file. `nonce-tcp` adds a nonce file,
-    // which is a path. Everything else may run a program or search for a
-    // socket, so it is refused.
+    // Only `unix` is accepted: a real session bus is a unix socket, and its
+    // path is judged. `tcp` and `nonce-tcp` name an endpoint, not a file, so
+    // it cannot be judged by path, and a rogue server on localhost could pose
+    // as the Secret Service. `unixexec` runs a program, `launchd` and
+    // `autolaunch` search for a socket, `systemd` is socket activation: none
+    // can be judged either.
     let keys: &[&str] = match transport {
         "unix" => &["path", "dir", "tmpdir", "runtime", "abstract", "guid"],
-        "tcp" => &["host", "port", "family", "bind", "guid"],
-        "nonce-tcp" => &["host", "port", "family", "bind", "noncefile", "guid"],
         other => return Err(DbusFault::Transport(other.to_owned())),
     };
     if rest.is_empty() {
@@ -70,7 +72,7 @@ fn alternative(alt: &str, runtime: Option<&str>, paths: &mut Vec<String>) -> Res
             return Err(DbusFault::Key(transport.to_owned(), key.to_owned()));
         }
         match key {
-            "path" | "dir" | "tmpdir" | "noncefile" => {
+            "path" | "dir" | "tmpdir" => {
                 if !value.starts_with('/') {
                     return Err(DbusFault::Relative(value));
                 }
@@ -136,6 +138,15 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keys_are_all_collected_and_a_decoded_semicolon_is_one_path() {
+        assert_eq!(
+            paths("unix:path=/a,path=/b"),
+            Ok(vec!["/a".into(), "/b".into()])
+        );
+        assert_eq!(paths("unix:path=/a%3bb"), Ok(vec!["/a;b".into()]));
+    }
+
+    #[test]
     fn values_are_decoded() {
         assert_eq!(paths("unix:path=%2fa%2Fb%20c"), Ok(vec!["/a/b c".into()]));
     }
@@ -158,19 +169,6 @@ mod tests {
     }
 
     #[test]
-    fn nonce_tcp_names_its_noncefile_and_tcp_names_no_file() {
-        assert_eq!(
-            paths("nonce-tcp:host=h,port=1,noncefile=/n/f"),
-            Ok(vec!["/n/f".into()])
-        );
-        assert_eq!(
-            paths("tcp:host=localhost,port=4000,family=ipv4"),
-            Ok(vec![])
-        );
-        assert!(matches!(paths("tcp:noncefile=/x"), Err(DbusFault::Key(..))));
-    }
-
-    #[test]
     fn what_cannot_be_judged_is_refused() {
         assert_eq!(
             paths("abstract=/x"),
@@ -181,13 +179,27 @@ mod tests {
             paths("unix:path=/a;unix:abstract=/x"),
             Err(DbusFault::Abstract)
         );
-        for t in ["unixexec", "launchd", "systemd", "autolaunch", "weird"] {
+        for t in [
+            "unixexec",
+            "launchd",
+            "systemd",
+            "autolaunch",
+            "tcp",
+            "nonce-tcp",
+            "Unix",
+            "weird",
+        ] {
             assert_eq!(
                 paths(&format!("{t}:path=/x")),
                 Err(DbusFault::Transport(t.into()))
             );
         }
         assert!(matches!(paths("unix:color=red"), Err(DbusFault::Key(..))));
+        assert!(matches!(paths("unix:PATH=/a"), Err(DbusFault::Key(..))));
+        assert!(matches!(
+            paths("unix:path=/a,"),
+            Err(DbusFault::Malformed(_))
+        ));
         assert!(matches!(paths("unix:path"), Err(DbusFault::Malformed(_))));
         assert!(matches!(paths("unix:"), Err(DbusFault::Malformed(_))));
         assert!(matches!(

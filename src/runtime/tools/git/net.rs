@@ -161,6 +161,8 @@ pub enum NetFault {
     Env(String),
     /// The session bus address cannot be judged (#1063).
     Dbus(DbusFault),
+    /// A vetted environment value that is not UTF-8 text, so cannot be judged.
+    EnvText(String),
     /// A config file, socket or known-hosts file in a place a worker can write
     /// (and nothing else: the other causes have their own variants).
     Config(PathBuf),
@@ -233,6 +235,11 @@ impl NetFault {
             Self::ManyUrls => "origin does not resolve to exactly one URL: remote git refuses it",
             Self::Env(name) => return env_notice(name),
             Self::Dbus(why) => return dbus_notice(why),
+            Self::EnvText(name) => {
+                return format!(
+                    "{name} is not valid UTF-8 text and cannot be judged: remote git refuses it; set it to a private absolute path or unset it"
+                );
+            }
             Self::Config(path) => {
                 return format!(
                     "{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it",
@@ -546,16 +553,26 @@ fn vet_env_paths(env: &[(OsString, OsString)], writable: &[PathBuf]) -> Result<(
     let runtime = env
         .iter()
         .find(|(n, _)| n == "XDG_RUNTIME_DIR")
-        .map(|(_, v)| v.to_string_lossy().into_owned());
+        .and_then(|(_, v)| v.to_str().map(str::to_owned));
     for (name, value) in env {
         let name = name.to_string_lossy();
-        let text = value.to_string_lossy();
+        let vetted = name == "DBUS_SESSION_BUS_ADDRESS" || NAMES.contains(&name.as_ref());
+        if !vetted {
+            continue;
+        }
+        let Some(text) = value.to_str() else {
+            return Err(NetFault::EnvText(name.into_owned()));
+        };
         if name == "DBUS_SESSION_BUS_ADDRESS" {
-            for path in dbus_paths(&text, runtime.as_deref()).map_err(NetFault::Dbus)? {
+            // libdbus reads an empty or blank address as unset: nothing to judge.
+            if text.trim().is_empty() {
+                continue;
+            }
+            for path in dbus_paths(text, runtime.as_deref()).map_err(NetFault::Dbus)? {
                 vet(&name, &path)?;
             }
-        } else if NAMES.contains(&name.as_ref()) {
-            vet(&name, &text)?;
+        } else {
+            vet(&name, text)?;
         }
     }
     Ok(())

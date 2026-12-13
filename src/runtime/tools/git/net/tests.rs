@@ -1479,17 +1479,39 @@ async fn run_with_bus(
     bus: &str,
     runtime: Option<&str>,
 ) -> Result<Done, NetFault> {
+    run_with_env(
+        fx,
+        ctx,
+        "DBUS_SESSION_BUS_ADDRESS",
+        OsString::from(bus),
+        runtime,
+    )
+    .await
+}
+
+async fn run_with_env(
+    fx: &Fx,
+    ctx: &NetCtx,
+    name: &str,
+    value: OsString,
+    runtime: Option<&str>,
+) -> Result<Done, NetFault> {
     let s = fx.store();
-    let read = |n: &str| match n {
-        "DBUS_SESSION_BUS_ADDRESS" => Some(OsString::from(bus)),
-        "XDG_RUNTIME_DIR" if runtime.is_some() => runtime.map(OsString::from),
-        _ => fx.read()(n),
+    let read = |n: &str| {
+        if n == name {
+            Some(value.clone())
+        } else if n == "XDG_RUNTIME_DIR" && runtime.is_some() {
+            runtime.map(OsString::from)
+        } else {
+            fx.read()(n)
+        }
     };
     net_run(ctx, &read, &s, fetched_sha_argv(s.safe())).await
 }
 
 // Every alternative of a bus address is judged, every key that names a place
-// is judged, and the values are judged decoded (#1063).
+// is judged, and the values are judged decoded (#1063). The failure must come
+// from the bus value: the runtime dir is private.
 #[tokio::test]
 async fn every_dbus_alternative_and_path_key_is_judged() {
     let fx = fx();
@@ -1498,27 +1520,20 @@ async fn every_dbus_alternative_and_path_key_is_judged() {
     let mut ctx = fx.ctx();
     ctx.setup.writable = vec![work.clone()];
     let escaped = w.replace('/', "%2f");
-    for (bus, runtime) in [
-        (format!("unix:path=/run/user/1/bus;unix:path={w}/bus"), None),
-        (
-            format!("unix:path=/run/user/1/bus,guid=AAAA;unix:path={w}/bus"),
-            None,
-        ),
-        (format!("unix:path={escaped}%2fbus"), None),
-        (format!("unix:dir={w}"), None),
-        (format!("unix:tmpdir={w}"), None),
-        ("unix:runtime=yes".to_owned(), Some(w.as_str())),
-        (
-            format!(
-                "tcp:host=localhost,port=1;nonce-tcp:host=localhost,port=1,noncefile={w}/nonce"
-            ),
-            None,
-        ),
+    for bus in [
+        format!("unix:path=/run/user/1/bus;unix:path={w}/bus"),
+        format!("unix:path=/run/user/1/bus,guid=AAAA;unix:path={w}/bus"),
+        format!("unix:path=/run/user/1/bus,path={w}/bus"),
+        format!("unix:path={w}/bus,path=/run/user/1/bus"),
+        format!("unix:path={escaped}%2fbus"),
+        format!("unix:path={w}/a%3bb"),
+        format!("unix:dir={w}"),
+        format!("unix:tmpdir={w}"),
+        format!("unix:runtime=yes;unix:path={w}/bus"),
     ] {
-        let r = run_with_bus(&fx, &ctx, &bus, runtime).await;
+        let r = run_with_bus(&fx, &ctx, &bus, Some("/run/user/1000")).await;
         assert!(
-            matches!(&r, Err(NetFault::Env(n))
-                if n == "DBUS_SESSION_BUS_ADDRESS" || (runtime.is_some() && n == "XDG_RUNTIME_DIR")),
+            matches!(&r, Err(NetFault::Env(n)) if n == "DBUS_SESSION_BUS_ADDRESS"),
             "{bus}: {r:?}"
         );
     }
@@ -1536,12 +1551,29 @@ async fn a_dbus_address_that_cannot_be_judged_is_refused_with_a_notice() {
             None,
             "launchd",
         ),
+        ("tcp:host=localhost,port=4000", None, "tcp"),
+        (
+            "nonce-tcp:host=localhost,port=1,noncefile=/run/user/1/n",
+            None,
+            "nonce-tcp",
+        ),
+        (
+            "unix:path=/run/user/1/bus;tcp:host=localhost,port=4000",
+            None,
+            "tcp",
+        ),
+        ("Unix:path=/run/user/1/bus", None, "Unix"),
+        ("unix:PATH=/run/user/1/bus", None, "PATH"),
         ("unix:path=/run/user/1/bus,color=red", None, "color"),
         ("unix:path=/run/user/1/b%zzus", None, "escaping"),
         ("unix:path=/run/user/1/b%2", None, "escaping"),
         ("unix:path=/run/user/1/bus;", None, "empty"),
-        ("", None, "empty"),
-        ("   ", None, "empty"),
+        (
+            "unix:path=/run/user/1/bus,",
+            None,
+            "not `transport:key=value`",
+        ),
+        ("abstract=/tmp/dbus-AAAA", None, "not `transport:key=value`"),
         ("unix:runtime=yes", None, "XDG_RUNTIME_DIR"),
     ] {
         let r = run_with_bus(&fx, &ctx, bus, runtime).await;
@@ -1553,10 +1585,10 @@ async fn a_dbus_address_that_cannot_be_judged_is_refused_with_a_notice() {
     }
 }
 
-// A good multi-alternative address, a plain tcp one and `runtime=yes` with a
-// private runtime dir all pass.
+// A good multi-alternative address passes; so does an empty or blank one,
+// which libdbus reads as unset.
 #[tokio::test]
-async fn a_judgeable_dbus_address_passes() {
+async fn a_judgeable_or_blank_dbus_address_passes() {
     let fx = fx();
     let mut ctx = fx.ctx();
     let work = std::fs::canonicalize(&fx.work).unwrap();
@@ -1567,12 +1599,44 @@ async fn a_judgeable_dbus_address_passes() {
             None,
         ),
         (
-            "unix:runtime=yes;tcp:host=localhost,port=4000",
+            "unix:runtime=yes;unix:path=/run/user/1000/bus",
             Some("/run/user/1000"),
         ),
+        ("unix:path=/run/user/1/bus%3bunix:path=/x/bus", None),
+        ("", None),
+        ("   ", None),
     ] {
         let r = run_with_bus(&fx, &ctx, bus, runtime).await;
-        assert!(r.is_ok(), "{bus}: {r:?}");
+        assert!(r.is_ok(), "{bus:?}: {r:?}");
+    }
+}
+
+// A value that is not text cannot be judged: refused with a notice, for every
+// name that is vetted.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_vetted_env_value_that_is_not_utf8_is_refused() {
+    use std::os::unix::ffi::OsStringExt;
+    let fx = fx();
+    let ctx = fx.ctx();
+    for name in [
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SSH_AUTH_SOCK",
+        "XDG_CONFIG_HOME",
+    ] {
+        let value = OsString::from_vec(b"/run/user/1/b\xffus".to_vec());
+        let r = run_with_env(&fx, &ctx, name, value, None).await;
+        assert!(
+            matches!(&r, Err(NetFault::EnvText(n)) if n == name),
+            "{name}: {r:?}"
+        );
+        let notice = r
+            .unwrap_err()
+            .notice(&fx.url(), RemoteOp::Fetch, "main", ctx.timeout);
+        assert!(
+            notice.contains(name) && notice.contains("UTF-8"),
+            "{notice}"
+        );
     }
 }
 
