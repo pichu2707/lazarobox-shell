@@ -198,13 +198,13 @@ S1g done (strict TDD; see `apply-progress.md`). Deviations: the stream lives in 
 
 ## S4: Push (PR 5)
 
-- [ ] 5.1 RED `host/git_remote.rs` (fake ssh, temp bare): `push_one_sha_to_current_branch_no_other_ref`, `protected_refused_before_ask`, `origin_head_target_refused_by_ls_remote_symref`, `detached_refused`, `head_moved_after_ask_refused`, `remote_non_ff_notice_pull_first`, `only_closure_of_sha_sent`, `outgoing_list_max_10_with_more`, `hostile_hook_text_wrapped`, `fake_ssh_push_end_to_end_via_tool`, `canaries_hooks_none_on_fetch_pull_push` (incl. `post-checkout`), `timeout_push_unknown_state_notice`.
-- [ ] 5.2 RED worker: `worker_on_main_push_refused`, `worker_push_ask_chat_only`.
-- [ ] 5.3 GREEN: `plan_push`, `push`, outgoing log, `parse_push_porcelain` use.
-- [ ] 5.4 Docs: push rules, protected branches, counted-against-local-`origin/<b>` caveat in both READMEs, CHANGELOG.
+- [x] 5.1 RED `host/git_remote.rs` (fake ssh, temp bare): `push_one_sha_to_current_branch_no_other_ref`, `protected_refused_before_ask`, `origin_head_target_refused_by_ls_remote_symref`, `detached_refused`, `head_moved_after_ask_refused`, `remote_non_ff_notice_pull_first`, `only_closure_of_sha_sent`, `outgoing_list_max_10_with_more`, `hostile_hook_text_wrapped`, `fake_ssh_push_end_to_end_via_tool`, `canaries_hooks_none_on_fetch_pull_push` (incl. `post-checkout`), `timeout_push_unknown_state_notice`.
+- [x] 5.2 RED worker: `worker_on_main_push_refused`, `worker_push_ask_chat_only`.
+- [x] 5.3 GREEN: `plan_push`, `push`, outgoing log, `parse_push_porcelain` use.
+- [x] 5.4 Docs: push rules, protected branches, counted-against-local-`origin/<b>` caveat in both READMEs, CHANGELOG.
 - [ ] 5.5 Manual live check (`run-lazarobox` skill, isolated home, tmux; never the owner's real remotes): throwaway repo, LOCAL bare remote over the fake ssh script or a file path; ask each of fetch, pull, push, answer `y`, then check denial, protected-branch refusal and host-key notice.
 
-- [ ] 5.0 BLOCKING: gate the push on the default branch of the remote (`ls-remote --symref` HEAD) as well as the protected list: refuse when the pushed branch is the remote default. Run `origins_ok` again right before the push, after the fetch and import.
+- [x] 5.0 BLOCKING: gate the push on the default branch of the remote (`ls-remote --symref` HEAD) as well as the protected list: refuse when the pushed branch is the remote default. Run `origins_ok` again right before the push, after the fetch and import.
 
 ## Archive (after S4)
 

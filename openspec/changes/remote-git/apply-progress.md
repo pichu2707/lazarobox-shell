@@ -221,3 +221,14 @@ What changed: `Call::GitPull` (unit, family `GitRemote`, parse, registry, arms),
 TDD: the store fix and every pull test failed at runtime first (`unknown tool` for the host tests; the registry test failed on a missing definition), then GREEN. Passed first time because earlier slices built the gate: the worker cap and key-gate tests need nothing new (the family and the ask are op-agnostic). `merge_sha_is_fetched_not_reread` cannot move the local ref between the import and the merge (no seam); it makes the remote move on after the pack was served and checks HEAD is the fetched sha, and the code never reads a ref for the merge.
 
 Deviation: in the jail stand-in of the tests no jail exists, so `canaries_none_on_pull_post_merge_jailed_only` proves what it can: no outside marker from config or from `pre-push`, `post-checkout`, `post-fetch`, `pre-auto-gc`, and `post-merge` runs through the jailed path only (a marker inside the root).
+
+
+## S4 (branch `feat/remote-git-s4`, base `feat/remote-git-s3`)
+
+Tasks done: 5.0, 5.1, 5.2, 5.3, 5.4. 5.5 (live check) is reported separately.
+
+What changed: `Call::GitPush` (unit, family `GitRemote`); `plan_remote(Push)` refuses a detached HEAD and a protected branch (`check_push_branch` with the local `origin/HEAD` target and `init.defaultBranch`) before the question, reads HEAD (pinned in `ask.head`) and the outgoing list (`outgoing_log_argv`/`outgoing_count_argv`, at most 10 subjects through `shown`, then `more`); the ask shows the push URL (and a note when the fetch URL differs). `push` in `host/git_remote.rs`: `approved` (URL, branch, host, HEAD), `ls-remote --symref` and the remote default refused (`remote_default`), `ensure_tip`, the export under `git_write` with HEAD read once more, `install_export`, `net::push`, porcelain result, remote text wrapped by `tidy_remote`. `net::push` now runs `origins_ok` again right before the push (5.0, test `origins_are_checked_again_right_before_the_push`, RED first).
+
+TDD: every host test failed at runtime first (`unknown tool`); the registry test failed on a missing definition; the 5.0 test failed (the push ran with a config that had turned into a link). Passed first time because earlier slices built the gate: `worker_git_asks` with a push ask (the key gate and the tile/panel rules are op-agnostic), and `worker_on_main_push_refused` after the plan existed.
+
+Deviations: the remote's default branch (`ls-remote --symref`) is checked after `y` and before anything is sent, not before the question: reaching the server before the answer would break "nothing runs before an answer". The local protected rule (including the local `origin/HEAD`) is before the question. The push does not move the local `origin/<b>`; the README says `git_fetch` does. The store keeps the new tip.
