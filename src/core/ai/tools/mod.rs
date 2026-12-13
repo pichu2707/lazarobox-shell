@@ -3055,7 +3055,14 @@ mod tests {
     #[test]
     fn a_verb_outside_the_boundary_is_an_unknown_tool() {
         let all = git_set().with(Family::GitWrite).with(Family::Exec);
-        for name in ["git_push", "git_reset", "git_run", "git_checkout", "git"] {
+        // `git_push` is a verb since #973 S4; only its force and delete forms stay out.
+        for name in [
+            "git_push_force",
+            "git_reset",
+            "git_run",
+            "git_checkout",
+            "git",
+        ] {
             assert_eq!(
                 parse_write(name, json!({"args": ["x"]}), all),
                 Err(ToolError::UnknownTool),
@@ -3075,7 +3082,7 @@ mod tests {
             .with(Family::Exec)
             .with(Family::Github);
         for name in [
-            "git_push",
+            "git_push_force",
             "git_reset",
             "git_run",
             "gh_pr_merge",
