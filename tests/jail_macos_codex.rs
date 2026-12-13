@@ -188,7 +188,7 @@ fn a_real_codex_reaches_openai_through_the_jail() {
         github_read: false,
         cloud: None,
         drive_grant: None,
-        local_only: false,
+        local_only: None,
         connectors: None,
     };
     let events = tokio::runtime::Builder::new_multi_thread()
