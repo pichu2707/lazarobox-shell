@@ -1271,7 +1271,7 @@ Después del commit, lazarobox compara el árbol que se ha confirmado con el que
 - **Workers.** Un worker `code` o `simple` puede llamar a `git_fetch` cuando **Git** y **Git write** están activados a la vez. Un rol lector, un worker `simple` que no puede escribir y todo worker bajo una concesión de solo lectura no lo reciben. La pregunta de un worker se responde solo en el chat: una ficha o el panel de resumen muestran un aviso y no responden nada.
 - **Qué muestra.** El resultado nombra los commits que movió (`viejo..nuevo`) o dice que la rama está al día. Lo que imprima el remoto vuelve dentro del envoltorio de datos no confiables. Cada rechazo y cada fallo te llega como aviso; ninguno es silencioso.
 
-Riesgos residuales: el remoto ve tu dirección IP y el nombre de la rama; un remoto puede enviar un paquete grande (la copia tiene tope y un fallo se avisa); y lo que apruebas se ejecuta con tus credenciales, así que lee el host en la pregunta.
+Riesgos residuales: el remoto ve tu dirección IP y el nombre de la rama; un remoto puede enviar un paquete grande (la copia tiene tope y un fallo se avisa); el límite de memoria del paso de red vale para cada uno de sus procesos y en macOS el sistema no lo aplica, donde solo valen los límites de tamaño; y lo que apruebas se ejecuta con tus credenciales, así que lee el host en la pregunta.
 
 #### Modelo de amenazas de `run_command` y de git
 

@@ -98,7 +98,7 @@ impl PushBranch {
 /// the store has none, so only the system and global helpers apply, which is
 /// how the user's credentials reach the remote. The cost: a helper that is
 /// configured globally runs with the user's rights on every network step.
-pub const NET_HARDENING: [&str; 31] = [
+pub const NET_HARDENING: [&str; 34] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
@@ -130,6 +130,11 @@ pub const NET_HARDENING: [&str; 31] = [
     "pack.readReverseIndex=false",
     "fetch.unpackLimit=1",
     "transfer.unpackLimit=1",
+    // Bounds of `repack` and `pack-objects` memory (RLIMIT_DATA is per
+    // process): the delta window is per thread, so two threads hold 512 MiB.
+    "pack.windowMemory=256m",
+    "pack.threads=2",
+    "core.deltaBaseCacheLimit=32m",
 ];
 
 /// The start of every unjailed argv: the hardening, no pager, the store.
@@ -775,10 +780,38 @@ mod tests {
         GitDir::new("/home/u/repo/.git", "/home/u/repo/.git").unwrap()
     }
 
+    // 3.23: measured on a 241 MiB repo of 24 MiB blobs, `repack -adf` peaked at
+    // 539 MiB by default, 333 MiB with a 256 MiB delta window on one thread and
+    // the same pack size; a `core.bigFileThreshold` of 16 MiB cut it to 29 MiB
+    // but made the pack ten times bigger (no deltas), so it is not set. The
+    // window is per thread, so both are bounded (RLIMIT_DATA is per process).
+    // 3.24: `index-pack` of a 25 MiB pack peaked at 124 MiB, and at 52 MiB on
+    // one thread with a 32 MiB delta base cache; threads and cache are bounded
+    // for it too. `core.bigFileThreshold` did not change it.
+    #[test]
+    fn net_base_bounds_the_memory_of_packing() {
+        let base = net_base(&scratch());
+        for bound in [
+            "pack.windowMemory=256m",
+            "pack.threads=2",
+            "core.deltaBaseCacheLimit=32m",
+        ] {
+            assert!(
+                base.windows(2).any(|w| w[0] == "-c" && w[1] == bound),
+                "{bound}"
+            );
+        }
+        assert!(
+            !NET_HARDENING
+                .iter()
+                .any(|s| s.starts_with("core.bigFileThreshold"))
+        );
+    }
+
     #[test]
     fn net_base_has_every_forced_c() {
         let base = net_base(&scratch());
-        assert_eq!(NET_HARDENING.len(), 31);
+        assert_eq!(NET_HARDENING.len(), 34);
         for setting in NET_HARDENING {
             assert!(
                 base.windows(2).any(|w| w[0] == "-c" && w[1] == setting),
