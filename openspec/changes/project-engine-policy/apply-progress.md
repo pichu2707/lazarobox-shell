@@ -190,3 +190,13 @@ Production lines: about 430 added and 48 removed in `src/` outside tests (344 ad
 - An inline `projects = [{...}]` or a non-table `ai` is refused with a footer text (not rewritten).
 - The comment-only removal case keeps the blank line that belongs to the next entry.
 - The global-switch turn-on sweep is untouched; `retighten_runs` skips a chat whose new rule is the global source.
+
+### P6 follow-up (verify W1-W3, S1)
+
+| Item | Test | RED |
+|---|---|---|
+| W1 second flip | `the_menu_ignores_input_until_the_answer_of_its_save_arrives` | failed at runtime (`no rule` instead of `local only`); keys are ignored while `SaveFor::Menu` is pending (`a_double_s...` test updated to the new rule) |
+| W1 busy at answer | `a_chat_that_became_busy_before_the_answer_keeps_its_rule` | failed (chat became local); `close_menu(Saved)` rechecks, keeps the old entries and says `saved, but not applied: ...` |
+| W2 | `removing_the_last_entry_keeps_an_explicit_ai_header_and_its_comments`, `comments_above_a_removed_entry_move_to_the_next_one` | header and comments lost; now only an implicit `ai` goes, comments above a removed entry move to the next entry or the end of the file |
+| W3 | `a_repository_above_home_is_not_a_project` | failed (root was the ancestor of HOME); filter is `!home.starts_with(root)` (covers `/`) |
+| S1 | README en/es Chat tab list | n/a |

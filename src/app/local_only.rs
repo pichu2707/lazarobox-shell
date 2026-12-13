@@ -94,7 +94,11 @@ impl App {
     /// tool host's late refusals read only the global switch. A save that only
     /// loosens is never refused.
     pub(super) fn project_save_refused(&self) -> Option<String> {
-        let draft = self.menu.as_ref()?.ai_draft();
+        self.project_draft_refused(&self.menu.as_ref()?.ai_draft())
+    }
+
+    /// `project_save_refused` for the draft `draft`.
+    pub(super) fn project_draft_refused(&self, draft: &AiConfig) -> Option<String> {
         let reason = self.panes.iter().find_map(|(&id, pane)| {
             pane.chat_state()?;
             let tightens = !self.chat_rule(id).required()

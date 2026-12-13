@@ -282,8 +282,9 @@ fn judged(roots: &SecretRoots, real: PathBuf) -> Result<Probed, Refusal> {
         project_root: main_repo
             .clone()
             .or_else(|| super::workspace::git_root(&real))
-            // HOME itself (a dotfiles repository) would mark every folder.
-            .filter(|root| std::fs::canonicalize(roots.home()).ok().as_ref() != Some(root)),
+            // HOME itself (a dotfiles repository) or a folder above it would
+            // mark every folder under it.
+            .filter(|root| !roots.home().starts_with(root)),
         main_repo,
         policy,
         path: real,

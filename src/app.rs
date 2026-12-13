@@ -2868,6 +2868,7 @@ impl App {
         let mut lowered = Vec::new();
         let mut turned_on = false;
         let local_was = self.ai.memory.local;
+        let mut held = None;
         if let Some(menu) = self.menu.take() {
             // The wizard goes with the menu: its download must not run on.
             stop_download = menu.install_downloading();
@@ -2883,7 +2884,14 @@ impl App {
                     let was_local_only = self.ai.local_only();
                     let saved = write::GRANTS.map(|toggle| self.ai.toggle(toggle));
                     let rules = self.chat_rules();
-                    self.ai = menu.ai_draft();
+                    let mut draft = menu.ai_draft();
+                    // The write was answered later: a chat that became busy
+                    // meanwhile keeps its rule until the next start.
+                    if let Some(why) = self.project_draft_refused(&draft) {
+                        draft.keep_projects_of(&self.ai);
+                        held = Some(why.replace("not saved", "saved, but not applied"));
+                    }
+                    self.ai = draft;
                     // A saved project entry applies to every open chat now.
                     lowered.extend(self.retighten_runs(rules));
                     // A saved Write or Exec toggle that changed makes its grant
@@ -2943,6 +2951,9 @@ impl App {
         }
         if stop_download {
             effects.push(Effect::Install(InstallAsk::Cancel));
+        }
+        if held.is_some() {
+            self.notice = held;
         }
         // Last, so its notice is the one shown.
         if let Some((before, idle, local_only)) = saved_over {
@@ -3020,6 +3031,10 @@ impl App {
     }
 
     fn on_menu_key(&mut self, key: &KeyEvent, repeat: bool) -> Vec<Effect> {
+        // The draft is what was written: it waits for the answer of its save.
+        if self.saves.contains(&SaveFor::Menu) {
+            return Vec::new();
+        }
         let turns = self.running_turns();
         let Some(menu) = self.menu.as_mut() else {
             debug_assert!(false, "MENU mode without menu state");
@@ -8525,14 +8540,15 @@ mod app_tests {
     }
 
     #[test]
-    fn a_double_s_requests_two_identical_saves() {
+    fn a_second_s_while_the_save_is_out_is_ignored() {
         let mut a = menu_app();
         a.update(key('l'));
         let first = a.update(key('s'));
         let_go();
         let second = a.update(key('s'));
         assert_eq!(first, vec![Effect::SaveConfig(vec![statusline_top_edit()])]);
-        assert_eq!(second, first);
+        // The draft is what was written: the menu waits for the answer.
+        assert_eq!(second, vec![]);
     }
 
     // Spec: config-persistence Save closes.

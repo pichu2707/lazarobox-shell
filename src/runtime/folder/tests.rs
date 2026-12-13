@@ -780,6 +780,25 @@ fn the_probe_names_the_project_root_a_row_entry_would_use() {
     assert_eq!(root_of(&f.env, &f.root.join("srv")), None);
 }
 
+// Review W3: a `.git` above HOME must not make HOME's ancestors the project.
+#[test]
+fn a_repository_above_home_is_not_a_project() {
+    let mut f = fixture();
+    let home = f.root.join("srv/h");
+    fs::create_dir_all(home.join("work")).unwrap();
+    f.env.home = Some(home.clone().into_os_string());
+    fs::create_dir_all(f.root.join(".git")).unwrap();
+    assert_eq!(
+        probe(&f.env, &home.join("work")).unwrap().project_root,
+        None
+    );
+    // A repository beside HOME is still a project.
+    let beside = f.root.join("srv/other");
+    fs::create_dir_all(beside.join(".git")).unwrap();
+    let real = fs::canonicalize(&beside).unwrap();
+    assert_eq!(probe(&f.env, &beside).unwrap().project_root, Some(real));
+}
+
 #[test]
 fn a_repository_at_home_is_not_a_project() {
     let mut f = fixture();

@@ -115,15 +115,52 @@ fn project_entry(doc: &mut DocumentMut, edit: &ConfigEdit) -> Result<(), EditErr
         let off = |entry: &Table| {
             named(entry) && entry.get("local_only").and_then(Item::as_bool) != Some(false)
         };
+        // Comment lines above a removed entry stay: with the next entry, or
+        // at the end of the file when none follows.
+        let mut orphans = String::new();
         for at in (0..list.len()).rev() {
-            if list.get(at).is_some_and(off) {
-                list.remove(at);
+            if !list.get(at).is_some_and(off) {
+                continue;
+            }
+            let notes = list
+                .get(at)
+                .and_then(|entry| entry.decor().prefix())
+                .and_then(|prefix| prefix.as_str())
+                .filter(|prefix| prefix.contains('#'))
+                .map(str::to_owned);
+            list.remove(at);
+            let Some(notes) = notes else { continue };
+            match list.get_mut(at) {
+                Some(next) => {
+                    let own = next
+                        .decor()
+                        .prefix()
+                        .and_then(|prefix| prefix.as_str())
+                        .unwrap_or_default();
+                    let joined = format!("{notes}{own}");
+                    next.decor_mut().set_prefix(joined);
+                }
+                None => orphans.insert_str(0, &notes),
             }
         }
         if list.is_empty() {
             ai.remove("projects");
         }
-        if ai.is_empty() {
+        if !orphans.is_empty() {
+            let trailing = doc.trailing().as_str().unwrap_or_default().to_owned();
+            doc.set_trailing(format!("{trailing}{orphans}"));
+        }
+        // Only a table the file never spelled out goes with its last entry.
+        let implicit = doc
+            .get("ai")
+            .and_then(Item::as_table)
+            .is_some_and(Table::is_implicit);
+        if implicit
+            && doc
+                .get("ai")
+                .and_then(Item::as_table)
+                .is_some_and(Table::is_empty)
+        {
             doc.remove("ai");
         }
         return Ok(());
@@ -1828,6 +1865,31 @@ other = 1
         assert_eq!(
             apply_edit(Some(with_ai), &project("/w/a", false)).unwrap(),
             "[ai]\nengine = \"claude\"\n"
+        );
+    }
+
+    // Review W2: an explicit `[ai]` header and its comments are the user's.
+    #[test]
+    fn removing_the_last_entry_keeps_an_explicit_ai_header_and_its_comments() {
+        let existing = "# my ai notes\n[ai]\n# keep me\n\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n";
+        let out = apply_edit(Some(existing), &project("/w/a", false)).unwrap();
+        assert_eq!(out, "# my ai notes\n[ai]\n# keep me\n\n");
+    }
+
+    #[test]
+    fn comments_above_a_removed_entry_move_to_the_next_one() {
+        let existing = "[[ai.projects]]\n# about a\nroot = \"/w/a\"\nlocal_only = true\n\n\
+            # about b\n[[ai.projects]]\nroot = \"/w/b\"\nlocal_only = true\n";
+        let out = apply_edit(Some(existing), &project("/w/a", false)).unwrap();
+        assert!(
+            out.contains("# about b\n[[ai.projects]]\nroot = \"/w/b\""),
+            "{out:?}"
+        );
+        let first = "# about a\n[[ai.projects]]\nroot = \"/w/a\"\nlocal_only = true\n\n[[ai.projects]]\nroot = \"/w/b\"\n";
+        let out = apply_edit(Some(first), &project("/w/a", false)).unwrap();
+        assert!(
+            out.starts_with("# about a\n\n[[ai.projects]]\nroot = \"/w/b\""),
+            "{out:?}"
         );
     }
 

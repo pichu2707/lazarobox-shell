@@ -164,6 +164,11 @@ impl AiConfig {
             .any(|entry| entry.local_only && entry.names(root))
     }
 
+    /// Takes the entries of `other` (a save whose rule change must wait).
+    pub fn keep_projects_of(&mut self, other: &AiConfig) {
+        self.projects = other.projects.clone();
+    }
+
     /// Turns the entries that name exactly `root` on or off (the menu's
     /// `This project` row): on flips the first entry that names it, or adds
     /// one written as the absolute path; off drops the ones that are on.

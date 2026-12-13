@@ -247,3 +247,45 @@ fn a_live_run_that_became_local_stops_its_cloud_workers() {
         "{effects:?}"
     );
 }
+
+// Review W1: the write is answered later; what is applied is what was
+// written, and only while no chat is busy.
+#[test]
+fn the_menu_ignores_input_until_the_answer_of_its_save_arrives() {
+    let mut a = chat_in("/w/acme", Some("/w/acme"), "");
+    open_on_row(&mut a);
+    a.update(key('l'));
+    assert_eq!(
+        edits(&save(&mut a)),
+        vec![ConfigEdit::project("/w/acme", true)]
+    );
+    // A second flip while the write is out would change the draft.
+    let later = NOW_MS.with(|n| n.get()) + 1000;
+    super::tasks::at(&mut a, later, key('l'));
+    assert_eq!(value(&a), "local only");
+    saved(&mut a);
+    assert!(a.chat_local(chat_id()), "exactly what was written");
+}
+
+#[test]
+fn a_chat_that_became_busy_before_the_answer_keeps_its_rule() {
+    let mut a = chat_in("/w/acme", Some("/w/acme"), "");
+    open_on_row(&mut a);
+    a.update(key('l'));
+    assert_eq!(
+        edits(&save(&mut a)),
+        vec![ConfigEdit::project("/w/acme", true)]
+    );
+    // A send that was parked releases while the write is out.
+    a.waiting_sends.push((chat_id(), "hello".into()));
+    assert!(a.folder_busy(chat_id()).is_some());
+    saved(&mut a);
+    assert!(a.menu.is_none());
+    assert!(!a.chat_local(chat_id()), "no rule moves under a busy chat");
+    assert!(a.ai.projects().is_empty());
+    assert!(
+        a.notice.as_deref().unwrap_or_default().contains("busy"),
+        "{:?}",
+        a.notice
+    );
+}
