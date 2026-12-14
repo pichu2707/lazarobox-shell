@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.61.1] - 2026-12-14
+
 ### Changed
 
 - **The task board shows every chat.** The grid has a tile for each chat of any tab, launched for a task with `a` or opened by hand, so a chat you open yourself in a project can be followed and answered from the board. A chat opened by hand is listed under no task; `b` on its tile says `tasks: that chat has no task`. The empty grid now says `no chat or agent open · a launches one`.
@@ -3541,7 +3543,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.1...HEAD
+[1.61.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.0...v1.61.1
 [1.61.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.58.0...v1.59.0
