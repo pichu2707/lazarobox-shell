@@ -71,6 +71,21 @@ when the branch merges.
   that check and the delete can lose a dir it was about to use, which costs at
   worst a rebuild of that crate. The `--cap` decision uses the total after the
   pruning.
+- Stale test/bin artifacts: cargo also never removes old
+  `<name>-<16 hex>` executables in `target/<profile>/deps/` (one per build
+  metadata hash; hundreds of copies of the test binary add up to GBs). For
+  every build folder the script lists, in every `deps` dir found at the same
+  depths as `incremental` (2 or 3 levels down, so cross-target and flycheck
+  layouts too), the executable regular files named `<name>-<16 hex>` not
+  modified for `--incremental-age DAYS`, with count and size, and always keeps
+  the newest of each `<name>` however old. `--apply` removes them with their
+  `.d`, `.dwp` and `.pdb` files. It never touches `.rlib`, `.rmeta`, `.so` or
+  `.dylib` libraries, non-executable files, files without the 16-hex suffix, or
+  a symlink; a symlinked build folder, profile dir or `deps` dir is skipped
+  with a note, and so is a `deps` dir whose real path is outside the build
+  folder. Same busy rules as the incremental cache (running binary or cargo
+  building: skipped with a message), independent of `--cap` and counted before
+  the cap decision. A stale artifact costs at most a rebuild of that test.
 - No fixed build slots (`target-w1`, `target-w2`). What replaced them: each
   agent worktree builds into its own `target/`, runs `rm -rf target` after its
   checks, and the lighter dev profile (#677) keeps a cold build cheap.

@@ -1900,3 +1900,7 @@ lazarobox-shell/
         │   └── menu.rs           # Menú emergente
         └── theme.rs              # Paleta lazarobox
 ```
+
+### Liberar espacio en disco al desarrollar
+
+`target/` crece sin límite: cargo nunca elimina los directorios de caché incremental antiguos ni los ejecutables antiguos de pruebas y binarios (`target/<perfil>/deps/<nombre>-<hash>`). `scripts/clean-builds.sh` lista cada worktree y carpeta de compilación con su tamaño, y las partes obsoletas de cada una: directorios incrementales y artefactos de pruebas y binarios de `deps/` con más de `--incremental-age` días (3 por defecto), conservando siempre el más reciente de cada nombre. Por defecto solo lista; `scripts/clean-builds.sh --apply` los elimina (solo salida del compilador: la siguiente compilación recrea lo que necesite) y, si se supera `--cap`, también los worktrees ya fusionados más antiguos. Omite una carpeta de compilación donde un proceso ejecuta un binario o cargo está compilando. Ejecuta antes `git fetch` para que el estado de fusión esté al día.

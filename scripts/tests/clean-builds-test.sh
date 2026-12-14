@@ -418,6 +418,194 @@ run --cap "${cap}K"
 check "a dry run does not count pruning it did not do" \
   "$(grep -q 'would remove .*/wt/old' <<< "$out"; echo $?)"
 
+# --- stale test/bin artifacts in deps/ ---------------------------------------
+
+# mk_dep <target> <profile> <name> <n> <age in days>: an executable
+# <name>-<16 hex from n> of 64 KiB in <profile>/deps with its .d file.
+mk_dep() {
+  local d="$1/$2/deps" base
+  base="$3-$(printf '%016x' "$4")"
+  mkdir -p "$d"
+  head -c 65536 /dev/zero > "$d/$base"
+  chmod +x "$d/$base"
+  echo "$base: src/main.rs" > "$d/$base.d"
+  touch_ago "$5" "$d/$base"
+  touch_ago "$5" "$d/$base.d"
+}
+
+dh() { printf '%s-%016x' "$1" "$2"; } # dh <name> <n>: the file name mk_dep makes
+
+# deps_fixture: stale and fresh artifacts of two names, plus dependency
+# libraries and loose files that are never pruned.
+deps_fixture() {
+  fixture
+  local t="$repo/target"
+  mk_dep "$t" debug app 1 20
+  mk_dep "$t" debug app 2 10
+  mk_dep "$t" debug app 3 0
+  mk_dep "$t" debug other 4 30
+  mk_dep "$t" debug other 5 15
+  mk_dep "$t" debug lone 6 40
+  mk_dep "$t" release app 7 12
+  mk_dep "$t" release app 8 11
+  head -c 65536 /dev/zero > "$t/debug/deps/libserde-00000000000000aa.rlib"
+  head -c 1024 /dev/zero > "$t/debug/deps/libserde-00000000000000aa.rmeta"
+  head -c 1024 /dev/zero > "$t/debug/deps/libmac-00000000000000bb.so"
+  head -c 1024 /dev/zero > "$t/debug/deps/data-00000000000000cc"
+  head -c 1024 /dev/zero > "$t/debug/deps/plain-file"
+  chmod +x "$t/debug/deps/libmac-00000000000000bb.so"
+  for f in libserde-00000000000000aa.rlib libserde-00000000000000aa.rmeta libmac-00000000000000bb.so \
+    data-00000000000000cc plain-file; do
+    touch_ago 50 "$t/debug/deps/$f"
+  done
+}
+
+t="$scratch/repo/target"
+deps_fixture
+run --cap 100G
+check "the listing counts stale test/bin artifacts per build folder" \
+  "$(grep -q 'stale test/bin artifacts: 4 file(s)' <<< "$out"; echo $?)"
+check "the listing names a stale artifact and says the newest is kept" \
+  "$(grep -q "would remove .*debug/deps/$(dh app 1)" <<< "$out" && grep -q 'newest of each name kept' <<< "$out"; echo $?)"
+check "the listing does not name the newest of a name" \
+  "$(! grep -q "$(dh app 3)" <<< "$out" && ! grep -q "$(dh other 5)" <<< "$out" && ! grep -q "$(dh lone 6)" <<< "$out"; echo $?)"
+check "the listing says deps pruning is independent of the cap" \
+  "$(grep -q 'stale test/bin artifacts.*independent of --cap' <<< "$out"; echo $?)"
+check "listing only removes no artifact" \
+  "$([ -f "$t/debug/deps/$(dh app 1)" ] && [ -f "$t/debug/deps/$(dh app 1).d" ]; echo $?)"
+
+deps_fixture
+run --apply --cap 100G
+check "--apply under the cap exits 0 (deps)" "$([ "$code" = 0 ]; echo $?)"
+check "--apply removes stale artifacts and their .d files, any profile" \
+  "$([ ! -e "$t/debug/deps/$(dh app 1)" ] && [ ! -e "$t/debug/deps/$(dh app 1).d" ] \
+    && [ ! -e "$t/debug/deps/$(dh app 2)" ] && [ ! -e "$t/debug/deps/$(dh other 4).d" ] \
+    && [ ! -e "$t/release/deps/$(dh app 7)" ] && [ ! -e "$t/release/deps/$(dh app 7).d" ]; echo $?)"
+check "--apply keeps the newest artifact of a name, recent or not" \
+  "$([ -f "$t/debug/deps/$(dh app 3)" ] && [ -f "$t/debug/deps/$(dh app 3).d" ] \
+    && [ -f "$t/debug/deps/$(dh other 5)" ] && [ -f "$t/debug/deps/$(dh lone 6)" ] \
+    && [ -f "$t/release/deps/$(dh app 8)" ]; echo $?)"
+check "--apply never touches libraries or non-artifact files in deps/" \
+  "$([ -f "$t/debug/deps/libserde-00000000000000aa.rlib" ] && [ -f "$t/debug/deps/libserde-00000000000000aa.rmeta" ] \
+    && [ -f "$t/debug/deps/libmac-00000000000000bb.so" ] && [ -f "$t/debug/deps/plain-file" ]; echo $?)"
+check "--apply keeps a lone non-executable hashed file" "$([ -f "$t/debug/deps/data-00000000000000cc" ]; echo $?)"
+check "--apply reports what it pruned from deps" "$(grep -q 'pruned 4 stale test/bin artifact(s)' <<< "$out"; echo $?)"
+check "--apply keeps worktrees under the cap (deps)" "$([ -d "$scratch/wt/old" ]; echo $?)"
+
+# A recent artifact of an old name is kept; --incremental-age sets the cut.
+deps_fixture
+run --apply --cap 100G --incremental-age 13
+check "--incremental-age 13 removes only artifacts older than 13 days" \
+  "$([ ! -e "$t/debug/deps/$(dh app 1)" ] && [ ! -e "$t/debug/deps/$(dh other 4)" ] \
+    && [ -f "$t/debug/deps/$(dh app 2)" ] && [ -f "$t/release/deps/$(dh app 7)" ]; echo $?)"
+deps_fixture
+run --apply --cap 100G --incremental-age 60
+check "--incremental-age 60 removes no artifact" \
+  "$([ -f "$t/debug/deps/$(dh app 1)" ] && ! grep -q 'stale test/bin artifacts' <<< "$out"; echo $?)"
+
+# Worktree build folders, target-* and cross-target / flycheck layouts.
+deps_fixture
+mk_dep "$scratch/wt/dirty/target" debug app 21 9
+mk_dep "$scratch/wt/dirty/target" debug app 22 1
+mk_dep "$scratch/wt/dirty/target-alt" debug app 23 9
+mk_dep "$scratch/wt/dirty/target-alt" debug app 24 1
+mk_dep "$t/aarch64-apple-darwin" debug app 25 9
+mk_dep "$t/aarch64-apple-darwin" debug app 26 1
+mk_dep "$t/flycheck0" debug app 27 9
+mk_dep "$t/flycheck0" debug app 28 1
+mk_dep "$t/a/b" c app 29 9
+mk_dep "$t/a/b" c app 30 1
+run --apply --cap 100G
+check "worktree build folders and target-* have their deps pruned" \
+  "$([ ! -e "$scratch/wt/dirty/target/debug/deps/$(dh app 21)" ] && [ -f "$scratch/wt/dirty/target/debug/deps/$(dh app 22)" ] \
+    && [ ! -e "$scratch/wt/dirty/target-alt/debug/deps/$(dh app 23)" ] && [ -f "$scratch/wt/dirty/target-alt/debug/deps/$(dh app 24)" ]; echo $?)"
+check "cross-target and flycheck deps are pruned" \
+  "$([ ! -e "$t/aarch64-apple-darwin/debug/deps/$(dh app 25)" ] && [ -f "$t/aarch64-apple-darwin/debug/deps/$(dh app 26)" ] \
+    && [ ! -e "$t/flycheck0/debug/deps/$(dh app 27)" ] && [ -f "$t/flycheck0/debug/deps/$(dh app 28)" ]; echo $?)"
+check "a deps dir deeper than 3 levels is not scanned" "$([ -f "$t/a/b/c/deps/$(dh app 29)" ]; echo $?)"
+check "pruning a dirty worktree's deps keeps its work" "$([ -f "$scratch/wt/dirty/wip.txt" ]; echo $?)"
+
+# Symlinks: never followed.
+deps_fixture
+rm -rf "$scratch/outside"
+mk_dep "$scratch/outside" debug app 40 20
+mk_dep "$scratch/outside" debug app 41 0
+rm -rf "$t/release"
+ln -s "$scratch/outside" "$t/release"
+run --apply --cap 100G
+check "a symlinked profile dir's deps is not pruned through" \
+  "$([ -f "$scratch/outside/debug/deps/$(dh app 40)" ]; echo $?)"
+check "real deps are still pruned next to a symlinked profile" "$([ ! -e "$t/debug/deps/$(dh app 1)" ]; echo $?)"
+
+deps_fixture
+rm -rf "$scratch/outside"
+mk_dep "$scratch/outside" . app 40 20
+mk_dep "$scratch/outside" . app 41 0
+rm -rf "$t/release"
+mkdir -p "$t/release"
+ln -s "$scratch/outside/deps" "$t/release/deps"
+run --apply --cap 100G
+check "a symlinked deps dir is not pruned through" "$([ -f "$scratch/outside/deps/$(dh app 40)" ]; echo $?)"
+check "a symlinked deps dir is reported" "$(grep -q 'skipped .*release/deps: symlink' <<< "$out"; echo $?)"
+
+deps_fixture
+rm -rf "$scratch/outside"
+mk_dep "$scratch/outside" debug app 40 20
+mk_dep "$scratch/outside" debug app 41 0
+rm -rf "$scratch/wt/dirty/target"
+ln -s "$scratch/outside" "$scratch/wt/dirty/target"
+run --apply --cap 100G
+check "a symlinked build folder's deps is not pruned through" \
+  "$([ -f "$scratch/outside/debug/deps/$(dh app 40)" ]; echo $?)"
+rm -rf "$scratch/outside"
+
+# A file symlinked inside deps/ is never removed, nor followed.
+deps_fixture
+rm -rf "$scratch/outside"
+mkdir -p "$scratch/outside"
+head -c 4096 /dev/zero > "$scratch/outside/real"
+chmod +x "$scratch/outside/real"
+ln -s "$scratch/outside/real" "$t/debug/deps/$(dh app 50)"
+touch_ago 40 "$t/debug/deps/$(dh app 1)"
+run --apply --cap 100G
+check "a symlink inside deps/ is neither removed nor followed" \
+  "$([ -L "$t/debug/deps/$(dh app 50)" ] && [ -f "$scratch/outside/real" ]; echo $?)"
+rm -rf "$scratch/outside"
+
+# A binary running from inside the build folder skips it.
+deps_fixture
+mkdir -p "$t/release"
+cp "$(command -v sleep)" "$t/release/sleep"
+"$t/release/sleep" 300 &
+pid_e=$!
+sleep 0.3
+run --apply --cap 100G
+kill "$pid_e" 2> /dev/null || true
+wait "$pid_e" 2> /dev/null || true
+check "a running binary skips deps pruning of that build folder" \
+  "$([ -f "$t/debug/deps/$(dh app 1)" ] && grep -q 'skipped .*target: running process' <<< "$out"; echo $?)"
+
+if [ -r /proc/self/exe ]; then
+  deps_fixture
+  mkdir -p "$t/debug"
+  (exec 9> "$t/debug/.cargo-lock"; exec sleep 300) &
+  pid_f=$!
+  sleep 0.3
+  run --apply --cap 100G
+  kill "$pid_f" 2> /dev/null || true
+  wait "$pid_f" 2> /dev/null || true
+  check "a held .cargo-lock skips deps pruning with a message" \
+    "$([ -f "$t/debug/deps/$(dh app 1)" ] && grep -q 'skipped .*target: cargo is building here' <<< "$out"; echo $?)"
+fi
+
+# The cap decision uses the total after pruning deps.
+deps_fixture
+cap=$(($(total_kib) - 100))
+run --apply --cap "${cap}K"
+check "deps pruning that brings the total under the cap keeps every worktree" \
+  "$([ -d "$scratch/wt/old" ] && [ -d "$scratch/wt/new" ] && grep -q 'under the cap: nothing to remove' <<< "$out"; echo $?)"
+check "the stale artifacts were pruned in that run" "$([ ! -e "$t/debug/deps/$(dh app 1)" ]; echo $?)"
+
 # Bad arguments stop before anything is listed.
 fixture
 run --cap lots
