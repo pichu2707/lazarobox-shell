@@ -27,7 +27,7 @@ fn chats(chats: usize) -> App {
         .filter(|(_, p)| p.chat_state().is_some())
         .map(|(id, _)| *id)
         .collect();
-    // The grid shows the agents that belong to a task.
+    // Linked to a task, as a chat launched from the board.
     let links = ids.iter().map(|id| Link::Chat(*id)).collect();
     a.task_links.insert(TaskId(900), links);
     for id in ids {
@@ -81,6 +81,26 @@ fn one_tile_per_chat_idle_and_in_pane_order() {
     assert_eq!(tiles.len(), 2);
     assert!(tiles.iter().all(|t| t.chip.label() == "idle"), "{tiles:?}");
     assert!(tiles[0].key.pane() < tiles[1].key.pane());
+}
+
+#[test]
+fn a_chat_opened_by_hand_has_a_tile_with_no_task() {
+    let mut a = chats(1);
+    a.task_links.clear();
+    open(&mut a);
+    let tiles = a.board_tiles();
+    assert_eq!(tiles.len(), 1, "{tiles:?}");
+    assert_eq!((tiles[0].key.pane(), tiles[0].task), (chat_id(), None));
+    a.update(AppEvent::Resize {
+        cols: 140,
+        rows: 30,
+    });
+    let text = screen(&a, (140, 30)).join("\n");
+    assert!(text.contains("• tests are green"), "{text}");
+    // `b` is about the picked agent's task, and this one has none.
+    tab(&mut a);
+    a.update_settled(key('b'));
+    assert_eq!(a.notice(), Some("tasks: that chat has no task"));
 }
 
 #[test]

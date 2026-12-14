@@ -67,6 +67,8 @@ const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
 const ENDED: &str = "tasks: that agent has ended";
+/// `b` on the tile of a chat opened by hand.
+const NO_TASK: &str = "tasks: that chat has no task";
 const WORKER: &str = "tasks: a worker takes no text; Enter jumps to its chat";
 const INPUT_KEYS: &str = "tasks: Enter sends, Esc cancels";
 const INPUT_FULL: &str = "tasks: a line holds at most 512 characters";
@@ -585,14 +587,15 @@ impl App {
         self.tasks.as_ref()
     }
 
-    /// The tiles of the grid: one per agent launched for a task, waiting first.
+    /// The tiles of the grid, waiting first: one per chat agent of any tab,
+    /// launched for a task or opened by hand, and one per terminal agent of a
+    /// task. A chat with no task has a tile with no task.
     pub fn board_tiles(&self) -> Vec<Tile> {
         let now = self.now();
         let mut mcp = loadout::McpCache::default();
         let mut tiles: Vec<Tile> = self
             .agent_rows()
             .iter()
-            .filter(|row| row.task.is_some())
             .map(|row| {
                 let mut tile = tiles::tile_of(row, now);
                 tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
@@ -1214,6 +1217,7 @@ impl App {
         // With a tile picked, `b` is about that agent's task.
         if key == 'b' && self.tiles_focused() {
             let Some(owner) = self.picked_tile().and_then(|t| t.task) else {
+                self.notice = Some(NO_TASK.to_owned());
                 return Vec::new();
             };
             if let Some(board) = self.tasks.as_mut() {

@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **The task board shows every chat.** The grid has a tile for each chat of any tab, launched for a task with `a` or opened by hand, so a chat you open yourself in a project can be followed and answered from the board. A chat opened by hand is listed under no task; `b` on its tile says `tasks: that chat has no task`. The empty grid now says `no chat or agent open · a launches one`.
+
 ## [1.61.0] - 2026-12-13
 
 ### Added

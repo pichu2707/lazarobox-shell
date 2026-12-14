@@ -1638,10 +1638,12 @@ fn agent_row_carries_task() {
         (pane, Some(TaskId(1)))
     );
     assert_eq!(a.board_tiles().len(), 1);
-    // A chat nobody launched for a task has no tile.
+    // A chat opened by hand has a tile too, with no task.
     a.open_chat(None);
     assert_eq!(a.agent_rows().len(), 2);
-    assert_eq!(a.board_tiles().len(), 1);
+    let tiles = a.board_tiles();
+    assert_eq!(tiles.len(), 2);
+    assert_eq!(tiles.iter().filter(|t| t.task.is_none()).count(), 1);
 }
 
 #[test]

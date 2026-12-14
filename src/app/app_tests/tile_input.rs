@@ -152,8 +152,15 @@ fn tab_moves_between_the_column_and_the_tiles() {
 
 #[test]
 fn tab_with_no_tile_says_so() {
-    let mut a = ready_app();
-    open_board(&mut a);
+    // No chat at all: a chat opened by hand would have a tile.
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        pane: PaneId::FIRST,
+        seq: 1,
+        reply: TasksReply::Loaded(Store::empty()),
+    }));
+    assert!(a.board().is_some() && a.board_tiles().is_empty());
     tap(&mut a, KeyCode::Tab);
     assert!(!a.board().unwrap().tiles_focused());
     assert!(notice(&a).contains("no agent"), "{}", notice(&a));
