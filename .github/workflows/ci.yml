@@ -204,3 +204,48 @@ jobs:
 
       - name: Check
         run: cargo check --locked --all-targets
+
+  # The remote git tools (`git_fetch`, `git_pull`, `git_push`) state git 2.32
+  # as the minimum (`GIT_CONFIG_GLOBAL` needs it), but every runner image
+  # ships a newer git. This job builds 2.32.0 from the kernel.org tarball
+  # (checksum pinned) and installs it over the system git: the tests and the
+  # tools use `/usr/bin/git`, never a git found first on PATH. It then runs
+  # the remote-git and git `net` tests, so a regression that only an older
+  # git shows (a missing flag, a changed default) fails here (#1069).
+  git-min:
+    name: Remote git on git 2.32
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GIT_VERSION: 2.32.0
+      GIT_SHA256: 68a841da3c4389847ecd3301c25eb7e4a51d07edf5f0168615ad6179e3a83623
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d86e0fa8f147d6539442c26a61ebba8becc19489 # 1.96.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build and install git ${{ env.GIT_VERSION }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libexpat1-dev zlib1g-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSLo git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
+          echo "${GIT_SHA256}  git.tar.xz" | sha256sum -c -
+          tar xf git.tar.xz
+          cd "git-${GIT_VERSION}"
+          flags="prefix=/usr NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_OPENSSL=1"
+          make -j"$(nproc)" $flags all
+          sudo make $flags install
+
+      - name: Check that /usr/bin/git is ${{ env.GIT_VERSION }}
+        run: |
+          /usr/bin/git --version
+          test "$(/usr/bin/git --version)" = "git version ${GIT_VERSION}"
+          test "$(git --version)" = "git version ${GIT_VERSION}"
+
+      - name: Remote git tests
+        run: cargo test --locked --lib -- git::remote git_remote git::net
