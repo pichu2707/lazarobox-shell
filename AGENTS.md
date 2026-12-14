@@ -85,7 +85,7 @@ when the branch merges.
   with a note, and so is a `deps` dir whose real path is outside the build
   folder. Same busy rules as the incremental cache (running binary or cargo
   building: skipped with a message), independent of `--cap` and counted before
-  the cap decision. A stale artifact costs at most a rebuild of that test.
+  the cap decision. A stale artifact costs at most a rebuild of that test. Newest-per-name groups by name only, so the lib and bin unit-test executables of one package (both `<package>-<hash>`) compete: the older of the two may be pruned, at worst a relink of a test binary.
 - No fixed build slots (`target-w1`, `target-w2`). What replaced them: each
   agent worktree builds into its own `target/`, runs `rm -rf target` after its
   checks, and the lighter dev profile (#677) keeps a cold build cheap.

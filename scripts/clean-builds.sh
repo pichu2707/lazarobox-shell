@@ -242,6 +242,7 @@ stale_scan() {
 # extension; the newest of each <name> (by mtime, in its deps dir) is never
 # a candidate, however old. A symlinked `deps` dir is skipped and named, and so
 # is one whose real path is not inside the real build folder.
+deps_hex_re='-[0-9a-f]{16}$'
 deps_n=0
 deps_kib=0
 deps_paths=()
@@ -267,11 +268,13 @@ deps_scan() {
       "$canon"/*) ;;
       *) deps_notes+=("skipped $dd: outside the build folder"); continue ;;
     esac
-    # "<name>\t<mtime>\t<file name>" per artifact. A name that matches the
-    # pattern cannot hold a newline, so one line is one file.
+    # "<name>\t<mtime>\t<file name>" per artifact. `.` in a bash regex also
+    # matches a newline, so names with a newline or a tab are skipped here:
+    # one line is one file.
     rows=""
     for f in "$ddc"/*; do
       base="${f##*/}"
+      case "$base" in *$'\n'* | *$'\t'*) continue ;; esac
       [[ "$base" =~ $re ]] || continue
       stem="${BASH_REMATCH[1]}"
       [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ] || continue
@@ -474,7 +477,7 @@ for build in ${builds[@]+"${builds[@]}"}; do
   for d in "${deps_paths[@]}"; do
     if [ "$apply" = 0 ]; then
       # Only artifacts are listed; their sidecars go with them.
-      [[ "${d##*/}" =~ -[0-9a-f]{16}$ ]] || continue
+      [[ "${d##*/}" =~ $deps_hex_re ]] || continue
       listed=$((listed + 1))
       if [ "$listed" -le 10 ]; then
         echo "    would remove $d ($(human "$(size_kib "$d")"))"
@@ -492,7 +495,7 @@ for build in ${builds[@]+"${builds[@]}"}; do
     dkib="$(size_kib "$d")"
     rm -f -- "$d"
     pruned_kib=$((pruned_kib + dkib))
-    if [[ "${d##*/}" =~ -[0-9a-f]{16}$ ]]; then pruned=$((pruned + 1)); fi
+    if [[ "${d##*/}" =~ $deps_hex_re ]]; then pruned=$((pruned + 1)); fi
   done
   if [ "$apply" = 1 ]; then
     echo "    pruned $pruned stale test/bin artifact(s) from $build ($(human "$pruned_kib"))"

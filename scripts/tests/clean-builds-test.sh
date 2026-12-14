@@ -606,6 +606,32 @@ check "deps pruning that brings the total under the cap keeps every worktree" \
   "$([ -d "$scratch/wt/old" ] && [ -d "$scratch/wt/new" ] && grep -q 'under the cap: nothing to remove' <<< "$out"; echo $?)"
 check "the stale artifacts were pruned in that run" "$([ ! -e "$t/debug/deps/$(dh app 1)" ]; echo $?)"
 
+# Names: a stem with dashes, a shared stem, an mtime tie, odd names.
+deps_fixture
+mk_dep "$t" debug my-app 60 20
+mk_dep "$t" debug my-app 61 10
+mk_dep "$t" debug pkg 62 30
+mk_dep "$t" debug pkg 63 20
+mk_dep "$t" debug tie 64 20
+mk_dep "$t" debug tie 65 20
+nlname="nl"$'\n'"x-$(printf '%016x' 66)"
+if head -c 1024 /dev/zero > "$t/debug/deps/$nlname" 2> /dev/null; then
+  chmod +x "$t/debug/deps/$nlname"
+  touch_ago 40 "$t/debug/deps/$nlname"
+else
+  nlname=""
+fi
+run --apply --cap 100G
+check "a stem with dashes groups by its whole name: the older hash goes" \
+  "$([ ! -e "$t/debug/deps/$(dh my-app 60)" ] && [ -f "$t/debug/deps/$(dh my-app 61)" ]; echo $?)"
+check "two old artifacts sharing a stem: only the newest is kept" \
+  "$([ ! -e "$t/debug/deps/$(dh pkg 62)" ] && [ -f "$t/debug/deps/$(dh pkg 63)" ]; echo $?)"
+check "an mtime tie keeps both" "$([ -f "$t/debug/deps/$(dh tie 64)" ] && [ -f "$t/debug/deps/$(dh tie 65)" ]; echo $?)"
+if [ -n "$nlname" ]; then
+  check "a name with a newline is never touched" "$([ -f "$t/debug/deps/$nlname" ]; echo $?)"
+  check "other stale artifacts are still pruned beside it" "$([ ! -e "$t/debug/deps/$(dh app 1)" ]; echo $?)"
+fi
+
 # Bad arguments stop before anything is listed.
 fixture
 run --cap lots
