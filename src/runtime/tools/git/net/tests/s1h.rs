@@ -207,7 +207,7 @@ fn global_config(fx: &Fx, text: &str) {
 #[tokio::test]
 async fn a_remote_proxy_is_refused_at_vet() {
     let fx = fx();
-    let (s, ctx) = (fx.store(), fx.ctx());
+    let (s, ctx) = (fx.store(), pinning_ctx(&fx));
     let https = "[url \"https://pull.example.com/\"]\n\tinsteadOf = ssh://git@scratch.invalid/\n";
     global_config(&fx, &format!("{https}[remote \"lbx\"]\n\tproxy =\n"));
     let r = vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await;
