@@ -1756,11 +1756,12 @@ async fn vet_a_push_vets_the_push_url_too() {
         "push.example.com".to_owned(),
         vec!["10.0.0.1".parse().unwrap()],
     ));
-    let ctx = with_resolver(&fx, resolver);
+    let mut ctx = with_resolver(&fx, resolver);
+    ctx.setup.git = pinning_git(&fx);
     assert!(vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.is_ok());
     let r = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await;
     assert!(matches!(r, Err(NetFault::LocalHost(_))), "{r:?}");
-    let ok = vet(&fx.ctx(), &fx.read(), &s, RemoteOp::Push)
+    let ok = vet(&pinning_ctx(&fx), &fx.read(), &s, RemoteOp::Push)
         .await
         .unwrap();
     assert_eq!(ok.push_url().unwrap().host(), "push.example.com");
@@ -1878,6 +1879,29 @@ fn logging_git(fx: &Fx, version: &str) -> (PathBuf, PathBuf) {
     (script, log)
 }
 
+/// A git that says 2.37.0, the first that can pin an https host, and runs
+/// the real git for everything else: for the tests of what happens after the
+/// pin check, so they do not depend on the runner's git (CI also runs them
+/// on git 2.32, #1069).
+fn pinning_git(fx: &Fx) -> PathBuf {
+    let script = fx.sb.path("pinning-git");
+    let body = format!(
+        "#!/bin/sh\nfor a; do case \"$a\" in --version) echo 'git version 2.37.0'; exit 0;; esac; done\n\
+         exec {} \"$@\"\n",
+        git_path().display()
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    script
+}
+
+/// [`Fx::ctx`] with [`pinning_git`].
+fn pinning_ctx(fx: &Fx) -> NetCtx {
+    let mut ctx = fx.ctx();
+    ctx.setup.git = pinning_git(fx);
+    ctx
+}
+
 fn read_with(
     fx: &Fx,
     name: &'static str,
@@ -1898,7 +1922,7 @@ fn read_with(
 async fn vet_refuses_an_https_target_behind_a_proxy() {
     let fx = fx();
     https_global(&fx, "");
-    let (s, ctx) = (fx.store(), fx.ctx());
+    let (s, ctx) = (fx.store(), pinning_ctx(&fx));
     assert!(
         vet(&ctx, &fx.read(), &s, RemoteOp::Fetch).await.is_ok(),
         "control"
@@ -2125,7 +2149,8 @@ async fn the_local_address_notice_names_the_push_host_or_the_ssh_hostname() {
         "push.example.com".to_owned(),
         vec!["10.0.0.1".parse().unwrap()],
     ));
-    let ctx = with_resolver(&fx, resolver);
+    let mut ctx = with_resolver(&fx, resolver);
+    ctx.setup.git = pinning_git(&fx);
     let Err(fault) = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await else {
         panic!()
     };
