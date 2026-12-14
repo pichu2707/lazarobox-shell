@@ -3,7 +3,7 @@ source: src/app/app_tests/loadout.rs
 expression: "picker_screen((80, 24))"
 ---
 Supervise · 2 tasks · 0 agents · 0 live
-#1 todo ⎇ a                no agent launched for a task · a launches one
+#1 todo ⎇ a                no chat or agent open · a launches one
   no live agent
 #2 todo other
   no live agent
