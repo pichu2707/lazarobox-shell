@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **`scripts/clean-builds.sh` also prunes stale test and binary artifacts (#1074).** Cargo never removes old `<name>-<hash>` executables in `target/<profile>/deps/`, and they pile up (hundreds of copies of the test binary). The script now lists them per build folder, with count and size, and `--apply` removes those older than `--incremental-age` days together with their `.d`, `.dwp` and `.pdb` files, always keeping the newest of each name. Libraries, symlinks and any other file are never touched; a build folder with a running binary or a cargo build is skipped, as for the incremental cache. The newest is kept per name only, so the lib and bin unit-test executables of one package compete: at worst a relink of a test binary. Like it, this is independent of `--cap` and counted before the cap decision. A short note for contributors is in both READMEs.
+
 ## [1.61.1] - 2026-12-14
 
 ### Changed

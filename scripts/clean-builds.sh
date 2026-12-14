@@ -27,6 +27,17 @@
 # arguments are inside the worktree); where that cannot be detected the
 # pruning is skipped with a note.
 #
+# Stale test/bin artifacts: cargo also never removes old copies of the test and
+# binary executables in <target>/<profile>/deps/ (`<name>-<16 hex>`, one per
+# build metadata hash). For every build folder, in every `deps` dir found where
+# `incremental` is looked for, those executables not modified for
+# --incremental-age days are listed with count and size, always keeping the
+# newest of each <name>, and --apply removes them with their `.d`, `.dwp` and
+# `.pdb` files. Libraries (`.rlib`, `.rmeta`, `.so`, `.dylib`), build scripts
+# output and any file that is not an executable `<name>-<16 hex>` are never
+# touched, and neither is a symlink. Same skips and cap rules as the
+# incremental cache; the next `cargo test` rebuilds what it needs.
+#
 # Usage: scripts/clean-builds.sh [--apply] [--cap SIZE] [--base REF]
 #                                [--incremental-age DAYS]
 #   --apply     remove instead of only listing
@@ -35,8 +46,8 @@
 #   --base REF  where merged commits are (default origin/main); run
 #               `git fetch` first so it is current
 #   --incremental-age DAYS
-#               incremental cache dirs older than this are stale
-#               (default 3, at least 1)
+#               incremental cache dirs and deps/ test/bin artifacts older
+#               than this are stale (default 3, at least 1)
 set -euo pipefail
 
 usage() {
@@ -208,7 +219,7 @@ stale_scan() {
   while IFS= read -r -d '' d; do
     [ -d "$d" ] || continue
     stale_notes+=("skipped $d: symlink")
-  done < <(find "$build" -mindepth 1 -maxdepth 3 -type l -print0 2> /dev/null)
+  done < <(find "$build" -mindepth 1 -maxdepth 3 -type l ! -name deps -print0 2> /dev/null)
   while IFS= read -r -d '' inc; do
     incc="$(cd "$inc" 2> /dev/null && pwd -P)" || continue
     case "$incc" in
@@ -221,6 +232,71 @@ stale_scan() {
       stale_paths+=("$d")
     done < <(find "$inc" -mindepth 1 -maxdepth 1 -type d -mmin "+$((age * 1440))" -print0 2> /dev/null)
   done < <(find "$build" -mindepth 2 -maxdepth 3 -name incremental -type d -print0 2> /dev/null)
+}
+
+# deps_scan <build folder>: sets the arrays deps_paths (the stale test/bin
+# artifacts in every `deps` dir, 2 or 3 levels down like `incremental`, with
+# their .d/.dwp/.pdb files) and deps_notes (what was skipped and why), and
+# deps_n (artifacts) and deps_kib (artifacts and sidecars). An artifact is a
+# regular, executable, non-symlink file named `<name>-<16 hex>` with no
+# extension; the newest of each <name> (by mtime, in its deps dir) is never
+# a candidate, however old. A symlinked `deps` dir is skipped and named, and so
+# is one whose real path is not inside the real build folder.
+deps_hex_re='-[0-9a-f]{16}$'
+deps_n=0
+deps_kib=0
+deps_paths=()
+deps_notes=()
+deps_scan() {
+  local build="$1" canon dd ddc d f base stem mt now cut kib
+  local re='^(.+)-[0-9a-f]{16}$' rows
+  deps_n=0
+  deps_kib=0
+  deps_paths=()
+  deps_notes=()
+  [ ! -L "$build" ] || return 0
+  canon="$(cd "$build" 2> /dev/null && pwd -P)" || return 0
+  while IFS= read -r -d '' d; do
+    [ -d "$d" ] || continue
+    deps_notes+=("skipped $d: symlink")
+  done < <(find "$build" -mindepth 2 -maxdepth 3 -name deps -type l -print0 2> /dev/null)
+  now="$(date +%s)"
+  cut=$((now - age * 86400))
+  while IFS= read -r -d '' dd; do
+    ddc="$(cd "$dd" 2> /dev/null && pwd -P)" || continue
+    case "$ddc" in
+      "$canon"/*) ;;
+      *) deps_notes+=("skipped $dd: outside the build folder"); continue ;;
+    esac
+    # "<name>\t<mtime>\t<file name>" per artifact. `.` in a bash regex also
+    # matches a newline, so names with a newline or a tab are skipped here:
+    # one line is one file.
+    rows=""
+    for f in "$ddc"/*; do
+      base="${f##*/}"
+      case "$base" in *$'\n'* | *$'\t'*) continue ;; esac
+      [[ "$base" =~ $re ]] || continue
+      stem="${BASH_REMATCH[1]}"
+      [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ] || continue
+      mt="$(stat -c %Y "$f" 2> /dev/null || stat -f %m "$f" 2> /dev/null)" || continue
+      rows="$rows$stem	$mt	$base
+"
+    done
+    [ -n "$rows" ] || continue
+    while IFS= read -r base; do
+      [ -n "$base" ] || continue
+      deps_n=$((deps_n + 1))
+      for f in "$base" "$base.d" "$base.dwp" "$base.pdb"; do
+        if [ -f "$dd/$f" ] && [ ! -L "$dd/$f" ]; then
+          kib="$(size_kib "$dd/$f")"
+          deps_kib=$((deps_kib + kib))
+          deps_paths+=("$dd/$f")
+        fi
+      done
+    done < <(printf '%s' "$rows" | awk -F '\t' -v cut="$cut" '
+      { if (!($1 in newest) || $2 > newest[$1]) newest[$1] = $2; n++; stem[n] = $1; mt[n] = $2; nm[n] = $3 }
+      END { for (i = 1; i <= n; i++) if (mt[i] < cut && mt[i] < newest[stem[i]]) print nm[i] }')
+  done < <(find "$build" -mindepth 2 -maxdepth 3 -name deps -type d -print0 2> /dev/null)
 }
 
 cap_kib="$(to_kib "$cap")"
@@ -292,6 +368,11 @@ while IFS="$(printf '\t')" read -r path branch locked; do
       printf '%-8s %8s  %-10s %-34s   %s\n' "" "" "" "" \
         "stale incremental cache: $stale_n dir(s), $(human "$stale_kib"), older than $age days"
     fi
+    deps_scan "$build"
+    if [ "$deps_n" -gt 0 ]; then
+      printf '%-8s %8s  %-10s %-34s   %s\n' "" "" "" "" \
+        "stale test/bin artifacts: $deps_n file(s), $(human "$deps_kib"), older than $age days (newest of each name kept)"
+    fi
   done
 done <<EOF
 $worktrees
@@ -361,6 +442,70 @@ if [ "$prune_header" = 1 ] && [ "$apply" = 0 ]; then
   echo "  dry run: pass --apply to remove them (compiler cache only: costs at most a slower next build)"
 fi
 
+# Stale test/bin artifacts in deps/: same rules as the incremental cache above.
+deps_header=0
+for build in ${builds[@]+"${builds[@]}"}; do
+  deps_scan "$build"
+  if [ "$deps_n" -eq 0 ] && [ "${#deps_notes[@]}" -eq 0 ]; then
+    continue
+  fi
+  if [ "$deps_header" = 0 ]; then
+    deps_header=1
+    echo
+    echo "stale test/bin artifacts in deps/ (older than $age days, newest of each name kept; independent of --cap: applies even under the cap)"
+  fi
+  for note in ${deps_notes[@]+"${deps_notes[@]}"}; do
+    echo "    $note"
+  done
+  [ "$deps_n" -gt 0 ] || continue
+  echo "  $build: $deps_n file(s), $(human "$deps_kib")"
+  if running_in "$build"; then
+    echo "    skipped $build: running process ($running)"
+    continue
+  fi
+  if building_in "$build"; then
+    echo "    skipped $build: cargo is building here ($building)"
+    continue
+  fi
+  if [ "$build_check" = 0 ]; then
+    echo "    skipped $build: cannot tell here whether cargo is building"
+    continue
+  fi
+  pruned=0
+  pruned_kib=0
+  listed=0
+  for d in "${deps_paths[@]}"; do
+    if [ "$apply" = 0 ]; then
+      # Only artifacts are listed; their sidecars go with them.
+      [[ "${d##*/}" =~ $deps_hex_re ]] || continue
+      listed=$((listed + 1))
+      if [ "$listed" -le 10 ]; then
+        echo "    would remove $d ($(human "$(size_kib "$d")"))"
+      elif [ "$listed" = 11 ]; then
+        echo "    ... and $((deps_n - 10)) more"
+      fi
+      continue
+    fi
+    case "$d" in
+      */deps/?*) ;;
+      *) continue ;;
+    esac
+    [ ! -L "$d" ] || continue
+    [ -f "$d" ] || continue
+    dkib="$(size_kib "$d")"
+    rm -f -- "$d"
+    pruned_kib=$((pruned_kib + dkib))
+    if [[ "${d##*/}" =~ $deps_hex_re ]]; then pruned=$((pruned + 1)); fi
+  done
+  if [ "$apply" = 1 ]; then
+    echo "    pruned $pruned stale test/bin artifact(s) from $build ($(human "$pruned_kib"))"
+    pruned_total=$((pruned_total + pruned_kib))
+  fi
+done
+if [ "$deps_header" = 1 ] && [ "$apply" = 0 ]; then
+  echo "  dry run: pass --apply to remove them (compiler output only: the next build recreates what it needs)"
+fi
+
 echo
 if [ "$proc_check" = 0 ]; then
   echo "note: cannot list running processes here: a running binary is not detected"
@@ -370,7 +515,7 @@ if [ "$proc_unreadable" = 1 ]; then
 fi
 if [ "$pruned_total" -gt 0 ]; then
   total=$((total - pruned_total))
-  echo "(sizes above were measured before pruning $(human "$pruned_total") of incremental cache)"
+  echo "(sizes above were measured before pruning $(human "$pruned_total") of incremental cache and stale artifacts)"
 fi
 echo "total $(human "$total"), cap $(human "$cap_kib")"
 if [ "$total" -le "$cap_kib" ]; then
