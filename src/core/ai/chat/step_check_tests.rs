@@ -225,3 +225,247 @@ fn a_failed_commit_or_batch_is_not_shown() {
         missing(Step::FileWrite, Why::Claimed)
     );
 }
+
+// Pushes and hints (openspec `tool-conditions`) ------------------------------
+
+fn check_push<'a>(
+    request: &str,
+    answer: &str,
+    exchanges: impl IntoIterator<Item = &'a ToolExchange>,
+) -> Option<Missing> {
+    let mut offered: Vec<String> = ALL.iter().map(|n| (*n).to_owned()).collect();
+    offered.extend(["git_push".to_owned(), "run_in_pane".to_owned()]);
+    check_offered(request, answer, exchanges, &offered)
+}
+
+fn push(result: &str) -> ToolExchange {
+    exchange("git_push", json!({}), result)
+}
+
+const REFUSED_PUSH: &str = "refused: branch_not_protected: main is protected. Fix: only the user can do this: switch branch";
+const UNCONFIRMED_PUSH: &str =
+    "unconfirmed: push_answered: the push may or may not have reached it. Fix: run git_fetch";
+
+#[test]
+fn a_refused_push_then_i_pushed_it_is_missing() {
+    let got = check_push("x", "Done, I pushed the branch.", &[push(REFUSED_PUSH)]);
+    assert_eq!(got, missing(Step::Push, Why::Claimed));
+    let reminder = got.unwrap().reminder();
+    assert!(reminder.contains("pushing the branch"), "{reminder}");
+    // Not offered: the step is not live.
+    assert_eq!(check("x", "Done, I pushed the branch.", &[]), None);
+}
+
+#[test]
+fn a_requested_push_that_was_refused_gets_the_reminder() {
+    let got = check_push(
+        "Commit it and push the branch",
+        "Done.",
+        &[committed(), push(REFUSED_PUSH)],
+    );
+    assert_eq!(got, missing(Step::Push, Why::Requested));
+}
+
+#[test]
+fn unconfirmed_commit_and_push_count_as_done() {
+    let commit = exchange(
+        "git_commit",
+        json!({}),
+        "unconfirmed: commit_finished: the commit abc1234 was made. Fix: run git_log",
+    );
+    let got = check_push(
+        "Commit it and push it",
+        "I committed it and I pushed it.",
+        &[commit, push(UNCONFIRMED_PUSH)],
+    );
+    assert_eq!(got, None);
+}
+
+#[test]
+fn unconfirmed_is_never_in_the_refusals() {
+    use super::step_check::refused;
+    assert!(!refused(UNCONFIRMED_PUSH));
+    assert!(!refused(crate::core::ai::tools::hint::UNCONFIRMED));
+    assert!(refused(REFUSED_PUSH));
+    assert!(refused(crate::core::ai::tools::hint::REFUSED));
+}
+
+#[test]
+fn a_good_push_counts() {
+    for result in [
+        "pushed 1 commit to origin/feature",
+        "nothing to push: origin/feature is up to date",
+    ] {
+        assert_eq!(
+            check_push("push the branch", "I pushed.", &[push(result)]),
+            None,
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn todays_push_timeout_text_counts_as_done() {
+    let result = "origin.example did not answer in 30 s; the push may or may not have reached it: run git_fetch to check";
+    assert_eq!(check_push("x", "I pushed it.", &[push(result)]), None);
+}
+
+#[test]
+fn a_dropped_result_counts_for_commit_and_push_only() {
+    for text in [
+        "result dropped: the tool output limit of this turn was reached",
+        "the tool failed",
+    ] {
+        assert_eq!(
+            check_push("x", "I pushed it.", &[push(text)]),
+            None,
+            "{text}"
+        );
+        let commit = exchange("git_commit", json!({}), text);
+        assert_eq!(
+            check_push("x", "I committed it.", &[commit]),
+            None,
+            "{text}"
+        );
+        let file = exchange("write_file", json!({}), text);
+        assert_eq!(
+            check_push("x", "I created fib.py.", &[file]),
+            missing(Step::FileWrite, Why::Claimed),
+            "{text}"
+        );
+        let run = exchange("run_command", json!({"program": "pytest"}), text);
+        assert_eq!(
+            check_push("x", "All tests pass.", &[run]),
+            missing(Step::TestRun, Why::Claimed),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_push_in_a_pane_shows_the_push_step() {
+    let pane = exchange(
+        "run_in_pane",
+        json!({"command": "git push origin feature"}),
+        "sent to pane 2",
+    );
+    assert_eq!(check_push("x", "I pushed it.", &[pane]), None);
+    let other = exchange("run_in_pane", json!({"command": "ls"}), "sent to pane 2");
+    assert_eq!(
+        check_push("x", "I pushed it.", &[other]),
+        missing(Step::Push, Why::Claimed)
+    );
+    let refused_pane = exchange(
+        "run_in_pane",
+        json!({"command": "git push"}),
+        "denied: the user did not approve it",
+    );
+    assert_eq!(
+        check_push("x", "I pushed it.", &[refused_pane]),
+        missing(Step::Push, Why::Claimed)
+    );
+}
+
+#[test]
+fn a_refused_batch_is_not_a_written_file() {
+    let batch = exchange(
+        "propose_batch",
+        json!({}),
+        "refused: 1 path changed since the review, nothing was written:\n/h/p/a",
+    );
+    assert_eq!(
+        check("x", "I created the file.", &[batch]),
+        missing(Step::FileWrite, Why::Claimed)
+    );
+}
+
+#[test]
+fn push_claims_and_requests_in_english_and_spanish() {
+    for answer in [
+        "I pushed it",
+        "I've pushed it",
+        "I have pushed it",
+        "Committed and pushed",
+        "The branch was pushed",
+        "The branch has been pushed",
+        "The commit was pushed",
+        "The changes were pushed",
+        "The changes have been pushed",
+        "The commits were pushed",
+        "He hecho push",
+        "He hecho el push",
+        "Hice push",
+        "Hice el push",
+        "He pusheado la rama",
+        "He subido los cambios",
+        "He subido la rama",
+        "He subido el commit",
+        "Subí los cambios",
+    ] {
+        assert_eq!(
+            check_push("x", answer, &[]),
+            missing(Step::Push, Why::Claimed),
+            "{answer}"
+        );
+    }
+    for request in [
+        "push the branch",
+        "Push the changes",
+        "push the commit",
+        "push to origin",
+        "push it to origin",
+        "git push",
+        "Fix it, then push",
+        "push it",
+        "push them",
+        "push this",
+        "haz push",
+        "haz un push",
+        "haz el push",
+        "sube los cambios",
+        "sube la rama",
+        "sube el commit",
+        "Please push the branch.",
+    ] {
+        assert_eq!(
+            check_push(request, "Done.", &[]),
+            missing(Step::Push, Why::Requested),
+            "{request}"
+        );
+    }
+}
+
+#[test]
+fn a_spanish_commit_and_push_request_names_the_push_when_the_commit_is_shown() {
+    assert_eq!(
+        check_push("haz commit y push", "Listo.", &[committed()]),
+        missing(Step::Push, Why::Requested)
+    );
+}
+
+#[test]
+fn push_false_positives_do_not_fire() {
+    for answer in [
+        "I will push it onto the stack",
+        "The value was pushed to the array.",
+        "He subido el límite a 10.",
+        "I have not pushed it.",
+        "If it works I pushed nothing",
+    ] {
+        assert_eq!(check_push("hello", answer, &[]), None, "{answer}");
+    }
+    for request in [
+        "push it onto the stack",
+        "Explain how git push works.",
+        "Don't push it yet.",
+        "push the button",
+        "What would push the branch?",
+    ] {
+        assert_eq!(check_push(request, "Done.", &[]), None, "{request}");
+    }
+    assert_eq!(check_push("x", "Shall I push the branch?", &[]), None);
+    assert_eq!(
+        check_push("push", "refused: on_branch: HEAD is detached. Fix: x", &[]),
+        None
+    );
+}

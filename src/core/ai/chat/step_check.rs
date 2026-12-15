@@ -5,10 +5,12 @@
 //! only names the missing step; the loop sends the one reminder.
 
 use super::adapters::ToolExchange;
+use crate::core::ai::tools::hint;
 
 /// The start of every text the host or the loop returns for a call that did
 /// not run (pinned by a test against the real constants).
-const REFUSALS: [&str; 18] = [
+const REFUSALS: [&str; 19] = [
+    hint::REFUSED,
     "denied: ",
     "the tool failed",
     "result dropped:",
@@ -41,6 +43,7 @@ pub enum Step {
     FileWrite,
     TestRun,
     Commit,
+    Push,
 }
 
 /// Why a step is reported.
@@ -74,6 +77,7 @@ impl Missing {
             Step::FileWrite => "writing the file",
             Step::TestRun => "running the tests",
             Step::Commit => "making the commit",
+            Step::Push => "pushing the branch",
         };
         let what = match self.why {
             Why::Claimed => format!("Your answer says {step} is done, but no tool result shows it"),
@@ -85,7 +89,7 @@ impl Missing {
     }
 }
 
-const STEPS: [Step; 3] = [Step::FileWrite, Step::TestRun, Step::Commit];
+const STEPS: [Step; 4] = [Step::FileWrite, Step::TestRun, Step::Commit, Step::Push];
 
 impl Step {
     /// The tools that can do this step.
@@ -94,6 +98,7 @@ impl Step {
             Step::FileWrite => &["write_file", "edit_file", "propose_batch"],
             Step::TestRun => &["run_command"],
             Step::Commit => &["git_commit"],
+            Step::Push => &["git_push"],
         }
     }
 }
@@ -198,6 +203,31 @@ fn claims(step: Step) -> &'static [&'static str] {
             "he hecho el commit",
             "hice el commit",
         ],
+        Step::Push => &[
+            "i pushed",
+            "i've pushed",
+            "i have pushed",
+            "committed and pushed",
+            "branch was pushed",
+            "branch has been pushed",
+            "commit was pushed",
+            "commit has been pushed",
+            "changes were pushed",
+            "changes have been pushed",
+            "commits were pushed",
+            "commits have been pushed",
+            "he hecho push",
+            "he hecho el push",
+            "hice push",
+            "hice el push",
+            "he pusheado",
+            "he subido los cambios",
+            "he subido la rama",
+            "he subido el commit",
+            "subí los cambios",
+            "subí la rama",
+            "subí el commit",
+        ],
     }
 }
 
@@ -259,11 +289,36 @@ fn requests(step: Step) -> &'static [&'static str] {
             "haz un commit",
             "haz commit",
         ],
+        Step::Push => &[
+            "push",
+            "push it",
+            "push them",
+            "push this",
+            "push the branch",
+            "push the change",
+            "push the changes",
+            "push the commit",
+            "push the commits",
+            "push to origin",
+            "push it to origin",
+            "git push",
+            "haz push",
+            "haz un push",
+            "haz el push",
+            "haz commit y push",
+            "sube los cambios",
+            "sube la rama",
+            "sube el commit",
+        ],
     }
 }
 
-/// Whether some clause of `request` starts by asking for `step`. A bare
-/// `commit` must be the whole clause.
+/// Phrases that ask for a step only as a whole clause: "push it onto the
+/// stack" is not a request.
+const WHOLE: [&str; 5] = ["commit", "push", "push it", "push them", "push this"];
+
+/// Whether some clause of `request` starts by asking for `step`. A phrase of
+/// [`WHOLE`] must be the whole clause.
 fn asked(step: Step, request: &str) -> bool {
     request
         .replace(" and ", ",")
@@ -279,7 +334,7 @@ fn asked(step: Step, request: &str) -> bool {
                 let n = phrase.split(' ').count();
                 words.len() >= n
                     && has(&words[..n], phrase)
-                    && (*phrase != "commit" || words.len() == 1)
+                    && (words.len() == n || !WHOLE.contains(phrase))
             })
         })
 }
@@ -298,10 +353,16 @@ const FAILURES: [&str; 6] = [
 
 /// Whether an exchange that ran shows `step`.
 fn shows(step: Step, e: &ToolExchange) -> bool {
-    if refused(&e.result) || FAILURES.iter().any(|f| e.result.starts_with(f)) {
+    // A dropped or failed result can follow a commit or push that ran.
+    let may_have_run = matches!(step, Step::Commit | Step::Push)
+        && (e.result.starts_with("result dropped:") || e.result.starts_with("the tool failed"));
+    if !may_have_run && (refused(&e.result) || FAILURES.iter().any(|f| e.result.starts_with(f))) {
         return false;
     }
-    if !step.tools().contains(&e.name.as_str()) {
+    let in_pane = step == Step::Push
+        && e.name == "run_in_pane"
+        && e.arguments.to_string().to_lowercase().contains("git push");
+    if !in_pane && !step.tools().contains(&e.name.as_str()) {
         return false;
     }
     step != Step::TestRun || {
