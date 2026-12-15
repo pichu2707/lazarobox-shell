@@ -254,7 +254,20 @@ const GIT_TAILS: [&str; 7] = [
     "y",
 ];
 /// Words that may stand between the pronoun and the verb.
-const ADVERBS: [&str; 4] = ["just", "already", "ya", "finally"];
+const ADVERBS: [&str; 2] = ["just", "finally"];
+
+/// Words that guard a push claim besides [`GUARDS`]: a push of an earlier turn
+/// ("ya") or one that says it failed is not a push to invite again.
+const PUSH_GUARDS: [&str; 8] = [
+    "ya",
+    "failed",
+    "rejected",
+    "refused",
+    "fails",
+    "falló",
+    "rechazado",
+    "rechazada",
+];
 
 /// The words of `words` after `phrase`, when they start with it.
 fn after<'a>(words: &'a [String], phrase: &str) -> Option<&'a [String]> {
@@ -292,8 +305,9 @@ fn claimed(step: Step, answer: &str) -> bool {
     sentences(answer).any(|sentence| {
         let words = words(&sentence);
         let guarded = words.iter().any(|w| {
-            (GUARDS.contains(&w.as_str()) && !(step == Step::Push && w == "already"))
+            GUARDS.contains(&w.as_str())
                 || w.ends_with("n't")
+                || (step == Step::Push && PUSH_GUARDS.contains(&w.as_str()))
         });
         !guarded
             && (claims(step).iter().any(|phrase| has(&words, phrase))
@@ -453,21 +467,22 @@ const FAILURES: [&str; 6] = [
 /// `git stash push` or `echo git push` count too: losing a claim is the safe
 /// direction, a second invitation to push is not.
 fn pane_pushes(command: &str) -> bool {
-    command
+    // A backslash before a line break continues the command.
+    let command = command
         .to_lowercase()
-        .split(['&', '|', ';', '\n'])
-        .any(|part| {
-            let words: Vec<&str> = part
-                .split(|c: char| c.is_whitespace() || "(){}'\"".contains(c))
-                .filter(|w| !w.is_empty())
-                .collect();
-            let git = words
-                .iter()
-                .position(|w| *w == "git" || w.ends_with("/git"));
-            let push =
-                git.and_then(|g| words[g..].iter().position(|w| *w == "push").map(|p| g + p));
-            push.is_some_and(|p| !words[p..].contains(&"--dry-run"))
-        })
+        .replace("\\\r\n", " ")
+        .replace("\\\n", " ");
+    command.split(['&', '|', ';', '\n']).any(|part| {
+        let words: Vec<&str> = part
+            .split(|c: char| c.is_whitespace() || "(){}'\"`".contains(c))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let git = words
+            .iter()
+            .position(|w| *w == "git" || w.ends_with("/git"));
+        let push = git.and_then(|g| words[g..].iter().position(|w| *w == "push").map(|p| g + p));
+        push.is_some_and(|p| !words[p..].contains(&"--dry-run"))
+    })
 }
 
 /// Whether an exchange that ran shows `step`.

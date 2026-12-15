@@ -482,6 +482,16 @@ fn a_bare_first_person_push_needs_a_git_object_or_the_end_of_the_clause() {
         "I pushed the stash.",
         "I pushed it onto the stack.",
         "He pusheado el valor a la pila.",
+        "I already pushed it.",
+        "I already pushed.",
+        "Ya he pusheado la rama.",
+        "The branch has been pushed already.",
+        "I pushed it, but it failed.",
+        "I pushed it but it was rejected.",
+        "I pushed the branch, but the remote refused.",
+        "He pusheado la rama pero falló.",
+        "He pusheado la rama, rechazado.",
+        "He pusheado, pero fue rechazada.",
     ] {
         assert_eq!(check_push("hello", answer, &[]), None, "{answer}");
     }
@@ -495,8 +505,6 @@ fn a_bare_first_person_push_needs_a_git_object_or_the_end_of_the_clause() {
         "He pusheado.",
         "He pusheado la rama a origin.",
         "I just pushed it.",
-        "I already pushed.",
-        "Ya he pusheado.",
     ] {
         assert_eq!(
             check_push("hello", answer, &[]),
@@ -559,6 +567,10 @@ fn a_pane_push_is_read_as_words() {
         "git commit -n -m x && git push",
         "git push && echo --dry-run",
         // Losing a claim is the safe direction: these count as a push.
+        "git \\\n push",
+        "git \\\n -C x push",
+        "git \\\r\n push",
+        "echo `git push`",
         "git push -n",
         "git stash push",
         "echo git push",
