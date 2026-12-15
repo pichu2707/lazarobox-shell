@@ -2,6 +2,7 @@
 //! asks the `.lzr/` store when it opens, and how each outcome becomes a
 //! visible, display-only line.
 
+use super::run::JUST_OPENED;
 use super::*;
 use crate::core::ai::chat::{
     Phase, approval::ASK_ARM_DELAY, engine::NoteAnswer, folder::MemoryArg, memory_view::MemoryKey,
@@ -213,10 +214,11 @@ impl App {
         if key.kind != KeyEventKind::Press || !plain || !chat.composer().text().is_empty() {
             return None;
         }
-        // The turn or the call is over: the question is closed, never answered.
+        // The turn or the call is over: the question is closed, never
+        // answered, and the key goes on to the composer.
         if chat.turn() != call.turn || chat.phase() == Phase::Idle {
             self.close_note_questions(id, |c| c.turn == call.turn);
-            return Some(Vec::new());
+            return None;
         }
         let yes = match key.code {
             KeyCode::Char('y' | 'Y') => true,
@@ -226,6 +228,7 @@ impl App {
         // Like a model-opened approval: a key pressed before it is armed is
         // taken and answers nothing.
         if !armed {
+            self.ignored_key(&key, JUST_OPENED);
             return Some(Vec::new());
         }
         self.dirty = true;

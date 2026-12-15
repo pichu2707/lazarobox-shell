@@ -409,7 +409,11 @@ fn load(
                     Some(Ok(note)) if file.file_stem().is_none_or(|s| *s != *note.id) => {
                         foreign += 1;
                     }
-                    Some(Ok(note)) if ledger.is_trusted(&note) => others.trusted.push(note),
+                    Some(Ok(note)) if ledger.is_trusted(&note) => {
+                        if note.replaced_by.is_none() {
+                            others.trusted.push(note);
+                        }
+                    }
                     Some(Ok(note)) => {
                         foreign += 1;
                         // With a ledger that cannot be used no answer can be
@@ -2351,6 +2355,28 @@ mod tests {
                 notes,
             },
         )
+    }
+
+    #[test]
+    fn a_trusted_note_that_was_replaced_is_not_used() {
+        let rig = Rig::new();
+        teammate_note(&rig, "n-team1", "use Axum");
+        let (others, _) = others_of(&rig);
+        answer(&rig, true, others.strangers.clone());
+        assert_eq!(others_of(&rig).0.trusted.len(), 1);
+        let file = rig.notes_dir().join("n-team1.json");
+        let mut note = LocalNote::parse(&fs::read(&file).unwrap()).unwrap();
+        note.replaced_by = Some(ReplacedBy {
+            id: "n-new".into(),
+            at: 9,
+        });
+        fs::write(&file, note.to_json()).unwrap();
+        let mut ledger = read_ledger(&rig.ledger_file()).unwrap();
+        ledger
+            .trusted
+            .insert(note.id.clone(), ledger::content_hash(&note));
+        fs::write(rig.ledger_file(), ledger.to_json()).unwrap();
+        assert_eq!(others_of(&rig).0.trusted, Vec::new());
     }
 
     #[test]

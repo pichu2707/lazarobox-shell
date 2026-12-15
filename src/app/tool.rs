@@ -801,6 +801,8 @@ impl App {
     /// Stops the turn of chat `id`, and ends its tool session when its last
     /// turn offered tools.
     pub(super) fn cancel_chat(&mut self, id: PaneId) -> Vec<Effect> {
+        // A model note waiting for the user's answer ends with the turn.
+        self.close_note_questions(id, |_| true);
         self.drop_run_slots(|slot| slot.chat == id);
         // A turn cancelled before any run began leaves no goal behind.
         if self

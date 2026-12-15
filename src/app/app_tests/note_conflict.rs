@@ -7,6 +7,7 @@ use super::chat_history::systems;
 use super::model_note::{answered, ask, root, written};
 use super::tool_approval::{announce_now, chat, live, result};
 use super::*;
+use crate::app::run::JUST_OPENED;
 use crate::core::ai::{
     chat::{
         approval::ApprovalAsk,
@@ -352,4 +353,49 @@ fn a_question_whose_turn_is_not_the_live_one_is_closed_and_never_written() {
     NOW_MS.with(|n| n.set(n.get() + 1_000));
     assert_eq!(remember_cmd(&a.update(key('y'))), None);
     assert_eq!(prompt(&a), "");
+}
+
+#[test]
+fn an_early_answer_says_so_and_writes_nothing_also_after_the_first_pinned_yes() {
+    let (mut a, turn) = holding(true);
+    announce_now(&mut a, turn, 1, ApprovalAsk::MemoryNote(contradiction()));
+    assert_eq!(remember_cmd(&a.update(key('y'))), None);
+    assert_eq!(a.notice.as_deref(), Some(JUST_OPENED));
+    a.notice = None;
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    a.update(key('y'));
+    NOW_MS.with(|n| n.set(n.get() + 100));
+    a.notice = None;
+    assert_eq!(remember_cmd(&a.update(key('n'))), None);
+    assert_eq!(a.notice.as_deref(), Some(JUST_OPENED));
+    assert!(prompt(&a).contains("pinned"));
+}
+
+#[test]
+fn a_stale_question_closes_and_lets_the_key_reach_the_composer() {
+    let (mut a, turn) = holding(false);
+    let old = saved_note(false);
+    let stale = ModelCall {
+        turn: turn + 5,
+        call: CallId(1),
+    };
+    let new = NewNote::new("decision", "src", "use Actix", Origin::Model).unwrap();
+    let chat = a.focused_state_mut().chat_mut().unwrap();
+    chat.hold_note_question((stale, root(), new), &old, std::time::Instant::now());
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    a.update(key('x'));
+    assert_eq!(prompt(&a), "");
+    assert_eq!(chat_text(&a), "x");
+}
+
+#[test]
+fn a_chat_cancelled_alone_closes_its_questions() {
+    let (mut a, turn) = holding(false);
+    ask(&mut a, turn, 1, contradiction());
+    a.cancel_chat(id2());
+    assert_eq!(prompt(&a), "");
+}
+
+fn chat_text(a: &App) -> String {
+    chat(a, id2()).composer().text()
 }

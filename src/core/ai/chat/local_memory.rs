@@ -156,27 +156,25 @@ impl ChatState {
         self.memory.note_questions.pop_front()
     }
 
-    /// Closes the questions whose call `stale` names, and gives their slots
-    /// back. How many there were.
-    pub fn drop_note_questions(&mut self, stale: impl Fn(&ModelCall) -> bool) -> usize {
+    /// Takes the questions `hit` names and gives their slots back.
+    fn take_questions(&mut self, hit: impl Fn(&NoteQuestion) -> bool) -> Vec<NoteQuestion> {
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.memory.note_questions)
             .into_iter()
-            .partition(|q| stale(&q.call));
-        self.memory.note_questions = kept.into();
-        gone.iter()
-            .for_each(|q| self.release_model_note_slot(q.call.turn));
-        gone.len()
-    }
-
-    /// Takes every question about the saved note `old` (it was just replaced).
-    pub fn take_questions_about(&mut self, old: &str) -> Vec<NoteQuestion> {
-        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.memory.note_questions)
-            .into_iter()
-            .partition(|q| q.old == old);
+            .partition(|q| hit(q));
         self.memory.note_questions = kept.into();
         gone.iter()
             .for_each(|q| self.release_model_note_slot(q.call.turn));
         gone
+    }
+
+    /// Closes the questions whose call `stale` names. How many there were.
+    pub fn drop_note_questions(&mut self, stale: impl Fn(&ModelCall) -> bool) -> usize {
+        self.take_questions(|q| stale(&q.call)).len()
+    }
+
+    /// Takes every question about the saved note `old` (it was just replaced).
+    pub fn take_questions_about(&mut self, old: &str) -> Vec<NoteQuestion> {
+        self.take_questions(|q| q.old == old)
     }
 
     /// Whether the keys answer the question now, and the turn it belongs to.

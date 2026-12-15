@@ -49,12 +49,14 @@ pub struct ReplacedBy {
 }
 
 /// The characters of an old text a [`Supersedes`] keeps.
-pub const HEAD_CAP: usize = 120;
+const HEAD_CAP: usize = 120;
 
 /// The `head` of a [`Supersedes`] for `text`, as a read gives it back: without
 /// line breaks or controls, or the ledger hash of the new note would differ.
+/// Stripped again after the cut, which may split a flag sequence.
 pub fn head_of(text: &str) -> String {
-    strip_controls(text, false).chars().take(HEAD_CAP).collect()
+    let cut: String = strip_controls(text, false).chars().take(HEAD_CAP).collect();
+    strip_controls(&cut, false)
 }
 
 /// A note as it is on disk. Fields a newer build adds stay in `extra` and are
@@ -522,6 +524,15 @@ mod tests {
         let n = LocalNote::parse(json.as_bytes()).unwrap();
         assert_eq!(n.replaced_by, None);
         assert!(n.to_json().contains("\"replaced_by\""));
+    }
+
+    #[test]
+    fn a_head_cut_inside_a_flag_sequence_reads_back_as_it_was_written() {
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        for text in [format!("{}{england}", "a".repeat(117)), "a\n\tb".to_owned()] {
+            let head = head_of(&text);
+            assert_eq!(strip_controls(&head, false), head);
+        }
     }
 
     #[test]

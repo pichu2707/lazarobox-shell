@@ -363,13 +363,13 @@ impl LocalCmd {
 /// The most characters of the note text in the line of a model save.
 const SAVED_SHOWN: usize = 80;
 
-/// `memory: model saved [kind · area] <first 80 chars of the text> (id)`. The
-/// text is the screened one; its line breaks are shown as spaces.
 /// The line after the user let a model note replace another.
 pub fn replaced_line(old: &str, new: &str) -> String {
     format!("memory: replaced {old} with {new}")
 }
 
+/// `memory: model saved [kind · area] <first 80 chars of the text> (id)`. The
+/// text is the screened one; its line breaks are shown as spaces.
 fn model_line(note: &LocalNote) -> String {
     let text = note.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let shown: String = text.chars().take(SAVED_SHOWN).collect();
