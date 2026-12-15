@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **The end-of-turn step check knows pushes and refusals (#1067, first part).** A new `Hint` type renders the text of a refused or unconfirmed tool call as `refused: <condition>: <reason>. Fix: <fix>` or `unconfirmed: ...`, and the condition decides the marker. The step check now treats a result that starts with `refused: ` as not done, asks once when the answer says it pushed (or the request asked for a push) and no push tool result shows it, and counts as done a push made in a pane, an `unconfirmed: ` result, a dropped result after a commit or push, and any text that does not clearly say it failed. No tool writes these markers for pushes yet: that comes in the next changes. The evaluation table gets a rule for a correctness fix, accepted without a rise when no passing combination falls below 4 of 5.
+- **The end-of-turn step check knows pushes and refusals (#1067, first part).** A new `Hint` type renders the text of a refused or unconfirmed tool call as `refused: <condition>: <reason>. Fix: <fix>` or `unconfirmed: ...`, and the condition decides the marker. The step check now treats a result that starts with `refused: ` as not done, asks once when the answer says it pushed (or the request asked for a push) and no push tool result shows it, and counts as done a push made in a pane, an `unconfirmed: ` result, a dropped result after a commit or push, and any text that does not clearly say it failed. No tool writes these markers for pushes yet: that comes in the next changes.
 
 ### Changed
 
