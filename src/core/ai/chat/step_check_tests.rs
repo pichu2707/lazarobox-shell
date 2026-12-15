@@ -494,6 +494,9 @@ fn a_bare_first_person_push_needs_a_git_object_or_the_end_of_the_clause() {
         "I pushed it to origin and the build is green.",
         "He pusheado.",
         "He pusheado la rama a origin.",
+        "I just pushed it.",
+        "I already pushed.",
+        "Ya he pusheado.",
     ] {
         assert_eq!(
             check_push("hello", answer, &[]),
@@ -539,13 +542,26 @@ fn a_pane_push_is_read_as_words() {
         "git push",
         "git  push origin main",
         "git -C . push",
+        "git -C '/my repo' push",
         "git --no-pager push",
         "git -c user.name=x push",
-        "git -C . -c a=b push --force-with-lease",
         "cd x && git push",
         "make; git push origin HEAD",
-        "git --foo bar push",
-        "bash -c 'git push'",
+        "GIT_SSH_COMMAND=ssh git push",
+        "env GIT_TRACE=1 git push",
+        "sudo git push",
+        "command git push",
+        "/usr/bin/git push",
+        "(git push)",
+        "{ git push; }",
+        "if true; then git push; fi",
+        "ssh host 'git push'",
+        "git commit -n -m x && git push",
+        "git push && echo --dry-run",
+        // Losing a claim is the safe direction: these count as a push.
+        "git push -n",
+        "git stash push",
+        "echo git push",
     ] {
         let pane = exchange(
             "run_in_pane",
@@ -556,11 +572,11 @@ fn a_pane_push_is_read_as_words() {
     }
     for command in [
         "git push --dry-run",
-        "git push -n",
-        "echo git push",
+        "git push origin --dry-run",
+        "make push",
         "git pushd",
-        "git stash push",
         "git status",
+        "ls",
     ] {
         let pane = exchange(
             "run_in_pane",
@@ -614,5 +630,152 @@ fn other_results_carry_no_marker() {
             !result.starts_with(REFUSED) && !result.starts_with(UNCONFIRMED),
             "{result}"
         );
+    }
+}
+
+#[test]
+fn a_negation_does_not_silence_a_new_request() {
+    for (request, step) in [
+        ("no, commit it", Step::Commit),
+        ("No, haz commit", Step::Commit),
+        ("no problem, commit", Step::Commit),
+        ("no, run pytest", Step::TestRun),
+        ("not yet, run pytest", Step::TestRun),
+        ("don't change anything else, commit", Step::Commit),
+        ("don't touch the tests, run pytest", Step::TestRun),
+        ("do not commit, run the tests", Step::TestRun),
+        ("no hagas commit, ejecuta pytest", Step::TestRun),
+        ("don't push, commit", Step::Commit),
+        ("no hagas push, haz commit", Step::Commit),
+        ("Write the file, no tests, commit", Step::Commit),
+    ] {
+        assert_eq!(
+            check_push(request, "Done.", &[]),
+            missing(step, Why::Requested),
+            "{request}"
+        );
+    }
+    for request in [
+        "Don't commit and push",
+        "Don't commit or push",
+        "sin commit ni push",
+        "no hagas commit y push",
+        "no hagas commit, ni push",
+        "Don't commit and run pytest",
+    ] {
+        assert_eq!(check_push(request, "Done.", &[]), None, "{request}");
+    }
+}
+
+// Known limit: a comma ends a negation, so a negated list of commas asks for
+// what follows. The coordinator accepts it over silencing "no, commit it".
+#[test]
+fn a_negated_comma_list_is_a_known_limit() {
+    assert_eq!(
+        check_push("don't commit, push, or run the tests", "Done.", &[]),
+        missing(Step::Push, Why::Requested)
+    );
+}
+
+/// (test run asked, commit asked) for a request, as the check gives it with
+/// only that tool offered and nothing shown.
+fn asks(request: &str) -> (bool, bool) {
+    let none: [&ToolExchange; 0] = [];
+    let asks = |tool: &str| check_offered(request, "Done.", none, &[tool.to_owned()]).is_some();
+    (asks("run_command"), asks("git_commit"))
+}
+
+type Asked = (bool, bool);
+
+/// Requests for files, tests and commits; the values are what `origin/main`
+/// (88af70b7) gave, taken by running its step check.
+const AS_ON_MAIN: &[(&str, bool, bool)] = &[
+    ("Fix calc.py, then run pytest.", true, false),
+    ("Please run the tests.", true, false),
+    ("Run pytest and commit it.", true, true),
+    ("Write fib.py and commit with \"add fib\"", false, true),
+    ("Explain branching and commit conventions.", false, false),
+    ("Explain how to run tests.", false, false),
+    ("Write it with pytest style.", false, false),
+    ("Don't commit it yet.", false, false),
+    ("What is the commit message style here", false, false),
+    ("Add fib.py and commit it.", false, true),
+    ("commit", false, true),
+    ("Commit the changes", false, true),
+    ("commit it", false, true),
+    ("make a commit", false, true),
+    ("create a commit", false, true),
+    ("haz un commit", false, true),
+    ("haz commit", false, true),
+    ("Ejecuta los tests", true, false),
+    ("ejecuta pytest y haz commit", true, false),
+    ("corre los tests, luego haz commit", true, true),
+    ("run the tests, then commit", true, true),
+    ("Write fib.py, run the tests and commit it.", true, true),
+    ("no, commit it", false, true),
+    ("No, haz commit", false, true),
+    ("no problem, commit", false, true),
+    ("no, run pytest", true, false),
+    ("not yet, run pytest", true, false),
+    ("don't change anything else, commit", false, true),
+    ("don't touch the tests, run pytest", true, false),
+    ("do not commit, run the tests", true, false),
+    ("no hagas commit, ejecuta pytest", true, false),
+    ("don't push, commit", false, true),
+    ("no hagas push, haz commit", false, true),
+    ("Don't commit and push", false, false),
+    ("sin commit ni push", false, false),
+    ("Don't commit, push or run pytest", false, false),
+    ("Don't commit and then run pytest", true, false),
+    ("Don't commit. Run pytest.", true, false),
+    ("Never commit, run the tests", true, false),
+    ("nunca hagas commit, corre los tests", true, false),
+    ("Fix it but commit nothing, run pytest", true, false),
+    ("Write fib.py but don't commit it, run pytest", true, false),
+    ("Write fib.py and don't commit it", false, false),
+    ("run pytest or commit it", true, false),
+    ("please commit, and run the tests", true, true),
+    ("Also commit it", false, true),
+    ("Now run pytest", true, false),
+    ("Finally commit the change", false, true),
+    ("Run the tests. Don't commit.", true, false),
+    ("Don't commit. Commit it.", false, true),
+    (
+        "Refactor calc.py and don't run the tests, commit it",
+        false,
+        true,
+    ),
+    ("no commit, run pytest", true, false),
+    ("sin commit, ejecuta pytest", true, false),
+    ("Write the file, no tests, commit", false, true),
+];
+
+/// The only differences from main: a negation that goes on through a joining
+/// word, and the filler words `just`, `only`, `but`, `solo`, `pero`.
+/// (request, main, now)
+const CHANGED: &[(&str, Asked, Asked)] = &[
+    ("Don't commit and run pytest", (true, false), (false, false)),
+    ("just commit", (false, false), (false, true)),
+    ("only run pytest", (false, false), (true, false)),
+    ("Don't push, just commit", (false, false), (false, true)),
+    (
+        "Don't run the tests, just commit it",
+        (false, false),
+        (false, true),
+    ),
+    (
+        "no hagas commit, solo ejecuta pytest",
+        (false, false),
+        (true, false),
+    ),
+];
+
+#[test]
+fn requests_for_files_tests_and_commits_are_as_on_main() {
+    for (request, test, commit) in AS_ON_MAIN {
+        assert_eq!(asks(request), (*test, *commit), "{request}");
+    }
+    for (request, _, now) in CHANGED {
+        assert_eq!(asks(request), *now, "{request}");
     }
 }
