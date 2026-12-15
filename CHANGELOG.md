@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The end-of-turn step check knows pushes and refusals (#1067, first part).** A new `Hint` type renders the text of a refused or unconfirmed tool call as `refused: <condition>: <reason>. Fix: <fix>` or `unconfirmed: ...`, and the condition decides the marker. The step check now treats a result that starts with `refused: ` as not done, asks once when the answer says it pushed (or the request asked for a push) and no push tool result shows it, and counts as done a push made in a pane, an `unconfirmed: ` result, a dropped result after a commit or push, and any text that does not clearly say it failed. No tool writes these markers for pushes yet: that comes in the next changes. The evaluation table gets a rule for a correctness fix, accepted without a rise when no passing combination falls below 4 of 5.
+
 ### Changed
 
 - **`scripts/clean-builds.sh` also prunes stale test and binary artifacts (#1074).** Cargo never removes old `<name>-<hash>` executables in `target/<profile>/deps/`, and they pile up (hundreds of copies of the test binary). The script now lists them per build folder, with count and size, and `--apply` removes those older than `--incremental-age` days together with their `.d`, `.dwp` and `.pdb` files, always keeping the newest of each name. Libraries, symlinks and any other file are never touched; a build folder with a running binary or a cargo build is skipped, as for the incremental cache. The newest is kept per name only, so the lib and bin unit-test executables of one package compete: at worst a relink of a test binary. Like it, this is independent of `--cap` and counted before the cap decision. A short note for contributors is in both READMEs.
