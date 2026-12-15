@@ -88,6 +88,10 @@ impl ToolEvent {
     }
 }
 
+/// The line after a turn ended with a note question open.
+const NOTE_QUESTION_CLOSED: &str =
+    "memory: question about a note closed with the turn; nothing changed";
+
 impl App {
     /// The answer to the call an approval waits for, if it waits for one.
     pub(super) fn answer(pane: PaneId, approval: &Approval, decision: Decision) -> Option<Effect> {
@@ -149,6 +153,14 @@ impl App {
             }
             self.withdraw_tool_approval(id, |(t, _)| t == turn);
             self.drop_run_slots(|slot| slot.chat == id && slot.turn == turn);
+            // A model note still waiting for the user's answer is dropped: the
+            // host denied its call, and nothing was written.
+            if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+                && chat.drop_note_questions(turn) > 0
+            {
+                chat.push_system(NOTE_QUESTION_CLOSED);
+                self.dirty = true;
+            }
         }
         let effects = match event {
             Some(ToolEvent::Over(call, status, summary)) => {

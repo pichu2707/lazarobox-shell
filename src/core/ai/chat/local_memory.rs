@@ -17,8 +17,8 @@ use super::{
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
-        note::LocalNote,
-        port::{Change, Others},
+        note::{LocalNote, NewNote},
+        port::{Change, ModelCall, Others, Root},
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
         screen::{screen_loaded, screen_trusted},
         why::{self, Skipped},
@@ -61,7 +61,109 @@ pub(super) struct ModelNotes {
     in_chat: u32,
 }
 
+/// A model note that may contradict a saved one: nothing is written until the
+/// user answers, and the model waits for that answer.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NoteQuestion {
+    pub call: ModelCall,
+    pub root: Root,
+    pub note: NewNote,
+    /// The saved note the new one may replace, and the start of its text.
+    pub old: String,
+    pub old_head: String,
+    /// The saved note is pinned: a second yes, naming it, is needed.
+    pub pinned: bool,
+    pub confirming: bool,
+}
+
+/// The characters of a note text the question shows.
+const ASKED_SHOWN: usize = 40;
+
+fn shown(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = flat.chars().take(ASKED_SHOWN).collect();
+    if cut.len() < flat.len() {
+        format!("{cut}...")
+    } else {
+        cut
+    }
+}
+
 impl ChatState {
+    /// The notes a model note is compared with: this machine's own, which
+    /// nobody edited and nobody replaced.
+    pub fn conflict_candidates(&self) -> Vec<LocalNote> {
+        (self.memory.local_notes.iter())
+            .filter(|l| !l.other)
+            .map(|l| l.note.clone())
+            .collect()
+    }
+
+    /// Holds a model note until the user answers about the saved note `old`.
+    pub fn hold_note_question(
+        &mut self,
+        call: ModelCall,
+        root: Root,
+        note: NewNote,
+        old: &LocalNote,
+    ) {
+        self.memory.note_questions.push_back(NoteQuestion {
+            call,
+            root,
+            note,
+            old: old.id.clone(),
+            old_head: shown(&old.text),
+            pinned: old.pinned,
+            confirming: false,
+        });
+    }
+
+    /// The question to show: what the model wants to replace, and the keys.
+    pub fn note_question_prompt(&self) -> Option<String> {
+        let q = self.memory.note_questions.front()?;
+        Some(if q.confirming {
+            format!(
+                "memory: {} is pinned: y replaces \"{}\" anyway, n keeps it",
+                q.old, q.old_head
+            )
+        } else {
+            format!(
+                "memory: the model's note \"{}\" contradicts {}{} \"{}\": y replaces it, n keeps the old one",
+                shown(&q.note.text),
+                q.old,
+                if q.pinned { " (pinned)" } else { "" },
+                q.old_head
+            )
+        })
+    }
+
+    /// A yes on a pinned note asks again, naming it. False when there is
+    /// nothing to confirm (the question can be answered).
+    pub fn confirm_note_question(&mut self) -> bool {
+        match self.memory.note_questions.front_mut() {
+            Some(q) if q.pinned && !q.confirming => {
+                q.confirming = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The question that was asked, answered.
+    pub fn take_note_question(&mut self) -> Option<NoteQuestion> {
+        self.memory.note_questions.pop_front()
+    }
+
+    /// The turn is over: its questions are closed and their slots given back.
+    /// How many there were.
+    pub fn drop_note_questions(&mut self, turn: u64) -> usize {
+        let before = self.memory.note_questions.len();
+        self.memory.note_questions.retain(|q| q.call.turn != turn);
+        let dropped = before - self.memory.note_questions.len();
+        (0..dropped).for_each(|_| self.release_model_note_slot(turn));
+        dropped
+    }
+
     /// The `/memory` panel, while it is shown.
     pub fn memory_panel(&self) -> Option<&MemoryView> {
         self.memory_panel.as_ref()

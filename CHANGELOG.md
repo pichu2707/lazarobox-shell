@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **A model note that contradicts a saved one asks you first (#926).** When `memory_note` saves a note that the no-model check finds contradicting one of this machine's notes (same kind family, same or nested area, enough shared words, and a negation or another value on one side), the chat asks `memory: the model's note "…" contradicts n-xxxx "…": y replaces it, n keeps the old one` and the model waits. `y` writes the new note with `supersedes {id, head, at}` and marks the old one `replaced_by {id, at}` in one locked write, says `memory: replaced n-old with n-new` and stops using and listing the old one; `n` keeps it and drops the new one, with a line; a turn that ends with the question open changes nothing. A duplicate (90% of the words or more) is skipped with a line, and a pinned note needs a second `y` that names it. The cleanup (`x`) also removes a note replaced more than 30 days ago, with the same guarantees as before (own, ledger-vouched, never pinned or from others, asks first). Notes written by earlier versions still load. See _Notes that contradict_ in both READMEs.
+
 ### Changed
 
 - **`scripts/clean-builds.sh` also prunes stale test and binary artifacts (#1074).** Cargo never removes old `<name>-<hash>` executables in `target/<profile>/deps/`, and they pile up (hundreds of copies of the test binary). The script now lists them per build folder, with count and size, and `--apply` removes those older than `--incremental-age` days together with their `.d`, `.dwp` and `.pdb` files, always keeping the newest of each name. Libraries, symlinks and any other file are never touched; a build folder with a running binary or a cargo build is skipped, as for the incremental cache. The newest is kept per name only, so the lib and bin unit-test executables of one package compete: at worst a relink of a test binary. Like it, this is independent of `--cap` and counted before the cap decision. A short note for contributors is in both READMEs.

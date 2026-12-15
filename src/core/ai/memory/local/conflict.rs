@@ -1,9 +1,8 @@
 //! Whether a new note contradicts a saved one (D9). Pure and model-free: the
 //! heuristic only says "possible conflict"; the user decides.
 //!
-//! Not wired yet: nothing calls `check` until slice S3 of #926. The caller
-//! passes areas as `area_of` writes them; `overlaps` still tolerates a
-//! trailing `/` and a leading `./`.
+//! The caller passes areas as `area_of` writes them; `overlaps` still tolerates
+//! a trailing `/` and a leading `./`.
 
 use std::collections::HashSet;
 
