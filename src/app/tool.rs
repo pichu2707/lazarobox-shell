@@ -88,6 +88,10 @@ impl ToolEvent {
     }
 }
 
+/// The line after a turn ended with a note question open.
+pub(super) const NOTE_QUESTION_CLOSED: &str =
+    "memory: question about a note closed with the turn; nothing changed";
+
 impl App {
     /// The answer to the call an approval waits for, if it waits for one.
     pub(super) fn answer(pane: PaneId, approval: &Approval, decision: Decision) -> Option<Effect> {
@@ -149,6 +153,9 @@ impl App {
             }
             self.withdraw_tool_approval(id, |(t, _)| t == turn);
             self.drop_run_slots(|slot| slot.chat == id && slot.turn == turn);
+            // A model note still waiting for the user's answer is dropped: the
+            // host denied its call, and nothing was written.
+            self.close_note_questions(id, |call| call.turn == turn);
         }
         let effects = match event {
             Some(ToolEvent::Over(call, status, summary)) => {
@@ -175,6 +182,7 @@ impl App {
                     chat.push_system_line(NO_DRAFT.to_owned());
                 }
                 self.withdraw_tool_approval(id, |key| key == (turn, call));
+                self.close_note_questions(id, |c| (c.turn, c.call) == (turn, call));
                 let ran = self
                     .drop_run_slots(|slot| (slot.chat, slot.turn, slot.call) == (id, turn, call));
                 if ran
@@ -793,6 +801,8 @@ impl App {
     /// Stops the turn of chat `id`, and ends its tool session when its last
     /// turn offered tools.
     pub(super) fn cancel_chat(&mut self, id: PaneId) -> Vec<Effect> {
+        // A model note waiting for the user's answer ends with the turn.
+        self.close_note_questions(id, |_| true);
         self.drop_run_slots(|slot| slot.chat == id);
         // A turn cancelled before any run began leaves no goal behind.
         if self
@@ -829,6 +839,21 @@ impl App {
             .pending()
             .is_some_and(|approval| approval.origin() == Origin::Tool);
         !model_opened || chat.armed_at().is_none_or(|at| (self.clock)() >= at)
+    }
+
+    /// Closes the model-note questions of chat `id` whose call `stale` names:
+    /// nothing is written, and the chat says so.
+    pub(super) fn close_note_questions(
+        &mut self,
+        id: PaneId,
+        stale: impl Fn(&crate::core::ai::memory::local::port::ModelCall) -> bool,
+    ) {
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+            && chat.drop_note_questions(stale) > 0
+        {
+            chat.push_system(NOTE_QUESTION_CLOSED);
+            self.dirty = true;
+        }
     }
 
     /// The tab that holds pane `id`.

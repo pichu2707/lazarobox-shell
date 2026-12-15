@@ -9893,6 +9893,7 @@ mod app_tests {
     mod loadout;
     /// The notes the model saves with `memory_note`.
     mod model_note;
+    mod note_conflict;
     /// The `run` mode: routing, the check round trip and its cleanup.
     mod tool_run;
     mod tool_run_settle;

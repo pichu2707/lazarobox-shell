@@ -306,7 +306,7 @@ fn the_cleanup_question_replaces_the_keys_line() {
     let shown = text(&draw(&chat, 80, 6));
     assert_eq!(
         shown.lines().last().unwrap(),
-        "clean up duplicates and stale notes? y cleans, any key keeps",
+        "clean up duplicates, stale and replaced notes? y cleans, any key keeps",
         "{shown}"
     );
 }

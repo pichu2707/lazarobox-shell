@@ -213,6 +213,9 @@ pub struct ChatMemory {
     /// How many notes the model asked to save: in the latest turn and in the
     /// chat. Kept across a change of folder.
     pub(super) model_notes: super::local_memory::ModelNotes,
+    /// Model notes that may contradict a saved one, each waiting for the
+    /// user's answer; the first is the one asked.
+    pub(super) note_questions: std::collections::VecDeque<super::local_memory::NoteQuestion>,
     /// The topic the local summary note of this chat is upserted under.
     local_topic: Option<String>,
     /// An approved summary was sent to the local store: a rolling one must
@@ -256,6 +259,7 @@ impl ChatMemory {
             local_others: Others::default(),
             local: Default::default(),
             model_notes: Default::default(),
+            note_questions: Default::default(),
             local_topic: None,
             local_approved: false,
             local_rolled: false,

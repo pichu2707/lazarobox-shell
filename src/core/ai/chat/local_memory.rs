@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use super::{
@@ -17,8 +17,8 @@ use super::{
 use crate::core::ai::memory::{
     context::{ContextBlock, local_block},
     local::{
-        note::LocalNote,
-        port::{Change, Others},
+        note::{LocalNote, NewNote},
+        port::{Change, ModelCall, Others, Root},
         rank::{Candidate, Engine, Injection, RankCtx, budget_for, rank},
         screen::{screen_loaded, screen_trusted},
         why::{self, Skipped},
@@ -61,7 +61,128 @@ pub(super) struct ModelNotes {
     in_chat: u32,
 }
 
+/// A model note that may contradict a saved one: nothing is written until the
+/// user answers, and the model waits for that answer.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NoteQuestion {
+    pub call: ModelCall,
+    pub root: Root,
+    pub note: NewNote,
+    /// The saved note the new one may replace, and the start of its text.
+    pub old: String,
+    pub old_head: String,
+    /// The saved note is pinned: a second yes, naming it, is needed.
+    pub pinned: bool,
+    pub confirming: bool,
+    /// Keys answer from this time on, so one already being typed does not.
+    pub armed: Instant,
+}
+
+/// The characters of a note text the question shows.
+const ASKED_SHOWN: usize = 40;
+
+fn shown(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = flat.chars().take(ASKED_SHOWN).collect();
+    if cut.len() < flat.len() {
+        format!("{cut}...")
+    } else {
+        cut
+    }
+}
+
 impl ChatState {
+    /// The notes a model note is compared with: this machine's own, which
+    /// nobody edited and nobody replaced.
+    pub fn conflict_candidates(&self) -> Vec<LocalNote> {
+        (self.memory.local_notes.iter())
+            .filter(|l| !l.other)
+            .map(|l| l.note.clone())
+            .collect()
+    }
+
+    /// Holds a model note until the user answers about the saved note `old`.
+    pub fn hold_note_question(
+        &mut self,
+        (call, root, note): (ModelCall, Root, NewNote),
+        old: &LocalNote,
+        armed: Instant,
+    ) {
+        self.memory.note_questions.push_back(NoteQuestion {
+            call,
+            root,
+            note,
+            old: old.id.clone(),
+            old_head: shown(&old.text),
+            pinned: old.pinned,
+            confirming: false,
+            armed,
+        });
+    }
+
+    /// The question to show: what the model wants to replace, and the keys.
+    pub fn note_question_prompt(&self) -> Option<String> {
+        let q = self.memory.note_questions.front()?;
+        Some(if q.confirming {
+            format!(
+                "memory: {} is pinned: y replaces \"{}\" anyway, n keeps it",
+                q.old, q.old_head
+            )
+        } else {
+            format!(
+                "memory: the model's note \"{}\" contradicts {}{} \"{}\": y replaces it, n keeps the old one",
+                shown(&q.note.text),
+                q.old,
+                if q.pinned { " (pinned)" } else { "" },
+                q.old_head
+            )
+        })
+    }
+
+    /// A yes on a pinned note asks again, naming it. False when there is
+    /// nothing to confirm (the question can be answered).
+    pub fn confirm_note_question(&mut self, armed: Instant) -> bool {
+        match self.memory.note_questions.front_mut() {
+            Some(q) if q.pinned && !q.confirming => {
+                (q.confirming, q.armed) = (true, armed);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The question that was asked, answered.
+    pub fn take_note_question(&mut self) -> Option<NoteQuestion> {
+        self.memory.note_questions.pop_front()
+    }
+
+    /// Takes the questions `hit` names and gives their slots back.
+    fn take_questions(&mut self, hit: impl Fn(&NoteQuestion) -> bool) -> Vec<NoteQuestion> {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.memory.note_questions)
+            .into_iter()
+            .partition(|q| hit(q));
+        self.memory.note_questions = kept.into();
+        gone.iter()
+            .for_each(|q| self.release_model_note_slot(q.call.turn));
+        gone
+    }
+
+    /// Closes the questions whose call `stale` names. How many there were.
+    pub fn drop_note_questions(&mut self, stale: impl Fn(&ModelCall) -> bool) -> usize {
+        self.take_questions(|q| stale(&q.call)).len()
+    }
+
+    /// Takes every question about the saved note `old` (it was just replaced).
+    pub fn take_questions_about(&mut self, old: &str) -> Vec<NoteQuestion> {
+        self.take_questions(|q| q.old == old)
+    }
+
+    /// Whether the keys answer the question now, and the turn it belongs to.
+    pub fn note_question_state(&self, now: Instant) -> Option<(bool, ModelCall)> {
+        let q = self.memory.note_questions.front()?;
+        Some((now >= q.armed, q.call))
+    }
+
     /// The `/memory` panel, while it is shown.
     pub fn memory_panel(&self) -> Option<&MemoryView> {
         self.memory_panel.as_ref()

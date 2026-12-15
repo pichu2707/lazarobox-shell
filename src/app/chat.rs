@@ -335,7 +335,9 @@ impl App {
             && !self.list_open(id)
             && !self.cost_open(id)
             && !self.applied_open(id)
-            && let Some(effects) = self.answer_server_offer(offered)
+            && let Some(effects) = self
+                .answer_note_question(id, offered)
+                .or_else(|| self.answer_server_offer(offered))
         {
             return effects;
         }
@@ -545,6 +547,10 @@ impl App {
         // Everything a key would answer is on screen, in the order the keys
         // answer: the `engram serve` offer, then the run's notice and alert,
         // whatever the phase.
+        // The model waits for this one: it comes before everything else.
+        if let Some(question) = self.note_question_prompt(id) {
+            return Some(question);
+        }
         match (self.server_offer_prompt(id), self.orch_guidance(id)) {
             (Some(offer), Some(orch)) => return Some(format!("{offer} | {orch}")),
             (Some(text), None) | (None, Some(text)) => return Some(text),
@@ -905,6 +911,15 @@ impl App {
         say_waiting: bool,
     ) -> (Vec<Effect>, u64, bool) {
         self.stop_following(id, false);
+        // A model note waiting for the user's answer ends with its turn.
+        let live = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .map(ChatState::turn);
+        if let Some(live) = live {
+            self.close_note_questions(id, |call| call.turn == live);
+        }
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return (Vec::new(), 0, false);
         };

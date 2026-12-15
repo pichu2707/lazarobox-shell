@@ -57,6 +57,14 @@ pub struct ModelCall {
     pub call: CallId,
 }
 
+/// The note a model note replaces, after the user said yes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Replace {
+    pub id: String,
+    /// The user confirmed by name a note that is pinned.
+    pub confirmed_pinned: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LocalCmd {
     /// Read the notes of the project of `cwd`, once, at project entry. `epoch`
@@ -73,12 +81,14 @@ pub enum LocalCmd {
         note: NewNote,
     },
     /// Write one note the model asked for. Like `Save`, but the reply names
-    /// `call` and always carries the note as written.
+    /// `call` and always carries the note as written. With `replace` the old
+    /// note is marked replaced in the same write, or nothing is written.
     Remember {
         pane: PaneId,
         root: Root,
         note: NewNote,
         call: ModelCall,
+        replace: Option<Replace>,
     },
     /// Pin (`pinned`) or unpin one note of this machine.
     Pin {
@@ -93,7 +103,7 @@ pub enum LocalCmd {
         root: Root,
         id: String,
     },
-    /// Remove the duplicate and stale notes of this machine (D10).
+    /// Remove the duplicate, stale and replaced notes of this machine (D10).
     /// `cwd` is the chat folder: its work root, next to the store, is a place a
     /// path may still be.
     Cleanup {
@@ -213,6 +223,8 @@ pub enum LocalReply {
         call: ModelCall,
         store: PathBuf,
         note: LocalNote,
+        /// The id of the note this one replaced, after the user's yes.
+        replaced: Option<String>,
         /// Set only when this save wrote the file for the first time.
         gitignore: Option<GitignoreOutcome>,
         /// Something the save did on its own that the user should know.
@@ -351,6 +363,11 @@ impl LocalCmd {
 /// The most characters of the note text in the line of a model save.
 const SAVED_SHOWN: usize = 80;
 
+/// The line after the user let a model note replace another.
+pub fn replaced_line(old: &str, new: &str) -> String {
+    format!("memory: replaced {old} with {new}")
+}
+
 /// `memory: model saved [kind · area] <first 80 chars of the text> (id)`. The
 /// text is the screened one; its line breaks are shown as spaces.
 fn model_line(note: &LocalNote) -> String {
@@ -459,11 +476,13 @@ impl LocalReply {
                 .collect(),
             Self::Remembered {
                 note,
+                replaced,
                 gitignore,
                 notice,
                 ..
             } => [model_line(note)]
                 .into_iter()
+                .chain(replaced.iter().map(|old| replaced_line(old, &note.id)))
                 .chain(gitignore.iter().filter_map(GitignoreOutcome::line))
                 .chain(notice.clone())
                 .collect(),
@@ -941,6 +960,7 @@ mod tests {
             call: call(),
             store: "/r".into(),
             note: model_note(&long, "src/app"),
+            replaced: None,
             gitignore: Some(GitignoreOutcome::Excluded),
             notice: Some("a notice".into()),
         };
@@ -966,6 +986,7 @@ mod tests {
             call: call(),
             store: "/r".into(),
             note: model_note("short", ""),
+            replaced: None,
             gitignore: None,
             notice: None,
         };
@@ -973,6 +994,20 @@ mod tests {
             saved.lines(),
             ["memory: model saved [bugfix] short (n-abc1)"]
         );
+    }
+
+    #[test]
+    fn a_replacement_adds_the_line_that_names_both_notes() {
+        let saved = LocalReply::Remembered {
+            pane: PaneId::FIRST,
+            call: call(),
+            store: "/r".into(),
+            note: model_note("short", ""),
+            replaced: Some("n-old1".into()),
+            gitignore: None,
+            notice: None,
+        };
+        assert_eq!(saved.lines()[1], "memory: replaced n-old1 with n-abc1");
     }
 
     // A thread that cannot run a model save answers with the call, so the
@@ -989,6 +1024,7 @@ mod tests {
             root: root.clone(),
             note: new.clone(),
             call: call(),
+            replace: None,
         };
         let failure = Failure::Unavailable("gone".into());
         assert_eq!(
