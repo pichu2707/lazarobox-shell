@@ -32,6 +32,33 @@ pub enum Origin {
     Summary,
 }
 
+/// The note this one replaced, kept when the user said yes: `head` is the
+/// start of the old text, so the trace outlives the old file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Supersedes {
+    pub id: String,
+    pub head: String,
+    pub at: i64,
+}
+
+/// The note that replaced this one, and when.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReplacedBy {
+    pub id: String,
+    pub at: i64,
+}
+
+/// The characters of an old text a [`Supersedes`] keeps.
+const HEAD_CAP: usize = 120;
+
+/// The `head` of a [`Supersedes`] for `text`, as a read gives it back: without
+/// line breaks or controls, or the ledger hash of the new note would differ.
+/// Stripped again after the cut, which may split a flag sequence.
+pub fn head_of(text: &str) -> String {
+    let cut: String = strip_controls(text, false).chars().take(HEAD_CAP).collect();
+    strip_controls(&cut, false)
+}
+
 /// A note as it is on disk. Fields a newer build adds stay in `extra` and are
 /// written back unchanged.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -48,6 +75,8 @@ pub struct LocalNote {
     pub machine: String,
     pub pinned: bool,
     pub flags: Vec<String>,
+    pub supersedes: Option<Supersedes>,
+    pub replaced_by: Option<ReplacedBy>,
     extra: Map<String, Value>,
 }
 
@@ -139,6 +168,20 @@ fn within(text: &str, cap: usize) -> bool {
     text.chars().count() <= cap
 }
 
+/// Takes the trace `key` out of `o` when it reads whole; a malformed one stays
+/// in `o`, so a rewrite keeps it as it was.
+fn trace<T>(
+    o: &mut Map<String, Value>,
+    key: &str,
+    read: impl Fn(&Value) -> Option<T>,
+) -> Option<T> {
+    let found = o.get(key).and_then(read);
+    if found.is_some() {
+        o.remove(key);
+    }
+    found
+}
+
 /// A note id is a file name later: plain characters only.
 fn plain_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
@@ -162,6 +205,8 @@ impl LocalNote {
             machine,
             pinned: false,
             flags: new.flags,
+            supersedes: None,
+            replaced_by: None,
             extra: Map::new(),
         }
     }
@@ -177,6 +222,20 @@ impl LocalNote {
             Some(v) if v > VERSION => return Err(Unreadable::Newer),
             _ => return Err(Unreadable::Invalid),
         }
+        let supersedes = trace(&mut o, "supersedes", |t| {
+            Some(Supersedes {
+                id: t.get("id")?.as_str().filter(|i| plain_id(i))?.to_owned(),
+                head: strip_controls(t.get("head")?.as_str()?, false),
+                at: t.get("at")?.as_i64()?,
+            })
+            .filter(|s| within(&s.head, HEAD_CAP))
+        });
+        let replaced_by = trace(&mut o, "replaced_by", |t| {
+            Some(ReplacedBy {
+                id: t.get("id")?.as_str().filter(|i| plain_id(i))?.to_owned(),
+                at: t.get("at")?.as_i64()?,
+            })
+        });
         let mut take = |key: &str| o.remove(key);
         let string = |v: Option<Value>| v.and_then(|v| v.as_str().map(str::to_owned));
         let strings = |v: Option<Value>| match v {
@@ -233,6 +292,8 @@ impl LocalNote {
             machine: strip_controls(&string(take("machine")).unwrap_or_default(), false),
             pinned: take("pinned").and_then(|v| v.as_bool()).unwrap_or(false),
             flags,
+            supersedes,
+            replaced_by,
             extra: std::mem::take(&mut o),
         })
     }
@@ -256,6 +317,15 @@ impl LocalNote {
         put("flags", self.flags.clone().into());
         if let Some(topic) = &self.topic {
             put("topic", topic.clone().into());
+        }
+        if let Some(s) = &self.supersedes {
+            put(
+                "supersedes",
+                serde_json::json!({"id": s.id, "head": s.head, "at": s.at}),
+            );
+        }
+        if let Some(r) = &self.replaced_by {
+            put("replaced_by", serde_json::json!({"id": r.id, "at": r.at}));
         }
         let mut text = serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default();
         text.push('\n');
@@ -425,6 +495,44 @@ mod tests {
         assert_eq!(n.text, "x[2Jy\nz\tw");
         let new = NewNote::new("config", "a\u{1b}b", "t\u{1b}[0m\u{7f}", Origin::User).unwrap();
         assert_eq!((new.area.as_str(), new.text.as_str()), ("ab", "t[0m"));
+    }
+
+    #[test]
+    fn a_replacement_and_its_trace_round_trip_and_old_notes_still_load() {
+        let mut n = note();
+        n.supersedes = Some(Supersedes {
+            id: "n-old".into(),
+            head: "use Actix".into(),
+            at: 9,
+        });
+        n.replaced_by = Some(ReplacedBy {
+            id: "n-new".into(),
+            at: 9,
+        });
+        assert_eq!(LocalNote::parse(n.to_json().as_bytes()), Ok(n.clone()));
+        assert!(n.to_json().contains("\"supersedes\""));
+        let plain = note();
+        assert!(!plain.to_json().contains("replaced_by"));
+        let json = r#"{"v":1,"id":"n-a","kind":"config","text":"t"}"#;
+        let loaded = LocalNote::parse(json.as_bytes()).unwrap();
+        assert_eq!((loaded.supersedes, loaded.replaced_by), (None, None));
+    }
+
+    #[test]
+    fn a_malformed_trace_is_kept_as_it_is_and_the_note_loads() {
+        let json = r#"{"v":1,"id":"n-a","kind":"config","text":"t","replaced_by":{"id":5}}"#;
+        let n = LocalNote::parse(json.as_bytes()).unwrap();
+        assert_eq!(n.replaced_by, None);
+        assert!(n.to_json().contains("\"replaced_by\""));
+    }
+
+    #[test]
+    fn a_head_cut_inside_a_flag_sequence_reads_back_as_it_was_written() {
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        for text in [format!("{}{england}", "a".repeat(117)), "a\n\tb".to_owned()] {
+            let head = head_of(&text);
+            assert_eq!(strip_controls(&head, false), head);
+        }
     }
 
     #[test]

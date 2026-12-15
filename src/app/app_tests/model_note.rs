@@ -27,7 +27,7 @@ use crate::core::ai::{
     },
 };
 
-fn root() -> Root {
+pub(super) fn root() -> Root {
     Root {
         store: "/srv/app".into(),
         area: "src".into(),
@@ -52,13 +52,13 @@ fn loaded(with_root: bool) -> AppEvent {
 }
 
 /// A chat with a project loaded and a turn in flight.
-fn ready() -> (App, u64) {
+pub(super) fn ready() -> (App, u64) {
     let (mut a, turn) = live();
     a.update(loaded(true));
     (a, turn)
 }
 
-fn note(text: &str) -> MemoryNote {
+pub(super) fn note(text: &str) -> MemoryNote {
     MemoryNote {
         kind: MemKind::Bugfix,
         area: "src/app".into(),
@@ -67,11 +67,11 @@ fn note(text: &str) -> MemoryNote {
     }
 }
 
-fn ask(a: &mut App, turn: u64, call: u64, note: MemoryNote) -> Vec<Effect> {
+pub(super) fn ask(a: &mut App, turn: u64, call: u64, note: MemoryNote) -> Vec<Effect> {
     announce(a, turn, call, ApprovalAsk::MemoryNote(note))
 }
 
-fn answered(turn: u64, call: u64, answer: NoteAnswer) -> Effect {
+pub(super) fn answered(turn: u64, call: u64, answer: NoteAnswer) -> Effect {
     Effect::ToolNote {
         pane: id2(),
         turn,
@@ -89,12 +89,12 @@ fn saved_cmd(effects: &[Effect]) -> Option<(NewNote, Root, ModelCall)> {
     })
 }
 
-fn written(text: &str) -> LocalNote {
+pub(super) fn written(text: &str) -> LocalNote {
     let new = NewNote::new("bugfix", "src/app", text, Origin::Model).unwrap();
     LocalNote::from_new(new, "n-ab12".into(), "m-1".into(), 1_700_000_000)
 }
 
-fn remembered(turn: u64, call: u64, text: &str) -> AppEvent {
+pub(super) fn remembered(turn: u64, call: u64, text: &str) -> AppEvent {
     AppEvent::LocalMemory(LocalReply::Remembered {
         pane: id2(),
         call: ModelCall {
@@ -103,6 +103,7 @@ fn remembered(turn: u64, call: u64, text: &str) -> AppEvent {
         },
         store: "/srv/app".into(),
         note: written(text),
+        replaced: None,
         gitignore: None,
         notice: None,
     })
@@ -194,6 +195,7 @@ fn another_chat_on_the_store_follows_a_model_note() {
         },
         store: "/srv/app".into(),
         note: written("kept"),
+        replaced: None,
         gitignore: None,
         notice: None,
     }));
@@ -445,6 +447,7 @@ fn a_token_in_a_model_note_is_masked_on_disk() {
             root,
             note: new,
             call,
+            replace: None,
         },
     );
     let LocalReply::Remembered { note, .. } = reply else {
