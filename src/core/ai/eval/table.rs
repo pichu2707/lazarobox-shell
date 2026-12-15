@@ -163,6 +163,17 @@ pub enum Verdict {
 /// off exactly 4 of 5 is borderline and is repeated even when another
 /// combination rose; a drop onto 4 of 5 is noise that a sure rise outweighs.
 pub fn accept(before: &[Row], after: &[Row]) -> Verdict {
+    judge(before, after, true)
+}
+
+/// Judges a correctness fix the way [`accept`] judges a slice, except that no
+/// rise is required (owner decision, 2026-12-15): it shares the fall, missing
+/// and borderline rules.
+pub fn accept_fix(before: &[Row], after: &[Row]) -> Verdict {
+    judge(before, after, false)
+}
+
+fn judge(before: &[Row], after: &[Row], need_rise: bool) -> Verdict {
     let accepted = |r: &&Row| ACCEPTED.contains(&r.model.as_str());
     let (mut fell, mut sure, mut up, mut down) = (Vec::new(), false, Vec::new(), Vec::new());
     for was in before.iter().filter(accepted) {
@@ -191,7 +202,8 @@ pub fn accept(before: &[Row], after: &[Row]) -> Verdict {
         (_, false, ..) => Verdict::Repeat(up),
         (_, _, true, _) => Verdict::Accepted,
         (.., false) => Verdict::Repeat(down),
-        _ => Verdict::Refused(vec!["nothing rose".to_owned()]),
+        _ if need_rise => Verdict::Refused(vec!["nothing rose".to_owned()]),
+        _ => Verdict::Accepted,
     }
 }
 

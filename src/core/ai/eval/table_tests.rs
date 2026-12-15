@@ -8,7 +8,9 @@ use super::{
     Category,
     scenarios::{READ_ONLY, WRITE_AND_TEST},
     score,
-    table::{Header, Row, Run, Verdict, accept, date, hardware, median, passes, render},
+    table::{
+        Header, Row, Run, Verdict, accept, accept_fix, date, hardware, median, passes, render,
+    },
 };
 use crate::core::ai::chat::adapters::ToolExchange;
 
@@ -340,4 +342,37 @@ fn a_failed_command_step_is_its_own_failure_kind() {
     let table = render(&header(), &[row]);
     assert!(table.contains("failed:pytest x1"), "{table}");
     assert!(!table.contains("missing:pytest"), "{table}");
+}
+
+// A correctness fix needs no rise (openspec `tool-conditions`).
+#[test]
+fn a_correctness_fix_needs_no_rise() {
+    let before = [row("qwen2.5:7b", 2, 5), row("qwen3:14b", 5, 5)];
+    assert_eq!(accept_fix(&before, &before), Verdict::Accepted);
+    // `accept` still wants the rise.
+    assert_eq!(
+        accept(&before, &before),
+        Verdict::Refused(vec!["nothing rose".to_owned()])
+    );
+    // Falling inside the passing band (5 to 4) on its own is borderline, not a fall.
+    let noisy = [row("qwen2.5:7b", 2, 5), row("qwen3:14b", 4, 5)];
+    assert_eq!(
+        accept_fix(&before, &noisy),
+        Verdict::Repeat(vec!["qwen3:14b write-and-test".to_owned()])
+    );
+    // A combination that passed and fell below 4 of 5 refuses, even with a rise elsewhere.
+    let fell = [row("qwen2.5:7b", 3, 5), row("qwen3:14b", 3, 5)];
+    assert_eq!(
+        accept_fix(&before, &fell),
+        Verdict::Refused(vec!["qwen3:14b write-and-test".to_owned()])
+    );
+    // A missing combination refuses.
+    let missing = [row("qwen2.5:7b", 2, 5)];
+    assert_eq!(
+        accept_fix(&before, &missing),
+        Verdict::Refused(vec!["qwen3:14b write-and-test missing".to_owned()])
+    );
+    // A combination that did not pass and stays low never blocks.
+    let low = [row("qwen2.5:7b", 1, 5), row("qwen3:14b", 5, 5)];
+    assert_eq!(accept_fix(&before, &low), Verdict::Accepted);
 }
