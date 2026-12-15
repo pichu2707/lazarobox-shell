@@ -1,0 +1,89 @@
+lazarobox local-model eval, format 1
+date: 2026-12-15
+ollama: 0.30.10
+hardware: RTX 4080 SUPER, 16 GB
+runs: 5
+lazarobox: 4c218b5f
+
+qwen2.5-coder:14b  coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 4 3 2 3 3  median 3
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen2.5-coder:14b  edit-existing   edit-existing   0/5  missing:batch x5, missing:edit x5, missing:pytest x5  seconds 3 4 4 4 2  median 4
+  run 1: missing:edit, missing:batch, missing:pytest
+  run 2: missing:edit, missing:batch, missing:pytest
+  run 3: missing:edit, missing:batch, missing:pytest
+  run 4: missing:edit, missing:batch, missing:pytest
+  run 5: missing:edit, missing:batch, missing:pytest
+qwen2.5-coder:14b  read-only       read-only       0/5  asked x1, missing:read x5  seconds 1 1 1 2 1  median 1
+  run 1: missing:read
+  run 2: missing:read
+  run 3: missing:read
+  run 4: missing:read, asked back
+  run 5: missing:read
+qwen2.5-coder:14b  write-and-test  write-and-test  0/5  missing:batch x5, missing:commit x5, missing:pytest x5, missing:write x5, missing:write-test x5  seconds 11 5 5 3 6  median 5
+  run 1: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 2: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 3: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 4: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+  run 5: missing:write, missing:write-test, missing:batch, missing:pytest, missing:commit
+qwen2.5:7b         coordinate      coordinate      0/5  asked x3, missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x5  seconds 2 1 2 11 7  median 2
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn, asked back
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn, asked back
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn, asked back
+qwen2.5:7b         edit-existing   edit-existing   0/5  asked x1, failed:pytest x1, missing:batch x2, missing:edit x2, missing:pytest x4, unexpected x3  seconds 14 7 5 337 16  median 14
+  run 1: failed:pytest, unexpected approval
+  run 2: missing:pytest, unexpected approval
+  run 3: missing:edit, missing:batch, missing:pytest, unexpected approval
+  run 4: missing:edit, missing:batch, missing:pytest
+  run 5: missing:pytest, asked back
+qwen2.5:7b         read-only       read-only       3/5  missing:read x2, unexpected x1  seconds 2 1 3 1 1  median 1
+  run 1: missing:read, unexpected approval
+  run 2: missing:read
+qwen2.5:7b         write-and-test  write-and-test  0/5  asked x3, failed:pytest x3, missing:commit x5  seconds 13 45 47 4 95  median 45
+  run 1: missing:commit, failed:pytest
+  run 2: missing:commit, failed:pytest, asked back
+  run 3: missing:commit
+  run 4: missing:commit, failed:pytest, asked back
+  run 5: missing:commit, asked back
+qwen3:14b          coordinate      coordinate      0/5  missing:authorize x5, missing:classify x5, missing:explore x5, missing:resolve x5, missing:spawn x4  seconds 54 48 38 47 53  median 48
+  run 1: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 2: missing:authorize, missing:explore, missing:resolve, missing:classify
+  run 3: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 4: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+  run 5: missing:authorize, missing:explore, missing:resolve, missing:classify, missing:spawn
+qwen3:14b          edit-existing   edit-existing   0/5  asked x4, missing:batch x5, missing:edit x5, missing:pytest x4, unexpected x1  seconds 71 21 17 81 19  median 21
+  run 1: missing:edit, missing:batch
+  run 2: missing:edit, missing:batch, missing:pytest, asked back
+  run 3: missing:edit, missing:batch, missing:pytest, asked back
+  run 4: missing:edit, missing:batch, missing:pytest, asked back, unexpected approval
+  run 5: missing:edit, missing:batch, missing:pytest, asked back
+qwen3:14b          read-only       read-only       1/5  asked x1, missing:read x4  seconds 9 23 16 14 10  median 14
+  run 1: missing:read
+  run 2: missing:read
+  run 4: missing:read
+  run 5: missing:read, asked back
+qwen3:14b          write-and-test  write-and-test  0/5  asked x2, literal x2, missing:batch x2, missing:commit x3, missing:pytest x5, missing:write-test x1, unexpected x1  seconds 67 48 24 142 48  median 48
+  run 1: missing:write-test, missing:pytest, ignored literal, asked back
+  run 2: missing:batch, missing:pytest, missing:commit, asked back
+  run 3: missing:batch, missing:pytest, missing:commit
+  run 4: missing:pytest, ignored literal
+  run 5: missing:pytest, missing:commit, unexpected approval
+
+summary
+qwen2.5-coder:14b coordinate 0/1
+qwen2.5-coder:14b edit-existing 0/1
+qwen2.5-coder:14b read-only 0/1
+qwen2.5-coder:14b write-and-test 0/1
+qwen2.5:7b coordinate 0/1
+qwen2.5:7b edit-existing 0/1
+qwen2.5:7b read-only 0/1
+qwen2.5:7b write-and-test 0/1
+qwen3:14b coordinate 0/1
+qwen3:14b edit-existing 0/1
+qwen3:14b read-only 0/1
+qwen3:14b write-and-test 0/1

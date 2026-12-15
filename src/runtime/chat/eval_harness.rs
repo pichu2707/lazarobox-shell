@@ -38,6 +38,7 @@ use crate::{
         orchestra::Toolset,
         tools::{
             Call, Locality, ToolError,
+            hint::{self, Cond, Fix, Hint},
             mcp::refusal_text,
             paths::REFUSED,
             registry::{Family, FamilySet},
@@ -47,7 +48,7 @@ use crate::{
     runtime::{
         loopback::Timeouts,
         mcp::{Dispatch, Outcome},
-        tools::{Approver, Limits, ToolHost, TurnScope, host::NOT_APPROVED},
+        tools::{Approver, Limits, ToolHost, TurnScope, apply::ApplyResult, host::NOT_APPROVED},
     },
 };
 
@@ -978,6 +979,21 @@ fn the_refusal_prefixes_cover_the_real_constants() {
         &format!("denied: {NOT_APPROVED}"),
     ] {
         assert!(refused(text), "{text}");
+    }
+    // The batch refusals of the apply step and every rendered hint.
+    for result in [
+        ApplyResult::Drifted(vec!["a".into()]),
+        ApplyResult::Invalid { path: "a".into() },
+    ] {
+        assert!(refused(&result.summary()), "{}", result.summary());
+    }
+    for cond in Cond::ALL {
+        let text = Hint::new(cond, "why", Fix::Model("fix".into())).to_string();
+        assert_eq!(
+            refused(&text),
+            !text.starts_with(hint::UNCONFIRMED),
+            "{text}"
+        );
     }
 }
 

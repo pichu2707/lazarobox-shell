@@ -5,10 +5,12 @@
 //! only names the missing step; the loop sends the one reminder.
 
 use super::adapters::ToolExchange;
+use crate::core::ai::tools::hint;
 
 /// The start of every text the host or the loop returns for a call that did
 /// not run (pinned by a test against the real constants).
-const REFUSALS: [&str; 18] = [
+const REFUSALS: [&str; 19] = [
+    hint::REFUSED,
     "denied: ",
     "the tool failed",
     "result dropped:",
@@ -41,6 +43,7 @@ pub enum Step {
     FileWrite,
     TestRun,
     Commit,
+    Push,
 }
 
 /// Why a step is reported.
@@ -74,6 +77,7 @@ impl Missing {
             Step::FileWrite => "writing the file",
             Step::TestRun => "running the tests",
             Step::Commit => "making the commit",
+            Step::Push => "pushing the branch",
         };
         let what = match self.why {
             Why::Claimed => format!("Your answer says {step} is done, but no tool result shows it"),
@@ -85,7 +89,7 @@ impl Missing {
     }
 }
 
-const STEPS: [Step; 3] = [Step::FileWrite, Step::TestRun, Step::Commit];
+const STEPS: [Step; 4] = [Step::FileWrite, Step::TestRun, Step::Commit, Step::Push];
 
 impl Step {
     /// The tools that can do this step.
@@ -94,6 +98,7 @@ impl Step {
             Step::FileWrite => &["write_file", "edit_file", "propose_batch"],
             Step::TestRun => &["run_command"],
             Step::Commit => &["git_commit"],
+            Step::Push => &["git_push"],
         }
     }
 }
@@ -198,17 +203,115 @@ fn claims(step: Step) -> &'static [&'static str] {
             "he hecho el commit",
             "hice el commit",
         ],
+        Step::Push => &[
+            "committed and pushed",
+            "branch was pushed",
+            "branch has been pushed",
+            "commit was pushed",
+            "commit has been pushed",
+            "changes were pushed",
+            "changes have been pushed",
+            "commits were pushed",
+            "commits have been pushed",
+            "he hecho push",
+            "he hecho el push",
+            "hice push",
+            "hice el push",
+            "he subido los cambios",
+            "he subido la rama",
+            "he subido el commit",
+            "subí los cambios",
+            "subí la rama",
+            "subí el commit",
+        ],
     }
+}
+
+/// First-person pushes that also mean something else ("I pushed back", "I
+/// pushed it onto the stack"): a claim only when they start a clause and a git
+/// object or the end of the clause follows.
+const BARE_PUSH: [&str; 4] = ["i pushed", "i've pushed", "i have pushed", "he pusheado"];
+const GIT_OBJECTS: [&str; 11] = [
+    "it",
+    "them",
+    "everything",
+    "the branch",
+    "the changes",
+    "the commit",
+    "the commits",
+    "la rama",
+    "los cambios",
+    "el commit",
+    "todo",
+];
+const GIT_TAILS: [&str; 7] = [
+    "to origin",
+    "to github",
+    "to upstream",
+    "a origin",
+    "successfully",
+    "and",
+    "y",
+];
+/// Words that may stand between the pronoun and the verb.
+const ADVERBS: [&str; 2] = ["just", "finally"];
+
+/// Words that guard a push claim besides [`GUARDS`]: a push of an earlier turn
+/// ("ya") or one that says it failed is not a push to invite again.
+const PUSH_GUARDS: [&str; 8] = [
+    "ya",
+    "failed",
+    "rejected",
+    "refused",
+    "fails",
+    "falló",
+    "rechazado",
+    "rechazada",
+];
+
+/// The words of `words` after `phrase`, when they start with it.
+fn after<'a>(words: &'a [String], phrase: &str) -> Option<&'a [String]> {
+    let n = phrase.split(' ').count();
+    (words.len() >= n && has(&words[..n], phrase)).then(|| &words[n..])
+}
+
+/// Whether a clause of `sentence` starts with a bare push that a git object,
+/// a git target or the end of the clause follows.
+fn bare_push(sentence: &str) -> bool {
+    sentence.split(',').any(|clause| {
+        let words: Vec<String> = words(clause)
+            .into_iter()
+            .filter(|w| !ADVERBS.contains(&w.as_str()))
+            .collect();
+        let start = words
+            .iter()
+            .take_while(|w| FILLERS.contains(&w.as_str()))
+            .count();
+        BARE_PUSH
+            .iter()
+            .filter_map(|b| after(&words[start..], b))
+            .any(|rest| {
+                let rest = GIT_OBJECTS
+                    .iter()
+                    .find_map(|o| after(rest, o))
+                    .unwrap_or(rest);
+                rest.is_empty() || GIT_TAILS.iter().any(|t| after(rest, t).is_some())
+            })
+    })
 }
 
 /// Whether some sentence of `answer` claims `step`, with no guard word.
 fn claimed(step: Step, answer: &str) -> bool {
     sentences(answer).any(|sentence| {
         let words = words(&sentence);
-        let guarded = words
-            .iter()
-            .any(|w| GUARDS.contains(&w.as_str()) || w.ends_with("n't"));
-        !guarded && claims(step).iter().any(|phrase| has(&words, phrase))
+        let guarded = words.iter().any(|w| {
+            GUARDS.contains(&w.as_str())
+                || w.ends_with("n't")
+                || (step == Step::Push && PUSH_GUARDS.contains(&w.as_str()))
+        });
+        !guarded
+            && (claims(step).iter().any(|phrase| has(&words, phrase))
+                || (step == Step::Push && bare_push(&sentence)))
     })
 }
 
@@ -227,7 +330,20 @@ const FILLERS: &[&str] = &[
     "y",
     "por",
     "favor",
+    "just",
+    "only",
+    "but",
+    "solo",
+    "sólo",
+    "pero",
 ];
+
+/// Openers of a clause that end a negation before it: "don't push, just
+/// commit".
+const RESETS: &[&str] = &["then", "just", "only", "but", "solo", "sólo", "pero"];
+
+/// Openers of a clause that refuse what it and the clauses after it name.
+const NEGATIONS: &[&str] = &["don't", "dont", "never", "no", "sin", "nunca", "not"];
 
 /// Phrases a clause of the request starts with when it asks for the step.
 /// Only an imperative: "explain how to run tests" or "commit conventions"
@@ -259,29 +375,78 @@ fn requests(step: Step) -> &'static [&'static str] {
             "haz un commit",
             "haz commit",
         ],
+        Step::Push => &[
+            "push",
+            "push it",
+            "push them",
+            "push this",
+            "push the branch",
+            "push the change",
+            "push the changes",
+            "push the commit",
+            "push the commits",
+            "push this branch",
+            "push my branch",
+            "push my changes",
+            "push my commits",
+            "push origin",
+            "push to origin",
+            "push to github",
+            "push it to origin",
+            "push them to origin",
+            "git push",
+            "haz push",
+            "haz un push",
+            "haz el push",
+            "haz commit y push",
+            "sube los cambios",
+            "sube la rama",
+            "sube el commit",
+        ],
     }
 }
 
-/// Whether some clause of `request` starts by asking for `step`. A bare
-/// `commit` must be the whole clause.
+/// Phrases that ask for a step only as a whole clause: "push it onto the
+/// stack" is not a request.
+const WHOLE: [&str; 5] = ["commit", "push", "push it", "push them", "push this"];
+
+/// Words that join a clause to the one before it, so a negation goes on.
+const JOINERS: [&str; 6] = ["and", "or", "nor", "y", "o", "ni"];
+
+/// Whether some clause of `request` starts by asking for `step`. A phrase of
+/// [`WHOLE`] must be the whole clause. A negation ("don't commit and push",
+/// "sin commit ni push") covers a clause joined by a joining word, in the same
+/// breath or after a comma ("no hagas commit, ni push"). It ends at any other
+/// comma, at "then", at a contrast ("just commit") and at the sentence end.
 fn asked(step: Step, request: &str) -> bool {
-    request
-        .replace(" and ", ",")
-        .split(['.', '!', ';', '\n', ','])
-        .any(|clause| {
+    request.split(['.', '!', ';', '\n']).any(|sentence| {
+        let (mut negated, mut end) = (false, ' ');
+        let text = sentence.replace(" and ", "\u{1}");
+        text.split_inclusive([',', '\u{1}']).any(|clause| {
             let mut words = words(&clause.to_lowercase());
             let skip = words
                 .iter()
                 .take_while(|w| FILLERS.contains(&w.as_str()))
                 .count();
+            let joined = end == '\u{1}'
+                || (end == ',' && words.first().is_some_and(|w| JOINERS.contains(&w.as_str())));
+            let resets = words[..skip].iter().any(|w| RESETS.contains(&w.as_str()));
+            negated &= joined && !resets;
             words.drain(..skip);
-            requests(step).iter().any(|phrase| {
-                let n = phrase.split(' ').count();
-                words.len() >= n
-                    && has(&words[..n], phrase)
-                    && (*phrase != "commit" || words.len() == 1)
-            })
+            end = clause.chars().last().unwrap_or(' ');
+            negated |= words
+                .first()
+                .is_some_and(|w| NEGATIONS.contains(&w.as_str()))
+                || has(&words[..words.len().min(2)], "do not");
+            !negated
+                && requests(step).iter().any(|phrase| {
+                    let n = phrase.split(' ').count();
+                    words.len() >= n
+                        && has(&words[..n], phrase)
+                        && (words.len() == n || !WHOLE.contains(phrase))
+                })
         })
+    })
 }
 
 /// The texts a host returns when a commit or a batch failed (pinned by tests
@@ -296,12 +461,42 @@ const FAILURES: [&str; 6] = [
     "the staged changes changed",
 ];
 
+/// Whether a pane command is a push: the word `git` (or a path ending in
+/// `/git`) and later the word `push`, unless `--dry-run` follows in the same
+/// segment. `-n` proves nothing (it can belong to another command), and
+/// `git stash push` or `echo git push` count too: losing a claim is the safe
+/// direction, a second invitation to push is not.
+fn pane_pushes(command: &str) -> bool {
+    // A backslash before a line break continues the command.
+    let command = command
+        .to_lowercase()
+        .replace("\\\r\n", " ")
+        .replace("\\\n", " ");
+    command.split(['&', '|', ';', '\n']).any(|part| {
+        let words: Vec<&str> = part
+            .split(|c: char| c.is_whitespace() || "(){}'\"`".contains(c))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let git = words
+            .iter()
+            .position(|w| *w == "git" || w.ends_with("/git"));
+        let push = git.and_then(|g| words[g..].iter().position(|w| *w == "push").map(|p| g + p));
+        push.is_some_and(|p| !words[p..].contains(&"--dry-run"))
+    })
+}
+
 /// Whether an exchange that ran shows `step`.
 fn shows(step: Step, e: &ToolExchange) -> bool {
-    if refused(&e.result) || FAILURES.iter().any(|f| e.result.starts_with(f)) {
+    // A dropped or failed result can follow a commit or push that ran.
+    let may_have_run = matches!(step, Step::Commit | Step::Push)
+        && (e.result.starts_with("result dropped:") || e.result.starts_with("the tool failed"));
+    if !may_have_run && (refused(&e.result) || FAILURES.iter().any(|f| e.result.starts_with(f))) {
         return false;
     }
-    if !step.tools().contains(&e.name.as_str()) {
+    let in_pane = step == Step::Push
+        && e.name == "run_in_pane"
+        && pane_pushes(e.arguments["command"].as_str().unwrap_or_default());
+    if !in_pane && !step.tools().contains(&e.name.as_str()) {
         return false;
     }
     step != Step::TestRun || {
