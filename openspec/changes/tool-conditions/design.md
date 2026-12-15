@@ -189,8 +189,9 @@ No second read of the remote: `a_push_lists_the_remote_once` stays as it is.
 
 | | English | Spanish |
 |---|---|---|
-| Claim | `i pushed`, `i've pushed`, `i have pushed`, `committed and pushed`; `branch`, `commit`, `changes` or `commits` + `was/were/has been/have been pushed` | `he hecho push`, `he hecho el push`, `hice push`, `hice el push`, `he pusheado`; `he subido` or `subí` + `los cambios`, `la rama`, `el commit` |
-| Request, start of a clause | `push the branch`, `push the change(s)`, `push the commit(s)`, `push to origin`, `push it to origin`, `git push` | `haz push`, `haz un push`, `haz el push`, `haz commit y push`, `sube los cambios`, `sube la rama`, `sube el commit` |
+| Claim | `committed and pushed`; `branch`, `commit`, `changes` or `commits` + `was/were/has been/have been pushed` | `he hecho push`, `he hecho el push`, `hice push`, `hice el push`; `he subido` or `subí` + `los cambios`, `la rama`, `el commit` |
+| Bare claim, see below | `i pushed`, `i've pushed`, `i have pushed` | `he pusheado` |
+| Request, start of a clause | `push the branch`, `push this branch`, `push my branch`, `push the change(s)`, `push my changes`, `push the commit(s)`, `push my commits`, `push origin`, `push to origin`, `push to github`, `push it to origin`, `push them to origin`, `git push` | `haz push`, `haz un push`, `haz el push`, `haz commit y push`, `sube los cambios`, `sube la rama`, `sube el commit` |
 | Request, whole clause only | `push`, `push it`, `push them`, `push this` | |
 
 **False positives avoided:**
@@ -198,6 +199,9 @@ No second read of the remote: `a_push_lists_the_remote_once` stays as it is.
 - "push it onto the stack" is not a request, because `push it` must be the whole clause.
 - "the value was pushed to the array" is not a claim, because the passive needs a git noun.
 - "he subido el límite" is not a claim, because `he subido` needs a git object.
+- A bare first-person push (`i pushed`, `i've pushed`, `i have pushed`, `he pusheado`) is a claim only when it starts a comma clause (after fillers such as `and`, `then`) and what follows is the end of the clause, or a git object (`it`, `them`, `the branch`, `the changes`, `the commit(s)`, `everything`, `la rama`, `los cambios`, `el commit`, `todo`), or a git target (`to origin`, `to github`, `to the remote`, `to upstream`, `successfully`, `and`), the object optional before it. So "I pushed back on that idea", "I pushed the stash", "I pushed it onto the stack" and "After I pushed, CI ran" are not claims.
+- A negation at the start of a clause (`don't`, `do not`, `never`, `no`, `sin`, `nunca`, `not`) covers the later clauses of its sentence, split at commas, `and` and `ni`, until a contrast opener (`just`, `only`, `but`, `solo`, `pero`): "Don't commit and push" asks for nothing; "Don't push, just commit" asks for the commit. A full stop ends it.
+- A pane push is read as words: `git`, its options (`-c` and `-C` and a few long ones take a value), then `push`, in any command chained with `&&`, `||`, `;` or `|`. `--dry-run`, `-n`, `echo git push`, `git pushd` and `git stash push` are not a push. An option of unknown arity may swallow a word, and a `sh`, `bash` or `zsh` command that names `git push` counts: in doubt it is shown, so a second push is never invited.
 - Guards, questions and relayed refusals work as for the other steps.
 
 **PR 1 alone.** Today's unmarked push errors, timeouts included, count as done, so no reminder invites a second push. The cost until PR 2 and PR 3 is that "I pushed it" after one of them is not caught.
