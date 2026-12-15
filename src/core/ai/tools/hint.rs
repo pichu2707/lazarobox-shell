@@ -151,13 +151,42 @@ mod tests {
         );
     }
 
+    /// Written by hand, not from the macro: name and marker of every condition.
+    const EXPECTED: [(&str, &str); 27] = [
+        ("git_ready", REFUSED),
+        ("git_readable", REFUSED),
+        ("on_branch", REFUSED),
+        ("names_plain", REFUSED),
+        ("has_commit", REFUSED),
+        ("tree_clean", REFUSED),
+        ("branch_not_protected", REFUSED),
+        ("one_origin", REFUSED),
+        ("origin_url_allowed", REFUSED),
+        ("net_setup_safe", REFUSED),
+        ("store_free", REFUSED),
+        ("remote_readable", REFUSED),
+        ("outgoing_fits", REFUSED),
+        ("same_as_approved", REFUSED),
+        ("default_branch_known", REFUSED),
+        ("only_shown_commits", REFUSED),
+        ("host_trusted", REFUSED),
+        ("signed_in", REFUSED),
+        ("has_remote_tip", REFUSED),
+        ("export_verified", REFUSED),
+        ("can_fast_forward", REFUSED),
+        ("remote_took_it", REFUSED),
+        ("push_answered", UNCONFIRMED),
+        ("tip_kept", UNCONFIRMED),
+        ("commit_finished", UNCONFIRMED),
+        ("head_moved", UNCONFIRMED),
+        ("head_readable", UNCONFIRMED),
+    ];
+
     #[test]
     fn the_marker_follows_the_condition() {
-        assert_eq!(Cond::ALL.len(), 27);
-        let mut names = std::collections::HashSet::new();
-        for cond in Cond::ALL {
-            let name = cond.name();
-            assert!(names.insert(name), "{name} twice");
+        assert_eq!(Cond::ALL.len(), EXPECTED.len());
+        for (cond, (name, marker)) in Cond::ALL.into_iter().zip(EXPECTED) {
+            assert_eq!(cond.name(), name);
             assert!(
                 name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
                     && !name.starts_with('_')
@@ -168,16 +197,7 @@ mod tests {
             let text = make();
             assert_eq!(text, make(), "{name}");
             assert!(!text.contains('\n'), "{name}");
-            let unconfirmed = matches!(
-                cond,
-                Cond::PushAnswered
-                    | Cond::TipKept
-                    | Cond::CommitFinished
-                    | Cond::HeadMoved
-                    | Cond::HeadReadable
-            );
-            let start = if unconfirmed { UNCONFIRMED } else { REFUSED };
-            assert!(text.starts_with(&format!("{start}{name}: ")), "{text}");
+            assert_eq!(text, format!("{marker}{name}: why. Fix: fix"));
         }
     }
 

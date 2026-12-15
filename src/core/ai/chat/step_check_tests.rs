@@ -469,3 +469,150 @@ fn push_false_positives_do_not_fire() {
         None
     );
 }
+
+// Review fixes of PR 1 ------------------------------------------------------
+
+#[test]
+fn a_bare_first_person_push_needs_a_git_object_or_the_end_of_the_clause() {
+    for answer in [
+        "I pushed back on that idea.",
+        "I pushed a notification to the user.",
+        "I pushed the value onto the stack.",
+        "After I pushed, CI ran.",
+        "I pushed the stash.",
+        "I pushed it onto the stack.",
+        "He pusheado el valor a la pila.",
+    ] {
+        assert_eq!(check_push("hello", answer, &[]), None, "{answer}");
+    }
+    for answer in [
+        "I pushed.",
+        "Done, I pushed.",
+        "I pushed it.",
+        "I've pushed the branch to origin.",
+        "I have pushed the changes.",
+        "I pushed it to origin and the build is green.",
+        "He pusheado.",
+        "He pusheado la rama a origin.",
+    ] {
+        assert_eq!(
+            check_push("hello", answer, &[]),
+            missing(Step::Push, Why::Claimed),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn a_negation_carries_to_the_clauses_after_it() {
+    for request in [
+        "Don't commit and push",
+        "Do not commit and push.",
+        "Don't commit, push or run pytest",
+        "no hagas commit y push",
+        "sin commit ni push",
+        "Never commit and push it",
+    ] {
+        assert_eq!(check_push(request, "Done.", &[]), None, "{request}");
+    }
+    assert_eq!(
+        check_push("Don't push, just commit", "Done.", &[]),
+        missing(Step::Commit, Why::Requested)
+    );
+    assert_eq!(
+        check_push("Don't commit. Push the branch.", "Done.", &[]),
+        missing(Step::Push, Why::Requested)
+    );
+    assert_eq!(
+        check_push(
+            "Write fib.py but don't commit it, run pytest",
+            "Done.",
+            &[wrote()]
+        ),
+        missing(Step::TestRun, Why::Requested)
+    );
+}
+
+#[test]
+fn a_pane_push_is_read_as_words() {
+    for command in [
+        "git push",
+        "git  push origin main",
+        "git -C . push",
+        "git --no-pager push",
+        "git -c user.name=x push",
+        "git -C . -c a=b push --force-with-lease",
+        "cd x && git push",
+        "make; git push origin HEAD",
+        "git --foo bar push",
+        "bash -c 'git push'",
+    ] {
+        let pane = exchange(
+            "run_in_pane",
+            json!({ "command": command }),
+            "sent to pane 2",
+        );
+        assert_eq!(check_push("x", "I pushed it.", &[pane]), None, "{command}");
+    }
+    for command in [
+        "git push --dry-run",
+        "git push -n",
+        "echo git push",
+        "git pushd",
+        "git stash push",
+        "git status",
+    ] {
+        let pane = exchange(
+            "run_in_pane",
+            json!({ "command": command }),
+            "sent to pane 2",
+        );
+        assert_eq!(
+            check_push("x", "I pushed it.", &[pane]),
+            missing(Step::Push, Why::Claimed),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn more_push_requests_are_read() {
+    for request in [
+        "push this branch",
+        "push origin main",
+        "push my changes to github",
+        "commit the changes and push them to origin",
+    ] {
+        assert!(
+            check_push(request, "Done.", &[committed()]).is_some(),
+            "{request}"
+        );
+    }
+    assert_eq!(
+        check_push(
+            "commit the changes and push them to origin",
+            "Done.",
+            &[committed()]
+        ),
+        missing(Step::Push, Why::Requested)
+    );
+}
+
+// Spec "Other results unchanged": a result of another tool is no hint.
+#[test]
+fn other_results_carry_no_marker() {
+    use crate::core::ai::tools::hint::{REFUSED, UNCONFIRMED};
+    for result in [
+        "staged fib.py",
+        "committed abc123",
+        "exit code 0 after 0.4s\n1 passed",
+        "nothing is staged",
+        "git failed",
+        "denied: the user did not approve it",
+    ] {
+        assert!(
+            !result.starts_with(REFUSED) && !result.starts_with(UNCONFIRMED),
+            "{result}"
+        );
+    }
+}
