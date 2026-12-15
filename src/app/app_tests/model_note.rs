@@ -103,6 +103,7 @@ fn remembered(turn: u64, call: u64, text: &str) -> AppEvent {
         },
         store: "/srv/app".into(),
         note: written(text),
+        replaced: None,
         gitignore: None,
         notice: None,
     })
@@ -194,6 +195,7 @@ fn another_chat_on_the_store_follows_a_model_note() {
         },
         store: "/srv/app".into(),
         note: written("kept"),
+        replaced: None,
         gitignore: None,
         notice: None,
     }));
@@ -445,6 +447,7 @@ fn a_token_in_a_model_note_is_masked_on_disk() {
             root,
             note: new,
             call,
+            replace: None,
         },
     );
     let LocalReply::Remembered { note, .. } = reply else {

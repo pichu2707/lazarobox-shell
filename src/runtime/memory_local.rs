@@ -30,8 +30,10 @@ use crate::core::{
         cleanup,
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
-        note::{LocalNote, NewNote, Origin, Unreadable},
-        port::{Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Root, TasksReply},
+        note::{HEAD_CAP, LocalNote, NewNote, Origin, ReplacedBy, Supersedes, Unreadable},
+        port::{
+            Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Replace, Root, TasksReply,
+        },
     },
     layout::PaneId,
     tasks::store::{self, Commit, ReadOnly, Store},
@@ -140,7 +142,7 @@ fn serve(
 pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalReply {
     match cmd {
         LocalCmd::Load { pane, epoch, cwd } => load(data, home, pane, epoch, &cwd),
-        LocalCmd::Save { pane, root, note } => match save(data, &root, note) {
+        LocalCmd::Save { pane, root, note } => match save(data, &root, note, None) {
             Ok((id, cut, gitignore, notice, note)) => LocalReply::Saved {
                 pane,
                 id,
@@ -156,12 +158,14 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             root,
             note,
             call,
-        } => match save(data, &root, note) {
+            replace,
+        } => match save(data, &root, note, replace.as_ref()) {
             Ok((_, _, gitignore, notice, Some(note))) => LocalReply::Remembered {
                 pane,
                 call,
                 store: root.store,
                 note,
+                replaced: replace.map(|r| r.id),
                 gitignore,
                 notice,
             },
@@ -392,7 +396,13 @@ fn load(
                     .filter(|_| plain)
                     .map(|b| LocalNote::parse(&b))
                 {
-                    Some(Ok(note)) if ledger.is_local(&note) => notes.push(note),
+                    // A note the user let another replace is not used any more;
+                    // it stays on disk until a cleanup removes it.
+                    Some(Ok(note)) if ledger.is_local(&note) => {
+                        if note.replaced_by.is_none() {
+                            notes.push(note);
+                        }
+                    }
                     // A note from others counts only under its own file name: a
                     // copy under another name is one more note not used, never
                     // held or trusted a second time.
@@ -506,7 +516,12 @@ fn plain_store(store: &Path) -> io::Result<()> {
 /// The ledger goes first, so a note on disk is never left unclaimed. Returns
 /// the id, whether the text was cut and, when this save created `.lzr/`, the
 /// `.gitignore` outcome.
-fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure> {
+fn save(
+    data: Option<&Path>,
+    root: &Root,
+    new: NewNote,
+    replace: Option<&Replace>,
+) -> Result<Saved, Failure> {
     let data = data.ok_or_else(|| Failure::Io("private data folder unavailable".to_owned()))?;
     private_dir(data).map_err(|e| failure(&e, data))?;
     private_dir(&data.join("memory")).map_err(|e| failure(&e, data))?;
@@ -543,17 +558,41 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
             (note.id, note.created, note.pinned) = (old.id, old.created, old.pinned);
         }
         let id = note.id.clone();
+        let replaced = replace
+            .map(|r| replaceable(&notes, &existing, r))
+            .transpose()?
+            .map(|(file, mut old)| {
+                let at = note.created;
+                let head = old.text.chars().take(HEAD_CAP).collect();
+                note.supersedes = Some(Supersedes {
+                    id: old.id.clone(),
+                    head,
+                    at,
+                });
+                old.replaced_by = Some(ReplacedBy { id: id.clone(), at });
+                // The user confirmed it: a replaced note must be able to age out.
+                old.pinned = false;
+                (file, old)
+            });
         let mut mine = Ledger::default();
         mine.record(&note);
-        let merged = mine.merged(existing);
+        if let Some((_, old)) = &replaced {
+            mine.record(old);
+        }
+        let merged = mine.merged(existing.clone());
         write_atomic(&ledger_file, merged.to_json().as_bytes(), 0o600)
             .map_err(|e| failure(&e, data))?;
-        write_atomic(
-            &notes.join(format!("{id}.json")),
-            note.to_json().as_bytes(),
-            0o644,
-        )
-        .map_err(|e| failure(&e, &lzr))?;
+        let file = notes.join(format!("{id}.json"));
+        write_atomic(&file, note.to_json().as_bytes(), 0o644).map_err(|e| failure(&e, &lzr))?;
+        if let Some((old_file, old)) = &replaced
+            && let Err(e) = write_atomic(old_file, old.to_json().as_bytes(), 0o644)
+        {
+            // Both notes or neither: the new file goes and the ledger it was
+            // claimed in is put back.
+            let _ = fs::remove_file(&file);
+            let _ = write_atomic(&ledger_file, existing.to_json().as_bytes(), 0o600);
+            return Err(failure(&e, &lzr));
+        }
         Ok((id, cut, ignored, notice, shown.then_some(note)))
     };
     // The exclude is already changed: a failure after that still says so.
@@ -561,6 +600,35 @@ fn save(data: Option<&Path>, root: &Root, new: NewNote) -> Result<Saved, Failure
         Some(line) => Failure::AfterExclude(line, Box::new(failure)),
         None => failure,
     })
+}
+
+/// The note a replacement is about, read again under the lock: one of this
+/// machine that nobody edited and nobody replaced, and a pinned one only with
+/// the user's confirmation. Anything else writes nothing.
+fn replaceable(
+    notes: &Path,
+    ledger: &Ledger,
+    replace: &Replace,
+) -> Result<(PathBuf, LocalNote), Failure> {
+    let changed =
+        || Failure::Io("the note to replace changed or is gone; nothing was saved".into());
+    let file = notes.join(format!("{}.json", replace.id));
+    let plain = replace
+        .id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let old = (plain && fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()))
+        .then(|| read_regular(&file, NOTE_CAP).ok())
+        .flatten()
+        .and_then(|bytes| LocalNote::parse(&bytes).ok())
+        .filter(|n| n.id == replace.id && ledger.is_local(n) && n.replaced_by.is_none())
+        .ok_or_else(changed)?;
+    if old.pinned && !replace.confirmed_pinned {
+        return Err(Failure::Io(
+            "the note to replace is pinned and was not confirmed; nothing was saved".into(),
+        ));
+    }
+    Ok((file, old))
 }
 
 /// Runs a pin, unpin or delete to its reply.
@@ -1082,6 +1150,15 @@ mod tests {
         }
 
         fn remember(&self, note: NewNote, root: Root) -> LocalReply {
+            self.remember_replacing(note, root, None)
+        }
+
+        fn remember_replacing(
+            &self,
+            note: NewNote,
+            root: Root,
+            replace: Option<Replace>,
+        ) -> LocalReply {
             handle(
                 Some(&self.data),
                 None,
@@ -1093,6 +1170,7 @@ mod tests {
                         turn: 4,
                         call: CallId(9),
                     },
+                    replace,
                 },
             )
         }
@@ -1161,6 +1239,116 @@ mod tests {
             1,
             "this machine made it: the next load trusts it"
         );
+    }
+
+    fn own_model_note(rig: &Rig, text: &str) -> String {
+        let note = NewNote::new("decision", ".", text, Origin::Model).unwrap();
+        match rig.remember(note, rig.root()) {
+            LocalReply::Remembered { note, .. } => note.id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn replace_with(rig: &Rig, old: &str, confirmed_pinned: bool) -> LocalReply {
+        let new =
+            NewNote::new("decision", ".", "never use Axum, use Actix", Origin::Model).unwrap();
+        let replace = Replace {
+            id: old.to_owned(),
+            confirmed_pinned,
+        };
+        rig.remember_replacing(new, rig.root(), Some(replace))
+    }
+
+    fn on_disk(rig: &Rig, id: &str) -> LocalNote {
+        LocalNote::parse(&fs::read(rig.notes_dir().join(format!("{id}.json"))).unwrap()).unwrap()
+    }
+
+    // Conflicts (#926): the yes of the user writes both notes under one lock.
+    #[test]
+    fn a_replacement_links_both_notes_and_the_next_load_holds_only_the_new_one() {
+        let rig = Rig::new();
+        let old = own_model_note(&rig, "use Axum");
+        let LocalReply::Remembered { note, replaced, .. } = replace_with(&rig, &old, false) else {
+            panic!("not replaced");
+        };
+        assert_eq!(replaced.as_deref(), Some(old.as_str()));
+        let sup = note.supersedes.clone().unwrap();
+        assert_eq!(
+            (sup.id.as_str(), sup.head.as_str()),
+            (old.as_str(), "use Axum")
+        );
+        let gone = on_disk(&rig, &old).replaced_by.unwrap();
+        assert_eq!((gone.id, gone.at), (note.id.clone(), sup.at));
+        let LocalReply::Loaded { notes, foreign, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        assert_eq!(foreign, 0, "the ledger vouches for both files");
+        assert_eq!(
+            notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            [note.id.as_str()]
+        );
+    }
+
+    #[test]
+    fn a_pinned_note_needs_the_confirmation_and_is_unpinned_when_replaced() {
+        let rig = Rig::new();
+        let old = own_model_note(&rig, "use Axum");
+        edit_note(&rig, &old, true, |n| n.pinned = true);
+        let refused = replace_with(&rig, &old, false);
+        assert!(
+            matches!(refused, LocalReply::RememberFailed { .. }),
+            "{refused:?}"
+        );
+        assert!(
+            refused.lines()[0].contains("pinned"),
+            "{:?}",
+            refused.lines()
+        );
+        assert_eq!(rig.counts().0, 1, "nothing was written");
+        assert!(matches!(
+            replace_with(&rig, &old, true),
+            LocalReply::Remembered { .. }
+        ));
+        assert!(!on_disk(&rig, &old).pinned);
+    }
+
+    #[test]
+    fn a_replacement_of_a_note_that_changed_writes_nothing() {
+        let rig = Rig::new();
+        let edited = own_model_note(&rig, "use Axum");
+        edit_note(&rig, &edited, false, |n| n.text = "edited".to_owned());
+        let again = own_model_note(&rig, "use Rocket");
+        assert!(matches!(
+            replace_with(&rig, &again, false),
+            LocalReply::Remembered { .. }
+        ));
+        for old in [edited.as_str(), again.as_str(), "n-missing"] {
+            let reply = replace_with(&rig, old, false);
+            assert!(
+                matches!(reply, LocalReply::RememberFailed { .. }),
+                "{old}: {reply:?}"
+            );
+        }
+        assert_eq!(rig.counts(), (1, 1, 0, 0));
+    }
+
+    #[test]
+    fn a_cleanup_removes_a_note_replaced_over_30_days_ago_only() {
+        let rig = Rig::new();
+        let (old, young) = (
+            own_model_note(&rig, "use Axum"),
+            own_model_note(&rig, "use Rocket"),
+        );
+        for (id, at) in [(&old, 1), (&young, i64::MAX / 2)] {
+            edit_note(&rig, id, true, |n| {
+                n.replaced_by = Some(ReplacedBy {
+                    id: "n-new".into(),
+                    at,
+                })
+            });
+        }
+        assert_eq!(removed(clean(&rig)), [old]);
+        assert!(rig.notes_dir().join(format!("{young}.json")).exists());
     }
 
     #[test]

@@ -165,6 +165,7 @@ impl App {
             root,
             note,
             call: ModelCall { turn, call },
+            replace: None,
         })]
     }
 
