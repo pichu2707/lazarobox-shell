@@ -16,13 +16,15 @@ pub enum Why {
     Duplicate,
     /// Older than 30 days, and every ref and the area path are gone.
     Stale,
-    /// The user let a newer note replace it more than 30 days ago; the trace
-    /// stays in the new note's `supersedes.head`.
+    /// A model note the user let a newer one replace more than 30 days ago;
+    /// the trace stays in the new note's `supersedes.head`.
     Replaced,
 }
 
 /// The ids to remove, with the reason. Pinned notes are never in it, a user's
-/// own note is never stale (but goes 30 days after the user replaced it) and wins its duplicate group. `gone` says whether
+/// own note is never stale and wins its duplicate group. A note a newer one
+/// replaced goes 30 days after, unless the user wrote it, and takes no part in
+/// a duplicate group. `gone` says whether
 /// a path is definitely not there; anything uncertain must answer false.
 pub fn plan(notes: &[LocalNote], now: i64, gone: &dyn Fn(&str) -> bool) -> Vec<(String, Why)> {
     let key = |n: &LocalNote| {
@@ -32,7 +34,8 @@ pub fn plan(notes: &[LocalNote], now: i64, gone: &dyn Fn(&str) -> bool) -> Vec<(
     // The user's own note wins its group, then the newest.
     let newest = |n: &LocalNote| (n.origin == Origin::User, n.updated, n.created, n.id.clone());
     let mut kept: HashMap<_, &LocalNote> = HashMap::new();
-    for n in notes {
+    // A replaced note is out of every group: it neither wins nor loses one.
+    for n in notes.iter().filter(|n| n.replaced_by.is_none()) {
         let slot = kept.entry(key(n)).or_insert(n);
         if newest(n) > newest(slot) {
             *slot = n;
@@ -43,14 +46,13 @@ pub fn plan(notes: &[LocalNote], now: i64, gone: &dyn Fn(&str) -> bool) -> Vec<(
         .iter()
         .filter(|n| !n.pinned)
         .filter_map(|n| {
+            if let Some(r) = &n.replaced_by {
+                // The user's own note is never removed, replaced or not.
+                let old = n.origin != Origin::User && now - r.at > STALE_AFTER;
+                return old.then(|| (n.id.clone(), Why::Replaced));
+            }
             if kept[&key(n)].id != n.id {
                 Some((n.id.clone(), Why::Duplicate))
-            } else if n
-                .replaced_by
-                .as_ref()
-                .is_some_and(|r| now - r.at > STALE_AFTER)
-            {
-                Some((n.id.clone(), Why::Replaced))
             } else if now - n.updated > STALE_AFTER
                 && n.origin != Origin::User
                 && area_gone(n)
@@ -192,11 +194,21 @@ mod tests {
         let plan = plan(&notes, NOW, &|_| false);
         assert_eq!(
             plan,
-            [
-                ("a".to_owned(), Why::Replaced),
-                ("d".to_owned(), Why::Replaced)
-            ]
+            [("a".to_owned(), Why::Replaced)],
+            "never a user's note"
         );
+    }
+
+    #[test]
+    fn a_replaced_note_does_not_take_part_in_duplicate_groups() {
+        let mut a = note("a", "Use Axum", "src", NOW - 99 * DAY);
+        a.origin = Origin::User;
+        a.replaced_by = Some(ReplacedBy {
+            id: "x".into(),
+            at: NOW - DAY,
+        });
+        let b = note("b", "Use Axum", "src", NOW - 2 * DAY);
+        assert!(plan(&[a, b], NOW, &|_| false).is_empty());
     }
 
     #[test]

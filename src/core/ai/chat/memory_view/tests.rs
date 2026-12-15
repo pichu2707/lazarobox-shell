@@ -521,7 +521,7 @@ fn x_asks_for_a_cleanup_and_c_with_no_notes_still_opens_the_editor() {
     assert_eq!(view.on_key(&key(KeyCode::Char('x'))), MemoryKey::Handled);
     assert_eq!(
         view.confirm_prompt(80).as_deref(),
-        Some("clean up duplicates and stale notes? y cleans, any key keeps")
+        Some("clean up duplicates, stale and replaced notes? y cleans, any key keeps")
     );
     assert_eq!(view.on_key(&key(KeyCode::Char('y'))), MemoryKey::Cleanup);
     assert_eq!(view.confirm_prompt(80), None);

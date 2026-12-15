@@ -103,7 +103,7 @@ pub enum LocalCmd {
         root: Root,
         id: String,
     },
-    /// Remove the duplicate and stale notes of this machine (D10).
+    /// Remove the duplicate, stale and replaced notes of this machine (D10).
     /// `cwd` is the chat folder: its work root, next to the store, is a place a
     /// path may still be.
     Cleanup {

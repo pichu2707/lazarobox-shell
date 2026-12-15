@@ -30,7 +30,7 @@ use crate::core::{
         cleanup,
         gitignore::{self, GitignoreOutcome},
         ledger::{self, Ledger, LedgerError},
-        note::{HEAD_CAP, LocalNote, NewNote, Origin, ReplacedBy, Supersedes, Unreadable},
+        note::{LocalNote, NewNote, Origin, ReplacedBy, Supersedes, Unreadable, head_of},
         port::{
             Change, Failure, LocalCmd, LocalReply, MAX_NOTES, Others, Replace, Root, TasksReply,
         },
@@ -563,7 +563,7 @@ fn save(
             .transpose()?
             .map(|(file, mut old)| {
                 let at = note.created;
-                let head = old.text.chars().take(HEAD_CAP).collect();
+                let head = head_of(&old.text);
                 note.supersedes = Some(Supersedes {
                     id: old.id.clone(),
                     head,
@@ -582,6 +582,9 @@ fn save(
         let merged = mine.merged(existing.clone());
         write_atomic(&ledger_file, merged.to_json().as_bytes(), 0o600)
             .map_err(|e| failure(&e, data))?;
+        // A crash between the three writes leaves the ledger claiming both
+        // notes: the old one still loads (replaced_by is not on disk yet), the
+        // new one is a plain note, and the next question may ask again.
         let file = notes.join(format!("{id}.json"));
         write_atomic(&file, note.to_json().as_bytes(), 0o644).map_err(|e| failure(&e, &lzr))?;
         if let Some((old_file, old)) = &replaced
@@ -759,7 +762,7 @@ fn remember_trust(
     write_atomic(&ledger_file, ledger.to_json().as_bytes(), 0o600).map_err(io)
 }
 
-/// Removes the duplicate and stale notes of this machine (D10), under the
+/// Removes the duplicate, stale and replaced notes of this machine (D10), under the
 /// same lock, ledger and path rules as a delete: only a note the ledger
 /// vouches for, in a file named by its own id, is touched. Returns the ids
 /// removed and a notice for what could not be finished.
@@ -1021,6 +1024,10 @@ fn lock(path: &Path) -> io::Result<fs::File> {
 /// Writes `bytes` to `path` without ever leaving it half written: a temp file
 /// in the same folder, synced, then renamed over it.
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_WRITE.with(|f| f.borrow().as_deref() == Some(path)) {
+        return Err(io::Error::other("injected"));
+    }
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -1040,6 +1047,12 @@ fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A path whose next writes fail, to test a rollback.
+    static FAIL_WRITE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, unix))]
@@ -1286,6 +1299,50 @@ mod tests {
         assert_eq!(
             notes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
             [note.id.as_str()]
+        );
+    }
+
+    #[test]
+    fn replacing_a_multi_line_note_keeps_the_new_one_local_after_a_reload() {
+        let rig = Rig::new();
+        let note =
+            NewNote::new("decision", ".", "use Axum\n\tfor the server", Origin::Model).unwrap();
+        let LocalReply::Remembered { note, .. } = rig.remember(note, rig.root()) else {
+            panic!("not saved");
+        };
+        let LocalReply::Remembered { note: new, .. } = replace_with(&rig, &note.id, false) else {
+            panic!("not replaced");
+        };
+        let LocalReply::Loaded { notes, foreign, .. } = rig.load(&rig.repo) else {
+            panic!("not loaded");
+        };
+        assert_eq!(foreign, 0);
+        assert_eq!(
+            notes.iter().map(|n| n.id.clone()).collect::<Vec<_>>(),
+            [new.id]
+        );
+    }
+
+    #[test]
+    fn a_failed_write_of_the_old_note_leaves_no_new_file_and_the_ledger_as_it_was() {
+        let rig = Rig::new();
+        let old = own_model_note(&rig, "use Axum");
+        let before = fs::read_to_string(rig.ledger_file()).unwrap();
+        let files = |rig: &Rig| fs::read_dir(rig.notes_dir()).unwrap().count();
+        let old_file = rig.notes_dir().join(format!("{old}.json"));
+        FAIL_WRITE.with(|f| *f.borrow_mut() = Some(old_file));
+        let reply = replace_with(&rig, &old, false);
+        FAIL_WRITE.with(|f| *f.borrow_mut() = None);
+        assert!(
+            matches!(reply, LocalReply::RememberFailed { .. }),
+            "{reply:?}"
+        );
+        assert_eq!(files(&rig), 1, "the new file is gone");
+        assert_eq!(fs::read_to_string(rig.ledger_file()).unwrap(), before);
+        assert_eq!(
+            rig.counts(),
+            (1, 0, 0, 0),
+            "the old note is still local and live"
         );
     }
 

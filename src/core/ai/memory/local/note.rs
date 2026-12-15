@@ -51,6 +51,12 @@ pub struct ReplacedBy {
 /// The characters of an old text a [`Supersedes`] keeps.
 pub const HEAD_CAP: usize = 120;
 
+/// The `head` of a [`Supersedes`] for `text`, as a read gives it back: without
+/// line breaks or controls, or the ledger hash of the new note would differ.
+pub fn head_of(text: &str) -> String {
+    strip_controls(text, false).chars().take(HEAD_CAP).collect()
+}
+
 /// A note as it is on disk. Fields a newer build adds stay in `extra` and are
 /// written back unchanged.
 #[derive(Clone, PartialEq, Eq, Debug)]

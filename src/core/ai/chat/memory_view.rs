@@ -107,7 +107,7 @@ pub enum MemoryKey {
     Create(String),
     /// The user left the editor without a note.
     Dropped,
-    /// Remove the duplicate and stale notes: the user confirmed.
+    /// Remove the duplicate, stale and replaced notes: the user confirmed.
     Cleanup,
     /// The user declined the cleanup.
     CleanupDeclined,
@@ -282,7 +282,9 @@ impl MemoryView {
             None => {}
         }
         if self.confirm_clean {
-            return Some("clean up duplicates and stale notes? y cleans, any key keeps".to_owned());
+            return Some(
+                "clean up duplicates, stale and replaced notes? y cleans, any key keeps".to_owned(),
+            );
         }
         let id = self.confirm.as_deref()?;
         let row = self.rows.iter().find(|r| r.id == id)?;
