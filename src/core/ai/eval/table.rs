@@ -170,6 +170,11 @@ pub fn accept(before: &[Row], after: &[Row]) -> Verdict {
 /// rise is required (owner decision, 2026-12-15): it shares the fall, missing
 /// and borderline rules.
 pub fn accept_fix(before: &[Row], after: &[Row]) -> Verdict {
+    for (side, rows) in [("before", before), ("after", after)] {
+        if !rows.iter().any(|r| ACCEPTED.contains(&r.model.as_str())) {
+            return Verdict::Refused(vec![format!("{side} has no accepted model")]);
+        }
+    }
     judge(before, after, false)
 }
 

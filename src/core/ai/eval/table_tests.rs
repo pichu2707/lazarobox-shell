@@ -376,3 +376,23 @@ fn a_correctness_fix_needs_no_rise() {
     let low = [row("qwen2.5:7b", 1, 5), row("qwen3:14b", 5, 5)];
     assert_eq!(accept_fix(&before, &low), Verdict::Accepted);
 }
+
+#[test]
+fn a_fix_with_nothing_to_compare_is_refused_with_a_reason() {
+    let some = [row("qwen3:14b", 5, 5)];
+    let informative = [row("tiny:1b", 5, 5)];
+    for (before, after) in [
+        (&[][..], &some[..]),
+        (&informative[..], &some[..]),
+        (&some[..], &[][..]),
+        (&some[..], &informative[..]),
+    ] {
+        match accept_fix(before, after) {
+            Verdict::Refused(why) => assert!(!why.is_empty() && !why[0].is_empty()),
+            other => panic!("{other:?}"),
+        }
+    }
+    // A combination that stays at 4 of 5 is not borderline: only a move is.
+    let four = [row("qwen3:14b", 4, 5)];
+    assert_eq!(accept_fix(&four, &four), Verdict::Accepted);
+}
