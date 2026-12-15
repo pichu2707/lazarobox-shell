@@ -19,6 +19,7 @@ pub const CHAT_LIMIT: &str = "note not saved: 20 notes were already saved in thi
 pub const READ_ONLY: &str = "note not saved: the memory folder is read-only";
 pub const DUPLICATE: &str = "note not saved: the project already has this note";
 pub const KEPT: &str = "note not saved: the user kept the existing note";
+pub const REPLACED: &str = "note not saved: the note it would replace was replaced by another note";
 pub const WRITE_FAILED: &str = "note not saved: the memory could not be written";
 pub const UNAVAILABLE: &str = "note not saved: the memory is not available";
 

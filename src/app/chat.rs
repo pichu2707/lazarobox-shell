@@ -911,6 +911,15 @@ impl App {
         say_waiting: bool,
     ) -> (Vec<Effect>, u64, bool) {
         self.stop_following(id, false);
+        // A model note waiting for the user's answer ends with its turn.
+        let live = self
+            .panes
+            .get(&id)
+            .and_then(PaneState::chat_state)
+            .map(ChatState::turn);
+        if let Some(live) = live {
+            self.close_note_questions(id, |call| call.turn == live);
+        }
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return (Vec::new(), 0, false);
         };

@@ -6,7 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use super::{
@@ -74,6 +74,8 @@ pub struct NoteQuestion {
     /// The saved note is pinned: a second yes, naming it, is needed.
     pub pinned: bool,
     pub confirming: bool,
+    /// Keys answer from this time on, so one already being typed does not.
+    pub armed: Instant,
 }
 
 /// The characters of a note text the question shows.
@@ -102,10 +104,9 @@ impl ChatState {
     /// Holds a model note until the user answers about the saved note `old`.
     pub fn hold_note_question(
         &mut self,
-        call: ModelCall,
-        root: Root,
-        note: NewNote,
+        (call, root, note): (ModelCall, Root, NewNote),
         old: &LocalNote,
+        armed: Instant,
     ) {
         self.memory.note_questions.push_back(NoteQuestion {
             call,
@@ -115,6 +116,7 @@ impl ChatState {
             old_head: shown(&old.text),
             pinned: old.pinned,
             confirming: false,
+            armed,
         });
     }
 
@@ -139,10 +141,10 @@ impl ChatState {
 
     /// A yes on a pinned note asks again, naming it. False when there is
     /// nothing to confirm (the question can be answered).
-    pub fn confirm_note_question(&mut self) -> bool {
+    pub fn confirm_note_question(&mut self, armed: Instant) -> bool {
         match self.memory.note_questions.front_mut() {
             Some(q) if q.pinned && !q.confirming => {
-                q.confirming = true;
+                (q.confirming, q.armed) = (true, armed);
                 true
             }
             _ => false,
@@ -154,14 +156,33 @@ impl ChatState {
         self.memory.note_questions.pop_front()
     }
 
-    /// The turn is over: its questions are closed and their slots given back.
-    /// How many there were.
-    pub fn drop_note_questions(&mut self, turn: u64) -> usize {
-        let before = self.memory.note_questions.len();
-        self.memory.note_questions.retain(|q| q.call.turn != turn);
-        let dropped = before - self.memory.note_questions.len();
-        (0..dropped).for_each(|_| self.release_model_note_slot(turn));
-        dropped
+    /// Closes the questions whose call `stale` names, and gives their slots
+    /// back. How many there were.
+    pub fn drop_note_questions(&mut self, stale: impl Fn(&ModelCall) -> bool) -> usize {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.memory.note_questions)
+            .into_iter()
+            .partition(|q| stale(&q.call));
+        self.memory.note_questions = kept.into();
+        gone.iter()
+            .for_each(|q| self.release_model_note_slot(q.call.turn));
+        gone.len()
+    }
+
+    /// Takes every question about the saved note `old` (it was just replaced).
+    pub fn take_questions_about(&mut self, old: &str) -> Vec<NoteQuestion> {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.memory.note_questions)
+            .into_iter()
+            .partition(|q| q.old == old);
+        self.memory.note_questions = kept.into();
+        gone.iter()
+            .for_each(|q| self.release_model_note_slot(q.call.turn));
+        gone
+    }
+
+    /// Whether the keys answer the question now, and the turn it belongs to.
+    pub fn note_question_state(&self, now: Instant) -> Option<(bool, ModelCall)> {
+        let q = self.memory.note_questions.front()?;
+        Some((now >= q.armed, q.call))
     }
 
     /// The `/memory` panel, while it is shown.

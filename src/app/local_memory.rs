@@ -3,7 +3,9 @@
 //! visible, display-only line.
 
 use super::*;
-use crate::core::ai::chat::{Phase, engine::NoteAnswer, folder::MemoryArg, memory_view::MemoryKey};
+use crate::core::ai::chat::{
+    Phase, approval::ASK_ARM_DELAY, engine::NoteAnswer, folder::MemoryArg, memory_view::MemoryKey,
+};
 use crate::core::ai::memory::local::{
     conflict::{self, Verdict},
     note::{NewNote, Origin},
@@ -12,7 +14,7 @@ use crate::core::ai::memory::local::{
 };
 use crate::core::ai::tools::memory_note::{
     self as note_tool, DUPLICATE as NOTE_DUPLICATE, KEPT as NOTE_KEPT, MemoryNote,
-    NO_PROJECT as NOTE_NO_PROJECT, OFF as NOTE_OFF,
+    NO_PROJECT as NOTE_NO_PROJECT, OFF as NOTE_OFF, REPLACED as NOTE_REPLACED,
 };
 
 /// The line that says a note reached `.lzr/`, once per chat.
@@ -173,7 +175,8 @@ impl App {
             // Only the user decides: the model waits for the answer.
             Verdict::Conflict(old) => {
                 if let Some(old) = saved.iter().find(|n| n.id == old) {
-                    chat.hold_note_question(call, root, note, old);
+                    let armed = (self.clock)() + ASK_ARM_DELAY;
+                    chat.hold_note_question((call, root, note), old, armed);
                     return Vec::new();
                 }
             }
@@ -201,21 +204,32 @@ impl App {
         id: PaneId,
         key: KeyEvent,
     ) -> Option<Vec<Effect>> {
+        let now = (self.clock)();
         let chat = self.panes.get_mut(&id).and_then(PaneState::chat_mut)?;
-        chat.note_question_prompt()?;
+        let (armed, call) = chat.note_question_state(now)?;
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         if key.kind != KeyEventKind::Press || !plain || !chat.composer().text().is_empty() {
             return None;
         }
+        // The turn or the call is over: the question is closed, never answered.
+        if chat.turn() != call.turn || chat.phase() == Phase::Idle {
+            self.close_note_questions(id, |c| c.turn == call.turn);
+            return Some(Vec::new());
+        }
         let yes = match key.code {
             KeyCode::Char('y' | 'Y') => true,
             KeyCode::Char('n' | 'N') => false,
             _ => return None,
         };
+        // Like a model-opened approval: a key pressed before it is armed is
+        // taken and answers nothing.
+        if !armed {
+            return Some(Vec::new());
+        }
         self.dirty = true;
-        if yes && chat.confirm_note_question() {
+        if yes && chat.confirm_note_question(now + ASK_ARM_DELAY) {
             return Some(Vec::new());
         }
         let asked = chat.take_note_question()?;
@@ -464,6 +478,7 @@ impl App {
             LocalReply::Remembered { store, .. } => Some(store.clone()),
             _ => None,
         };
+        let mut closed = Vec::new();
         if let Some(store) = store {
             for (pane, other) in self
                 .panes
@@ -487,6 +502,14 @@ impl App {
                         other.add_local_note(note.clone(), now);
                         if let Some(old) = replaced {
                             other.apply_local_removed(std::slice::from_ref(old), now);
+                            // Questions about the same note are closed, not failed.
+                            for q in other.take_questions_about(old) {
+                                other.push_system(format!(
+                                    "memory: {} was replaced meanwhile; a model note about it was dropped",
+                                    q.old
+                                ));
+                                closed.push((pane, q.call));
+                            }
                         }
                     }
                     _ => {}
@@ -615,13 +638,19 @@ impl App {
             chat.push_system(line);
         }
         let mut effects: Vec<Effect> = noted
-            .map(|(call, answer)| Effect::ToolNote {
-                pane: id,
+            .map(|(call, answer)| (id, call, answer))
+            .into_iter()
+            .chain(
+                closed
+                    .into_iter()
+                    .map(|(pane, call)| (pane, call, NoteAnswer::Refused(NOTE_REPLACED))),
+            )
+            .map(|(pane, call, answer)| Effect::ToolNote {
+                pane,
                 turn: call.turn,
                 call: call.call,
                 answer,
             })
-            .into_iter()
             .collect();
         if let Some((text, approved)) = pending {
             effects.extend(self.save_local_summary(id, &text, approved));

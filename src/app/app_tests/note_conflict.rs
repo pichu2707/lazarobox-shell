@@ -5,10 +5,13 @@
 
 use super::chat_history::systems;
 use super::model_note::{answered, ask, root, written};
-use super::tool_approval::{chat, live};
+use super::tool_approval::{announce_now, chat, live, result};
 use super::*;
 use crate::core::ai::{
-    chat::engine::{CallId, Finish, NoteAnswer, StreamEvent},
+    chat::{
+        approval::ApprovalAsk,
+        engine::{CallId, Finish, NoteAnswer, StreamEvent, ToolStatus},
+    },
     memory::{
         kind::MemKind,
         local::{
@@ -16,7 +19,7 @@ use crate::core::ai::{
             port::{LocalCmd, LocalReply, ModelCall, Replace},
         },
     },
-    tools::memory_note::{DUPLICATE, KEPT, MemoryNote},
+    tools::memory_note::{DUPLICATE, KEPT, MemoryNote, REPLACED},
 };
 
 const OLD: &str = "n-old1";
@@ -193,6 +196,7 @@ fn a_no_on_the_pinned_confirmation_keeps_the_note() {
     let (mut a, turn) = holding(true);
     ask(&mut a, turn, 1, contradiction());
     a.update(key('y'));
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
     let effects = a.update(key('n'));
     assert_eq!(effects, vec![answered(turn, 1, NoteAnswer::Refused(KEPT))]);
 }
@@ -225,4 +229,127 @@ fn a_failed_replacement_gives_the_slot_back_and_says_why() {
     }));
     assert_eq!(effects.len(), 1);
     assert_eq!(chat(&a, id2()).local_notes().len(), 1);
+    // Five more notes fit in the turn only if the slot came back.
+    for call in 2..=6 {
+        let fresh = MemoryNote {
+            kind: MemKind::Bugfix,
+            area: "src".into(),
+            text: format!("fixed bug {call}"),
+            refs: Vec::new(),
+        };
+        assert!(
+            remember_cmd(&ask(&mut a, turn, call, fresh)).is_some(),
+            "note {call}"
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_turn_closes_the_question_and_a_late_y_writes_nothing() {
+    let (mut a, turn) = holding(false);
+    ask(&mut a, turn, 1, contradiction());
+    a.update(super::chat_live::ctrl('c'));
+    assert_eq!(prompt(&a), "");
+    let lines = systems(chat(&a, id2()));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("question about a note closed")),
+        "{lines:?}"
+    );
+    assert_eq!(remember_cmd(&a.update(key('y'))), None);
+}
+
+#[test]
+fn a_denied_or_failed_result_of_the_call_closes_its_question() {
+    for status in [ToolStatus::Denied, ToolStatus::Error] {
+        let (mut a, turn) = holding(false);
+        ask(&mut a, turn, 1, contradiction());
+        result(&mut a, turn, 1, status);
+        assert_eq!(prompt(&a), "", "{status:?}");
+        assert_eq!(remember_cmd(&a.update(key('y'))), None);
+        let lines = systems(chat(&a, id2()));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("question about a note closed")),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_closed_chat_writes_nothing_for_its_question() {
+    let (mut a, turn) = holding(false);
+    ask(&mut a, turn, 1, contradiction());
+    a.remove_pane(id2());
+    assert!(!a.panes.contains_key(&id2()));
+    assert_eq!(remember_cmd(&a.update(key('y'))), None);
+}
+
+#[test]
+fn a_key_typed_before_the_question_is_armed_answers_nothing() {
+    let (mut a, turn) = holding(false);
+    announce_now(&mut a, turn, 1, ApprovalAsk::MemoryNote(contradiction()));
+    assert_eq!(remember_cmd(&a.update(key('y'))), None, "not armed yet");
+    assert!(prompt(&a).contains(OLD));
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    assert!(remember_cmd(&a.update(key('n'))).is_none());
+    assert_eq!(prompt(&a), "", "armed: n answers");
+}
+
+#[test]
+fn the_pinned_confirmation_is_armed_again() {
+    let (mut a, turn) = holding(true);
+    ask(&mut a, turn, 1, contradiction());
+    a.update(key('y'));
+    NOW_MS.with(|n| n.set(n.get() + 100));
+    assert_eq!(remember_cmd(&a.update(key('n'))), None);
+    assert!(prompt(&a).contains("pinned"), "{}", prompt(&a));
+}
+
+#[test]
+fn a_second_question_about_a_note_just_replaced_is_closed_with_a_line() {
+    let (mut a, turn) = holding(false);
+    ask(&mut a, turn, 1, contradiction());
+    let mut other = contradiction();
+    other.text = "use Rocket for the http server".into();
+    ask(&mut a, turn, 2, other);
+    let (_, call, _) = remember_cmd(&a.update(key('y'))).expect("first yes");
+    let effects = a.update(AppEvent::LocalMemory(LocalReply::Remembered {
+        pane: id2(),
+        call,
+        store: "/srv/app".into(),
+        note: written("use Actix for the http server"),
+        replaced: Some(OLD.into()),
+        gitignore: None,
+        notice: None,
+    }));
+    assert!(effects.contains(&answered(turn, 1, NoteAnswer::Saved("n-ab12".into()))));
+    assert!(
+        effects.contains(&answered(turn, 2, NoteAnswer::Refused(REPLACED))),
+        "{effects:?}"
+    );
+    assert_eq!(prompt(&a), "");
+    let lines = systems(chat(&a, id2()));
+    assert!(
+        lines.iter().any(|l| l.contains("replaced meanwhile")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_question_whose_turn_is_not_the_live_one_is_closed_and_never_written() {
+    let (mut a, turn) = holding(false);
+    let old = saved_note(false);
+    let stale = ModelCall {
+        turn: turn + 5,
+        call: CallId(1),
+    };
+    let new = NewNote::new("decision", "src", "use Actix", Origin::Model).unwrap();
+    let chat = a.focused_state_mut().chat_mut().unwrap();
+    chat.hold_note_question((stale, root(), new), &old, std::time::Instant::now());
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    assert_eq!(remember_cmd(&a.update(key('y'))), None);
+    assert_eq!(prompt(&a), "");
 }
