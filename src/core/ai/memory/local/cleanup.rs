@@ -16,10 +16,13 @@ pub enum Why {
     Duplicate,
     /// Older than 30 days, and every ref and the area path are gone.
     Stale,
+    /// The user let a newer note replace it more than 30 days ago; the trace
+    /// stays in the new note's `supersedes.head`.
+    Replaced,
 }
 
 /// The ids to remove, with the reason. Pinned notes are never in it, a user's
-/// own note is never stale and wins its duplicate group. `gone` says whether
+/// own note is never stale (but goes 30 days after the user replaced it) and wins its duplicate group. `gone` says whether
 /// a path is definitely not there; anything uncertain must answer false.
 pub fn plan(notes: &[LocalNote], now: i64, gone: &dyn Fn(&str) -> bool) -> Vec<(String, Why)> {
     let key = |n: &LocalNote| {
@@ -42,6 +45,12 @@ pub fn plan(notes: &[LocalNote], now: i64, gone: &dyn Fn(&str) -> bool) -> Vec<(
         .filter_map(|n| {
             if kept[&key(n)].id != n.id {
                 Some((n.id.clone(), Why::Duplicate))
+            } else if n
+                .replaced_by
+                .as_ref()
+                .is_some_and(|r| now - r.at > STALE_AFTER)
+            {
+                Some((n.id.clone(), Why::Replaced))
             } else if now - n.updated > STALE_AFTER
                 && n.origin != Origin::User
                 && area_gone(n)
@@ -64,7 +73,7 @@ pub fn line(removed: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::ai::memory::local::note::{NewNote, Origin};
+    use crate::core::ai::memory::local::note::{NewNote, Origin, ReplacedBy};
 
     const NOW: i64 = 100 * 86_400;
     const DAY: i64 = 86_400;
@@ -158,6 +167,36 @@ mod tests {
             note("c", "same", "src", NOW),
         ];
         assert_eq!(ids(&plan(&notes, NOW, &|_| false)), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_note_replaced_over_30_days_ago_goes_unless_pinned() {
+        let replaced = |id: &str, at: i64| {
+            let mut n = note(id, id, "src", NOW - 99 * DAY);
+            n.replaced_by = Some(ReplacedBy {
+                id: "n-new".into(),
+                at,
+            });
+            n
+        };
+        let mut pinned = replaced("c", NOW - 40 * DAY);
+        pinned.pinned = true;
+        let mut user = replaced("d", NOW - 40 * DAY);
+        user.origin = Origin::User;
+        let notes = [
+            replaced("a", NOW - 31 * DAY),
+            replaced("b", NOW - 30 * DAY),
+            pinned,
+            user,
+        ];
+        let plan = plan(&notes, NOW, &|_| false);
+        assert_eq!(
+            plan,
+            [
+                ("a".to_owned(), Why::Replaced),
+                ("d".to_owned(), Why::Replaced)
+            ]
+        );
     }
 
     #[test]
