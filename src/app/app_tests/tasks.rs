@@ -1255,7 +1255,7 @@ pub(super) const TREE: &str = "/launch-task-1-a";
 
 /// A board of two tasks: #1 has a worktree, #2 none; `claude` and `codex` are
 /// on the PATH.
-fn launchable() -> App {
+pub(super) fn launchable() -> App {
     let mut store = store(&["a", "b"]);
     store.tasks[0].worktree = Some(TREE.to_owned());
     found(launchable_with(store), &["claude", "codex"])
@@ -1321,7 +1321,7 @@ pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
 }
 
 /// The save of a launch, answered as the disk would.
-fn land(a: &mut App, effects: &[Effect]) {
+pub(super) fn land(a: &mut App, effects: &[Effect]) {
     settle(a, the_save(effects));
 }
 
@@ -2109,7 +2109,7 @@ pub(super) fn spawns(effects: &[Effect]) -> Vec<(PaneId, SpawnSpec)> {
 }
 
 /// `a`, Down `row` times, Enter: the choice of the picker row of task #1.
-fn choose_row(a: &mut App, row: usize, ms: u64) -> Vec<Effect> {
+pub(super) fn choose_row(a: &mut App, row: usize, ms: u64) -> Vec<Effect> {
     at(a, ms, key('a'));
     for n in 0..row {
         at(a, ms + 50 * (n as u64 + 1), key('j'));
@@ -2118,12 +2118,12 @@ fn choose_row(a: &mut App, row: usize, ms: u64) -> Vec<Effect> {
 }
 
 /// The first output of the process: what marks the task.
-fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
+pub(super) fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
     a.update(AppEvent::Pty(pane, PtyEvent::Output(b"hello\r\n".to_vec())))
 }
 
 /// The board opened again after a launch, with `claude` and `codex` found.
-fn reopen(a: &mut App) {
+pub(super) fn reopen(a: &mut App) {
     let seq = load_seq(&press(a, "B"));
     a.update(answer(
         seq,
@@ -2134,7 +2134,7 @@ fn reopen(a: &mut App) {
     a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
 }
 
-fn term_of(a: &App, id: u32) -> crate::core::tasks::launch::Term {
+pub(super) fn term_of(a: &App, id: u32) -> crate::core::tasks::launch::Term {
     match a.task_links[&TaskId(id)].last() {
         Some(Link::Term(term)) => term.clone(),
         other => panic!("{other:?}"),
@@ -2405,7 +2405,7 @@ fn status_hook_before_remove_pane() {
     assert!(a.pane(pane).is_some(), "still there until it exits");
     assert_eq!(term_of(&a, 1).status, Some(3));
     a.update(AppEvent::Pty(pane, PtyEvent::Exited));
-    assert!(a.pane(pane).is_none(), "the pane closes");
+    assert!(a.pane(pane).is_some(), "the pane stays, marked");
     assert_eq!(
         term_of(&a, 1).end.map(|e| e.0),
         Some(End::Failed),
@@ -2507,7 +2507,7 @@ fn stop_asks_then_ends_the_agent_as_cancelled() {
             .iter()
             .any(|e| matches!(e, Effect::ClosePane(p) if *p == pane))
     );
-    assert!(a.pane(pane).is_none());
+    assert!(a.pane(pane).is_some(), "the pane stays, marked");
     assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Cancelled));
     // The process still reports its exit: it changes nothing.
     a.update(AppEvent::Pty(pane, PtyEvent::Status(137)));
@@ -2613,7 +2613,7 @@ fn x_stops_an_agent_that_has_not_spoken_yet() {
     let line = prompt(&a).unwrap_or_default();
     assert!(line.contains("stop #1's claude"), "{line} {:?}", a.notice());
     at(&mut a, 5_000, key('y'));
-    assert!(a.pane(pane).is_none());
+    assert!(a.pane(pane).is_some(), "the pane stays, marked");
     assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Cancelled));
     a.update_settled(key('n'));
     assert!(prompt(&a).is_some(), "the board is free again");

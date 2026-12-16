@@ -1247,7 +1247,7 @@ impl App {
             (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
             (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
-                Some(if self.live_pane(t.id).is_some() {
+                Some(if self.running_pane(t.id).is_some() {
                     launch::STOP_CHAT
                 } else {
                     launch::NO_LIVE

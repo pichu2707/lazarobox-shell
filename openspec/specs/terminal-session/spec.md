@@ -124,12 +124,17 @@ Each pane's PTY size MUST equal its layout rect (minimum 1x1) after the statusli
 - THEN nvim redraws to the new size
 
 ### Requirement: Shell exit and shutdown
-When a pane's child exits, that pane MUST close (sibling expands; if it was focused, focus moves per the pane-layout close rule). When the last pane of a tab closes the tab MUST close; when the last tab closes the app MUST quit with the host terminal restored. On quit the host terminal MUST be restored first, including disabling mouse capture when it was enabled (see mouse-input), so the user gets the prompt back immediately; then all child processes of all panes MUST be torn down in parallel, bounded to 3 seconds, after which no child process of any pane MUST remain. Terminal state, including mouse capture, MUST also be restored on panic.
+When a pane's child exits, that pane MUST close (sibling expands; if it was focused, focus moves per the pane-layout close rule), except a failed update pane, an update pane that is the last pane of the app, and the pane of a task's terminal agent (see agent-launch "The pane of an ended terminal agent stays"), which stay until the user closes them. A kept pane never takes the focus. The app MUST NOT quit because the only panes left are kept ones. When the last pane of a tab closes the tab MUST close; when the last tab closes the app MUST quit with the host terminal restored. On quit the host terminal MUST be restored first, including disabling mouse capture when it was enabled (see mouse-input), so the user gets the prompt back immediately; then all child processes of all panes MUST be torn down in parallel, bounded to 3 seconds, after which no child process of any pane MUST remain. Terminal state, including mouse capture, MUST also be restored on panic.
 
 #### Scenario: One of two shells exits [auto]
 - GIVEN two panes with pane 2 focused
 - WHEN pane 2's PTY-exited event arrives
 - THEN pane 2 is closed, no Quit is emitted, and the other pane is focused
+
+#### Scenario: A shell exits while a finished agent pane is open [auto]
+- GIVEN a shell pane and the kept pane of an ended terminal agent
+- WHEN the shell's PTY-exited event arrives
+- THEN the shell pane is closed, no Quit is emitted and the agent pane stays
 
 #### Scenario: Last shell exits [auto]
 - GIVEN one tab with one pane

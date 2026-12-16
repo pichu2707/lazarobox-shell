@@ -50,6 +50,8 @@ pub struct Foreground {
 pub struct Facts {
     pub number: u32,
     pub focused: bool,
+    /// The program of the pane is gone and the pane stays, marked.
+    pub ended: bool,
     /// The shell's working directory.
     pub cwd: Option<PathBuf>,
     pub fg: Option<Foreground>,
@@ -239,6 +241,7 @@ pub fn line(facts: &Facts, home: Option<&Path>) -> String {
         }
     };
     let focus = if facts.focused { " (focused)" } else { "" };
+    let focus = format!("{focus}{}", if facts.ended { " (ended)" } else { "" });
     cap(
         &format!(
             "pane {}{focus} cwd: {cwd} program: {program}{running}",

@@ -151,9 +151,10 @@ impl App {
     }
 
     /// Whether an agent of the task, or any pane, is inside `tree`.
-    fn task_live(&self, id: TaskId, tree: &str) -> bool {
-        let inside = |p: &PaneState| p.effective_cwd().is_some_and(|c| c.starts_with(tree));
-        self.live_pane(id).is_some() || self.panes.values().any(inside)
+    pub(crate) fn task_live(&self, id: TaskId, tree: &str) -> bool {
+        let inside =
+            |p: &PaneState| !p.is_ended() && p.effective_cwd().is_some_and(|c| c.starts_with(tree));
+        self.running_pane(id).is_some() || self.panes.values().any(inside)
     }
 
     /// Only an unmodified `y` that is not a held key removes, and only once

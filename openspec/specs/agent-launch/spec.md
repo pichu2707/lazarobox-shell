@@ -141,7 +141,7 @@ Choosing a terminal agent MUST show, before it starts, a clear notice that lazar
 - THEN the terminal agent tile is labeled as a terminal agent
 
 ### Requirement: Second agent needs a confirmation (S4)
-When a task already has a live agent, launching another MUST ask a confirmation first, warning that both agents share the same branch and files and can overwrite each other's work. It MUST be confirmed with an unmodified `y`; any other key cancels with a notice. It MUST apply to every combination (chat after chat, chat after terminal agent, and so on), and it MUST NOT apply to a task whose earlier agents all ended or to a task with no live agent after a restart. The confirmation comes after the picker choice and before any spawn or open. A held `y` MUST act once. A launch cancelled here MUST change nothing.
+When a task already has a live agent, launching another MUST ask a confirmation first, warning that both agents share the same branch and files and can overwrite each other's work. It MUST be confirmed with an unmodified `y`; any other key cancels with a notice. It MUST apply to every combination (chat after chat, chat after terminal agent, and so on), and it MUST NOT apply to a task whose earlier agents all ended (an ended terminal agent's pane that is still open does not count as live) or to a task with no live agent after a restart. The confirmation comes after the picker choice and before any spawn or open. A held `y` MUST act once. A launch cancelled here MUST change nothing.
 
 #### Scenario: Confirmation with the warning [auto, TestBackend + insta]
 - GIVEN a task with one live chat agent
@@ -167,6 +167,39 @@ When a task already has a live agent, launching another MUST ask a confirmation 
 - GIVEN `y` held as Presses every 50 ms
 - WHEN the first Press confirmed
 - THEN the next Presses confirm nothing else
+
+### Requirement: The pane of an ended terminal agent stays
+When the program of a task's terminal agent pane ends (exit code 0, another code, killed, or no status known), the pane MUST stay open where it is, in its tab and split, with its screen and scrollback, and only the user closes it, with the key that closes any pane (`Ctrl+Space w q`, which asks `Close pane? (y/n)` as for any pane, or the quit question when it is the only pane). Focus MUST NOT move when an agent ends. The pane MUST show a mark on a row of its own right below the last text, also when the program left the alternate screen, a colour or a scroll region on: `[claude finished (exit code 0)]`, without the parenthesis when the status is not known, `[claude was killed (Terminated)]` when a signal killed it (the signal's name, as the system gives it), or `[claude stopped from the board]` when it was stopped from the board (the process is killed and the pane stays too). A notice MUST say the same when the agent ends (`Ctrl+Space w q closes this pane · claude finished (exit code 0)`, or `tasks: claude finished (exit code 0); its pane stays open` when another pane has the focus, because the keys act on the focused one). The mark is never the only sign: it is text, and the tile of the board says done, failed or cancelled as before. Output the process prints after the mark MUST NOT be drawn. A key, a paste or the prefix literal typed in the pane MUST NOT be written to it and MUST show one notice naming the keys that close it (`Ctrl+Space w q closes this pane · claude finished, nothing runs here`); copy mode, scrolling and search keep working. The pane MUST keep a record of what ran (the program, its exit status when one was reported, whether it was stopped, and its task), set when the agent is spawned, so the pane is kept also when its task was deleted or its link trimmed. When the mark is written the mouse modes, focus reports, bracketed paste and the alternate screen the program left on MUST be reset (a half-written escape is cancelled first); the last frame of a full-screen program stays visible on the main screen and the wheel scrolls the history. Nothing is ever written to the pane: not a focus report, not a command from `run_in_pane` or `Prefix e` (an ended pane is never offered as the target, and typing a command into it is refused with `Pane N has ended; nothing was written`). `list_panes` lists the pane as `pane N (ended)`. The app MUST NOT treat the pane as running: it is not named by the quit prompt, it does not count as a live agent (no confirmation to launch again, `x` says there is no live agent), and it does not hold back removing the task's worktree. Launching the task again opens the new agent in its own tab and leaves the old pane open. Enter on the task or its tile jumps to the pane while it is open. Closing the last open shell never quits while a kept pane is open. A kept pane keeps the memory of any pane: its screen and at most 10,000 rows of scrollback; nothing is added.
+
+#### Scenario: Every end keeps the pane [auto]
+- GIVEN a terminal agent in its own tab
+- WHEN its process ends with code 0, with code 2, with code 130 or with no status
+- THEN its pane is still open and shows `[claude finished (exit code N)]` (or `[claude finished]`) on the row below its last text
+
+#### Scenario: The mark stands over leftovers [auto]
+- GIVEN an agent that left the alternate screen, a colour and a scroll region on
+- WHEN its process ends
+- THEN the mark is on its own row below the last text, uncoloured; on a full screen the screen scrolls one row
+
+#### Scenario: Focus and layout stay [auto]
+- GIVEN an agent pane in a split, or in a tab that is not shown
+- WHEN its process ends
+- THEN the panes and the focus are as they were
+
+#### Scenario: Typing in it is said [auto]
+- GIVEN the kept pane focused
+- WHEN a key or a paste arrives
+- THEN no WritePty is emitted and the notice names `Ctrl+Space w q`
+
+#### Scenario: Stopped from the board [auto]
+- GIVEN a running terminal agent, even the last pane of the app
+- WHEN it is stopped from the board and confirmed
+- THEN the process is killed, the pane stays with `[claude stopped from the board]` and the tile says cancelled
+
+#### Scenario: Launching again [auto]
+- GIVEN a task whose agent ended and whose pane is open
+- WHEN another agent is launched for it
+- THEN no confirmation shows, the new agent opens in its own tab and the old pane stays
 
 ### Requirement: Task-agent link and what is stored (S3)
 The link from a task to its agents MUST be an in-memory map from task id to layer 1 agent keys (and, for terminal agents, their pane). Only the agent kind (`chat`, `claude`, `codex`, `gemini`, `opencode`), the launch time and, for a chat, the loadout reference (the name of a named loadout, or the task's inline names and caps; see agent-loadouts) MAY be stored per launch in the task record; no pane id, prompt, output, transcript, tool argument, secret, file content or path other than the task's own worktree and the loadout's repo-relative context paths MUST be stored. After a restart a task MUST show `no live agent`. When a linked pane closes the link MUST be dropped on the next rebuild. The board MUST read states from layer 1 (state and clock) and MUST NOT keep a second copy of chat state. A pane MUST belong to at most one task.

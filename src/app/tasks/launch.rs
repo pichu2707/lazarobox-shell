@@ -281,10 +281,22 @@ impl App {
         Vec::new()
     }
 
-    /// The first pane of `id` that is still open.
+    /// The first pane of `id` that is still open and whose program runs.
+    pub(super) fn running_pane(&self, id: TaskId) -> Option<PaneId> {
+        let links = self.task_links.get(&id)?;
+        let runs = |p: &PaneId| self.panes.get(p).is_some_and(|s| !s.is_ended());
+        (links.iter().map(|l| l.pane())).find(runs)
+    }
+
+    /// The pane to jump to for `id`: one that runs, else the last that is
+    /// open, an ended agent's.
     pub(super) fn live_pane(&self, id: TaskId) -> Option<PaneId> {
         let links = self.task_links.get(&id)?;
-        (links.iter().map(|l| l.pane())).find(|p| self.panes.contains_key(p))
+        let open = links
+            .iter()
+            .map(|l| l.pane())
+            .rfind(|p| self.panes.contains_key(p));
+        self.running_pane(id).or(open)
     }
 
     /// The first chat of `id` that is still open: `l` shows its loadout, not
@@ -492,7 +504,7 @@ impl App {
                 self.notice = Some(GONE.to_owned());
                 Vec::new()
             }
-            Some(Some(_)) if self.live_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
+            Some(Some(_)) if self.running_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
             Some(Some(path)) => self.launch(id, path, choice),
             Some(None) => {
                 if let Some(board) = self.tasks.as_mut() {
@@ -623,7 +635,7 @@ impl App {
             _ => None,
         };
         let before = self.panes.len();
-        let live = self.live_pane(id);
+        let live = self.running_pane(id);
         if let Some(pane) = live {
             self.show_pane_quietly(pane);
         }
@@ -676,6 +688,18 @@ impl App {
             }
         };
         (self.task_links.entry(id).or_default()).push(link);
+        if let (Some(program), Some(pty)) = (
+            program,
+            self.panes.get_mut(&pane).and_then(PaneState::pty_mut),
+        ) {
+            pty.agent = Some(crate::app::ended::Ran::Agent {
+                program,
+                status: None,
+                signal: None,
+                stopped: false,
+                task: id,
+            });
+        }
         let kind = program.unwrap_or("chat");
         let open = Opening {
             task: id,
@@ -792,6 +816,21 @@ impl App {
         })
     }
 
+    /// What the terminal agent of `pane` was and how it ended so far, or
+    /// `None` when `pane` is not the agent of a task. Read from the pane, so
+    /// it holds when the task or its link is gone.
+    pub(crate) fn agent_ran(
+        &mut self,
+        pane: PaneId,
+        stopped: bool,
+    ) -> Option<crate::app::ended::Ran> {
+        let pty = self.panes.get_mut(&pane)?.pty_mut()?;
+        if let Some(crate::app::ended::Ran::Agent { stopped: s, .. }) = pty.agent.as_mut() {
+            *s |= stopped;
+        }
+        pty.agent.clone()
+    }
+
     /// What a terminal agent's process did: its first sign of life marks the
     /// task, its exit code is kept and its exit ends the link before the pane
     /// closes.
@@ -806,7 +845,7 @@ impl App {
                 }
             }
             PtyEvent::Exited => self.end_term(pane, false),
-            PtyEvent::Output(_) => {}
+            PtyEvent::Output(_) | PtyEvent::Signal(_) => {}
         }
         match self.task_opening.remove(&pane) {
             Some(open) => self.task_launched(open, pane),
@@ -900,13 +939,13 @@ impl App {
             self.notice = Some(NO_LIVE.to_owned());
             return Vec::new();
         };
-        if self.tabs.len() == 1 && self.tabs[0].tree.leaves().len() == 1 {
-            self.notice = Some("tasks: it is the last pane; close it yourself".to_owned());
-            return Vec::new();
-        }
+        // The process is killed; the pane stays, marked, for the user to close.
         let mut effects = self.stop_effect(pane);
         self.end_term(pane, true);
-        effects.extend(self.remove_pane(pane));
+        // A launch that waited for this process waits no more.
+        self.drop_task_pane(pane);
+        let ran = self.agent_ran(pane, true);
+        effects.extend(self.end_pane(pane, ran));
         effects
     }
 

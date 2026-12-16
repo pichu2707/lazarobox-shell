@@ -115,7 +115,7 @@ fn footer(a: &App) -> String {
 }
 
 /// Starts the install and returns the update pane.
-fn started() -> (App, PaneId) {
+pub(super) fn started() -> (App, PaneId) {
     let mut a = on_updates(Some("0.15.4"), Some(cargo_env()));
     let effects = a.update(enter());
     let (id, _) = spawned(&effects)[0];

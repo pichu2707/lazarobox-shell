@@ -286,6 +286,10 @@ fn spawn_with_grace(
         // After the output, before `Exited`: the app writes its final line
         // below what the child printed.
         if let (true, Ok(status)) = (report_status, status) {
+            if let Some(signal) = status.signal() {
+                let name = signal.chars().filter(|c| c.is_ascii_graphic() || *c == ' ');
+                events.send(PtyEvent::Signal(name.collect()));
+            }
             events.send(PtyEvent::Status(status.exit_code()));
         }
         events.exited();
@@ -435,6 +439,18 @@ mod tests {
             assert_eq!(events[n - 1], PtyEvent::Exited, "{script}");
             assert_eq!(events[n - 2], PtyEvent::Status(code), "{script}");
         }
+    }
+
+    // A child killed by a signal says which one, before its status (the
+    // library gives the status 1 then, which is not an exit code of its own).
+    #[test]
+    fn a_signal_is_reported_before_the_status() {
+        let events = run_script("kill -TERM $$", true);
+        let at = events.iter().position(|e| matches!(e, PtyEvent::Signal(_)));
+        let status = events.iter().position(|e| matches!(e, PtyEvent::Status(_)));
+        assert!(at.is_some() && at < status, "{events:?}");
+        let exited = run_script("exit 1", true);
+        assert!(!exited.iter().any(|e| matches!(e, PtyEvent::Signal(_))));
     }
 
     #[test]
