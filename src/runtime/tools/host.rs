@@ -43,7 +43,7 @@ use tokio::sync::mpsc;
 use super::{
     Limits, OrchHandle, ToolEnv, WorkerScope, approver::CANCELLED, fs::Within, stage::Stages,
 };
-use crate::core::ai::tools::windows::WinDrives;
+use crate::core::ai::tools::{hint, windows::WinDrives};
 use crate::{
     core::ai::{
         chat::{
@@ -1061,11 +1061,13 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                         // A worker's refusal is told in the pane too (#979,
                         // #986).
                         if let (true, Some(worker)) = (worker_writes(call), read_scope) {
+                            // A hint opens with the marker the line already has.
+                            let why = told_text(&why);
+                            let why = why.strip_prefix(hint::REFUSED).unwrap_or(&why);
                             let line = format!(
-                                "worker {}: {} refused: {}",
+                                "worker {}: {} refused: {why}",
                                 worker.ask_label(),
-                                call.name(),
-                                told_text(&why)
+                                call.name()
                             );
                             let _ = scope.events.send(StreamEvent::Notice(line)).await;
                         }
