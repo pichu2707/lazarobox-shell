@@ -2838,3 +2838,47 @@ async fn a_planted_git_file_is_a_git_ready_hint_that_names_an_action() {
         assert!(asks.asked().is_empty());
     }
 }
+
+// Spec "A hint is readable whole": the row the user sees for a refused remote
+// call is the whole hint, the fix included, and a worker's pane line too; the
+// text is the model's, so no second text is made.
+#[tokio::test]
+async fn a_refused_remote_call_is_a_whole_row_for_the_user() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["checkout", "-q", "--detach"]);
+    let (out, events) = call_with_events(&r, Call::GitPush).await;
+    assert_hint(&out, "on_branch");
+    assert!(out.text.chars().count() > crate::core::ai::tools::summary::SUMMARY_CAP);
+    let row = events.iter().find_map(|event| match event {
+        StreamEvent::ToolResult { summary, .. } => Some(summary.clone()),
+        _ => None,
+    });
+    assert_eq!(row.as_deref(), Some(out.text.as_str()), "{events:?}");
+    // The same hint after the `y`, for a worker: the pane line holds it whole.
+    r.feature("feat/whole");
+    ssh_fails_with(&r, "Host key verification failed.");
+    let (tx, mut rx) = mpsc::channel(64);
+    let out = worker_on(&r, yes(), tx).call(Call::GitPush).await;
+    let hint = out.text.lines().next().unwrap();
+    assert!(hint.chars().count() > crate::core::ai::tools::summary::SUMMARY_CAP);
+    let line = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
+        StreamEvent::Notice(line) => Some(line),
+        _ => None,
+    });
+    assert!(line.is_some_and(|line| line.ends_with(hint)), "{out:?}");
+}
+
+// Spec "A hint is readable whole": no hint the host can make is longer than the
+// bound of its row, so the fix is never the part that is cut.
+#[test]
+fn no_hint_is_cut_in_its_row() {
+    use crate::core::ai::tools::summary::{HINT_CAP, clip_result};
+    let hints = every_hint();
+    assert!(hints.len() > 60, "{}", hints.len());
+    let longest = hints.iter().map(|hint| hint.to_string().len()).max();
+    for hint in &hints {
+        let text = hint.to_string();
+        assert_eq!(clip_result(&text), text, "cut at {HINT_CAP}: {text}");
+    }
+    assert!(longest.is_some_and(|n| n + 100 < HINT_CAP), "{longest:?}");
+}

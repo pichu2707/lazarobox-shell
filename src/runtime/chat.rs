@@ -73,7 +73,7 @@ use crate::core::{
         tools::{
             report::RunReport,
             stage::{BatchId, StageKey},
-            summary::clip,
+            summary::{clip, clip_result},
             wiring::{McpWire, Secret},
         },
     },
@@ -236,7 +236,7 @@ impl Pipe {
             } => vec![StreamEvent::ToolResult {
                 id,
                 status,
-                summary: clip(&summary),
+                summary: clip_result(&summary),
             }],
             // A fixed event of the host, with no text.
             StreamEvent::GithubStarted => vec![StreamEvent::GithubStarted],
