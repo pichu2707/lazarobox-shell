@@ -115,12 +115,6 @@ fn line(text: &str) -> String {
     clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-impl From<Hint> for String {
-    fn from(hint: Hint) -> Self {
-        hint.to_string()
-    }
-}
-
 impl fmt::Display for Hint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
