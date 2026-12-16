@@ -81,6 +81,33 @@ impl Hint {
             fix,
         }
     }
+
+    /// A hint whose fix the model can do.
+    pub fn model(cond: Cond, why: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new(cond, why, Fix::Model(fix.into()))
+    }
+
+    /// A hint whose fix only the user can do.
+    pub fn user(cond: Cond, why: impl Into<String>, fix: impl Into<String>) -> Self {
+        Self::new(cond, why, Fix::User(fix.into()))
+    }
+
+    /// The same hint, saying in its reason that nothing was sent.
+    pub fn unsent(mut self) -> Self {
+        self.why = format!("{}; nothing was sent", self.why.trim_end_matches('.'));
+        self
+    }
+
+    /// The reason and the fix with no marker and no condition name: what a
+    /// fetch or a pull tells (a network failure there stays unmarked).
+    pub fn unmarked(&self) -> String {
+        let (who, fix) = match &self.fix {
+            Fix::Model(fix) => ("", fix),
+            Fix::User(fix) => ("only the user can do this: ", fix),
+        };
+        let why = line(&self.why);
+        format!("{}. Fix: {who}{}", why.trim_end_matches('.'), line(fix))
+    }
 }
 
 /// One line, no control or escape sequences, as `summary::clip` but uncapped.
@@ -96,18 +123,12 @@ impl From<Hint> for String {
 
 impl fmt::Display for Hint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (who, fix) = match &self.fix {
-            Fix::Model(fix) => ("", fix),
-            Fix::User(fix) => ("only the user can do this: ", fix),
-        };
-        let why = line(&self.why);
         write!(
             f,
-            "{}{}: {}. Fix: {who}{}",
+            "{}{}: {}",
             self.cond.marker(),
             self.cond.name(),
-            why.trim_end_matches('.'),
-            line(fix)
+            self.unmarked()
         )
     }
 }
