@@ -611,11 +611,28 @@ fn found_for(
         Err(_) => return Found::Unread,
     };
     let start = probe.start.clone();
+    // A merge in the main checkout lands on the base only when the base is a
+    // local branch (not `origin/main`), the checkout is on it and the task
+    // started on it (a stacked one did not).
+    let on_base = base == name
+        && git
+            .run(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .is_ok_and(|head| head == name)
+        && start
+            .as_deref()
+            .is_some_and(|s| ancestor_of(git, repo, s, base));
+    let here = on_base.then(|| repo.to_string_lossy().into_owned());
     Found::Local {
         tip,
         start,
         ancestor,
+        here,
     }
+}
+
+/// Whether `start` is an ancestor of `base`; any doubt is no.
+fn ancestor_of(git: &Git, repo: &Path, start: &str, base: &str) -> bool {
+    ancestor(git, repo, start, base) == Ok(true)
 }
 
 /// The git verbs a fact read runs: all read-only.
@@ -1261,6 +1278,7 @@ pub(crate) mod tests {
             tip,
             start: Some(start),
             ancestor: true,
+            here: Some(repo.to_string_lossy().into_owned()),
         };
         assert_eq!(found, vec![(TaskId(7), want)]);
     }
@@ -1291,6 +1309,36 @@ pub(crate) mod tests {
         );
         run(&repo, &["checkout", "-q", "main"]);
         (dir, repo, start)
+    }
+
+    fn here_of(repo: &Path) -> Option<String> {
+        let (_, start) = (0, run(repo, &["rev-parse", "main"]));
+        let found = check(&Git::default(), repo, vec![probe("task/7-x", &start)]);
+        let Found::Local { here, .. } = found[0].1.clone() else {
+            panic!("{found:?}");
+        };
+        here
+    }
+
+    // The help to merge by hand is only true when a merge in the main
+    // checkout lands on the base: the checkout is on it and the base is a
+    // local branch.
+    #[test]
+    fn a_merge_in_the_main_checkout_is_offered_only_when_it_lands_on_the_base() {
+        let (_dir, repo, _start) = rig_with_open_branch();
+        assert_eq!(here_of(&repo), Some(repo.to_string_lossy().into_owned()));
+        // The base is the remote-tracking ref: a local merge never reaches it.
+        run(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        run(&repo, &["remote", "add", "origin", "/nowhere"]);
+        assert_eq!(here_of(&repo), None);
     }
 
     #[test]
@@ -1358,6 +1406,7 @@ pub(crate) mod tests {
             tip: tip.clone(),
             start: Some(tip.clone()),
             ancestor: false,
+            here: None,
         };
         assert_eq!(found, vec![(TaskId(7), want)]);
         // Once it is in the repo base it counts, whatever the record says.
@@ -2542,17 +2591,14 @@ pub(crate) mod tests {
         fs::create_dir(&repo).unwrap();
         run(&repo, &["init", "-q", "-b", "main"]);
         let said = reason(add(&Git::default(), &repo, "a"));
-        assert!(
-            said.contains("no commits") && said.contains("make a first commit"),
-            "{said}"
+        assert_eq!(
+            said,
+            "tasks: the repo has no commits yet; make a first commit"
         );
         let plain = tempfile::tempdir_in("/tmp").unwrap();
         let plain = plain.path();
         let said = reason(add(&Git::default(), plain, "a"));
-        assert!(
-            said.contains("local git repo") && said.contains("git init"),
-            "{said}"
-        );
+        assert_eq!(said, "git init first: tasks need a local repo");
     }
 
     #[test]

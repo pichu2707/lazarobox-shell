@@ -228,7 +228,7 @@ pub struct Board {
     merge_line: Option<String>,
     /// The tasks the last merge check found with unmerged commits and no
     /// pull request, with their branch: the board says how to finish them.
-    finish: Vec<(TaskId, String)>,
+    finish: Vec<(TaskId, (String, String))>,
     /// The fact reads that run: their request and the tasks they cover. A
     /// cleanup of a covered task waits, as the read needs its branch.
     reading: Vec<(u64, Vec<TaskId>)>,
@@ -277,9 +277,9 @@ impl Board {
     }
 
     /// The branch of task `id` that the last merge check found unmerged.
-    pub(crate) fn finish_of(&self, id: TaskId) -> Option<&str> {
-        let (_, branch) = self.finish.iter().find(|(task, _)| *task == id)?;
-        Some(branch)
+    pub(crate) fn finish_of(&self, id: TaskId) -> Option<(&str, &str)> {
+        let (_, (branch, project)) = self.finish.iter().find(|(task, _)| *task == id)?;
+        Some((branch, project))
     }
 
     /// The tasks whose facts the save that runs carries.

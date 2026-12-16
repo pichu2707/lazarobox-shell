@@ -1541,7 +1541,7 @@ Whether a pending approval needs the full view MUST be derived from its ask kind
 #### Scenario: Outside a git repo [auto]
 - GIVEN a chat whose folder is not in a git repo and the composer holding `/tasks`
 - WHEN send is requested
-- THEN a notice says tasks need a local git repo and how to get one, the composer is empty and no board opens
+- THEN a notice says `git init first: tasks need a local repo`, the composer is empty and no board opens
 
 ### Requirement: A chat launched for a task starts in its worktree (S3)
 A chat opened for a task (see agent-launch) MUST start with the task's worktree as its folder, through the normal open path (folder probe and jail). Its origin cwd, memory area and system-prompt folder context MUST come from the worktree, and its `.lzr` memory MUST resolve to the main checkout's `.lzr` (see project-memory-store). The chat MUST be linked to the task (the link is in memory only). If the folder is refused, the chat MUST NOT open and a notice MUST say so; there is no silent fallback to another folder. `/cd` inside such a chat follows the existing `/cd` rules and MUST NOT unlink the task.

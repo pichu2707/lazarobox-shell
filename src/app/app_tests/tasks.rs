@@ -105,7 +105,7 @@ fn no_folder_no_board() {
     let effects = press(&mut a, "B");
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(loads(&effects).is_empty());
-    assert!(a.notice().is_some_and(|n| n.contains("git repo")));
+    assert!(a.notice().is_some_and(|n| n.contains("git init")));
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn not_a_repo_closes_the_board_with_a_notice() {
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(a.board().is_none());
-    assert!(a.notice().is_some_and(|n| n.contains("git repo")));
+    assert!(a.notice().is_some_and(|n| n.contains("git init")));
 }
 
 #[test]
@@ -483,7 +483,7 @@ fn a_late_no_repo_reply_leaves_another_modal_alone() {
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     assert!(a.menu().is_some());
     assert_eq!(a.input(), InputMode::Menu);
-    assert!(a.notice().is_some_and(|n| n.contains("git repo")));
+    assert!(a.notice().is_some_and(|n| n.contains("git init")));
 }
 
 #[test]
@@ -2969,6 +2969,7 @@ fn gh_absent_falls_back() {
         tip: "def".to_owned(),
         start: Some("abc".to_owned()),
         ancestor: true,
+        here: None,
     };
     let sent = the_save(&a.update(merged_reply(seq, found)));
     assert_eq!(task_one(&sent).state, TaskState::Done);
@@ -3069,6 +3070,7 @@ fn a_squash_merge_without_gh_moves_nothing_and_claims_nothing() {
         tip: "def".to_owned(),
         start: Some("abc".to_owned()),
         ancestor: false,
+        here: None,
     };
     let effects = a.update(merged_reply(seq, found.clone()));
     assert!(saves(&effects).is_empty(), "{effects:?}");
@@ -3257,6 +3259,11 @@ fn confirm_shows_size_and_state() {
     for part in ["14 GB", "task/1-x", "clean", "merged", "y removes"] {
         assert!(line.contains(part), "{part}: {line}");
     }
+    // The keys come first: a footer that cuts the line loses the detail.
+    assert!(
+        line.starts_with("clean #1? y removes, any other key cancels"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -3718,6 +3725,48 @@ fn a_refusal_stays_on_screen_until_the_next_key_opens_the_next_offer() {
     let effects = a.update_settled(key('j'));
     assert_eq!(cleanups(&effects).len(), 1, "{effects:?}");
     assert!(prompt(&a).is_some_and(|p| p.starts_with("clean #2?")));
+}
+
+// Two tasks done at once: the answer to the first question does not leave its
+// `cleanup cancelled` beside the question of the second.
+#[test]
+fn a_cancelled_offer_does_not_leave_its_notice_on_the_next_question() {
+    let mut store = merge_store();
+    let mut second = store.tasks[0].clone();
+    second.id = TaskId(2);
+    second.branch = Some("task/2-b".to_owned());
+    second.worktree = Some("/srv/app-task-2-b".to_owned());
+    store.tasks[1] = second;
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let found = vec![
+        (TaskId(1), pr(4, PrState::Merged)),
+        (TaskId(2), pr(5, PrState::Merged)),
+    ];
+    let sent = the_save(&a.update(AppEvent::TaskGit(TaskGitReply::Merged { seq, found })));
+    let effects = settled(&mut a, sent);
+    let asks = cleanups(&effects);
+    facts_unread(&mut a, &effects);
+    a.update(cleaned(
+        asks[0].0,
+        1,
+        Clearance::Remove { unread: false },
+        None,
+    ));
+    arm();
+    a.update_settled(key('n'));
+    assert!(
+        prompt(&a).is_some_and(|p| p.contains("#2?")),
+        "{:?}",
+        prompt(&a)
+    );
+    assert!(
+        !a.notice().is_some_and(|n| n.contains("cancelled")),
+        "{:?}",
+        a.notice()
+    );
 }
 
 // Dependencies (task-deps D2): the picker.
@@ -5565,77 +5614,120 @@ fn shows_whole(screen: &str, text: &str) {
 
 #[test]
 fn no_repo_says_a_local_repo_is_enough_and_how_to_get_one() {
-    let mut a = launched(80, 25);
+    // The bar of a real session: an update mark and a long folder on it.
+    let mut a = launched(80, 25)
+        .with_update(Some("1.63.0".to_owned()))
+        .with_env(
+            Some("/bin/zsh"),
+            None,
+            "/home/someone/projects/a-long-folder".into(),
+        );
     press(&mut a, "B");
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     let text = a.notice().unwrap().to_owned();
-    assert!(text.contains("local git repo"), "{text}");
     assert!(
-        text.contains("git init") && text.contains("ask the chat"),
+        text.contains("git init") && text.contains("local repo"),
         "{text}"
     );
-    // The status row holds 60 cells of it at 80 columns: it shows whole. At
-    // 40 it keeps the start, which names the need.
-    shows_whole(&super::orchestra_toggle::screen_at(&a, 80, 25), &text);
-    let narrow = super::orchestra_toggle::screen_at(&a, 40, 25);
-    assert!(
-        narrow.lines().last().unwrap().contains("tasks need"),
-        "{narrow}"
-    );
+    let bar = |a: &App, cols| {
+        let shown = super::orchestra_toggle::screen_at(a, cols, 25);
+        shown.lines().last().unwrap().to_owned()
+    };
+    let wide = bar(&a, 80);
+    assert!(wide.contains(&text), "{wide}");
+    // At 40, with the room the shell name leaves, the action comes first.
+    let mut b = launched(40, 25);
+    press(&mut b, "B");
+    b.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    let narrow = bar(&b, 40);
+    assert!(narrow.contains("git init"), "{narrow}");
 }
 
 /// The board after a merge check found `branch` with commits the base lacks
 /// and no pull request (the local refs said so), shown on `cols` columns.
-fn unmerged_screen(branch: &str, cols: u16) -> String {
+/// `edit` changes the task and the answer before the check is answered.
+fn unmerged_with(
+    branch: &str,
+    cols: u16,
+    edit: impl FnOnce(&mut Task, &mut Found),
+) -> (App, String) {
     let mut store = merge_store();
     store.tasks[0].branch = Some(branch.to_owned());
+    let mut found = Found::Local {
+        tip: "def".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: false,
+        here: Some("/srv/app".to_owned()),
+    };
+    edit(&mut store.tasks[0], &mut found);
     let mut a = launched(cols, 25);
     press(&mut a, "B");
     let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
     let (seq, _) = merges(&effects).remove(0);
-    let found = Found::Local {
-        tip: "def".to_owned(),
-        start: Some("abc".to_owned()),
-        ancestor: false,
-    };
     a.update(merged_reply(seq, found));
-    super::orchestra_toggle::screen_at(&a, cols, 25)
+    let shown = super::orchestra_toggle::screen_at(&a, cols, 25);
+    (a, shown)
+}
+
+fn unmerged_screen(branch: &str, cols: u16) -> String {
+    unmerged_with(branch, cols, |_, _| {}).1
 }
 
 #[test]
 fn an_unmerged_task_without_a_pr_says_how_to_finish_it() {
     for cols in [80, 40] {
         let shown = unmerged_screen("task/1-a", cols);
-        shows_whole(&shown, "git merge task/1-a then R then c");
-        assert!(shown.contains("shell"), "{shown}");
+        shows_whole(&shown, "git -C /srv/app merge task/1-a then R close then c");
+        assert!(shown.contains("tab"), "{shown}");
     }
 }
 
 #[test]
 fn the_finish_command_quotes_the_branch_and_wraps_on_a_narrow_board() {
     let shown = unmerged_screen("task/1-a;x", 80);
-    assert!(shown.contains("git merge 'task/1-a;x'"), "{shown}");
-    let wrapped = "task/1-a-title-that-wraps-more-12";
+    shows_whole(&shown, "git -C /srv/app merge 'task/1-a;x'");
+    let wrapped = "task/1-a-title-that-wraps-12";
     let shown = unmerged_screen(wrapped, 40);
-    shows_whole(&shown, &format!("git merge \\ {wrapped}"));
+    shows_whole(&shown, &format!("git -C /srv/app \\ merge {wrapped}"));
     // A branch that fits no row is not shown cut: there is no help at all.
     let long = "task/1-a-very-long-title-that-goes-on-and-on-1";
     let shown = unmerged_screen(long, 40);
-    assert!(!shown.contains("git merge"), "{shown}");
+    assert!(!shown.contains("git -C"), "{shown}");
+}
+
+#[test]
+fn no_finish_help_when_a_merge_would_not_land_on_the_base() {
+    // The base is a remote-tracking ref, or the checkout is on another branch.
+    let none = |_: &mut Task, found: &mut Found| {
+        if let Found::Local { here, .. } = found {
+            *here = None;
+        }
+    };
+    assert!(!unmerged_with("task/1-a", 80, none).1.contains("git -C"));
+    // A stacked task would bring its parent's commits along.
+    let stacked = |task: &mut Task, _: &mut Found| {
+        task.extra.insert("stacked_on".to_owned(), 2.into());
+    };
+    assert!(!unmerged_with("task/1-a", 80, stacked).1.contains("git -C"));
+}
+
+#[test]
+fn the_finish_help_goes_when_the_next_check_reads_nothing() {
+    let (mut a, shown) = unmerged_with("task/1-a", 80, |_, _| {});
+    assert!(shown.contains("git -C"), "{shown}");
+    let effects = press(&mut a, "R");
+    let (seq, _) = merges(&effects).remove(0);
+    a.update(merged_reply(seq, Found::Unread));
+    let shown = super::orchestra_toggle::screen_at(&a, 80, 25);
+    assert!(!shown.contains("git -C"), "{shown}");
 }
 
 #[test]
 fn a_merged_or_unchanged_branch_gets_no_finish_help() {
-    let mut a = launched(80, 25);
-    press(&mut a, "B");
-    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(merge_store())));
-    let (seq, _) = merges(&effects).remove(0);
-    let found = Found::Local {
-        tip: "abc".to_owned(),
-        start: Some("abc".to_owned()),
-        ancestor: false,
+    let same = |_: &mut Task, found: &mut Found| {
+        if let Found::Local { tip, .. } = found {
+            *tip = "abc".to_owned();
+        }
     };
-    a.update(merged_reply(seq, found));
-    let shown = super::orchestra_toggle::screen_at(&a, 80, 25);
-    assert!(!shown.contains("git merge"), "{shown}");
+    assert!(!unmerged_with("task/1-a", 80, same).1.contains("git -C"));
 }

@@ -54,6 +54,8 @@ impl App {
             return Vec::new();
         };
         let manual = board.checking.take().is_some_and(|c| c.1);
+        // Whatever this check says, the help of the last one is stale.
+        board.finish.clear();
         let Some(store) = board.store().cloned() else {
             return Vec::new();
         };
@@ -65,7 +67,7 @@ impl App {
             self.notice = Some(UNREAD.to_owned());
             return Vec::new();
         }
-        let finish: Vec<(TaskId, String)> = (found.iter())
+        let finish: Vec<(TaskId, (String, String))> = (found.iter())
             .filter_map(|(id, f)| {
                 let task = store.tasks.iter().find(|t| t.id == *id)?;
                 Some((*id, merge::finish_branch(task, f)?))
