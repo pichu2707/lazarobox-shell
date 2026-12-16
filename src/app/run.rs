@@ -443,6 +443,12 @@ impl App {
                 reason: "the pane is gone",
             });
         };
+        if pty.ended.is_some() {
+            return Err(Refused {
+                notice: format!("Pane {number} has ended; nothing was written"),
+                reason: "the pane has ended",
+            });
+        }
         if pty.emu.mouse_facts().alt_screen {
             return Err(Refused {
                 notice: format!("Pane {number} runs a full-screen app"),
@@ -553,6 +559,11 @@ impl App {
         self.shell_panes_in(self.tab())
     }
 
+    /// Whether the program of `pane` is gone and the pane only stays.
+    fn is_ended(&self, pane: PaneId) -> bool {
+        self.panes.get(&pane).is_some_and(PaneState::is_ended)
+    }
+
     /// Whether `pane` runs the `cargo install` of an update: a PTY, but its
     /// stdin is cargo's, never a place for a command.
     fn is_update(&self, pane: PaneId) -> bool {
@@ -563,7 +574,7 @@ impl App {
         tab.tree
             .leaves()
             .into_iter()
-            .filter(|pane| self.is_shell(*pane) && !self.is_update(*pane))
+            .filter(|pane| self.is_shell(*pane) && !self.is_update(*pane) && !self.is_ended(*pane))
             .collect()
     }
 

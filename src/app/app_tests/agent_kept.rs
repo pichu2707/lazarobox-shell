@@ -9,6 +9,7 @@ use crate::core::{
     pty::PtyEvent,
     tasks::{TaskId, launch::End},
 };
+use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
 
 fn enter() -> AppEvent {
     AppEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -416,4 +417,163 @@ fn a_failed_update_tab_is_kept_as_before_and_its_keys_still_go_to_it() {
     ));
     let effects = a.update(key('x'));
     assert_eq!(effects, vec![Effect::WritePty(id, b"x".to_vec())]);
+}
+
+fn feed_bytes(a: &mut App, pane: PaneId, bytes: &[u8]) {
+    a.update(AppEvent::Pty(pane, PtyEvent::Output(bytes.to_vec())));
+}
+
+const MARK0: &str = "[claude finished (exit code 0)]";
+
+#[test]
+fn an_ended_pane_is_never_offered_or_accepted_as_a_run_target() {
+    let (mut a, pane) = agent();
+    assert!(a.shell_panes_in(&a.tabs[a.active_tab()]).contains(&pane));
+    end(&mut a, pane, Some(0));
+    let tab = &a.tabs[a.active_tab()];
+    assert!(!a.shell_panes_in(tab).contains(&pane));
+    assert_eq!(a.default_run_target_in(tab).filter(|p| *p == pane), None);
+    // The program may end while the question is open: the check at the time
+    // of typing refuses, and nothing is written.
+    let refused = a.frame_bytes(pane, "ls").expect_err("refused");
+    assert!(refused.notice.contains("has ended"), "{}", refused.notice);
+}
+
+#[test]
+fn focus_reports_do_not_reach_an_ended_pane() {
+    let (mut a, pane) = agent();
+    feed(&mut a, pane, "\x1b[?1004h");
+    end(&mut a, pane, Some(0));
+    for focused in [false, true] {
+        let effects = a.update(AppEvent::WindowFocus(focused));
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::WritePty(..))),
+            "{effects:?}"
+        );
+    }
+}
+
+#[test]
+fn leftover_modes_are_reset_and_the_last_full_screen_frame_stays_visible() {
+    let (mut a, pane) = agent();
+    feed(
+        &mut a,
+        pane,
+        "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[2;1Hlast frame",
+    );
+    end(&mut a, pane, Some(0));
+    let emu = a.pane(pane).unwrap();
+    assert_eq!(emu.mouse_facts(), crate::core::mouse::MouseFacts::default());
+    assert!(!emu.modes().bracketed_paste);
+    let screen = rows(&a, pane);
+    let at = screen
+        .iter()
+        .position(|r| r == MARK0)
+        .unwrap_or_else(|| panic!("{screen:?}"));
+    assert!(screen[at - 1].contains("last frame"), "{screen:?}");
+    // The wheel scrolls the history instead of writing arrows to nobody.
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 2,
+        row: 3,
+        modifiers: KeyModifiers::NONE,
+    };
+    let effects = a.update(AppEvent::Mouse(wheel));
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::WritePty(..))),
+        "{effects:?}"
+    );
+    assert!(
+        a.scrolled_by(pane).is_some_and(|n| n > 0),
+        "{:?}",
+        a.scrolled_by(pane)
+    );
+}
+
+#[test]
+fn mouse_tracking_on_the_main_screen_is_reset_too() {
+    let (mut a, pane) = agent();
+    feed(&mut a, pane, "\x1b[?1000h\x1b[?1004h");
+    end(&mut a, pane, Some(0));
+    let emu = a.pane(pane).unwrap();
+    assert_eq!(emu.mouse_facts(), crate::core::mouse::MouseFacts::default());
+    assert!(!emu.focus_reports());
+}
+
+#[test]
+fn a_pane_is_kept_with_no_task_and_says_so_right() {
+    let (mut a, pane) = agent();
+    a.task_links.clear();
+    end(&mut a, pane, Some(2));
+    assert!(a.pane(pane).is_some(), "the task is gone, the pane is not");
+    assert!(rows(&a, pane).contains(&"[claude finished (exit code 2)]".to_owned()));
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("claude finished (exit code 2)")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_pane_is_kept_when_its_link_was_trimmed() {
+    let (mut a, first) = agent();
+    end(&mut a, first, None);
+    // Nine later agents end; the task keeps the links of the last 8 only.
+    let mut last = first;
+    for round in 0..9u64 {
+        reopen(&mut a);
+        let ms = 20_000 + round * 20_000;
+        let pane = spawns(&choose_row(&mut a, 1, ms))[0].0;
+        let effects = first_output(&mut a, pane);
+        land(&mut a, &effects);
+        end(&mut a, pane, Some(0));
+        last = pane;
+    }
+    assert!(a.task_links[&TaskId(1)].len() <= 8);
+    assert!(a.pane(first).is_some(), "the first pane is still open");
+    assert!(rows(&a, first).iter().any(|r| r == "[claude finished]"));
+    assert!(a.pane(last).is_some());
+}
+
+#[test]
+fn the_exit_after_the_user_closed_the_pane_is_ignored() {
+    let (mut a, pane) = agent();
+    press(&mut a, "wq");
+    a.update(key('y'));
+    assert!(a.pane(pane).is_none());
+    for event in [
+        PtyEvent::Output(b"late".to_vec()),
+        PtyEvent::Status(0),
+        PtyEvent::Exited,
+    ] {
+        assert_eq!(a.update(AppEvent::Pty(pane, event)), Vec::new());
+    }
+}
+
+#[test]
+fn a_half_written_escape_or_character_does_not_spoil_the_mark() {
+    for half in [&b"\x1b[3"[..], b"\x1b]0;ti", b"\xe2\x82", b"\x1b"] {
+        let (mut a, pane) = agent();
+        feed_bytes(&mut a, pane, half);
+        end(&mut a, pane, Some(0));
+        let screen = rows(&a, pane);
+        assert!(screen.iter().any(|r| r == MARK0), "{half:?}: {screen:?}");
+    }
+}
+
+#[test]
+fn the_runtime_is_told_when_a_pane_ended() {
+    let (mut a, pane) = agent();
+    let effects = end(&mut a, pane, Some(0));
+    assert!(effects.contains(&Effect::PaneEnded(pane)), "{effects:?}");
+    let (mut a, pane) = agent();
+    board_of(&mut a);
+    a.update_settled(key('x'));
+    let effects = at(&mut a, 30_000, key('y'));
+    let at_of = |e: Effect| effects.iter().position(|x| *x == e);
+    assert!(
+        at_of(Effect::PaneEnded(pane)) > at_of(Effect::ClosePane(pane)),
+        "told after the kill: {effects:?}"
+    );
 }

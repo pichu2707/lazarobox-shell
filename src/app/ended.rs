@@ -52,6 +52,32 @@ impl Ran {
     }
 }
 
+/// Takes back what the program left on, so the pane is a plain screen the
+/// wheel can scroll: mouse tracking, focus reports, bracketed paste and the
+/// alternate screen. A half-written escape or character is cancelled first.
+/// The last frame of a full-screen program is not lost: it is drawn again on
+/// the main screen, whose own rows go up into the history.
+fn reset_modes(pane: &mut Pane) {
+    let frame = pane
+        .mouse_facts()
+        .alt_screen
+        .then(|| pane.screen_formatted());
+    let mut bytes =
+        b"\x18\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l".to_vec();
+    if let Some(frame) = frame {
+        let rows = usize::from(pane.screen_size().rows);
+        bytes.extend(
+            format!(
+                "\x1b[?1049l\x1b[{rows};1H{}\x1b[H\x1b[2J",
+                "\n".repeat(rows)
+            )
+            .bytes(),
+        );
+        bytes.extend(frame);
+    }
+    pane.feed(&bytes);
+}
+
 /// What to feed `pane` so that `text` stands on a row of its own right below
 /// the last text on its screen, whatever the program left on: a colour, a
 /// scroll region, the origin mode, no wrapping, a character set. The cursor
@@ -82,12 +108,15 @@ fn mark_bytes(pane: &Pane, text: &str) -> Vec<u8> {
 impl App {
     /// `ran` ended in pane `id`, which stays: the mark goes on its screen and
     /// the pane keeps the record.
-    pub(super) fn end_pane(&mut self, id: PaneId, ran: Option<Ran>) {
+    pub(super) fn end_pane(&mut self, id: PaneId, ran: Option<Ran>) -> Vec<Effect> {
         let mark = ran.as_ref().and_then(Ran::mark);
+        // An update tab behaves as it always did: the runtime is not told.
+        let told = matches!(ran, Some(Ran::Agent { .. }));
         let Some(pty) = self.panes.get_mut(&id).and_then(PaneState::pty_mut) else {
-            return;
+            return Vec::new();
         };
         if let Some(text) = &mark {
+            reset_modes(&mut pty.emu);
             let bytes = mark_bytes(&pty.emu, text);
             pty.emu.feed(&bytes);
         }
@@ -97,6 +126,11 @@ impl App {
             self.notice = Some(format!("tasks: {text}; {CLOSE_KEYS} closes its pane"));
         }
         self.dirty = true;
+        if told {
+            vec![Effect::PaneEnded(id)]
+        } else {
+            Vec::new()
+        }
     }
 }
 

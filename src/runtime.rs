@@ -7,7 +7,7 @@
 //! `restore_to` always disables it, so every exit path leaves the terminal clean.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env, fs,
     io::{self, Write, stdout},
     panic,
@@ -1570,6 +1570,8 @@ enum Outcome {
 /// The live children, by pane.
 struct Panes {
     handles: HashMap<PaneId, Box<dyn PtyHandle>>,
+    /// Panes whose program ended and which the app keeps, for `list_panes`.
+    ended: HashSet<PaneId>,
     tx: mpsc::Sender<(PaneId, PtyEvent)>,
     spawn: SpawnFn,
     reapers: Vec<JoinHandle<()>>,
@@ -1695,6 +1697,7 @@ impl Panes {
     fn new(tx: mpsc::Sender<(PaneId, PtyEvent)>, spawn: SpawnFn) -> Self {
         Self {
             handles: HashMap::new(),
+            ended: HashSet::new(),
             tx,
             spawn,
             reapers: Vec::new(),
@@ -1753,10 +1756,15 @@ impl Panes {
     /// The cheap step of reading the panes for `list_panes`, on the loop: per
     /// pane its number, whether it is focused and a [`Probe`] (one ioctl so
     /// far). The `/proc` reads and the disk lookups run later, off the loop.
-    fn roster_probes(&self, focused: PaneId) -> Vec<(u32, bool, Probe)> {
-        (self.handles.iter())
-            .map(|(id, handle)| (id.number(), *id == focused, handle.probe()))
-            .collect()
+    fn roster_probes(&self, focused: PaneId) -> Vec<(u32, bool, bool, Probe)> {
+        let live = (self.handles.iter()).filter(|(id, _)| !self.ended.contains(id));
+        let live = live.map(|(id, h)| (id.number(), *id == focused, false, h.probe()));
+        // An ended pane has no program to read: its handle, if any, is dead.
+        let gone = (self.ended.iter()).map(|id| {
+            let nothing: Probe = Box::new(|| (None, None));
+            (id.number(), *id == focused, true, nothing)
+        });
+        live.chain(gone).collect()
     }
 
     /// Refreshes the roster for `list_panes` now (tests).
@@ -2088,6 +2096,9 @@ impl Panes {
                     }
                 }
                 Effect::ClosePane(id) => self.close(id),
+                Effect::PaneEnded(id) => {
+                    self.ended.insert(id);
+                }
                 // Synchronous: the file is tiny, and `drive` hands the answer
                 // to the app before the next input is polled. The app relies
                 // on it: save results carry no session or draft id. An async
@@ -2767,6 +2778,7 @@ impl Panes {
     /// Takes the child of `id` out of the registry and kills it on a detached
     /// thread: the SIGHUP / grace / SIGKILL teardown can take seconds.
     fn close(&mut self, id: PaneId) {
+        self.ended.remove(&id);
         let Some(mut handle) = self.handles.remove(&id) else {
             return;
         };
@@ -2871,15 +2883,16 @@ type RosterLine = fn(&Facts, Option<&Path>) -> String;
 fn publish_roster(
     roster: &Roster,
     home: Option<&Path>,
-    probes: Vec<(u32, bool, Probe)>,
+    probes: Vec<(u32, bool, bool, Probe)>,
     line: RosterLine,
 ) {
     let mut facts: Vec<Facts> = (probes.into_iter())
-        .map(|(number, focused, probe)| {
+        .map(|(number, focused, ended, probe)| {
             let (cwd, fg) = probe();
             Facts {
                 number,
                 focused,
+                ended,
                 cwd,
                 fg,
             }
@@ -4943,6 +4956,36 @@ mod tests {
                 "pane 1 cwd: unknown program: unknown".to_owned(),
             ]
         );
+    }
+
+    // An ended pane stays in the roster, marked, whether its handle is still
+    // there or the app killed it from the board; closing it takes it out.
+    #[test]
+    fn an_ended_pane_stays_in_the_roster_until_it_is_closed() {
+        let (mut panes, _rx, _rec) = fake_panes(None);
+        let roster = Roster::default();
+        panes.roster = Some((roster.clone(), None));
+        panes.spawn = Box::new(|_, _| Ok(Box::new(FakePty::default())));
+        panes.apply(vec![
+            Effect::SpawnPane(id(1), spec()),
+            Effect::SpawnPane(id(2), spec()),
+        ]);
+        panes.apply(vec![
+            Effect::ClosePane(id(2)),
+            Effect::PaneEnded(id(2)),
+            Effect::PaneEnded(id(1)),
+        ]);
+        panes.refresh_roster(id(1));
+        assert_eq!(
+            roster.lines(),
+            vec![
+                "pane 1 (focused) (ended) cwd: unknown program: unknown".to_owned(),
+                "pane 2 (ended) cwd: unknown program: unknown".to_owned(),
+            ]
+        );
+        panes.apply(vec![Effect::ClosePane(id(2)), Effect::ClosePane(id(1))]);
+        panes.refresh_roster(id(1));
+        assert!(roster.lines().is_empty());
     }
 
     /// How many times `counting_line` ran.

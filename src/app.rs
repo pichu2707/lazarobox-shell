@@ -430,6 +430,8 @@ pub enum Effect {
     SpawnPane(PaneId, SpawnSpec),
     /// Terminate a pane's child without blocking the loop.
     ClosePane(PaneId),
+    /// The program of a pane ended and the pane stays: `list_panes` says so.
+    PaneEnded(PaneId),
     /// Write the menu-owned keys to `config.toml`. The runtime answers with
     /// exactly one `ConfigSaved` or `ConfigSaveFailed`.
     SaveConfig(Vec<ConfigEdit>),
@@ -974,6 +976,9 @@ struct PtyPane {
     /// The last key forwarded here was Tab, BackTab or an arrow: a completion
     /// menu may be open, and the next Enter then only accepts an entry.
     after_menu: bool,
+    /// Set at spawn when the pane is a task's terminal agent; its status is
+    /// filled in as the process reports it.
+    agent: Option<ended::Ran>,
     /// Set once the program of the pane is gone and the pane stays.
     ended: Option<ended::Ended>,
 }
@@ -1064,6 +1069,7 @@ impl PaneState {
                 user_dirty: false,
                 typed: None,
                 after_menu: false,
+                agent: None,
                 ended: None,
             })),
             size,
@@ -2115,10 +2121,8 @@ impl App {
     /// Passes a window focus change to the focused pane, when its program
     /// asked for focus reports (mode 1004). The other panes keep theirs.
     fn report_window_focus(&self, focused: bool) -> Vec<Effect> {
-        let asked = self
-            .focused_state()
-            .pty()
-            .is_some_and(|pty| pty.emu.focus_reports());
+        let asked = (self.focused_state().pty())
+            .is_some_and(|pty| pty.emu.focus_reports() && pty.ended.is_none());
         if !asked {
             return Vec::new();
         }
@@ -2414,7 +2418,7 @@ impl App {
             self.update_ended(id, UpdateEnded::NoStatus);
         }
         let last = self.tabs.len() == 1 && self.tabs[0].tree.leaves().len() == 1;
-        let agent = self.agent_ran(id);
+        let agent = self.agent_ran(id, false);
         let keep = match self.update_run(id).map(|run| run.state) {
             Some(RunState::Failed) => true,
             Some(RunState::Installed) => last,
@@ -2433,8 +2437,7 @@ impl App {
                 installed,
             })
         });
-        self.end_pane(id, ran);
-        Vec::new()
+        self.end_pane(id, ran)
     }
 
     fn is_shell(&self, id: PaneId) -> bool {
@@ -4421,6 +4424,13 @@ impl App {
                 }
             }
             PtyEvent::Status(code) => {
+                if let Some(ended::Ran::Agent { status, .. }) = (self.panes.get_mut(&id))
+                    .and_then(PaneState::pty_mut)
+                    .filter(|pty| pty.ended.is_none())
+                    .and_then(|pty| pty.agent.as_mut())
+                {
+                    *status = Some(code);
+                }
                 self.update_ended(id, UpdateEnded::Code(code));
                 Vec::new()
             }

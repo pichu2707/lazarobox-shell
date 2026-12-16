@@ -8,6 +8,7 @@ fn facts(number: u32, focused: bool, cwd: &str, words: Option<&[&str]>) -> Facts
     Facts {
         number,
         focused,
+        ended: false,
         cwd: Some(PathBuf::from(cwd)),
         fg: words.map(|w| Foreground {
             argv: argv(w),
@@ -167,6 +168,7 @@ fn an_unreadable_process_is_unknown_not_an_error() {
     let f = Facts {
         number: 3,
         focused: false,
+        ended: false,
         cwd: None,
         fg: None,
     };
@@ -195,6 +197,7 @@ fn a_line_is_cut_at_the_cap() {
     let f = Facts {
         number: 1,
         focused: true,
+        ended: false,
         cwd: None,
         fg: Some(Foreground {
             argv: words,
@@ -397,4 +400,14 @@ fn an_old_roster_says_so_in_the_text_that_is_sent() {
         assert!(text.ends_with("a lookup may be stuck)"), "{text}");
         assert!(fits(&prompt_of(text.clone()), PROMPT_COLS, 20), "{text}");
     }
+}
+
+#[test]
+fn an_ended_pane_says_so_in_its_line() {
+    let mut f = facts(3, false, "/nonexistent-dir", None);
+    f.ended = true;
+    assert_eq!(
+        line(&f, None),
+        "pane 3 (ended) cwd: /nonexistent-dir program: unknown"
+    );
 }

@@ -569,6 +569,11 @@ impl Pane {
         self.parser.callbacks().focus_reports
     }
 
+    /// The visible screen as the bytes that draw it again, colours included.
+    pub fn screen_formatted(&self) -> Vec<u8> {
+        self.parser.screen().contents_formatted()
+    }
+
     /// The mouse protocol the child enabled and the screen it is on.
     pub fn mouse_facts(&self) -> MouseFacts {
         let screen = self.parser.screen();
