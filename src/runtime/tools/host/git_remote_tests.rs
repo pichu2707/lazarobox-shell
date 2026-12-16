@@ -2410,26 +2410,36 @@ async fn head_moved_during_the_fetch_refused() {
     assert_eq!(r.tip(), c2, "the fetched ref is kept");
 }
 
-// `git_ready` by cause: the model is told to retry only what it can clear.
+// `git_ready` by cause: the model is told to retry only what it can clear, and
+// every cause the checks can give names what to do: in its fix, or in the
+// reason when that already says it (`/cd <project folder>`).
 #[tokio::test]
 async fn git_ready_names_who_can_fix_each_cause() {
+    use super::git::{COULD_NOT, NO_GIT, NOT_A_REPO, REPO_REFUSED, TOO_OLD};
     use super::git_remote::not_ready;
     let broad = "path not available: the chat's folder is your home, a folder above it or /, where commands cannot run; ask the user to run /cd <project folder>";
-    for why in [
-        "unknown tool",
-        "commands need the Linux sandbox (Landlock ABI 3+)",
-        broad,
-        "refused: path not available: the chat's folder is on a Windows drive",
-        "a batch is waiting for the user's review",
+    let drive = "path not available: the chat's folder /mnt/c/x is on a Windows drive, where writes, commands and git need your permission; ask the user to run /cd /mnt/c/x";
+    let generic = "clear that cause, then ask again";
+    for (why, said) in [
+        ("unknown tool", "chat that offers the git tools"),
+        (super::exec::NO_JAIL, "Landlock ABI 3"),
+        (super::exec::IN_REVIEW, "apply or reject the batch"),
+        ("path not available", "/cd <project folder>"),
+        (COULD_NOT, "git and its sandbox helper can run"),
+        (REPO_REFUSED, "ordinary git repository"),
+        (REPO_REFUSED, "/cd"),
+        (broad, generic),
+        (drive, generic),
     ] {
         let text = not_ready(why, "git_push").to_string();
         assert!(text.starts_with("refused: git_ready: "), "{text}");
         assert!(!text[9..].contains("refused: "), "never doubled: {text}");
         assert!(text.contains("Fix: only the user can do this: "), "{text}");
         assert!(!text.contains("call git_push"), "{text}");
-        assert!(text.ends_with("clear that cause, then ask again"), "{text}");
+        assert!(fix_in(&text).contains(said), "{text}");
+        // The generic fix is left only where the reason names the action.
+        assert_eq!(fix_in(&text) == generic, why.contains("/cd"), "{text}");
     }
-    use super::git::{NO_GIT, NOT_A_REPO, TOO_OLD};
     for (why, said) in [
         (NO_GIT, "install git 2.32"),
         (TOO_OLD, "install git 2.32"),
@@ -2450,6 +2460,13 @@ async fn git_ready_names_who_can_fix_each_cause() {
         text.ends_with("Fix: propose them with propose_batch, then call git_push again"),
         "{text}"
     );
+}
+
+/// The fix of a rendered hint, whoever does it.
+fn fix_in(text: &str) -> &str {
+    let fix = text.split_once(". Fix: ").map_or("", |(_, fix)| fix);
+    fix.strip_prefix("only the user can do this: ")
+        .unwrap_or(fix)
 }
 
 // A staged batch is something the model clears itself.
@@ -2502,10 +2519,7 @@ async fn a_repository_that_is_gone_is_a_git_ready_hint_for_the_user() {
         assert_hint(&out, "git_ready");
         assert_user_fix(&out);
         assert!(out.text.contains("location is not available"), "{out:?}");
-        assert!(
-            fix_of(&out).ends_with("clear that cause, then ask again"),
-            "{out:?}"
-        );
+        assert!(fix_of(&out).contains("ordinary git repository"), "{out:?}");
         assert!(asks.asked().is_empty());
     }
 }
@@ -2801,4 +2815,70 @@ async fn never_silent_for_a_missing_origin_path() {
     assert!(!summary.trim().is_empty(), "{events:?}");
     assert!(out.text.contains("<untrusted-tool-output"), "{out:?}");
     assert_eq!(r.tip(), "");
+}
+
+// A `.git` file that points at another repository is not a genuine worktree:
+// the location is refused, and the fix is for the user, with a place to go.
+#[tokio::test]
+async fn a_planted_git_file_is_a_git_ready_hint_that_names_an_action() {
+    let Some(r) = remote() else { return };
+    let git = r.w.proj.join(".git");
+    std::fs::rename(&git, r.w.proj.join("dot-git")).unwrap();
+    std::fs::write(&git, format!("gitdir: {}/.git\n", r.other.display())).unwrap();
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "git_ready");
+        assert!(
+            out.text
+                .contains("the repository location is not available"),
+            "{out:?}"
+        );
+        assert_user_fix(&out);
+        assert!(fix_of(&out).contains("ordinary git repository"), "{out:?}");
+        assert!(fix_of(&out).contains("/cd"), "{out:?}");
+        assert!(asks.asked().is_empty());
+    }
+}
+
+// Spec "A hint is readable whole": the row the user sees for a refused remote
+// call is the whole hint, the fix included, and a worker's pane line too; the
+// text is the model's, so no second text is made.
+#[tokio::test]
+async fn a_refused_remote_call_is_a_whole_row_for_the_user() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["checkout", "-q", "--detach"]);
+    let (out, events) = call_with_events(&r, Call::GitPush).await;
+    assert_hint(&out, "on_branch");
+    assert!(out.text.chars().count() > crate::core::ai::tools::summary::SUMMARY_CAP);
+    let row = events.iter().find_map(|event| match event {
+        StreamEvent::ToolResult { summary, .. } => Some(summary.clone()),
+        _ => None,
+    });
+    assert_eq!(row.as_deref(), Some(out.text.as_str()), "{events:?}");
+    // The same hint after the `y`, for a worker: the pane line holds it whole.
+    r.feature("feat/whole");
+    ssh_fails_with(&r, "Host key verification failed.");
+    let (tx, mut rx) = mpsc::channel(64);
+    let out = worker_on(&r, yes(), tx).call(Call::GitPush).await;
+    let hint = out.text.lines().next().unwrap();
+    assert!(hint.chars().count() > crate::core::ai::tools::summary::SUMMARY_CAP);
+    let line = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
+        StreamEvent::Notice(line) => Some(line),
+        _ => None,
+    });
+    assert!(line.is_some_and(|line| line.ends_with(hint)), "{out:?}");
+}
+
+// Spec "A hint is readable whole": no hint the host can make is longer than the
+// bound of its row, so the fix is never the part that is cut.
+#[test]
+fn no_hint_is_cut_in_its_row() {
+    use crate::core::ai::tools::summary::{HINT_CAP, clip_result};
+    let hints = every_hint();
+    assert!(hints.len() > 60, "{}", hints.len());
+    let longest = hints.iter().map(|hint| hint.to_string().len()).max();
+    for hint in &hints {
+        let text = hint.to_string();
+        assert_eq!(clip_result(&text), text, "cut at {HINT_CAP}: {text}");
+    }
+    assert!(longest.is_some_and(|n| n + 100 < HINT_CAP), "{longest:?}");
 }

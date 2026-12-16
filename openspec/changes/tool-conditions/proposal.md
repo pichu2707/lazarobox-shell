@@ -63,7 +63,7 @@ The question round was skipped. These are the defaults this proposal uses:
 | 2 | Failed postcondition | An error result marked `unconfirmed`. Nothing is undone or retried, and the fix is a read (`git_log`, `git_status`, `git_fetch`) or "tell the user". |
 | 3 | Step check after `unconfirmed` | The step counts as done, so the reminder never says "call its tool now" for a commit or push that may exist. |
 | 4 | Push check | Uses the remote's answer to the push itself. Re-reading the remote would cost another connection on every push. |
-| 5 | User and model | Both get the same text: the model the whole result, the user the tool row, clipped to one line as today. A worker's refusal or result also stays a line in the pane. Nothing fails silently. |
+| 5 | User and model | Both get the same text: the model the whole result, the user the tool row, whole and wrapped to the pane (a hint is bounded at 600 characters; other rows stay at 120). A worker's refusal or result also stays a line in the pane. Nothing fails silently. |
 | 6 | Security order | A refusal before the ask opens no prompt. The recheck after the `y` stays, and a hint never replaces an approval. |
 | 7 | Fixes | A fix never suggests a way around a refusal: no force, no `run_in_pane`, no weaker setting. If only the user can fix it, it says so. |
 

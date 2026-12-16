@@ -392,7 +392,11 @@ pub(super) fn push_wrapped(
     text: &str,
     width: usize,
 ) {
-    let room = width.saturating_sub(text_width(first)).max(1);
+    // Every row of the text gets the same room, so a deeper lead for the rows
+    // after the first (a tool result) never pushes a character past the pane.
+    let room = width
+        .saturating_sub(text_width(first).max(text_width(rest)))
+        .max(1);
     let mut lead = first;
     for logical in text.split('\n') {
         // A tab cell is not drawn, so tabs are spaces before wrapping.

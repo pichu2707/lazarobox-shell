@@ -20,7 +20,7 @@ Budget: 400 PRODUCTION lines per PR (additions plus deletions). Tests, fixtures,
 
 ### Size exception of PR 2b (owner, 2026-12-16)
 
-The owner accepted about 502 production lines for the middle PR only. 2B ships as three stacked PRs: part 1 the `NetFailure` table in `notice.rs` (about 236 lines, done here), part 2 the `NetFault` table and the routing (about 502), part 3 the `git_ready` fixes and the whole hint row.
+The owner accepted about 502 production lines for the middle PR only (the network tables and their routing, `6fb9406f` with `347e9b0a`, which never go apart). 2B ships as three stacked PRs: part 1 the `NetFailure` table in `notice.rs` (about 236 lines), part 2 the `NetFault` table and the routing (about 502), part 3 the `git_ready` fixes and the whole hint row.
 
 ### Cut point of PR 2
 
@@ -64,7 +64,7 @@ Files: `src/core/ai/tools/hint.rs` (new), `src/core/ai/tools/mod.rs`, `src/core/
 - [x] 1.3 RED `a_user_fix_says_only_the_user_can_do_it`: a `Fix::User` renders `Fix: only the user can do this: <fix>` (tool-conditions, "A user fix says so").
 - [x] 1.4 GREEN the `Fix::User` rendering.
 - [x] 1.5 RED `the_marker_follows_the_condition` over `Cond::ALL`: the marker is the same on every render, names are unique and snake_case, each text is one line (tool-conditions, "The condition decides the marker").
-- [x] 1.6 RED `a_hint_row_is_the_first_line_of_the_model_text`: build the model text and the row text of one hint (plus a wrapped remote line); the row is the first line, clipped to 120 characters as other rows are, and no third text exists (tool-conditions, "Same text for model and user"). GREEN: expose the clip the row uses, if it is not reachable from the test. The wiring of the pane line is in PR 2 (task 2.14).
+- [x] 1.6 RED `a_hint_row_is_the_first_line_of_the_model_text`: build the model text and the row text of one hint (plus a wrapped remote line); the row is the first line, whole and bounded at 600 characters (changed in 2B, task 2.23; it was clipped to 120), and no third text exists (tool-conditions, "Same text for model and user"). GREEN: expose the clip the row uses, if it is not reachable from the test. The wiring of the pane line is in PR 2 (task 2.14).
 
 ### 1B The step check
 
@@ -153,12 +153,18 @@ Tests: `git_remote_tests.rs` (integration with tempdir repos and a bare `origin`
 - [x] 2.16 [2B] RED `never_silent_for_a_missing_origin_path`: an `origin` path that does not exist and `git_fetch` approved gives an error result and a chat notice (git-remote, "Never silent"). GREEN: as needed.
 - [x] 2.17 [2B] Update the existing tests whose exact text changed (same rule as 2.9). Break list at design §11: `notice.rs:405, 481, 634`.
 
+- [x] 2.23 [2B] RED `a_hint_row_is_kept_whole_up_to_its_own_cap` (`summary.rs`), `only_a_condition_name_makes_a_hint` (`hint.rs`), `a_hint_result_is_not_cut_at_the_row_cap_on_the_way_to_the_app` (`runtime/chat/tests.rs`): a hint is kept whole up to 600 characters, sanitized; a `refused: ` text without a condition name and every other row stay at 120. GREEN `hint::is_hint`, `HINT_CAP`, `clip_result`, used in `host::ended` and in the chat output filter (the only two places that cut the row; the worker pane line reads the same summary).
+- [x] 2.24 [2B] RED `a_refused_remote_call_is_a_whole_row_for_the_user` (a real refused push, then the same after the `y` for a worker: row and pane line whole) and `no_hint_is_cut_in_its_row` (every hint the host can make passes `clip_result` unchanged). GREEN: as 2.23.
+- [x] 2.25 [2B] RED snapshots `snapshot_a_refused_remote_call_shows_its_whole_hint_at_80_columns` / `_at_40_columns` and `snapshot_a_worker_pane_line_shows_its_whole_hint_at_80_and_40_columns` (`ui/components/chat/tool_tests.rs`, `Buffer` render with insta, as the other tool rows; the project's chat tests do not use a terminal backend): without the `push_wrapped` change the rows after the first lost a character at the edge. GREEN: `push_wrapped` gives every row the room of the deeper lead.
+- [x] 2.27 [2B] Review findings, each RED first. (1) `SshOption("hostname")` has its own reason (ssh would connect to a different address than the one checked) and a fix that works (the real host name instead of an alias, or remove the HostName or Match line), and the proxy text no longer talks of an opt-in that does not exist (`an_ssh_host_that_moved_has_its_own_reason_and_nothing_to_opt_into`). (2) A missing store parent (no `XDG_STATE_HOME`, no `HOME`) is a `net_setup_safe` hint for the user that names `HOME`, not `git_readable` with "run git_status" (`no_home_for_the_store_is_a_setup_hint_for_the_user`, a real push). (3) `LocalHost` says remote git does not support a private, local or loopback host. (5) `unsent_hint` never says "nothing was sent" for `Declined` or `NonFastForward`, and a `Timeout` no longer says it twice (`a_failure_after_the_remote_answered_is_never_told_as_unsent`, every variant). (6) `is_hint` stays text based: it costs a typed fact through `StreamEvent`, so a text that opens like a hint from another source also gets the 600 character row (bounded and sanitized, so no harm). (8) `a_listing_of_tips_that_runs_out_of_time_is_unsent` covers the `tips()` timeout through the net call the host makes; the host cannot take a slow git in a test (only a git in a system place is accepted), and the `install_export` timeout is the same `early` wiring.
+- [x] 2.26 [2B] Addition 2: `the repository location is not available`, no sandbox, a batch in review, a chat folder that is not available and no git name an action in their fix (`git_ready_names_who_can_fix_each_cause`, `a_planted_git_file_is_a_git_ready_hint_that_names_an_action`).
+
 ### 2C Docs, checks, live (both halves)
 
-- [ ] 2.18 Docs: README line 1291 (`too many outgoing commits...`), both READMEs; any other quote that a changed text breaks (`rg` the old text in both READMEs). CHANGELOG entry. 2A part done: the quote of line 1291 in both READMEs and a CHANGELOG entry under `[Unreleased]` for the repository checks; 2B adds to that entry and checks the quotes of the net texts.
-- [ ] 2.19 Checks: fmt, clippy, `cargo test --locked`, and `cargo test --locked --lib -- git::remote git_remote git::net`, `CARGO_INCREMENTAL=0`.
-- [ ] 2.20 [manual] Fresh-context review before the PR.
-- [ ] 2.21 [manual] Live check, stub engine and ollama, in an isolated home with a throwaway repo: detached HEAD, a dirty tree on `git_pull`, `main` checked out on `git_push`, and a missing origin: each shows the hint in the tool row (one line, clipped) and no prompt opens; then a feature branch with a bare local `origin`: the ask still opens and `y` still pushes (the later push result is PR 3's work, only the ask is checked here).
+- [x] 2.18 Docs: README line 1291 (`too many outgoing commits...`), both READMEs; any other quote that a changed text breaks (`rg` the old text in both READMEs). CHANGELOG entry. 2A part done: the quote of line 1291 in both READMEs and a CHANGELOG entry under `[Unreleased]` for the repository checks; 2B adds to that entry and checks the quotes of the net texts. 2B part done: README line 1268 (new bullet, both READMEs), CHANGELOG second entry; no other README quote of a changed text was found with `rg`.
+- [x] 2.19 Checks: fmt, clippy, `cargo test --locked`, and `cargo test --locked --lib -- git::remote git_remote git::net`, `CARGO_INCREMENTAL=0`.
+- [x] 2.20 [manual] Fresh-context review before the PR. Done; its findings are task 2.27.
+- [x] 2.21 [manual] Live check, stub engine and ollama, in an isolated home with a throwaway repo: detached HEAD, a dirty tree on `git_pull`, `main` checked out on `git_push`, and a missing origin: each shows the whole hint in the tool row (wrapped to the pane, fix included) and no prompt opens; then a feature branch with a bare local `origin`: the ask still opens and `y` still pushes (the later push result is PR 3's work, only the ask is checked here). Done 2026-12-16 with a stub engine, at 100 and 40 columns: every refusal whole, the same text for the model, nothing pushed. Not proven live: the unmarked notice after `y`, a worker at 40 columns, and ollama. Found: with HOME and XDG_STATE_HOME both missing, the `/cd` named by the fix is refused too (rare; left as is).
 - [ ] 2.22 `rm -rf target`; remove the worktree after the merge.
 
 ## PR 3: Postconditions of commit and push (150-220 production lines)
@@ -193,6 +199,7 @@ Tests: `git_tests.rs` (real hooks in tempdir repos), `git_remote_tests.rs`, the 
 
 ### 3C Docs, checks, live
 
+- [ ] 3.18b Review finding 7 (left for here): the rows of a fetch or a pull after the network step are unmarked notices, so `is_hint` does not match them and their `Fix:` is still cut at 120 characters. Give them the same whole row when the unmarked notice gets its typed form (do not add the `refused:` marker to them).
 - [ ] 3.19 Docs: README lines 1253-1255 (commit) and 1294-1295 (push), both READMEs. CHANGELOG entry.
 - [ ] 3.20 Checks: fmt, clippy, `cargo test --locked`, `cargo test --locked --lib -- git::remote git_remote git::net`, `CARGO_INCREMENTAL=0`.
 - [ ] 3.21 [manual] Fresh-context review before the PR.

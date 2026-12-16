@@ -58,7 +58,7 @@ impl Hint { pub fn new(cond: Cond, why: impl Into<String>, fix: Fix) -> Self; }
 - `new` puts `why` and `fix` on one line with no control characters, as `summary::clip` does.
 - **Values** (branch, host, path) go through `shown` (`notice.rs:65`) at the call site, before they enter a hint.
 - **Remote text** never enters a hint. It follows on the next line, inside `tidy_remote`.
-- The model gets the hint plus any wrapped text. The row gets the hint through `ended`, clipped to 120 characters as today, so the reason comes before the fix.
+- The model gets the hint plus any wrapped text. The row gets the hint through `ended` and the chat's output filter, both with `summary::clip_result`: a result that opens as a hint (`hint::is_hint`: a marker, then the name of a condition) is kept whole up to `HINT_CAP` (600) characters, sanitized as before, and every other result keeps the 120 character row. The transcript already wraps a tool row to the pane (hanging indent), and the worker's pane line is the same text, so nothing else changes. The rows after the first of a tool result get the room of their own lead (`push_wrapped`), so no character is lost at the pane edge. (The first design clipped the row to 120 characters; the live check showed the fix was the part cut.)
 
 ## 4. Conditions and wording
 
