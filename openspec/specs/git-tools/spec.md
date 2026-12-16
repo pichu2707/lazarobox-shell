@@ -163,6 +163,11 @@ Hardening details (design, Git section): hooks run only from the repo's own `.gi
 - WHEN `git_identity_set` is called
 - THEN the identity error is returned and no prompt opens
 
+#### Scenario: Commit without an identity [auto]
+- GIVEN a repository with no `user.name` and `user.email`, and a staged change
+- WHEN `git_commit` is called
+- THEN the result says there is no commit identity and names `git_identity_set` when the turn holds it (otherwise it says to ask the user), a refused identity says `invalid commit identity` the same way, and no prompt opens
+
 #### Scenario: Other config changes stay reported [auto]
 - GIVEN a config whose text after a run differs in a key other than `[user]` `name` and `email`
 - WHEN the run's changes are filtered
