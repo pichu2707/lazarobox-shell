@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.62.0] - 2026-12-16
+
 ### Added
 
 - **The end-of-turn step check knows pushes and refusals (#1067, first part).** A new `Hint` type renders the text of a refused or unconfirmed tool call as `refused: <condition>: <reason>. Fix: <fix>` or `unconfirmed: ...`, and the condition decides the marker. The step check now treats a result that starts with `refused: ` as not done, asks once when the answer says it pushed (or the request asked for a push) and no push tool result shows it, and counts as done a push made in a pane, an `unconfirmed: ` result, a dropped result after a commit or push, and any text that does not clearly say it failed. Some refusals of the git tools already start with `refused: `; the condition names, the fixes and `unconfirmed: ` reach the tools in the next changes.
@@ -3552,7 +3554,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.0...HEAD
+[1.62.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.1...v1.62.0
 [1.61.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.0...v1.61.1
 [1.61.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.59.0...v1.60.0
