@@ -621,3 +621,23 @@ fn the_close_keys_show_at_40_and_80_columns() {
         assert!(typed.contains("Ctrl+Space w q"), "{cols}: {typed:?}");
     }
 }
+
+// The close keys act on the focused pane: named while another pane has the
+// focus, they would close the wrong one.
+#[test]
+fn the_notice_names_the_close_keys_only_when_the_ended_pane_has_the_focus() {
+    let (mut a, pane) = agent();
+    press(&mut a, "tn");
+    assert_ne!(a.focused(), pane);
+    end(&mut a, pane, Some(0));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: claude finished (exit code 0); its pane stays open")
+    );
+    let (mut a, pane) = agent();
+    end(&mut a, pane, Some(0));
+    assert_eq!(
+        a.notice(),
+        Some("Ctrl+Space w q closes this pane · claude finished (exit code 0)")
+    );
+}

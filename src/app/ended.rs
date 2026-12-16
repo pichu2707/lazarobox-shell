@@ -127,8 +127,13 @@ impl App {
         pty.ended = Some(Ended { ran, marked: true });
         if let Some(text) = mark {
             let text = text.trim_matches(['[', ']']);
-            // The keys first: a narrow statusline cuts the end.
-            self.notice = Some(format!("{CLOSE_KEYS} closes this pane · {text}"));
+            self.notice = Some(if self.tab().focus == id {
+                // The keys first: a narrow statusline cuts the end.
+                format!("{CLOSE_KEYS} closes this pane · {text}")
+            } else {
+                // The keys would close the focused pane, not this one.
+                format!("tasks: {text}; its pane stays open")
+            });
         }
         self.dirty = true;
         if told {
