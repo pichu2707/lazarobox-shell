@@ -54,7 +54,7 @@ use crate::{
 pub(super) const NO_JAIL: &str = "commands need the Linux sandbox (Landlock ABI 3+)";
 /// Says how to go on, so a small model retries after proposing (#439).
 pub(super) const PROPOSE_FIRST: &str = "staged changes are not proposed: propose them first with propose_batch, then call this tool again";
-const IN_REVIEW: &str = "a batch is waiting for the user's review";
+pub(super) const IN_REVIEW: &str = "a batch is waiting for the user's review";
 /// A worker's command before its own batch was applied (W6).
 const NOT_APPLIED: &str = "your changes are not applied: stage them and propose them first with propose_batch; a command runs only after the user applied your batch";
 /// Text the prompt could not show exactly as it will run.

@@ -16,10 +16,10 @@ use std::{
 
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
-    exec::{PROPOSE_FIRST, find},
+    exec::{IN_REVIEW, NO_JAIL, PROPOSE_FIRST, find},
     git::{
-        COULD_NOT, FAILED, NO_GIT, NOT_A_REPO, Opened, TOO_OLD, exec, executable, finish, open,
-        ready, text_of, worker_of,
+        COULD_NOT, FAILED, NO_GIT, NOT_A_REPO, Opened, REPO_REFUSED, TOO_OLD, exec, executable,
+        finish, open, ready, text_of, worker_of,
     },
 };
 use crate::{
@@ -27,6 +27,7 @@ use crate::{
         chat::{approval::ApprovalAsk, remote_ask::RemoteAsk},
         toolchain::{Layout, SYSTEM_RX, Vars, env::scrub, toolchain_spec},
         tools::{
+            ToolError,
             allow::Program,
             git::{
                 Current, base_branch_argv, check_branch, current_branch_argv, default_branch_argv,
@@ -45,6 +46,8 @@ use crate::{
                 },
             },
             hint::{Cond, Fix, Hint, REFUSED},
+            mcp::refusal_text,
+            paths::REFUSED as PATH_REFUSED,
         },
     },
     runtime::tools::{
@@ -171,9 +174,22 @@ pub(super) fn not_ready(why: &str, tool: &str) -> Hint {
         let fix = format!("propose them with propose_batch, then call {tool} again");
         return model(Cond::GitReady, why, fix);
     }
+    // A reason that names `/cd <project folder>` already says what to do.
     let fix = match why {
         NO_GIT | TOO_OLD => "install git 2.32 or newer in a system place, then ask again",
         NOT_A_REPO => "use a folder that is a git repository (/cd), then ask again",
+        REPO_REFUSED => {
+            "use a project folder with an ordinary git repository (not under /tmp, not your home, no .git file that points elsewhere), with /cd, then ask again"
+        }
+        COULD_NOT => "check that git and its sandbox helper can run here, then ask again",
+        NO_JAIL => {
+            "run lazarobox on a system whose kernel has Landlock ABI 3 or newer, then ask again"
+        }
+        IN_REVIEW => "apply or reject the batch under review, then ask again",
+        PATH_REFUSED => "set the chat's folder with /cd <project folder>, then ask again",
+        _ if why == refusal_text(ToolError::UnknownTool) => {
+            "use a chat that offers the git tools, then ask again"
+        }
         _ => "clear that cause, then ask again",
     };
     user(Cond::GitReady, why, fix)
