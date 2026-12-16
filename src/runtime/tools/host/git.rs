@@ -33,6 +33,7 @@ use crate::{
             label,
             mcp::refusal_text,
             paths::REFUSED,
+            registry::Family,
         },
     },
     runtime::tools::{
@@ -278,6 +279,13 @@ async fn staged_diff(opened: &Opened) -> Result<(Vec<String>, Vec<u8>), &'static
     Ok((files, diff.done.capture.bytes()))
 }
 
+/// The identity of the repo, or the text that says how to get one: the tool
+/// that sets it only for a turn that holds it.
+fn repo_identity(opened: &Opened, scope: &TurnScope) -> Result<pure::Identity, &'static str> {
+    let can_set = scope.families.contains(Family::GitWrite);
+    (opened.repo.identity.clone()).map_err(|why| why.for_commit(can_set))
+}
+
 /// The ask of a commit: the message, the signing notice and the whole staged
 /// diff in the review view. Nothing is committed yet.
 async fn plan_commit(
@@ -286,7 +294,7 @@ async fn plan_commit(
     message: &str,
 ) -> Result<ApprovalAsk, &'static str> {
     let opened = open(host, scope).await?;
-    opened.repo.identity.clone().map_err(GitError::reason)?;
+    repo_identity(&opened, scope)?;
     let (files, diff) = staged_diff(&opened).await?;
     let hooks = pure::hooks_notice(&opened.repo.dir, &opened.repo.configured_hooks);
     let hooks_dir = opened.repo.dir.hooks();
@@ -615,7 +623,7 @@ async fn branch_delete(
 /// every check passed. Nothing is rewritten yet.
 async fn plan_reauthor(host: &ToolHost, scope: &TurnScope) -> Result<ApprovalAsk, &'static str> {
     let opened = open(host, scope).await?;
-    let who = opened.repo.identity.clone().map_err(GitError::reason)?;
+    let who = repo_identity(&opened, scope)?;
     let head = reauthor_checks(&opened, &who).await?;
     Ok(ApprovalAsk::Reauthor {
         commit: head.id,
@@ -675,7 +683,7 @@ async fn reauthor(
     };
     let mut opened = open(host, scope).await?;
     opened.ctx.timeout = COMMIT_TIMEOUT;
-    let who = opened.repo.identity.clone().map_err(GitError::reason)?;
+    let who = repo_identity(&opened, scope)?;
     let head = reauthor_checks(&opened, &who).await?;
     if head.id != commit || pure::author_of(&who) != to {
         return Err(HEAD_MOVED);
@@ -740,7 +748,7 @@ async fn commit(
     };
     let mut opened = open(host, scope).await?;
     opened.ctx.timeout = COMMIT_TIMEOUT;
-    let who = opened.repo.identity.clone().map_err(GitError::reason)?;
+    let who = repo_identity(&opened, scope)?;
     // The tree is taken BEFORE the byte-for-byte recheck, so an index change
     // between the two cannot become the "reviewed" tree: the recheck sees it.
     let tree = exec(&opened, pure::write_tree_argv(&opened.repo.dir), false).await?;

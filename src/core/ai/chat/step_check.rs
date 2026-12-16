@@ -452,13 +452,15 @@ fn asked(step: Step, request: &str) -> bool {
 /// The texts a host returns when a commit or a batch failed (pinned by tests
 /// against the real constants). Only these exact starts: a result that does
 /// not clearly say it failed counts as shown.
-const FAILURES: [&str; 6] = [
+const FAILURES: [&str; 8] = [
     "nothing is staged",
     "git failed",
     "could not run git",
     "the project is not a git repository",
     "the index holds a file that looks like a secret",
     "the staged changes changed",
+    "no commit identity",
+    "invalid commit identity",
 ];
 
 /// Whether a pane command is a push: the word `git` (or a path ending in

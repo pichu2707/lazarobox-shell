@@ -219,6 +219,19 @@ fn a_failed_commit_or_batch_is_not_shown() {
             "{text}"
         );
     }
+    // The refusals of a commit with no usable identity, as the host words them.
+    use crate::core::ai::tools::git::GitError;
+    for why in [GitError::Identity, GitError::IdentityUnset] {
+        for can_set in [true, false] {
+            let text = why.for_commit(can_set);
+            let commit = exchange("git_commit", json!({}), text);
+            assert_eq!(
+                check("x", "I committed it.", &[commit]),
+                missing(Step::Commit, Why::Claimed),
+                "{text}"
+            );
+        }
+    }
     let batch = exchange("propose_batch", json!({}), "nothing is staged");
     assert_eq!(
         check("x", "I created fib.py.", &[batch]),
