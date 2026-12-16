@@ -1,0 +1,124 @@
+//! What a pane remembers of the program that ended in it, and the mark that
+//! says so on its screen. The record is on the pane itself, so it does not
+//! depend on the task link, which goes with the task.
+
+use super::*;
+use crate::core::{pane::Pane, tasks::TaskId};
+
+/// A pane whose program is gone and which is still shown.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Ended {
+    /// What ran in it, when that is known.
+    pub ran: Option<Ran>,
+    /// Whether the mark is already on its screen.
+    pub marked: bool,
+}
+
+/// The program that ran in an ended pane.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Ran {
+    /// A task's terminal agent: its exit status when one was reported, and
+    /// whether it was stopped from the board.
+    Agent {
+        program: &'static str,
+        status: Option<u32>,
+        stopped: bool,
+        task: TaskId,
+    },
+    /// An update's `cargo install`; the error code is in the pane's own text.
+    Update { version: String, installed: bool },
+}
+
+/// The keys that close a pane: `Ctrl+Space`, then `w`, then `q`.
+pub(crate) const CLOSE_KEYS: &str = "Ctrl+Space w q";
+
+impl Ran {
+    /// The line the pane shows once it ended, on a row of its own. An update
+    /// pane has its own closing line, written when its job ended.
+    fn mark(&self) -> Option<String> {
+        match self {
+            Self::Agent {
+                program,
+                status,
+                stopped,
+                ..
+            } => Some(match (stopped, status) {
+                (true, _) => format!("[{program} stopped from the board]"),
+                (false, Some(code)) => format!("[{program} finished (exit code {code})]"),
+                (false, None) => format!("[{program} finished]"),
+            }),
+            Self::Update { .. } => None,
+        }
+    }
+}
+
+/// What to feed `pane` so that `text` stands on a row of its own right below
+/// the last text on its screen, whatever the program left on: a colour, a
+/// scroll region, the origin mode, no wrapping, a character set. The cursor
+/// is placed with absolute moves; a full screen scrolls one row for it.
+fn mark_bytes(pane: &Pane, text: &str) -> Vec<u8> {
+    let size = pane.screen_size();
+    let written = |row: u16| {
+        (0..size.cols).any(|col| {
+            pane.cell(row, col)
+                .is_some_and(|cell| !cell.text.is_empty())
+        })
+    };
+    let mut row = (0..size.rows)
+        .rev()
+        .find(|r| written(*r))
+        .map_or(0, |r| r + 1);
+    // Reset what changes where text goes: attributes, the character sets,
+    // insert mode, origin mode, the scroll region (it homes the cursor), wrap.
+    let mut bytes = b"\x1b[0m\x1b(B\x0f\x1b[4l\x1b[?6l\x1b[r\x1b[?7h".to_vec();
+    if row >= size.rows {
+        bytes.extend(format!("\x1b[{};1H\n", size.rows).bytes());
+        row = size.rows.saturating_sub(1);
+    }
+    bytes.extend(format!("\x1b[{};1H\x1b[2K{text}", row + 1).bytes());
+    bytes
+}
+
+impl App {
+    /// `ran` ended in pane `id`, which stays: the mark goes on its screen and
+    /// the pane keeps the record.
+    pub(super) fn end_pane(&mut self, id: PaneId, ran: Option<Ran>) {
+        let mark = ran.as_ref().and_then(Ran::mark);
+        let Some(pty) = self.panes.get_mut(&id).and_then(PaneState::pty_mut) else {
+            return;
+        };
+        if let Some(text) = &mark {
+            let bytes = mark_bytes(&pty.emu, text);
+            pty.emu.feed(&bytes);
+        }
+        pty.ended = Some(Ended { ran, marked: true });
+        if let Some(text) = mark {
+            let text = text.trim_matches(['[', ']']);
+            self.notice = Some(format!("tasks: {text}; {CLOSE_KEYS} closes its pane"));
+        }
+        self.dirty = true;
+    }
+}
+
+impl App {
+    /// A key, a paste or the prefix literal reached the focused pane. When
+    /// its agent has ended nothing is there to take it: say so, and which
+    /// keys close the pane. Returns whether it did.
+    pub(super) fn say_ended(&mut self) -> bool {
+        let Some(Ended {
+            ran: Some(ran @ Ran::Agent { program, .. }),
+            ..
+        }) = self.ended(self.tab().focus).cloned()
+        else {
+            return false;
+        };
+        let how = match ran {
+            Ran::Agent { stopped: true, .. } => "stopped",
+            _ => "finished",
+        };
+        self.notice = Some(format!(
+            "{program} {how}: nothing runs here; {CLOSE_KEYS} closes this pane"
+        ));
+        true
+    }
+}

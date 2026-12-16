@@ -119,6 +119,9 @@ impl App {
             return Vec::new();
         };
         match route_wheel(facts, dir, col, row, mouse.modifiers) {
+            WheelAction::Write(_) if self.panes.get(&id).is_some_and(PaneState::is_ended) => {
+                Vec::new()
+            }
             WheelAction::Write(bytes) => {
                 self.mark_dirty(id);
                 vec![Effect::WritePty(id, bytes)]
