@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **No `/github` hint in the chats of the task board.** A chat launched for a task with `a` no longer suggests `Type /github to let this chat read ...`: its agent may have nothing to do with GitHub, and the line read as if a connection were needed. `/github` typed there works as before, and a chat opened by hand keeps the hint.
+
 ## [1.62.0] - 2026-12-16
 
 ### Added

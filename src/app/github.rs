@@ -296,8 +296,9 @@ impl App {
 
     /// The hint that suggests `/github` for chat `id`, or `None`: it needs
     /// tools on, an engine that offers them, the toggle off, no grant, a
-    /// GitHub `origin` read for the folder the chat is in, and a
-    /// repository not told yet. It is guidance above the composer: not a
+    /// GitHub `origin` read for the folder the chat is in, a repository not
+    /// told yet, and a chat not launched from the task board (its agent may
+    /// have nothing to do with GitHub). It is guidance above the composer: not a
     /// message, never stored, never sent.
     pub(super) fn github_hint(&self, id: PaneId) -> Option<String> {
         let state = self.panes.get(&id)?;
@@ -310,6 +311,7 @@ impl App {
             && !chat.github_granted()
             && offers
             && !self.loadout_leaves_out(id, Family::Github)
+            && self.task_of(id).is_none()
             && !self.github_hinted.contains(&(id, repo.clone())))
         .then(|| github_hint(repo, usize::from(state.size.cols)))
     }
