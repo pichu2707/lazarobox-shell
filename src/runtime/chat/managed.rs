@@ -18,8 +18,12 @@
 //! - The program is `llama-server`, looked up in the login `PATH` lazarobox
 //!   gives its tools (absolute entries only, never the current folder) and run
 //!   by that absolute path with that `PATH`, one argv element per argument:
-//!   `--host 127.0.0.1 --port <port> -m <model>`, then the extra `args` of
-//!   the config. No shell parses the model path or the arguments.
+//!   `--host 127.0.0.1 --port <port> -m <model>`, then `--fit-ctx 16384` when
+//!   the `args` and the environment size no window (`-c`, `--fit-ctx`,
+//!   `--fit`) and this llama-server lists the flag in `--help`, then the extra
+//!   `args` of the config. Without it, `--fit` may shrink an unset window
+//!   (4096 on one server), which a tool turn overflows. No shell parses the model path or the
+//!   arguments.
 //! - One server per model, each on its own port: the configured port and the
 //!   seven after it are looked at in order. A ready llama-server there that
 //!   serves the same model file (its `/props` `model_path`), behind a socket
@@ -63,10 +67,16 @@ use std::{
 use futures::future::BoxFuture;
 use tokio::{process::Command, sync::Mutex, time::sleep};
 
-use crate::runtime::{
-    ai_detect::{find_on_path, http_get, stderr_note},
-    proc::GroupKill,
+use crate::{
+    core::ai::window::{MANAGED_MIN_WINDOW, sets_window},
+    runtime::{
+        ai_detect::{VERSION_TIMEOUT, find_on_path, http_get, run_capped, stderr_note},
+        proc::GroupKill,
+    },
 };
+
+/// Most bytes of `llama-server --help` read (it prints about 60 KB).
+const HELP_CAP: usize = 512 * 1024;
 
 /// How long a start waits for the model to load and the server to answer.
 const START_WAIT: Duration = Duration::from_secs(90);
@@ -382,7 +392,8 @@ impl Managed {
         };
         self.port.store(port, Ordering::SeqCst);
         // Held here until it answers: a cancelled turn drops it, which kills it.
-        let mut process = self.spawn(port)?;
+        let fit = self.asks_for_window().await;
+        let mut process = self.spawn(port, fit)?;
         let deadline = Instant::now() + self.wait;
         loop {
             sleep(START_POLL).await;
@@ -417,7 +428,39 @@ impl Managed {
         (0..PORTS).filter_map(move |step| base.checked_add(step))
     }
 
-    fn spawn(&self, port: u16) -> Result<Process, String> {
+    /// Whether to add `--fit-ctx`: the user sized no window and this
+    /// llama-server lists the flag in its `--help`, so an older one never
+    /// refuses to start over it. Any doubt is `false`: today's command line.
+    async fn asks_for_window(&self) -> bool {
+        let env = |name: &str| std::env::var_os(name).is_some();
+        if sets_window(&self.args, env) {
+            return false;
+        }
+        let Some(program) = (self.program.to_str()).and_then(|name| find_on_path(name, &self.path))
+        else {
+            return false;
+        };
+        let help = run_capped(
+            || {
+                let mut command = Command::new(&program);
+                command
+                    .arg("--help")
+                    .env("PATH", &self.path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .process_group(0);
+                command
+            },
+            VERSION_TIMEOUT,
+            HELP_CAP,
+        )
+        .await;
+        help.is_some_and(|text| String::from_utf8_lossy(&text).contains("--fit-ctx"))
+    }
+
+    fn spawn(&self, port: u16, fit: bool) -> Result<Process, String> {
         const MISSING: &str = "could not start llama-server: is it on the PATH?";
         let program = self
             .program
@@ -447,7 +490,11 @@ impl Managed {
             .arg("--port")
             .arg(port.to_string())
             .arg("-m")
-            .arg(&self.model)
+            .arg(&self.model);
+        if fit {
+            command.arg("--fit-ctx").arg(MANAGED_MIN_WINDOW.to_string());
+        }
+        command
             .args(&self.args)
             .stdin(Stdio::null())
             .stdout(stdout)

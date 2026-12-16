@@ -32,6 +32,22 @@ pub fn ollama_context_length(body: &[u8]) -> Option<usize> {
         .then(|| usize::try_from(length).ok())?
 }
 
+/// The window, in tokens, a llama-server lazarobox starts is asked for when
+/// the user sizes none: `--fit` would otherwise shrink an unset window to fit
+/// the GPU, down to 4096, which a tool turn overflows.
+pub const MANAGED_MIN_WINDOW: usize = 16_384;
+
+/// Whether `args` (or the environment, asked through `env`) already size the
+/// window of a llama-server: `-c`/`--ctx-size`, `--fit-ctx` or `--fit`, in
+/// either form, or their `LLAMA_ARG_*` variables. Then lazarobox adds nothing.
+pub fn sets_window(args: &[String], env: impl Fn(&str) -> bool) -> bool {
+    const FLAGS: [&str; 6] = ["-c", "--ctx-size", "-fitc", "--fit-ctx", "-fit", "--fit"];
+    const VARS: [&str; 3] = ["LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_FIT"];
+    args.iter()
+        .any(|arg| FLAGS.contains(&arg.split('=').next().unwrap_or_default()))
+        || VARS.iter().any(|name| env(name))
+}
+
 /// The `num_ctx` to ask Ollama for: the model's `max` window held to the
 /// user's `cap`. `None` when the window is unknown: asking for the cap could
 /// pass what the model was trained for. The budget and the request body both
@@ -44,6 +60,45 @@ pub fn ollama_num_ctx(max: Option<usize>, cap: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::core::ai::http::parse_response;
+
+    fn owned(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn args_that_size_the_window_are_the_users() {
+        for args in [
+            &["-c", "8192"][..],
+            &["--ctx-size", "8192"],
+            &["--ctx-size=8192"],
+            &["-fitc", "8192"],
+            &["--fit-ctx", "8192"],
+            &["--fit-ctx=8192"],
+            &["-fit", "off"],
+            &["--fit", "off"],
+            &["--fit=off"],
+            &["--jinja", "-c", "1"],
+        ] {
+            assert!(sets_window(&owned(args), |_| false), "{args:?}");
+        }
+        for args in [
+            &[][..],
+            &["--jinja"],
+            &["-ngl", "99"],
+            &["--ctx-shift"],
+            &["-cb"],
+        ] {
+            assert!(!sets_window(&owned(args), |_| false), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_environment_variable_that_sizes_the_window_is_the_users() {
+        for name in ["LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_FIT"] {
+            assert!(sets_window(&[], |n| n == name), "{name}");
+        }
+        assert!(!sets_window(&[], |n| n == "LLAMA_ARG_N_GPU_LAYERS"));
+    }
 
     #[test]
     fn the_recorded_props_reply_gives_its_n_ctx() {
