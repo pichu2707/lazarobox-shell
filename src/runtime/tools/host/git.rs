@@ -46,7 +46,7 @@ pub(super) const COULD_NOT: &str = "could not run git";
 const NOT_A_REPO: &str = "the project is not a git repository";
 pub(super) const NO_GIT: &str =
     "git was not found in a place the sandbox can grant (such as /usr/bin)";
-const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
+pub(super) const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
 pub(super) const REPO_REFUSED: &str = "the repository location is not available";
 const TOO_LARGE: &str = "the output is too large to list";
 pub(super) const FAILED: &str = "git failed";

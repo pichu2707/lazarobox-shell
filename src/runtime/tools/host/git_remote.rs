@@ -16,7 +16,7 @@ use std::{
 
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
-    exec::find,
+    exec::{PROPOSE_FIRST, find},
     git::{COULD_NOT, FAILED, Opened, exec, executable, finish, open, ready, text_of, worker_of},
 };
 use crate::{
@@ -41,7 +41,7 @@ use crate::{
                     url::{RemoteUrl, UrlError, check_url},
                 },
             },
-            hint::{Cond, Fix, Hint},
+            hint::{Cond, Fix, Hint, REFUSED},
         },
     },
     runtime::tools::{
@@ -159,21 +159,30 @@ fn user(cond: Cond, why: impl Into<String>, fix: impl Into<String>) -> Hint {
     Hint::new(cond, why, Fix::User(fix.into()))
 }
 
-/// `ready` or `open` refused: today's cause, and what to do about it.
+/// `ready` or `open` refused: today's cause. Only a batch that is staged is
+/// the model's to clear; the rest (a folder, a drive, the sandbox, a tool this
+/// chat lacks) is the user's, and no fix sends the model to call again.
 pub(super) fn not_ready(why: &str, tool: &str) -> Hint {
-    let fix = format!(
-        "clear that cause, or tell the user if it is not yours to clear, then call {tool} again"
-    );
-    model(Cond::GitReady, why, fix)
+    let why = why.trim_start_matches(REFUSED);
+    if why == PROPOSE_FIRST {
+        let fix = format!("propose them with propose_batch, then call {tool} again");
+        return model(Cond::GitReady, why, fix);
+    }
+    let fix = "clear that cause (a /cd folder, a batch under review, the sandbox), then ask again";
+    user(Cond::GitReady, why, fix)
 }
 
 /// Git failed or timed out while it read the repository.
 pub(super) fn readable(why: &str) -> Hint {
-    let why = format!("{why} while reading the repository");
+    if [super::git::NO_GIT, super::git::TOO_OLD].contains(&why) {
+        let fix = "install git 2.32 or newer in a system place, then ask again";
+        return user(Cond::GitReadable, why, fix);
+    }
+    let fix = "run git_status to look; if it fails too, tell the user";
     model(
         Cond::GitReadable,
-        why,
-        "run git_status to look; if it fails too, tell the user",
+        format!("{why} while reading the repository"),
+        fix,
     )
 }
 
@@ -206,7 +215,7 @@ pub(super) fn dirty(why: &str) -> Hint {
 }
 
 pub(super) fn protected(why: String) -> Hint {
-    let fix = "switch to a feature branch, then ask for the push again";
+    let fix = "check out a feature branch and ask for the push again from there";
     user(Cond::BranchNotProtected, why, fix)
 }
 

@@ -983,6 +983,9 @@ async fn branch_changed_during_the_fetch_refused() {
     let out = r.pull(&yes()).await;
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("branch changed"), "{out:?}");
+    assert_hint(&out, "same_as_approved");
+    assert!(out.text.contains("was fetched and kept"), "{out:?}");
+    assert!(fix_of(&out).contains("call git_pull again"), "{out:?}");
     assert_eq!(r.head(), before, "HEAD did not move");
     assert_eq!(
         out_of(&r.w.proj, &["rev-parse", "other"]),
@@ -1113,6 +1116,8 @@ async fn protected_refused_before_ask() {
     assert_hint(&out, "branch_not_protected");
     assert_user_fix(&out);
     assert!(!out.text.contains("force"), "{out:?}");
+    assert!(fix_of(&out).contains("feature branch"), "{out:?}");
+    assert!(fix_of(&out).ends_with("from there"), "{out:?}");
     assert!(asks.asked().is_empty() && !std::fs::exists(&r.log).unwrap_or(false));
     // A branch the repo's own `origin/HEAD` names is protected too.
     r.feature("release");
@@ -1966,10 +1971,8 @@ async fn a_repo_that_is_not_ready_is_a_git_ready_hint() {
         Box::new(|| JailSupport::Unavailable(JailOff::NoBackend));
     for ((out, asks), tool) in all_three(&r).await.iter().zip(["fetch", "pull", "push"]) {
         assert_hint(out, "git_ready");
-        assert!(
-            fix_of(out).contains(&format!("call git_{tool} again")),
-            "{out:?}"
-        );
+        assert_user_fix(out);
+        assert!(!fix_of(out).contains(&format!("git_{tool}")), "{out:?}");
         assert!(out.text.contains("sandbox"), "today's cause stays: {out:?}");
         assert!(asks.asked().is_empty());
     }
@@ -2286,4 +2289,90 @@ fn a_user_fix_may_unset_a_broken_setting() {
             "{text}"
         );
     }
+}
+
+// The same check after the import: a commit made while the fetch runs stops
+// the pull, which says what was kept. HEAD and the tree are as the commit left
+// them.
+#[tokio::test]
+async fn head_moved_during_the_fetch_refused() {
+    let Some(r) = remote() else { return };
+    let c2 = r.advance("second");
+    let proj = r.w.proj.display();
+    std::fs::write(
+        format!("{}.after", r.ssh.display()),
+        format!("git -C '{proj}' commit -q --allow-empty -m moved\n"),
+    )
+    .unwrap();
+    let out = r.pull(&yes()).await;
+    assert_hint(&out, "same_as_approved");
+    assert!(
+        out.text.contains("HEAD moved after the question"),
+        "{out:?}"
+    );
+    assert!(out.text.contains("was fetched and kept"), "{out:?}");
+    assert_eq!(out_of(&r.w.proj, &["log", "-1", "--format=%s"]), "moved");
+    assert_ne!(r.head(), c2, "the fetched commit was not merged");
+    assert_eq!(out_of(&r.w.proj, &["status", "--porcelain"]), "");
+    assert_eq!(r.tip(), c2, "the fetched ref is kept");
+}
+
+// `git_ready` by cause: the model is told to retry only what it can clear.
+#[tokio::test]
+async fn git_ready_names_who_can_fix_each_cause() {
+    use super::git_remote::not_ready;
+    let broad = "path not available: the chat's folder is your home, a folder above it or /, where commands cannot run; ask the user to run /cd <project folder>";
+    for why in [
+        "unknown tool",
+        "commands need the Linux sandbox (Landlock ABI 3+)",
+        broad,
+        "refused: path not available: the chat's folder is on a Windows drive",
+        "a batch is waiting for the user's review",
+    ] {
+        let text = not_ready(why, "git_push").to_string();
+        assert!(text.starts_with("refused: git_ready: "), "{text}");
+        assert!(!text[9..].contains("refused: "), "never doubled: {text}");
+        assert!(text.contains("Fix: only the user can do this: "), "{text}");
+        assert!(!text.contains("call git_push"), "{text}");
+    }
+    let text = not_ready(
+        "staged changes are not proposed: propose them first with propose_batch, then call this tool again",
+        "git_push",
+    )
+    .to_string();
+    assert!(
+        text.ends_with("Fix: propose them with propose_batch, then call git_push again"),
+        "{text}"
+    );
+}
+
+// A staged batch is something the model clears itself.
+#[tokio::test]
+async fn a_staged_batch_is_a_git_ready_hint_for_the_model() {
+    let Some(r) = remote() else { return };
+    let d = turn(&r.w, Locality::Local, yes(), write_set());
+    let staged = d
+        .call(Call::WriteFile {
+            path: "b.txt".into(),
+            content: "x".into(),
+        })
+        .await;
+    assert!(!staged.is_error, "{staged:?}");
+    let out = d.call(Call::GitFetch).await;
+    assert_hint(&out, "git_ready");
+    assert!(fix_of(&out).contains("propose_batch"), "{out:?}");
+    assert!(!fix_of(&out).starts_with("only the user"), "{out:?}");
+}
+
+// No usable git is for the user, not a read for the model.
+#[test]
+fn a_git_that_is_missing_or_too_old_is_for_the_user() {
+    use super::git::{NO_GIT, TOO_OLD};
+    use super::git_remote::readable;
+    for why in [NO_GIT, TOO_OLD] {
+        let text = readable(why).to_string();
+        assert!(text.contains("Fix: only the user can do this: "), "{text}");
+        assert!(!text.contains("git_status"), "{text}");
+    }
+    assert!(readable("git failed").to_string().contains("git_status"));
 }
