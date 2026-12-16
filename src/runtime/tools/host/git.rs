@@ -43,10 +43,10 @@ use crate::{
 };
 
 pub(super) const COULD_NOT: &str = "could not run git";
-const NOT_A_REPO: &str = "the project is not a git repository";
+pub(super) const NOT_A_REPO: &str = "the project is not a git repository";
 pub(super) const NO_GIT: &str =
     "git was not found in a place the sandbox can grant (such as /usr/bin)";
-const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
+pub(super) const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";
 pub(super) const REPO_REFUSED: &str = "the repository location is not available";
 const TOO_LARGE: &str = "the output is too large to list";
 pub(super) const FAILED: &str = "git failed";
@@ -192,7 +192,14 @@ pub(super) async fn plan(
         }
         _ => {}
     }
-    ready(host, scope).await?;
+    if let Err(why) = ready(host, scope).await {
+        return Err(match call {
+            Call::GitFetch | Call::GitPull | Call::GitPush => {
+                super::git_remote::not_ready(&why, call.name()).to_string()
+            }
+            _ => why.into_owned(),
+        });
+    }
     match call {
         Call::GitFetch => super::git_remote::plan_remote(host, scope, RemoteOp::Fetch)
             .await

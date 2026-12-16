@@ -2,6 +2,7 @@
 
 use crate::core::ai::memory::redact::redact;
 use crate::core::ai::sanitize::is_format;
+use crate::core::ai::tools::hint::{Cond, Fix, Hint};
 
 /// The longest URL, in bytes.
 const MAX_URL_BYTES: usize = 512;
@@ -50,6 +51,12 @@ impl UrlError {
             Self::LocalName => "the origin host is a local name (localhost, .local, .internal ...)",
             Self::IpLiteral => "the origin host is an IP address: use a host name",
         }
+    }
+
+    /// The refusal as a hint, for the user: only they can change the URL.
+    pub fn hint(self) -> Hint {
+        let fix = "set origin to a plain https or ssh URL with a public host name and no user name or token in it";
+        Hint::new(Cond::OriginUrlAllowed, self.reason(), Fix::User(fix.into()))
     }
 }
 
