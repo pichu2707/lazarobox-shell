@@ -31,7 +31,7 @@ A hint MUST be a pure value of core data (no I/O) that renders to one text. The 
 #### Scenario: Same text for model and user [auto] [S1]
 - GIVEN a tool call that ends with a hint
 - WHEN the result is built for the model and the tool row is built for the user
-- THEN the row is the first line of the same text, clipped as other rows are, and no other text is made for either
+- THEN the row is the first line of the same text, whole (see "A hint is readable whole"), and no other text is made for either
 
 ### Requirement: `refused` promises that the purpose of the tool did not happen [S1]
 A result that starts with `refused: ` MUST mean that what the tool is for did not happen, and that calling the tool again after the fix is safe. For `git_pull` that means HEAD and the working tree are as before; for `git_fetch`, `origin/<branch>` is as before; for `git_push`, the remote branch is as before. The text MUST say so when something else did change (for example lazarobox's own copy of the remote, or a fetched ref that was kept). A push that the remote clearly rejected MUST be `refused`. A `refused` result MUST NOT be returned for an action that happened or may have happened. The fix MUST be something that makes the same call work once done; when only the user can do it, the text MUST say so.
@@ -81,6 +81,19 @@ A hint MUST NOT contain URL userinfo or any credential. Values that come from th
 - GIVEN a refusal whose cause is a proxy variable, and one whose cause is the origin URL
 - WHEN each fix is read
 - THEN it may tell the user to unset the proxy or to set a plain https or ssh URL, and it says that only the user can do it
+
+### Requirement: A hint is readable whole on screen [S2]
+The tool row of a result that is a hint (a marker and the name of a condition), and the pane line of a worker that holds one, MUST show the whole hint, its fix included, wrapped to the pane width. The row MUST stay sanitized and bounded (at most 600 characters). The rows of every other result MUST keep their 120 character bound.
+
+#### Scenario: A refused remote call shows its fix at 80 and 40 columns [auto] [S2]
+- GIVEN a remote git call refused with a hint longer than 120 characters
+- WHEN the chat draws the tool row, and the pane draws a worker's line, at 80 and at 40 columns
+- THEN every word of the hint, the fix included, is on screen, wrapped at the pane width, and no character is lost at a wrap
+
+#### Scenario: Other rows keep their bound [auto] [S2]
+- GIVEN a result of another tool that starts with `refused: ` but not with a condition name, or a hint with control characters or more than 600 characters
+- WHEN the row is built
+- THEN the first is cut at 120 characters, and the second has no control character and ends at 600 characters
 
 ### Requirement: The user always sees a notice [S1]
 A hint MUST be shown to the user as a visible tool row or notice. A worker's refusal or unconfirmed result MUST also stay a line in the pane. No condition MUST fail or be ignored silently.
