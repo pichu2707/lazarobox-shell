@@ -553,7 +553,7 @@ fn missing_parent(env: &ToolEnv, path: &str, real: &Path) -> Option<String> {
     let shown = Path::new(path).parent()?.to_str()?.trim_end_matches('/');
     (!shown.is_empty()).then(|| {
         format!(
-            "{REFUSED}: the folder {shown}/ does not exist {}",
+            "{REFUSED}: the folder {shown}/ does not exist; create it first with create_dir {}",
             relative_hint(env)
         )
     })

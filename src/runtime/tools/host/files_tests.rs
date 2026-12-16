@@ -149,7 +149,7 @@ const HINTED: &str = "path not available (paths are relative to the chat's folde
 #[cfg(target_os = "linux")]
 fn missing(folder: &str) -> String {
     format!(
-        "path not available: the folder {folder}/ does not exist (paths are relative to the chat's folder ~/proj)"
+        "path not available: the folder {folder}/ does not exist; create it first with create_dir (paths are relative to the chat's folder ~/proj)"
     )
 }
 
