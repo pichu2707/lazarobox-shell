@@ -16,11 +16,13 @@ use super::{
 };
 use crate::core::ai::{
     chat::remote_ask::RemoteAsk,
+    jail::{JailOff, JailSupport},
     tools::git::remote::{
         RemoteOp,
         resolve::{Ip, Resolver},
     },
     tools::registry::{Family, FamilySet},
+    tools::{git::remote::url::UrlError, hint::Hint},
 };
 
 /// A fake ssh: it logs its argv, answers `-G` and `-V`, and otherwise runs the
@@ -223,6 +225,29 @@ fn yes() -> Arc<Asks> {
     Asks::new(Decision::Sent)
 }
 
+/// The refusal is a hint of `cond`: marker, condition, a reason and a fix, all
+/// on its first line (tool-conditions, "A hint renders with its parts").
+fn assert_hint(out: &Outcome, cond: &str) {
+    assert!(out.is_error, "{out:?}");
+    let first = out.text.lines().next().unwrap_or_default();
+    assert!(first.starts_with(&format!("refused: {cond}: ")), "{out:?}");
+    assert!(first.contains(". Fix: "), "{out:?}");
+}
+
+/// The fix on the first line of a hint.
+fn fix_of(out: &Outcome) -> &str {
+    let first = out.text.lines().next().unwrap_or_default();
+    first.split_once(". Fix: ").map_or("", |(_, fix)| fix)
+}
+
+/// The fix is for the user and says so.
+fn assert_user_fix(out: &Outcome) {
+    assert!(
+        fix_of(out).starts_with("only the user can do this: "),
+        "{out:?}"
+    );
+}
+
 fn asked_remote(asks: &Arc<Asks>) -> Arc<RemoteAsk> {
     match &asks.asked()[..] {
         [ApprovalAsk::GitRemote(ask)] => Arc::clone(ask),
@@ -298,6 +323,8 @@ async fn fetch_only_origin_notice_no_origin() {
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("no remote named origin"), "{out:?}");
     assert!(asks.asked().is_empty(), "refused before the question");
+    assert_hint(&out, "one_origin");
+    assert_user_fix(&out);
 }
 
 // Spec "insteadOf does not redirect": the question shows the URL the network
@@ -506,6 +533,12 @@ async fn a_detached_head_is_refused_before_the_question() {
     let out = r.call(&asks).await;
     assert!(out.is_error && out.text.contains("detached"), "{out:?}");
     assert!(asks.asked().is_empty());
+    assert_hint(&out, "on_branch");
+    assert_user_fix(&out);
+    for out in [r.pull(&asks).await, r.push(&asks).await] {
+        assert_hint(&out, "on_branch");
+    }
+    assert!(asks.asked().is_empty() && !r.reached_the_remote());
 }
 
 // Spec "Planted config and hooks have no effect" (config part): none of the
@@ -637,6 +670,8 @@ async fn dirty_tracked_refused_before_ask() {
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("tracked files have changes"), "{out:?}");
     assert!(asks.asked().is_empty(), "refused before the question");
+    assert_hint(&out, "tree_clean");
+    assert!(fix_of(&out).contains("call git_pull again"), "{out:?}");
     assert!(!r.reached_the_remote());
     assert_eq!(r.tip(), "");
 }
@@ -654,6 +689,7 @@ async fn staged_change_refused_before_ask() {
         out.is_error && out.text.contains("tracked files"),
         "{out:?}"
     );
+    assert_hint(&out, "tree_clean");
     assert!(asks.asked().is_empty() && !r.reached_the_remote());
 }
 
@@ -667,6 +703,7 @@ async fn untracked_refused_before_ask() {
     let out = r.pull(&asks).await;
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("untracked files"), "{out:?}");
+    assert_hint(&out, "tree_clean");
     assert!(asks.asked().is_empty());
     assert!(!r.reached_the_remote());
     assert_eq!(r.tip(), "");
@@ -684,6 +721,10 @@ async fn non_ff_refused_ref_kept_notice() {
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("fast-forward"), "{out:?}");
     assert!(out.text.contains("kept"), "{out:?}");
+    assert_hint(&out, "can_fast_forward");
+    assert_user_fix(&out);
+    assert!(out.text.contains(&remote_tip[..7]), "{out:?}");
+    assert!(out.text.contains("HEAD did not move"), "{out:?}");
     assert_eq!(r.head(), local, "HEAD unchanged");
     assert_eq!(r.tip(), remote_tip, "the fetched ref is kept");
 }
@@ -942,6 +983,9 @@ async fn branch_changed_during_the_fetch_refused() {
     let out = r.pull(&yes()).await;
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("branch changed"), "{out:?}");
+    assert_hint(&out, "same_as_approved");
+    assert!(out.text.contains("was fetched and kept"), "{out:?}");
+    assert!(fix_of(&out).contains("call git_pull again"), "{out:?}");
     assert_eq!(r.head(), before, "HEAD did not move");
     assert_eq!(
         out_of(&r.w.proj, &["rev-parse", "other"]),
@@ -1069,6 +1113,11 @@ async fn protected_refused_before_ask() {
     let asks = yes();
     let out = r.push(&asks).await;
     assert!(out.is_error && out.text.contains("protected"), "{out:?}");
+    assert_hint(&out, "branch_not_protected");
+    assert_user_fix(&out);
+    assert!(!out.text.contains("force"), "{out:?}");
+    assert!(fix_of(&out).contains("feature branch"), "{out:?}");
+    assert!(fix_of(&out).ends_with("from there"), "{out:?}");
     assert!(asks.asked().is_empty() && !std::fs::exists(&r.log).unwrap_or(false));
     // A branch the repo's own `origin/HEAD` names is protected too.
     r.feature("release");
@@ -1107,6 +1156,10 @@ async fn origin_head_target_refused_by_ls_remote_symref() {
     let out = r.push(&asks).await;
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("default branch of the remote"), "{out:?}");
+    assert_hint(&out, "branch_not_protected");
+    assert_user_fix(&out);
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert_eq!(out_of(&r.w.proj, &["config", "remote.origin.url"]), r.url());
     assert_eq!(
         r.remote_ref("refs/heads/feat/dflt"),
         theirs,
@@ -1341,6 +1394,11 @@ async fn a_rewritten_local_origin_ref_cannot_shrink_the_push() {
     );
     assert!(out.text.contains("nothing was sent"), "{out:?}");
     assert!(out.text.contains("git_fetch"), "{out:?}");
+    assert_hint(&out, "only_shown_commits");
+    assert!(
+        !fix_of(&out).starts_with("only the user"),
+        "known branch: {out:?}"
+    );
     assert_eq!(remote_refs(&r), before, "nothing reached the remote");
     let log = std::fs::read_to_string(&r.log).unwrap_or_default();
     assert!(!log.contains("git-receive-pack"), "{log}");
@@ -1371,7 +1429,7 @@ async fn a_merge_that_swaps_a_commit_for_another_is_refused() {
     let out = r.push(&asks).await;
     let ask = asked_remote(&asks);
     assert_eq!(ask.commits.len() + ask.more, 2, "the question: {ask:?}");
-    assert!(out.is_error, "{out:?}");
+    assert_hint(&out, "only_shown_commits");
     assert!(
         out.text.contains("more than the question showed"),
         "{out:?}"
@@ -1404,6 +1462,8 @@ async fn a_push_over_the_outgoing_limit_is_refused_before_the_question() {
         "{out:?}"
     );
     assert!(out.text.contains("split the branch"), "{out:?}");
+    assert_hint(&out, "outgoing_fits");
+    assert_user_fix(&out);
     assert!(asks.asked().is_empty(), "no question: {:?}", asks.asked());
     assert_eq!(r.remote_ref("refs/heads/feat/big"), "");
     assert!(!r.reached_the_remote(), "nothing reached the remote");
@@ -1426,6 +1486,8 @@ async fn a_new_branch_above_a_local_origin_ref_the_remote_lacks_is_refused() {
     );
     assert!(out.text.contains("check out the base branch"), "{out:?}");
     assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert_hint(&out, "only_shown_commits");
+    assert_user_fix(&out);
     assert_eq!(r.remote_ref("refs/heads/feat/nobase"), "");
 }
 
@@ -1755,6 +1817,8 @@ async fn a_non_empty_remote_without_a_default_symref_refuses_the_push() {
     assert!(out.is_error, "{out:?}");
     assert!(out.text.contains("did not say which branch"), "{out:?}");
     assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert_hint(&out, "default_branch_known");
+    assert_user_fix(&out);
     assert_eq!(r.remote_ref("refs/heads/feat/nodefault"), "");
     let log = std::fs::read_to_string(&r.log).unwrap_or_default();
     assert!(!log.contains("git-receive-pack"), "{log}");
@@ -1884,4 +1948,471 @@ async fn a_push_lists_the_remote_once() {
     assert!(!out.is_error, "{out:?}");
     assert_eq!(r.remote_ref("refs/heads/feat/once"), more);
     assert_eq!(upload_packs(&r), 1, "a known branch: one listing, no fetch");
+}
+
+// --- Hints of the repository checks (tool-conditions, PR 2) ---
+
+/// Fetch, pull and push, each with its own ask counter.
+async fn all_three(r: &Remote) -> [(Outcome, Arc<Asks>); 3] {
+    let mut out = Vec::new();
+    for call in [Call::GitFetch, Call::GitPull, Call::GitPush] {
+        let asks = yes();
+        out.push((r.run(call, &asks).await, asks));
+    }
+    out.try_into().unwrap_or_else(|_| unreachable!())
+}
+
+// Spec "Every precondition refusal names a fix": a repo that is not ready is
+// `git_ready` for the three remote tools, and keeps today's text for the others.
+#[tokio::test]
+async fn a_repo_that_is_not_ready_is_a_git_ready_hint() {
+    let Some(mut r) = remote() else { return };
+    Arc::get_mut(&mut r.w.host).unwrap().exec.jail =
+        Box::new(|| JailSupport::Unavailable(JailOff::NoBackend));
+    for ((out, asks), tool) in all_three(&r).await.iter().zip(["fetch", "pull", "push"]) {
+        assert_hint(out, "git_ready");
+        assert_user_fix(out);
+        assert!(!fix_of(out).contains(&format!("git_{tool}")), "{out:?}");
+        assert!(out.text.contains("sandbox"), "today's cause stays: {out:?}");
+        assert!(asks.asked().is_empty());
+    }
+    let status = r.run(Call::GitStatus, &yes()).await;
+    assert!(status.is_error, "{status:?}");
+    assert!(!status.text.starts_with("refused: "), "{status:?}");
+}
+
+// A repository git cannot read is `git_readable`, with a read for the model.
+#[tokio::test]
+async fn a_repo_git_cannot_read_is_a_git_readable_hint() {
+    let Some(r) = remote() else { return };
+    std::fs::write(r.w.proj.join(".git/HEAD"), "ref: refs/heads/a b\n").unwrap();
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "git_readable");
+        assert!(fix_of(&out).contains("git_status"), "{out:?}");
+        assert!(asks.asked().is_empty());
+    }
+    assert!(!r.reached_the_remote());
+}
+
+// `names_plain`: a branch name that is not plain is refused for the user.
+#[tokio::test]
+async fn a_branch_name_that_is_not_plain_is_a_names_plain_hint() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["checkout", "-q", "-b", "feat/\u{f1}"]);
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "names_plain");
+        assert_user_fix(&out);
+        assert!(asks.asked().is_empty());
+    }
+    assert!(!r.reached_the_remote());
+}
+
+// `has_commit`: a push can commit first (model), a pull cannot (user).
+#[tokio::test]
+async fn a_repo_with_no_commit_is_a_has_commit_hint() {
+    let Some(r) = remote() else { return };
+    sh(&r.w.proj, &["checkout", "-q", "--orphan", "fresh"]);
+    sh(&r.w.proj, &["rm", "-rf", "-q", "."]);
+    let [_, (pull, a), (push, b)] = all_three(&r).await;
+    assert_hint(&pull, "has_commit");
+    assert_user_fix(&pull);
+    assert_hint(&push, "has_commit");
+    assert!(fix_of(&push).contains("git_commit"), "{push:?}");
+    assert!(!fix_of(&push).contains("only the user"), "{push:?}");
+    assert!(a.asked().is_empty() && b.asked().is_empty());
+}
+
+// `tree_clean`: more changes than git's output can be read from.
+#[tokio::test]
+async fn too_many_changes_is_a_tree_clean_hint() {
+    let Some(r) = remote() else { return };
+    for n in 0..2500 {
+        std::fs::write(
+            r.w.proj
+                .join(format!("untracked-file-with-a-long-name-{n}")),
+            "x",
+        )
+        .unwrap();
+    }
+    let asks = yes();
+    let out = r.pull(&asks).await;
+    assert_hint(&out, "tree_clean");
+    assert!(out.text.contains("too many changes"), "{out:?}");
+    assert!(asks.asked().is_empty() && !r.reached_the_remote());
+}
+
+// `one_origin`: two URLs for origin.
+#[tokio::test]
+async fn an_origin_with_two_urls_is_a_one_origin_hint() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/origins");
+    sh(
+        &r.w.proj,
+        &[
+            "config",
+            "--add",
+            "remote.origin.url",
+            "ssh://git@two.invalid/x.git",
+        ],
+    );
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "one_origin");
+        assert!(out.text.contains("more than one URL"), "{out:?}");
+        assert_user_fix(&out);
+        assert!(asks.asked().is_empty());
+    }
+    assert!(!r.reached_the_remote());
+}
+
+// `origin_url_allowed`: each cause of the URL policy, for the user, before the
+// question. The text never repeats the URL.
+#[tokio::test]
+async fn a_refused_origin_url_is_an_origin_url_allowed_hint() {
+    let Some(r) = remote() else { return };
+    for url in [
+        "ftp://example.com/o/r.git",
+        "https://example/o/r.git",
+        "https://localhost/o/r.git",
+        "https://203.0.113.5/o/r.git",
+    ] {
+        sh(&r.w.proj, &["remote", "set-url", "origin", url]);
+        let asks = yes();
+        let out = r.call(&asks).await;
+        assert_hint(&out, "origin_url_allowed");
+        assert_user_fix(&out);
+        assert!(fix_of(&out).contains("https or ssh URL"), "{out:?}");
+        assert!(
+            !out.text.contains("example") && !out.text.contains("203.0"),
+            "{out:?}"
+        );
+        assert!(asks.asked().is_empty(), "{url}");
+    }
+}
+
+// Spec "No credential in a hint": a token in the origin URL reaches no refusal.
+#[tokio::test]
+async fn no_credential_is_in_any_hint() {
+    let Some(r) = remote() else { return };
+    let url = "https://user:AAAAAAAA@example.com/o/r.git";
+    r.feature("feat/token");
+    sh(&r.w.proj, &["remote", "set-url", "origin", url]);
+    let mut texts: Vec<String> = Vec::new();
+    for (out, _) in all_three(&r).await {
+        assert_hint(&out, "origin_url_allowed");
+        texts.push(out.text);
+    }
+    sh(&r.w.proj, &["checkout", "-q", "--detach"]);
+    texts.extend(all_three(&r).await.map(|(out, _)| out.text));
+    sh(&r.w.proj, &["checkout", "-q", &r.branch]);
+    std::fs::write(r.w.proj.join("new.txt"), "x\n").unwrap();
+    texts.push(r.pull(&yes()).await.text);
+    texts.push(r.push(&yes()).await.text);
+    texts.extend(every_hint().iter().map(ToString::to_string));
+    for text in texts {
+        assert!(text.starts_with("refused: "), "{text}");
+        assert!(
+            !text.contains("AAAAAAAA") && !text.contains("user:"),
+            "{text}"
+        );
+        assert!(!text.contains("example.com"), "{text}");
+    }
+}
+
+/// Runs git in the repo while the question is open, then says `y`.
+struct Runs(PathBuf, &'static [&'static str]);
+
+impl Approver for Runs {
+    fn ask(&self, _: CallId, _: &ApprovalAsk) -> BoxFuture<'static, Answer> {
+        sh(&self.0, self.1);
+        async { Decision::Sent.into() }.boxed()
+    }
+}
+
+/// One call whose question is answered by `approver`.
+async fn answered_by(r: &Remote, approver: Arc<dyn Approver>, call: Call) -> Outcome {
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, r.w.proj.clone());
+    scope.approver = approver;
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    r.w.host.dispatch(scope).call(call).await
+}
+
+// Spec "The recheck after y still refuses": what changed while the question
+// was open is named, the call is to be made again and no network step runs.
+#[tokio::test]
+async fn the_recheck_after_y_still_refuses() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/recheck");
+    r.advance("second");
+    let proj = r.w.proj.clone();
+    let rewrite = Arc::new(Rewrites(
+        proj.clone(),
+        "ssh://git@other.invalid/o/r.git".into(),
+    ));
+    let checkout = Arc::new(Runs(proj.clone(), &["checkout", "-q", "-b", "elsewhere"]));
+    let commit = Arc::new(Commits(proj));
+    let runs: [(Arc<dyn Approver>, Call, &str, &str); 4] = [
+        (
+            rewrite,
+            Call::GitFetch,
+            "origin or the branch changed",
+            "git_fetch",
+        ),
+        (
+            checkout,
+            Call::GitFetch,
+            "origin or the branch changed",
+            "git_fetch",
+        ),
+        (commit.clone(), Call::GitPull, "HEAD moved", "git_pull"),
+        (commit, Call::GitPush, "HEAD moved", "git_push"),
+    ];
+    for (approver, call, said, tool) in runs {
+        let out = answered_by(&r, approver, call).await;
+        assert_hint(&out, "same_as_approved");
+        assert!(out.text.contains(said), "{out:?}");
+        assert!(
+            fix_of(&out).contains(&format!("call {tool} again")),
+            "{out:?}"
+        );
+        assert!(!r.reached_the_remote(), "{out:?}");
+        // The next run starts from the branch the first one left.
+        sh(&r.w.proj, &["checkout", "-q", "feat/recheck"]);
+    }
+    assert_eq!(r.remote_ref("refs/heads/feat/recheck"), "");
+}
+
+// Spec "A refusal leaves the purpose undone": HEAD and the tree (pull),
+// origin/<b> (fetch) and the remote branch (push) are as before.
+#[tokio::test]
+async fn a_refusal_leaves_the_purpose_undone() {
+    let Some(r) = remote() else { return };
+    let state = |r: &Remote| {
+        let status = out_of(&r.w.proj, &["status", "--porcelain"]);
+        (r.head(), status, r.tip(), remote_refs(r))
+    };
+    // A refused pull: a dirty tree, then a diverged branch (its fetch keeps
+    // origin/<b>, which a pull does not promise to leave alone).
+    r.advance("second");
+    std::fs::write(r.w.proj.join("a.txt"), "changed\n").unwrap();
+    let before = state(&r);
+    assert_hint(&r.pull(&yes()).await, "tree_clean");
+    assert_eq!(state(&r), before);
+    sh(&r.w.proj, &["checkout", "-q", "--", "a.txt"]);
+    r.commit("local");
+    let (head, status, ..) = state(&r);
+    assert_hint(&r.pull(&yes()).await, "can_fast_forward");
+    let after = state(&r);
+    assert_eq!((head, status), (after.0, after.1), "HEAD and the tree");
+    // A refused fetch and a refused push.
+    sh(&r.w.proj, &["checkout", "-q", "--detach"]);
+    let before = state(&r);
+    assert_hint(&r.call(&yes()).await, "on_branch");
+    assert_eq!(state(&r), before);
+    sh(&r.w.proj, &["checkout", "-q", &r.branch]);
+    let before = state(&r);
+    assert_hint(&r.push(&yes()).await, "branch_not_protected");
+    assert_eq!(state(&r), before);
+}
+
+/// Every hint the repository checks can produce, built by the constructors
+/// the host uses (so a text is never written twice).
+fn every_hint() -> Vec<Hint> {
+    use super::git_remote::*;
+    let (pull, push) = (RemoteOp::Pull, RemoteOp::Push);
+    let urls = [
+        UrlError::Refused,
+        UrlError::NoDot,
+        UrlError::LocalName,
+        UrlError::IpLiteral,
+    ];
+    let mut all = vec![
+        not_ready("no jail", "git_push"),
+        readable("git failed"),
+        detached(),
+        not_plain("the branch name is not plain"),
+        one_origin("origin has more than one URL"),
+        no_commit(pull),
+        no_commit(push),
+        dirty("tracked files have changes"),
+        protected("main is a protected branch".into()),
+        too_many(9, 3, ""),
+        moved("HEAD moved after the question", push),
+        no_default(),
+        unshown_commits("feat/x", 2, true),
+        unshown_commits("feat/x", 2, false),
+        diverged("feat/x", "abc1234"),
+    ];
+    all.extend(urls.map(UrlError::hint));
+    all
+}
+
+// Spec "No fix lowers a protection": no fix names force, a pane, a command or
+// a way around a check.
+#[test]
+fn no_fix_lowers_a_protection() {
+    let banned = [
+        "force",
+        "run_in_pane",
+        "run_command",
+        "--no-verify",
+        "disable",
+        "bypass",
+        "skip",
+        "turn off",
+        "weaken",
+        "lower",
+    ];
+    for hint in every_hint() {
+        let text = hint.to_string();
+        let (_, fix) = text.split_once(". Fix: ").expect(&text);
+        assert!(text.starts_with("refused: "), "{text}");
+        for word in banned {
+            assert!(!fix.to_lowercase().contains(word), "{word}: {text}");
+        }
+    }
+}
+
+// Spec "A user fix may unset a broken setting": a URL that is not allowed says
+// to set a plain one, and that only the user can.
+#[test]
+fn a_user_fix_may_unset_a_broken_setting() {
+    for why in [UrlError::Refused, UrlError::IpLiteral] {
+        let text = why.hint().to_string();
+        assert!(
+            text.contains("Fix: only the user can do this: set origin to a plain https or ssh URL"),
+            "{text}"
+        );
+    }
+}
+
+// The same check after the import: a commit made while the fetch runs stops
+// the pull, which says what was kept. HEAD and the tree are as the commit left
+// them.
+#[tokio::test]
+async fn head_moved_during_the_fetch_refused() {
+    let Some(r) = remote() else { return };
+    let c2 = r.advance("second");
+    let proj = r.w.proj.display();
+    std::fs::write(
+        format!("{}.after", r.ssh.display()),
+        format!("git -C '{proj}' commit -q --allow-empty -m moved\n"),
+    )
+    .unwrap();
+    let out = r.pull(&yes()).await;
+    assert_hint(&out, "same_as_approved");
+    assert!(
+        out.text.contains("HEAD moved after the question"),
+        "{out:?}"
+    );
+    assert!(out.text.contains("was fetched and kept"), "{out:?}");
+    assert_eq!(out_of(&r.w.proj, &["log", "-1", "--format=%s"]), "moved");
+    assert_ne!(r.head(), c2, "the fetched commit was not merged");
+    assert_eq!(out_of(&r.w.proj, &["status", "--porcelain"]), "");
+    assert_eq!(r.tip(), c2, "the fetched ref is kept");
+}
+
+// `git_ready` by cause: the model is told to retry only what it can clear.
+#[tokio::test]
+async fn git_ready_names_who_can_fix_each_cause() {
+    use super::git_remote::not_ready;
+    let broad = "path not available: the chat's folder is your home, a folder above it or /, where commands cannot run; ask the user to run /cd <project folder>";
+    for why in [
+        "unknown tool",
+        "commands need the Linux sandbox (Landlock ABI 3+)",
+        broad,
+        "refused: path not available: the chat's folder is on a Windows drive",
+        "a batch is waiting for the user's review",
+    ] {
+        let text = not_ready(why, "git_push").to_string();
+        assert!(text.starts_with("refused: git_ready: "), "{text}");
+        assert!(!text[9..].contains("refused: "), "never doubled: {text}");
+        assert!(text.contains("Fix: only the user can do this: "), "{text}");
+        assert!(!text.contains("call git_push"), "{text}");
+        assert!(text.ends_with("clear that cause, then ask again"), "{text}");
+    }
+    use super::git::{NO_GIT, NOT_A_REPO, TOO_OLD};
+    for (why, said) in [
+        (NO_GIT, "install git 2.32"),
+        (TOO_OLD, "install git 2.32"),
+        (NOT_A_REPO, "use a folder that is a git repository"),
+    ] {
+        let text = not_ready(why, "git_push").to_string();
+        assert!(
+            text.contains(&format!("Fix: only the user can do this: {said}")),
+            "{text}"
+        );
+    }
+    let text = not_ready(
+        "staged changes are not proposed: propose them first with propose_batch, then call this tool again",
+        "git_push",
+    )
+    .to_string();
+    assert!(
+        text.ends_with("Fix: propose them with propose_batch, then call git_push again"),
+        "{text}"
+    );
+}
+
+// A staged batch is something the model clears itself.
+#[tokio::test]
+async fn a_staged_batch_is_a_git_ready_hint_for_the_model() {
+    let Some(r) = remote() else { return };
+    let d = turn(&r.w, Locality::Local, yes(), write_set());
+    let staged = d
+        .call(Call::WriteFile {
+            path: "b.txt".into(),
+            content: "x".into(),
+        })
+        .await;
+    assert!(!staged.is_error, "{staged:?}");
+    let out = d.call(Call::GitFetch).await;
+    assert_hint(&out, "git_ready");
+    assert!(fix_of(&out).contains("propose_batch"), "{out:?}");
+    assert!(!fix_of(&out).starts_with("only the user"), "{out:?}");
+}
+
+// A host with no usable git, and a folder that is not a repository, through the
+// real calls: `open` fails, which is `git_ready` and a fix for the user.
+// (A git that is too old needs an old git: only the unit test below covers it.)
+#[tokio::test]
+async fn no_usable_git_or_no_repository_is_a_git_ready_hint_for_the_user() {
+    let Some(mut r) = remote() else { return };
+    let (home, run) = (r.w.home.clone(), r.w.home.join("run"));
+    let empty = r.w.home.join("no-git-here");
+    std::fs::create_dir_all(&empty).unwrap();
+    Arc::get_mut(&mut r.w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(empty.clone().into()),
+        "HOME" => Some(home.clone().into()),
+        "XDG_RUNTIME_DIR" => Some(run.clone().into()),
+        _ => None,
+    });
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "git_ready");
+        assert_user_fix(&out);
+        assert!(out.text.contains("git was not found"), "{out:?}");
+        assert!(fix_of(&out).contains("install git"), "{out:?}");
+        assert!(asks.asked().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_repository_that_is_gone_is_a_git_ready_hint_for_the_user() {
+    let Some(r) = remote() else { return };
+    std::fs::remove_dir_all(r.w.proj.join(".git")).unwrap();
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "git_ready");
+        assert_user_fix(&out);
+        assert!(out.text.contains("location is not available"), "{out:?}");
+        assert!(
+            fix_of(&out).ends_with("clear that cause, then ask again"),
+            "{out:?}"
+        );
+        assert!(asks.asked().is_empty());
+    }
 }

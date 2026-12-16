@@ -70,7 +70,7 @@ impl Hint { pub fn new(cond: Cond, why: impl Into<String>, fix: Fix) -> Self; }
 
 | Condition | Tools | Why | Fix |
 |---|---|---|---|
-| `git_ready` | all | today's text of `ready` or `open` (no jail, batch staged, not a repo...) | M: clear that cause, or tell the user if it is not yours to clear, then call `<tool>` again |
+| `git_ready` | all | today's text of `ready` or `open` (no jail, batch staged, not a repo...) | M only for a staged batch: propose it with `propose_batch`, then call `<tool>` again. U for every other cause (no jail, a folder or drive, no usable git, not a repo, a tool this chat lacks): install git or clear that cause, then ask again. A leading `refused: ` of the cause is dropped |
 | `git_readable` | all | git failed (or timed out) while reading the repository | M: run git_status to look; if it fails too, tell the user |
 | `on_branch` | all | HEAD is detached, and remote git works on the current branch | U: check out a branch, then ask again |
 | `names_plain` | all | the branch name is not plain, or the origin URL or the branch name cannot be shown whole in a question | U: use a plain, shorter name |
