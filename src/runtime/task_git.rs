@@ -834,7 +834,7 @@ fn registered(git: &Git, repo: &Path, path: &Path, branch: &str) -> bool {
 
 /// The repository `cwd` belongs to: the one git runs in.
 fn repo_of(cwd: &Path) -> Result<PathBuf, String> {
-    let (repo, _) = workspace::memory_root(cwd, None).ok_or("tasks need a git repo")?;
+    let (repo, _) = workspace::memory_root(cwd, None).ok_or(launch::NO_REPO)?;
     // A test build never runs git in the checkout it was built from (or its
     // main one): a temp folder that is not a repo would walk up to it.
     #[cfg(test)]
@@ -879,7 +879,7 @@ fn add(
     git.ask(
         &repo,
         &["rev-parse", "--verify", "-q", "HEAD"],
-        "the repo has no commits yet",
+        launch::NO_COMMITS,
     )?;
     let origin = git.run(
         &repo,
@@ -2541,10 +2541,12 @@ pub(crate) mod tests {
         let repo = dir.path().canonicalize().unwrap().join("app");
         fs::create_dir(&repo).unwrap();
         run(&repo, &["init", "-q", "-b", "main"]);
-        assert!(reason(add(&Git::default(), &repo, "a")).contains("no commits"));
+        let said = reason(add(&Git::default(), &repo, "a"));
+        assert!(said.contains("no commits") && said.contains("make a first commit"), "{said}");
         let plain = tempfile::tempdir_in("/tmp").unwrap();
         let plain = plain.path();
-        assert!(reason(add(&Git::default(), plain, "a")).contains("git repo"));
+        let said = reason(add(&Git::default(), plain, "a"));
+        assert!(said.contains("local git repo") && said.contains("git init"), "{said}");
     }
 
     #[test]

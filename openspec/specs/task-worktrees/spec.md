@@ -49,7 +49,7 @@ A task worktree MUST be created on the first agent launch for the task, or by an
 #### Scenario: Created from a repo with no commits [auto]
 - GIVEN a repo with an unborn base
 - WHEN creation runs
-- THEN a notice says the repo has no commits yet and nothing is created
+- THEN a notice says the repo has no commits yet and to make a first commit, and nothing is created
 
 ### Requirement: Disk warning before creating (S2)
 Before creating a task worktree the board MUST show, in a confirmation, how many task worktrees already exist and their total size on disk (for example `3 task worktrees · 41.2 GB`), and MUST create only after the user confirms with an unmodified `y`. With none, it MUST say `0 task worktrees`. The size MUST include build folders (`target/`) and MUST be computed off the UI thread; while it is being computed the confirmation MUST say `calculating…` and MUST still be answerable. A size that cannot be read (permission, vanished folder) MUST be shown as unknown for that worktree, counted in the number, and never block the confirmation. The board only warns: it MUST NOT refuse creation for size, MUST NOT set a shared build directory and MUST NOT remove anything. Any other key cancels with a notice. A held `y` MUST act once.

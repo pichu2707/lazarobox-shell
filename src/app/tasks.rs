@@ -13,6 +13,7 @@ use crate::core::ai::{
 };
 use crate::core::config_append::shown;
 use crate::core::keys::encode_paste;
+use crate::core::tasks::launch::NO_REPO;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
@@ -50,7 +51,6 @@ const NO_IDS: &str = "tasks: no task ids are left in this repo";
 const KEPT: &str = "tasks: not deleted";
 const SAME_STATE: &str = "tasks: the task is already in that state";
 const MOVE_KEYS: &str = "tasks: 1-4 choose a state, Esc cancels";
-const NO_REPO: &str = "tasks need a git repo";
 const NO_ARGUMENTS: &str = "/tasks takes no arguments";
 const CONFLICT: &str = "tasks: the file changed on disk; showing it again";
 const CONFLICT_CLOSED: &str = "tasks: the file changed on disk; open /tasks to see it";

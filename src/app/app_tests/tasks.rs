@@ -5554,3 +5554,26 @@ fn what_a_read_says_is_joined_not_replaced() {
     );
     assert!(notice.contains(" \u{b7} "), "{notice}");
 }
+
+/// Every word of `text` shows on `screen`: nothing was cut.
+fn shows_whole(screen: &str, text: &str) {
+    let words: std::collections::HashSet<&str> = screen.split_whitespace().collect();
+    for word in text.split_whitespace() {
+        assert!(words.contains(word), "`{word}` cut off:\n{screen}");
+    }
+}
+
+#[test]
+fn no_repo_says_a_local_repo_is_enough_and_how_to_get_one() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
+    let text = a.notice().unwrap().to_owned();
+    assert!(text.contains("local git repo"), "{text}");
+    assert!(text.contains("git init") && text.contains("ask the chat"), "{text}");
+    // The status row holds 60 cells of it at 80 columns: it shows whole. At
+    // 40 it keeps the start, which names the need.
+    shows_whole(&super::orchestra_toggle::screen_at(&a, 80, 25), &text);
+    let narrow = super::orchestra_toggle::screen_at(&a, 40, 25);
+    assert!(narrow.lines().last().unwrap().contains("tasks need"), "{narrow}");
+}
