@@ -143,7 +143,7 @@ The merge check MUST run only when the board opens and when the refresh key is p
 #### Scenario: Unmerged commits without a pull request [auto]
 - GIVEN a branch past its start commit, not an ancestor of the base, with no pull request and the check read from the local refs
 - WHEN the board shows the task after the check
-- THEN under its row the board says to run `git -C <project> merge <branch>` (both quoted for the shell, never cut) in a shell pane, then `R`, close its panes and `c`; nothing is shown when the repository has any remote, the main checkout is not on the base, the task started off the base or is stacked, a check read nothing, or the command fits no row
+- THEN under its row the board says to run `git -C <project> merge <branch>` (both quoted for the shell, never cut) in a shell pane, then `R`, close its panes and `c`; nothing is shown when the repository has any remote, the main checkout is not on the base, the task started off the base or is stacked, a check read nothing, or a word of the command fits no row, where the help gives the same steps in words (the home folder is a `~` outside the quotes, and the command breaks with a trailing `\` only between words)
 
 #### Scenario: Manual done is kept [auto]
 - GIVEN a task moved to `done` by hand and an open PR on its branch

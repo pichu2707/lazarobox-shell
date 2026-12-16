@@ -596,6 +596,17 @@ fn a_program_killed_by_a_signal_says_so() {
 }
 
 #[test]
+fn typing_in_a_pane_whose_program_was_killed_says_killed() {
+    let (mut a, pane) = agent();
+    a.update(AppEvent::Pty(pane, PtyEvent::Signal("Terminated".into())));
+    end(&mut a, pane, Some(1));
+    a.update(key('x'));
+    let said = a.notice().unwrap_or_default();
+    assert!(said.contains("claude was killed"), "{said}");
+    assert!(!said.contains("finished"), "{said}");
+}
+
+#[test]
 fn a_paste_in_an_ended_pane_redraws_the_notice() {
     let (mut a, pane) = agent();
     end(&mut a, pane, Some(0));

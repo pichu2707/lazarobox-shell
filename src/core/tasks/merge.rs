@@ -157,34 +157,71 @@ pub fn finish_branch(task: &Task, found: &Found) -> Option<(String, String)> {
         .then(|| (branch.to_owned(), project.clone()))
 }
 
-/// The help rows of such a task, at most `width` columns wide. The command
-/// names the folder (`git -C`), so it cannot be run from the task's own
-/// worktree and answer "up to date". It is never cut: a command that fits no
-/// row gives no help at all.
-pub fn finish_lines(branch: &str, project: &str, width: usize) -> Vec<String> {
+/// `path` as one shell word, with the home folder as a `~` outside the quotes
+/// so that the shell expands it: `~/Documents/site`, `~/'my site'`.
+pub fn shell_project(path: &str, home: Option<&str>) -> String {
     let quote = crate::core::ai::shell_quote;
-    let (first, second) = (
-        format!("git -C {}", quote(project)),
-        format!("merge {}", quote(branch)),
-    );
-    let one = format!("  {first} {second}");
-    let rows = if text_width(&one) <= width {
-        vec![one]
-    } else if text_width(&first) + 4 <= width && text_width(&second) + 2 <= width {
-        vec![format!("  {first} \\"), format!("  {second}")]
-    } else {
-        return Vec::new();
-    };
+    let home = home
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| !h.is_empty());
+    match home {
+        Some(h) if path == h => "~".to_owned(),
+        Some(h) => match path.strip_prefix(h).and_then(|r| r.strip_prefix('/')) {
+            Some(rest) if !rest.is_empty() => format!("~/{}", quote(rest)),
+            _ => quote(path),
+        },
+        None => quote(path),
+    }
+}
+
+/// The help rows of such a task, at most `width` columns wide. `project` is
+/// the shell word of the main checkout ([`shell_project`]). The command names
+/// the folder (`git -C`), so it cannot be run from the task's own worktree
+/// and answer "up to date". It breaks, with a trailing ` \`, only between
+/// words (after `git -C`, the path and `merge`), never inside one. When a
+/// word fits no row it gives the steps in words, wrapped, not a cut command.
+pub fn finish_lines(branch: &str, project: &str, width: usize) -> Vec<String> {
+    let room = width.saturating_sub(2).max(1);
     let indented = |text: &str| -> Vec<String> {
-        (wrap_words(text, width - 2).into_iter())
+        (wrap_words(text, room).into_iter())
             .map(|row| format!("  {row}"))
             .collect()
     };
-    let mut lines = indented("not merged. In a shell pane, run:");
-    lines.extend(rows);
-    lines.extend(indented(
-        "then R (marks it done), close its panes, then c (removes the worktree)",
-    ));
+    let tail = "then R (marks it done), close its panes, then c (removes the worktree)";
+    let branch = crate::core::ai::shell_quote(branch);
+    let pieces = ["git -C", project, "merge", branch.as_str()];
+    let mut rows: Vec<String> = Vec::new();
+    let mut fits = true;
+    for (n, piece) in pieces.iter().enumerate() {
+        // Every row but the last ends in ` \`.
+        let need = |row: &str, last: bool| 2 + text_width(row) + if last { 0 } else { 2 };
+        let last = n == pieces.len() - 1;
+        match rows.last_mut() {
+            Some(row) if need(&format!("{row} {piece}"), last) <= width => {
+                row.push(' ');
+                row.push_str(piece);
+            }
+            _ => {
+                fits &= need(piece, last) <= width;
+                rows.push((*piece).to_owned());
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    if fits {
+        lines.extend(indented("not merged. In a shell pane, run:"));
+        let last = rows.len() - 1;
+        lines.extend(rows.iter().enumerate().map(|(n, row)| {
+            let more = if n < last { " \\" } else { "" };
+            format!("  {row}{more}")
+        }));
+        lines.extend(indented(tail));
+    } else {
+        let words = format!(
+            "not merged. In a shell in the project's folder, run git merge with this task's branch, {tail}"
+        );
+        lines.extend(indented(&words));
+    }
     lines
 }
 
@@ -607,5 +644,116 @@ mod tests {
             Some("the PR of #7, #9 was merged into another branch, not main")
         );
         assert_eq!(elsewhere_line(&[(TaskId(3), Found::Unread)]), None);
+    }
+
+    #[test]
+    fn the_project_is_written_with_the_home_as_a_tilde_outside_the_quotes() {
+        let home = Some("/home/u");
+        for (path, want) in [
+            ("/home/u/Documents/site", "~/Documents/site"),
+            ("/home/u/my site/x", "~/'my site/x'"),
+            ("/home/u", "~"),
+            ("/home/u/it's", "~/'it'\\''s'"),
+            ("/home/u2/x", "/home/u2/x"),
+            ("/srv/a b", "'/srv/a b'"),
+        ] {
+            assert_eq!(shell_project(path, home), want, "{path}");
+        }
+        assert_eq!(shell_project("/home/u/x", None), "/home/u/x");
+    }
+
+    /// The command rows of `lines`: from `  git -C` to the row with no ` \`.
+    fn command_rows(lines: &[String]) -> Option<Vec<String>> {
+        let from = lines.iter().position(|l| l.starts_with("  git -C"))?;
+        let to = from + lines[from..].iter().position(|l| !l.ends_with(" \\"))?;
+        Some(lines[from..=to].to_vec())
+    }
+
+    #[test]
+    fn the_help_never_vanishes_and_never_cuts_a_word() {
+        let long = format!("task/1-{}", "b".repeat(43));
+        let paths = [
+            format!("/home/user/Documents/{}", "p".repeat(60)),
+            "/srv/work/site".to_owned(),
+            "/home/user/my site/it's".to_owned(),
+        ];
+        for path in &paths {
+            let word = shell_project(path, Some("/home/user"));
+            for branch in ["task/1-a", long.as_str()] {
+                for width in [26, 40, 60] {
+                    let lines = finish_lines(branch, &word, width);
+                    assert!(!lines.is_empty(), "{path} {branch} {width}");
+                    assert!(lines.iter().all(|l| text_width(l) <= width), "{lines:?}");
+                    let joined = lines
+                        .join(" ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let words = joined.contains("git merge with this task's branch");
+                    match command_rows(&lines) {
+                        // A command shows every word whole, in order.
+                        Some(rows) => {
+                            let text = rows.join("\n").replace(" \\\n  ", " ");
+                            let want = format!(
+                                "  git -C {word} merge {}",
+                                crate::core::ai::shell_quote(branch)
+                            );
+                            assert_eq!(text, want, "{width}");
+                        }
+                        None => assert!(words, "{lines:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_run_in_a_shell_and_merge_the_branch() {
+        use std::process::Command;
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let long = format!("task/1-{}", "b".repeat(43));
+        for (folder, branch, width) in [
+            ("it's a site", "task/1-a", 26),
+            ("plain", long.as_str(), 60),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let home_path = home.path().canonicalize().unwrap();
+            let repo = home_path.join(folder);
+            std::fs::create_dir(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            git(&repo, &["checkout", "-q", "-b", branch]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "work"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            let word = shell_project(repo.to_str().unwrap(), home_path.to_str());
+            let rows = command_rows(&finish_lines(branch, &word, width)).expect("a command");
+            let script = rows.join("\n");
+            let elsewhere = home_path.join("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            let run = Command::new("sh")
+                .args(["-c", &script])
+                .env("HOME", &home_path)
+                .current_dir(&elsewhere)
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{script}\n{run:?}");
+            assert!(
+                git(&repo, &["branch", "--merged", "main"]).contains(branch),
+                "{script}"
+            );
+        }
     }
 }

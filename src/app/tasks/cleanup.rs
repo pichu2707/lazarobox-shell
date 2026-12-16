@@ -32,11 +32,24 @@ impl Board {
             .and_then(|t| t.branch.as_deref())
             .unwrap_or("no branch");
         let seen = self.inspected.as_ref().filter(|(i, _)| *i == id);
-        let state = seen.map_or("checking…".to_owned(), |(_, v)| v.state());
-        format!(
-            "clean #{}? y removes, n cancels · {size} · {branch} · {state}",
-            id.0
-        )
+        let n = id.0;
+        // Only what holds in the state shown: no keys before the look is back,
+        // and no `y removes` for a worktree that cannot be removed.
+        match seen.map(|(_, v)| v) {
+            None => format!("clean #{n}? checking… · {size} · {branch}"),
+            Some(Verdict::Refuse(_)) => {
+                let why = seen.map_or_else(String::new, |(_, v)| v.state());
+                let why = why.strip_prefix("not removable: ").unwrap_or(&why);
+                format!("#{n} cannot be removed: {why} · n closes · {size} · {branch}")
+            }
+            Some(Verdict::Gone) => {
+                format!("clean #{n}? y clears the record, n cancels · {size} · {branch}")
+            }
+            Some(verdict) => format!(
+                "clean #{n}? y removes, n cancels · {size} · {branch} · {}",
+                verdict.state()
+            ),
+        }
     }
 }
 

@@ -3250,6 +3250,11 @@ fn confirm_shows_size_and_state() {
         line.contains("calculating…") && line.contains("checking…") && line.contains("task/1-x"),
         "{line}"
     );
+    // Until the look is back, nothing is promised.
+    assert!(
+        !line.contains("y removes") && !line.contains("cancels"),
+        "{line}"
+    );
     a.update(sizes(
         FIRST_SIZES,
         &[("/w/app-task-1-x", Size::Bytes(14 * GB))],
@@ -3269,7 +3274,12 @@ fn a_refused_look_names_why_in_the_confirmation() {
     let why = vec![Reason::Locked, Reason::Untracked];
     a.update(cleaned(seq, 1, Clearance::Refuse(why), None));
     let line = prompt(&a).unwrap();
-    assert!(line.contains("locked, untracked files"), "{line}");
+    // The reason comes first, and `y removes` is not said: it cannot.
+    assert!(
+        line.starts_with("#1 cannot be removed: locked, untracked files · n closes"),
+        "{line}"
+    );
+    assert!(!line.contains("y removes"), "{line}");
 }
 
 #[test]
@@ -5727,4 +5737,51 @@ fn a_merged_or_unchanged_branch_gets_no_finish_help() {
         }
     };
     assert!(!unmerged_with("task/1-a", 80, same).1.contains("git -C"));
+}
+
+/// The board of a project at `path` (the home is `/home/user`) after a merge
+/// check, drawn on `cols` x `rows`.
+fn board_of_project(path: &str, branch: &str, cols: u16, rows: u16) -> String {
+    let mut store = merge_store();
+    store.tasks[0].branch = Some(branch.to_owned());
+    let mut a = launched(cols, rows).with_env(
+        Some("/bin/zsh"),
+        Some("/home/user".into()),
+        "/home/user".into(),
+    );
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let found = Found::Local {
+        tip: "def".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: false,
+        here: Some(path.to_owned()),
+    };
+    a.update(merged_reply(seq, found));
+    super::orchestra_toggle::screen_at(&a, cols, rows)
+}
+
+#[test]
+fn the_finish_help_never_vanishes_on_a_real_screen() {
+    let long = format!("task/1-{}", "b".repeat(43));
+    let deep = format!("/home/user/Documents/{}", "p".repeat(60));
+    for (cols, rows) in [(80, 24), (120, 30)] {
+        for path in [deep.as_str(), "/srv/work/site", "/home/user/my site/it's"] {
+            for branch in ["task/1-a", long.as_str()] {
+                let shown = board_of_project(path, branch, cols, rows);
+                let said = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(
+                    said.contains("git -C") || said.contains("git merge with this task's branch"),
+                    "{cols} {path} {branch}\n{shown}"
+                );
+                assert!(said.contains("then R"), "{shown}");
+            }
+        }
+    }
+    // The home is a tilde, outside the quotes, so the shell expands it.
+    let shown = board_of_project("/home/user/Documents/site", "task/1-a", 120, 30);
+    assert!(shown.contains("~/Documents/site"), "{shown}");
+    let shown = board_of_project("/home/user/my site", "task/1-a", 120, 30);
+    assert!(shown.contains("~/'my site'"), "{shown}");
 }
