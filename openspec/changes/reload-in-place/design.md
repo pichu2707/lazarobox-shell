@@ -14,7 +14,13 @@ Evidence marks. **V** = checked in the code on `main` at 0d19af29 (1.62.0) (cite
 - Enter on the Updates row runs `cargo install lazarobox-shell --locked --version <v> --root <root>` in a new tab (README.md:499-504; the plan, src/core/update.rs:291-318). Starting it closes the menu as Esc does (src/app.rs:2340-2343).
 - When the pane's job ends with 0, `update_ended` sets `installed` (`update_ended`, src/app.rs:2351-2380): the notice `Updated to X.Y.Z. Restart lazarobox to use it.` (src/core/update.rs:375-378), the row `X.Y.Z installed: restart` (:380-383), the footer `Updated to X.Y.Z · restart lazarobox to use it` (src/core/menu.rs:3531). After that, `r` does nothing (`can_check_update`, src/core/menu.rs:1928-1930) and Enter has no effect (src/core/menu.rs:2750-2756; config-menu spec "Notify, Sound and Updates keys", openspec/specs/config-menu/spec.md:935).
 - `InstallEnv.exe` is the running binary's canonical path, read once at start-up (`InstallEnv`, src/core/update.rs:321-337); after a `cargo install` the same path holds the new binary. `std::env::current_exe()` on Linux would read `/proc/self/exe`, which then ends in ` (deleted)` (P, probe 3), so the reload uses `InstallEnv.exe`. That field is an `Option` (:325): with `None` the reload is refused (D9).
-- A failed update tab stays open with its last line (README.md:505): a pane whose child has ended but which is still shown. `on_pty_exited` (src/app.rs:2385-2407) also keeps a finished update pane, or the pane of a task's agent that ended, when it is the last pane of the app.
+- **An ended pane** is one whose child is gone and which is still shown. `on_pty_exited` (src/app.rs:2385-2407) decides it, and every other pane closes by itself:
+  - a failed update tab always stays (README.md:505), with a last line written into it: `The update did not finish (error N)`, `could not start` or `stopped unexpectedly`, and the command to run by hand (`update_ended`, :2351-2380; src/core/update.rs:385-414). That line is its only mark; `UpdateRun` keeps `Failed`, not the code (:979-1002);
+  - an update that worked stays only when it is the last pane of the app;
+  - **the pane of a task's agent that ended closes by itself**, unless it is the last pane of the app (:2398-2399). A pane kept that way has no mark: its screen stays as the program left it. The mark is on the board: the tile reads done, failed or cancelled (`term_tile`, src/core/tasks/tiles.rs:257-263; exit code 0 is done, any other or none is failed, src/core/tasks/launch.rs:324-330) over the last rows of its screen, at most 24 by 160, copied when it ended (`end_term`, src/app/tasks/launch.rs:819-847). The tile outlives the pane (:772-776) for the last 8 ended agents of a task (:43), in memory only;
+  - a job (`report_status`) is only an update or an agent (src/app.rs:3641, src/core/tasks/launch.rs:386), so there is no third case.
+
+  Keys in an ended pane: what is typed goes to a PTY with no child and does nothing, with no notice; copy mode and scrolling work. `Ctrl+Space w q` closes it after `Close pane? (y/n)`, or asks to quit when it is the only pane (src/app.rs:3409-3420, :4123-4129).
 
 ### 1.2 Panes and PTYs (V)
 
@@ -161,7 +167,8 @@ The JSON header is built by hand with `serde_json::Value` (the crate has `serde_
     {"id": 1, "kind": "shell", "rows": 49, "cols": 99,
      "fd": 7, "pid": 23001, "start": 8123456, "status_wanted": false,
      "cwd": "/home/u/p", "screen": 0},
-    {"id": 3, "kind": "ended", "rows": 49, "cols": 99, "screen": 1},
+    {"id": 3, "kind": "ended", "ran": "update", "version": "1.62.0", "result": "failed",
+     "marked": false, "cwd": "/home/u", "rows": 49, "cols": 99, "screen": 1},
     {"id": 4, "kind": "chat", "conversation": 812, "folder": "/home/u/p",
      "draft": "and then", "orch": false, "approval": "ask",
      "loadout": null, "task": null},
@@ -173,28 +180,40 @@ The JSON header is built by hand with `serde_json::Value` (the crate has `serde_
 }
 ```
 
-- `kind`: `shell` (a live child, scope 2 adopts it), `job` (a live child whose exit status is reported, `report_status`, src/core/pty/mod.rs:29), `ended` (the child is gone, the pane is kept with its screen, like a failed update tab), `agent` (a task's terminal agent: `program` is one of `TERMINAL_AGENTS`, src/core/tasks/launch.rs:312, and any other name refuses the state), `chat`. A connector tab is a `shell`: its typed line blocks the reload until it is typed (D7). What scope 1 and scope 2 do with an `agent` is Q6.
-- **What each kind becomes in scope 1** (no screen is carried there):
+- `kind`: `shell` (a live child, scope 2 adopts it), `job` (a live child whose exit status is reported, `report_status`, src/core/pty/mod.rs:29), `ended` (the child is gone and the pane is kept, like a failed update tab; its fields are below), `agent` (a task's terminal agent: `program` is one of `TERMINAL_AGENTS`, src/core/tasks/launch.rs:312, and any other name refuses the state), `chat`. A connector tab is a `shell`: its typed line blocks the reload until it is typed (D7). What scope 1 and scope 2 do with an `agent` is Q6.
+- **What each kind becomes in scope 1** (no screen is carried there, only the text of ended panes):
 
   | Kind | In the new process |
   |---|---|
   | `shell`, a connector tab included | a shell in its last folder; a connector's line is not typed again |
   | `agent` | a shell in its worktree, with the line of Q6 |
   | `job` | only an update pane or an agent can be one (src/app.rs:3641, src/core/tasks/launch.rs:386). An agent has its own kind and a running update refuses the reload (D7), so a scope 1 state never holds a `job`, and a reader refuses one that does |
-  | `ended` | a shell in its folder (the home folder for an update pane), with the line `the program of this pane had ended before the restart` |
+  | `ended` | an ended pane in the same place: its last screen as plain text, then the mark; no process is started (Q11) |
   | `chat` with a conversation | reopened (Q7) |
   | `chat` with no conversation | a new chat in its folder, with its draft, ORCH flag, task and limits (D12). Nothing is resumed; with the history on it opens on the list, as any new chat does (src/app/history.rs:45-47), and the draft is under it |
 
-  The `ended` row is recommended, **not approved by the owner yet**: the text that pane kept (the error of a failed update, the last screen of an agent) is lost in scope 1, because screens are only carried from S3 on. The alternative is to refuse the reload until the user closes such panes.
+- **An ended pane (Q11, owner, 2026-12-16).** `on_pty_exited` records it on the pane at the moment it keeps it, so the export does not depend on the task's link, which goes when the task does (src/app/tasks.rs:842). The record, and the entry:
+  - `ran`: `update` with its `version` and `result` (`failed` or `installed`), or an agent's `program` with its exit `status` (absent when none was reported) and its `task`; absent when nothing is known (a pane that ended during a reload, D10);
+  - `marked`: whether the mark is already on its screen, so that a second reload does not add another one;
+  - scope 1, `text`: the rows on its screen as plain text, read and cleaned by the function the board uses (`grid_tail`, src/core/tasks/tail.rs:23-51: no control, bidi or format character), with the pane's own rows and columns as limits, and at most 64 KiB, dropping the oldest rows. Colours and the history above the screen are lost. The reader cleans it again. Scope 2 carries `screen` (D5) instead.
+
+  The new process builds a `Pane` of that size, feeds it the rows and, if `marked` is false, the mark on a row of its own below the last text:
+  - `[claude had finished before the restart (exit code 0)]`, without the parenthesis when the status is not known;
+  - `[the update to 1.62.0 had finished before the restart: it failed]`, or `: it was installed`; the line above it, carried with the text, has the error code;
+  - `[the program of this pane had finished before the restart]` when nothing is known.
+
+  In scope 2 they say `the reload`. No `SpawnPane` is sent for it: the runtime already ignores a write, a resize or a close for a pane with no handle (src/runtime.rs:2074-2084, test at :3690-3699). So it behaves and closes as §1.1 says, only the user closes it, it does not refuse the reload (D7) and the `Restart?` prompt does not name it, because nothing of it stops.
+
+  An ended agent's `task` gives the board its tile back (`Link::Term` with its end, counted from the reload, and the last 24 rows of the text), marked done or failed as before. The tiles of agents whose pane had already closed are not carried.
 
 - `task` (on `agent` and `chat`): the task the pane was launched for, so the board still links them (Q6). `loadout` and `approval` (on `chat`): what restricts the chat (D12).
 - Importing ids needs a `PaneId` constructor and a `PaneIds` one in src/core/layout.rs; both check what they get: no id twice, none at or above `next_pane_id`, every leaf of a tree has its pane and every pane one leaf.
-- Scope 1 omits `fd`, `pid`, `start` and `screen`; scope 2 has them for live panes. `start` is the child's start time (`proc::start_time`), so the new process never adopts a recycled pid.
+- Scope 1 omits `fd`, `pid`, `start` and `screen`; scope 2 has them for live panes, and `screen` for ended ones too. `text` is only in scope 1 and only on an `ended` pane. `start` is the child's start time (`proc::start_time`), so the new process never adopts a recycled pid.
 - `sessions` carries the quit prompt's list (src/runtime.rs:1665) so jobs of panes closed before the reload are still named after it.
 - The host terminal's mode is **not** in the state: it must reach the new process even when the state cannot be read, so it travels as an argument (D11).
 - Paths are JSON strings when they are UTF-8, else an array of bytes (a folder name that is not text still round-trips).
 - Never in the reload state: the environment, tokens, `secrets.toml` values, the MCP session tokens, chat messages (they are in the store), approvals, anything the user granted to a chat (D12).
-- Left out on purpose, and lost: the open board and its launches, the agent overview, alerts, the MCP probe reports, the link list, a pane's `typed`, `line_pending`, `user_dirty` and `after_menu` marks, the worker models chosen for a run. None of them is work; what would be is in D7. A line being typed in the board (a title, a message to an agent) or in the Feedback form is not lost by a reload because it cannot be open when one is asked. Opened by the user, both take every key while they are open (`on_board_key`, src/app/tasks.rs:1150-1174; `handle_key`, src/core/menu.rs:2714-2722), the board is only left by closing it (:698-699), and the key of Q1 is on the menu's own list. The form can also open **without a key**: a chat turn that ends with an accepted issue draft opens it, over the menu's list too (`open_issue_draft`, src/app/tool.rs:407-438, called at src/app.rs:3941 and src/app/chat.rs:899). There the keys protect nothing; what does is that the turn is busy until it ends (D7), so the reload is refused while the draft waits. For a turn that would start and end inside the reload's own steps, the answers of steps 2 and 5 go on only while the menu shows its own list (`holds_a_view` is false); with the form open they cancel with `reload cancelled` and the form stays. Tasks pin both (2.21, 2.34).
+- Left out on purpose, and lost: the open board and its launches, the tiles of ended agents whose pane has closed, the agent overview, alerts, the MCP probe reports, the link list, a pane's `typed`, `line_pending`, `user_dirty` and `after_menu` marks, the worker models chosen for a run. None of them is work; what would be is in D7. A line being typed in the board (a title, a message to an agent) or in the Feedback form is not lost by a reload because it cannot be open when one is asked. Opened by the user, both take every key while they are open (`on_board_key`, src/app/tasks.rs:1150-1174; `handle_key`, src/core/menu.rs:2714-2722), the board is only left by closing it (:698-699), and the key of Q1 is on the menu's own list. The form can also open **without a key**: a chat turn that ends with an accepted issue draft opens it, over the menu's list too (`open_issue_draft`, src/app/tool.rs:407-438, called at src/app.rs:3941 and src/app/chat.rs:899). There the keys protect nothing; what does is that the turn is busy until it ends (D7), so the reload is refused while the draft waits. For a turn that would start and end inside the reload's own steps, the answers of steps 2 and 5 go on only while the menu shows its own list (`holds_a_view` is false); with the form open they cancel with `reload cancelled` and the form stays. Tasks pin both (2.21, 2.34).
 
 **Version rule.** The reader accepts exactly the format versions it lists (version 1 at first). A later reader may add versions it can read; it never guesses at one it does not know. The writer's binary version is recorded for the messages, not for the decision: the decision is made before `exec` by asking the new binary (D9).
 
@@ -237,7 +256,7 @@ The alternative, a replay of a bounded raw output log, is compared in Open quest
 3. it waits up to 500 ms for every writer queue to be empty (a byte counter next to the channel, src/core/pty/portable.rs:265-276); a pane that does not read its input refuses the reload: `pane <n> is not reading its input`, and the readers restart;
 4. from now on, what a child writes stays in the kernel's PTY buffer; the new process reads it.
 
-The waiter thread is left blocked in `wait()`; it vanishes at `exec`. If it already reaped the child (the `reaped` channel, :92, :279-283), the pane is written as `ended`.
+The waiter thread is left blocked in `wait()`; it vanishes at `exec`. If it already reaped the child (the `reaped` channel, :92, :279-283), the pane is written as `ended`, with what it ran when that is known.
 
 **Adopt (new process).** An `AdoptedHandle` implements `PtyHandle` (src/core/pty/mod.rs:101-140) over the raw master: the same `poll` reader and writer threads (started only after the point of no return, D10), `resize` by `TIOCSWINSZ`, `shell_in_foreground` and `probe` by `tcgetpgrp` as today (src/core/pty/portable.rs:115-136), `echo_off` by `tcgetattr` on the master as today (:122-127; the trait's default would read a password prompt as "echo on"), `kill` with the same SIGHUP / grace / SIGKILL escalation (:138-191), and a waiter that calls `waitpid(pid, 0)`. The children are still children of this process (P, probe 1: `waitpid` on a child forked before `exec` returns its exit status after `exec`). Before adopting, the new process checks `proc::start_time(pid) == start`; `ECHILD` or a different start makes the pane `ended`.
 
@@ -285,7 +304,7 @@ The reload is refused, nothing is changed and the reason is shown, while any of 
 
 **An unsaved menu draft.** Starting an update closes the menu as Esc does and discards its draft by design (`close_menu(Outcome::Reverted)`, src/app.rs:2340-2343). A reload must not do that silently: when the menu has anything to save, which is `!menu.edits(app.config()).is_empty()` (`edits`, src/core/menu.rs:3231-3303: settings, build jobs, task models, AI drafts, the managed server and the project entries; comparing only `original()`, :3332, would miss all but the first two), the reload is refused with `save or discard the menu changes first` and the menu stays open. A menu with no changes needs no closing: it goes with the old process (D1).
 
-Not busy: an ended run whose saves are all answered or given up, an interrupted run offered for resume (it is a stored row; the choice is made after the reload), an idle chat with history (it is reopened from the store, Open question 3), a shell running anything (scope 2 keeps it; scope 1 warns like quit), an open menu with no unsaved changes (it ends with the old process, D1), AI detection in flight (the new process detects again at start, `startup_effects`, src/runtime.rs:206), the links from tasks to panes (they are carried, Q6), a turn of the OpenCode adapter beyond the phase check (it starts one process per turn and keeps nothing between turns).
+Not busy: an ended pane (Q11), an ended run whose saves are all answered or given up, an interrupted run offered for resume (it is a stored row; the choice is made after the reload), an idle chat with history (it is reopened from the store, Open question 3), a shell running anything (scope 2 keeps it; scope 1 warns like quit), an open menu with no unsaved changes (it ends with the old process, D1), AI detection in flight (the new process detects again at start, `startup_effects`, src/runtime.rs:206), the links from tasks to panes (they are carried, Q6), a turn of the OpenCode adapter beyond the phase check (it starts one process per turn and keeps nothing between turns).
 
 ### D8. The watcher during the reload
 
@@ -343,7 +362,7 @@ The old-binary descriptor (Linux only) is `open("/proc/self/exe", O_RDONLY)` wit
 
 ### D12. Security
 
-- The reload state holds screen text and scrollback, which may show tokens or passwords echoed by a program, and chat drafts. It is protected by: no name on Linux; elsewhere a name inside a 0700 folder for microseconds, `O_EXCL|O_NOFOLLOW`, 0600; the descriptor reaches only the new image of the same process; it is closed as soon as it is read; it is never written to the data folder, the store or logs.
+- The reload state holds screen text (scope 2: every PTY pane, with its scrollback; scope 1: only the last screen of ended panes), which may show tokens or passwords echoed by a program, and chat drafts. It is protected by: no name on Linux; elsewhere a name inside a 0700 folder for microseconds, `O_EXCL|O_NOFOLLOW`, 0600; the descriptor reaches only the new image of the same process; it is closed as soon as it is read; it is never written to the data folder, the store or logs.
 - The fallback descriptor of the old binary is read-only.
 - No descriptor reaches a pane child: portable-pty still closes everything above 2 in the child (§1.2); `AdoptedHandle` is never used to spawn.
 - The new binary must pass D9's trust rule before it is run with the panes' descriptors.
@@ -359,7 +378,8 @@ Unit tests (pure, RED first):
 - reload state encode/decode round trip for every pane kind; refused: wrong magic, unknown format version, other pid, older than 30 s, over the cap, truncated blob, header that is not JSON, non-UTF-8 path round trip;
 - layout export/import: split trees, weights, focus, zoom, `last_shell`, `next_pane_id`; refused: an id twice, an id at or above `next_pane_id`, a leaf with no pane, a pane with no leaf, an agent program that is not in the list;
 - screen snapshot round trip on a `Pane` fed known output: colours (indexed and RGB), bold/italic/underline/inverse, wide and combining characters, wrapped rows, cursor position and visibility, history length and content, a 10 000-row history trimmed to the bound with the marker line, application keypad and cursor, bracketed paste, mouse modes, focus reports, cursor shape, OSC 7 folder; the alternate screen with the primary underneath (nvim-like: prompt, `CSI ? 1049 h`, full-screen draw), with the switch in the middle of a chunk; replies from the restore are discarded;
-- busy check: one test per reason in D7, and an idle chat with history is not busy;
+- ended panes (Q11): each `ran`, with and without a status, comes back with its text and one mark, also after a second reload; nothing is spawned; the text is clean and within its bound;
+- busy check: one test per reason in D7, and neither an idle chat with history nor an ended pane is busy;
 - a reopened chat keeps its loadout and the stricter approval mode, and holds no grant;
 - `__adopt --formats` output; the cli `KNOWN` list;
 - the order of a reload (D1): a turn that starts while the prompt is open refuses the `y`; `n` finds the menu as it was; a store that does not answer refuses; no `End` and no batch discard before the runtime accepts.
@@ -374,7 +394,7 @@ Manual (Linux, Kitty and WSL Windows Terminal): nvim in a pane, htop, `sleep 300
 
 ## 3. Open questions
 
-The owner's answers are the comments of issue #598: 2026-11-10 13:39 (the direction and the goal), 2026-11-10 18:47 (four decisions) and the decision of 2026-12-16 on macOS. Each question says what they settle. On 2026-12-16 the owner also approved the recommendations of Q1, Q3 and Q5 to Q10 as they are written here: each "Recommended" below is a decision.
+The owner's answers are the comments of issue #598: 2026-11-10 13:39 (the direction and the goal), 2026-11-10 18:47 (four decisions) and the decision of 2026-12-16 on macOS. Each question says what they settle. On 2026-12-16 the owner also approved the recommendations of Q1, Q3 and Q5 to Q10 as they are written here: each "Recommended" below is a decision. Q11 was answered the same day, against the recommendation.
 
 ### Q1. The key, and where it appears
 
@@ -472,6 +492,19 @@ Approved (owner, 2026-12-16): **A**. The user sees nothing unless a reload fails
 - **C. Lose them, as quitting and resuming by hand does today.** The chat comes back with the tools of the config, which may be more than its task allowed, and nothing tells the user.
 
 Approved (owner, 2026-12-16): **A**. Not a visible change; C would be a silent one.
+
+### Q11. A pane whose program had already ended
+
+- **A. Keep it as an ended pane, marked, until the user closes it** (D3).
+- **B. A shell in its folder, with a line.** This was the recommendation; the text of the pane is lost in scope 1.
+- **C. Refuse the reload until the user closes such panes.**
+
+Answered by the owner (2026-12-16): **A**, in their words: "si, que cuando acaben se mantenga y lo vayamos cerrando nosotros marcándonos que esos agentes han acabado". Both scopes follow it. Its text comes back in scope 1 as plain text: the copy already exists for the board, and there is no live program whose modes would have to be restored, so it needs nothing of S3.
+
+Two limits, for the owner to know:
+
+- **It covers the panes that are still open when the reload is asked.** Outside a reload an agent's pane still closes by itself when its program ends, unless it is the last pane of the app (§1.1). If the owner's words mean every agent that finishes, that is a change of its own ("When a pane's child exits, that pane MUST close", openspec/specs/terminal-session/spec.md:127), not part of this one.
+- **An agent still running at a scope 1 reload leaves a shell** (Q6, unchanged), while one that had finished keeps its pane and its text. The reason is that the shell is there to go on working in the worktree, but the two panes side by side look different, and the one that was cut short is the one that loses its last screen.
 
 ## 4. Residual risks
 

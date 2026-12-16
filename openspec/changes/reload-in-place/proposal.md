@@ -23,7 +23,7 @@ In scope:
 
 1. A reload action on the Updates row once an update was installed in this run (see Open question 1 for whether it is offered at other times).
 2. A **reload state**: before `exec`, the old process writes its state (tabs, layout, focus, zoom, each pane, each chat's conversation) to a private, unnamed 0600 file whose descriptor survives `exec`; the new process reads it, then closes it.
-3. **Scope 1**: the new process rebuilds the tabs and layout and starts a new shell in each pane's last folder; chat panes reopen their stored conversation; a task's terminal agent ends and leaves a shell in its worktree (Open question 6, approved).
+3. **Scope 1**: the new process rebuilds the tabs and layout and starts a new shell in each pane's last folder; chat panes reopen their stored conversation; a task's terminal agent still running ends and leaves a shell in its worktree (Open question 6, approved); a pane whose program had already ended stays, with its text and a mark, until the user closes it (Open question 11, answered).
 4. **Scope 2**: the PTY master descriptors survive `exec`; the new process adopts each pane's live child and rebuilds its screen from a snapshot taken by the old process.
 5. A **busy check** that refuses the reload, with a visible reason, while something would be lost: a chat answering, a pending approval, writes staged or proposed, a live orchestrator run (coordinator or worker turns) or its engram saves still outstanding, a download or install, git work of the task board, and the rest listed in design D7.
 6. **Failure handling**: a refusal changes nothing; `exec` failing keeps the old process, which adopts its own panes again; a new binary that cannot adopt falls back to scope 1 or to the old binary; panes are never lost silently.
@@ -49,11 +49,11 @@ Out of scope:
 
 | Slice | What | Production lines |
 |---|---|---|
-| S1 | Reload state container and layout export/import (pure core), agent panes and a chat's limits included | 280-360 |
+| S1 | Reload state container and layout export/import (pure core), agent panes, ended panes with their text and a chat's limits included | 310-395 |
 | S2a | The way out of the loop, the `run` split, starting again from its own state; no visible change | 180-260 |
 | S2b | `__adopt`, the new-binary probe, the teardown, `exec`, a usable terminal on every failure; no visible change | 240-340 |
 | S2c | Busy check (chats, runs, run store, connectors, task git, project memory, menu draft, history barrier); no visible change | 260-360 |
-| S2d | Chats, agents and ended panes after the restart, a chat's limits; no visible change | 200-290 |
+| S2d | Chats, agents and ended panes after the restart, a chat's limits; no visible change | 225-325 |
 | S2e | Scope 1 on: the key, the prompt, the texts, docs | 180-260 |
 | S3 | Screen snapshot core (pure: encoder, alternate-screen capture, restore) | 250-350 |
 | S4 | PTY freeze and adoption (reader with a stop pipe, adopted handle, `FD_CLOEXEC`) | 280-380 |
@@ -62,13 +62,13 @@ Out of scope:
 | S6 | Fallbacks: per-pane fallback, old-binary fallback on Linux, notices; Enter runs scope 2 on Linux and WSL; docs | 200-300 |
 | S7 | Full reload on macOS: deferred to the end (owner, 2026-12-16) | not estimated |
 
-The numbers are estimates. S2 was one slice of 300-380 lines; with the split of `run`, the larger busy check and the chats' limits it would be 1060-1510, so it is five. The busy check comes before the key: scope 1 runs it too. S1 to S2e ship scope 1 on their own (Open question 5). Each later slice keeps scope 1 working, and scope 2 is turned on only by S6, when its fallbacks exist.
+The numbers are estimates. S2 was one slice of 300-380 lines; with the split of `run`, the larger busy check and the chats' limits it would be 1085-1545, so it is five. S1 is close to 400: if it passes it, the ended panes (tasks 1.3b and 2.27a) get a PR of their own. The busy check comes before the key: scope 1 runs it too. S1 to S2e ship scope 1 on their own (Open question 5). Each later slice keeps scope 1 working, and scope 2 is turned on only by S6, when its fallbacks exist.
 
 ## Risks
 
 - **`exec` is one-way.** Once it succeeds the old program is gone; a new binary that dies before adopting takes the panes with it. Mitigated by probing the new binary before `exec` (D9), by the Linux old-binary fallback (D10) and by catching panics during adoption.
 - **Screen fidelity.** `vt100` 0.16.2 does not expose the scroll region, origin mode, the saved cursor or the inactive grid (design D5). Shells are unaffected in practice (inferred); full-screen programs are asked to redraw.
-- **Secrets.** The reload state holds screen text and scrollback. It never has a name on disk on Linux (memfd), is unlinked at once elsewhere, is 0600, and is closed as soon as it is read (D3).
+- **Secrets.** The reload state holds screen text and scrollback (in scope 1, only the last screen of panes whose program had ended). It never has a name on disk on Linux (memfd), is unlinked at once elsewhere, is 0600, and is closed as soon as it is read (D3).
 - **Residual risks** (design section 4): the old-binary fallback is Linux-only, so on macOS a failed adoption would lose every pane, which is why scope 2 is not offered there yet; a new binary that passes the `--formats` probe but fails to adopt is saved only by that Linux fallback; a SIGHUP mid-reload and a second `CSI ? 1049 h` were not probed; macOS was never probed.
 - **Platforms.** Only Linux (WSL2 included) was probed. On macOS CI builds lazarobox and passes its tests, but nobody has used it by hand there and 1.0 does not support it officially (README.md:130, :218); `exec` with live PTYs was never tried on a Mac.
 - **What restricts a chat must survive.** A chat launched for a task has caps on its tools that live only in memory. Reopening it without them would give it more than the user allowed, so the reload state carries them, while everything the user *granted* is dropped (design D12).
@@ -97,3 +97,7 @@ Approved by the owner on 2026-12-16, as recommended in design.md:
 | Q8 engram `End` | sent, as quitting does | no |
 | Q9 `chat.db` | opened after the adoption succeeded (scope 2) | only if a reload fails |
 | Q10 a chat's limits | carried; what the user granted is not | no |
+
+Answered by the owner on 2026-12-16, against the recommendation (a shell with a line):
+
+- **Q11: a pane whose program had already ended is kept after the reload, marked as finished, and only the user closes it.** Verbatim: "si, que cuando acaben se mantenga y lo vayamos cerrando nosotros marcándonos que esos agentes han acabado". It does not block the reload. Its last screen comes back, as plain text in scope 1. Outside a reload an agent's pane still closes by itself when its program ends, unless it is the last pane of the app; keeping it always would be a separate change.

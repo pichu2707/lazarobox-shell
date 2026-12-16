@@ -132,7 +132,7 @@ In both scopes the reload MUST be refused, with nothing changed, while any chat 
 - THEN it is not refused for the run
 
 ### Requirement: Reload state file [S1]
-The reload state MUST be readable only through a descriptor that survives `exec`: on Linux an anonymous memory file with no name; elsewhere a file created with `O_EXCL|O_NOFOLLOW` and mode 0600 in lazarobox's 0700 private run folder and unlinked before `exec`. It MUST start with the magic `LAZAROBOX-RELOAD-STATE`, a format version and the writer's version, and hold the process id, the creation time, the host terminal's size, the start folder, the tabs (layout tree, weights, focus, zoom, last shell), the next pane id, and each pane: kind (`shell`, `job`, `ended`, `agent`, `chat`), size, folder, and for scope 2 the master descriptor number, child pid and start time and a screen snapshot; for a chat its conversation id, folder, draft, ORCH flag, task, loadout and an approval mode stricter than the config's; for an agent its program, repository, worktree and task; and the pane sessions the quit prompt names. It MUST NOT hold the environment, tokens, secrets, chat messages, approvals or anything the user granted to a chat. The new process MUST refuse a reload state with another magic, a format version it does not list, another process id, ids or a layout that do not match, an agent program it does not know, a loadout it cannot read, a scope it does not implement, older than 30 seconds, larger than 64 MiB, not owned by its user or with group or other permission bits; it MUST NOT write it, and it MUST keep the descriptor open until adoption has fully succeeded, closing it then. The writer MUST set the mode to 0600 with `fchmod` before sealing, because `memfd_create` creates the file with mode 0777.
+The reload state MUST be readable only through a descriptor that survives `exec`: on Linux an anonymous memory file with no name; elsewhere a file created with `O_EXCL|O_NOFOLLOW` and mode 0600 in lazarobox's 0700 private run folder and unlinked before `exec`. It MUST start with the magic `LAZAROBOX-RELOAD-STATE`, a format version and the writer's version, and hold the process id, the creation time, the host terminal's size, the start folder, the tabs (layout tree, weights, focus, zoom, last shell), the next pane id, and each pane: kind (`shell`, `job`, `ended`, `agent`, `chat`), size, folder, and for scope 2 the master descriptor number, child pid and start time and a screen snapshot; for a chat its conversation id, folder, draft, ORCH flag, task, loadout and an approval mode stricter than the config's; for an agent its program, repository, worktree and task; for an ended pane what ran (an update with its version and result, or an agent with its task and its exit status when known), whether its mark is already shown, and in scope 1 the text of its last screen; and the pane sessions the quit prompt names. That text MUST be plain, with no control characters, at most 64 KiB per pane, and scope 1 MUST hold no screen text of any other pane. It MUST NOT hold the environment, tokens, secrets, chat messages, approvals or anything the user granted to a chat. The new process MUST refuse a reload state with another magic, a format version it does not list, another process id, ids or a layout that do not match, an agent program it does not know, a loadout it cannot read, a scope it does not implement, older than 30 seconds, larger than 64 MiB, not owned by its user or with group or other permission bits; it MUST NOT write it, and it MUST keep the descriptor open until adoption has fully succeeded, closing it then. The writer MUST set the mode to 0600 with `fchmod` before sealing, because `memfd_create` creates the file with mode 0777.
 
 #### Scenario: Round trip [auto]
 - GIVEN two tabs, one with a vertical split of a shell and a chat, the other zoomed on an ended pane
@@ -173,7 +173,7 @@ Before `exec`, close-on-exec MUST be cleared only on the master of each live pan
 - THEN they are 0, 1, 2, the master, the reload state and the old-binary descriptor, and nothing else
 
 ### Requirement: Scope 1 restarts keeping the layout [S2d, S2e]
-In scope 1 the old process MUST ask first, as quit does, naming the agents (owner, 2026-12-16, Open question 6) and the jobs still running in the panes (`Restart? still running: sleep 77 (y/n)`), with the menu still open under the prompt; any answer but `y` MUST go back to that menu with nothing changed; on `y`, once the reload is accepted, it MUST save the chats and stop the panes and every child it started as quitting does, without restoring the host terminal, then `exec` the new binary with the reload state. The new process MUST rebuild the same tabs, layout, focus and zoom, start a new shell in each shell pane's last folder (falling back as a new pane does when the folder is gone), reopen each chat pane's conversation in its folder with its draft by the rules of a resume (owner, 2026-12-16, Open question 7), start a shell in an agent pane's worktree with the line `<program> ended with the restart; launch it again from the task board` (owner, 2026-12-16, Open question 6), start a shell with the line `the program of this pane had ended before the restart` in a pane whose program had ended (assumption: recommended in design D3, not approved yet), open a new chat with its draft for a chat that had no conversation yet, never type a connector's line again, and show `restarted with X.Y.Z: the shells started again`. The jobs left running MUST be named in the new process's first notice instead of on stderr.
+In scope 1 the old process MUST ask first, as quit does, naming the agents (owner, 2026-12-16, Open question 6) and the jobs still running in the panes (`Restart? still running: sleep 77 (y/n)`), with the menu still open under the prompt; any answer but `y` MUST go back to that menu with nothing changed; on `y`, once the reload is accepted, it MUST save the chats and stop the panes and every child it started as quitting does, without restoring the host terminal, then `exec` the new binary with the reload state. The new process MUST rebuild the same tabs, layout, focus and zoom, start a new shell in each shell pane's last folder (falling back as a new pane does when the folder is gone), reopen each chat pane's conversation in its folder with its draft by the rules of a resume (owner, 2026-12-16, Open question 7), start a shell in an agent pane's worktree with the line `<program> ended with the restart; launch it again from the task board` (owner, 2026-12-16, Open question 6), keep a pane whose program had already ended as an ended pane (next requirement), open a new chat with its draft for a chat that had no conversation yet, never type a connector's line again, and show `restarted with X.Y.Z: the shells started again`. The jobs left running MUST be named in the new process's first notice instead of on stderr.
 
 #### Scenario: Layout and folders come back [auto]
 - GIVEN two tabs: shells in `/w/a` and `/w/b` split side by side, and a chat on conversation 812
@@ -190,11 +190,6 @@ In scope 1 the old process MUST ask first, as quit does, naming the agents (owne
 - WHEN `n` is pressed
 - THEN the menu is open on `Updates`, and no pane, chat or child was touched
 
-#### Scenario: A pane whose program had ended [auto]
-- GIVEN the tab of a failed update, then a later update installed
-- WHEN scope 1 runs
-- THEN that tab holds a shell with `the program of this pane had ended before the restart`
-
 #### Scenario: A chat with only a draft [auto]
 - GIVEN a chat pane with no message sent and the draft `and then`
 - WHEN scope 1 runs
@@ -209,6 +204,34 @@ In scope 1 the old process MUST ask first, as quit does, naming the agents (owne
 - GIVEN a pane that started `sleep 77 &`
 - WHEN scope 1 is asked
 - THEN the statusline reads `Restart? still running: sleep 77 (y/n)`, and after `y` the new process's notice names `sleep 77`
+
+### Requirement: Ended panes stay, marked, until the user closes them [S1, S2d, S5b]
+A pane that is still open although its program had ended before the reload (a failed update tab; an update or a task's agent that ended in the last pane of the app) MUST come back in its place as an ended pane, in both scopes (owner, 2026-12-16, Open question 11). It MUST show its last screen, in scope 1 as plain text and in scope 2 as the restored screen with its history, and below it, once however many reloads follow, a mark that says what ran and that it had finished before the restart (scope 2: the reload), with an agent's exit code when known or the update's result. No process MUST be started for it. It MUST NOT refuse the reload nor be named by the `Restart?` prompt. Only the user closes it, with the key and the question that close any pane. An ended agent's tile MUST still be on the task board, as done or failed. When a pane closes by itself outside a reload does not change.
+
+#### Scenario: A failed update tab [auto]
+- GIVEN the tab of a failed update to `1.62.0` showing `The update did not finish (error 101)`, then a later update installed
+- WHEN scope 1 runs
+- THEN that tab shows the same text and, below it, `[the update to 1.62.0 had finished before the restart: it failed]`, and no process was started for it
+
+#### Scenario: A finished agent [auto]
+- GIVEN the pane of `claude` for task 17, kept after it exited with code 0
+- WHEN scope 1 runs
+- THEN the pane shows its last screen as text and `[claude had finished before the restart (exit code 0)]`, and the board shows its tile as done
+
+#### Scenario: Only the user closes it [auto]
+- GIVEN an ended pane after a reload, with another tab open
+- WHEN a letter is typed in it, and then `Ctrl+Space w q` and `y` are pressed
+- THEN the letter does nothing, `Close pane? (y/n)` is asked, and the pane closes
+
+#### Scenario: A second reload [auto]
+- GIVEN an ended pane that already shows its mark
+- WHEN it is reloaded again
+- THEN its text is the same and the mark is there once
+
+#### Scenario: An ended pane in scope 2 [auto]
+- GIVEN a failed update tab with more output than its screen holds
+- WHEN scope 2 runs
+- THEN the tab shows the same screen with its history and one mark, and no descriptor was kept for it
 
 ### Requirement: A reload never widens a chat [S2d]
 After a reload of either scope a chat MUST NOT be able to do more than before it (owner, 2026-12-16, Open question 10): the tool caps of the task it was launched for MUST still hold, and `ask` chosen over a configured `run` MUST still be `ask`. Nothing the user granted to the chat MUST survive: write, command and GitHub grants, the drive write permission, auto-apply and `run` chosen over a configured `ask` all end, as in a resume.
