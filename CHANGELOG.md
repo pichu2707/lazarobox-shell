@@ -13,6 +13,7 @@ baseline.
 ### Changed
 
 - **The repository checks of `git_fetch`, `git_pull` and `git_push` refuse with a hint (#1067, second part).** A detached HEAD, a repository that is not ready or cannot be read, a branch name that is not plain, a repository with no commit, a dirty tree for a pull, a protected branch, a missing or repeated `origin`, a URL the policy refuses and too many outgoing commits now return `refused: <condition>: <reason>. Fix: <fix>` on one line, before the question opens. The same holds for what is found after your `y` and before anything is sent: origin, the branch or HEAD changed, the remote's own default branch, commits the question did not show, and a pull that cannot fast-forward (it says `origin/<branch>` was fetched and kept and HEAD did not move). A fix that only you can do says so, and no fix names force, a pane or a command. Order, locks, the question and the check after `y` are unchanged. Network and sign-in failures keep their notices for now.
+- **The notices of the network failures of `git_fetch`, `git_pull` and `git_push` have one table (#1067, second part).** Each failure of the network step (host key, sign-in, a redirect, a refusal of the remote, an unreachable host, a timeout, an export that cannot be verified) is now one condition with a reason and a fix, and its notice reads `<reason>. Fix: <fix>`. A failure before anything is sent says `nothing was sent` once. The notices still carry no marker.
 
 ## [1.62.0] - 2026-12-16
 
