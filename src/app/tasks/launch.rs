@@ -42,6 +42,11 @@ const READ_TOKEN: u64 = 1 << 63;
 /// The ended terminal agents of a task whose links are kept.
 const KEEP_ENDED: usize = 8;
 const NO_ROOM: &str = "tasks: no room to open the agent here";
+const NO_SHELL_ROOM: &str = "tasks: no room for a shell beside the chat; it opened alone";
+
+/// The columns a tab needs for a shell beside its chat: below them the chat
+/// would be left under 50 and the question of a command would be cut.
+const SHELL_MIN_COLS: u16 = 100;
 
 /// A chat opening for a task, with what marking the task needs once its
 /// folder is probed: the board may be closed by then.
@@ -54,6 +59,9 @@ pub(crate) struct Opening {
     kind: &'static str,
     /// The loadout a chat launched with; none for a terminal agent.
     loadout: Option<LoadoutRef>,
+    /// The shell opened beside the chat; it goes with the chat if the folder
+    /// is refused.
+    shell: Option<PaneId>,
 }
 
 /// The task a launch marks `doing`, and what it needs to try again: the mark
@@ -162,6 +170,15 @@ impl App {
 }
 
 impl App {
+    /// The shell lazarobox opened for task `id`, while it is a live pane. An
+    /// ended pane is only kept for its mark, and a shell the user opened is
+    /// theirs: neither is adopted.
+    fn shell_of(&self, id: TaskId) -> Option<PaneId> {
+        let pane = *self.task_shells.get(&id)?;
+        let live = self.panes.get(&pane).is_some_and(|s| !s.is_ended());
+        live.then_some(pane)
+    }
+
     /// The task an agent pane was launched for.
     pub(crate) fn task_of(&self, pane: PaneId) -> Option<TaskId> {
         let linked = |links: &Vec<Link>| links.iter().any(|l| l.pane() == pane);
@@ -286,11 +303,24 @@ impl App {
             .is_some_and(|c| c.loadout().is_none());
         if brief {
             // A brief: no loadout to show it in, and the line may be hidden.
+            // The launch said there was no room for a shell: say it still.
+            let alone = self.notice.as_deref() == Some(NO_SHELL_ROOM);
             let line = match (report.overflow, report.draft, self.list_open(pane)) {
                 (true, ..) => "the task text did not fit the input line; nothing was pasted",
                 (_, true, _) => "the task text was not pasted: the input line has a draft",
+                (..) if alone => "",
                 (_, _, true) => "task text ready; n starts the conversation, then Enter sends it",
                 _ => "the task text is in the input line; Enter sends it",
+            };
+            let line = match (alone, line.is_empty(), self.list_open(pane)) {
+                (false, ..) => line.to_owned(),
+                // What to press first: a narrow bar cuts the end.
+                (true, true, true) => {
+                    "n starts the conversation, then Enter sends the task text; no room for a shell"
+                        .to_owned()
+                }
+                (true, true, false) => "Enter sends the task text; no room for a shell".to_owned(),
+                (true, false, _) => format!("{line}; no room for a shell"),
             };
             self.notice = Some(format!("tasks: #{}: {line}", id.0));
             return Vec::new();
@@ -656,11 +686,13 @@ impl App {
             _ => None,
         };
         let before = self.panes.len();
-        let live = self.running_pane(id);
+        let path = PathBuf::from(path);
+        // A running agent, or else the shell lazarobox opened for it, is where
+        // the new one opens.
+        let live = (self.running_pane(id)).or_else(|| self.shell_of(id));
         if let Some(pane) = live {
             self.show_pane_quietly(pane);
         }
-        let path = PathBuf::from(path);
         let program = at.checked_sub(1).map(|n| TERMINAL_AGENTS[n]);
         let effects = match program {
             None => self.open_chat_in(Some(path.clone()), live.is_none()),
@@ -681,6 +713,22 @@ impl App {
             return effects;
         }
         let pane = self.tab().focus;
+        let mut effects = effects;
+        let room = self.screen.body.width >= SHELL_MIN_COLS;
+        let shell = (program.is_none() && live.is_none()).then(|| {
+            if room {
+                effects.extend(self.split_with(Axis::X, NewPane::Shell));
+            }
+            let shell = self.tab().focus;
+            self.set_focus(pane);
+            (room && shell != pane).then_some(shell)
+        });
+        match shell {
+            Some(Some(shell)) => drop(self.task_shells.insert(id, shell)),
+            // Said first, so that a notice of the launch itself can follow.
+            Some(None) => self.notice = Some(NO_SHELL_ROOM.to_owned()),
+            None => {}
+        }
         if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {
             chat.set_loadout(loadout.clone());
         }
@@ -729,6 +777,7 @@ impl App {
             store,
             kind,
             loadout,
+            shell: shell.flatten(),
         };
         self.task_opening.insert(pane, open);
         let now = self.now();
@@ -808,7 +857,10 @@ impl App {
         if let Some(board) = self.tasks.as_mut() {
             board.launching = None;
         }
-        let effects = self.remove_pane(pane);
+        let mut effects = (open.shell.into_iter())
+            .flat_map(|s| self.remove_pane(s))
+            .collect::<Vec<_>>();
+        effects.extend(self.remove_pane(pane));
         self.notice = Some(line);
         Some(effects)
     }

@@ -1383,6 +1383,8 @@ pub struct App {
     launch_reads: u64,
     /// The agents of each task, in memory only.
     task_links: HashMap<TaskId, Vec<Link>>,
+    /// The shell opened beside the chat of each task.
+    task_shells: HashMap<TaskId, PaneId>,
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The context read each chat waits for: its task, the token of the
@@ -1511,6 +1513,7 @@ impl App {
                 })
             },
             task_links: HashMap::new(),
+            task_shells: HashMap::new(),
             task_opening: HashMap::new(),
             context_asked: HashMap::new(),
             marking: None,
@@ -10074,6 +10077,7 @@ mod app_tests {
     mod star;
     mod task_brief;
     mod task_handoff;
+    mod task_shell;
     mod task_stack;
     mod tasks;
     mod tile_input;

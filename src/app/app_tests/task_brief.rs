@@ -4,14 +4,15 @@
 
 use serde_json::json;
 
-use super::loadout::{board, caps, task_store};
+use super::loadout::{caps, task_store};
 use super::run_pane::chat;
-use super::tasks::{TREE, choose_chat, probed};
+use super::tasks::{TREE, choose_chat, found, probed, reply};
 use super::*;
 use crate::core::{
     ai::{
         chat::folder::Verdict,
         loadout::{Saved, context::ContextReport},
+        memory::local::port::TasksReply,
     },
     tasks::{
         TaskId,
@@ -21,6 +22,16 @@ use crate::core::{
 };
 
 const READY: &str = "tasks: #1: the task text is in the input line; Enter sends it";
+
+/// A board 120 columns wide, where a chat has room for its shell and the
+/// launch says nothing of one.
+fn board(st: crate::core::tasks::store::Store) -> App {
+    let mut a = super::launched(120, 25);
+    press(&mut a, "B");
+    a.update(reply(PaneId::FIRST, TasksReply::Loaded(st)));
+    a.take_dirty();
+    found(a, &["claude"])
+}
 
 fn commands(effects: &[Effect]) -> Vec<TaskGitCmd> {
     let all = effects.iter().filter_map(|e| match e {
