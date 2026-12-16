@@ -1236,7 +1236,7 @@ The dialog MUST be state of the chat pane drawn over its composer, like the pend
 - THEN no control or escape character is drawn
 
 ### Requirement: The GitHub hint
-When the chat is open, tools are on, the GitHub tools are off (no toggle, no grant), the chat folder is in a repository whose `origin` is on `github.com`, and the pane has not shown the hint for that repository yet, the pane MUST show one visible guidance row above the composer that suggests typing `/github` and names the repository. The hint MUST be shown at most once per chat pane for each repository, MUST NOT be shown again after a decline or a grant, and MUST NOT be shown when the toggle is on, a grant exists, tools are off, `origin` is missing or not on GitHub, or the folder is unknown. After a folder change (see chat-folder) to another repository the hint MAY show once for that one. The hint is guidance above the composer, not a line of the transcript: not stored, not sent to any engine, not part of any request, so the model never sees it. It MUST NOT block the render thread or the event loop, MUST NOT use the network and MUST NOT open the dialog. It MUST fit one line at 80 columns, MUST shorten by dropping the repository name before it cuts the word `/github`, and MUST be ASCII only on `TERM=linux`.
+When the chat is open, tools are on, the GitHub tools are off (no toggle, no grant), the chat folder is in a repository whose `origin` is on `github.com`, and the pane has not shown the hint for that repository yet, the pane MUST show one visible guidance row above the composer that suggests typing `/github` and names the repository. The hint MUST be shown at most once per chat pane for each repository, MUST NOT be shown again after a decline or a grant, and MUST NOT be shown when the toggle is on, a grant exists, tools are off, `origin` is missing or not on GitHub, the folder is unknown, or the chat was launched from the task board (there `/github` typed by the user MUST keep working). After a folder change (see chat-folder) to another repository the hint MAY show once for that one. The hint is guidance above the composer, not a line of the transcript: not stored, not sent to any engine, not part of any request, so the model never sees it. It MUST NOT block the render thread or the event loop, MUST NOT use the network and MUST NOT open the dialog. It MUST fit one line at 80 columns, MUST shorten by dropping the repository name before it cuts the word `/github`, and MUST be ASCII only on `TERM=linux`.
 
 #### Scenario: Hint shown [auto, TestBackend + insta]
 - GIVEN a chat in a clone whose `origin` is `github.com/o/r`, tools on, the GitHub tools off
@@ -1257,6 +1257,11 @@ When the chat is open, tools are on, the GitHub tools are off (no toggle, no gra
 - GIVEN each of: the toggle on; a grant; tools off; no `origin`; `origin` on `gitlab.com`; an unknown folder
 - WHEN the pane is shown
 - THEN no hint appears
+
+#### Scenario: No hint in a task chat [auto]
+- GIVEN a chat launched from the task board in a worktree whose `origin` is `github.com/o/r`
+- WHEN the pane is shown
+- THEN no hint appears, and `/github` typed there still reads the origin for the dialog
 
 #### Scenario: Model never sees the hint [auto]
 - GIVEN the hint was shown

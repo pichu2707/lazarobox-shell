@@ -272,3 +272,55 @@ fn a_new_repository_after_cd_may_show_the_hint_once() {
     send(&mut a, "x");
     assert_eq!(guidance(&a), None, "once for o/b as well");
 }
+
+// Spec (No hint in a task chat): an agent launched from the task board is not
+// told about GitHub; `/github` typed there still asks.
+#[test]
+fn a_chat_launched_from_the_task_board_shows_no_hint() {
+    use super::tasks::{
+        TREE, answer, choose_chat, found, launchable_with, own, probed as folder_ok, store,
+        the_save,
+    };
+    use crate::core::ai::{chat::folder::Verdict, memory::local::port::TasksReply};
+
+    let mut tasks = store(&["a", "b"]);
+    tasks.tasks[0].worktree = Some(TREE.to_owned());
+    let mut a = found(launchable_with(tasks), &[])
+        .with_ai(super::chat_live::ollama())
+        .with_tool_engines(&["ollama"]);
+    choose_chat(&mut a);
+    let pane = a.focused();
+    let engines = super::chat_live::detection(&["llama3:8b"]);
+    a.update(AppEvent::EnginesDetected(engines));
+    let saved = the_save(&folder_ok(&mut a, pane, Verdict::Concrete));
+    let seq = own(&a);
+    a.update(answer(
+        seq,
+        pane,
+        TasksReply::Saved {
+            store: saved,
+            gitignore: None,
+        },
+    ));
+    assert!(a.tasks.is_none(), "the board closed on the chat");
+    a.panes.get_mut(&pane).unwrap().size.cols = 100;
+    let folder = chat(&a, pane).origin_cwd().expect("a folder").to_path_buf();
+    a.update(AppEvent::OriginProbed {
+        pane,
+        folder,
+        dialog: false,
+        repo: slug("https://github.com/o/r.git"),
+    });
+    assert!(a.task_of(pane).is_some(), "launched for a task");
+    assert_eq!(a.github_hint(pane), None);
+    let asked = send(&mut a, "/github");
+    assert!(
+        asked
+            .iter()
+            .any(|e| matches!(e, Effect::ProbeOrigin { dialog: true, .. })),
+        "{asked:?}"
+    );
+    // The same chat without its task shows it: only the launch hides it.
+    a.task_links.clear();
+    assert_eq!(a.chat_guidance(pane).as_deref(), Some(HINT));
+}
