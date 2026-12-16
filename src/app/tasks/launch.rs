@@ -171,12 +171,19 @@ impl App {
     }
 
     /// The read of the context a chat launched for `open` asks for: the files
-    /// its loadout names and, when it says so, the task note. `None` for a
-    /// terminal agent (it takes no loadout) and for a loadout with neither.
+    /// its loadout names and, when it says so, the task note. A chat with no
+    /// loadout asks for the task's title and note instead (its brief). `None`
+    /// for a terminal agent and for a loadout with neither.
     fn context_command(&mut self, open: &Opening, pane: PaneId) -> Option<Effect> {
-        let loadout = match open.loadout.as_ref()? {
-            LoadoutRef::Inline(l) => l.clone(),
-            LoadoutRef::Named(name) => self.kit(name)?,
+        let brief = open.loadout.is_none() && open.kind == "chat";
+        let loadout = match open.loadout.as_ref() {
+            Some(LoadoutRef::Inline(l)) => l.clone(),
+            Some(LoadoutRef::Named(name)) => self.kit(name)?,
+            None if brief => Loadout {
+                note: true,
+                ..Loadout::default()
+            },
+            None => return None,
         };
         if loadout.context.is_empty() && !loadout.note {
             return None;
@@ -193,6 +200,7 @@ impl App {
             token,
             root,
             paths: loadout.context,
+            title: task.filter(|_| brief).map(|t| t.title.clone()),
             note: task.filter(|_| loadout.note).map(|t| t.note.clone()),
         }))
     }
@@ -273,6 +281,19 @@ impl App {
                 chat.composer_mut().clear();
                 report.overflow = true;
             }
+        }
+        let brief = (self.panes.get(&pane).and_then(PaneState::chat_state))
+            .is_some_and(|c| c.loadout().is_none());
+        if brief {
+            // A brief: no loadout to show it in, and the line may be hidden.
+            let line = match (report.overflow, report.draft, self.list_open(pane)) {
+                (true, ..) => "the task text did not fit the input line; nothing was pasted",
+                (_, true, _) => "the task text was not pasted: the input line has a draft",
+                (_, _, true) => "task text ready; n starts the conversation, then Enter sends it",
+                _ => "the task text is in the input line; Enter sends it",
+            };
+            self.notice = Some(format!("tasks: #{}: {line}", id.0));
+            return Vec::new();
         }
         self.notice = Some(format!("tasks: #{}: context: {}", id.0, report.summary()));
         if let Some(chat) = self.panes.get_mut(&pane).and_then(PaneState::chat_mut) {

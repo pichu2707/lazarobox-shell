@@ -10072,6 +10072,7 @@ mod app_tests {
     mod agent_kept;
     /// The GitHub star prompt (goal #744).
     mod star;
+    mod task_brief;
     mod task_handoff;
     mod task_stack;
     mod tasks;

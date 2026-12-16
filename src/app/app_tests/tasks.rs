@@ -531,7 +531,7 @@ fn a_stale_failure_stays_visible_but_does_not_block_the_newer_board() {
     assert!(a.notice().is_some_and(|n| n.contains("disk full")));
 }
 
-fn enter() -> AppEvent {
+pub(super) fn enter() -> AppEvent {
     AppEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
 }
 

@@ -113,6 +113,7 @@ pub enum TaskGitCmd {
         token: u64,
         root: String,
         paths: Vec<String>,
+        title: Option<String>,
         note: Option<String>,
     },
 }

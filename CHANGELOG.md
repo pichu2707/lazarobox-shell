@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **A chat launched for a task gets the task's text, ready and not sent.** With no loadout, the empty input line of the chat opened with `a` now holds a delimited block with the task's title and note (masked and defanged like any context block) and a line saying that files git ignores (`.venv`, `node_modules`, `.env`) are not in the worktree. Nothing is sent: you read it and press `Enter`. After the block, outside it, the line `Work on task #1, described above.` is yours to edit or delete, and the cursor sits at its end; the block itself says it only describes the task. A draft is never touched, a block that does not fit is dropped with a notice, and on the conversation list the notice says that `n` starts the conversation. A loadout keeps deciding for itself, and terminal agents get nothing (#1085).
+
 ## [1.62.1] - 2026-12-17
 
 ### Changed
