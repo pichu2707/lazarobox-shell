@@ -1016,7 +1016,13 @@ In a chat pane the provider notice MUST accept with Enter only and dismiss with 
 - THEN Enter acts on the composer as it does without the notice, and the notice is still shown and not accepted
 
 ### Requirement: ORCH toggle key [S1]
-In a chat pane, Ctrl+O MUST toggle the pane's ORCH mode when the global orchestrator gate is on, as a one-shot key (a held key does not toggle again, like the other debounced chat keys). Ctrl+O is not bound in the chat key table today (bound: Enter, Esc, Ctrl+C, Ctrl+Y, Ctrl+B, Ctrl+R, Ctrl+J, Alt+Enter, Ctrl+U, PageUp, PageDown, and on main Ctrl+G, the orphan batch review of coding-tools) and MUST NOT shadow any of them. It MUST be handled before the key can reach a PTY and be shown in the chat footer hint while the gate is on. With the gate off it does nothing.
+In a chat pane, Ctrl+O MUST toggle the pane's ORCH mode when the global orchestrator gate is on, as a one-shot key (a held key does not toggle again, like the other debounced chat keys). Ctrl+O is not bound in the chat key table today (bound: Enter, Esc, Ctrl+C, Ctrl+Y, Ctrl+B, Ctrl+R, Ctrl+J, Alt+Enter, Ctrl+U, PageUp, PageDown, and on main Ctrl+G, the orphan batch review of coding-tools) and MUST NOT shadow any of them. It MUST be handled before the key can reach a PTY and be shown in the chat footer hint while the gate is on: `Ctrl+O: orchestrate this pane` while ORCH is off, and `Ctrl+O: stop orchestrating` while it is on only until the first request has gone through the orchestrator in the app session (the ORCH badge already says the mode; the key keeps working). With the gate off it does nothing.
+
+#### Scenario: The stop hint shows once per session [auto]
+- GIVEN the gate on, the provider notice accepted and ORCH turned on in a chat pane
+- WHEN the pane is idle, then a request goes through the orchestrator and the turn ends
+- THEN the first idle pane showed `Ctrl+O: stop orchestrating` and the later one does not
+- AND turning ORCH off shows `Ctrl+O: orchestrate this pane` again
 
 #### Scenario: Ctrl+O toggles [auto]
 - GIVEN the gate on and a chat pane with ORCH off

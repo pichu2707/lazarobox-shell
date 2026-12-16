@@ -1428,6 +1428,9 @@ pub struct App {
     /// The chat showing the provider notice of the orchestrator, until it is
     /// accepted or dismissed (agent-orchestrator D12).
     orch_notice: Option<PaneId>,
+    /// A request already went through the orchestrator in this session: the
+    /// `Ctrl+O: stop orchestrating` hint is not drawn again.
+    orch_stop_told: bool,
     /// Config writes still unanswered, oldest first, and whose each is: the
     /// runtime answers them in the order they were asked, so each result
     /// goes to the front owner. A result with none waiting is the menu's.
@@ -1579,6 +1582,7 @@ impl App {
             offer_pane: None,
             star: star::StarPrompt::default(),
             orch_notice: None,
+            orch_stop_told: false,
             saves: std::collections::VecDeque::new(),
             no_server: None,
             history: false,
