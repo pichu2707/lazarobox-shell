@@ -192,7 +192,14 @@ pub(super) async fn plan(
         }
         _ => {}
     }
-    ready(host, scope).await?;
+    if let Err(why) = ready(host, scope).await {
+        return Err(match call {
+            Call::GitFetch | Call::GitPull | Call::GitPush => {
+                super::git_remote::not_ready(&why, call.name()).to_string()
+            }
+            _ => why.into_owned(),
+        });
+    }
     match call {
         Call::GitFetch => super::git_remote::plan_remote(host, scope, RemoteOp::Fetch)
             .await

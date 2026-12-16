@@ -8,6 +8,7 @@
 
 use std::{
     collections::HashMap,
+    fmt,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -37,9 +38,10 @@ use crate::{
                     object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_list_argv,
                     outgoing_log_argv, parse_tips, remote_branch_argv, remote_default, remote_tip,
                     resolve::{Resolver, SystemResolver},
-                    url::{RemoteUrl, check_url},
+                    url::{RemoteUrl, UrlError, check_url},
                 },
             },
+            hint::{Cond, Fix, Hint},
         },
     },
     runtime::tools::{
@@ -47,7 +49,7 @@ use crate::{
             self as remote_net, DATA_LIMIT, NetCtx, NetFault, NetSetup, NetStore, STORE_MAX,
             Vetted, guard::passwd_home, store_parent,
         },
-        git::{Output, status_output},
+        git::{Output, Ran, status_output},
         integrity::Change,
         new_nonce,
     },
@@ -57,26 +59,12 @@ use crate::{
 const NET_TIMEOUT: Duration = Duration::from_secs(120);
 const FSIZE: u64 = 1024 * 1024 * 1024;
 
-const DETACHED: &str =
-    "HEAD is detached: check out a branch first, remote git works on the current branch of origin";
 const TIMED_OUT: &str = "git timed out";
-const NO_ORIGIN: &str =
-    "this repo has no remote named origin: git_fetch uses only origin (no other remote is read)";
-const MANY_ORIGINS: &str =
-    "origin has more than one URL in the repo config: remote git needs exactly one";
-const NOT_SHOWN: &str = "the origin URL or the branch name has text a question cannot show whole: remote git refuses it";
 const NO_SSH: &str = "ssh was not found in a place lazarobox may run it from (such as /usr/bin)";
-const CHANGED: &str = "origin or the branch changed after the question; ask again";
 const NO_UPDATE: &str =
     "the fetch ended well but refs/remotes/origin did not move to it; nothing else was changed";
 const NOT_PACKED: &str = "the local copy of origin's history could not be packed";
 const NOT_SET_UP: &str = "remote git could not be set up for this repo";
-const DIRTY_TRACKED: &str = "refused: tracked files have changes (staged or not); commit or discard them first, git_pull needs a clean working tree";
-const DIRTY_UNTRACKED: &str = "refused: the working tree has untracked files; commit, move or remove them first, git_pull needs a clean working tree";
-const TOO_DIRTY: &str =
-    "refused: too many changes in the working tree to check; git_pull needs a clean working tree";
-const NO_HEAD: &str = "the repository has no commit yet: git_pull needs one to fast-forward";
-const HEAD_MOVED: &str = "HEAD moved after the question; ask again";
 const OUTGOING_SHOWN: usize = 10;
 /// The most outgoing commits a push may carry (see [`Net::outgoing_limit`]).
 pub(super) const OUTGOING_LIMIT: usize = 500;
@@ -85,8 +73,6 @@ pub(super) const OUTGOING_LIMIT: usize = 500;
 const _: () = assert!(
     OUTGOING_LIMIT * 65 < crate::core::ai::tools::run::HEAD + crate::core::ai::tools::run::TAIL
 );
-const NO_DEFAULT: &str = "refused: the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent. Push this branch yourself";
-const BRANCH_MOVED: &str = "the current branch changed after the question; ask again";
 const NOT_AT_SHA: &str = "the merge ended well but HEAD is not the fetched commit; check the repo";
 /// How long the fast-forward may take: a `post-merge` hook runs in the jail.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -155,6 +141,127 @@ struct Step {
 /// time is not "git failed" (#973, 3.16).
 pub(super) fn unfinished(timed_out: bool) -> &'static str {
     if timed_out { TIMED_OUT } else { FAILED }
+}
+
+fn tool(op: RemoteOp) -> &'static str {
+    match op {
+        RemoteOp::Fetch => "git_fetch",
+        RemoteOp::Pull => "git_pull",
+        RemoteOp::Push => "git_push",
+    }
+}
+
+fn model(cond: Cond, why: impl Into<String>, fix: impl Into<String>) -> Hint {
+    Hint::new(cond, why, Fix::Model(fix.into()))
+}
+
+fn user(cond: Cond, why: impl Into<String>, fix: impl Into<String>) -> Hint {
+    Hint::new(cond, why, Fix::User(fix.into()))
+}
+
+/// `ready` or `open` refused: today's cause, and what to do about it.
+pub(super) fn not_ready(why: &str, tool: &str) -> Hint {
+    let fix = format!(
+        "clear that cause, or tell the user if it is not yours to clear, then call {tool} again"
+    );
+    model(Cond::GitReady, why, fix)
+}
+
+/// Git failed or timed out while it read the repository.
+pub(super) fn readable(why: &str) -> Hint {
+    let why = format!("{why} while reading the repository");
+    model(
+        Cond::GitReadable,
+        why,
+        "run git_status to look; if it fails too, tell the user",
+    )
+}
+
+pub(super) fn not_plain(why: &str) -> Hint {
+    user(Cond::NamesPlain, why, "use a plain, shorter name")
+}
+
+pub(super) fn one_origin(why: &str) -> Hint {
+    let fix = "leave one remote named origin with one URL";
+    user(Cond::OneOrigin, why, fix)
+}
+
+/// A pull cannot start without a commit; a push can commit first.
+pub(super) fn no_commit(op: RemoteOp) -> Hint {
+    let why = "the repository has no commit yet";
+    if op == RemoteOp::Push {
+        let fix = "commit with git_add and git_commit first, then call git_push again";
+        return model(Cond::HasCommit, why, fix);
+    }
+    user(
+        Cond::HasCommit,
+        why,
+        "make the first commit or clone the repository",
+    )
+}
+
+pub(super) fn dirty(why: &str) -> Hint {
+    let fix = "ask the user what to do with them (a commit made now can make the branches diverge), then call git_pull again once the tree is clean";
+    model(Cond::TreeClean, why, fix)
+}
+
+pub(super) fn protected(why: String) -> Hint {
+    let fix = "switch to a feature branch, then ask for the push again";
+    user(Cond::BranchNotProtected, why, fix)
+}
+
+/// Origin, the branch or HEAD is not what the user was asked about.
+pub(super) fn moved(why: &str, op: RemoteOp) -> Hint {
+    let fix = format!(
+        "call {} again, so the user is asked about the current state",
+        tool(op)
+    );
+    model(Cond::SameAsApproved, why, fix)
+}
+
+pub(super) fn detached() -> Hint {
+    let why = "HEAD is detached, and remote git works on the current branch of origin";
+    user(Cond::OnBranch, why, "check out a branch, then ask again")
+}
+
+/// The remote did not name its default branch, so a push cannot be checked.
+pub(super) fn no_default() -> Hint {
+    let why = "the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent";
+    user(
+        Cond::DefaultBranchKnown,
+        why,
+        "set the default branch on the remote",
+    )
+}
+
+/// The push would send commits the question did not show. A branch the remote
+/// has is fixed by a fetch; for a new one only the user can fix its base.
+pub(super) fn unshown_commits(branch: &str, count: usize, known: bool) -> Hint {
+    let why = format!(
+        "the push to origin/{} would send more than the question showed ({count} commits that were not shown); nothing was sent and the remote branch is unchanged",
+        shown(branch),
+    );
+    if known {
+        return model(
+            Cond::OnlyShownCommits,
+            why,
+            "run git_fetch, then call git_push again",
+        );
+    }
+    let fix = "the branch is new on the remote and its base is not in the copy lazarobox keeps: check out the base branch, run git_fetch there, then come back and ask again";
+    user(Cond::OnlyShownCommits, why, fix)
+}
+
+/// The pull was fetched and kept, and cannot fast-forward: HEAD did not move.
+pub(super) fn diverged(branch: &str, sha: &str) -> Hint {
+    let why = format!(
+        "cannot fast-forward: your branch and origin/{branch} have diverged; origin/{branch} was fetched and kept at {sha}, HEAD did not move"
+    );
+    user(
+        Cond::CanFastForward,
+        why,
+        format!("merge or rebase origin/{branch} into your branch"),
+    )
 }
 
 fn told(
@@ -272,86 +379,95 @@ async fn net_ctx(
 
 /// The one raw `remote.origin.url` of the repo, read in the jail from its own
 /// config file.
-async fn origin_of(opened: &Opened) -> Result<RemoteUrl, String> {
-    let ran = exec(opened, origin_urls_argv(&opened.repo.dir), true).await?;
+async fn origin_of(opened: &Opened) -> Result<RemoteUrl, Hint> {
+    let ran = read(opened, origin_urls_argv(&opened.repo.dir)).await?;
     let ended = &ran.done.ended;
+    let none = || one_origin("this repo has no remote named origin, and remote git reads no other");
     match (ended.exit, ended.timed_out) {
         (Some(0), false) => {}
-        (Some(1), false) => return Err(NO_ORIGIN.to_owned()),
-        _ => return Err(unfinished(ended.timed_out).to_owned()),
+        (Some(1), false) => return Err(none()),
+        _ => return Err(readable(unfinished(ended.timed_out))),
     }
     let raw = text(&ran);
     let mut values = raw.lines().filter(|line| !line.is_empty());
     match (values.next(), values.next()) {
-        (Some(one), None) => check_url(one.trim()).map_err(|why| why.reason().to_owned()),
-        (None, _) => Err(NO_ORIGIN.to_owned()),
-        _ => Err(MANY_ORIGINS.to_owned()),
+        (Some(one), None) => check_url(one.trim()).map_err(UrlError::hint),
+        (None, _) => Err(none()),
+        _ => Err(one_origin(
+            "origin has more than one URL in the repo config",
+        )),
     }
 }
 
+/// Runs a read verb in the repo: a git that cannot run is `git_readable`.
+async fn read(opened: &Opened, argv: Vec<String>) -> Result<Ran, Hint> {
+    exec(opened, argv, true).await.map_err(readable)
+}
+
 /// The current branch, a plain name; a detached HEAD is refused.
-async fn current_branch(opened: &Opened) -> Result<String, String> {
-    let ran = exec(opened, current_branch_argv(&opened.repo.dir), true).await?;
+async fn current_branch(opened: &Opened) -> Result<String, Hint> {
+    let ran = read(opened, current_branch_argv(&opened.repo.dir)).await?;
     let ended = &ran.done.ended;
     match parse_current(ended.exit, ended.timed_out, &text(&ran)) {
         Current::Branch(name) => {
-            check_branch(&name).map_err(|why| why.reason().to_owned())?;
+            check_branch(&name).map_err(|why| not_plain(why.reason()))?;
             Ok(name)
         }
-        Current::Detached => Err(DETACHED.to_owned()),
-        Current::Unknown => Err(unfinished(ended.timed_out).to_owned()),
+        Current::Detached => Err(detached()),
+        Current::Unknown => Err(readable(unfinished(ended.timed_out))),
     }
 }
 
 /// The local `refs/remotes/origin/<branch>` commit, `None` when there is none.
-async fn local_tip(opened: &Opened, branch: &str) -> Result<Option<String>, String> {
-    let argv = remote_branch_argv(&opened.repo.dir, branch).map_err(|why| why.reason())?;
-    let ran = exec(opened, argv, true).await?;
+async fn local_tip(opened: &Opened, branch: &str) -> Result<Option<String>, Hint> {
+    let argv =
+        remote_branch_argv(&opened.repo.dir, branch).map_err(|why| not_plain(why.reason()))?;
+    let ran = read(opened, argv).await?;
     let ended = &ran.done.ended;
     match (ended.exit, ended.timed_out) {
         (Some(0), false) => {
             let sha = text(&ran).trim().to_owned();
-            check_sha(&sha).map_err(|_| FAILED.to_owned())?;
+            check_sha(&sha).map_err(|_| readable(FAILED))?;
             Ok(Some(sha))
         }
         (Some(1), false) => Ok(None),
-        _ => Err(unfinished(ended.timed_out).to_owned()),
+        _ => Err(readable(unfinished(ended.timed_out))),
     }
 }
 
 /// The commit HEAD points at.
-async fn head_of(opened: &Opened) -> Result<String, String> {
-    let ran = exec(opened, head_commit_argv(&opened.repo.dir), true).await?;
+async fn head_of(opened: &Opened, op: RemoteOp) -> Result<String, Hint> {
+    let ran = read(opened, head_commit_argv(&opened.repo.dir)).await?;
     let ended = &ran.done.ended;
     match (ended.exit, ended.timed_out) {
         (Some(0), false) => {
             let sha = text(&ran).trim().to_owned();
-            check_sha(&sha).map_err(|_| FAILED.to_owned())?;
+            check_sha(&sha).map_err(|_| readable(FAILED))?;
             Ok(sha)
         }
-        (Some(1), false) => Err(NO_HEAD.to_owned()),
-        _ => Err(unfinished(ended.timed_out).to_owned()),
+        (Some(1), false) => Err(no_commit(op)),
+        _ => Err(readable(unfinished(ended.timed_out))),
     }
 }
 
 /// Refuses a working tree with a change a fast-forward could trip over:
 /// tracked (staged or not) or untracked files.
-async fn check_clean(opened: &Opened) -> Result<(), String> {
-    let ran = exec(opened, dirty_argv(&opened.repo.dir), true).await?;
+async fn check_clean(opened: &Opened) -> Result<(), Hint> {
+    let ran = read(opened, dirty_argv(&opened.repo.dir)).await?;
     match status_output(&ran.done) {
         Output::Text(raw) => match count_dirty(&raw) {
             (0, 0) => Ok(()),
-            (0, _) => Err(DIRTY_UNTRACKED.to_owned()),
-            _ => Err(DIRTY_TRACKED.to_owned()),
+            (0, _) => Err(dirty("the working tree has untracked files")),
+            _ => Err(dirty("tracked files have changes (staged or not)")),
         },
-        Output::Truncated => Err(TOO_DIRTY.to_owned()),
-        Output::Failed => Err(unfinished(ran.done.ended.timed_out).to_owned()),
+        Output::Truncated => Err(dirty("too many changes in the working tree to check")),
+        Output::Failed => Err(readable(unfinished(ran.done.ended.timed_out))),
     }
 }
 
 /// The branch a push may send: not a protected one, by the fixed rule and by
 /// what the repo says (`origin/HEAD`, `init.defaultBranch`).
-async fn push_allowed(opened: &Opened, branch: &str) -> Result<PushBranch, String> {
+async fn push_allowed(opened: &Opened, branch: &str) -> Result<PushBranch, Hint> {
     let dir = &opened.repo.dir;
     let origin = text_of(opened, base_branch_argv(dir), true).await;
     let default = text_of(opened, default_branch_argv(dir), true).await;
@@ -363,10 +479,10 @@ async fn push_allowed(opened: &Opened, branch: &str) -> Result<PushBranch, Strin
         .filter(|name| !name.is_empty())
         .collect();
     check_push_branch(branch, &known).map_err(|_| {
-        format!(
-            "refused: {} is a protected branch (main, master, develop, trunk, prod, production, stable, staging, gh-pages, the default branch of origin and init.defaultBranch); push from another branch",
+        protected(format!(
+            "{} is a protected branch (main, master, develop, trunk, prod, production, stable, staging, gh-pages, the default branch of origin and init.defaultBranch)",
             shown(branch)
-        )
+        ))
     })
 }
 
@@ -380,25 +496,26 @@ async fn outgoing(
     sha: &str,
     have: bool,
     limit: usize,
-) -> Result<(Vec<String>, usize, Vec<String>), String> {
+) -> Result<(Vec<String>, usize, Vec<String>), Hint> {
     let dir = &opened.repo.dir;
+    let bad = || readable(FAILED);
     // Asked first: a push too big to list is refused with its own notice.
-    let count = outgoing_count_argv(dir, branch, sha, have).map_err(|_| FAILED)?;
+    let count = outgoing_count_argv(dir, branch, sha, have).map_err(|_| bad())?;
     let count = text_of(opened, count, true).await;
-    let count = count.as_deref().and_then(parse_count).ok_or(FAILED)?;
+    let count = count.as_deref().and_then(parse_count).ok_or_else(bad)?;
     if count > limit {
-        return Err(too_many(count, limit));
+        return Err(too_many(count, limit, ""));
     }
-    let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| FAILED)?;
-    let list = outgoing_list_argv(dir, branch, sha, have, limit + 1).map_err(|_| FAILED)?;
-    let log = text_of(opened, log, true).await.ok_or(FAILED)?;
-    let list = text_of(opened, list, true).await.ok_or(FAILED)?;
-    let mut all = parse_tips(&list).map_err(|_| FAILED)?;
+    let log = outgoing_log_argv(dir, branch, sha, have, OUTGOING_SHOWN).map_err(|_| bad())?;
+    let list = outgoing_list_argv(dir, branch, sha, have, limit + 1).map_err(|_| bad())?;
+    let log = text_of(opened, log, true).await.ok_or_else(bad)?;
+    let list = text_of(opened, list, true).await.ok_or_else(bad)?;
+    let mut all = parse_tips(&list).map_err(|_| bad())?;
     all.sort();
     // The list is cut one past the limit: a push that grew since the count is
     // still refused, never a cut list.
     if all.len() > limit {
-        return Err(too_many(all.len(), limit));
+        return Err(too_many(all.len(), limit, ""));
     }
     let subjects: Vec<String> = (log.split('\0'))
         .map(|subject| subject.trim_matches('\n'))
@@ -410,9 +527,12 @@ async fn outgoing(
 }
 
 /// The refusal of a push with more outgoing commits than can be verified.
-fn too_many(count: usize, limit: usize) -> String {
-    format!(
-        "refused: too many outgoing commits to verify ({count}, at most {limit}); push it yourself or split the branch"
+pub(super) fn too_many(count: usize, limit: usize, tail: &str) -> Hint {
+    let why = format!("too many outgoing commits to verify ({count}, at most {limit}){tail}");
+    user(
+        Cond::OutgoingFits,
+        why,
+        "split the branch or push it by hand",
     )
 }
 
@@ -427,20 +547,24 @@ async fn is_sha256(opened: &Opened) -> bool {
 /// Judges the repo and builds the ask; nothing is sent to the remote. The
 /// caller holds `git_net`.
 async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Step, String> {
-    ready(host, scope).await.map_err(|why| why.into_owned())?;
-    let opened = open(host, scope).await?;
+    ready(host, scope)
+        .await
+        .map_err(|why| not_ready(&why, tool(op)))?;
+    let opened = open(host, scope)
+        .await
+        .map_err(|why| not_ready(why, tool(op)))?;
     let branch = current_branch(&opened).await?;
     // A pull judges the working tree before anything else: no question, no
     // network step for a tree it would refuse anyway.
     let (head, allowed) = match op {
         RemoteOp::Pull => {
             check_clean(&opened).await?;
-            (Some(head_of(&opened).await?), None)
+            (Some(head_of(&opened, op).await?), None)
         }
         // A protected branch ends here, before the question and the network.
         RemoteOp::Push => {
             let allowed = push_allowed(&opened, &branch).await?;
-            (Some(head_of(&opened).await?), Some(allowed))
+            (Some(head_of(&opened, op).await?), Some(allowed))
         }
         RemoteOp::Fetch => (None, None),
     };
@@ -476,7 +600,9 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
         });
     // A push shows the URL it sends to (`pushInsteadOf` may differ).
     let shown_url = vetted.push_url().unwrap_or_else(|| vetted.fetch_url());
-    let mut ask = RemoteAsk::new(op, shown_url, &branch).ok_or(NOT_SHOWN)?;
+    let mut ask = RemoteAsk::new(op, shown_url, &branch).ok_or_else(|| {
+        not_plain("the origin URL or the branch name has text a question cannot show whole")
+    })?;
     ask.old.clone_from(&old);
     if let (RemoteOp::Push, Some(sha)) = (op, head.as_deref()) {
         let limit = host.exec.net.outgoing_limit;
@@ -531,8 +657,9 @@ pub(super) async fn plan_remote(
 
 type Reply = (Outcome, ToolStatus, String);
 
-fn fail(why: &str) -> Reply {
-    ended(ToolStatus::Error, why.to_owned(), why)
+fn fail(why: impl fmt::Display) -> Reply {
+    let why = why.to_string();
+    ended(ToolStatus::Error, why.clone(), &why)
 }
 
 /// The checks after the `y`: the same ones as before the question, and the
@@ -550,17 +677,20 @@ async fn approved(
     if asked.op != op {
         return Err(fail(COULD_NOT));
     }
-    let mut step = prepare(host, scope, op).await.map_err(|why| fail(&why))?;
+    let mut step = prepare(host, scope, op).await.map_err(fail)?;
     // The push is judged against what the user read, not a recount.
     step.ask.commits.clone_from(&asked.commits);
     step.ask.more = asked.more;
     step.ask.outgoing.clone_from(&asked.outgoing);
     let now = (&step.ask.url, &step.ask.branch, &step.ask.host);
     if now != (&asked.url, &asked.branch, &asked.host) {
-        return Err(fail(CHANGED));
+        return Err(fail(moved(
+            "origin or the branch changed after the question",
+            op,
+        )));
     }
     if step.ask.head != asked.head {
-        return Err(fail(HEAD_MOVED));
+        return Err(fail(moved("HEAD moved after the question", op)));
     }
     host.exec
         .net
@@ -587,7 +717,7 @@ pub(super) async fn fetch(
 }
 
 fn fault_of(step: &Step, f: &NetFault) -> Reply {
-    fail(&told(
+    fail(told(
         f,
         &step.url,
         (step.op, &step.branch),
@@ -771,24 +901,31 @@ pub(super) async fn pull(
 }
 
 /// Whether `ancestor` is reachable from `of`.
-async fn is_ancestor(opened: &Opened, ancestor: &str, of: &str) -> Result<bool, String> {
-    let argv = is_ancestor_argv(&opened.repo.dir, ancestor, of).map_err(|_| FAILED)?;
-    let ran = exec(opened, argv, true).await?;
+async fn is_ancestor(opened: &Opened, ancestor: &str, of: &str) -> Result<bool, Hint> {
+    let argv = is_ancestor_argv(&opened.repo.dir, ancestor, of).map_err(|_| readable(FAILED))?;
+    let ran = read(opened, argv).await?;
     let ended = &ran.done.ended;
     match (ended.exit, ended.timed_out) {
         (Some(0), false) => Ok(true),
         (Some(1), false) => Ok(false),
-        _ => Err(unfinished(ended.timed_out).to_owned()),
+        _ => Err(readable(unfinished(ended.timed_out))),
     }
 }
 
 /// A refusal that still tells what the import changed in hooks and config.
-fn refuse(opened: &Opened, changes: &mut Vec<Change>, why: &str, nonce: &str) -> Reply {
+fn refuse(
+    opened: &Opened,
+    changes: &mut Vec<Change>,
+    why: impl fmt::Display,
+    nonce: &str,
+) -> Reply {
+    let why = why.to_string();
+    let changes = std::mem::take(changes);
     finish(
         opened,
-        std::mem::take(changes),
-        (ToolStatus::Error, why),
-        why.to_owned(),
+        changes,
+        (ToolStatus::Error, &why),
+        why.clone(),
         nonce,
     )
 }
@@ -805,21 +942,30 @@ async fn fast_forward(
 ) -> Result<(String, Vec<Change>), Reply> {
     let branch = step.branch.clone();
     let opened = &mut step.opened;
-    let head = head_of(opened)
+    let shown_branch = shown(&branch);
+    // The import already kept `origin/<b>`: a refusal here says so.
+    let kept = |what: &str| {
+        moved(
+            &format!("{what}; origin/{shown_branch} was fetched and kept"),
+            RemoteOp::Pull,
+        )
+    };
+    let head = head_of(opened, RemoteOp::Pull)
         .await
-        .map_err(|why| refuse(opened, &mut changes, &why, nonce))?;
+        .map_err(|why| refuse(opened, &mut changes, why, nonce))?;
     if step.ask.head.as_deref() != Some(head.as_str()) {
-        return Err(refuse(opened, &mut changes, HEAD_MOVED, nonce));
+        let why = kept("HEAD moved after the question");
+        return Err(refuse(opened, &mut changes, why, nonce));
     }
     // `merge --ff-only` moves whatever branch is current: the name is checked
     // as well as the commit.
     if current_branch(opened).await.ok().as_deref() != Some(branch.as_str()) {
-        return Err(refuse(opened, &mut changes, BRANCH_MOVED, nonce));
+        let why = kept("the current branch changed after the question");
+        return Err(refuse(opened, &mut changes, why, nonce));
     }
     check_clean(opened)
         .await
-        .map_err(|why| refuse(opened, &mut changes, &why, nonce))?;
-    let shown_branch = shown(&branch);
+        .map_err(|why| refuse(opened, &mut changes, why, nonce))?;
     if head == sha {
         let line = format!(
             "origin/{shown_branch} is up to date: HEAD is at {}",
@@ -829,12 +975,12 @@ async fn fast_forward(
     }
     if !is_ancestor(opened, &head, sha)
         .await
-        .map_err(|why| refuse(opened, &mut changes, &why, nonce))?
+        .map_err(|why| refuse(opened, &mut changes, why, nonce))?
     {
         // Ahead of origin is not a failure: there is nothing to merge.
         if is_ancestor(opened, sha, &head)
             .await
-            .map_err(|why| refuse(opened, &mut changes, &why, nonce))?
+            .map_err(|why| refuse(opened, &mut changes, why, nonce))?
         {
             let line = format!(
                 "already up to date: your branch is ahead of origin/{shown_branch} ({})",
@@ -842,11 +988,8 @@ async fn fast_forward(
             );
             return Ok((line, changes));
         }
-        let why = format!(
-            "cannot fast-forward: your branch and origin/{shown_branch} have diverged. origin/{shown_branch} was fetched and kept at {}; HEAD did not move. Merge or rebase it yourself",
-            short(sha)
-        );
-        return Err(refuse(opened, &mut changes, &why, nonce));
+        let why = diverged(&shown_branch, short(sha));
+        return Err(refuse(opened, &mut changes, why, nonce));
     }
     let argv = merge_argv(&opened.repo.dir, sha)
         .map_err(|_| refuse(opened, &mut changes, FAILED, nonce))?;
@@ -871,7 +1014,7 @@ async fn fast_forward(
             nonce,
         ));
     }
-    match head_of(opened).await {
+    match head_of(opened, RemoteOp::Pull).await {
         Ok(now) if now == sha => {
             let line = format!(
                 "pulled origin/{shown_branch}: {}..{}",
@@ -935,10 +1078,10 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     // rewrite the local `origin/HEAD`.
     match remote_default(&listing) {
         Some(name) if name.eq_ignore_ascii_case(branch) => {
-            return Err(fail(&format!(
-                "refused: {} is the default branch of the remote (origin says so); nothing was sent. Push from another branch",
+            return Err(fail(protected(format!(
+                "{} is the default branch of the remote (origin says so); nothing was sent",
                 shown(branch)
-            )));
+            ))));
         }
         Some(_) => {}
         // No answer: only a remote with no branch at all has no default to
@@ -946,7 +1089,7 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
         None => {
             let empty = remote_net::is_empty(ctx, read, store, vetted).await;
             if !empty.map_err(early)? {
-                return Err(fail(NO_DEFAULT));
+                return Err(fail(no_default()));
             }
         }
     }
@@ -960,9 +1103,9 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     // The jailed export reads the real repo: under `git_write`, HEAD once more.
     let incoming = {
         let _writing = host.git_write.lock().await;
-        let head = head_of(&step.opened).await.map_err(|why| fail(&why))?;
+        let head = head_of(&step.opened, RemoteOp::Push).await.map_err(fail)?;
         if head != sha {
-            return Err(fail(HEAD_MOVED));
+            return Err(fail(moved("HEAD moved after the question", RemoteOp::Push)));
         }
         let export = remote_net::export(ctx, &step.opened.ctx, &step.opened.repo, store, sha, read);
         export.await.map_err(fault)?
@@ -977,10 +1120,7 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
             .await)
             .map_err(early)?;
     if count > limit {
-        return Err(fail(&format!(
-            "{}; nothing was sent",
-            too_many(count, limit)
-        )));
+        return Err(fail(too_many(count, limit, "; nothing was sent")));
     }
     let real = (remote_net::outgoing_in_store(ctx, read, store, branch, sha, remote.as_deref())
         .await)
@@ -992,15 +1132,7 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
         .filter(|commit| step.ask.outgoing.binary_search(commit).is_err())
         .count();
     if unshown > 0 {
-        let how = if remote.is_some() {
-            "Run git_fetch and ask again."
-        } else {
-            "The branch is new on the remote and its base is not in the copy lazarobox keeps: check out the base branch, run git_fetch there, then come back and ask again."
-        };
-        return Err(fail(&format!(
-            "refused: the push to origin/{} would send more than the question showed ({unshown} commits that were not shown); nothing was sent. {how}",
-            shown(branch),
-        )));
+        return Err(fail(unshown_commits(branch, unshown, remote.is_some())));
     }
     let done = (remote_net::push(ctx, read, store, vetted, sha, allowed).await).map_err(fault)?;
     let raw = remote_net::raw(&done);
