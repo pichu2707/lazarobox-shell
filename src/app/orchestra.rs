@@ -1211,11 +1211,17 @@ impl App {
     /// The footer hint of an idle, ready pane while the gate is on: what
     /// Ctrl+O does. `None` with the gate off.
     pub(super) fn toggle_hint(&self, id: PaneId) -> Option<String> {
-        (self.orch_hint(id)? == OrchHint::Toggle).then(|| {
-            let on =
-                (self.panes.get(&id).and_then(PaneState::chat_state)).is_some_and(ChatState::orch);
-            (if on { HINT_OFF } else { HINT_ON }).to_owned()
-        })
+        if self.orch_hint(id)? != OrchHint::Toggle {
+            return None;
+        }
+        let on = (self.panes.get(&id).and_then(PaneState::chat_state)).is_some_and(ChatState::orch);
+        // The ORCH badge says the mode: the stop hint goes once a request went
+        // through the orchestrator in this session. The key still works.
+        match (on, self.orch_stop_told) {
+            (true, true) => None,
+            (true, false) => Some(HINT_OFF.to_owned()),
+            (false, _) => Some(HINT_ON.to_owned()),
+        }
     }
 
     /// Whether what pane `id` shows above its composer is only the quiet
@@ -1481,6 +1487,7 @@ impl App {
         if let Some(chat) = chat {
             chat.set_orch_turn(turn);
         }
+        self.orch_stop_told = true;
         // The run starts now, whatever the notice's answer (it never blocks).
         if !self.ai.orchestrator.acknowledged {
             self.orch_notice = Some(id);

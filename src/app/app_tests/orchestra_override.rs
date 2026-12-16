@@ -307,10 +307,8 @@ fn ctrl_c_closes_an_open_picker_and_ended_leaves_the_guidance_clean() {
     );
     a.update(event(OrchestraEvent::Ended { run: RUN }));
     assert!(chat_of(&a).orch_picker().is_none());
-    assert_eq!(
-        a.chat_guidance(chat_id()).as_deref(),
-        Some("Ctrl+O: stop orchestrating")
-    );
+    // The run was a request through the orchestrator: the stop hint is spent.
+    assert_eq!(a.chat_guidance(chat_id()), None);
 }
 
 #[test]

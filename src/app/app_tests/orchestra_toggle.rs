@@ -2,9 +2,9 @@
 //! its debounce and the global gate, and the ORCH badge on screen.
 
 use super::chat_live::{
-    answered, ask, chat_id, chat_of, composer, ctrl, delta, ready_app, repeat, type_text,
+    answered, ask, chat_id, chat_of, composer, ctrl, delta, finish, ready_app, repeat, type_text,
 };
-use super::orchestra_send::{orch_app, toggle};
+use super::orchestra_send::{orch_ai, orch_app, orch_app_with, toggle};
 use super::*;
 use crate::app::orchestra::OrchHint;
 use crate::core::ai::chat::{Entry, ReasoningState, engine::StreamEvent};
@@ -294,6 +294,42 @@ fn ctrl_u_still_clears_the_composer() {
     assert_eq!(a.update(ctrl('u')), vec![]);
     assert_eq!(composer(&a), "");
     assert!(!orch(&a, chat_id()));
+}
+
+// The stop hint names a key the ORCH badge already announces: once a request
+// went through the orchestrator it is not drawn again in this session, in this
+// pane or another. Ctrl+O still works and the orchestrate hint stays.
+#[test]
+fn the_stop_hint_shows_once_per_session() {
+    let mut ai = orch_ai();
+    ai.orchestrator.acknowledged = true;
+    let mut a = orch_app_with(ai);
+    toggle(&mut a);
+    assert_eq!(
+        a.chat_guidance(chat_id()).as_deref(),
+        Some("Ctrl+O: stop orchestrating")
+    );
+    let turn = match ask(&mut a, "read pane 2").as_slice() {
+        [.., Effect::OrchestrateSend { turn, .. }] => *turn,
+        other => panic!("an orchestrator turn: {other:?}"),
+    };
+    a.update(finish(turn));
+    a.update(AppEvent::Orchestra(
+        chat_id(),
+        OrchestraEvent::Ended { run: RunId(1) },
+    ));
+    assert_ne!(
+        a.chat_guidance(chat_id()).as_deref(),
+        Some("Ctrl+O: stop orchestrating"),
+        "{}",
+        screen(&a)
+    );
+    toggle(&mut a);
+    assert_eq!(
+        a.chat_guidance(chat_id()).as_deref(),
+        Some("Ctrl+O: orchestrate this pane"),
+        "the key still works and the other hint stays"
+    );
 }
 
 // chat-pane / Toggle blocked during a run: a run is active from its
