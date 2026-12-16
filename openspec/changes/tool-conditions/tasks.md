@@ -151,7 +151,7 @@ Tests: `git_remote_tests.rs` (integration with tempdir repos and a bare `origin`
 
 ### 2C Docs, checks, live (both halves)
 
-- [ ] 2.18 Docs: README line 1291 (`too many outgoing commits...`), both READMEs; any other quote that a changed text breaks (`rg` the old text in both READMEs). CHANGELOG entry.
+- [ ] 2.18 Docs: README line 1291 (`too many outgoing commits...`), both READMEs; any other quote that a changed text breaks (`rg` the old text in both READMEs). CHANGELOG entry. 2A part done: the quote of line 1291 in both READMEs and a CHANGELOG entry under `[Unreleased]` for the repository checks; 2B adds to that entry and checks the quotes of the net texts.
 - [ ] 2.19 Checks: fmt, clippy, `cargo test --locked`, and `cargo test --locked --lib -- git::remote git_remote git::net`, `CARGO_INCREMENTAL=0`.
 - [ ] 2.20 [manual] Fresh-context review before the PR.
 - [ ] 2.21 [manual] Live check, stub engine and ollama, in an isolated home with a throwaway repo: detached HEAD, a dirty tree on `git_pull`, `main` checked out on `git_push`, and a missing origin: each shows the hint in the tool row (one line, clipped) and no prompt opens; then a feature branch with a bare local `origin`: the ask still opens and `y` still pushes (the later push result is PR 3's work, only the ask is checked here).
