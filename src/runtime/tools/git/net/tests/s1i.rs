@@ -514,7 +514,7 @@ fn open_makes_room_by_evicting_and_is_refused_when_every_store_is_in_use() {
     let r = open_in(&fx, &parent, &other);
     assert!(matches!(r, Err(NetFault::StoresFull)), "{r:?}");
     let notice = NetFault::StoresFull.notice(&url, RemoteOp::Fetch, "main", Duration::from_secs(1));
-    assert!(notice.contains("try again"), "{notice}");
+    assert!(notice.contains("then call git_fetch again"), "{notice}");
     drop(held);
 }
 
@@ -592,27 +592,27 @@ fn env_notices_name_the_variable_and_the_remedy() {
     let env = |name: &str| say(&NetFault::Env(name.to_owned()));
     assert_eq!(
         env("HOME"),
-        "HOME is not an absolute path and no passwd home was found: set HOME to an absolute path"
+        "HOME is not an absolute path and no passwd home was found. Fix: only the user can do this: set HOME to an absolute path"
     );
     assert_eq!(
         env("writable"),
-        "no place a worker can write was given to check against: this is a setup error of lazarobox, please report it"
+        "no place a worker can write was given to check against. Fix: only the user can do this: this is a setup error in lazarobox, please report it"
     );
     assert_eq!(
         env("fsize"),
-        "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it"
+        "the file size limit of the network step is 0. Fix: only the user can do this: this is a setup error in lazarobox, please report it"
     );
     assert_eq!(
         env("data_limit"),
-        "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it"
+        "the memory limit of the network step is 0. Fix: only the user can do this: this is a setup error in lazarobox, please report it"
     );
     assert_eq!(
         env("store_max"),
-        "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it"
+        "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it). Fix: only the user can do this: this is a setup error in lazarobox, please report it"
     );
     assert_eq!(
         env("SSH_AUTH_SOCK"),
-        "SSH_AUTH_SOCK leads into a place a worker can write: set it to a private absolute path"
+        "SSH_AUTH_SOCK leads into a place a worker can write. Fix: only the user can do this: set it to a private absolute path"
     );
 }
 
@@ -621,23 +621,23 @@ fn origin_notices_carry_the_path_and_say_how_to_fix_it() {
     let origin = |why, path: &str| say(&NetFault::Origin(why, PathBuf::from(path)));
     assert_eq!(
         origin(OriginError::Unresolved, "/h/.gitconfig"),
-        "/h/.gitconfig cannot be resolved (dangling link, loop or ..): fix or remove it"
+        "/h/.gitconfig cannot be resolved (dangling link, loop or ..). Fix: only the user can do this: fix or remove it"
     );
     assert_eq!(
         origin(OriginError::Relative, "inc/x.cfg"),
-        "inc/x.cfg is not an absolute path in your git config: write it as an absolute path"
+        "inc/x.cfg is not an absolute path in your git config. Fix: only the user can do this: write it as an absolute path"
     );
     assert_eq!(
         origin(OriginError::Writable, "/w/evil.cfg"),
-        "/w/evil.cfg is in a place a worker can write: remote git refuses to read it"
+        "/w/evil.cfg is in a place a worker can write: remote git refuses to read it. Fix: only the user can do this: move it out of the places a worker can write (the project folder, the run folders)"
     );
     assert_eq!(
         origin(OriginError::Malformed, ""),
-        "the list of your git config files could not be read: remote git refuses it"
+        "the list of your git config files could not be read: remote git refuses it. Fix: only the user can do this: check that `git config --list --show-origin` works in this repo"
     );
     assert_eq!(
         origin(OriginError::Source, "blob:abc"),
-        "blob:abc is a git config source other than a file: remote git refuses it"
+        "blob:abc is a git config source other than a file: remote git refuses it. Fix: only the user can do this: use a plain config file"
     );
 }
 
@@ -670,7 +670,7 @@ async fn origins_ok_reports_the_offending_path() {
     assert_eq!(
         text,
         format!(
-            "{} is in a place a worker can write: remote git refuses to read it",
+            "{} is in a place a worker can write: remote git refuses to read it. Fix: only the user can do this: move it out of the places a worker can write (the project folder, the run folders)",
             planted.display()
         )
     );
@@ -717,7 +717,7 @@ fn the_ssh_word_notice_does_not_blame_a_writable_place() {
     let text = say(&NetFault::Include("%d/x".to_owned()));
     assert_eq!(
         text,
-        "%d/x in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home): use a literal absolute path"
+        "%d/x in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home). Fix: only the user can do this: use a literal absolute path"
     );
     assert!(text.contains("trailing /") && !text.contains("worker"));
     let text = say(&NetFault::Origin(
@@ -726,7 +726,7 @@ fn the_ssh_word_notice_does_not_blame_a_writable_place() {
     ));
     assert_eq!(
         text,
-        "~bob/x cannot be expanded or judged here: use a literal absolute path"
+        "~bob/x cannot be expanded or judged here. Fix: only the user can do this: use a literal absolute path"
     );
 }
 
@@ -763,7 +763,7 @@ fn a_store_too_big_notice_says_the_history_is_over_the_limit_and_removing_only_r
     let gib = say(&NetFault::StoreTooBig(path.clone(), 1 << 30));
     assert_eq!(
         gib,
-        "the history of this repo is over the 1 GiB the local copy may hold, even packed: removing /s/abc only resets the copy and the next fetch will refuse again"
+        "the history of this repo is over the 1 GiB the local copy may hold, even packed: removing /s/abc only resets the copy and the next fetch will refuse again. Fix: only the user can do this: fetch or push this repo by hand, outside lazarobox"
     );
     let mib = say(&NetFault::StoreTooBig(path, 5 << 20));
     assert!(mib.contains("over the 5 MiB"), "{mib}");
@@ -816,27 +816,27 @@ fn each_ssh_config_cause_has_its_own_exact_text() {
     let at = |why| say(&NetFault::SshConfig(PathBuf::from("/h/.ssh/c"), why));
     assert_eq!(
         at(SshConfigWhy::Unreadable),
-        "/h/.ssh/c cannot be read (permissions, or not a file or folder): fix it or remove it from your ssh config"
+        "/h/.ssh/c cannot be read (permissions, or not a file or folder). Fix: only the user can do this: fix it or remove it from your ssh config"
     );
     assert_eq!(
         at(SshConfigWhy::NotUtf8),
-        "/h/.ssh/c is not valid UTF-8 text, so it cannot be read as an ssh config: fix or remove it"
+        "/h/.ssh/c is not valid UTF-8 text, so it cannot be read as an ssh config. Fix: only the user can do this: fix or remove it"
     );
     assert_eq!(
         at(SshConfigWhy::TooMany),
         format!(
-            "your ssh config includes more than {MAX_FILES} files (at /h/.ssh/c): shorten the Include list"
+            "your ssh config includes more than {MAX_FILES} files (at /h/.ssh/c). Fix: only the user can do this: shorten the Include list"
         )
     );
     assert_eq!(
         at(SshConfigWhy::TooDeep),
         format!(
-            "your ssh config nests Include more than {MAX_DEPTH} levels deep (at /h/.ssh/c): flatten the chain"
+            "your ssh config nests Include more than {MAX_DEPTH} levels deep (at /h/.ssh/c). Fix: only the user can do this: flatten the chain"
         )
     );
     assert_eq!(
         at(SshConfigWhy::Unresolved),
-        "/h/.ssh/c cannot be resolved (dangling link, loop or ..): fix or remove it"
+        "/h/.ssh/c cannot be resolved (dangling link, loop or ..). Fix: only the user can do this: fix or remove it"
     );
     // Hostile paths are cleaned here too.
     let text = say(&NetFault::SshConfig(
