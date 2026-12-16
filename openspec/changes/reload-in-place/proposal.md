@@ -23,7 +23,7 @@ In scope:
 
 1. A reload action on the Updates row once an update was installed in this run (see Open question 1 for whether it is offered at other times).
 2. A **reload state**: before `exec`, the old process writes its state (tabs, layout, focus, zoom, each pane, each chat's conversation) to a private, unnamed 0600 file whose descriptor survives `exec`; the new process reads it, then closes it.
-3. **Scope 1**: the new process rebuilds the tabs and layout and starts a new shell in each pane's last folder; chat panes reopen their stored conversation; a task's terminal agent ends and leaves a shell in its worktree (recommended, Open question 6).
+3. **Scope 1**: the new process rebuilds the tabs and layout and starts a new shell in each pane's last folder; chat panes reopen their stored conversation; a task's terminal agent ends and leaves a shell in its worktree (Open question 6, approved).
 4. **Scope 2**: the PTY master descriptors survive `exec`; the new process adopts each pane's live child and rebuilds its screen from a snapshot taken by the old process.
 5. A **busy check** that refuses the reload, with a visible reason, while something would be lost: a chat answering, a pending approval, writes staged or proposed, a live orchestrator run (coordinator or worker turns) or its engram saves still outstanding, a download or install, git work of the task board, and the rest listed in design D7.
 6. **Failure handling**: a refusal changes nothing; `exec` failing keeps the old process, which adopts its own panes again; a new binary that cannot adopt falls back to scope 1 or to the old binary; panes are never lost silently.
@@ -82,9 +82,9 @@ Settled by the owner in issue #598:
 - The reload state has its own format version, and an unreadable one falls back (decision 4; D3, D10).
 - **Platforms (2026-12-16): scope 2 ships for Linux and WSL first; macOS stays on scope 1 and its full reload is left for the end, not dropped** (Q4; this replaces the macOS part of decision 3). The platform task (now 6.8, was 5.5) and 6.7 are no longer blocked.
 
-Recommended here, **not approved by the owner yet**:
+Approved by the owner on 2026-12-16, as recommended in design.md:
 
-| Question | Recommendation | Does the user see it? |
+| Question | Decision | Does the user see it? |
 |---|---|---|
 | Q1 key | Enter on the Updates row, after an install in this run | yes |
 | Q3 idle chat | it reloads without a prompt | yes |

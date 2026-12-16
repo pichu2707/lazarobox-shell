@@ -338,7 +338,7 @@ Manual (Linux, Kitty and WSL Windows Terminal): nvim in a pane, htop, `sleep 300
 
 ## 3. Open questions
 
-The owner's answers are the comments of issue #598: 2026-11-10 13:39 (the direction and the goal), 2026-11-10 18:47 (four decisions) and the decision of 2026-12-16 on macOS. Each question says what they settle. Everything marked **recommended** is this document's proposal and **has not been approved by the owner**.
+The owner's answers are the comments of issue #598: 2026-11-10 13:39 (the direction and the goal), 2026-11-10 18:47 (four decisions) and the decision of 2026-12-16 on macOS. Each question says what they settle. On 2026-12-16 the owner also approved the recommendations of Q1, Q3 and Q5 to Q10 as they are written here: each "Recommended" below is a decision.
 
 ### Q1. The key, and where it appears
 
@@ -346,9 +346,9 @@ The owner's answers are the comments of issue #598: 2026-11-10 13:39 (the direct
 - **B. A also, plus a prefix key always available** (for example `Ctrl+Space R`). Also reloads after a `cargo install` typed by hand or a local build; needs a free key and the D9 probe tells "same version" from "newer".
 - **C. A, plus offering it when the binary on disk reports a different version** (`<exe> --version` read when the menu opens). Covers a manual install without a new global key; one short probe per menu open.
 
-**Partly settled.** The goal of 2026-11-10 13:39 puts the key "on the Updates row". Which key, and whether the reload is offered at other times, is not settled. The user sees it.
+**Settled.** The goal of 2026-11-10 13:39 puts the key "on the Updates row". Which key, and whether the reload is offered at other times, was open until the owner approved the recommendation (2026-12-16). The user sees it.
 
-Recommended: **A** now; C as a follow-up if manual installs matter. The notice after a successful install says `Updated to X.Y.Z. Enter on Updates reloads it.`
+Approved (owner, 2026-12-16): **A** now; C as a follow-up if manual installs matter. The notice after a successful install says `Updated to X.Y.Z. Enter on Updates reloads it.`
 
 ### Q2. Screen state method
 
@@ -364,11 +364,11 @@ Recommended: **A** now; C as a follow-up if manual installs matter. The notice a
 - **B. The D7 list, and a `y/n` prompt whenever any chat is open.** Safer-feeling, but asks every time for nothing that is lost.
 - **C. Refuse only on in-flight turns and approvals; let staged writes, notes and runs be dropped with a warning.** Fewer refusals, but loses work the user has not seen.
 
-**Partly settled.** Decision 2 (2026-11-10 18:47) fixes the rule: busy means "work that lives inside the lazarobox process", a long command in a shell does not refuse, and the refusal names what runs. The longer D7 list follows that rule. That an idle chat with history reloads without a prompt follows from it too, but the owner did not say it. The user sees it.
+**Settled.** Decision 2 (2026-11-10 18:47) fixes the rule: busy means "work that lives inside the lazarobox process", a long command in a shell does not refuse, and the refusal names what runs. The longer D7 list follows that rule. That an idle chat with history reloads without a prompt follows from it too, and the owner approved it on 2026-12-16. The user sees it.
 
-One case the user will notice: a chat with messages that are in no history (the history is off, or the conversation was deleted) refuses until it is closed, because a reload would lose it. Recommended; the alternative is a `y/n` that says so.
+One case the user will notice: a chat with messages that are in no history (the history is off, or the conversation was deleted) refuses until it is closed, because a reload would lose it. Approved (owner, 2026-12-16); the alternative is a `y/n` that says so.
 
-Recommended: **A**. Scope 2 asks nothing when nothing is busy; scope 1 asks like quit (`Restart? still running: … (y/n)`), because its pane programs do stop.
+Approved (owner, 2026-12-16): **A**. Scope 2 asks nothing when nothing is busy; scope 1 asks like quit (`Restart? still running: … (y/n)`), because its pane programs do stop.
 
 ### Q4. Platforms for scope 2
 
@@ -383,9 +383,9 @@ Recommended: **A**. Scope 2 asks nothing when nothing is busy; scope 1 asks like
 - **A. Yes: S1 to S2c first.** Useful on its own (no more lost layout after an update), builds the `__adopt` start, the probe, the reload state and the terminal handling that scope 2 reuses, and is scope 2's fallback.
 - **B. Serialization core first (S3), then scope 2, scope 1 last.** Reaches the goal sooner on paper, but ships nothing usable until the riskiest slice lands and has no fallback meanwhile.
 
-**Not settled.** The comment of 2026-11-10 13:39 calls scope 1 a "stepping stone", "useful on its own", but does not give an order. The user sees it: with A the first release with the key restarts the shells on Linux too.
+**Settled: A** (owner, 2026-12-16). The comment of 2026-11-10 13:39 calls scope 1 a "stepping stone", "useful on its own", but does not give an order. The user sees it: with A the first release with the key restarts the shells on Linux too.
 
-Recommended: **A**.
+Approved (owner, 2026-12-16): **A**.
 
 ### Q6. Panes of a task's terminal agent
 
@@ -397,9 +397,9 @@ Scope 1:
 - **B. Start the agent again**, vetted as at its launch. The pane looks the same, but it is a new session of that CLI: its conversation is gone from the screen, and a program lazarobox neither masks nor approves starts without a key press for it.
 - **C. Refuse the reload while an agent pane is open.** Loses nothing, and blocks the reload for as long as an agent works, which can be hours.
 
-Recommended: **A** in scope 1. The `Restart?` prompt must name the agent itself: the running-jobs list leaves out the process a pane was started with (src/runtime/jobs.rs:1-8, :93), and in an agent pane that process **is** the agent. The quit prompt does not name it today either; that is outside this change.
+Approved (owner, 2026-12-16): **A** in scope 1. The `Restart?` prompt must name the agent itself: the running-jobs list leaves out the process a pane was started with (src/runtime/jobs.rs:1-8, :93), and in an agent pane that process **is** the agent. The quit prompt does not name it today either; that is outside this change.
 
-Scope 2: the child is adopted like a `job` pane, since it reports its exit (`report_status`), and the task link is carried, so the board and the agent overview still show it. Recommended; the alternative (adopt it as a plain shell) loses the link, and then the board no longer knows that an agent works there and would launch a second one without the confirmation it asks for today (I, src/app/tasks/launch.rs:450).
+Scope 2: the child is adopted like a `job` pane, since it reports its exit (`report_status`), and the task link is carried, so the board and the agent overview still show it. Approved (owner, 2026-12-16); the alternative (adopt it as a plain shell) loses the link, and then the board no longer knows that an agent works there and would launch a second one without the confirmation it asks for today (I, src/app/tasks/launch.rs:450).
 
 The user sees both. A chat launched for a task keeps its link in both scopes.
 
@@ -411,7 +411,7 @@ The only way in today is the conversation list: `on_resumed` ignores an answer f
 - **B. A separate entry that builds the chat from the state and the store's rows**, without the list. No window for a key, but a second path that must repeat every rule of `on_resumed`, the security ones included.
 - **C. Open the list with the conversation selected and let the user press Enter.** Almost no code; not a reload.
 
-Recommended: **A**. What the user sees with it: a chat whose folder is broad (the home folder) or gone opens the folder picker, as any resume does (src/app/folder.rs:431-484); a conversation that can no longer be read leaves its pane on the list, with the reason and the draft kept.
+Approved (owner, 2026-12-16): **A**. What the user sees with it: a chat whose folder is broad (the home folder) or gone opens the folder picker, as any resume does (src/app/folder.rs:431-484); a conversation that can no longer be read leaves its pane on the list, with the reason and the draft kept.
 
 ### Q8. Engram's `End` on a reload
 
@@ -420,14 +420,14 @@ Recommended: **A**. What the user sees with it: a chat whose folder is broad (th
 - **A. Send it, as quitting does.** Nothing new: a reload looks to engram like a quit and a resume, which already works today. A later note in the same chat reopens the work under an ended session, as it does now.
 - **B. Do not send it.** One session for one conversation, which is truer, but the approved summary and the list of notes live only in memory: they would have to be carried, and a reload that fails to reopen a chat would leave its session open for ever.
 
-Recommended: **A**. The user sees no difference in lazarobox; in engram the session shows an end at the reload.
+Approved (owner, 2026-12-16): **A**. The user sees no difference in lazarobox; in engram the session shows an end at the reload.
 
 ### Q9. When the new process opens `chat.db` (scope 2)
 
 - **A. After the point of no return** (D10). If the adoption fails, the old binary finds the history as it left it. It costs an order in `run_adopted` that differs from a normal start.
 - **B. At the same place as today, first thing.** Simpler, and wrong the day a version raises the schema: the new binary migrates, fails to adopt, and the old one runs again with `history unavailable: store schema N is newer than this build`.
 
-Recommended: **A**. The user sees nothing unless a reload fails. Scope 1 has no old binary to go back to, so the order does not matter there.
+Approved (owner, 2026-12-16): **A**. The user sees nothing unless a reload fails. Scope 1 has no old binary to go back to, so the order does not matter there.
 
 ### Q10. What restricts a chat
 
@@ -435,7 +435,7 @@ Recommended: **A**. The user sees nothing unless a reload fails. Scope 1 has no 
 - **B. Refuse the reload while a chat has a loadout.** Safe, but a chat launched from the board blocks every reload until it is closed.
 - **C. Lose them, as quitting and resuming by hand does today.** The chat comes back with the tools of the config, which may be more than its task allowed, and nothing tells the user.
 
-Recommended: **A**. Not a visible change; C would be a silent one.
+Approved (owner, 2026-12-16): **A**. Not a visible change; C would be a silent one.
 
 ## 4. Residual risks
 

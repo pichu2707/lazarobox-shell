@@ -1,8 +1,8 @@
 # Tasks: Reload in place after an update
 
-Order follows Open question 5's recommendation: scope 1 first (S1, S2a, S2b, S2c), then scope 2 (S3, S4, S5a, S5b, S6), then macOS (S7, deferred). Each slice is one PR under about 400 production lines (tests and docs may exceed; the size is an advisory heuristic and the numbers are estimates, not measurements). Until S2c nothing the user sees changes: S1, S2a and S2b land as public, tested code of the library that no key reaches. Every RED/GREEN task writes the failing test first through the public interface, then the code. Every slice keeps the quit, the update install and the watcher behaving as today when no reload is asked; the characterization tasks pin that. Design references are `D#` in design.md, `Q#` its open questions; requirements are in specs/.
+Order follows Open question 5 (approved): scope 1 first (S1, S2a, S2b, S2c), then scope 2 (S3, S4, S5a, S5b, S6), then macOS (S7, deferred). Each slice is one PR under about 400 production lines (tests and docs may exceed; the size is an advisory heuristic and the numbers are estimates, not measurements). Until S2c nothing the user sees changes: S1, S2a and S2b land as public, tested code of the library that no key reaches. Every RED/GREEN task writes the failing test first through the public interface, then the code. Every slice keeps the quit, the update install and the watcher behaving as today when no reload is asked; the characterization tasks pin that. Design references are `D#` in design.md, `Q#` its open questions; requirements are in specs/.
 
-Tasks that follow a recommendation the owner has not approved yet name its question: Q1, Q3, Q5, Q6, Q7, Q8, Q9, Q10.
+The owner approved Q1, Q3 and Q5 to Q10 on 2026-12-16; a task that follows one of them names it.
 
 ## S1 Reload state container and layout (pure core) — 280-360 lines
 
