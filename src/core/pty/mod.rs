@@ -86,6 +86,9 @@ pub enum PtyEvent {
     /// How the child ended (its exit code), sent just before `Exited` and
     /// only for a spec with `report_status`.
     Status(u32),
+    /// The signal that killed the child (its name, as the C library gives
+    /// it), sent just before its `Status`, which is then 1 and no exit code.
+    Signal(String),
     Exited,
 }
 

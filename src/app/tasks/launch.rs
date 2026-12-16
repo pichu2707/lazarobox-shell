@@ -695,6 +695,7 @@ impl App {
             pty.agent = Some(crate::app::ended::Ran::Agent {
                 program,
                 status: None,
+                signal: None,
                 stopped: false,
                 task: id,
             });
@@ -844,7 +845,7 @@ impl App {
                 }
             }
             PtyEvent::Exited => self.end_term(pane, false),
-            PtyEvent::Output(_) => {}
+            PtyEvent::Output(_) | PtyEvent::Signal(_) => {}
         }
         match self.task_opening.remove(&pane) {
             Some(open) => self.task_launched(open, pane),

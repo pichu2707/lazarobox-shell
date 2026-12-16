@@ -4434,6 +4434,15 @@ impl App {
                 self.update_ended(id, UpdateEnded::Code(code));
                 Vec::new()
             }
+            PtyEvent::Signal(name) => {
+                if let Some(ended::Ran::Agent { signal, .. }) = (self.panes.get_mut(&id))
+                    .and_then(PaneState::pty_mut)
+                    .and_then(|pty| pty.agent.as_mut())
+                {
+                    *signal = Some(name);
+                }
+                Vec::new()
+            }
             PtyEvent::Exited => self.on_pty_exited(id),
         }
     }

@@ -207,6 +207,7 @@ fn the_pane_remembers_what_ran() {
         Some(crate::app::ended::Ran::Agent {
             program: "claude",
             status: Some(3),
+            signal: None,
             stopped: false,
             task: TaskId(1),
         })
@@ -576,4 +577,47 @@ fn the_runtime_is_told_when_a_pane_ended() {
         at_of(Effect::PaneEnded(pane)) > at_of(Effect::ClosePane(pane)),
         "told after the kill: {effects:?}"
     );
+}
+
+#[test]
+fn a_program_killed_by_a_signal_says_so() {
+    let (mut a, pane) = agent();
+    a.update(AppEvent::Pty(pane, PtyEvent::Signal("Terminated".into())));
+    end(&mut a, pane, Some(1));
+    assert!(
+        rows(&a, pane).contains(&"[claude was killed (Terminated)]".to_owned()),
+        "{:?}",
+        rows(&a, pane)
+    );
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.contains("claude was killed (Terminated)"))
+    );
+}
+
+#[test]
+fn a_paste_in_an_ended_pane_redraws_the_notice() {
+    let (mut a, pane) = agent();
+    end(&mut a, pane, Some(0));
+    press(&mut a, "[");
+    a.update(esc());
+    assert_eq!(a.notice(), None);
+    a.take_dirty();
+    a.update(AppEvent::Paste("text".into()));
+    assert!(a.notice().is_some());
+    assert!(a.take_dirty(), "a notice nobody redraws is not shown");
+}
+
+#[test]
+fn the_close_keys_show_at_40_and_80_columns() {
+    for cols in [40u16, 80] {
+        let (mut a, pane) = agent();
+        a.update(AppEvent::Resize { cols, rows: 12 });
+        end(&mut a, pane, Some(0));
+        let ending = screen(&a, (cols, 12)).pop().unwrap();
+        assert!(ending.contains("Ctrl+Space w q"), "{cols}: {ending:?}");
+        a.update(key('x'));
+        let typed = screen(&a, (cols, 12)).pop().unwrap();
+        assert!(typed.contains("Ctrl+Space w q"), "{cols}: {typed:?}");
+    }
 }

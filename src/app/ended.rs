@@ -22,6 +22,8 @@ pub(crate) enum Ran {
     Agent {
         program: &'static str,
         status: Option<u32>,
+        /// The signal that killed it, by name, when the library said so.
+        signal: Option<String>,
         stopped: bool,
         task: TaskId,
     },
@@ -40,12 +42,14 @@ impl Ran {
             Self::Agent {
                 program,
                 status,
+                signal,
                 stopped,
                 ..
-            } => Some(match (stopped, status) {
-                (true, _) => format!("[{program} stopped from the board]"),
-                (false, Some(code)) => format!("[{program} finished (exit code {code})]"),
-                (false, None) => format!("[{program} finished]"),
+            } => Some(match (stopped, signal, status) {
+                (true, ..) => format!("[{program} stopped from the board]"),
+                (false, Some(signal), _) => format!("[{program} was killed ({signal})]"),
+                (false, None, Some(code)) => format!("[{program} finished (exit code {code})]"),
+                (false, None, None) => format!("[{program} finished]"),
             }),
             Self::Update { .. } => None,
         }
@@ -123,7 +127,8 @@ impl App {
         pty.ended = Some(Ended { ran, marked: true });
         if let Some(text) = mark {
             let text = text.trim_matches(['[', ']']);
-            self.notice = Some(format!("tasks: {text}; {CLOSE_KEYS} closes its pane"));
+            // The keys first: a narrow statusline cuts the end.
+            self.notice = Some(format!("{CLOSE_KEYS} closes this pane · {text}"));
         }
         self.dirty = true;
         if told {
@@ -151,8 +156,10 @@ impl App {
             _ => "finished",
         };
         self.notice = Some(format!(
-            "{program} {how}: nothing runs here; {CLOSE_KEYS} closes this pane"
+            "{CLOSE_KEYS} closes this pane · {program} {how}, nothing runs here"
         ));
+        // A paste redraws nothing by itself, unlike a key.
+        self.dirty = true;
         true
     }
 }
