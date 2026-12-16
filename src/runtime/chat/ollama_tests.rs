@@ -146,7 +146,7 @@ pub(super) async fn fake(steps: Vec<Step>) -> Fake {
             let n = connections.fetch_add(1, Ordering::SeqCst);
             let step = steps[n.min(steps.len() - 1)].clone();
             let (bodies, hung, closed) = (bodies.clone(), hung.clone(), closed.clone());
-            let paths = paths.clone();
+            let (paths, connections) = (paths.clone(), connections.clone());
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 8192];
@@ -160,6 +160,14 @@ pub(super) async fn fake(steps: Vec<Step>) -> Fake {
                     }
                 };
                 let head = String::from_utf8_lossy(&raw[..end]).to_lowercase();
+                // A probe of the server (`GET /props`): no step, not counted.
+                if head.starts_with("get ") {
+                    connections.fetch_sub(1, Ordering::SeqCst);
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    return;
+                }
                 let length: usize = head
                     .lines()
                     .find_map(|l| l.strip_prefix("content-length:"))
@@ -1917,6 +1925,7 @@ mod profile_loop {
                 dispatch,
                 &Timeouts::SERVER,
                 &tx,
+                None,
             )
             .await;
             drop(tx);

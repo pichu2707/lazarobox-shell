@@ -537,6 +537,29 @@ Each turn MUST send the pinned system prompt followed by the most recent message
 - WHEN the first turn with it is sent
 - THEN the statusline notice reads `window unknown for <model>: 12k chars` and the unknown-window budget is used
 
+### Requirement: Tool results fit the window
+In a tool loop (plain chat, coordinator and workers), before every request to a local server whose context window is known (Ollama's `num_ctx`; llama-server's `n_ctx` from `/props`), the request MUST be measured (estimated tokens, 4 characters each) against 75% of the window. When it is over, the tool results of the turn MUST be cut, in proportion to their size and never below 400 characters of body each. Only the body inside the wrapper of `label::wrap` MAY be cut: the opening tag, the closing tag with its id, the data note and any text before the wrapper MUST stay byte for byte, the marker MUST contain no tag, and a result that is not exactly such a block MUST NOT be cut. A body keeps the part that matters for the tool (`read_pane`, `run_in_pane`, `run_command`: the end; others: the start), with one marker in the text the model reads that says how many characters of the original went; every cut starts from the original, so later rounds never nest markers or repeat a notice for a result that did not change. The chat MUST show one notice `tool output cut to fit the <n>-token window: <tool> <from> to <to> characters` (up to three tools, then `and <k> more`) when a cut changes a result. The system prompt, the user's messages, any result that is an error and any result starting with `refused: ` or `unconfirmed: ` MUST never be cut, and every call keeps its result. The request is estimated from the characters of its strings (tool schema names and descriptions included), not its bytes: a quarter token each, a whole token for a CJK, kana, hangul or emoji character. Equal cuts in one notice are grouped as `<tool> <from> to <to> characters (<k> results)`. For Ollama the line advises `num_ctx_cap` in `[ai.servers.ollama]` or a model with a larger window, not `-c`. Only for a server that cuts a long prompt in silence (Ollama) the turn MUST end with the line below, without sending, when the estimate after the cut passes the whole window; for llama-server the request is sent and its answer decides. When the server answers 400 with `exceed_context_size_error`, only its `n_prompt_tokens` and `n_ctx` are read (positive, below 100 million) and the error text is replaced by `context window too small: this turn needs about <needed> tokens and the server's window is <window>; raise the context in the server args (for example -c <2 x needed, next power of two>) or choose another model`; the loop MUST then adopt that window and retry that request once with the results cut to it, without running a tool again or asking the user again, and when nothing can be cut or the retry fails the turn MUST end with that line. Other HTTP errors keep their text.
+
+#### Scenario: A big read_pane in a 4096-token window [auto]
+- GIVEN a coordinator turn with a 4096-token window that called `list_panes` and then `read_pane` with 400 lines
+- WHEN the next request is built
+- THEN the read keeps its last line and a marker, the request is under 75% of the window, one notice is shown and the turn ends with an answer
+
+#### Scenario: An error result is never cut [auto]
+- GIVEN a long result that is an error
+- WHEN the request is over the window
+- THEN that result is sent whole
+
+#### Scenario: The server says the prompt does not fit [auto]
+- GIVEN a `400` with `exceed_context_size_error`, `n_prompt_tokens` 5658 and `n_ctx` 4096
+- WHEN the loop has results to cut
+- THEN it retries once with smaller results and runs no tool again; if the retry fails the turn ends with the one line
+
+#### Scenario: Another 400 [auto]
+- GIVEN a `400` that is not `exceed_context_size_error`
+- WHEN the turn fails
+- THEN the error keeps its text
+
 ### Requirement: Output sanitizer
 All text coming from an engine (text deltas, thinking deltas, error messages, stderr summaries) MUST pass through a stateful, stream-aware sanitizer before it is stored, drawn or copied. The sanitizer MUST remove:
 - C0 control characters except newline and tab, DEL, and carriage return (CRLF becomes LF; a lone CR is dropped);

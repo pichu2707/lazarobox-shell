@@ -41,6 +41,7 @@ use self::{
     tail::Tail,
 };
 use super::{
+    ai_detect::http_get,
     loopback::{Timeouts, post_stream},
     mcp::{Dispatch, Hub, Started, external::Slot},
     orchestra::{OrchScope, RunManager},
@@ -76,6 +77,7 @@ use crate::core::{
             summary::{clip, clip_result},
             wiring::{McpWire, Secret},
         },
+        window,
     },
     layout::PaneId,
 };
@@ -481,13 +483,19 @@ pub fn runner_live(live: LiveServers, cli: CliEnv, tools: Option<Arc<ToolHost>>)
                         }
                         (Adapter::Llamacpp, Tools::On { .. }, Some(dispatch)) => {
                             let profile = ollama::Profile::OpenAi;
-                            ollama::tool_turn_with(
+                            // The window the tool results are fitted to.
+                            let window = match http_get(port, "/props").await {
+                                Some((200, props)) => window::llamacpp_n_ctx(&props),
+                                _ => None,
+                            };
+                            ollama::tool_turn_with_window(
                                 profile,
                                 &request,
                                 port,
                                 dispatch,
                                 &Timeouts::SERVER,
                                 &tx,
+                                window,
                             )
                             .await
                         }
@@ -1532,6 +1540,8 @@ mod eval_harness;
 mod eval_replay_tests;
 #[cfg(test)]
 mod external_tests;
+#[cfg(test)]
+mod fit_tests;
 #[cfg(test)]
 mod guard_tests;
 #[cfg(test)]

@@ -179,9 +179,8 @@ impl App {
 
     /// Whether pane `id` orchestrates: the global gate and the pane's mode
     /// both on.
-    /// The families the coordinator of chat `id` is offered: the orchestrator
-    /// toolset narrowed by the loadout, plus the issue draft when the chat has
-    /// it. The turn and its context budget both read this.
+    /// The families the coordinator of chat `id` is sent; its turn and its
+    /// context budget both read this.
     pub(super) fn coordinator_families(&self, id: PaneId) -> FamilySet {
         let set = self.narrow(id, Toolset::Orchestrator.families());
         if self.offered_families(id).contains(Family::IssueDraft) {
