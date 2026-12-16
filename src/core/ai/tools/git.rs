@@ -79,6 +79,8 @@ pub enum GitError {
     /// A commit name or email that is empty, long, or holds a control or bidi
     /// character.
     Identity,
+    /// The repository has no commit name or no commit email at all.
+    IdentityUnset,
     /// A branch name that is not a plain, valid one.
     Branch,
 }
@@ -93,9 +95,32 @@ impl GitError {
             Self::Message => "invalid commit message",
             Self::GitDir => "invalid git dir",
             Self::Identity => "invalid commit identity",
+            Self::IdentityUnset => "no commit identity",
             Self::Branch => {
                 "not a plain branch name: use letters, digits and . _ - / only, not starting with - . or /"
             }
+        }
+    }
+}
+
+impl GitError {
+    /// The text of a commit that cannot take the repo's identity: it says what
+    /// to do, with the tool only when this turn holds it (`can_set`).
+    pub fn for_commit(self, can_set: bool) -> &'static str {
+        match (self, can_set) {
+            (Self::Identity, true) => {
+                "invalid commit identity: set a valid one with git_identity_set"
+            }
+            (Self::Identity, false) => {
+                "invalid commit identity: ask the user to fix git user.name and user.email"
+            }
+            (Self::IdentityUnset, true) => {
+                "no commit identity: set one with git_identity_set (name and email)"
+            }
+            (Self::IdentityUnset, false) => {
+                "no commit identity: ask the user to set git user.name and user.email"
+            }
+            (other, _) => other.reason(),
         }
     }
 }
@@ -165,6 +190,16 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// The repo's own config: a name or an email that is not set at all is
+    /// [`GitError::IdentityUnset`], one that is set and refused is
+    /// [`GitError::Identity`].
+    pub fn read(name: &str, email: &str) -> Result<Self, GitError> {
+        if name.is_empty() || email.is_empty() {
+            return Err(GitError::IdentityUnset);
+        }
+        Self::new(name, email)
+    }
+
     /// Both must be non-empty, at most [`MAX_IDENTITY_BYTES`], one clean line;
     /// the email holds an `@` and no whitespace.
     pub fn new(name: &str, email: &str) -> Result<Self, GitError> {

@@ -34,7 +34,7 @@ impl Board {
         let seen = self.inspected.as_ref().filter(|(i, _)| *i == id);
         let state = seen.map_or("checking…".to_owned(), |(_, v)| v.state());
         format!(
-            "clean #{}? {size} · {branch} · {state} · y removes, any other key cancels",
+            "clean #{}? y removes, n cancels · {size} · {branch} · {state}",
             id.0
         )
     }
@@ -77,6 +77,10 @@ impl App {
                 break id;
             }
         };
+        // The answer to the last question is over: its notice stays behind.
+        if self.notice.as_deref() == Some(DECLINED) {
+            self.notice = None;
+        }
         self.open_clean(next, true)
     }
 

@@ -49,7 +49,7 @@ A task worktree MUST be created on the first agent launch for the task, or by an
 #### Scenario: Created from a repo with no commits [auto]
 - GIVEN a repo with an unborn base
 - WHEN creation runs
-- THEN a notice says the repo has no commits yet and nothing is created
+- THEN a notice says the repo has no commits yet and to make a first commit, and nothing is created
 
 ### Requirement: Disk warning before creating (S2)
 Before creating a task worktree the board MUST show, in a confirmation, how many task worktrees already exist and their total size on disk (for example `3 task worktrees · 41.2 GB`), and MUST create only after the user confirms with an unmodified `y`. With none, it MUST say `0 task worktrees`. The size MUST include build folders (`target/`) and MUST be computed off the UI thread; while it is being computed the confirmation MUST say `calculating…` and MUST still be answerable. A size that cannot be read (permission, vanished folder) MUST be shown as unknown for that worktree, counted in the number, and never block the confirmation. The board only warns: it MUST NOT refuse creation for size, MUST NOT set a shared build directory and MUST NOT remove anything. Any other key cancels with a notice. A held `y` MUST act once.
@@ -139,6 +139,11 @@ The merge check MUST run only when the board opens and when the refresh key is p
 - GIVEN a branch squash-merged remotely and `gh` unavailable
 - WHEN the fallback runs
 - THEN the branch is not an ancestor, the task is not moved and no claim of merged is made
+
+#### Scenario: Unmerged commits without a pull request [auto]
+- GIVEN a branch past its start commit, not an ancestor of the base, with no pull request and the check read from the local refs
+- WHEN the board shows the task after the check
+- THEN under its row the board says to run `git -C <project> merge <branch>` (both quoted for the shell, never cut) in a shell pane, then `R`, close its panes and `c`; nothing is shown when the repository has any remote, the main checkout is not on the base, the task started off the base or is stacked, a check read nothing, or the command fits no row
 
 #### Scenario: Manual done is kept [auto]
 - GIVEN a task moved to `done` by hand and an open PR on its branch
@@ -259,7 +264,7 @@ Cleanup is a pure port of the rules of `scripts/clean-builds.sh`. It MUST remove
 #### Scenario: A live agent of the task [auto]
 - GIVEN a live agent whose cwd is the worktree
 - WHEN cleanup is confirmed
-- THEN nothing is removed and the notice lists `an agent is running there`
+- THEN nothing is removed and the notice lists `a pane is open there; close it first`
 
 #### Scenario: All reasons listed [auto]
 - GIVEN a dirty and unmerged and locked worktree

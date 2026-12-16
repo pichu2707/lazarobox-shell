@@ -611,11 +611,32 @@ fn found_for(
         Err(_) => return Found::Unread,
     };
     let start = probe.start.clone();
+    // A merge in the main checkout is the way only with no remote at all (a
+    // pull request may be it otherwise), when the checkout is on the base and
+    // the task started on it (a stacked one did not).
+    let no_remote = git
+        .run(repo, &["remote"])
+        .is_ok_and(|r| r.trim().is_empty());
+    let on_base = no_remote
+        && base == name
+        && git
+            .run(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .is_ok_and(|head| head == name)
+        && start
+            .as_deref()
+            .is_some_and(|s| ancestor_of(git, repo, s, base));
+    let here = on_base.then(|| repo.to_string_lossy().into_owned());
     Found::Local {
         tip,
         start,
         ancestor,
+        here,
     }
+}
+
+/// Whether `start` is an ancestor of `base`; any doubt is no.
+fn ancestor_of(git: &Git, repo: &Path, start: &str, base: &str) -> bool {
+    ancestor(git, repo, start, base) == Ok(true)
 }
 
 /// The git verbs a fact read runs: all read-only.
@@ -834,7 +855,7 @@ fn registered(git: &Git, repo: &Path, path: &Path, branch: &str) -> bool {
 
 /// The repository `cwd` belongs to: the one git runs in.
 fn repo_of(cwd: &Path) -> Result<PathBuf, String> {
-    let (repo, _) = workspace::memory_root(cwd, None).ok_or("tasks need a git repo")?;
+    let (repo, _) = workspace::memory_root(cwd, None).ok_or(launch::NO_REPO)?;
     // A test build never runs git in the checkout it was built from (or its
     // main one): a temp folder that is not a repo would walk up to it.
     #[cfg(test)]
@@ -879,7 +900,7 @@ fn add(
     git.ask(
         &repo,
         &["rev-parse", "--verify", "-q", "HEAD"],
-        "the repo has no commits yet",
+        launch::NO_COMMITS,
     )?;
     let origin = git.run(
         &repo,
@@ -1261,6 +1282,7 @@ pub(crate) mod tests {
             tip,
             start: Some(start),
             ancestor: true,
+            here: Some(repo.to_string_lossy().into_owned()),
         };
         assert_eq!(found, vec![(TaskId(7), want)]);
     }
@@ -1291,6 +1313,44 @@ pub(crate) mod tests {
         );
         run(&repo, &["checkout", "-q", "main"]);
         (dir, repo, start)
+    }
+
+    fn here_of(repo: &Path) -> Option<String> {
+        let (_, start) = (0, run(repo, &["rev-parse", "main"]));
+        let found = check(&Git::default(), repo, vec![probe("task/7-x", &start)]);
+        let Found::Local { here, .. } = found[0].1.clone() else {
+            panic!("{found:?}");
+        };
+        here
+    }
+
+    // The help to merge by hand is only true when a merge in the main
+    // checkout lands on the base: the checkout is on it and the base is a
+    // local branch.
+    #[test]
+    fn a_merge_in_the_main_checkout_is_offered_only_when_it_lands_on_the_base() {
+        let (_dir, repo, _start) = rig_with_open_branch();
+        assert_eq!(here_of(&repo), Some(repo.to_string_lossy().into_owned()));
+        // The base is the remote-tracking ref: a local merge never reaches it.
+        run(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        run(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        run(&repo, &["remote", "add", "origin", "/nowhere"]);
+        assert_eq!(here_of(&repo), None);
+    }
+
+    // A remote with no `origin/HEAD` still means a pull request may be the way.
+    #[test]
+    fn a_repository_with_any_remote_gets_no_merge_help() {
+        let (_dir, repo, _start) = rig_with_open_branch();
+        run(&repo, &["remote", "add", "origin", "/nowhere"]);
+        assert_eq!(here_of(&repo), None);
     }
 
     #[test]
@@ -1358,6 +1418,7 @@ pub(crate) mod tests {
             tip: tip.clone(),
             start: Some(tip.clone()),
             ancestor: false,
+            here: None,
         };
         assert_eq!(found, vec![(TaskId(7), want)]);
         // Once it is in the repo base it counts, whatever the record says.
@@ -2541,10 +2602,15 @@ pub(crate) mod tests {
         let repo = dir.path().canonicalize().unwrap().join("app");
         fs::create_dir(&repo).unwrap();
         run(&repo, &["init", "-q", "-b", "main"]);
-        assert!(reason(add(&Git::default(), &repo, "a")).contains("no commits"));
+        let said = reason(add(&Git::default(), &repo, "a"));
+        assert_eq!(
+            said,
+            "tasks: the repo has no commits yet; make a first commit"
+        );
         let plain = tempfile::tempdir_in("/tmp").unwrap();
         let plain = plain.path();
-        assert!(reason(add(&Git::default(), plain, "a")).contains("git repo"));
+        let said = reason(add(&Git::default(), plain, "a"));
+        assert_eq!(said, "git init first: tasks need a local repo");
     }
 
     #[test]

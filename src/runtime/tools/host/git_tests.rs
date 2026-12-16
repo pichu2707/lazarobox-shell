@@ -912,6 +912,35 @@ async fn a_hooks_path_set_by_the_repo_config_is_not_run() {
     assert!(review.review().doc().reviewable());
 }
 
+// A repo with no identity at all says so and names the tool that sets one,
+// but only to a turn that has it: a worker holds `GitStage` without
+// `GitWrite` and is sent to the user.
+#[tokio::test]
+async fn a_commit_without_an_identity_names_the_tool_that_sets_one() {
+    let Some(w) = staged_world() else { return };
+    sh(&w.proj, &["config", "--unset", "user.name"]);
+    sh(&w.proj, &["config", "--unset", "user.email"]);
+    let asks = Asks::new(Decision::Sent);
+    let out = turn(&w, Locality::Local, asks.clone(), write_set())
+        .call(commit("feat: two"))
+        .await;
+    assert!(
+        out.is_error && out.text.starts_with("no commit identity"),
+        "{out:?}"
+    );
+    assert!(out.text.contains("git_identity_set"), "{out:?}");
+    let worker = FamilySet::LEGACY.with(Family::Git).with(Family::GitStage);
+    let out = turn(&w, Locality::Local, asks.clone(), worker)
+        .call(commit("feat: two"))
+        .await;
+    assert!(out.text.starts_with("no commit identity"), "{out:?}");
+    assert!(
+        !out.text.contains("git_identity_set") && out.text.contains("ask the user"),
+        "{out:?}"
+    );
+    assert!(asks.asked().is_empty());
+}
+
 // A repo whose identity git would refuse to use is a fixed error, not a
 // commit under another name.
 #[tokio::test]
@@ -923,9 +952,10 @@ async fn a_commit_without_a_usable_identity_is_refused_before_the_prompt() {
         .call(commit("feat: two"))
         .await;
     assert!(
-        out.is_error && out.text == GitError::Identity.reason(),
+        out.is_error && out.text.starts_with(GitError::Identity.reason()),
         "{out:?}"
     );
+    assert!(out.text.contains("git_identity_set"), "{out:?}");
     assert!(asks.asked().is_empty());
 }
 

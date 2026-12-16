@@ -48,7 +48,7 @@ Terms: "jail" = the Landlock sandbox (ABI 3 or higher) used for the child. "Root
 #### Scenario: python3 any other way [auto]
 - GIVEN `python3 -c ...`, `python3 -I -m pytest`, `python -m pytest` and `python3 -m other`
 - WHEN each is validated
-- THEN each returns `program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest` and nothing starts
+- THEN each returns `program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest` and nothing starts (and, when the turn has `run_in_pane`, `; to run another command, ask the user with run_in_pane`; the verb, flag and path refusals name no pane)
 
 #### Scenario: No shell string [auto]
 - GIVEN `program` `cargo` and an argument `test; rm -rf ~`

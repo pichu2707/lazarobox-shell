@@ -35,6 +35,7 @@ use crate::{
             label,
             mcp::refusal_text,
             paths::{REFUSED, SecretRoots, plain_relative},
+            registry::Family,
             run::RunOutcome,
             stage::{StageKey, State},
         },
@@ -61,6 +62,7 @@ const NOT_APPLIED: &str = "your changes are not applied: stage them and propose 
 const UNSHOWABLE: &str = "command cannot be shown safely";
 const COULD_NOT: &str = "could not run";
 const NOT_FOUND: &str = "the program was not found on the PATH";
+const PROGRAM_PANE: &str = "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
 const NO_PLACE: &str = "the program is not in a place the sandbox can grant";
 const NO_SANDBOX: &str = "the sandbox could not be built for this run";
 const NOT_ENFORCED: &str = "the Linux sandbox could not be applied";
@@ -166,6 +168,7 @@ pub(super) async fn plan(host: &ToolHost, scope: &TurnScope, call: &Call) -> Res
     }
     let (env, origin, args) = (host.scope_env(scope), scope.origin.clone(), args.clone());
     let worker = scope.read_scope.is_some();
+    let pane = scope.families.contains(Family::Pane);
     let stages = host.stages.clone();
     let judged = tokio::task::spawn_blocking(move || {
         // What the worker's own batch says, judged first: a folder it staged
@@ -181,7 +184,7 @@ pub(super) async fn plan(host: &ToolHost, scope: &TurnScope, call: &Call) -> Res
                 .map(|entry| entry.target.real.clone())
                 .collect()
         });
-        let found = inspect(&env, &origin, &args, pending.clone(), &under)?;
+        let found = inspect(&env, &origin, &args, pending.clone(), &under, pane)?;
         pending.map_or(Ok::<_, Cow<'static, str>>(found), Err)
     })
     .await
@@ -305,6 +308,7 @@ fn inspect(
     args: &Value,
     pending: Option<Cow<'static, str>>,
     staged_paths: &[PathBuf],
+    pane: bool,
 ) -> Result<(RunRequest, PathBuf, PathBuf, Option<Pin>), Cow<'static, str>> {
     let (roots, root) = root_of(env, origin)?;
     let rel = match args["cwd"].as_str() {
@@ -323,6 +327,8 @@ fn inspect(
     }
     let request = parse_run(args, &package.names()).map_err(|why| match why {
         RunError::Shape(shape) => refusal_text(shape),
+        // A program off the list may still run in a pane, with the user's yes.
+        RunError::Refused(allow::Refusal::Program) if pane => PROGRAM_PANE,
         RunError::Refused(refusal) => refusal.text(),
     })?;
     if request

@@ -185,7 +185,9 @@ fn a_folder_without_git_says_so() {
     a.update(loaded(0, false, 0, 0));
     assert_eq!(
         systems(&a),
-        ["memory: no git repository here; nothing is remembered for this folder"]
+        [
+            "memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)"
+        ]
     );
 }
 
@@ -240,7 +242,9 @@ fn a_chat_without_a_folder_says_there_is_no_git_project() {
     assert_eq!(a.begin_local_memory(chat_id()), vec![]);
     assert_eq!(
         systems(&a),
-        ["memory: no git repository here; nothing is remembered for this folder"]
+        [
+            "memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)"
+        ]
     );
 }
 

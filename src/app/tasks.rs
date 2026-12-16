@@ -13,6 +13,7 @@ use crate::core::ai::{
 };
 use crate::core::config_append::shown;
 use crate::core::keys::encode_paste;
+use crate::core::tasks::launch::NO_REPO;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
@@ -50,7 +51,6 @@ const NO_IDS: &str = "tasks: no task ids are left in this repo";
 const KEPT: &str = "tasks: not deleted";
 const SAME_STATE: &str = "tasks: the task is already in that state";
 const MOVE_KEYS: &str = "tasks: 1-4 choose a state, Esc cancels";
-const NO_REPO: &str = "tasks need a git repo";
 const NO_ARGUMENTS: &str = "/tasks takes no arguments";
 const CONFLICT: &str = "tasks: the file changed on disk; showing it again";
 const CONFLICT_CLOSED: &str = "tasks: the file changed on disk; open /tasks to see it";
@@ -226,6 +226,9 @@ pub struct Board {
     /// What the merge check said of the save it sent, to join with the notice
     /// of the tasks that save frees.
     merge_line: Option<String>,
+    /// The tasks the last merge check found with unmerged commits and no
+    /// pull request, with their branch: the board says how to finish them.
+    finish: Vec<(TaskId, (String, String))>,
     /// The fact reads that run: their request and the tasks they cover. A
     /// cleanup of a covered task waits, as the read needs its branch.
     reading: Vec<(u64, Vec<TaskId>)>,
@@ -266,10 +269,17 @@ impl Board {
             inspected: None,
             offers: VecDeque::new(),
             merge_line: None,
+            finish: Vec::new(),
             reading: Vec::new(),
             held: Vec::new(),
             writing: Vec::new(),
         }
+    }
+
+    /// The branch of task `id` that the last merge check found unmerged.
+    pub(crate) fn finish_of(&self, id: TaskId) -> Option<(&str, &str)> {
+        let (_, (branch, project)) = self.finish.iter().find(|(task, _)| *task == id)?;
+        Some((branch, project))
     }
 
     /// The tasks whose facts the save that runs carries.

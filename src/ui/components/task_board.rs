@@ -430,6 +430,12 @@ impl<'a> TaskBoard<'a> {
                 None if mine.is_empty() => lines.push(Line::NoAgent),
                 None => {}
             }
+            if n == marked
+                && let Some((branch, project)) = self.board.finish_of(task.id)
+            {
+                let help = crate::core::tasks::merge::finish_lines(branch, project, width);
+                lines.extend(help.into_iter().map(Line::Waiting));
+            }
             if from > 0 {
                 lines.push(Line::Above(from));
             }

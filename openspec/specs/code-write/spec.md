@@ -37,7 +37,7 @@ Writes MUST be allowed only under one root: the chat origin directory. They MUST
 #### Scenario: Missing parent named [auto]
 - GIVEN a chat opened in `~/Descargas` with no `Descargas` folder inside it
 - WHEN `write_file` is called with `Descargas/fibonacci.py`
-- THEN it returns `path not available: the folder Descargas/ does not exist (paths are relative to the chat's folder ~/Descargas)` and nothing is staged
+- THEN it returns `path not available: the folder Descargas/ does not exist; create it first with create_dir (paths are relative to the chat's folder ~/Descargas)` and nothing is staged
 - AND `nope/.env` below a missing `nope` returns the one refusal text
 
 #### Scenario: Drive folder without a grant [auto]

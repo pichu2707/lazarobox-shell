@@ -328,6 +328,7 @@ fn a_merge_read_from_the_local_refs_says_so() {
         tip: "bbb".to_owned(),
         start: Some("aaa".to_owned()),
         ancestor: true,
+        here: None,
     };
     a.update(merged_reply(seq, local));
     let line = a.notice().unwrap_or_default().to_owned();

@@ -391,6 +391,11 @@ pub fn terminal_spec(
     spec
 }
 
+/// The refusal of a task command in a folder with no git repository.
+pub const NO_REPO: &str = "git init first: tasks need a local repo";
+/// The refusal of a launch in a repository with no commit.
+pub const NO_COMMITS: &str = "the repo has no commits yet; make a first commit";
+
 /// What the picker says while a terminal agent is highlighted.
 pub const PICK_NOTICE: &str = "not masked or approved by lazarobox; the chat is";
 

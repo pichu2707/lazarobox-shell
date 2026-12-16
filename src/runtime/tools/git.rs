@@ -502,7 +502,7 @@ async fn config(ctx: &Ctx, read: Read<'_>) -> Result<(Result<Identity, GitError>
             _ => {}
         }
     }
-    Ok((Identity::new(&name, &email), hooks))
+    Ok((Identity::read(&name, &email), hooks))
 }
 
 /// What `origin_url` found in the repository's own config.

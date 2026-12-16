@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use super::{Task, TaskId, TaskState, launch::refname_ok};
+use crate::core::ai::chat::wrap::{text_width, wrap_words};
 
 /// The key of `Task::extra` that holds the PR state the last check saw.
 const SEEN_KEY: &str = "pr_seen";
@@ -54,6 +55,10 @@ pub enum Found {
         tip: String,
         start: Option<String>,
         ancestor: bool,
+        /// The main checkout, when it is on the base itself and a merge
+        /// there lands on it (the base is a local branch, and the task
+        /// started on it).
+        here: Option<String>,
     },
     /// `gh` says the branch's pull request was merged into another branch
     /// than the repo's base, named here: it moves nothing.
@@ -108,6 +113,7 @@ pub fn verdict(task: &Task, found: &Found) -> Verdict {
             tip,
             start,
             ancestor: true,
+            ..
         } if start.as_ref().is_some_and(|s| s != tip) => (Some(PrState::Merged), None),
         _ => (None, None),
     };
@@ -128,6 +134,58 @@ pub fn verdict(task: &Task, found: &Found) -> Verdict {
     }
     verdict.pr = number.filter(|n| now != PrState::Closed && task.pr != Some(*n));
     verdict
+}
+
+/// Where and what to merge to finish `task`, when it holds commits the base
+/// lacks and has no pull request: the local refs read it (tip past its start,
+/// not merged), a merge in the main checkout lands on the base, the task is
+/// not stacked on another, and no name git or a shell could misread is used.
+/// Returns `(branch, main checkout)`.
+pub fn finish_branch(task: &Task, found: &Found) -> Option<(String, String)> {
+    let Found::Local {
+        tip,
+        start: Some(start),
+        ancestor: false,
+        here: Some(project),
+    } = found
+    else {
+        return None;
+    };
+    let branch = task.branch.as_deref().filter(|b| refname_ok(b))?;
+    let own = !task.extra.contains_key(super::stack::STACKED_ON);
+    (own && task.pr.is_none() && task.state != TaskState::Done && start != tip)
+        .then(|| (branch.to_owned(), project.clone()))
+}
+
+/// The help rows of such a task, at most `width` columns wide. The command
+/// names the folder (`git -C`), so it cannot be run from the task's own
+/// worktree and answer "up to date". It is never cut: a command that fits no
+/// row gives no help at all.
+pub fn finish_lines(branch: &str, project: &str, width: usize) -> Vec<String> {
+    let quote = crate::core::ai::shell_quote;
+    let (first, second) = (
+        format!("git -C {}", quote(project)),
+        format!("merge {}", quote(branch)),
+    );
+    let one = format!("  {first} {second}");
+    let rows = if text_width(&one) <= width {
+        vec![one]
+    } else if text_width(&first) + 4 <= width && text_width(&second) + 2 <= width {
+        vec![format!("  {first} \\"), format!("  {second}")]
+    } else {
+        return Vec::new();
+    };
+    let indented = |text: &str| -> Vec<String> {
+        (wrap_words(text, width - 2).into_iter())
+            .map(|row| format!("  {row}"))
+            .collect()
+    };
+    let mut lines = indented("not merged. In a shell pane, run:");
+    lines.extend(rows);
+    lines.extend(indented(
+        "then R (marks it done), close its panes, then c (removes the worktree)",
+    ));
+    lines
 }
 
 /// Writes `verdict` into `task`.
@@ -328,6 +386,7 @@ mod tests {
             tip: "b".to_owned(),
             start: Some("a".to_owned()),
             ancestor: true,
+            here: None,
         };
         let (t, v) = after(task(TaskState::Doing), &found);
         assert_eq!(t.state, TaskState::Done);
@@ -337,6 +396,7 @@ mod tests {
             tip: "b".to_owned(),
             start: Some("a".to_owned()),
             ancestor: false,
+            here: None,
         };
         let (t, v) = after(task(TaskState::Doing), &squash);
         assert_eq!(t.state, TaskState::Doing);
@@ -349,6 +409,7 @@ mod tests {
             tip: "a".to_owned(),
             start: start.map(str::to_owned),
             ancestor: true,
+            here: None,
         };
         for found in [same(Some("a")), same(None)] {
             let (t, v) = after(task(TaskState::Todo), &found);

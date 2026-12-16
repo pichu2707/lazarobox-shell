@@ -133,7 +133,7 @@ impl Reason {
             Self::NotMerged => "commits not in the base branch",
             Self::Running => "a program runs from it",
             Self::Unknown => "running programs cannot be checked on this system",
-            Self::Live => "an agent is running there",
+            Self::Live => "a pane is open there; close it first",
             Self::Dependents(ids) => {
                 let names: Vec<String> = ids.iter().map(|id| format!("#{}", id.0)).collect();
                 let names = names.join(", ");
