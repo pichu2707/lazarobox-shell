@@ -34,6 +34,7 @@ use crate::core::ai::tools::git::remote::{
     proxy_argv, push_argv, remote_default, remote_head, remote_proxy_argv, remote_tip, repack_argv,
     rev_parse_commit_argv, set_tip_argv, store_outgoing_argv, store_outgoing_count_argv, tips_argv,
 };
+use crate::core::ai::tools::hint::{Cond, Hint};
 use crate::runtime::tools::runner::{Done, Run, spawn_net, spawn_streaming};
 use guard::{
     check_ssh_g, files_named_by, git_config_files, git_version, passwd_home, ssh_config_files,
@@ -199,103 +200,176 @@ pub enum NetFault {
     /// The store held an `objects/info/alternates` file: it was removed.
     StoreAlternates,
     Failed(NetFailure),
+    /// A fault of a local step that runs before anything is sent.
+    Unsent(Box<NetFault>),
 }
 
+pub const REPORT: &str = "this is a setup error in lazarobox, please report it";
+const ABSOLUTE: &str = "use a literal absolute path";
+const WRITABLE: &str =
+    "move it out of the places a worker can write (the project folder, the run folders)";
+
 impl NetFault {
-    /// The notice for the user and the model.
+    /// The notice of a fetch or a pull: the reason and the fix, with no marker.
     pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
-        let fixed = match self {
-            Self::Failed(failure) => return failure.notice(url, op, branch, limit),
-            Self::LocalHost(host) => {
-                return format!(
-                    "{host} resolves to an address of this machine or its own network (loopback, private, link-local): remote git refuses it"
-                );
-            }
-            Self::Busy => {
-                "remote git is busy for this repo: another lazarobox is using its store, try again in a moment"
-            }
-            Self::StoresFull => {
-                "remote git keeps a copy of origin's history for each repo and the limit of repos is reached, with the others in use: try again later"
-            }
-            Self::StoreTooBig(path, limit) => {
-                return format!(
-                    "the history of this repo is over the {} the local copy may hold, even packed: removing {} only resets the copy and the next fetch will refuse again",
-                    human_bytes(*limit),
-                    shown(&path.to_string_lossy())
-                );
-            }
-            Self::TipNotKept => {
-                "the push went out, but the local copy of origin's history was not updated: run git_fetch before the next push"
-            }
-            Self::StoreAlternates => {
-                "the remote git store of this repo held an objects/info/alternates file: it was removed, ask again"
-            }
-            Self::Path(why) => why.reason(),
-            Self::Url(why) => why.reason(),
-            Self::Origin(why, path) => return origin_notice(*why, path),
-            Self::ManyUrls => "origin does not resolve to exactly one URL: remote git refuses it",
-            Self::Env(name) => return env_notice(name),
-            Self::Dbus(why) => return dbus_notice(why),
-            Self::EnvText(name) => {
-                return format!(
-                    "{name} is not valid UTF-8 text and cannot be judged: remote git refuses it; set it to a private absolute path or unset it"
-                );
-            }
-            Self::Config(path) => {
-                return format!(
-                    "{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it",
-                    shown(&path.to_string_lossy())
-                );
-            }
-            Self::SshConfig(path, why) => return ssh_config_notice(path, *why),
-            Self::Include(word) => {
-                return format!(
-                    "{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home): use a literal absolute path",
-                    shown(word)
-                );
-            }
-            Self::SshOption(_) => {
-                "your ssh config sets a proxy, a local command or a key provider: remote git refuses it until you opt in"
-            }
-            Self::GitTooOld => {
-                "this git is older than the one remote git was checked on (2.32): remote git refuses it"
-            }
-            Self::Parent => {
-                "the folder for the network step is not private to you: remote git refuses it"
-            }
-            Self::NotVetted => "the network step was not vetted for this store",
-            Self::NoPin => {
-                "this git cannot pin the address of an https host (it needs 2.37): remote git refuses it"
-            }
-            Self::TooLong => "the output of the network step was too long to read",
-            Self::Io(_) | Self::Jail(_) => "the network step could not be started",
+        self.hint(url, op, branch, limit).unmarked()
+    }
+
+    /// [`Self::hint`] of a step that runs before anything is sent: it says
+    /// that nothing was sent, once. A push that went out is never told so.
+    pub fn unsent_hint(
+        &self,
+        url: &RemoteUrl,
+        op: RemoteOp,
+        branch: &str,
+        limit: Duration,
+    ) -> Hint {
+        match self {
+            Self::Failed(failure) => failure.unsent_hint(url, op, branch, limit),
+            Self::TipNotKept => self.hint(url, op, branch, limit),
+            Self::Unsent(inner) => inner.unsent_hint(url, op, branch, limit),
+            _ => self.hint(url, op, branch, limit).unsent(),
+        }
+    }
+
+    /// The one table of the causes: condition, reason and fix.
+    pub fn hint(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> Hint {
+        let tool = match op {
+            RemoteOp::Fetch => "git_fetch",
+            RemoteOp::Pull => "git_pull",
+            RemoteOp::Push => "git_push",
         };
-        fixed.to_owned()
+        let wait = format!("wait a moment, then call {tool} again");
+        let setup = |why: String, fix: &str| Hint::user(Cond::NetSetupSafe, why, fix);
+        match self {
+            Self::Failed(failure) => failure.hint(url, op, branch, limit),
+            Self::Unsent(inner) => inner.unsent_hint(url, op, branch, limit),
+            Self::LocalHost(host) => Hint::user(
+                Cond::OriginUrlAllowed,
+                format!("{} resolves to an address of this machine or its own network (loopback, private, link-local): remote git refuses it", shown(host)),
+                "remote git does not support a private, local or loopback host: use an origin on a public host name, then ask again",
+            ),
+            Self::Busy => Hint::model(
+                Cond::StoreFree,
+                "remote git is busy for this repo: another lazarobox is using its store",
+                wait,
+            ),
+            Self::StoresFull => Hint::model(
+                Cond::StoreFree,
+                "remote git keeps a copy of origin's history for each repo and the limit of repos is reached, with the others in use",
+                wait,
+            ),
+            Self::StoreTooBig(path, limit) => Hint::user(
+                Cond::StoreFree,
+                format!("the history of this repo is over the {} the local copy may hold, even packed: removing {} only resets the copy and the next fetch will refuse again", human_bytes(*limit), shown(&path.to_string_lossy())),
+                "fetch or push this repo by hand, outside lazarobox",
+            ),
+            Self::TipNotKept => Hint::model(
+                Cond::TipKept,
+                "the push went out, but the local copy of origin's history was not updated",
+                "run git_fetch before the next push",
+            ),
+            Self::StoreAlternates => Hint::model(
+                Cond::StoreFree,
+                "the remote git store of this repo held an objects/info/alternates file: it was removed",
+                format!("call {tool} again"),
+            ),
+            Self::Path(why) => {
+                let (cond, fix) = match why {
+                    Refusal::Branch => (Cond::NamesPlain, "use a plain, shorter name"),
+                    Refusal::Protected => (Cond::BranchNotProtected, "check out a feature branch and ask for the push again from there"),
+                    _ => (Cond::NetSetupSafe, REPORT),
+                };
+                Hint::user(cond, why.reason(), fix)
+            }
+            Self::Url(why) => why.hint(),
+            Self::Origin(why, path) => origin_hint(*why, path),
+            Self::ManyUrls => Hint::user(
+                Cond::OneOrigin,
+                "origin does not resolve to exactly one URL: remote git refuses it",
+                "leave one remote named origin with one URL",
+            ),
+            Self::Env(name) => env_hint(name),
+            Self::Dbus(why) => dbus_hint(why),
+            Self::EnvText(name) => setup(
+                format!("{} is not valid UTF-8 text and cannot be judged: remote git refuses it", shown(name)),
+                "set it to a private absolute path or unset it",
+            ),
+            Self::Config(path) => setup(
+                format!("{} is a config file, socket or known-hosts file in a place a worker can write: remote git refuses it", shown(&path.to_string_lossy())),
+                WRITABLE,
+            ),
+            Self::SshConfig(path, why) => ssh_config_hint(path, *why),
+            Self::Include(word) => setup(
+                format!("{} in your ssh config cannot be expanded or judged here (a token, ~user, a glob, a quote, a trailing / or no home)", shown(word)),
+                ABSOLUTE,
+            ),
+            Self::SshOption(key) if key == "hostname" => setup(
+                "ssh would connect to a different address than the one remote git checked and pinned (a HostName, Match or alias in your ssh config redirects origin)".to_owned(),
+                "set origin to the real host name instead of an ssh alias, or remove the HostName or Match line that redirects it, then ask again",
+            ),
+            Self::SshOption(_) => setup(
+                "your ssh config sets a proxy, a local command or a key provider: remote git refuses it".to_owned(),
+                "remove that setting from your ssh config",
+            ),
+            Self::GitTooOld => setup(
+                "this git is older than the one remote git was checked on (2.32): remote git refuses it".to_owned(),
+                "install git 2.32 or newer in a system place, then ask again",
+            ),
+            Self::Parent => setup(
+                "the folder for the network step is not private to you: remote git refuses it".to_owned(),
+                "make it a real folder that only you can use (not a link, no access for group or others)",
+            ),
+            Self::NotVetted => setup("the network step was not vetted for this store".to_owned(), REPORT),
+            Self::NoPin => setup(
+                "this git cannot pin the address of an https host (it needs 2.37): remote git refuses it".to_owned(),
+                "install git 2.37 or newer in a system place, or use an ssh origin",
+            ),
+            Self::TooLong => Hint::model(
+                Cond::RemoteReadable,
+                "the output of the network step was too long to read",
+                "tell the user",
+            ),
+            Self::Io(_) | Self::Jail(_) => setup(
+                "the network step could not be started".to_owned(),
+                "check that git and ssh can run here, then ask again",
+            ),
+        }
     }
 }
 
 /// What is wrong with an ssh config file and how to fix it.
-fn ssh_config_notice(path: &Path, why: SshConfigWhy) -> String {
+fn ssh_config_hint(path: &Path, why: SshConfigWhy) -> Hint {
     let path = shown(&path.to_string_lossy());
-    match why {
-        SshConfigWhy::Unreadable => format!(
-            "{path} cannot be read (permissions, or not a file or folder): fix it or remove it from your ssh config"
+    let (why, fix) = match why {
+        SshConfigWhy::Unreadable => (
+            format!("{path} cannot be read (permissions, or not a file or folder)"),
+            "fix it or remove it from your ssh config".to_owned(),
         ),
-        SshConfigWhy::NotUtf8 => format!(
-            "{path} is not valid UTF-8 text, so it cannot be read as an ssh config: fix or remove it"
+        SshConfigWhy::NotUtf8 => (
+            format!("{path} is not valid UTF-8 text, so it cannot be read as an ssh config"),
+            "fix or remove it".to_owned(),
         ),
-        SshConfigWhy::TooMany => format!(
-            "your ssh config includes more than {} files (at {path}): shorten the Include list",
-            guard::MAX_FILES
+        SshConfigWhy::TooMany => (
+            format!(
+                "your ssh config includes more than {} files (at {path})",
+                guard::MAX_FILES
+            ),
+            "shorten the Include list".to_owned(),
         ),
-        SshConfigWhy::TooDeep => format!(
-            "your ssh config nests Include more than {} levels deep (at {path}): flatten the chain",
-            guard::MAX_DEPTH
+        SshConfigWhy::TooDeep => (
+            format!(
+                "your ssh config nests Include more than {} levels deep (at {path})",
+                guard::MAX_DEPTH
+            ),
+            "flatten the chain".to_owned(),
         ),
-        SshConfigWhy::Unresolved => {
-            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
-        }
-    }
+        SshConfigWhy::Unresolved => (
+            format!("{path} cannot be resolved (dangling link, loop or ..)"),
+            "fix or remove it".to_owned(),
+        ),
+    };
+    Hint::user(Cond::NetSetupSafe, why, fix)
 }
 
 /// A limit as the user reads it: whole GiB or MiB when it is one.
@@ -309,79 +383,125 @@ fn human_bytes(bytes: u64) -> String {
 }
 
 /// What a refused setting or variable is and how to fix it.
-fn env_notice(name: &str) -> String {
-    match name {
-        "HOME" => "HOME is not an absolute path and no passwd home was found: set HOME to an absolute path".to_owned(),
-        "writable" => "no place a worker can write was given to check against: this is a setup error of lazarobox, please report it".to_owned(),
-        "fsize" => "the file size limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
-        "data_limit" => "the memory limit of the network step is 0: this is a setup error in lazarobox, please report it".to_owned(),
-        "store_max" => "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it): this is a setup error in lazarobox, please report it".to_owned(),
-        other => format!("{other} leads into a place a worker can write: set it to a private absolute path"),
-    }
+fn env_hint(name: &str) -> Hint {
+    let (why, fix) = match name {
+        "HOME" => (
+            "HOME is not an absolute path and no passwd home was found",
+            "set HOME to an absolute path",
+        ),
+        "writable" => (
+            "no place a worker can write was given to check against",
+            REPORT,
+        ),
+        "fsize" => ("the file size limit of the network step is 0", REPORT),
+        "data_limit" => ("the memory limit of the network step is 0", REPORT),
+        "store_max" => (
+            "the store size limit is 0 or above the file size limit (a repack cannot write a pack past it)",
+            REPORT,
+        ),
+        other => {
+            return Hint::user(
+                Cond::NetSetupSafe,
+                format!("{other} leads into a place a worker can write"),
+                "set it to a private absolute path",
+            );
+        }
+    };
+    Hint::user(Cond::NetSetupSafe, why, fix)
 }
 
 /// Why the session bus address was refused and the fix.
-fn dbus_notice(why: &DbusFault) -> String {
+fn dbus_hint(why: &DbusFault) -> Hint {
     const FIX: &str = "use a `unix:path=` address or unset it";
-    match why {
-        DbusFault::Empty => format!(
-            "DBUS_SESSION_BUS_ADDRESS is empty or has an empty alternative: remote git refuses it; {FIX}"
+    let (why, fix) = match why {
+        DbusFault::Empty => (
+            "DBUS_SESSION_BUS_ADDRESS is empty or has an empty alternative".to_owned(),
+            FIX.to_owned(),
         ),
-        DbusFault::Malformed(part) => format!(
-            "DBUS_SESSION_BUS_ADDRESS has a part that is not `transport:key=value` ({}): remote git refuses it; {FIX}",
-            shown(part)
+        DbusFault::Malformed(part) => (
+            format!(
+                "DBUS_SESSION_BUS_ADDRESS has a part that is not `transport:key=value` ({})",
+                shown(part)
+            ),
+            FIX.to_owned(),
         ),
-        DbusFault::Escape(value) => format!(
-            "DBUS_SESSION_BUS_ADDRESS has a value with bad escaping ({}): remote git refuses it; {FIX}",
-            shown(value)
+        DbusFault::Escape(value) => (
+            format!(
+                "DBUS_SESSION_BUS_ADDRESS has a value with bad escaping ({})",
+                shown(value)
+            ),
+            FIX.to_owned(),
         ),
-        DbusFault::Transport(name) => format!(
-            "DBUS_SESSION_BUS_ADDRESS uses the transport {}, which may run a program or find its socket elsewhere and cannot be judged: remote git refuses it; {FIX}",
-            shown(name)
+        DbusFault::Transport(name) => (
+            format!(
+                "DBUS_SESSION_BUS_ADDRESS uses the transport {}, which may run a program or find its socket elsewhere and cannot be judged",
+                shown(name)
+            ),
+            FIX.to_owned(),
         ),
-        DbusFault::Key(transport, key) => format!(
-            "DBUS_SESSION_BUS_ADDRESS has the key {} for {}, which cannot be judged: remote git refuses it; {FIX}",
-            shown(key),
-            shown(transport)
+        DbusFault::Key(transport, key) => (
+            format!(
+                "DBUS_SESSION_BUS_ADDRESS has the key {} for {}, which cannot be judged",
+                shown(key),
+                shown(transport)
+            ),
+            FIX.to_owned(),
         ),
-        DbusFault::Abstract => format!(
-            "DBUS_SESSION_BUS_ADDRESS names an abstract socket, which cannot be judged like a path: remote git refuses it; {FIX}"
+        DbusFault::Abstract => (
+            "DBUS_SESSION_BUS_ADDRESS names an abstract socket, which cannot be judged like a path"
+                .to_owned(),
+            FIX.to_owned(),
         ),
-        DbusFault::Runtime => format!(
-            "DBUS_SESSION_BUS_ADDRESS says runtime=yes but XDG_RUNTIME_DIR is not an absolute path: remote git refuses it; set XDG_RUNTIME_DIR or {FIX}"
+        DbusFault::Runtime => (
+            "DBUS_SESSION_BUS_ADDRESS says runtime=yes but XDG_RUNTIME_DIR is not an absolute path"
+                .to_owned(),
+            format!("set XDG_RUNTIME_DIR or {FIX}"),
         ),
-        DbusFault::Relative(path) => format!(
-            "DBUS_SESSION_BUS_ADDRESS names a path that is not absolute ({}): remote git refuses it; {FIX}",
-            shown(path)
+        DbusFault::Relative(path) => (
+            format!(
+                "DBUS_SESSION_BUS_ADDRESS names a path that is not absolute ({})",
+                shown(path)
+            ),
+            FIX.to_owned(),
         ),
-    }
+    };
+    Hint::user(
+        Cond::NetSetupSafe,
+        format!("{why}: remote git refuses it"),
+        fix,
+    )
 }
 
 /// Which git config path was refused, why, and the fix.
-fn origin_notice(why: OriginError, path: &Path) -> String {
+fn origin_hint(why: OriginError, path: &Path) -> Hint {
     let path = shown(&path.to_string_lossy());
-    match why {
-        OriginError::Unjudgeable => {
-            format!("{path} cannot be expanded or judged here: use a literal absolute path")
-        }
-        OriginError::Unresolved => {
-            format!("{path} cannot be resolved (dangling link, loop or ..): fix or remove it")
-        }
-        OriginError::Relative => {
-            format!(
-                "{path} is not an absolute path in your git config: write it as an absolute path"
-            )
-        }
-        OriginError::Writable => {
-            format!("{path} is in a place a worker can write: remote git refuses to read it")
-        }
-        OriginError::Malformed => {
-            "the list of your git config files could not be read: remote git refuses it".to_owned()
-        }
-        OriginError::Source => {
-            format!("{path} is a git config source other than a file: remote git refuses it")
-        }
-    }
+    let (why, fix) = match why {
+        OriginError::Unjudgeable => (
+            format!("{path} cannot be expanded or judged here"),
+            ABSOLUTE,
+        ),
+        OriginError::Unresolved => (
+            format!("{path} cannot be resolved (dangling link, loop or ..)"),
+            "fix or remove it",
+        ),
+        OriginError::Relative => (
+            format!("{path} is not an absolute path in your git config"),
+            "write it as an absolute path",
+        ),
+        OriginError::Writable => (
+            format!("{path} is in a place a worker can write: remote git refuses to read it"),
+            WRITABLE,
+        ),
+        OriginError::Malformed => (
+            "the list of your git config files could not be read: remote git refuses it".to_owned(),
+            "check that `git config --list --show-origin` works in this repo",
+        ),
+        OriginError::Source => (
+            format!("{path} is a git config source other than a file: remote git refuses it"),
+            "use a plain config file",
+        ),
+    };
+    Hint::user(Cond::NetSetupSafe, why, fix)
 }
 
 impl From<io::Error> for NetFault {
@@ -1044,7 +1164,7 @@ pub async fn push(
     let argv = push_argv(store.safe(), sha, branch).map_err(NetFault::Path)?;
     // The fetch, the import and the export took time since `vet`: the config
     // files are judged once more, right before anything is sent (#973, 5.0).
-    origins_ok(ctx, read, store).await?;
+    (origins_ok(ctx, read, store).await).map_err(|f| NetFault::Unsent(Box::new(f)))?;
     let done = step(ctx, read, store, vetted, true, argv).await?;
     // The remote has it: the next export leaves its closure out. The push went
     // out whatever happens here, so a failure is its own visible fault.

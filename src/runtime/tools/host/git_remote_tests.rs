@@ -1529,6 +1529,7 @@ async fn timeout_at_the_default_tip_says_nothing_was_sent() {
     Arc::get_mut(&mut r.w.host).unwrap().exec.net.timeout = Duration::from_secs(3);
     let out = r.push(&yes()).await;
     assert!(out.is_error, "{out:?}");
+    assert_hint(&out, "remote_readable");
     assert!(out.text.contains("nothing was sent"), "{out:?}");
     assert_eq!(r.remote_ref("refs/heads/feat/slowdefault"), "");
 }
@@ -1893,6 +1894,7 @@ async fn timeout_at_ls_remote_says_nothing_was_sent() {
     r.feature("feat/slowls");
     let out = r.push(&yes()).await;
     assert!(out.is_error, "{out:?}");
+    assert_hint(&out, "remote_readable");
     assert!(out.text.contains("nothing was sent"), "{out:?}");
     assert!(!out.text.contains("may or may not"), "{out:?}");
     assert_eq!(r.remote_ref("refs/heads/feat/slowls"), "");
@@ -1925,6 +1927,7 @@ async fn timeout_at_ensure_tip_says_nothing_was_sent() {
     Arc::get_mut(&mut r.w.host).unwrap().exec.net.timeout = Duration::from_secs(3);
     let out = r.push(&yes()).await;
     assert!(out.is_error, "{out:?}");
+    assert_hint(&out, "remote_readable");
     assert!(out.text.contains("nothing was sent"), "{out:?}");
     assert!(!out.text.contains("may or may not"), "{out:?}");
     assert_eq!(r.remote_ref("refs/heads/feat/slowtip"), theirs);
@@ -2415,4 +2418,158 @@ async fn a_repository_that_is_gone_is_a_git_ready_hint_for_the_user() {
         );
         assert!(asks.asked().is_empty());
     }
+}
+
+// --- Hints of the net causes (tool-conditions, PR 2b) ---
+
+/// The fake ssh fails every network step with `stderr`, as a real one that
+/// cannot connect (`-G` and `-V` still answer).
+fn ssh_fails_with(r: &Remote, stderr: &str) {
+    std::fs::write(format!("{}.fail", r.ssh.display()), stderr).unwrap();
+}
+
+// Spec "Every precondition refusal names a fix", the causes before the send:
+// the first read of a push fails for a cause that is told by its condition,
+// says nothing was sent, and leaves the remote's words after the line.
+#[tokio::test]
+async fn a_push_that_cannot_reach_the_remote_is_a_refused_hint_for_its_cause() {
+    let Some(r) = remote() else { return };
+    r.feature("feat/net");
+    let causes = [
+        (
+            "Host key verification failed.",
+            "host_trusted",
+            true,
+            "ssh once by hand",
+        ),
+        (
+            "git@h: Permission denied (publickey).",
+            "signed_in",
+            true,
+            "ssh-add",
+        ),
+        (
+            "fatal: Authentication failed for 'https://h/'",
+            "signed_in",
+            true,
+            "credential helper",
+        ),
+        (
+            "The requested URL returned error: 301",
+            "origin_url_allowed",
+            true,
+            "final URL",
+        ),
+        (
+            "ssh: Could not resolve host: h",
+            "remote_readable",
+            false,
+            "check the network",
+        ),
+        (
+            "something odd happened",
+            "remote_readable",
+            false,
+            "tell the user",
+        ),
+    ];
+    for (stderr, cond, only_user, fix) in causes {
+        ssh_fails_with(&r, stderr);
+        let asks = yes();
+        let out = r.push(&asks).await;
+        assert_hint(&out, cond);
+        assert_eq!(
+            fix_of(&out).starts_with("only the user can do this: "),
+            only_user,
+            "{out:?}"
+        );
+        assert!(fix_of(&out).contains(fix), "{stderr}: {out:?}");
+        let first = out.text.lines().next().unwrap();
+        assert!(first.contains("nothing was sent"), "{out:?}");
+        assert!(
+            !first.contains(stderr),
+            "the remote's words stay out of the line: {out:?}"
+        );
+        assert!(
+            out.text.contains("<untrusted-tool-output") && out.text.contains(stderr),
+            "{out:?}"
+        );
+        assert_eq!(asks.asked().len(), 1, "the question was asked once");
+        assert_eq!(r.remote_ref("refs/heads/feat/net"), "");
+    }
+}
+
+// Spec "Fetch and pull network failures stay unmarked": the same causes after
+// the `y` of a fetch or a pull keep their notice and start with no marker.
+#[tokio::test]
+async fn fetch_and_pull_network_failures_stay_unmarked() {
+    let Some(r) = remote() else { return };
+    r.advance("second");
+    ssh_fails_with(&r, "Host key verification failed.");
+    for out in [r.call(&yes()).await, r.pull(&yes()).await] {
+        assert!(out.is_error, "{out:?}");
+        assert!(
+            !out.text.starts_with("refused") && !out.text.starts_with("unconfirmed"),
+            "{out:?}"
+        );
+        assert!(out.text.contains("ssh once by hand"), "{out:?}");
+        assert!(out.text.contains("<untrusted-tool-output"), "{out:?}");
+    }
+}
+
+/// Every host leads to a public address, after a delay.
+#[derive(Debug)]
+struct SlowPublic(Duration);
+
+impl Resolver for SlowPublic {
+    fn lookup(&self, _: &str) -> std::io::Result<Vec<Ip>> {
+        std::thread::sleep(self.0);
+        Ok(vec!["203.0.113.7".parse().unwrap()])
+    }
+
+    fn is_own(&self, _: Ip) -> bool {
+        false
+    }
+}
+
+// Review: with no folder for the network step (no XDG_STATE_HOME and no HOME),
+// the cause is the setup, not a git that failed to read the repository.
+#[tokio::test]
+async fn no_home_for_the_store_is_a_setup_hint_for_the_user() {
+    let Some(mut r) = remote() else { return };
+    let host = Arc::get_mut(&mut r.w.host).unwrap();
+    host.exec.net.store_parent = None;
+    host.exec.read = Arc::new(|name| match name {
+        "HOME" | "XDG_STATE_HOME" => None,
+        other => std::env::var_os(other),
+    });
+    r.feature("feat/no-home");
+    let out = r.push(&yes()).await;
+    assert_hint(&out, "net_setup_safe");
+    assert!(
+        fix_of(&out).starts_with("only the user can do this: "),
+        "{out:?}"
+    );
+    assert!(fix_of(&out).contains("HOME"), "{out:?}");
+    assert!(!out.text.contains("git_status"), "{out:?}");
+}
+
+// Spec "A local timeout before the send is not unconfirmed": the lookup of the
+// host runs out of time while the push is prepared, before the question.
+#[tokio::test]
+async fn a_lookup_that_runs_out_of_time_is_refused_not_unconfirmed() {
+    let Some(mut r) = remote() else { return };
+    r.feature("feat/lookup");
+    let net = &mut Arc::get_mut(&mut r.w.host).unwrap().exec.net;
+    net.resolver = Arc::new(SlowPublic(Duration::from_millis(2500)));
+    net.timeout = Duration::from_secs(1);
+    let asks = yes();
+    let out = r.push(&asks).await;
+    assert_hint(&out, "remote_readable");
+    assert!(out.text.contains("nothing was sent"), "{out:?}");
+    assert!(
+        !out.text.contains("may or may not") && !out.text.contains("unconfirmed"),
+        "{out:?}"
+    );
+    assert!(asks.asked().is_empty(), "refused before the question");
 }

@@ -588,6 +588,256 @@ async fn fake_ssh_records_argv_env() {
     }
 }
 
+// Spec "Every precondition refusal names a fix": every cause of the network
+// step is a hint of one condition with an owner for its fix, and the unmarked
+// notice of a fetch or a pull is the same reason and fix.
+#[test]
+fn every_net_fault_is_a_hint_of_its_condition() {
+    use crate::core::ai::tools::git::remote::Refusal;
+    use crate::core::ai::tools::git::remote::dbus::DbusFault;
+    let path = || PathBuf::from("/p/x");
+    let table: Vec<(NetFault, &str, &str, bool)> = vec![
+        (
+            NetFault::Io(io::Error::other("x")),
+            "refused: net_setup_safe: ",
+            "git and ssh",
+            true,
+        ),
+        (
+            NetFault::Jail(Fault::Root),
+            "refused: net_setup_safe: ",
+            "git and ssh",
+            true,
+        ),
+        (
+            NetFault::Path(Refusal::Branch),
+            "refused: names_plain: ",
+            "plain, shorter name",
+            true,
+        ),
+        (
+            NetFault::Path(Refusal::Protected),
+            "refused: branch_not_protected: ",
+            "feature branch",
+            true,
+        ),
+        (
+            NetFault::Path(Refusal::Path),
+            "refused: net_setup_safe: ",
+            "please report it",
+            true,
+        ),
+        (
+            NetFault::Url(UrlError::NoDot),
+            "refused: origin_url_allowed: ",
+            "plain https or ssh URL",
+            true,
+        ),
+        (
+            NetFault::Origin(OriginError::Writable, path()),
+            "refused: net_setup_safe: ",
+            "out of the places a worker can write",
+            true,
+        ),
+        (
+            NetFault::Origin(OriginError::Unjudgeable, path()),
+            "refused: net_setup_safe: ",
+            "literal absolute path",
+            true,
+        ),
+        (
+            NetFault::Origin(OriginError::Malformed, path()),
+            "refused: net_setup_safe: ",
+            "git config",
+            true,
+        ),
+        (
+            NetFault::Env("HOME".into()),
+            "refused: net_setup_safe: ",
+            "set HOME to an absolute path",
+            true,
+        ),
+        (
+            NetFault::Env("fsize".into()),
+            "refused: net_setup_safe: ",
+            "please report it",
+            true,
+        ),
+        (
+            NetFault::Env("PATH".into()),
+            "refused: net_setup_safe: ",
+            "private absolute path",
+            true,
+        ),
+        (
+            NetFault::EnvText("X".into()),
+            "refused: net_setup_safe: ",
+            "private absolute path",
+            true,
+        ),
+        (
+            NetFault::Dbus(DbusFault::Abstract),
+            "refused: net_setup_safe: ",
+            "unix:path=",
+            true,
+        ),
+        (
+            NetFault::Dbus(DbusFault::Runtime),
+            "refused: net_setup_safe: ",
+            "set XDG_RUNTIME_DIR",
+            true,
+        ),
+        (
+            NetFault::Config(path()),
+            "refused: net_setup_safe: ",
+            "out of the places a worker can write",
+            true,
+        ),
+        (
+            NetFault::SshConfig(path(), SshConfigWhy::TooMany),
+            "refused: net_setup_safe: ",
+            "shorten the Include list",
+            true,
+        ),
+        (
+            NetFault::SshConfig(path(), SshConfigWhy::Unreadable),
+            "refused: net_setup_safe: ",
+            "fix it or remove it",
+            true,
+        ),
+        (
+            NetFault::Include("~u".into()),
+            "refused: net_setup_safe: ",
+            "literal absolute path",
+            true,
+        ),
+        (
+            NetFault::SshOption("proxycommand".into()),
+            "refused: net_setup_safe: ",
+            "remove that setting",
+            true,
+        ),
+        (
+            NetFault::GitTooOld,
+            "refused: net_setup_safe: ",
+            "install git 2.32",
+            true,
+        ),
+        (
+            NetFault::Parent,
+            "refused: net_setup_safe: ",
+            "only you can use",
+            true,
+        ),
+        (
+            NetFault::NotVetted,
+            "refused: net_setup_safe: ",
+            "please report it",
+            true,
+        ),
+        (NetFault::NoPin, "refused: net_setup_safe: ", "2.37", true),
+        (
+            NetFault::ManyUrls,
+            "refused: one_origin: ",
+            "one remote named origin",
+            true,
+        ),
+        (
+            NetFault::LocalHost("h.example".into()),
+            "refused: origin_url_allowed: ",
+            "public",
+            true,
+        ),
+        (
+            NetFault::TooLong,
+            "refused: remote_readable: ",
+            "tell the user",
+            false,
+        ),
+        (
+            NetFault::Busy,
+            "refused: store_free: ",
+            "call git_push again",
+            false,
+        ),
+        (
+            NetFault::StoresFull,
+            "refused: store_free: ",
+            "call git_push again",
+            false,
+        ),
+        (
+            NetFault::StoreTooBig(path(), 1 << 30),
+            "refused: store_free: ",
+            "by hand",
+            true,
+        ),
+        (
+            NetFault::StoreAlternates,
+            "refused: store_free: ",
+            "call git_push again",
+            false,
+        ),
+        (
+            NetFault::TipNotKept,
+            "unconfirmed: tip_kept: ",
+            "run git_fetch",
+            false,
+        ),
+        (
+            NetFault::Failed(NetFailure::HostKey),
+            "refused: host_trusted: ",
+            "ssh once by hand",
+            true,
+        ),
+    ];
+    let url = check_url("https://example.com/o/r.git").unwrap();
+    let limit = Duration::from_secs(60);
+    for (fault, start, said, only_user) in table {
+        let text = fault.hint(&url, RemoteOp::Push, "b", limit).to_string();
+        assert!(text.starts_with(start), "{fault:?}: {text}");
+        let (_, fix) = text.split_once(". Fix: ").expect(&text);
+        assert!(fix.contains(said), "{fault:?}: {text}");
+        assert_eq!(
+            fix.starts_with("only the user can do this: "),
+            only_user,
+            "{text}"
+        );
+        assert!(!text.contains('\n'), "{text}");
+        let plain = fault.notice(&url, RemoteOp::Push, "b", limit);
+        assert!(
+            text.ends_with(&plain) && !plain.starts_with("refused"),
+            "{plain}"
+        );
+        let unsent = fault
+            .unsent_hint(&url, RemoteOp::Push, "b", limit)
+            .to_string();
+        // A push that went out is never told as unsent.
+        let said = usize::from(!matches!(fault, NetFault::TipNotKept));
+        assert_eq!(unsent.matches("nothing was sent").count(), said, "{unsent}");
+    }
+}
+
+// Review: the causes of a refused ssh setup say what is true and what works.
+#[test]
+fn an_ssh_host_that_moved_has_its_own_reason_and_nothing_to_opt_into() {
+    let url = check_url("https://example.com/o/r.git").unwrap();
+    let limit = Duration::from_secs(60);
+    let text = |fault: NetFault| fault.hint(&url, RemoteOp::Push, "b", limit).to_string();
+    let moved = text(NetFault::SshOption("hostname".into()));
+    assert!(moved.contains("different address"), "{moved}");
+    assert!(moved.contains("real host name"), "{moved}");
+    assert!(!moved.contains("proxy"), "{moved}");
+    let proxy = text(NetFault::SshOption("proxycommand".into()));
+    assert!(proxy.contains("proxy"), "{proxy}");
+    for text in [&moved, &proxy] {
+        assert!(!text.contains("opt in"), "{text}");
+    }
+    let local = text(NetFault::LocalHost("h.example".into()));
+    assert!(local.contains("does not support"), "{local}");
+    assert!(local.contains("private, local or loopback"), "{local}");
+}
+
 #[tokio::test]
 async fn fake_ssh_host_key_failure_notice() {
     let fx = fx();
@@ -2762,7 +3012,72 @@ async fn origins_are_checked_again_right_before_the_push() {
     std::fs::write(&planted, "[core]\n\tsshCommand = x\n").unwrap();
     std::os::unix::fs::symlink(&planted, fx.sb.home().join(".gitconfig")).unwrap();
     let r = push(&ctx, &fx.read(), &s, &vetted, &fx.c1, &branch).await;
-    assert!(matches!(r, Err(NetFault::Config(_))), "{r:?}");
+    assert!(
+        matches!(&r, Err(NetFault::Unsent(inner)) if matches!(**inner, NetFault::Config(_))),
+        "{r:?}"
+    );
+}
+
+// Spec "A local timeout before the send is not unconfirmed": the second look at
+// the config files, inside `push`, runs out of time before anything is sent. It
+// is a fault of its own, told as unsent and never as "may have reached".
+#[tokio::test]
+async fn a_config_check_that_runs_out_of_time_before_the_send_is_unsent() {
+    let fx = fx();
+    let (ctx, s) = (fx.ctx(), fx.store());
+    let branch = check_push_branch("feat", &[]).unwrap();
+    assert_eq!(bring(&fx, &ctx, &s, "main").await, fx.c1);
+    let vetted = vet(&ctx, &fx.read(), &s, RemoteOp::Push).await.unwrap();
+    let slow = fx.sb.path("slow-config-git");
+    let body = format!(
+        "#!/bin/sh\nfor a; do case \"$a\" in --show-origin) sleep 30;; esac; done\nexec {} \"$@\"\n",
+        git_path().display()
+    );
+    std::fs::write(&slow, body).unwrap();
+    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut late = fx.ctx();
+    late.setup.git = slow;
+    late.setup.timeout = Duration::from_secs(1);
+    let r = push(&late, &fx.read(), &s, &vetted, &fx.c1, &branch).await;
+    let Err(fault) = r else { panic!("{r:?}") };
+    let hint = fault.hint(&fx.url(), RemoteOp::Push, "feat", late.timeout);
+    let text = hint.to_string();
+    assert!(text.starts_with("refused: remote_readable: "), "{text}");
+    assert!(text.contains("nothing was sent"), "{text}");
+    assert!(
+        !text.contains("may or may not") && !text.contains("unconfirmed"),
+        "{text}"
+    );
+    assert!(!fx.log().contains("receive-pack"), "something was sent");
+}
+
+// Review: the listing of the store tips, which the host runs before the
+// question and again after the `y`, that runs out of time is a refused hint
+// that says nothing was sent (the host's `told` is `unsent_hint`). The host
+// cannot take a slow git in a test (it only accepts a git in a system place),
+// so this goes through the net call the host makes.
+#[tokio::test]
+async fn a_listing_of_tips_that_runs_out_of_time_is_unsent() {
+    let fx = fx();
+    let s = fx.store();
+    let slow = fx.sb.path("slow-tips-git");
+    let body = format!(
+        "#!/bin/sh\nfor a; do case \"$a\" in for-each-ref) sleep 30;; esac; done\nexec {} \"$@\"\n",
+        git_path().display()
+    );
+    std::fs::write(&slow, body).unwrap();
+    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut late = fx.ctx();
+    late.setup.git = slow;
+    late.setup.timeout = Duration::from_secs(1);
+    let r = tips(&late, &fx.read(), &s).await;
+    let Err(fault) = r else { panic!("{r:?}") };
+    let text = fault
+        .unsent_hint(&fx.url(), RemoteOp::Push, "feat", late.timeout)
+        .to_string();
+    assert!(text.starts_with("refused: remote_readable: "), "{text}");
+    assert_eq!(text.matches("nothing was sent").count(), 1, "{text}");
+    assert!(!text.contains("unconfirmed"), "{text}");
 }
 
 // Spec "Real object store planted during the network step has no effect": once

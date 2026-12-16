@@ -35,8 +35,8 @@ use crate::{
                     PushBranch, RemoteOp, check_push_branch, check_sha, count_dirty, dirty_argv,
                     head_commit_argv, is_ancestor_argv, merge_argv,
                     notice::{
-                        NO_SSH_CONFIG, NetFailure, PushResult, host_key_alias_note,
-                        parse_push_porcelain, shown, tidy_remote,
+                        NO_SSH_CONFIG, PushResult, host_key_alias_note, parse_push_porcelain,
+                        shown, tidy_remote,
                     },
                     object_format_argv, origin_urls_argv, outgoing_count_argv, outgoing_list_argv,
                     outgoing_log_argv, parse_tips, remote_branch_argv, remote_default, remote_tip,
@@ -267,15 +267,6 @@ pub(super) fn diverged(branch: &str, sha: &str) -> Hint {
     )
 }
 
-fn told(
-    fault: &NetFault,
-    url: &RemoteUrl,
-    (op, branch): (RemoteOp, &str),
-    limit: Duration,
-) -> String {
-    fault.notice(url, op, branch, limit)
-}
-
 fn text(ran: &crate::runtime::tools::git::Ran) -> String {
     remote_net::raw(&ran.done)
 }
@@ -338,10 +329,8 @@ fn writable_places(opened: &Opened) -> Vec<PathBuf> {
 /// The checked setup of the network step for this repo: the passwd home, the
 /// ssh config of that home when it exists (else the user is told), and the
 /// `KnownHostsCommand` probe of ssh.
-async fn net_ctx(
-    host: &ToolHost,
-    opened: &Opened,
-) -> Result<(NetCtx, Option<&'static str>), String> {
+async fn net_ctx(host: &ToolHost, opened: &Opened) -> Result<(NetCtx, Option<&'static str>), Hint> {
+    let unset = || user(Cond::NetSetupSafe, NOT_SET_UP, remote_net::REPORT);
     let seam = &host.exec.net;
     let read = &*opened.read;
     let path = read("PATH");
@@ -349,12 +338,19 @@ async fn net_ctx(
         .ssh
         .clone()
         .or_else(|| find_ssh(path.as_deref()))
-        .ok_or(NO_SSH)?;
+        .ok_or_else(|| {
+            let fix = "install OpenSSH in a system place such as /usr/bin, then ask again";
+            user(Cond::NetSetupSafe, NO_SSH, fix)
+        })?;
     let parent = seam
         .store_parent
         .clone()
         .or_else(|| store_parent(read))
-        .ok_or(COULD_NOT)?;
+        .ok_or_else(|| {
+            let why = "remote git has no folder for its copy of origin's history: neither XDG_STATE_HOME nor HOME is set";
+            let fix = "start lazarobox with HOME set (or XDG_STATE_HOME set to a private absolute path), then ask again";
+            user(Cond::NetSetupSafe, why, fix)
+        })?;
     let passwd = seam.passwd_home.clone().or_else(passwd_home);
     let config = passwd
         .as_ref()
@@ -375,9 +371,9 @@ async fn net_ctx(
         passwd_home: passwd,
         resolver: Arc::clone(&seam.resolver),
     };
-    let probe = NetCtx::new(setup.clone()).map_err(|_| NOT_SET_UP)?;
+    let probe = NetCtx::new(setup.clone()).map_err(|_| unset())?;
     setup.known_hosts_command = remote_net::ssh_known_hosts_command(&probe, read).await;
-    Ok((NetCtx::new(setup).map_err(|_| NOT_SET_UP)?, note))
+    Ok((NetCtx::new(setup).map_err(|_| unset())?, note))
 }
 
 /// The one raw `remote.origin.url` of the repo, read in the jail from its own
@@ -549,7 +545,7 @@ async fn is_sha256(opened: &Opened) -> bool {
 
 /// Judges the repo and builds the ask; nothing is sent to the remote. The
 /// caller holds `git_net`.
-async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Step, String> {
+async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Step, Hint> {
     ready(host, scope)
         .await
         .map_err(|why| not_ready(&why, tool(op)))?;
@@ -576,7 +572,7 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
     let old = local_tip(&opened, &branch).await?;
     let (ctx, note) = net_ctx(host, &opened).await?;
     let timeout = ctx.timeout;
-    let told = |fault: NetFault| told(&fault, &url, (op, &branch), timeout);
+    let told = |fault: NetFault| fault.unsent_hint(&url, op, &branch, timeout);
     let common = opened.repo.dir.common().to_owned();
     let open_store = {
         let (parent, writable) = (ctx.store_parent.clone(), ctx.writable.clone());
@@ -585,7 +581,7 @@ async fn prepare(host: &ToolHost, scope: &TurnScope, op: RemoteOp) -> Result<Ste
     };
     let store = tokio::task::spawn_blocking(open_store)
         .await
-        .map_err(|_| COULD_NOT)?
+        .map_err(|_| readable(COULD_NOT))?
         .map_err(told)?;
     let read = &*opened.read;
     let vetted = remote_net::vet(&ctx, read, &store, op)
@@ -654,7 +650,9 @@ pub(super) async fn plan_remote(
     op: RemoteOp,
 ) -> Result<ApprovalAsk, String> {
     let _net = host.git_net.lock().await;
-    let step = prepare(host, scope, op).await?;
+    let step = prepare(host, scope, op)
+        .await
+        .map_err(|hint| hint.to_string())?;
     Ok(ApprovalAsk::GitRemote(Arc::new(step.ask)))
 }
 
@@ -719,41 +717,30 @@ pub(super) async fn fetch(
     go(host, step, &nonce).await
 }
 
+/// A fault of a network step as the reply. A fetch, a pull and a push that
+/// went out keep the unmarked notice; a fault of a step before the send is a
+/// hint.
 fn fault_of(step: &Step, f: &NetFault) -> Reply {
-    fail(told(
-        f,
-        &step.url,
-        (step.op, &step.branch),
-        step.ctx.timeout,
-    ))
-}
-
-/// A network step that ended badly: the notice names the cause, the remote's
-/// own words follow as data.
-/// Like [`fault_of`] for a step that runs before anything is sent: a timeout
-/// there says nothing reached the remote.
-fn early_fault_of(step: &Step, f: &NetFault) -> Reply {
+    let (url, branch, limit) = (&step.url, &step.branch, step.ctx.timeout);
     match f {
-        NetFault::Failed(failure) => {
-            let early = NetFault::Failed(failure.clone().before_send());
-            fault_of(step, &early)
-        }
-        other => fault_of(step, other),
+        NetFault::Unsent(_) => fail(f.hint(url, step.op, branch, limit)),
+        _ => fail(f.notice(url, step.op, branch, limit)),
     }
 }
 
+/// A fault of a step that runs before anything is sent: a hint that says so.
+fn early_fault_of(step: &Step, f: &NetFault) -> Reply {
+    fail(f.unsent_hint(&step.url, step.op, &step.branch, step.ctx.timeout))
+}
+
 fn net_failed(step: &Step, done: &crate::runtime::tools::runner::Done, nonce: &str) -> Reply {
-    net_failure(step, remote_net::failure_of(done), done, nonce)
+    let failure = remote_net::failure_of(done);
+    let notice = failure.notice(&step.url, step.op, &step.branch, step.ctx.timeout);
+    net_failure(notice, done, nonce)
 }
 
 /// The failed step as the reply: the notice, then the remote's own words.
-fn net_failure(
-    step: &Step,
-    failure: NetFailure,
-    done: &crate::runtime::tools::runner::Done,
-    nonce: &str,
-) -> Reply {
-    let notice = failure.notice(&step.url, step.op, &step.branch, step.ctx.timeout);
+fn net_failure(notice: String, done: &crate::runtime::tools::runner::Done, nonce: &str) -> Reply {
     let body = format!("{notice}\n{}", tidy_remote(nonce, &remote_net::raw(done)));
     ended(ToolStatus::Error, body, &notice)
 }
@@ -1073,8 +1060,9 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
     let early = |f: NetFault| early_fault_of(step, &f);
     let listed = (remote_net::ls_remote(ctx, read, store, vetted, branch).await).map_err(early)?;
     if listed.ended.exit != Some(0) || listed.ended.timed_out {
-        let failure = remote_net::failure_of(&listed).before_send();
-        return Err(net_failure(step, failure, &listed, nonce));
+        let failure = remote_net::failure_of(&listed);
+        let hint = failure.unsent_hint(&step.url, step.op, branch, ctx.timeout);
+        return Err(net_failure(hint.to_string(), &listed, nonce));
     }
     let listing = remote_net::raw(&listed);
     // The server's own answer decides the default branch: a worker can
@@ -1111,9 +1099,9 @@ async fn send(host: &ToolHost, step: &Step, nonce: &str) -> Result<Reply, Reply>
             return Err(fail(moved("HEAD moved after the question", RemoteOp::Push)));
         }
         let export = remote_net::export(ctx, &step.opened.ctx, &step.opened.repo, store, sha, read);
-        export.await.map_err(fault)?
+        export.await.map_err(early)?
     };
-    (remote_net::install_export(ctx, read, store, incoming, sha).await).map_err(fault)?;
+    (remote_net::install_export(ctx, read, store, incoming, sha).await).map_err(early)?;
     // The question counted against local refs a worker can rewrite. The real
     // set is counted in the store against what the remote reported: a push
     // that would send more than the question showed ends here, unsent.
