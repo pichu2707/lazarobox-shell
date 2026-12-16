@@ -4,13 +4,13 @@ Order follows Open question 5 (approved): scope 1 first (S1, S2a to S2e), then s
 
 The owner approved Q1, Q3 and Q5 to Q10 on 2026-12-16 and answered Q11 the same day; a task that follows one of them names it.
 
-## S1 Reload state container and layout (pure core) — 310-395 lines
+## S1 Reload state container and layout (pure core) — 300-380 lines
 
 - [ ] 1.1 RED/GREEN: container encode/decode: magic, format version 1, writer version, header JSON, blobs; refused: wrong magic, unknown version, other pid, older than 30 s, over 64 MiB, truncated blob, header not JSON, a scope this build does not implement (reload-in-place, Reload state file; D3).
 - [ ] 1.2 RED/GREEN: paths as text or bytes round trip (`0xff` folder).
 - [ ] 1.3 RED/GREEN: layout export/import from `App`: tabs, `Node`/`Split` axis and weights, focus, zoom, `last_shell`, active tab, next pane id, start folder; pane kinds `shell`, `job`, `ended`, `agent`, `chat` (src/app.rs:1047-1123, src/core/layout.rs:57-68). A `chat` carries folder, conversation id, draft, ORCH flag, loadout, stricter approval mode and task; an `agent` its program, repo, worktree and task (Q6, Q10).
 - [ ] 1.3a RED/GREEN: `PaneId` and `PaneIds` constructors for the import (src/core/layout.rs:5-21, :109-130); refused: an id twice, an id at or above the next pane id, a leaf with no pane, a pane with no leaf, an agent program not in `TERMINAL_AGENTS`, a loadout that cannot be read (never dropped: it limits the chat, D12), a `job` in a scope 1 state.
-- [ ] 1.3b RED/GREEN: ended panes (Q11; D3): `on_pty_exited` records on the pane it keeps what ran, the update's result or the agent's exit status, and its task (src/app.rs:2385-2407; what stays and what closes does not change); the entry round trips for a failed update, an installed one, an agent with a status, one without, and one whose task was deleted. Its `text` is the rows of its screen through `grid_tail` (src/core/tasks/tail.rs:27), at most 64 KiB with the oldest rows dropped, with no control character, on writing and on reading; no other kind carries text, and one that does refuses the state.
+- [ ] 1.3b RED/GREEN: ended panes (Q11; D3): the entry is the record the pane already has (`Ended`, src/app/ended.rs:8-32) and round trips for a failed update, an installed one, and an agent with a status, with none, killed by a signal, stopped from the board, and one whose task was deleted; an unknown agent program refuses the state. Its `text` is the rows of its screen through `grid_tail` (src/core/tasks/tail.rs:27), the mark included, at most 256 KiB with the oldest rows dropped, with no control character, on writing and on reading; no other kind carries text, and one that does refuses the state. What stays and what closes when a program ends does not change.
 - [ ] 1.4 RED/GREEN: the reload state never holds environment, tokens or messages (a test app with a token in its env and a chat with messages, a `/write` grant and auto-apply on: none of them in the bytes).
 - [ ] 1.5 RED/GREEN: the descriptor carrier: Linux memfd without close-on-exec, sealed after the write; other unix: `O_EXCL|O_NOFOLLOW` 0600 in the private run folder, unlinked at once; the reader's `fstat` checks (owner, mode, size).
 - [ ] 1.5a RED/GREEN: the memfd mode: a fresh memfd reads `0o100777`; the writer calls `fchmod(fd, 0o600)` before sealing; the reader accepts the result and refuses a memfd left at 0777 (reload-in-place, Reload state file; D3).
@@ -54,14 +54,15 @@ A function of `App` and a check in the runtime, with no caller yet. Both scopes 
 - [ ] 2.23 RED/GREEN: the history barrier: a store command answered once everything queued before it is written; a store held for longer than the bound refuses with `the chat history is still being written`, the chat goes on and its messages are in the file afterwards (D1, step 5).
 - [ ] 2.24 Probe as a test (linux): a `git worktree add` that is running when its parent execs; write down what is left of the worktree, so that the refusal of 2.22 is known to be needed (D7, design section 4 risk 5).
 
-## S2d Chats and the other panes come back — 225-325 lines
+## S2d Chats and the other panes come back — 245-345 lines
 
 Still no key. After it this version can be the new process of a reload.
 
 - [ ] 2.25 RED/GREEN: each chat is reopened (Q7): its pane is marked, its list takes no key until the answer, the conversation is shown with its draft; a broad or gone folder opens the folder picker and keeps the draft; a conversation that cannot be read leaves the pane on its list with the reason and the draft; engram's session is adopted as in a resume.
 - [ ] 2.26 RED/GREEN: what restricts a chat comes back (Q10): a chat with a task's loadout refuses, after the reload, a tool the loadout leaves out; `ask` chosen over a configured `run` is still `ask`; `run` chosen over a configured `ask` is `ask`; no `/write`, `/exec`, `/github`, drive grant or auto-apply is left.
 - [ ] 2.27 RED/GREEN, one test per kind (D3): an `agent` pane becomes a shell in its worktree with `<program> ended with the restart; launch it again from the task board` (Q6), the board does not show an agent running there, and a chat launched for a task keeps its link; a connector tab becomes a shell and its line is not typed again; a chat with no conversation is a new chat with its draft, ORCH flag and limits, with the history on and off.
-- [ ] 2.27a RED/GREEN: an `ended` pane stays an ended pane (Q11; reload-in-place, A pane whose program had ended): a failed update, an installed one, an agent with exit code 0, with 1 and with no status each come back in their place with their text and one mark (`[claude had finished before the restart (exit code 0)]`); no process is started for it; a typed key does nothing, copy mode reads the text, and `Ctrl+Space w q` then `y` closes it, or asks to quit when it is the only pane; the board shows the agent's tile as done or failed with its last rows; a second reload adds no second mark.
+- [ ] 2.27a RED/GREEN: an `ended` pane stays an ended pane (Q11; reload-in-place, Ended panes stay): a failed update, an installed one, and an agent with exit code 0, with 1, with no status, killed by a signal and stopped from the board each come back in their place with their record, their text and the mark they had, once, also after a second reload; no process is started; a key in an agent's shows `Ctrl+Space w q closes this pane · claude finished, nothing runs here`; a command from a chat is refused with `Pane N has ended; nothing was written`, and `list_panes` says `(ended)`; copy mode reads the text; `Ctrl+Space w q` then `y` closes it, or asks to quit when it is the only pane; the board shows the agent's tile as done, failed or cancelled with its last rows.
+- [ ] 2.27b RED/GREEN: the `text` of 1.3b also has the scrollback, read from the newest row back until 256 KiB; when older rows are dropped the first row says `[older scrollback not kept by the reload]`; the user's scrolled view is put back if the reload is given up (D3).
 - [ ] 2.28 RED/GREEN: `__adopt --formats` also prints `1`; the new process shows `restarted with X.Y.Z: the shells started again` and names the jobs left running.
 
 ## S2e The key — 180-260 lines
@@ -87,11 +88,11 @@ The first slice the user sees.
 - [ ] 3.4 RED/GREEN: restore discards replies; the 8 MiB bound drops the oldest rows and writes the marker row.
 - [ ] 3.5 Characterization: the existing `Pane` tests (scrollback counts, eviction, alt-screen span) pass unchanged.
 
-## S4 PTY freeze and adoption — 280-380 lines
+## S4 PTY freeze and adoption — 285-385 lines
 
 - [ ] 4.1 RED/GREEN: the reader is a `poll` loop on the master and a stop pipe; a stop delivers the current chunk, acknowledges and sends no `Exited`; the existing portable tests pass (src/core/pty/portable.rs:304-) (D6).
 - [ ] 4.2 RED/GREEN: the writer's queued byte count; empty within 500 ms, else `pane <n> is not reading its input` and the readers restart.
-- [ ] 4.3 RED/GREEN: `AdoptedHandle` over a raw master: write, resize, `shell_in_foreground`, `echo_off` (a pane reading a password says so after the adoption), probe, kill escalation, `waitpid` waiter with the exit status for `job` panes; a pid whose start time differs is `ended` (terminal-session delta).
+- [ ] 4.3 RED/GREEN: `AdoptedHandle` over a raw master: write, resize, `shell_in_foreground`, `echo_off` (a pane reading a password says so after the adoption), probe, kill escalation, `waitpid` waiter with the exit status for `job` and `agent` panes, and the signal before it when one killed the child (src/core/pty/portable.rs:288-294); a pid whose start time differs is `ended` (terminal-session delta).
 - [ ] 4.4 RED/GREEN: clear close-on-exec on exactly the kept descriptors; set it back on any failure (reload-in-place, Only the kept descriptors cross exec; D4).
 - [ ] 4.5 RED/GREEN integration (`tests/reload_exec.rs`): stage 1 child of the test binary spawns `/bin/sh`, freezes, writes a reload state, execs itself into stage 2; stage 2 adopts: same pid, `AFTER-42`, restored screen equals the snapshot, `exit 7` reported, `/proc/self/fd` holds only the kept descriptors; a close-on-exec master is not inherited and its shell ends with SIGHUP (D13).
 - [ ] 4.5a RED/GREEN integration (same file): `sh -c 'sleep 0.2; echo LATE'` is frozen before `LATE`; stage 2 shows `LATE` once (reload-in-place, Output during the reload). And `stty size` after a resize to 30x100 on an adopted pane prints `30 100` (terminal-session, Resize reaches the adopted child).
@@ -105,15 +106,15 @@ No key reaches scope 2 until S6; scope 1 uses the same teardown.
 - [ ] 5.2 RED/GREEN: before `exec`: stop the listed groups with the quit's polite stop, close the MCP hubs (sockets gone), check the list is empty, stop once more, else give up as a failed `exec` does (D10; reload-in-place, The watcher stops nothing during a reload; D8).
 - [ ] 5.3 RED/GREEN: the old watcher with an empty list exits on EOF and signals nothing (src/runtime/watch.rs:159-176); the new process starts its own.
 
-## S5b Scope 2: adoption and nudge — 200-300 lines
+## S5b Scope 2: adoption and nudge — 205-310 lines
 
 Enter still runs scope 1 after this slice: without S6 a failed adoption would lose the panes, so S6 turns scope 2 on.
 
 - [ ] 5.4 RED/GREEN: the reload sequence: freeze, drain, snapshots, reload state, flags, `exec`; the new process adopts each live pane in two passes (D10: validate all, then take ownership), restores its screen, nudges alternate-screen and mouse-mode panes with a one-row resize and back, shows `reloaded to X.Y.Z`, and closes the state descriptor only after adoption succeeded.
 - [ ] 5.5 Covered by 4.5a: the "Output during the reload" and "Resize reaches the adopted child" scenarios run through this sequence once it lands; re-run them here against the full path.
 - [ ] 5.6 RED/GREEN: the chat store, the project memory and the caches are opened only after the point of no return: with a store one schema older and a failure in pass 2, the file is byte for byte what the old process left (Q9; D10).
-- [ ] 5.7 RED/GREEN: an `agent` pane is adopted with its exit status reported and its task link; the board and the agent overview show it running, and the board still asks before it launches a second one for the task (Q6).
-- [ ] 5.7a RED/GREEN: an ended pane stays in scope 2 too (Q11): it has no descriptor or pid, is not adopted or nudged, and shows its restored screen, history included, and one mark that says `the reload`, on a row of its own also when its program left the alternate screen on; its tile is on the board and it closes as before.
+- [ ] 5.7 RED/GREEN: an `agent` pane is adopted with its exit status reported, its task link and its record (`PtyPane::agent`, src/app.rs:979-983); when it ends after the reload its pane stays, with `[claude finished (exit code N)]`, or `[claude was killed (…)]` after a signal; the board and the agent overview show it running, and the board still asks before it launches a second one for the task (Q6).
+- [ ] 5.7a RED/GREEN: an ended pane stays in scope 2 too (Q11): it has no descriptor or pid, is not adopted or nudged, and comes back with its record and its restored screen, colours and history included, with the mark it had and no other; its tile is on the board and it closes as before.
 - [ ] 5.8 Characterization: a quit after a reload leaves no orphan within 3 s; the quit prompt still names jobs of panes closed before the reload.
 
 ## S6 Fallbacks, scope 2 on, docs — 200-300 lines
