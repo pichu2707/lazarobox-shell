@@ -2334,6 +2334,19 @@ async fn git_ready_names_who_can_fix_each_cause() {
         assert!(!text[9..].contains("refused: "), "never doubled: {text}");
         assert!(text.contains("Fix: only the user can do this: "), "{text}");
         assert!(!text.contains("call git_push"), "{text}");
+        assert!(text.ends_with("clear that cause, then ask again"), "{text}");
+    }
+    use super::git::{NO_GIT, NOT_A_REPO, TOO_OLD};
+    for (why, said) in [
+        (NO_GIT, "install git 2.32"),
+        (TOO_OLD, "install git 2.32"),
+        (NOT_A_REPO, "use a folder that is a git repository"),
+    ] {
+        let text = not_ready(why, "git_push").to_string();
+        assert!(
+            text.contains(&format!("Fix: only the user can do this: {said}")),
+            "{text}"
+        );
     }
     let text = not_ready(
         "staged changes are not proposed: propose them first with propose_batch, then call this tool again",
@@ -2364,15 +2377,42 @@ async fn a_staged_batch_is_a_git_ready_hint_for_the_model() {
     assert!(!fix_of(&out).starts_with("only the user"), "{out:?}");
 }
 
-// No usable git is for the user, not a read for the model.
-#[test]
-fn a_git_that_is_missing_or_too_old_is_for_the_user() {
-    use super::git::{NO_GIT, TOO_OLD};
-    use super::git_remote::readable;
-    for why in [NO_GIT, TOO_OLD] {
-        let text = readable(why).to_string();
-        assert!(text.contains("Fix: only the user can do this: "), "{text}");
-        assert!(!text.contains("git_status"), "{text}");
+// A host with no usable git, and a folder that is not a repository, through the
+// real calls: `open` fails, which is `git_ready` and a fix for the user.
+// (A git that is too old needs an old git: only the unit test below covers it.)
+#[tokio::test]
+async fn no_usable_git_or_no_repository_is_a_git_ready_hint_for_the_user() {
+    let Some(mut r) = remote() else { return };
+    let (home, run) = (r.w.home.clone(), r.w.home.join("run"));
+    let empty = r.w.home.join("no-git-here");
+    std::fs::create_dir_all(&empty).unwrap();
+    Arc::get_mut(&mut r.w.host).unwrap().exec.read = Arc::new(move |name| match name {
+        "PATH" => Some(empty.clone().into()),
+        "HOME" => Some(home.clone().into()),
+        "XDG_RUNTIME_DIR" => Some(run.clone().into()),
+        _ => None,
+    });
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "git_ready");
+        assert_user_fix(&out);
+        assert!(out.text.contains("git was not found"), "{out:?}");
+        assert!(fix_of(&out).contains("install git"), "{out:?}");
+        assert!(asks.asked().is_empty());
     }
-    assert!(readable("git failed").to_string().contains("git_status"));
+}
+
+#[tokio::test]
+async fn a_repository_that_is_gone_is_a_git_ready_hint_for_the_user() {
+    let Some(r) = remote() else { return };
+    std::fs::remove_dir_all(r.w.proj.join(".git")).unwrap();
+    for (out, asks) in all_three(&r).await {
+        assert_hint(&out, "git_ready");
+        assert_user_fix(&out);
+        assert!(out.text.contains("location is not available"), "{out:?}");
+        assert!(
+            fix_of(&out).ends_with("clear that cause, then ask again"),
+            "{out:?}"
+        );
+        assert!(asks.asked().is_empty());
+    }
 }

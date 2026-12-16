@@ -43,7 +43,7 @@ use crate::{
 };
 
 pub(super) const COULD_NOT: &str = "could not run git";
-const NOT_A_REPO: &str = "the project is not a git repository";
+pub(super) const NOT_A_REPO: &str = "the project is not a git repository";
 pub(super) const NO_GIT: &str =
     "git was not found in a place the sandbox can grant (such as /usr/bin)";
 pub(super) const TOO_OLD: &str = "git is too old (2.32 is needed) or its environment is not usable";

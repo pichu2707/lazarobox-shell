@@ -17,7 +17,10 @@ use std::{
 use super::{
     Outcome, ToolHost, ToolStatus, TurnScope, ended,
     exec::{PROPOSE_FIRST, find},
-    git::{COULD_NOT, FAILED, Opened, exec, executable, finish, open, ready, text_of, worker_of},
+    git::{
+        COULD_NOT, FAILED, NO_GIT, NOT_A_REPO, Opened, TOO_OLD, exec, executable, finish, open,
+        ready, text_of, worker_of,
+    },
 };
 use crate::{
     core::ai::{
@@ -168,22 +171,19 @@ pub(super) fn not_ready(why: &str, tool: &str) -> Hint {
         let fix = format!("propose them with propose_batch, then call {tool} again");
         return model(Cond::GitReady, why, fix);
     }
-    let fix = "clear that cause (a /cd folder, a batch under review, the sandbox), then ask again";
+    let fix = match why {
+        NO_GIT | TOO_OLD => "install git 2.32 or newer in a system place, then ask again",
+        NOT_A_REPO => "use a folder that is a git repository (/cd), then ask again",
+        _ => "clear that cause, then ask again",
+    };
     user(Cond::GitReady, why, fix)
 }
 
 /// Git failed or timed out while it read the repository.
 pub(super) fn readable(why: &str) -> Hint {
-    if [super::git::NO_GIT, super::git::TOO_OLD].contains(&why) {
-        let fix = "install git 2.32 or newer in a system place, then ask again";
-        return user(Cond::GitReadable, why, fix);
-    }
     let fix = "run git_status to look; if it fails too, tell the user";
-    model(
-        Cond::GitReadable,
-        format!("{why} while reading the repository"),
-        fix,
-    )
+    let why = format!("{why} while reading the repository");
+    model(Cond::GitReadable, why, fix)
 }
 
 pub(super) fn not_plain(why: &str) -> Hint {
@@ -202,11 +202,8 @@ pub(super) fn no_commit(op: RemoteOp) -> Hint {
         let fix = "commit with git_add and git_commit first, then call git_push again";
         return model(Cond::HasCommit, why, fix);
     }
-    user(
-        Cond::HasCommit,
-        why,
-        "make the first commit or clone the repository",
-    )
+    let fix = "make the first commit or clone the repository";
+    user(Cond::HasCommit, why, fix)
 }
 
 pub(super) fn dirty(why: &str) -> Hint {
@@ -236,11 +233,8 @@ pub(super) fn detached() -> Hint {
 /// The remote did not name its default branch, so a push cannot be checked.
 pub(super) fn no_default() -> Hint {
     let why = "the remote did not say which branch is its default, so this push cannot be checked against it; nothing was sent";
-    user(
-        Cond::DefaultBranchKnown,
-        why,
-        "set the default branch on the remote",
-    )
+    let fix = "set the default branch on the remote";
+    user(Cond::DefaultBranchKnown, why, fix)
 }
 
 /// The push would send commits the question did not show. A branch the remote
