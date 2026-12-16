@@ -7,6 +7,7 @@ use super::RemoteOp;
 use super::url::RemoteUrl;
 use crate::core::ai::memory::redact::redact;
 use crate::core::ai::sanitize::{clean, is_filler};
+use crate::core::ai::tools::hint::{Cond, Hint};
 use crate::core::ai::tools::label;
 
 /// The most remote text a result carries, in bytes.
@@ -201,70 +202,164 @@ impl NetFailure {
         }
     }
 
-    /// The notice for the user and the model. The URL and the branch were
-    /// validated, so they are safe to show.
+    /// Whether its text already says that nothing was sent.
+    fn says_unsent(&self) -> bool {
+        matches!(
+            self,
+            Self::TimeoutUnsent
+                | Self::LookupTimeout(_)
+                | Self::ExportTooBig
+                | Self::ExportBroken
+                | Self::ExportNeedsFetch
+        )
+    }
+
+    /// [`Self::hint`] of a step that runs before anything is sent: it says
+    /// that nothing was sent, once.
+    pub fn unsent_hint(
+        &self,
+        url: &RemoteUrl,
+        op: RemoteOp,
+        branch: &str,
+        limit: Duration,
+    ) -> Hint {
+        let step = self.clone().before_send();
+        let hint = step.hint(url, op, branch, limit);
+        // The remote answered a refusal: the push reached it, so "nothing was
+        // sent" would be false whichever step asks for this form.
+        let answered = matches!(step, Self::NonFastForward | Self::Declined);
+        if step.says_unsent() || answered {
+            hint
+        } else {
+            hint.unsent()
+        }
+    }
+
+    /// The notice of a fetch or a pull: the reason and the fix of the hint,
+    /// with no marker.
     pub fn notice(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> String {
-        let (host, hint) = (url.host(), url.ssh_hint());
+        self.hint(url, op, branch, limit).unmarked()
+    }
+
+    /// The one table of the failures of the network step: condition, reason
+    /// and fix. The URL and the branch were validated, so they are safe to show.
+    pub fn hint(&self, url: &RemoteUrl, op: RemoteOp, branch: &str, limit: Duration) -> Hint {
+        let (host, ssh) = (url.host(), url.ssh_hint());
         let secs = limit.as_secs_f64().ceil() as u64;
+        let tell = "tell the user";
+        let network = "try once more later; if it fails again, tell the user to check the network";
+        let signed = |why: String, fix: String| Hint::user(Cond::SignedIn, why, fix);
         match self {
-            Self::HostKey => format!(
-                "ssh does not know the key of {host}, the host of this repo's origin: try ssh once by hand (`{hint}`), check the fingerprint, then ask again"
+            Self::HostKey => Hint::user(
+                Cond::HostTrusted,
+                format!("ssh does not know the key of {host}, the host of this repo's origin"),
+                format!("try ssh once by hand (`{ssh}`), check the fingerprint, then ask again"),
             ),
-            Self::HostKeyChanged => format!(
-                "the host key of {host} (the host of this repo's origin) changed: do not continue until you have verified it out of band"
+            Self::HostKeyChanged => Hint::user(
+                Cond::HostTrusted,
+                format!("the host key of {host} (the host of this repo's origin) changed"),
+                "do not continue until you have verified it out of band",
             ),
-            Self::Redirect => format!(
-                "{host} redirects this URL and redirects are not followed: set origin to the final URL (with `.git`), then ask again"
+            Self::Redirect => Hint::user(
+                Cond::OriginUrlAllowed,
+                format!("{host} redirects this URL and redirects are not followed"),
+                "set origin to the final URL (with `.git`), then ask again",
             ),
-            Self::PublicKey => format!(
-                "ssh could not sign in to {host}, the host of this repo's origin: load the key in ssh-agent (`ssh-add`) or try ssh once by hand (`{hint}`). A passphrase key without the agent cannot be used here"
+            Self::PublicKey => signed(
+                format!("ssh could not sign in to {host}, the host of this repo's origin"),
+                format!(
+                    "load the key in ssh-agent (`ssh-add`) or try ssh once by hand (`{ssh}`); a passphrase key without the agent cannot be used here"
+                ),
             ),
-            Self::Fido => format!(
-                "ssh needs a touch on your security key to sign in to {host}, and this tool cannot ask for it: use a key in ssh-agent that needs no touch"
+            Self::Fido => signed(
+                format!(
+                    "ssh needs a touch on your security key to sign in to {host}, and this tool cannot ask for it"
+                ),
+                "use a key in ssh-agent that needs no touch".to_owned(),
             ),
-            Self::NoCredentials => format!(
-                "no credentials for {host}: configure a credential helper (GitHub: `gh auth setup-git`)"
+            Self::NoCredentials => signed(
+                format!("no credentials for {host}"),
+                "configure a credential helper (GitHub: `gh auth setup-git`)".to_owned(),
             ),
-            Self::NonFastForward => {
-                format!("origin/{branch} has commits you do not have: pull first")
-            }
-            Self::Declined => {
-                "the remote refused the push (a protected branch or a server rule)".to_owned()
-            }
-            Self::NoRemoteRef => format!("origin has no branch {branch}"),
-            Self::Unreachable(named) => {
-                format!("cannot reach {}", named.as_deref().unwrap_or(&host))
-            }
-            Self::Fsck => {
-                "the remote sent objects that failed the integrity check; nothing was imported"
-                    .to_owned()
-            }
-            Self::NoSpace => "not enough space for the download".to_owned(),
-            Self::Timeout if op == RemoteOp::Push => format!(
-                "{host} did not answer in {secs} s; the push may or may not have reached it: run git_fetch to check"
+            Self::NonFastForward => Hint::model(
+                Cond::RemoteTookIt,
+                format!("origin/{branch} has commits you do not have; nothing was forced"),
+                "pull first with git_pull, then call git_push again; if git_pull says the branches diverged, the user must merge or rebase",
             ),
-            Self::Timeout => format!("{host} did not answer in {secs} s; nothing changed locally"),
-            Self::TimeoutUnsent => {
-                format!("{host} did not answer in {secs} s; nothing was sent")
-            }
-            Self::ProxySet => {
-                "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it"
-                    .to_owned()
-            }
-            Self::LookupTimeout(name) => {
-                format!("looking up {name} timed out; nothing was sent")
-            }
-            Self::ExportTooBig => {
-                "the export of your commit was too big: nothing was pushed".to_owned()
-            }
-            Self::ExportBroken => {
-                "the export of your commit failed verification: nothing was pushed".to_owned()
-            }
-            Self::ExportNeedsFetch => {
-                "your repo lacks commits that remote git already holds for this branch: run git_fetch first, then push again; nothing was pushed"
-                    .to_owned()
-            }
-            Self::Other => "the remote step failed for a reason this tool does not know".to_owned(),
+            Self::Declined => Hint::user(
+                Cond::RemoteTookIt,
+                "the remote refused the push (a protected branch or a server rule); nothing changed there",
+                "read the server's reason below and decide",
+            ),
+            Self::NoRemoteRef => Hint::model(
+                Cond::RemoteReadable,
+                format!("origin has no branch {branch}"),
+                tell,
+            ),
+            Self::Unreachable(named) => Hint::model(
+                Cond::RemoteReadable,
+                format!("cannot reach {}", named.as_deref().unwrap_or(&host)),
+                network,
+            ),
+            Self::Fsck => Hint::model(
+                Cond::RemoteReadable,
+                "the remote sent objects that failed the integrity check; nothing was imported",
+                tell,
+            ),
+            Self::NoSpace => Hint::model(
+                Cond::RemoteReadable,
+                "not enough space for the download",
+                "tell the user to free disk space",
+            ),
+            Self::Timeout if op == RemoteOp::Push => Hint::model(
+                Cond::PushAnswered,
+                format!(
+                    "{host} did not answer in {secs} s; the push may or may not have reached it"
+                ),
+                format!(
+                    "run git_fetch and look at origin/{branch}; do not push again, and tell the user what you found"
+                ),
+            ),
+            Self::Timeout => Hint::model(
+                Cond::RemoteReadable,
+                format!("{host} did not answer in {secs} s; nothing changed locally"),
+                network,
+            ),
+            Self::TimeoutUnsent => Hint::model(
+                Cond::RemoteReadable,
+                format!("{host} did not answer in {secs} s; nothing was sent"),
+                network,
+            ),
+            Self::ProxySet => Hint::user(
+                Cond::NetSetupSafe,
+                "an https proxy is set: lazarobox cannot check where it connects, so remote git refuses it",
+                "unset the proxy, then ask again",
+            ),
+            Self::LookupTimeout(name) => Hint::model(
+                Cond::RemoteReadable,
+                format!("looking up {name} timed out; nothing was sent"),
+                network,
+            ),
+            Self::ExportTooBig => Hint::user(
+                Cond::ExportVerified,
+                "the export of your commit was too big: nothing was pushed",
+                "split the branch into smaller pushes",
+            ),
+            Self::ExportBroken => Hint::user(
+                Cond::ExportVerified,
+                "the export of your commit failed verification: nothing was pushed",
+                "check the repository",
+            ),
+            Self::ExportNeedsFetch => Hint::model(
+                Cond::HasRemoteTip,
+                "your repo lacks commits that remote git already holds for this branch; nothing was pushed",
+                "run git_fetch first, then call git_push again",
+            ),
+            Self::Other => Hint::model(
+                Cond::RemoteReadable,
+                "the remote step failed for a reason this tool does not know",
+                tell,
+            ),
         }
     }
 }
@@ -401,9 +496,10 @@ mod tests {
                 "{err}"
             );
         }
-        assert_eq!(
-            say(NetFailure::Unreachable(None)),
-            "cannot reach example.com"
+        assert!(
+            say(NetFailure::Unreachable(None)).starts_with("cannot reach example.com. Fix: "),
+            "{}",
+            say(NetFailure::Unreachable(None))
         );
     }
 
@@ -449,9 +545,10 @@ mod tests {
             classify("File size limit exceeded", None, false),
             NetFailure::NoSpace
         );
-        assert_eq!(
-            say(NetFailure::NoSpace),
-            "not enough space for the download"
+        assert!(
+            say(NetFailure::NoSpace).starts_with("not enough space for the download. Fix: "),
+            "{}",
+            say(NetFailure::NoSpace)
         );
         assert_eq!(classify("something odd", Some(1), false), NetFailure::Other);
     }
@@ -478,7 +575,11 @@ mod tests {
         assert_eq!(parse_push_porcelain(&same), Some(PushResult::UpToDate));
         assert_eq!(parse_push_porcelain("To x\nDone\n"), None);
         let nff = NetFailure::NonFastForward.notice(&url(), RemoteOp::Push, "feat/x", LIMIT);
-        assert_eq!(nff, "origin/feat/x has commits you do not have: pull first");
+        assert!(
+            nff.starts_with("origin/feat/x has commits you do not have"),
+            "{nff}"
+        );
+        assert!(nff.contains("Fix: pull first with git_pull"), "{nff}");
     }
 
     #[test]
@@ -551,6 +652,242 @@ mod tests {
             shown("\u{2764}\u{fe0f}\u{fe0f}\u{e0100}"),
             "\u{2764}\u{fe0f}"
         );
+    }
+
+    // Spec "Every precondition refusal names a fix" for the net causes: each
+    // failure is a hint of one condition, the owner of its fix is told, and the
+    // unmarked notice of a fetch or a pull is the same reason and fix.
+    #[test]
+    fn every_net_failure_is_a_hint_of_its_condition() {
+        use RemoteOp::{Fetch, Push};
+        let user = |text: &str| format!("only the user can do this: {text}");
+        let table = [
+            (
+                NetFailure::HostKey,
+                Fetch,
+                "refused: host_trusted: ",
+                "ssh once by hand",
+                true,
+            ),
+            (
+                NetFailure::HostKeyChanged,
+                Push,
+                "refused: host_trusted: ",
+                "out of band",
+                true,
+            ),
+            (
+                NetFailure::Redirect,
+                Fetch,
+                "refused: origin_url_allowed: ",
+                "final URL",
+                true,
+            ),
+            (
+                NetFailure::PublicKey,
+                Push,
+                "refused: signed_in: ",
+                "ssh-add",
+                true,
+            ),
+            (
+                NetFailure::Fido,
+                Fetch,
+                "refused: signed_in: ",
+                "needs no touch",
+                true,
+            ),
+            (
+                NetFailure::NoCredentials,
+                Push,
+                "refused: signed_in: ",
+                "gh auth setup-git",
+                true,
+            ),
+            (
+                NetFailure::NonFastForward,
+                Push,
+                "refused: remote_took_it: ",
+                "pull first",
+                false,
+            ),
+            (
+                NetFailure::Declined,
+                Push,
+                "refused: remote_took_it: ",
+                "server's reason",
+                true,
+            ),
+            (
+                NetFailure::Unreachable(None),
+                Fetch,
+                "refused: remote_readable: ",
+                "check the network",
+                false,
+            ),
+            (
+                NetFailure::TimeoutUnsent,
+                Push,
+                "refused: remote_readable: ",
+                "check the network",
+                false,
+            ),
+            (
+                NetFailure::Timeout,
+                Fetch,
+                "refused: remote_readable: ",
+                "check the network",
+                false,
+            ),
+            (
+                NetFailure::Timeout,
+                Push,
+                "unconfirmed: push_answered: ",
+                "do not push again",
+                false,
+            ),
+            (
+                NetFailure::NoRemoteRef,
+                Fetch,
+                "refused: remote_readable: ",
+                "tell the user",
+                false,
+            ),
+            (
+                NetFailure::Fsck,
+                Push,
+                "refused: remote_readable: ",
+                "tell the user",
+                false,
+            ),
+            (
+                NetFailure::NoSpace,
+                Fetch,
+                "refused: remote_readable: ",
+                "free disk space",
+                false,
+            ),
+            (
+                NetFailure::Other,
+                Push,
+                "refused: remote_readable: ",
+                "tell the user",
+                false,
+            ),
+            (
+                NetFailure::LookupTimeout(HOST.into()),
+                Push,
+                "refused: remote_readable: ",
+                "check the network",
+                false,
+            ),
+            (
+                NetFailure::ProxySet,
+                Push,
+                "refused: net_setup_safe: ",
+                "unset",
+                true,
+            ),
+            (
+                NetFailure::ExportTooBig,
+                Push,
+                "refused: export_verified: ",
+                "split the branch",
+                true,
+            ),
+            (
+                NetFailure::ExportBroken,
+                Push,
+                "refused: export_verified: ",
+                "check the repository",
+                true,
+            ),
+            (
+                NetFailure::ExportNeedsFetch,
+                Push,
+                "refused: has_remote_tip: ",
+                "git_fetch",
+                false,
+            ),
+        ];
+        for (failure, op, start, said, only_user) in table {
+            let hint = failure.hint(&url(), op, "feat/x", LIMIT);
+            let text = hint.to_string();
+            assert!(text.starts_with(start), "{failure:?}: {text}");
+            assert!(text.contains(". Fix: ") && !text.contains('\n'), "{text}");
+            let fix = text.split_once(". Fix: ").unwrap().1;
+            assert!(fix.contains(said), "{failure:?}: {text}");
+            assert_eq!(fix.starts_with(&user("")), only_user, "{failure:?}: {text}");
+            // A fetch or a pull tells the same reason and fix with no marker.
+            let plain = failure.notice(&url(), op, "feat/x", LIMIT);
+            assert!(
+                !plain.starts_with("refused") && !plain.starts_with("unconfirmed"),
+                "{plain}"
+            );
+            assert!(text.ends_with(&plain), "{text} / {plain}");
+        }
+    }
+
+    // A pre-send hint of a step that says nothing about it still says it.
+    #[test]
+    fn a_failure_before_the_send_says_nothing_was_sent_once() {
+        let url = url();
+        for (failure, said_before) in [
+            (NetFailure::HostKey, false),
+            (NetFailure::Unreachable(None), false),
+            (NetFailure::TimeoutUnsent, true),
+            (NetFailure::ExportBroken, true),
+        ] {
+            let text = failure
+                .unsent_hint(&url, RemoteOp::Push, "b", LIMIT)
+                .to_string();
+            assert_eq!(text.matches("nothing was").count(), 1, "{text}");
+            assert_eq!(
+                failure
+                    .hint(&url, RemoteOp::Push, "b", LIMIT)
+                    .to_string()
+                    .contains("nothing was"),
+                said_before
+            );
+        }
+    }
+
+    // Review: a refusal the remote gave is never told as "nothing was sent",
+    // whichever step asks for the unsent form.
+    #[test]
+    fn a_failure_after_the_remote_answered_is_never_told_as_unsent() {
+        let url = url();
+        let all = [
+            NetFailure::HostKey,
+            NetFailure::HostKeyChanged,
+            NetFailure::Redirect,
+            NetFailure::PublicKey,
+            NetFailure::Fido,
+            NetFailure::NoCredentials,
+            NetFailure::NonFastForward,
+            NetFailure::Declined,
+            NetFailure::NoRemoteRef,
+            NetFailure::Unreachable(None),
+            NetFailure::Fsck,
+            NetFailure::NoSpace,
+            NetFailure::Timeout,
+            NetFailure::TimeoutUnsent,
+            NetFailure::ProxySet,
+            NetFailure::LookupTimeout("h".into()),
+            NetFailure::ExportTooBig,
+            NetFailure::ExportBroken,
+            NetFailure::ExportNeedsFetch,
+            NetFailure::Other,
+        ];
+        for failure in all {
+            let text = failure
+                .unsent_hint(&url, RemoteOp::Push, "b", LIMIT)
+                .to_string();
+            let said = text.matches("nothing was sent").count()
+                + text.matches("nothing was pushed").count();
+            let answered = matches!(failure, NetFailure::NonFastForward | NetFailure::Declined);
+            assert_eq!(said, usize::from(!answered), "{failure:?}: {text}");
+        }
     }
 
     // Review: a changed host key is a warning, not a retry.
@@ -631,7 +968,10 @@ mod tests {
             assert!(text.contains("`ssh -p 2222 -T git@example.com`"), "{text}");
         }
         let text = NetFailure::Unreachable(None).notice(&url, RemoteOp::Fetch, "b", LIMIT);
-        assert_eq!(text, "cannot reach example.com:2222");
+        assert!(
+            text.starts_with("cannot reach example.com:2222. Fix: "),
+            "{text}"
+        );
     }
 
     // S1b decision: redirects are not followed, so the notice says what to do.
