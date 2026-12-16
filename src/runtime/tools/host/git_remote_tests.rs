@@ -22,6 +22,7 @@ use crate::core::ai::{
         resolve::{Ip, Resolver},
     },
     tools::registry::{Family, FamilySet},
+    tools::{git::remote::url::UrlError, hint::Hint},
 };
 
 /// A fake ssh: it logs its argv, answers `-G` and `-V`, and otherwise runs the
@@ -2103,6 +2104,7 @@ async fn no_credential_is_in_any_hint() {
     std::fs::write(r.w.proj.join("new.txt"), "x\n").unwrap();
     texts.push(r.pull(&yes()).await.text);
     texts.push(r.push(&yes()).await.text);
+    texts.extend(every_hint().iter().map(ToString::to_string));
     for text in texts {
         assert!(text.starts_with("refused: "), "{text}");
         assert!(
@@ -2213,4 +2215,75 @@ async fn a_refusal_leaves_the_purpose_undone() {
     let before = state(&r);
     assert_hint(&r.push(&yes()).await, "branch_not_protected");
     assert_eq!(state(&r), before);
+}
+
+/// Every hint the repository checks can produce, built by the constructors
+/// the host uses (so a text is never written twice).
+fn every_hint() -> Vec<Hint> {
+    use super::git_remote::*;
+    let (pull, push) = (RemoteOp::Pull, RemoteOp::Push);
+    let urls = [
+        UrlError::Refused,
+        UrlError::NoDot,
+        UrlError::LocalName,
+        UrlError::IpLiteral,
+    ];
+    let mut all = vec![
+        not_ready("no jail", "git_push"),
+        readable("git failed"),
+        detached(),
+        not_plain("the branch name is not plain"),
+        one_origin("origin has more than one URL"),
+        no_commit(pull),
+        no_commit(push),
+        dirty("tracked files have changes"),
+        protected("main is a protected branch".into()),
+        too_many(9, 3, ""),
+        moved("HEAD moved after the question", push),
+        no_default(),
+        unshown_commits("feat/x", 2, true),
+        unshown_commits("feat/x", 2, false),
+        diverged("feat/x", "abc1234"),
+    ];
+    all.extend(urls.map(UrlError::hint));
+    all
+}
+
+// Spec "No fix lowers a protection": no fix names force, a pane, a command or
+// a way around a check.
+#[test]
+fn no_fix_lowers_a_protection() {
+    let banned = [
+        "force",
+        "run_in_pane",
+        "run_command",
+        "--no-verify",
+        "disable",
+        "bypass",
+        "skip",
+        "turn off",
+        "weaken",
+        "lower",
+    ];
+    for hint in every_hint() {
+        let text = hint.to_string();
+        let (_, fix) = text.split_once(". Fix: ").expect(&text);
+        assert!(text.starts_with("refused: "), "{text}");
+        for word in banned {
+            assert!(!fix.to_lowercase().contains(word), "{word}: {text}");
+        }
+    }
+}
+
+// Spec "A user fix may unset a broken setting": a URL that is not allowed says
+// to set a plain one, and that only the user can.
+#[test]
+fn a_user_fix_may_unset_a_broken_setting() {
+    for why in [UrlError::Refused, UrlError::IpLiteral] {
+        let text = why.hint().to_string();
+        assert!(
+            text.contains("Fix: only the user can do this: set origin to a plain https or ssh URL"),
+            "{text}"
+        );
+    }
 }
