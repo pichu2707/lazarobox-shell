@@ -3282,6 +3282,23 @@ fn a_refused_look_names_why_in_the_confirmation() {
     assert!(!line.contains("y removes"), "{line}");
 }
 
+// The screen said it cannot be removed: a `y` then removes nothing, also when
+// that has stopped being true since the look.
+#[test]
+fn a_y_on_a_worktree_shown_as_not_removable_asks_for_no_removal() {
+    let (mut a, seq) = asking_open();
+    let why = vec![Reason::Live];
+    a.update(cleaned(seq, 1, Clearance::Refuse(why), None));
+    arm();
+    let effects = a.update_settled(key('y'));
+    assert!(cleanups(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: not removed: a pane is open there; close it first")
+    );
+    assert_eq!(prompt(&a), None);
+}
+
 #[test]
 fn declined_noop() {
     let (mut a, _) = asking();
