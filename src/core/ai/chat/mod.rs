@@ -23,6 +23,7 @@ pub mod cost_view;
 pub mod dashboard;
 pub mod digest;
 pub mod engine;
+pub mod fit;
 pub mod folder;
 pub mod folder_picker;
 pub mod gemini;

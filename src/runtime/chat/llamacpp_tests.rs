@@ -17,17 +17,17 @@ use crate::core::ai::chat::engine::ToolStatus;
 use crate::core::ai::chat::leaked_thinking::HOLD_CAP;
 
 /// An SSE reply made of `chunks`, then `[DONE]`.
-fn sse(chunks: &[Value]) -> Step {
+pub(super) fn sse(chunks: &[Value]) -> Step {
     let body: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
     Step::Reply(format!("{OK_HEAD}{body}data: [DONE]\n\n").into_bytes())
 }
 
-fn chunk(delta: Value, finish: Option<&str>) -> Value {
+pub(super) fn chunk(delta: Value, finish: Option<&str>) -> Value {
     json!({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
 }
 
 /// A reply with plain text.
-fn sse_text(content: &str) -> Step {
+pub(super) fn sse_text(content: &str) -> Step {
     sse(&[
         chunk(json!({"content": content}), None),
         chunk(json!({}), Some("stop")),
@@ -36,7 +36,7 @@ fn sse_text(content: &str) -> Step {
 
 /// A reply that calls one tool, with the arguments as a JSON string and `id`
 /// as the call id (none when `None`).
-fn sse_call(name: &str, arguments: &str, id: Option<&str>) -> Step {
+pub(super) fn sse_call(name: &str, arguments: &str, id: Option<&str>) -> Step {
     let mut call = json!({"index": 0, "type": "function",
         "function": {"name": name, "arguments": arguments}});
     if let Some(id) = id {
@@ -826,7 +826,7 @@ async fn a_server_without_timings_or_usage_gives_no_usage_event() {
     assert_eq!(events, [StreamEvent::Delta("hi".into()), done()]);
 }
 
-fn sse_call_with(finish_extra: Value) -> Step {
+pub(super) fn sse_call_with(finish_extra: Value) -> Step {
     let call = json!({"index": 0, "id": "c1", "type": "function",
         "function": {"name": "find_dir", "arguments": "{\"query\":\"curso\"}"}});
     let mut finish = chunk(json!({}), Some("tool_calls"));
@@ -837,7 +837,7 @@ fn sse_call_with(finish_extra: Value) -> Step {
     sse(&[chunk(json!({"tool_calls": [call]}), None), finish])
 }
 
-fn sse_text_with(finish_extra: Value) -> Step {
+pub(super) fn sse_text_with(finish_extra: Value) -> Step {
     let mut finish = chunk(json!({}), Some("stop"));
     finish
         .as_object_mut()

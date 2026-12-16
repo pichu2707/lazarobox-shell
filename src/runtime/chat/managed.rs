@@ -19,11 +19,9 @@
 //!   gives its tools (absolute entries only, never the current folder) and run
 //!   by that absolute path with that `PATH`, one argv element per argument:
 //!   `--host 127.0.0.1 --port <port> -m <model>`, then `--fit-ctx 16384` when
-//!   the `args` and the environment size no window (`-c`, `--fit-ctx`,
-//!   `--fit`) and this llama-server lists the flag in `--help`, then the extra
-//!   `args` of the config. Without it, `--fit` may shrink an unset window
-//!   (4096 on one server), which a tool turn overflows. No shell parses the model path or the
-//!   arguments.
+//!   `args` and the environment size no window and `--help` lists the flag
+//!   (else `--fit` may shrink the window), then the extra `args` of the
+//!   config. No shell parses the model path or the arguments.
 //! - One server per model, each on its own port: the configured port and the
 //!   seven after it are looked at in order. A ready llama-server there that
 //!   serves the same model file (its `/props` `model_path`), behind a socket
@@ -428,12 +426,10 @@ impl Managed {
         (0..PORTS).filter_map(move |step| base.checked_add(step))
     }
 
-    /// Whether to add `--fit-ctx`: the user sized no window and this
-    /// llama-server lists the flag in its `--help`, so an older one never
-    /// refuses to start over it. Any doubt is `false`: today's command line.
+    /// Whether to add `--fit-ctx`: no window of the user's, and the `--help`
+    /// of this llama-server lists it. Any doubt is `false`.
     async fn asks_for_window(&self) -> bool {
-        let env = |name: &str| std::env::var_os(name).is_some();
-        if sets_window(&self.args, env) {
+        if sets_window(&self.args, |name| std::env::var_os(name).is_some()) {
             return false;
         }
         let Some(program) = (self.program.to_str()).and_then(|name| find_on_path(name, &self.path))

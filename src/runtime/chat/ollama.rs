@@ -8,6 +8,7 @@
 //! events carry text and tool rows, so the history never sees them.
 
 use std::{
+    collections::HashSet,
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -24,7 +25,9 @@ use crate::{
             adapters::{
                 ToolExchange, ToolRound, offered_names, ollama_round_body_with, openai_round_body,
             },
+            budget::{CHARS_PER_TOKEN, PROMPT_SHARE},
             engine::{ChatError, ChatRequest, Finish, Role, StreamEvent, Tools},
+            fit,
             leaked_thinking::{HOLD_CAP, LeakedThinking, Piece},
             model_profiles::{ModelProfile, PROFILES, profile_in},
             next_step, prompts, step_check,
@@ -41,6 +44,7 @@ use crate::{
             registry::{Family, FamilySet},
             servers::Qualified,
         },
+        window::{exceeded_line, parse_exceeded},
     },
     runtime::{
         loopback::{TOO_LONG, Timeouts, post_stream_with},
@@ -240,10 +244,28 @@ pub async fn tool_turn_with(
     timeouts: &Timeouts,
     tx: &mpsc::Sender<StreamEvent>,
 ) {
-    tool_turn_in(PROFILES, profile, request, port, dispatch, timeouts, tx).await;
+    tool_turn_with_window(profile, request, port, dispatch, timeouts, tx, None).await;
 }
 
-/// [`tool_turn_with`] with the profile `table` given (tests pass their own).
+/// [`tool_turn_with`] with the server's context `window` in tokens, if known.
+pub async fn tool_turn_with_window(
+    profile: Profile,
+    request: &ChatRequest,
+    port: u16,
+    dispatch: Arc<dyn Dispatch>,
+    timeouts: &Timeouts,
+    tx: &mpsc::Sender<StreamEvent>,
+    window: Option<usize>,
+) {
+    let table = PROFILES;
+    tool_turn_in(
+        table, profile, request, port, dispatch, timeouts, tx, window,
+    )
+    .await;
+}
+
+/// [`tool_turn_with_window`] with the profile `table` given (tests pass their own).
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn tool_turn_in(
     table: &[ModelProfile],
     profile: Profile,
@@ -252,8 +274,11 @@ pub(super) async fn tool_turn_in(
     dispatch: Arc<dyn Dispatch>,
     timeouts: &Timeouts,
     tx: &mpsc::Sender<StreamEvent>,
+    window: Option<usize>,
 ) {
-    let looped = rounds(table, profile, request, port, dispatch, timeouts, tx);
+    let looped = rounds(
+        table, profile, request, port, dispatch, timeouts, tx, window,
+    );
     if pending::total_limit(timeouts.total, looped).await.is_err() {
         let _ = tx
             .send(StreamEvent::Error(ChatError::Failed(TOO_LONG.into())))
@@ -261,6 +286,7 @@ pub(super) async fn tool_turn_in(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn rounds(
     table: &[ModelProfile],
     profile: Profile,
@@ -269,6 +295,7 @@ async fn rounds(
     dispatch: Arc<dyn Dispatch>,
     timeouts: &Timeouts,
     tx: &mpsc::Sender<StreamEvent>,
+    window: Option<usize>,
 ) {
     // The retry without tools must not describe tools: it keeps the original.
     let plain = request;
@@ -303,17 +330,48 @@ async fn rounds(
     let limit = max_rounds(request.families, row);
     // The usage of each request, folded into the one the turn reports.
     let mut usage = UsageFold::default();
+    // Ollama's `num_ctx`, else the one given, else what a server reports.
+    let mut window = request.ollama.num_ctx.or(window).filter(|&w| w > 0);
+    // `(round, exchange)` of the results that are errors: never cut.
+    let mut protected: HashSet<(usize, usize)> = HashSet::new();
+    let mut retried = false;
+    let mut originals = fit::Originals::default();
     // Notes the user queued that went into a request this turn, in order,
     // and the last one while its request has not been answered yet: it is
     // said taken only then, so one the model never saw stays queued.
     let mut sent_notes: Vec<String> = Vec::new();
     let mut unsaid: Option<String> = None;
     while requests < limit && !tx.is_closed() {
-        let body = if offer {
-            profile.body(&tooled, &history, true, row)
-        } else {
-            profile.body(plain, &history, false, row)
+        let body_of = |history: &[ToolRound]| {
+            if offer {
+                profile.body(&tooled, history, true, row)
+            } else {
+                profile.body(plain, history, false, row)
+            }
         };
+        let mut body = body_of(&history);
+        // Results are cut to the window, and the user told, before a request.
+        if let Some(window) = window
+            && !history.is_empty()
+        {
+            let tokens = prompt_tokens(&body);
+            let allowed = window * PROMPT_SHARE / 100;
+            if tokens > allowed {
+                let need = (tokens - allowed) * CHARS_PER_TOKEN;
+                if cut_results(&mut history, &protected, &mut originals, need, window, tx).await {
+                    body = body_of(&history);
+                }
+                // Ollama cuts a prompt over its window without saying so;
+                // llama-server answers with the error, which is handled below.
+                let tokens = prompt_tokens(&body);
+                if profile == Profile::Ollama && tokens > window {
+                    report(tx, usage, true).await;
+                    let line = exceeded_line(tokens, window, true);
+                    let _ = tx.send(StreamEvent::Error(ChatError::Failed(line))).await;
+                    return;
+                }
+            }
+        }
         let path = profile.path();
         // A round after tool results may leak reasoning into its text.
         let hold = !history.is_empty();
@@ -334,6 +392,19 @@ async fn rounds(
             matches!(reply.end, Some(Ok(_))) || !reply.text.is_empty() || !reply.calls.is_empty();
         if answered && let Some(note) = unsaid.take() {
             let _ = tx.send(StreamEvent::NoteTaken(note)).await;
+        }
+        // The server named its window: cut to it and retry, once.
+        if let Some(Err(ChatError::Failed(text))) = &reply.end
+            && let Some((needed, said)) = parse_exceeded(text)
+        {
+            window = Some(said);
+            let over = needed.saturating_sub(said * PROMPT_SHARE / 100);
+            let need = over * body.len() / needed;
+            if !std::mem::replace(&mut retried, true)
+                && cut_results(&mut history, &protected, &mut originals, need, said, tx).await
+            {
+                continue;
+            }
         }
         let finish = match reply.end {
             Some(Ok(finish)) => finish,
@@ -359,6 +430,7 @@ async fn rounds(
             None => return,
         };
         requests += 1;
+        retried = false;
         usage.add(reply.usage.take());
         // Without tools, whatever calls the reply holds are not run.
         if reply.calls.is_empty() || !offer {
@@ -443,8 +515,12 @@ async fn rounds(
             break;
         }
         let mut exchanges = Vec::new();
-        for call in reply.calls {
-            exchanges.push(exchange(call, &*dispatch, &mut used).await);
+        for (n, call) in reply.calls.into_iter().enumerate() {
+            let (done, failed) = exchange(call, &*dispatch, &mut used).await;
+            if failed {
+                protected.insert((history.len(), n));
+            }
+            exchanges.push(done);
         }
         if !reply.text.is_empty() {
             gap = !reply.text.ends_with('\n');
@@ -510,13 +586,25 @@ async fn report(tx: &mpsc::Sender<StreamEvent>, usage: UsageFold, cut: bool) {
 }
 
 /// Runs one call of a reply, or says why it was refused.
-async fn exchange(call: ToolRequest, dispatch: &dyn Dispatch, used: &mut usize) -> ToolExchange {
+/// Whether the result is an error is the second half: such text is never cut.
+async fn exchange(
+    call: ToolRequest,
+    dispatch: &dyn Dispatch,
+    used: &mut usize,
+) -> (ToolExchange, bool) {
+    let mut failed = true;
     let mut result = match call.call {
         // A panic answers that call alone; the turn's task would end it.
         Ok(valid) => AssertUnwindSafe(async { dispatch.call(valid).await })
             .catch_unwind()
             .await
-            .map_or_else(|_| FAILED.to_owned(), |outcome| outcome.text),
+            .map_or_else(
+                |_| FAILED.to_owned(),
+                |outcome| {
+                    failed = outcome.is_error;
+                    outcome.text
+                },
+            ),
         Err(CallError::Invalid(error)) => refusal_text(error).to_owned(),
         Err(CallError::TooMany) => TOO_MANY.to_owned(),
     };
@@ -525,13 +613,56 @@ async fn exchange(call: ToolRequest, dispatch: &dyn Dispatch, used: &mut usize) 
     } else {
         *used += result.len();
     }
-    ToolExchange {
+    let exchange = ToolExchange {
         name: call.name,
         id: call.id,
         index: call.index,
         arguments: call.arguments,
         result,
+    };
+    (exchange, failed)
+}
+
+/// The tokens a request body weighs, estimated from the characters of its
+/// strings (not its bytes or its escapes): a quarter token each, but a whole
+/// one for a character of a script written without words (CJK, kana, hangul,
+/// emoji). Every string counts, the tool schemas' names and descriptions
+/// included; keys and punctuation do not.
+pub(super) fn prompt_tokens(body: &[u8]) -> usize {
+    fn chars(value: &serde_json::Value) -> usize {
+        let weight = |c: char| {
+            let wide = matches!(u32::from(c), 0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x1F000..=0x1FAFF | 0x20000..=0x2FFFF);
+            if wide { CHARS_PER_TOKEN } else { 1 }
+        };
+        match value {
+            serde_json::Value::String(s) => s.chars().map(weight).sum(),
+            serde_json::Value::Array(items) => items.iter().map(chars).sum(),
+            serde_json::Value::Object(map) => map.values().map(chars).sum(),
+            _ => 0,
+        }
     }
+    let text = serde_json::from_slice(body).map_or(body.len(), |v| chars(&v));
+    text.div_ceil(CHARS_PER_TOKEN)
+}
+
+/// Cuts the results of `history` by `need` more characters to fit `window`,
+/// telling the user; whether anything was cut.
+async fn cut_results(
+    history: &mut [ToolRound],
+    protected: &HashSet<(usize, usize)>,
+    originals: &mut fit::Originals,
+    need: usize,
+    window: usize,
+    tx: &mpsc::Sender<StreamEvent>,
+) -> bool {
+    let cuts = fit::fit_results(history, protected, originals, need);
+    if !cuts.is_empty() {
+        let _ = tx
+            .send(StreamEvent::Notice(fit::notice(window, &cuts)))
+            .await;
+    }
+    !cuts.is_empty()
 }
 
 /// What one request brought back.

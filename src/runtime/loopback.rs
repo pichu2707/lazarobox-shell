@@ -20,6 +20,7 @@ use crate::core::ai::{
     },
     http::{Body, Framing, Head, Step, parse_head},
     sanitize::clean,
+    window::{exceeded_body, exceeded_line},
 };
 use crate::runtime::tools::pending;
 
@@ -491,6 +492,14 @@ async fn non_200<S: AsyncRead + Unpin>(
         }
     }
     text.truncate(ERROR_BODY_CAP);
+    // A prompt over the window is read from the body as read (up to
+    // `ERROR_BODY_CAP`), before the message cap below cuts the text; only its
+    // two numbers are kept.
+    if status == 400
+        && let Some((needed, window)) = exceeded_body(&text)
+    {
+        return Stop::Error(ChatError::Failed(exceeded_line(needed, window, false)));
+    }
     // `clean` keeps `\n` and `\t`; both would let the text fake extra lines.
     let flat = clean(&String::from_utf8_lossy(&text))
         .split_whitespace()
