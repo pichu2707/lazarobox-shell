@@ -50,9 +50,11 @@ Out of scope:
 | Slice | What | Production lines |
 |---|---|---|
 | S1 | Reload state container and layout export/import (pure core), agent panes and a chat's limits included | 280-360 |
-| S2a | The way out and back in: exit value of the loop, `run` split, teardown, `exec`, `__adopt`, new-binary probe; no visible change | 280-360 |
-| S2b | Busy check (chats, runs, run store, connectors, task git, project memory, menu draft); no visible change | 200-280 |
-| S2c | Scope 1: the reload key, the prompt, chats and agent panes after the restart, docs | 260-350 |
+| S2a | The way out of the loop, the `run` split, starting again from its own state; no visible change | 180-260 |
+| S2b | `__adopt`, the new-binary probe, the teardown, `exec`, a usable terminal on every failure; no visible change | 240-340 |
+| S2c | Busy check (chats, runs, run store, connectors, task git, project memory, menu draft, history barrier); no visible change | 260-360 |
+| S2d | Chats, agents and ended panes after the restart, a chat's limits; no visible change | 200-290 |
+| S2e | Scope 1 on: the key, the prompt, the texts, docs | 180-260 |
 | S3 | Screen snapshot core (pure: encoder, alternate-screen capture, restore) | 250-350 |
 | S4 | PTY freeze and adoption (reader with a stop pipe, adopted handle, `FD_CLOEXEC`) | 280-380 |
 | S5a | Scope 2: watcher, MCP and llama-server teardown before `exec` | 80-150 |
@@ -60,7 +62,7 @@ Out of scope:
 | S6 | Fallbacks: per-pane fallback, old-binary fallback on Linux, notices; Enter runs scope 2 on Linux and WSL; docs | 200-300 |
 | S7 | Full reload on macOS: deferred to the end (owner, 2026-12-16) | not estimated |
 
-The numbers are estimates. S2 was one slice of 300-380 lines; with the split of `run`, the larger busy check and the chats' limits it would be 740-990, so it is three. The busy check moved before the key: scope 1 runs it too. S1 to S2c ship scope 1 on their own (Open question 5). Each later slice keeps scope 1 working, and scope 2 is turned on only by S6, when its fallbacks exist.
+The numbers are estimates. S2 was one slice of 300-380 lines; with the split of `run`, the larger busy check and the chats' limits it would be 1060-1510, so it is five. The busy check comes before the key: scope 1 runs it too. S1 to S2e ship scope 1 on their own (Open question 5). Each later slice keeps scope 1 working, and scope 2 is turned on only by S6, when its fallbacks exist.
 
 ## Risks
 
@@ -70,6 +72,7 @@ The numbers are estimates. S2 was one slice of 300-380 lines; with the split of 
 - **Residual risks** (design section 4): the old-binary fallback is Linux-only, so on macOS a failed adoption would lose every pane, which is why scope 2 is not offered there yet; a new binary that passes the `--formats` probe but fails to adopt is saved only by that Linux fallback; a SIGHUP mid-reload and a second `CSI ? 1049 h` were not probed; macOS was never probed.
 - **Platforms.** Only Linux (WSL2 included) was probed. On macOS CI builds lazarobox and passes its tests, but nobody has used it by hand there and 1.0 does not support it officially (README.md:130, :218); `exec` with live PTYs was never tried on a Mac.
 - **What restricts a chat must survive.** A chat launched for a task has caps on its tools that live only in memory. Reopening it without them would give it more than the user allowed, so the reload state carries them, while everything the user *granted* is dropped (design D12).
+- **The terminal.** It stays raw across `exec`. Every failure the new binary can handle puts it back, from a value that does not depend on the reload state (D11). A new binary that dies before its own `main` leaves it raw, and the user needs `reset`.
 
 ## Open questions
 
@@ -80,7 +83,7 @@ Settled by the owner in issue #598:
 - The screen comes back with its scrollback, serialized from `vt100` (2026-11-10 18:47, decision 1; Q2).
 - Busy means work that lives inside the lazarobox process; a long command in a shell does not refuse (decision 2; the rule behind Q3).
 - The reload state has its own format version, and an unreadable one falls back (decision 4; D3, D10).
-- **Platforms (2026-12-16): scope 2 ships for Linux and WSL first; macOS stays on scope 1 and its full reload is left for the end, not dropped** (Q4; this replaces the macOS part of decision 3). The platform task (now 6.8, was 5.5) and 6.7 are no longer blocked.
+- **Platforms (2026-12-16): scope 2 ships for Linux and WSL first; macOS stays on scope 1 and its full reload is left for the end, not dropped** (Q4; this replaces the macOS part of decision 3). The platform tasks (6.7 and 6.9) are no longer blocked.
 
 Approved by the owner on 2026-12-16, as recommended in design.md:
 
