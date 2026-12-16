@@ -216,8 +216,27 @@ async fn without_the_exec_family_the_call_is_an_unknown_tool() {
     assert!(asks.asked().is_empty());
 }
 
-const PROGRAM_REFUSAL: &str =
-    "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest";
+const PROGRAM_REFUSAL: &str = "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest; to run another command, ask the user with run_in_pane";
+
+// The way out is named only to a turn that holds `run_in_pane`, and only for a
+// program that is not on the list: the other refusals name no pane.
+#[tokio::test]
+async fn the_program_refusal_names_run_in_pane_only_when_the_turn_has_it() {
+    let w = world();
+    let no_pane = FamilySet::EMPTY.with(Family::Exec).with(Family::Write);
+    let (d, _rx) = w.turn(&w.proj, Asks::new(Decision::Sent), no_pane);
+    let out = d.call(command("make", &[], None)).await;
+    assert_eq!(
+        out.text,
+        "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest"
+    );
+    for (call, why) in [
+        (command("cargo", &["publish"], None), "subcommand not allowed"),
+        (command("cargo", &["test", "--config", "x"], None), "flag not allowed"),
+    ] {
+        assert_eq!(refused(&w, call).await, (why.to_owned(), false));
+    }
+}
 
 // Scenario "Not on the list" and the verb and flag rules.
 #[tokio::test]
