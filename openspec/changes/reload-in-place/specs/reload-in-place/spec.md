@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Replace the running lazarobox with the newly installed binary in the same process, after an update, without stopping what runs in the panes (issue #598; owner: "y el dos si es posible hacerlo creo que además nos beneficia más que no tener que parar todo lo que se está haciendo para la actualización"). Scope 2 keeps each pane's process and screen; scope 1 (the stepping stone and the fallback) keeps the tabs, layout and folders and starts new shells. Slice tags: [S1] reload state and layout, [S2] scope 1, [S3] screen snapshot, [S4] PTY freeze and adoption, [S5a] busy check and watcher, [S5b] adoption, [S6] fallbacks. Scenario tags: [auto] = `cargo test` (pure, fake PTY, or a unix PTY with a real `exec` of the test binary); [manual] = real terminal. Items marked "assumption" are proposals pending the open questions in design.md.
+Replace the running lazarobox with the newly installed binary in the same process, after an update, without stopping what runs in the panes (issue #598; owner: "y el dos si es posible hacerlo creo que además nos beneficia más que no tener que parar todo lo que se está haciendo para la actualización"). Scope 2 keeps each pane's process and screen; scope 1 (the stepping stone and the fallback) keeps the tabs, layout and folders and starts new shells. Slice tags: [S1] reload state and layout, [S2a] exit, `__adopt` and `exec`, [S2b] busy check, [S2c] scope 1, [S3] screen snapshot, [S4] PTY freeze and adoption, [S5a] watcher teardown, [S5b] adoption, [S6] fallbacks and scope 2 turned on, [S7] macOS (deferred). Scenario tags: [auto] = `cargo test` (pure, fake PTY, or a unix PTY with a real `exec` of the test binary); [manual] = real terminal. Items marked "assumption" are recommendations of design.md's open questions that the owner has not approved yet.
 
 Naming: the reload state is unrelated to the orchestrator's `handoff` module (src/app/handoff.rs), which saves a run's handoffs to engram.
 
@@ -10,21 +10,26 @@ Terms: "old process" = lazarobox before `exec`; "new process" = the same process
 
 ## Requirements
 
-### Requirement: Reload starts only from a probed, trusted new binary [S2]
-A reload MUST run the binary at the path lazarobox was started from (the install path recorded at start-up), and only when, at the moment of the reload, that path still resolves to the same place, passes the same trust rule as the `cargo` the update runs, and the binary answers `__adopt --formats` within 5 seconds with a list that contains the reload state format version of the running lazarobox. Otherwise nothing MUST be stopped or changed, and the reason MUST be shown: `X.Y.Z cannot reload in place: quit and start it again` for a binary without `__adopt`, else `reload refused: <reason>`.
+### Requirement: Reload starts only from a probed, trusted new binary [S2a]
+A reload MUST run the binary at the path lazarobox was started from (the install path recorded at start-up), and only when, at the moment of the reload, that path still resolves to the same place, passes the same trust rule as the `cargo` the update runs, and the binary answers `__adopt --formats` within 5 seconds with a list that contains the reload state format version of the running lazarobox. Otherwise nothing MUST be stopped or changed, and the reason MUST be shown: `X.Y.Z cannot reload in place: quit and start it again` for a binary without `__adopt` or one that lists no format, else `reload refused: <reason>`.
 
 #### Scenario: A binary from before this change [auto]
 - GIVEN the installed binary answers `unknown command '__adopt'` with exit 2
 - WHEN the reload is asked
 - THEN the footer reads `0.9.0 cannot reload in place: quit and start it again`, no process is signalled and every pane keeps running
 
+#### Scenario: The running binary's path is unknown [auto]
+- GIVEN a lazarobox that could not resolve its own path at start-up
+- WHEN the reload is asked
+- THEN it is refused with `reload refused: the path of the running lazarobox is not known`
+
 #### Scenario: Format not supported [auto]
 - GIVEN the new binary lists only format `2` and the running lazarobox writes `1`
 - WHEN the reload is asked
 - THEN it is refused and nothing changes
 
-### Requirement: Busy refuses the reload with a visible reason [S5a]
-The reload MUST be refused, with nothing changed, while any chat has an approval pending, a command running for it, the model answering or a compaction running, writes staged or proposed, a note being saved, a note or summary open, a message waiting to be sent, messages not yet stored, the interrupted-runs read still answering a key pressed meanwhile (`RunsRead::Recovering` with a `pending` key), orchestrator run bookkeeping held for a pane (a goal before its first worker, a resume or the reply a resumed run waits for), a connector line waiting for its shell to speak, or a live orchestrator run (any active run of an orchestrating chat: its coordinator turn, its worker turns, or the time between them) or orchestrator handoffs still being saved to engram (a save awaiting engram's answer, or a run waiting for its project); while a download, an install, a model delete or a feedback send is in flight; while the managed llama-server is answering another lazarobox; and, in scope 2, while a pane does not take its queued input within 500 ms. None of the run bookkeeping or connector lines is carried in the reload state. The first reason MUST be shown as `reload refused: <reason>` naming the pane for a chat (`chat 3: the model is answering`). An idle chat with history MUST NOT refuse the reload (assumption, Open question 3). An open menu with no unsaved changes MUST be closed as Esc closes it; an open menu with an unsaved draft MUST refuse the reload with `reload refused: save or discard the menu changes first`, keep the menu open with its draft, and discard nothing.
+### Requirement: Busy refuses the reload with a visible reason [S2b]
+In both scopes the reload MUST be refused, with nothing changed, while any chat has an approval pending, a command running for it, the model answering or a compaction running, writes staged or proposed, a note being saved, a note, a summary or a question about a note open, its folder still being chosen, a message waiting to be sent, messages not yet stored or in no history, the interrupted-runs read still answering a key pressed meanwhile (`RunsRead::Recovering` with a `pending` key), orchestrator run bookkeeping held for a pane (a goal before its first worker, a resume or the reply a resumed run waits for), a connector line waiting for its shell to speak, or a live orchestrator run (any active run of an orchestrating chat: its coordinator turn, its worker turns, or the time between them) or orchestrator handoffs still being saved to engram (a save awaiting engram's answer, or a run waiting for its project); while a download, an install, a model delete, a feedback send, a connector's link or check, git work of the task board or a write of the project's notes or tasks is in flight; and, in scope 2, while the managed llama-server is answering another lazarobox [S5a] or while a pane does not take its queued input within 500 ms. None of the run bookkeeping or connector lines is carried in the reload state. The first reason MUST be shown as `reload refused: <reason>` naming the pane for a chat (`chat 3: the model is answering`). An idle chat with history MUST NOT refuse the reload (assumption, Open question 3). The check MUST run before the menu is closed, and what only the runtime knows (a run that just started, a staged batch not shown yet, task git, project writes) MUST be checked again there before anything is stopped. An open menu with no unsaved changes MUST be closed as Esc closes it; an open menu with an unsaved draft MUST refuse the reload with `reload refused: save or discard the menu changes first`, keep the menu open with its draft, and discard nothing.
 
 #### Scenario: A chat is answering [auto]
 - GIVEN chat pane 3 streaming an answer
@@ -76,13 +81,28 @@ The reload MUST be refused, with nothing changed, while any chat has an approval
 - WHEN the reload is asked and nothing else is busy
 - THEN the menu is closed as Esc closes it and the reload goes on
 
+#### Scenario: A question about a note is open [auto]
+- GIVEN chat pane 3 asking whether a note replaces another, in the middle of a turn
+- WHEN the reload is asked
+- THEN it is refused with `chat 3: a note question is open`, not with `the model is answering`
+
+#### Scenario: A worktree is being created [auto]
+- GIVEN a task whose worktree `git` is creating, with the task board closed
+- WHEN the reload is asked
+- THEN it is refused with `a task's git work is still running`, the `git` goes on, and after it ends the reload is not refused for that reason
+
+#### Scenario: A connector is being linked [auto]
+- GIVEN the menu open with a connector's link session waiting
+- WHEN the reload is asked
+- THEN it is refused with `a connector is being linked or checked`, and the menu and the session stay
+
 #### Scenario: An ended run is not busy [auto]
 - GIVEN an ORCH pane whose run ended and whose saves are all answered or given up, and an interrupted run offered for resume
 - WHEN the reload is asked
 - THEN it is not refused for the run
 
 ### Requirement: Reload state file [S1]
-The reload state MUST be readable only through a descriptor that survives `exec`: on Linux an anonymous memory file with no name; elsewhere a file created with `O_EXCL|O_NOFOLLOW` and mode 0600 in lazarobox's 0700 private run folder and unlinked before `exec`. It MUST start with the magic `LAZAROBOX-RELOAD-STATE`, a format version and the writer's version, and hold the process id, the creation time, the host terminal's mode and size, the tabs (layout tree, weights, focus, zoom, last shell), the next pane id, and each pane: kind (`shell`, `job`, `ended`, `chat`), size, folder, and for scope 2 the master descriptor number, child pid and start time and a screen snapshot; for a chat its conversation id, folder, draft and ORCH flag; and the pane sessions the quit prompt names. It MUST NOT hold the environment, tokens, secrets, chat messages or approvals. The new process MUST refuse a reload state with another magic, a format version it does not list, another process id, older than 30 seconds, larger than 64 MiB, not owned by its user or with group or other permission bits; it MUST NOT write it, and it MUST keep the descriptor open until adoption has fully succeeded, closing it then. The writer MUST set the mode to 0600 with `fchmod` before sealing, because `memfd_create` creates the file with mode 0777.
+The reload state MUST be readable only through a descriptor that survives `exec`: on Linux an anonymous memory file with no name; elsewhere a file created with `O_EXCL|O_NOFOLLOW` and mode 0600 in lazarobox's 0700 private run folder and unlinked before `exec`. It MUST start with the magic `LAZAROBOX-RELOAD-STATE`, a format version and the writer's version, and hold the process id, the creation time, the host terminal's mode and size, the tabs (layout tree, weights, focus, zoom, last shell), the next pane id, and each pane: kind (`shell`, `job`, `ended`, `agent`, `chat`), size, folder, and for scope 2 the master descriptor number, child pid and start time and a screen snapshot; for a chat its conversation id, folder, draft, ORCH flag, task, loadout and an approval mode stricter than the config's; for an agent its program, repository, worktree and task; and the pane sessions the quit prompt names. It MUST NOT hold the environment, tokens, secrets, chat messages, approvals or anything the user granted to a chat. The new process MUST refuse a reload state with another magic, a format version it does not list, another process id, ids or a layout that do not match, an agent program it does not know, a scope it does not implement, older than 30 seconds, larger than 64 MiB, not owned by its user or with group or other permission bits; it MUST NOT write it, and it MUST keep the descriptor open until adoption has fully succeeded, closing it then. The writer MUST set the mode to 0600 with `fchmod` before sealing, because `memfd_create` creates the file with mode 0777.
 
 #### Scenario: Round trip [auto]
 - GIVEN two tabs, one with a vertical split of a shell and a chat, the other zoomed on an ended pane
@@ -117,21 +137,44 @@ Before `exec`, close-on-exec MUST be cleared only on the master of each live pan
 - WHEN its descriptors are listed after `exec`
 - THEN they are 0, 1, 2, the master, the reload state and the old-binary descriptor, and nothing else
 
-### Requirement: Scope 1 restarts keeping the layout [S2]
-In scope 1 the old process MUST ask first, as quit does, naming the jobs still running in the panes (`Restart? still running: sleep 77 (y/n)`); on `y` it MUST save the chats and stop the panes and every child it started as quitting does, without restoring the host terminal, then `exec` the new binary with the reload state. The new process MUST rebuild the same tabs, layout, focus and zoom, start a new shell in each shell pane's last folder (falling back as a new pane does when the folder is gone), reopen each chat pane's conversation in its folder with its draft, and show `restarted with X.Y.Z: the shells started again`. The jobs left running MUST be named in the new process's first notice instead of on stderr.
+### Requirement: Scope 1 restarts keeping the layout [S2c]
+In scope 1 the old process MUST ask first, as quit does, naming the agents (assumption, Open question 6) and the jobs still running in the panes (`Restart? still running: sleep 77 (y/n)`); on `y` it MUST save the chats and stop the panes and every child it started as quitting does, without restoring the host terminal, then `exec` the new binary with the reload state. The new process MUST rebuild the same tabs, layout, focus and zoom, start a new shell in each shell pane's last folder (falling back as a new pane does when the folder is gone), reopen each chat pane's conversation in its folder with its draft by the rules of a resume (assumption, Open question 7), start a shell in an agent pane's worktree with the line `<program> ended with the restart; launch it again from the task board` (assumption, Open question 6), and show `restarted with X.Y.Z: the shells started again`. The jobs left running MUST be named in the new process's first notice instead of on stderr.
 
 #### Scenario: Layout and folders come back [auto]
 - GIVEN two tabs: shells in `/w/a` and `/w/b` split side by side, and a chat on conversation 812
 - WHEN scope 1 runs through the reload state
 - THEN the new app has the same tabs and split, the shells are spawned in `/w/a` and `/w/b`, and the chat shows conversation 812
 
+#### Scenario: An agent pane after a restart [auto]
+- GIVEN a pane running `claude` for task 17 in its worktree
+- WHEN scope 1 runs
+- THEN the prompt reads `Restart? still running: claude (y/n)`, and after `y` the pane holds a shell in that worktree with `claude ended with the restart; launch it again from the task board`, and no `claude` was started
+
+#### Scenario: A chat whose folder is gone [auto]
+- GIVEN a chat pane whose folder was deleted, with the draft `and then`
+- WHEN scope 1 runs
+- THEN the folder picker opens in that pane, as for a resume, and the draft is kept
+
 #### Scenario: Jobs are named [auto]
 - GIVEN a pane that started `sleep 77 &`
 - WHEN scope 1 is asked
 - THEN the statusline reads `Restart? still running: sleep 77 (y/n)`, and after `y` the new process's notice names `sleep 77`
 
+### Requirement: A reload never widens a chat [S2c]
+After a reload of either scope a chat MUST NOT be able to do more than before it (assumption, Open question 10): the tool caps of the task it was launched for MUST still hold, and `ask` chosen over a configured `run` MUST still be `ask`. Nothing the user granted to the chat MUST survive: write, command and GitHub grants, the drive write permission, auto-apply and `run` chosen over a configured `ask` all end, as in a resume.
+
+#### Scenario: A task's caps hold [auto]
+- GIVEN a chat launched with a loadout that leaves out `run_command`
+- WHEN it is reloaded and the model asks for `run_command`
+- THEN the tool is refused as before the reload
+
+#### Scenario: Grants end [auto]
+- GIVEN a chat with `/write` granted and auto-apply on
+- WHEN it is reloaded
+- THEN the next write asks again and auto-apply is off
+
 ### Requirement: Scope 2 keeps the panes running [S5b]
-In scope 2 every live pane's child MUST keep running across the reload with the same pid, and its output written during the reload MUST NOT be lost: the old process stops its readers at a freeze point, draws what they read, and leaves the rest in the PTY. The new process MUST adopt each live pane whose pid still has the recorded start time, report its exit as before (with the exit status for a `job` pane), and show `reloaded to X.Y.Z`. Children that are not panes (chat engines, MCP servers, the managed llama-server, probes) MUST be stopped before `exec` as quitting stops them, and start again on demand.
+In scope 2 every live pane's child MUST keep running across the reload with the same pid, and its output written during the reload MUST NOT be lost: the old process stops its readers at a freeze point, draws what they read, and leaves the rest in the PTY. The new process MUST adopt each live pane whose pid still has the recorded start time, report its exit as before (with the exit status for a `job` or `agent` pane, and an agent still linked to its task; assumption, Open question 6), and show `reloaded to X.Y.Z`. Children that are not panes (chat engines, MCP servers, the managed llama-server, probes) MUST be stopped before `exec` as quitting stops them, and start again on demand.
 
 #### Scenario: A shell survives [auto, unix PTY, real exec]
 - GIVEN a shell pane that printed `BEFORE`
@@ -156,7 +199,7 @@ Before `exec`, every process group on the watcher's list MUST have been stopped 
 - WHEN the reload reaches `exec`
 - THEN the server was stopped and unlisted first, and the watcher exits on its stdin's end having signalled nothing
 
-### Requirement: The host terminal stays usable [S2]
+### Requirement: The host terminal stays usable [S2a]
 The old process MUST NOT restore the host terminal before `exec`: raw mode and the alternate screen stay on. It MUST pass the host terminal's mode from before raw mode; the new process MUST set it back immediately before entering raw mode again, re-enter its terminal modes and redraw the whole screen. After a reload, quitting MUST leave the host terminal as it was before lazarobox started.
 
 #### Scenario: Cooked mode after quitting [manual]
@@ -165,12 +208,12 @@ The old process MUST NOT restore the host terminal before `exec`: raw mode and t
 - THEN `stty -a` prints the same
 
 ### Requirement: Failures never lose panes silently [S6]
-A failure before `exec` MUST change nothing. A failed `exec` MUST keep the old process running with every pane, and show `reload failed: <error>; still running X.Y.Z`. When the new process cannot read the reload state or panics while adopting, on Linux it MUST run the old binary through its descriptor with the same reload state; elsewhere it MUST start with a single new shell and show and, after its next quit, print `reload failed: the panes could not be kept (<reason>)`. Adoption MUST be all-or-nothing in two passes: the new process MUST validate the whole state before it takes ownership of any master (a state-level failure fails the whole adoption; an entry whose pid or descriptor is invalid is only marked, and handled after the point of no return), and a failure after that point MUST NOT close a master or signal a child before the fallback has run; where there is no fallback, the loss MUST be shown as a visible notice. Before the point of no return (adoption fully succeeded, state descriptor closed) the new process MUST NOT start a reader or writer thread, read from, write to or resize any master, and it MUST keep close-on-exec cleared on every adopted master, the state descriptor and the old-binary descriptor; only after it may it set close-on-exec on the masters. The new process MUST keep the reload state descriptor open until adoption succeeded and the fallback MUST rewind it to offset 0 before `execveat`. A pane that cannot be adopted MUST stay shown with its last screen and the line `[the program in this pane ended during the reload]`. If the fallback `execveat` itself fails (provisional), the new process MUST NOT exit: it MUST keep every master open, show `reload failed and the previous lazarobox could not be restarted: <cause>; your shells are still running but not shown; quit to end them` on its first screen, print the same to stderr after quit, and end the children on quit as a normal quit does. When scope 1's `exec` fails after the teardown, the old process MUST rebuild the layout from its own reload state with new shells.
+A refusal MUST change nothing. In scope 2 a failed `exec`, or any failure between the end of the event loop and `exec`, MUST keep the old process and every pane's child running (the old process adopts its own panes from its own reload state), and show `reload failed: <error>; still running X.Y.Z`. When the new process cannot read the reload state or panics while adopting, on Linux it MUST run the old binary through its descriptor with the same reload state; elsewhere it MUST start with a single new shell and show and, after its next quit, print `reload failed: the panes could not be kept (<reason>)`. Adoption MUST be all-or-nothing in two passes: the new process MUST validate the whole state before it takes ownership of any master (a state-level failure fails the whole adoption; an entry whose pid or descriptor is invalid is only marked, and handled after the point of no return), and a failure after that point MUST NOT close a master or signal a child before the fallback has run; where there is no fallback, the loss MUST be shown as a visible notice. Before the point of no return (adoption fully succeeded, state descriptor closed) the new process MUST NOT start a reader or writer thread, read from, write to or resize any master, or open the chat store or any other file it might change the format of (assumption, Open question 9), and it MUST keep close-on-exec cleared on every adopted master, the state descriptor and the old-binary descriptor; only after it may it set close-on-exec on the masters. The new process MUST keep the reload state descriptor open until adoption succeeded and the fallback MUST rewind it to offset 0 before `execveat`. A pane that cannot be adopted MUST stay shown with its last screen and the line `[the program in this pane ended during the reload]`. If the fallback `execveat` itself fails (provisional), the new process MUST NOT exit: it MUST keep every master open, show `reload failed and the previous lazarobox could not be restarted: <cause>; your shells are still running but not shown; quit to end them` on its first screen, print the same to stderr after quit, and end the children on quit as a normal quit does. When scope 1's `exec` fails after the teardown, the old process MUST rebuild the layout from its own reload state with new shells [S2a].
 
 #### Scenario: exec fails [auto]
 - GIVEN an `exec` that returns `ENOENT`
 - WHEN the reload runs
-- THEN the old process goes on, every pane is live, its descriptors are close-on-exec again, and the notice reads `reload failed: … ; still running 1.27.0`
+- THEN the old process goes on with the same pid, every pane is live with the same child and screen, its descriptors are close-on-exec again, and the notice reads `reload failed: … ; still running 1.62.0`
 
 #### Scenario: New binary cannot read the reload state [auto, linux, real exec]
 - GIVEN a new binary that refuses the reload state
@@ -192,6 +235,11 @@ A failure before `exec` MUST change nothing. A failed `exec` MUST keep the old p
 - WHEN the new process falls back to the old binary
 - THEN no thread read either master, every byte the children wrote is still in the PTY and shows once in the old binary, and no master was resized
 
+#### Scenario: The history is not migrated by a failed reload [auto, linux, real exec]
+- GIVEN a new binary with a newer store schema that fails while adopting
+- WHEN the old binary runs again
+- THEN the chat store has its old schema and the history opens
+
 #### Scenario: Close-on-exec stays cleared until success [auto, linux, real exec]
 - GIVEN the new process in pass 2
 - WHEN its descriptors' flags are read before and after the point of no return
@@ -207,8 +255,8 @@ A failure before `exec` MUST change nothing. A failed `exec` MUST keep the old p
 - WHEN the new process adopts
 - THEN pane 2 shows its last screen and `[the program in this pane ended during the reload]`, and the other panes are adopted; nothing was closed or signalled for pane 2 before the point of no return
 
-### Requirement: Platforms [S5b]
-Scope 2 MUST be offered on Linux, WSL2 included (assumption, Open question 4). On other platforms the reload MUST run scope 1.
+### Requirement: Platforms [S6]
+Scope 2 MUST be offered on Linux, WSL2 included, when the system has `memfd_create` and `execveat`. On macOS, and on a Linux without them, the reload MUST run scope 1 (owner, 2026-12-16: Linux and WSL first; the full reload on macOS is deferred to the end [S7], not dropped).
 
 #### Scenario: macOS runs scope 1 [auto, macos]
 - GIVEN lazarobox on macOS after an update

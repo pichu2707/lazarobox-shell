@@ -1,74 +1,97 @@
 # Design: Reload in place after an update
 
-Traceability: issue #598 and the owner's comment of 2026-11-10 (quoted in proposal.md). Scope 2 is the goal; scope 1 is the stepping stone and the fallback.
+Traceability: issue #598 and the owner's comment of 2026-11-10 (quoted in proposal.md). Scope 2 is the goal; scope 1 is the stepping stone and the fallback. On 2026-12-16 the owner decided that scope 2 ships for Linux and WSL first and that macOS stays on scope 1, its full reload left for the end (Q4).
 
 Naming. The **reload state** is what the old process passes to the new one across `exec` (D3). It is unrelated to the orchestrator's `handoff` module (src/app/handoff.rs), which saves a run's handoffs to engram; this change never uses "handoff" for its own state.
 
-Evidence marks. **V** = checked in the code on `main` at 3b9548c2 (1.27.0) (cited `path:line`), or in a dependency's source in `~/.cargo/registry` at the version locked in `Cargo.lock`. **P** = probed on this machine (Linux 6.18, WSL2) with the throwaway Python probes listed at the end. **I** = inferred, not checked. **U** = OS or terminal behaviour not probed.
+Evidence marks. **V** = checked in the code on `main` at 0d19af29 (1.62.0) (cited `path:line`; first written against 3b9548c2, 1.27.0, and refreshed on 2026-12-16), or in a dependency's source in `~/.cargo/registry` at the version locked in `Cargo.lock`. **P** = probed on this machine (Linux 6.18, WSL2) with the throwaway Python probes listed at the end. **I** = inferred, not checked. **U** = OS or terminal behaviour not probed.
 
 ## 1. What exists today
 
 ### 1.1 The update flow (V)
 
 - The notice is pure in `src/core/update.rs` (module doc, :1-8); the request and cache in `src/runtime/update.rs` (:1-8, `cache_path` :44).
-- Enter on the Updates row runs `cargo install lazarobox-shell --locked --version <v> --root <root>` in a new tab (README.md:454-458; the plan, src/core/update.rs:291-317). Starting it closes the menu as Esc does (src/app.rs:2070-2076).
-- When the pane's job ends with 0, `update_ended` sets `installed` (`update_ended`, src/app.rs:2084-2108): the notice `Updated to X.Y.Z. Restart lazarobox to use it.` (src/core/update.rs:375-378), the row `X.Y.Z installed: restart` (:380-383), the footer `Updated to X.Y.Z · restart lazarobox to use it` (src/core/menu.rs:3290-3291). After that, `r` does nothing (`can_check_update`, src/core/menu.rs:1789-1792) and Enter has no effect (src/core/menu.rs:2516-2522; config-menu spec "Notify, Sound and Updates keys", openspec/specs/config-menu/spec.md:919-935).
-- `InstallEnv.exe` is the running binary's canonical path, read once at start-up (`InstallEnv`, src/core/update.rs:321-337); after a `cargo install` the same path holds the new binary. `std::env::current_exe()` on Linux would read `/proc/self/exe`, which then ends in ` (deleted)` (P, probe 3), so the reload uses `InstallEnv.exe`.
-- A failed update tab stays open with its last line (README.md:460): a pane whose child has ended but which is still shown.
+- Enter on the Updates row runs `cargo install lazarobox-shell --locked --version <v> --root <root>` in a new tab (README.md:499-504; the plan, src/core/update.rs:291-318). Starting it closes the menu as Esc does (src/app.rs:2340-2343).
+- When the pane's job ends with 0, `update_ended` sets `installed` (`update_ended`, src/app.rs:2351-2380): the notice `Updated to X.Y.Z. Restart lazarobox to use it.` (src/core/update.rs:375-378), the row `X.Y.Z installed: restart` (:380-383), the footer `Updated to X.Y.Z · restart lazarobox to use it` (src/core/menu.rs:3531). After that, `r` does nothing (`can_check_update`, src/core/menu.rs:1928-1930) and Enter has no effect (src/core/menu.rs:2750-2756; config-menu spec "Notify, Sound and Updates keys", openspec/specs/config-menu/spec.md:935).
+- `InstallEnv.exe` is the running binary's canonical path, read once at start-up (`InstallEnv`, src/core/update.rs:321-337); after a `cargo install` the same path holds the new binary. `std::env::current_exe()` on Linux would read `/proc/self/exe`, which then ends in ` (deleted)` (P, probe 3), so the reload uses `InstallEnv.exe`. That field is an `Option` (:325): with `None` the reload is refused (D9).
+- A failed update tab stays open with its last line (README.md:505): a pane whose child has ended but which is still shown. `on_pty_exited` (src/app.rs:2385-2407) also keeps a finished update pane, or the pane of a task's agent that ended, when it is the last pane of the app.
 
 ### 1.2 Panes and PTYs (V)
 
-- `SpawnSpec` (src/core/pty/mod.rs:14-33) sets `TERM`, `COLORTERM` and `LAZAROBOX=<std::process::id()>` (:47-54). `exec` keeps the PID (P, probe 1), so the marker stays true without a change.
-- The adapter is portable-pty 0.9.0 (Cargo.toml:40; src/core/pty/portable.rs). `spawn_portable` (:207, through `spawn_with_grace`, :212-295) opens the PTY, spawns the child (portable-pty calls `setsid` and `TIOCSCTTY`, portable-pty `src/unix.rs:257-271`), drops the slave (:232-233), then starts three detached threads: the reader on a clone of the master (:235, :247-256), the writer fed by a `std::sync::mpsc` channel (:236, :258-270) and the waiter that owns the `Child` and blocks on `wait()` (:271-285).
+- `SpawnSpec` (src/core/pty/mod.rs:15-36) sets `TERM`, `COLORTERM` and `LAZAROBOX=<std::process::id()>` (:50-57). `exec` keeps the PID (P, probe 1), so the marker stays true without a change.
+- The adapter is portable-pty 0.9.0 (Cargo.toml:40; src/core/pty/portable.rs). `spawn_portable` (:214, through `spawn_with_grace`, :219-302) opens the PTY, spawns the child (portable-pty calls `setsid` and `TIOCSCTTY`, portable-pty `src/unix.rs:257-271`), drops the slave (:239-240), then starts three detached threads: the reader on a clone of the master (:242, :254-263), the writer fed by a `std::sync::mpsc` channel (:243, :265-276) and the waiter that owns the `Child` and blocks on `wait()` (:278-292).
 - **CLOEXEC.** portable-pty sets `FD_CLOEXEC` on the master and the slave right after `openpty` (portable-pty `src/unix.rs:60-65`). `try_clone_reader` and `take_writer` clone the master with `F_DUPFD_CLOEXEC` (portable-pty `src/unix.rs:352-363`; `filedescriptor` `src/unix.rs:144-166`). The child closes every descriptor above 2 before its `exec` (`close_random_fds`, portable-pty `src/unix.rs:152-176`, called at :276). So today **no PTY descriptor survives an `exec` of lazarobox**, and none leaks into a pane.
 - The master's raw descriptor is reachable: `MasterPty::as_raw_fd` (portable-pty `src/unix.rs:366-368`). There is no constructor from a raw descriptor (the fields are private), so adoption needs its own handle (D6).
-- `PortableHandle` kills the child's group on drop: SIGHUP, 300 ms, SIGKILL (src/core/pty/portable.rs:131-160, 180-187). `exec` runs no destructors, so the handles must simply stay alive until `exec` (I, standard: `execve` replaces the image).
-- `Panes` (src/runtime.rs:1479) holds `handles: HashMap<PaneId, Box<dyn PtyHandle>>` (:1480) and `sessions: Vec<jobs::Session>` (:1560), the session of every pane spawned, closed ones included, which the quit prompt names (`spawn_pane`, :1907-1918).
-- Each PTY pane's screen is a `Pane` around `vt100::Parser<Responder>` (src/core/pane.rs:174-183) with `SCROLLBACK_LINES = 10_000` (src/app.rs:101, :938). `Responder` keeps state `vt100` does not: the DECSCUSR cursor shape, the last OSC 7 folder, the hostname and mode 1004 focus reports (src/core/pane.rs:113-122, 159-160). `feed` already notices a switch of the alternate screen (:232, :241).
-- App-side pane state: `PaneState` (src/app.rs:929-932), `PtyPane` (:847-865: `emu`, `proc_cwd`, `update`, `line_pending`, `run`, `user_dirty`, `after_menu`), `Tab` (:996-1003: `tree`, `focus`, `zoom`, `last_shell`), `App.tabs`, `active`, `ids` (:1038-1042). The layout tree is `Node`/`Split` with `axis` and `weights` (src/core/layout.rs:56-68); `PaneId` is a `u32` never reused (:5-6, :109-113).
+- `PortableHandle` kills the child's group on drop: SIGHUP, 300 ms, SIGKILL (src/core/pty/portable.rs:138-166, 187-191). `exec` runs no destructors, so the handles must simply stay alive until `exec` (I, standard: `execve` replaces the image).
+- `Panes` (src/runtime.rs:1571) holds `handles: HashMap<PaneId, Box<dyn PtyHandle>>` (:1572) and `sessions: Vec<jobs::Session>` (:1665), the session of every pane spawned, closed ones included, which the quit prompt names (`spawn_pane`, :2041-2064).
+- Each PTY pane's screen is a `Pane` around `vt100::Parser<Responder>` (src/core/pane.rs:182-191) with `SCROLLBACK_LINES = 10_000` (src/app.rs:119, :1056). `Responder` keeps state `vt100` does not: the DECSCUSR cursor shape, the last OSC 7 folder, the hostname, mode 1004 focus reports and the OSC 8 hyperlinks the child drew (`links`, src/core/pane.rs:115-126, 167-169). `feed` goes through `process_counting_evictions`, which counts evicted rows, gives the links their base line and already notices a switch of the alternate screen (:210-213, :239-257).
+- App-side pane state: `PaneState` (src/app.rs:1047-1050), `PtyPane` (:955-976: `emu`, `proc_cwd`, `update`, `line_pending`, `run`, `user_dirty`, `typed`, `after_menu`), `Tab` (:1115-1123: `tree`, `focus`, `zoom`, `last_shell`), `App.tabs`, `active`, `ids` (:1167-1171). The layout tree is `Node`/`Split` with `axis` and `weights` (src/core/layout.rs:57-68); `PaneId` is a `u32` never reused (:5-6, :109-130). `PaneId.0` and `PaneIds.next` are private and only a test can build an arbitrary id (:17-21), so the import needs two small constructors there (D3).
+- What a new pane can be is `NewPane` (src/app.rs:1018-1043): `Shell`, `Update`, `Chat`, and since 1.27.0 `Agent` (a task's terminal agent: `claude`, `codex`, `gemini` or `opencode`, run directly in the task's worktree) and `Connector` (a plain shell in `$HOME` with a line typed into it). `PaneContent` still has two cases, `Pty` and `Chat` (:1006-1009): an agent pane is a `PtyPane` with nothing in it that says so. What says so is the task link (`App.task_links`, :1370, `Link::Term` with the program, src/core/tasks/launch.rs:351-355, 334-344; `task_of`, src/app/tasks/launch.rs:166-171). Its spec carries an `AgentGuard`, and `spawn_pane` vets the worktree and the program before it starts (src/runtime.rs:2042-2053).
+- `PtyHandle` also has `echo_off` (src/core/pty/mod.rs:113-119): the pane's termios say that a program is reading a password. Its default, `None`, reads as "echo on", so every handle over a real PTY must implement it (D6).
 
 ### 1.3 The watcher (V)
 
-- `lazarobox-shell __watch` is started first thing in `run` (src/runtime.rs:245, `watch::start`, src/runtime/watch.rs:69-77), in its own session (:90-119), from `/proc/self/exe` on Linux (:121-128).
+- `lazarobox-shell __watch` is started first thing in `run` (src/runtime.rs:257, `watch::start`, src/runtime/watch.rs:69-77), in its own session (:90-119), from `/proc/self/exe` on Linux (:121-128).
 - lazarobox writes `+ <pgid> <start>` for each group a `GroupKill` arms and `- <pgid>` when it disarms (src/runtime/watch.rs:5-7, 132-150; src/runtime/proc.rs:65-72, 98-102). Users of `GroupKill`: chat CLI engines, AI detection probes, the managed llama-server, MCP servers, Hugging Face downloads, the llama-server install and the tool runner (`grep -rln GroupKill src`).
 - **When its stdin ends**, the watcher sends SIGHUP and SIGTERM to every listed group, waits `GRACE` (3 s) and SIGKILLs the rest (src/runtime/watch.rs:8-10, 159-176, 217-250). Groups 0, 1 and its own are never signalled, nor a group whose leader changed (:11-14, 199-211).
 - The pipe's write end is a `ChildStdin` made by `std::process::Command` (src/runtime/watch.rs:92-109). Rust's standard library creates descriptors close-on-exec (I, documented std behaviour; the probe confirmed the effect for a close-on-exec pipe: the reader sees EOF about 10 ms after the writer's `exec`, P probe 4).
-- **Pane shells are not listed** (src/runtime.rs:1907-1918 arms no `GroupKill`; README.md:168 "Los shells de los paneles no pasan por el vigilante"). A pane shell dies with lazarobox only through its PTY: the master closes and the kernel hangs up the session (P, probe 2: SIGHUP).
+- **Pane shells are not listed** (src/runtime.rs:2041-2064 arms no `GroupKill`; README.md:208 "Pane shells do not go through the watcher"). A pane shell dies with lazarobox only through its PTY: the master closes and the kernel hangs up the session (P, probe 2: SIGHUP).
 
 ### 1.4 Quit and the terminal (V)
 
-- `main` dispatches the hidden subcommands before the nesting guard and before any thread exists (src/main.rs:9-30), then classifies the command line (:36-50; an unknown word exits 2, src/core/cli.rs:39-52, 56-73), runs the guard (:51-56) and builds the tokio runtime under a `QuitGuard` (:57-66; src/runtime.rs:210-240).
-- `run` (src/runtime.rs:242) spawns the first pane before the UI (:857), then `ratatui::init()` (:860), `enter_modes` (bracketed paste, focus change, modifyOtherKeys off; :865, :2743-2747) and the loop (:867). After the loop: `restore()` (:873, :2749-2760), then the quit order (:875-914): polite stop of every listed group (`watch::stop_listed(QUIT_GRACE)`, 2 s, :893), store drain, memory flush and chat shutdown, PTY teardown, then the jobs left running are printed.
+- `main` dispatches the hidden subcommands before the nesting guard and before any thread exists (src/main.rs:9-30), then classifies the command line (:36-50; an unknown word exits 2, src/core/cli.rs:39-52, 56-73), runs the guard (:51-56) and builds the tokio runtime under a `QuitGuard` (:57-66; src/runtime.rs:216-251).
+- `run` (src/runtime.rs:254-952, one function of about 700 lines) opens the chat store (:769), spawns the first pane before the UI (:894), then `ratatui::init()` (:897), `enter_modes` (bracketed paste, focus change, modifyOtherKeys off; :902, :2993-2997) and the loop (`event_loop`, :904, :1176-1186, which calls `run_loop`, :1200). After the loop: `restore()` (:910, :2999-3007), then the quit order (:914-950): polite stop of every listed group (`watch::stop_listed(QUIT_GRACE)`, 2 s, :930), store drain (:931), memory flush and chat shutdown (:933-941), PTY teardown (:943), then the jobs left running are printed.
+- The loop has no result that says why it ended. `Outcome` (:1565-1568) is what `Panes::apply` returns for one batch of effects; `drive` turns it into a `bool` (:2830-2847), `step` passes it on (:2851-2853), and each arm of `run_loop` then does `return Ok(())`, as it does for SIGTERM, SIGHUP and a closed input. `run_loop` owns the `App` and drops it on return.
+- Before the loop ends, a quit emits its last effects (`quit_effects`, src/app/notes.rs:492-505): for every chat the `Append` of what is not stored and, when notes were written in this view or a summary was approved, engram's `End` (`take_end`, src/core/ai/chat/memory.rs:974-995); then `BatchClose` for every chat, then `Quit`.
+- Two workers added since 1.27.0 are not waited for at quit: the local project memory, one thread with a queue (`.lzr/`: notes, ledger, the tasks file; src/runtime/memory_local.rs:50-54, 90-139), and the task board's git, **one detached thread per command** that runs `git` with a plain `Command`, no `GroupKill` (src/runtime/task_git.rs:164-192, 489-500, 546-577).
 - `ratatui::init` enables raw mode and enters the alternate screen (ratatui 0.30.2 `src/init.rs:397-400`). crossterm keeps the terminal mode from **before** raw mode in a process-wide static and only captures it when raw mode is off (crossterm 0.29.0 `src/terminal/sys/unix.rs:30, 108-121`). A new process that inherits a raw terminal would capture raw as "original" and leave the terminal raw on its final quit (I, from that code).
-- SIGTERM and SIGHUP are handled by tokio (src/runtime.rs:169-190).
-- The quit prompt names the jobs still running in the panes' sessions (modal-input spec, openspec/specs/modal-input/spec.md:776-797; archived change `2026-10-31-quit-names-pane-jobs`) and a shared llama-server that is answering (:799-815).
+- SIGTERM and SIGHUP are handled by tokio (src/runtime.rs:181-203).
+- The quit prompt names the jobs still running in the panes' sessions (modal-input spec, openspec/specs/modal-input/spec.md:822; archived change `2026-10-31-quit-names-pane-jobs`) and a shared llama-server that is answering (:845). Both answers arrive as events that only the open quit prompt accepts (`StillRunning`, `ServerAnswersOthers`, src/app.rs:2576-2587), and the label also says when a chat waits for a command (:1888-1920).
 
 ### 1.5 Other state (V unless marked)
 
 | State | Where | Persisted today |
 |---|---|---|
-| Tabs, layout, focus, zoom, last shell | `App.tabs` (src/app.rs:1038), `Tab` (:996-1003) | no |
-| Pane folders | OSC 7 in `Responder.cwd` (src/core/pane.rs:117), `/proc` poll `proc_cwd` (src/app.rs:850) | no |
+| Tabs, layout, focus, zoom, last shell | `App.tabs` (src/app.rs:1167), `Tab` (:1115-1123) | no |
+| Pane folders | OSC 7 in `Responder.cwd` (src/core/pane.rs:119), `/proc` poll `proc_cwd` (src/app.rs:958); `effective_cwd` picks (:1106-1111) | no |
 | Chat conversations | SQLite store; `ChatStore::conversation()` (src/core/ai/chat/store.rs:471) | yes, messages; resume by id (chat-history "Resume", openspec/specs/chat-history/spec.md:254) |
-| Chat in-flight turn, approvals, staged writes | `ChatState` (`folder_busy`, src/core/ai/chat/folder.rs:287-309) | no (a partial answer is saved on close) |
-| Orchestrator runs | the run of each orchestrating chat in `RunManager.runs: Mutex<HashMap<PaneId, Live>>` (src/runtime/orchestra.rs:586, :620; its worker turns are tokio tasks and engine process groups), `orch_run()` (src/core/ai/chat/mod.rs:685), `run_stores: HashMap<RunId, handoff::RunStore>` (src/app.rs:1069; the orchestrator's engram saves, src/app/handoff.rs, unrelated to this change's reload state) | rows in the chat store; a restart leaves a live run "interrupted" and offers a resume (src/app/run_resume.rs:1-12) |
-| MCP hub sockets | `$XDG_RUNTIME_DIR/lazarobox` else `<data>/run` (src/runtime/mcp/mod.rs:158-169), `s-<pid>-<tail>.sock` 0600 (src/runtime/mcp/session.rs:225-236); swept at start by `comm` (:176-193) | no |
+| Chat in-flight turn, approvals, staged writes | `ChatState` (`folder_busy`, src/core/ai/chat/folder.rs:339-355) | no (a partial answer is saved on close) |
+| Orchestrator runs | the run of each orchestrating chat in `RunManager.runs: Mutex<HashMap<PaneId, Live>>` (src/runtime/orchestra.rs:606-614, :665; its worker turns are tokio tasks and engine process groups), `orch_run()` (src/core/ai/chat/mod.rs:840), `run_stores: HashMap<RunId, handoff::RunStore>` (src/app.rs:1198; the orchestrator's engram saves, src/app/handoff.rs, unrelated to this change's reload state) | rows in the chat store; a restart leaves a live run "interrupted" and offers a resume (src/app/run_resume.rs:1-12) |
+| MCP hub sockets | `$XDG_RUNTIME_DIR/lazarobox` else `<data>/run` (src/runtime/mcp/mod.rs:165-174), `s-<pid>-<tail>.sock` 0600 (src/runtime/mcp/session.rs:226-237); swept at start by `comm` (:179-191, :340-356) | no |
 | User MCP servers | started on demand (mcp-servers "Lifecycle") | no |
-| Managed llama-server | `chat::Managed` (src/runtime.rs:474-495), stopped on quit | no; restarted by the next llamacpp turn |
-| Engram link | memory worker (`memory_for`, src/runtime.rs:374-385); `engram serve` is never listed (src/runtime/watch.rs:17-18) | the notes are in engram |
-| WSL drive write grant | in memory until the app closes (README.md:693) | no |
+| Managed llama-server | `chat::Managed` (src/runtime.rs:498-510), stopped on quit | no; restarted by the next llamacpp turn |
+| Engram link | memory worker (`memory_for`, src/runtime.rs:1003-1010); `engram serve` is never listed (src/runtime/watch.rs:17-18) | the notes are in engram |
+| WSL drive write grant | in memory until the app closes (README.md:742) | no |
+| What the user granted to one chat | `tool_grants`, `github_granted`, `drive_grant`, auto-apply (src/core/ai/chat/mod.rs:592-608) | no; a resume ends them (src/app/history.rs:576-582) |
+| What restricts one chat | `loadout`, the caps of the task it was launched for (src/core/ai/chat/mod.rs:595-598: "Kept across a resume and a folder change, never widened by a menu change"); `approval_mode`, when the user chose `ask` over a configured `run` | no, and **losing either would widen the chat** (D12) |
+| ORCH flag of a chat | `ChatState.orch`, toggled by key (src/app/orchestra.rs:1343-1345) | no |
+| Task board | the tasks are in `.lzr/tasks.json`; the open board, the links from a task to its panes, launches, removals and late saves are in `App` (src/app.rs:1362-1386) | tasks yes, the rest no |
+| Questions about a contradicting note | `note_questions` (src/core/ai/chat/memory.rs:218), closed when the turn ends (src/app/chat.rs:921) | no |
 
 ### 1.6 Platforms (V)
 
-lazarobox is Unix-only (`std::os::unix` throughout, e.g. src/runtime/watch.rs:29); 1.0 is Linux-only and macOS is not officially supported (README.md:94, :178); Windows means WSL (README.md:95). WSL2 runs a Linux kernel: the probes below ran on WSL2. WSL1: U. macOS: same POSIX `execve` rules (PID kept, descriptors without `FD_CLOEXEC` inherited, other threads destroyed), U on a real Mac; no `/proc`, so no D10 fallback there.
+lazarobox is Unix-only (`std::os::unix` throughout, e.g. src/runtime/watch.rs:29); 1.0 is Linux-only and macOS is not officially supported (README.md:218), though CI builds it and passes every test on macOS arm64 and Intel (README.md:130, "untested by hand"); Windows means WSL (README.md:131, :135). WSL2 runs a Linux kernel: the probes below ran on WSL2. WSL1: U. macOS: same POSIX `execve` rules (PID kept, descriptors without `FD_CLOEXEC` inherited, other threads destroyed), U on a real Mac; no `/proc`, so no D10 fallback there.
+
+lazarobox already replaces its own image in one place: the jail helper `__jail-exec` is dispatched before any thread exists (src/main.rs:10-15), execs the engine (src/runtime/jail.rs:394, :556) and carries a status descriptor across it (:76-92). That is a one-thread process with no terminal, so it shows the descriptor handling but does not probe the reload.
 
 ## 2. Design
 
 ### D1. The reload is an `exec` of the installed binary, from the main thread
 
-The event loop returns a new `Outcome::Reload` (next to `Quit`, `Outcome`, src/runtime.rs:1473-1477; the app emits `Effect::Reload { scope }`, handled where `Effect::Quit` is, :2510). `run` then writes the reload state and execs instead of running the quit order. The future of `run` is driven by `block_on` on the main thread (src/main.rs:62-66), so `exec` is called there (I: tokio's multi-thread `block_on` runs the future on the calling thread).
+The loop ends without saying why today (§1.4), so the reload needs its own way out:
 
-`execve` from a multi-threaded process destroys the other threads and keeps the PID (P, probe 1, with three extra threads). The `QuitGuard` drop (src/runtime.rs:233-239) never runs: nothing waits for the runtime.
+1. The app emits `Effect::Reload { scope }`, as it emits `Effect::Quit` (handled at src/runtime.rs:2752). `Outcome` (:1565-1568) gets a third value, `Reload`.
+2. `drive` and `step` return that `Outcome` instead of a `bool`, and every arm of `run_loop` that ends the loop on it returns why: `Ok(Exit::Quit)` or `Ok(Exit::Reload(state))`. SIGTERM, SIGHUP, a closed input and an error always mean `Quit`: only the app's own effect can reload.
+3. The layout is exported **inside `run_loop`**, after the last effects were applied, because `run_loop` owns the `App` and drops it on return (:1200-1207). `event_loop` (:1176-1186) passes the result on.
+4. `run` then runs the reload's teardown (D2, D8) instead of the quit order, writes the state and execs.
+
+Everything that can refuse without a trace (D7, D9) happens before step 2. After it the `App` is gone, so a later failure (the state, the flags, `exec`) cannot "go on" as if nothing had happened: the old process starts again **from its own state, in the same process**, through `run_adopted` (D10).
+
+`run` is split so that a start from the command line and a start from a reload state share everything but the first panes: `run(start_args)` and `run_adopted(state)` both build the app and the runtime through the same function. It is mostly moved code, but `run` is about 700 lines today, so it is a slice of its own (S2a).
+
+The future of `run` is driven by `block_on` on the main thread (src/main.rs:62-66), so `exec` is called there (I: tokio's multi-thread `block_on` runs the future on the calling thread).
+
+`execve` from a multi-threaded process destroys the other threads and keeps the PID (P, probe 1, with three extra threads). The `QuitGuard` drop (src/runtime.rs:245-251) never runs: nothing waits for the runtime.
 
 Command line: `<InstallEnv.exe> __adopt --state-fd <n> [--fallback-exe-fd <m>]`. `__adopt` is a hidden subcommand added to `KNOWN` (src/core/cli.rs:36) and dispatched in `main` before the nesting guard, like `__watch` (src/main.rs:23-26); it then builds the tokio runtime and calls `runtime::run_adopted`. Being a subcommand, it is exempt from the guard (terminal-session "Nesting guard"), which matters for a lazarobox started with `--force` inside a pane.
 
@@ -76,8 +99,10 @@ Command line: `<InstallEnv.exe> __adopt --state-fd <n> [--fallback-exe-fd <m>]`.
 
 | Step | Scope 1 (restart keeping the layout) | Scope 2 (reload in place) |
 |---|---|---|
-| Busy check | D7, plus the running-jobs prompt like quit | D7; running pane programs are fine |
+| Busy check | D7, then the running-jobs prompt like quit | D7; running pane programs are fine |
 | Probe the new binary | D9 | D9 |
+| Last effects of the chats | as at quit: unsaved messages and usage, engram's `End` when there is one (Q8) | same |
+| Store queue, memory flush, chat shutdown | drained as at quit, inside the same bounds | same |
 | Children of lazarobox (chats, MCP, llama-server) | stopped as at quit | stopped as at quit (D8) |
 | Pane children | torn down as at quit | frozen (D6), masters kept |
 | Reload state | layout, folders, chats | layout, folders, chats, masters, screens |
@@ -91,7 +116,7 @@ Scope 2 falls back to scope 1 per pane (D10).
 **Location and life.**
 
 - Linux: `memfd_create("lazarobox-reload-state", MFD_ALLOW_SEALING)` without `MFD_CLOEXEC`: no name on any filesystem, never on disk. `memfd_create` gives the file mode 0777 (probed: `fstat` reads `0o100777`), which the reader's own check below would refuse; the writer calls `fchmod(fd, 0o600)` **before** sealing (sealing does not block `fchmod`, but doing it first keeps one order to test). Sealed (`F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK`) once written.
-- Elsewhere (macOS): `open(<private dir>/reload-state-<pid>-<16 random hex>, O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR, 0600)` in the 0700 private folder the MCP sockets already use (`$XDG_RUNTIME_DIR/lazarobox`, else `<data>/run`; `candidate_dirs`, src/runtime/mcp/mod.rs:158-169; `ensure_private_dir`, session.rs:180-183), written, then **unlinked at once**, before `exec`. Only the descriptor remains.
+- Elsewhere (macOS): `open(<private dir>/reload-state-<pid>-<16 random hex>, O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR, 0600)` in the 0700 private folder the MCP sockets already use (`$XDG_RUNTIME_DIR/lazarobox`, else `<data>/run`; `candidate_dirs`, src/runtime/mcp/mod.rs:165-174; `ensure_private_dir`, session.rs:180-183), written, then **unlinked at once**, before `exec`. Only the descriptor remains.
 - The descriptor is the only way to it. The new process reads it whole, checks it (below) and never writes it back. It keeps the descriptor open until adoption has fully succeeded (D10) and only then closes it; on a refusal or a failed adoption the fallback path rewinds it with `lseek(fd, 0, SEEK_SET)` before `execveat`, because a read leaves the offset at EOF. When the process ends for any reason, the kernel frees it.
 - Mode 0600 and owner: the reader checks with `fstat` that it is a regular file owned by its own uid with no group or other bits, and at most `STATE_CAP` (64 MiB) long; anything else is refused as unreadable (D10).
 
@@ -109,7 +134,7 @@ The JSON header is built by hand with `serde_json::Value` (the crate has `serde_
 
 ```json
 {
-  "writer": "1.27.0",              // CARGO_PKG_VERSION of the writer, for messages only
+  "writer": "1.62.0",              // CARGO_PKG_VERSION of the writer, for messages only
   "pid": 12345,                    // must equal getpid() of the reader
   "created": 1762790400,           // seconds; older than 30 s is refused
   "scope": 2,
@@ -117,26 +142,34 @@ The JSON header is built by hand with `serde_json::Value` (the crate has `serde_
   "active": 0, "next_pane_id": 9,
   "tabs": [{"tree": {"split": {"axis": "x", "weights": [1, 1],
                                 "children": [{"leaf": 1}, {"leaf": 4}]}},
-            "focus": 4, "zoom": false, "last_shell": 1}],
+            "focus": 4, "zoom": false, "last_shell": 1},
+           {"tree": {"leaf": 3}, "focus": 3, "zoom": false, "last_shell": null},
+           {"tree": {"leaf": 6}, "focus": 6, "zoom": false, "last_shell": null}],
   "panes": [
     {"id": 1, "kind": "shell", "rows": 49, "cols": 99,
      "fd": 7, "pid": 23001, "start": 8123456, "status_wanted": false,
      "cwd": "/home/u/p", "screen": 0},
     {"id": 3, "kind": "ended", "rows": 49, "cols": 99, "screen": 1},
     {"id": 4, "kind": "chat", "conversation": 812, "folder": "/home/u/p",
-     "draft": "and then", "orch": false}
+     "draft": "and then", "orch": false, "approval": "ask",
+     "loadout": null, "task": null},
+    {"id": 6, "kind": "agent", "program": "claude", "task": 17,
+     "repo": "/home/u/p", "cwd": "/home/u/p-wt/task-17", "rows": 49, "cols": 99}
   ],
   "sessions": [{"sid": 23001, "start": 8123456}],
   "notice": null
 }
 ```
 
-- `kind`: `shell` (a live child, scope 2 adopts it), `job` (a live child whose exit status is reported, `report_status`, src/core/pty/mod.rs:29), `ended` (the child is gone, the pane is kept with its screen, like a failed update tab), `chat`.
+- `kind`: `shell` (a live child, scope 2 adopts it), `job` (a live child whose exit status is reported, `report_status`, src/core/pty/mod.rs:29), `ended` (the child is gone, the pane is kept with its screen, like a failed update tab), `agent` (a task's terminal agent: `program` is one of `TERMINAL_AGENTS`, src/core/tasks/launch.rs:312, and any other name refuses the state), `chat`. A connector tab is a `shell`: its typed line blocks the reload until it is typed (D7). What scope 1 and scope 2 do with an `agent` is Q6.
+- `task` (on `agent` and `chat`): the task the pane was launched for, so the board still links them (Q6). `loadout` and `approval` (on `chat`): what restricts the chat (D12).
+- Importing ids needs a `PaneId` constructor and a `PaneIds` one in src/core/layout.rs; both check what they get: no id twice, none at or above `next_pane_id`, every leaf of a tree has its pane and every pane one leaf.
 - Scope 1 omits `fd`, `pid`, `start` and `screen`; scope 2 has them for live panes. `start` is the child's start time (`proc::start_time`), so the new process never adopts a recycled pid.
-- `sessions` carries the quit prompt's list (src/runtime.rs:1434) so jobs of panes closed before the reload are still named after it.
+- `sessions` carries the quit prompt's list (src/runtime.rs:1665) so jobs of panes closed before the reload are still named after it.
 - `termios` is the host terminal's mode read once before `ratatui::init()` (D11).
 - Paths are JSON strings when they are UTF-8, else an array of bytes (a folder name that is not text still round-trips).
-- Never in the reload state: the environment, tokens, `secrets.toml` values, the MCP session tokens, chat messages (they are in the store), approvals.
+- Never in the reload state: the environment, tokens, `secrets.toml` values, the MCP session tokens, chat messages (they are in the store), approvals, anything the user granted to a chat (D12).
+- Left out on purpose, and lost: the open board and its launches, the agent overview, alerts, the MCP probe reports, the link list, a pane's `typed`, `line_pending`, `user_dirty` and `after_menu` marks, the worker models chosen for a run. None of them is work; what would be is in D7.
 
 **Version rule.** The reader accepts exactly the format versions it lists (version 1 at first). A later reader may add versions it can read; it never guesses at one it does not know. The writer's binary version is recorded for the messages, not for the decision: the decision is made before `exec` by asking the new binary (D9).
 
@@ -157,73 +190,85 @@ What `vt100` 0.16.2 offers (V, `~/.cargo/registry/.../vt100-0.16.2`): `Screen` i
 **Snapshot (written by the old process), per PTY pane:**
 
 1. The **primary grid with its history**: on a `Screen` clone, page through the history with `set_scrollback` and `rows_formatted`, oldest first, then the visible rows; rows are joined so that a parser of the same width, fed them, pushes the old ones into its own history and keeps the wrap flags.
-2. If the alternate screen is active, the primary grid in step 1 comes from the **clone taken when the application entered it**: `Pane::feed` splits a chunk at `CSI ? 1049 h` / `CSI ? 1047 h` / `CSI ? 47 h`, feeds the part before, clones the `Screen` (the primary is complete at that moment and does not change while the alternate screen is active), then feeds the rest. Then `CSI ? 1049 h` and the alternate grid's `contents_formatted`.
+2. If the alternate screen is active, the primary grid in step 1 comes from the **clone taken when the application entered it**: `Pane::feed` (through `process_counting_evictions`, which each part must pass so the line count and the link base stay right) splits a chunk at `CSI ? 1049 h` / `CSI ? 1047 h` / `CSI ? 47 h`, feeds the part before, clones the `Screen` (the primary is complete at that moment and does not change while the alternate screen is active), then feeds the rest. Then `CSI ? 1049 h` and the alternate grid's `contents_formatted`.
 3. `input_mode_formatted` of the active screen, the cursor position, and lazarobox's own state from `Responder`: DECSCUSR shape (`CSI n SP q`), `CSI ? 1004 h` when focus reports are on, and the OSC 7 folder as a field (not replayed).
 
-**Restore (the new process):** a new `Pane` with the same size and scrollback (src/core/pane.rs:186-199) is fed the snapshot; the replies `feed` returns are discarded (src/core/pane.rs:202-205), so no answer reaches the child.
+**Restore (the new process):** a new `Pane` with the same size and scrollback (src/core/pane.rs:194-207) is fed the snapshot; the replies `feed` returns are discarded (src/core/pane.rs:210-213), so no answer reaches the child.
 
 **Bounds.** One snapshot is at most 8 MiB; when the history would exceed it, the oldest rows are dropped and the first restored line says `[older scrollback not kept by the reload]`. The whole reload state is at most `STATE_CAP`.
 
 **Redraw nudge for full-screen programs.** A pane on the alternate screen, or with a mouse mode on, gets a size change after adoption: `TIOCSWINSZ` to one row less, then back. Linux sends SIGWINCH only when the size changes (P, probe 5: a same-size `TIOCSWINSZ` sent none), so the nudge is two real changes; nvim, htop and less redraw on SIGWINCH (I). That repaints what the snapshot cannot carry (the scroll region, their own state).
 
-**Known losses (I, from the API above):** scroll region and origin mode of a shell that set them (rare), the primary's saved cursor (DECSC), the window title (not used by lazarobox), OSC 8 hyperlinks (not kept by `vt100`), the copy-mode selection and the view's scroll offset (reset to the bottom).
+**Known losses (I, from the API above):** scroll region and origin mode of a shell that set them (rare), the primary's saved cursor (DECSC), the window title (not used by lazarobox), OSC 8 hyperlinks (`vt100` does not keep them and lazarobox records them apart, in `Responder.links`: the text stays, the link of text drawn before the reload does not), the copy-mode selection and the view's scroll offset (reset to the bottom).
 
 The alternative, a replay of a bounded raw output log, is compared in Open question 2.
 
 ### D6. Freezing and adopting a pane (scope 2)
 
-**Freeze (old process).** Today the reader blocks in `read` on a clone of the master (`pump`, src/core/pty/portable.rs:189-203, the reader thread :247-256); bytes it has read but the app has not drawn would be lost at `exec`. The reader becomes a `poll` loop on the master and a per-pane stop pipe. On reload:
+**Freeze (old process).** Today the reader blocks in `read` on a clone of the master (`pump`, src/core/pty/portable.rs:196-210, the reader thread :254-263); bytes it has read but the app has not drawn would be lost at `exec`. The reader becomes a `poll` loop on the master and a per-pane stop pipe. On reload:
 
 1. the runtime writes the stop byte to every reader; each reader finishes delivering its current chunk, acknowledges and returns **without** sending `Exited`;
 2. the runtime drains the PTY channel into the app (every `Output` is fed to its `Pane`), so the screens are complete;
-3. it waits up to 500 ms for every writer queue to be empty (a byte counter next to the channel, src/core/pty/portable.rs:258-270); a pane that does not read its input refuses the reload: `pane <n> is not reading its input`, and the readers restart;
+3. it waits up to 500 ms for every writer queue to be empty (a byte counter next to the channel, src/core/pty/portable.rs:265-276); a pane that does not read its input refuses the reload: `pane <n> is not reading its input`, and the readers restart;
 4. from now on, what a child writes stays in the kernel's PTY buffer; the new process reads it.
 
-The waiter thread is left blocked in `wait()`; it vanishes at `exec`. If it already reaped the child (the `reaped` channel, :92, :272-276), the pane is written as `ended`.
+The waiter thread is left blocked in `wait()`; it vanishes at `exec`. If it already reaped the child (the `reaped` channel, :92, :279-283), the pane is written as `ended`.
 
-**Adopt (new process).** An `AdoptedHandle` implements `PtyHandle` (src/core/pty/mod.rs:97-131) over the raw master: the same `poll` reader and writer threads (started only after the point of no return, D10), `resize` by `TIOCSWINSZ`, `shell_in_foreground` and `probe` by `tcgetpgrp` as today (src/core/pty/portable.rs:115-129), `kill` with the same SIGHUP / grace / SIGKILL escalation (:131-187), and a waiter that calls `waitpid(pid, 0)`. The children are still children of this process (P, probe 1: `waitpid` on a child forked before `exec` returns its exit status after `exec`). Before adopting, the new process checks `proc::start_time(pid) == start`; `ECHILD` or a different start makes the pane `ended`.
+**Adopt (new process).** An `AdoptedHandle` implements `PtyHandle` (src/core/pty/mod.rs:101-140) over the raw master: the same `poll` reader and writer threads (started only after the point of no return, D10), `resize` by `TIOCSWINSZ`, `shell_in_foreground` and `probe` by `tcgetpgrp` as today (src/core/pty/portable.rs:115-136), `echo_off` by `tcgetattr` on the master as today (:122-127; the trait's default would read a password prompt as "echo on"), `kill` with the same SIGHUP / grace / SIGKILL escalation (:138-191), and a waiter that calls `waitpid(pid, 0)`. The children are still children of this process (P, probe 1: `waitpid` on a child forked before `exec` returns its exit status after `exec`). Before adopting, the new process checks `proc::start_time(pid) == start`; `ECHILD` or a different start makes the pane `ended`.
 
 New panes after the reload keep using `spawn_portable` with the stoppable reader.
 
 ### D7. What is busy
 
-The reload is refused, nothing is changed and the reason is shown, while any of these holds. The first applicable reason is shown with the pane it concerns; the reasons are those the app already gives for a folder change where they exist (src/core/ai/chat/folder.rs:287-309, src/app/folder.rs:31-43):
+The reload is refused, nothing is changed and the reason is shown, while any of these holds. The first applicable reason is shown with the pane it concerns; the reasons are those the app already gives for a folder change where they exist (`ChatState::folder_busy`, src/core/ai/chat/folder.rs:339-355; `App::folder_busy`, src/app/folder.rs:56-66, which the check calls). The check runs **before** the menu is closed, because closing it is not free: it stops a running install download and leaves a link session with nobody to see its link, which is then cancelled (`close_menu`, src/app.rs:2865-2955; src/app/connector.rs:153-164). It holds for both scopes, so it lands before the key does (S2b):
 
 | Reason shown | Check |
 |---|---|
-| `chat <n>: an approval is pending` | `approvals.pending()` |
-| `chat <n>: a command is running` | a `PtyPane.run` slot of that chat (src/app/folder.rs:33-43) |
-| `chat <n>: the model is answering` | phase not idle, or compaction running |
-| `chat <n>: writes are staged or proposed` | batch badge or orphan batch |
+| `chat <n>: an approval is pending` | `approvals.pending()`; the question of `git_fetch`, `git_pull` and `git_push` is one of them (`ApprovalAsk::GitRemote`) |
+| `chat <n>: a note question is open` | `note_questions` is not empty (src/core/ai/chat/memory.rs:218). The turn is still open then, so without its own line the user would read `the model is answering` while the chat waits for a `y` or an `n` |
+| `chat <n>: a command is running` | a `PtyPane.run` slot of that chat (src/app/folder.rs:58-62) |
+| `chat <n>: the model is answering` | phase not idle, or a compaction or a digest running. It covers a tool call in flight, a `git_push` after its `y` included: the phase returns to `Idle` only where a turn ends (src/core/ai/chat/mod.rs:2714, summary.rs:376, :402). A task with a slow fake tool pins it |
+| `chat <n>: writes are staged or proposed` | batch badge or orphan batch; and, in the runtime, a batch with entries that has no badge yet (staged since the last poll, the case `quit_effects` names, src/app/notes.rs:488-491) |
 | `chat <n>: a note is still being saved` | pending save ids |
 | `chat <n>: a note or summary is open` | note editor or summary draft |
 | `chat <n>: a message is waiting to be sent` | a parked send |
-| `chat <n>: not saved yet` | messages shown but `conversation()` is `None` (the store's create is in flight) |
-| `chat <n>: an orchestrator run is live` | `orch_run()` is `Some` for the chat (the run lasts from its first event until its `Ended`: coordinator turn, worker turns, and the time between turns), or the runtime's `RunManager` still has a live run for the pane (`is_live`, src/runtime/orchestra.rs:891) |
-| `chat <n>: an orchestrator run is still saving its handoffs to engram` | `run_store_waiting()` (src/app/handoff.rs:185): a run store still waits for the project of its pane or for a save's answer (`MEMORY_WAIT`, 5 s, src/core/ai/chat/memory.rs:27) |
-| `chat <n>: the run store is still being read` | the `RunsRead::Recovering { pending }` state of the interrupted-runs read (src/app/run_store.rs:46-48): the store was asked and a key pressed meanwhile waits for its answer (`pending`) |
-| `chat <n>: a run is about to start or resume` | pending `RunKeep` work (src/app/run_store.rs:72-100): `goals`, `resuming`, `awaiting`, `resume_of` or `resume_goal` held for a pane (a goal before its first worker, a resume not yet closed, a run the user's next reply will close) |
-| `pane <n>: a command is waiting for its shell` | `App.typing` (src/app.rs:1152): a connector line waiting for its login or install shell to speak (`FALLBACK` 2 s, src/app/connector.rs:19) |
+| `chat <n>: not saved yet` | the store's create is in flight (`Link::Creating`, src/core/ai/chat/store.rs:413-422) |
+| `chat <n>: its messages are not in the history; close it to reload` | messages shown and no store to find them in (history unavailable, or the conversation was deleted: `Link::Detached`). It does not clear by itself, so the reason says what to do. With the history turned off in the config this is every chat with messages (Q3) |
+| `chat <n>: its folder is still being chosen` | `opening`, `task_opening`, `cd_requests`, `resume_folders` or an open folder picker (src/app.rs:1250, :1274, :1372) |
+| `chat <n>: an orchestrator run is live` | `orch_run()` is `Some` for the chat (the run lasts from its first event until its `Ended`: coordinator turn, worker turns, and the time between turns), or the runtime's `RunManager` still has a live run for the pane (`is_live`, src/runtime/orchestra.rs:955) |
+| `chat <n>: an orchestrator run is still saving its handoffs to engram` | `run_store_waiting()` (src/app/handoff.rs:185): a run store still waits for the project of its pane or for a save's answer (`MEMORY_WAIT`, 5 s, src/core/ai/chat/memory.rs:32) |
+| `chat <n>: the run store is still being read` | the `RunsRead::Recovering { pending }` state of the interrupted-runs read (src/app/run_store.rs:48-51): the store was asked and a key pressed meanwhile waits for its answer (`pending`) |
+| `chat <n>: a run is about to start or resume` | pending `RunKeep` work (src/app/run_store.rs:74-112): `goals`, `resuming`, `awaiting`, `resume_of` or `resume_goal` held for a pane (a goal before its first worker, a resume not yet closed, a run the user's next reply will close) |
+| `pane <n>: a command is waiting for its shell` | `App.typing` (src/app.rs:1317): a connector line waiting for its login or install shell to speak (`FALLBACK` 2 s, src/app/connector.rs:20) |
 | `save or discard the menu changes first` | the open menu has an unsaved draft (below) |
-| `a download is running` / `llama-server is being installed` / `a model is being deleted` / `feedback is being sent` | the hub, install, delete and issue slots |
-| `llama-server is answering another lazarobox` | the quit's shared check (modal-input spec :799-815) |
+| `a download is running` / `llama-server is being installed` / `a model is being deleted` / `feedback is being sent` | the hub (`App.download`, Hugging Face and Ollama), install, delete and issue slots |
+| `a connector is being linked or checked` | the menu's link session (`link_running`, src/core/menu.rs:1565) or a connector probe |
+| `a task's git work is still running` | a count of the commands `TaskGit` has not answered (new, in the runtime). The app cannot tell by itself: a worktree goes on being created after its board is closed (src/app/tasks.rs:659-662). `exec` would end the thread that waits for that `git` and close its pipes |
+| `project notes or tasks are still being saved` | a count of the commands `LocalMemory` has not answered (new, in the runtime): its thread would be cut in the middle of a write |
+| `llama-server is answering another lazarobox` | scope 2 only: the quit's shared check (modal-input spec :845). Scope 1 names it in its prompt, as quit does |
 | `pane <n> is not reading its input` | D6 step 3 (scope 2 only) |
 
-**Orchestrator runs (V).** A run lives only in this process: `RunManager.runs` holds a `Live` per orchestrating pane with its worker turns as tokio tasks (`tasks: HashMap<WorkerId, JoinHandle<()>>`, src/runtime/orchestra.rs:522) that abort when the `Live` drops (:546-553); a worker turn is an engine turn through the chat `Runner`, so its process group is armed with `GroupKill` and listed on the watcher (§1.3; src/runtime/chat/cli.rs). A run can outlive its orchestrator turn (`turn_over`, `waiting`, :532-535). `exec` ends the tokio runtime and, through D8, would have the watcher kill the workers' groups: the run would be lost, with no state to adopt (its rows are in the store but `Live` is not, and a restart only marks it interrupted, src/app/run_resume.rs). Quitting does the same on purpose (`RunManager::shutdown`, src/runtime/orchestra.rs:1086-1101). So a live run is not restartable like an MCP server or a probe, and the reload takes the simplest safe rule: **any live run refuses it**, with the reason above and the chat's number; the user finishes or cancels the run first. No adoption of runs is attempted. The orchestrator's engram saves are an app-side queue (`run_stores: HashMap<RunId, handoff::RunStore>`, src/app.rs:1069) with answers that would arrive at a process that no longer holds the token: a store with an answer outstanding (or waiting for its project) also refuses, and clears by itself within `MEMORY_WAIT`. Before `exec` the runtime also asks the `RunManager` for a live run (a small accessor next to `is_live`), as a second check for a run that started between the app's check and the teardown, and refuses with the same reason.
+**Orchestrator runs (V).** A run lives only in this process: `RunManager.runs` holds a `Live` per orchestrating pane with its worker turns as tokio tasks (`tasks: HashMap<WorkerId, JoinHandle<()>>`, src/runtime/orchestra.rs:577) that abort when the `Live` drops (:606-614); a worker turn is an engine turn through the chat `Runner`, so its process group is armed with `GroupKill` and listed on the watcher (§1.3; src/runtime/chat/cli.rs). A run can outlive its orchestrator turn (`turn_over`, `waiting`, :585-590). `exec` ends the tokio runtime and, through D8, would have the watcher kill the workers' groups: the run would be lost, with no state to adopt (its rows are in the store but `Live` is not, and a restart only marks it interrupted, src/app/run_resume.rs). Quitting does the same on purpose (`RunManager::shutdown`, src/runtime/orchestra.rs:1225-1240). So a live run is not restartable like an MCP server or a probe, and the reload takes the simplest safe rule: **any live run refuses it**, with the reason above and the chat's number; the user finishes or cancels the run first. No adoption of runs is attempted. The orchestrator's engram saves are an app-side queue (`run_stores: HashMap<RunId, handoff::RunStore>`, src/app.rs:1198) with answers that would arrive at a process that no longer holds the token: a store with an answer outstanding (or waiting for its project) also refuses, and clears by itself within `MEMORY_WAIT`. Before `exec` the runtime also asks the `RunManager` for a live run (a small accessor next to `is_live`), as a second check for a run that started between the app's check and the teardown, and refuses with the same reason.
+
+**The runtime's own checks (V).** Four facts are not in the app: a live run in the `RunManager`, a staged batch with no badge yet, git work of the task board and writes of the project memory. The runtime checks them when it receives `Effect::Reload`, before it stops anything, and answers a refusal as an event that the app shows like its own. The last two need a counter on each handle (one up per command sent, one down per answer).
+
+**Awaited engram replies are not all busy.** `memory_waiting()` (src/core/ai/chat/memory.rs:828-832) is also true while a chat waits for its project or its context. Both are read again when the conversation is reopened, so only the pending saves refuse.
 
 **Run bookkeeping and connector lines are not carried (V).** `RunKeep` and `Typing` live only in the app's memory and hold pane ids, goals and a pending key that the new process cannot recreate faithfully (a connector line typed into a shell that is about to be replaced would run in the wrong place, or twice). The reload therefore refuses while any of them is held and **carries none of them in the state**: the `Recovering` read and a typed line clear on their own within seconds, `goals`, `resuming`, `awaiting` and `resume_of` clear when the run starts, ends or is discarded. A stored interrupted run (`RunKeep.interrupted`) is not busy: it is a stored row, offered again after the reload.
 
-**An unsaved menu draft.** The reload closes a clean menu as Esc does (`close_menu(Outcome::Reverted)`, src/app.rs:2076 (comment :2073-2075)), which for an update tab discards the draft by design. A reload must not do that silently: when the menu's draft differs from the config it opened with (`original`, src/core/menu.rs:1212; the same comparison the save path uses for its edits, :2985-3032; a small `is_dirty` accessor next to `original()`, :3092), the reload is refused with `save or discard the menu changes first` and the menu stays open. A menu with no changes is closed as Esc closes it.
+**An unsaved menu draft.** The reload closes a clean menu as Esc does (`close_menu(Outcome::Reverted)`, as at src/app.rs:2340-2343), which for an update tab discards the draft by design. A reload must not do that silently: when the menu has anything to save, which is `!menu.edits(app.config()).is_empty()` (`edits`, src/core/menu.rs:3231-3303: settings, build jobs, task models, AI drafts, the managed server and the project entries; comparing only `original()`, :3332, would miss all but the first two), the reload is refused with `save or discard the menu changes first` and the menu stays open. A menu with no changes is closed as Esc closes it.
 
-Not busy: an ended run whose saves are all answered or given up, an interrupted run offered for resume (it is a stored row; the choice is made after the reload), an idle chat with history (it is reopened from the store, Open question 3), a shell running anything (scope 2 keeps it; scope 1 warns like quit), an open menu with no unsaved changes (the reload closes it as Esc, like the update start, src/app.rs:2076 (comment :2073-2075)), AI detection in flight (the new process detects again at start, `startup_effects`, src/runtime.rs:200).
+Not busy: an ended run whose saves are all answered or given up, an interrupted run offered for resume (it is a stored row; the choice is made after the reload), an idle chat with history (it is reopened from the store, Open question 3), a shell running anything (scope 2 keeps it; scope 1 warns like quit), an open menu with no unsaved changes (the reload closes it as Esc, like the update start, src/app.rs:2340-2343), AI detection in flight (the new process detects again at start, `startup_effects`, src/runtime.rs:206), the links from tasks to panes (they are carried, Q6), a turn of the OpenCode adapter beyond the phase check (it starts one process per turn and keeps nothing between turns).
 
 ### D8. The watcher during the reload
 
 1. After the busy check, the runtime stops every listed group with the quit's polite stop (`watch::stop_listed(QUIT_GRACE)`, src/runtime/watch.rs:82-86): MCP servers, the managed llama-server (restarted by the next llamacpp turn), detection probes. After D7 nothing listed is user work: the worker groups of an orchestrator run are listed too, which is why D7 refuses a live run before this step.
-2. It closes the MCP hubs, which removes their sockets (src/runtime/mcp/session.rs:276-281). This matters: the sockets are named after the PID (:225-230) and the sweep judges liveness by `comm` (:176-193), which `exec` into the same program keeps, so stale sockets would survive the new process's sweep (I).
+2. It closes the MCP hubs, which removes their sockets (src/runtime/mcp/session.rs:276-293). This matters: the sockets are named after the PID (:226-230) and the sweep judges liveness by `comm` (:185-191, :340-356), which `exec` into the same program keeps, so stale sockets would survive the new process's sweep (I).
 3. It checks the watcher's list is empty; if a group was armed meanwhile, it stops again once, then refuses with `something lazarobox started is still running`.
 4. `exec` closes the watcher's stdin (P, probe 4); the old watcher finds an empty list and exits without signalling anyone (src/runtime/watch.rs:159-176). Pane shells were never on it (§1.3).
-5. The new process starts a new watcher as any start does (src/runtime.rs:245).
+5. The new process starts a new watcher as any start does (src/runtime.rs:257).
+
+Before step 4 the store thread is drained and the memory flushed, with the quit's bounds (src/runtime.rs:931-941): the messages and usage rows a chat had not stored yet leave with the last effects. The project memory and the task git have nothing in flight, by D7.
 
 Rejected: keeping the old watcher by clearing `FD_CLOEXEC` on its pipe. It would let the managed llama-server live across the reload, but the new process would have to rebuild the `Listed` set and the ownership of every armed group; the cost is one llama-server restart.
 
@@ -231,24 +276,26 @@ Rejected: keeping the old watcher by clearing `FD_CLOEXEC` on its pipe. It would
 
 Before anything is stopped:
 
-1. `InstallEnv.exe` is canonicalized again and must be the path recorded at start-up and pass the same trust rule as the `cargo` the update ran (not under `/tmp`, not writable by others; README.md:456-457).
-2. `<exe> __adopt --formats` runs as a child (bounded 5 s, through `GroupKill` like other short probes). It prints the reload state format versions it reads, one per line, and exits 0. The writer's format must be listed.
+1. `InstallEnv.exe` is `Some` (else `reload refused: the path of the running lazarobox is not known`), is canonicalized again and must be the path recorded at start-up and pass the same trust rule as the `cargo` the update ran (`trusted_cargo_path`, src/runtime/chat/cli.rs:788-790: not under `/tmp`, not writable by others; README.md:502).
+2. `<exe> __adopt --formats` runs as a child (bounded 5 s, through `GroupKill` like other short probes). It prints the reload state format versions it can **rebuild from**, one per line, and exits 0 (nothing is printed until the slice that rebuilds everything, S2c). The state also carries its `scope`, and a reader refuses a scope it does not implement. The writer's format must be listed.
 3. A binary from before this change answers `unknown command '__adopt'` with exit 2 (src/core/cli.rs:39-52, src/main.rs:47-50): the reload is refused with `X.Y.Z cannot reload in place: quit and start it again`. Nothing changed.
 
 ### D10. Failure handling
 
 | When | What happens | Panes |
 |---|---|---|
-| Busy, probe fails, reload state write or `FD_CLOEXEC` fails | refused with the reason; readers unfrozen; flags restored | untouched |
-| `execve` returns an error | old process continues; flags restored, readers unfrozen, the MCP servers start on demand again; notice `reload failed: <error>; still running X.Y.Z` | untouched |
+| Busy, probe fails | refused with the reason; the loop never ended | untouched |
+| Scope 2: a listed group does not end, the reload state or `FD_CLOEXEC` fails, or `execve` returns an error | flags restored; the old process calls `run_adopted` itself and adopts its own panes from its own state (from memory when the state could not be written). Its `PtyHandle`s are released first **without** their `Drop`, which kills the child (src/core/pty/portable.rs:187-191). The store, the memory and the MCP servers start again; notice `reload failed: <error>; still running X.Y.Z` | kept: same children, same screens, what a snapshot loses is lost (D5) |
 | New process: reload state unreadable (magic, version, pid, age, size, owner, parse) | Linux: `execveat(<old exe fd>, "", AT_EMPTY_PATH)` with `--fallback` and the same reload state; the old binary reads its own format (P, probe 3: a deleted binary still runs through its descriptor). Elsewhere: start fresh, close the inherited masters, notice `reload failed: the panes could not be kept (<reason>)` and print the same to stderr after the next quit | Linux: kept; elsewhere: lost, never silently |
 | New process: adoption fails after it took ownership of a master | see "Adoption is all-or-nothing" below | all treated alike |
 | New process: one pane's entry cannot be adopted (descriptor not a PTY master, pid gone, start differs) | pass 1 only records it; after the point of no return that pane becomes `ended` with its snapshot and a last line `[the program in this pane ended during the reload]`; if its descriptor is open and the child lives, it is killed like a closed pane. State-level failures (below) are not this case | the others kept |
 | Linux fallback: the `execveat` of the old binary itself fails (provisional) | the new process does not exit: it keeps every master open (no child gets a hangup), starts no reader or writer, and shows on its first screen `reload failed and the previous lazarobox could not be restarted: <cause>; your shells are still running but not shown; quit to end them`; after quit it prints the same to stderr, and quit ends the children as a normal quit does | shells alive, not shown; ended by quit |
 | New process: a panic while adopting | caught (`catch_unwind`); handled as "reload state unreadable", with the state descriptor rewound (below) | as above |
-| Scope 1: `execve` fails after the teardown | the old process rebuilds the layout from its own reload state (the same function the new process uses) with new shells; notice says so | restarted, never vanished |
+| Scope 1: `execve` fails after the teardown | the old process calls `run_adopted` itself with the state it wrote: the same code the new process runs, with new shells. The store, the memory and the chats start again with it; `watch::start` returns at once the second time (src/runtime/watch.rs:69-72), so the watcher that still runs goes on serving; notice says so | restarted, never vanished |
 
 **Adoption is all-or-nothing, in two passes, with one point of no return.** Pass 1 validates the whole reload state without touching a master. State-level checks (magic, version, pid, age, size, owner, parse, and every snapshot decoding) fail the whole adoption: fallback. Entry-level checks (the descriptor is open and is a PTY master by `isatty`/`ptsname`, the pid has the recorded start time) never fail the adoption: they only mark that entry `ended` in memory. Pass 1 closes nothing and signals nothing, not even for a marked entry. Pass 2 builds the `AdoptedHandle`s (owning their descriptors, no thread) and restores every screen into memory, starting no thread. It does not read from, write to or resize any master. It ends at the **point of no return**: every handle built, every screen restored, the state descriptor closed (last). If anything in pass 2 fails or panics before that point, the new process has done nothing visible to a child or the old binary: it leaks the handles on purpose (never dropped, so no master closes and no child is signalled), rewinds the state descriptor with `lseek(fd, 0, SEEK_SET)` and runs the fallback below. Only after the point of no return does the new process, in this order: set `FD_CLOEXEC` on the adopted masters (D4), close and kill the entries marked `ended` as a closed pane is, start every reader and writer thread, and send the nudge and the redraw. Bytes a child wrote during the attempt therefore stay in the kernel's PTY buffer for whoever adopts next. On macOS, where there is no fallback, the masters are closed as the table says; the panes are lost and the user sees the notice `reload failed: the panes could not be kept (<reason>)` on the new process's first screen and on stderr after the next quit, never silence.
+
+**Nothing the old binary reads is touched before that point either (Q9).** Opening the chat store migrates it, and a build refuses a store newer than itself (`SCHEMA_VERSION`, `refuse_newer`, src/runtime/chat_store.rs:22, :262-263, :402-420). Today `run` opens it before the first pane exists (src/runtime.rs:769, :894). In scope 2 `run_adopted` reaches the point of no return first and opens the chat store, the project memory and the caches after it.
 
 The state descriptor stays open in the new process until adoption has fully succeeded; only then is it closed. The fallback (`execveat` of the old binary with `--fallback`) therefore reads the same bytes again from offset 0. Because no thread, read, write, resize, nudge or redraw happens before the point of no return, nothing a failed attempt did is visible to the old binary's second adoption.
 
@@ -256,11 +303,11 @@ The old-binary descriptor (Linux only) is `open("/proc/self/exe", O_RDONLY)` wit
 
 ### D11. The host terminal across `exec`
 
-- Raw mode, the alternate screen, mouse capture, bracketed paste and focus reports are state of the host terminal and its line discipline; `exec` does not touch them (I). The old process does **not** call `restore()` (src/runtime.rs:2749-2760): no flash of the main screen, and with raw mode still on, a Ctrl+C typed in the gap cannot raise SIGINT (I: `ISIG` is off in raw mode).
+- Raw mode, the alternate screen, mouse capture, bracketed paste and focus reports are state of the host terminal and its line discipline; `exec` does not touch them (I). The old process does **not** call `restore()` (src/runtime.rs:2999-3007): no flash of the main screen, and with raw mode still on, a Ctrl+C typed in the gap cannot raise SIGINT (I: `ISIG` is off in raw mode).
 - crossterm's saved "original" mode lives in the old process's memory (§1.4). The old process reads the host termios with `tcgetattr(0)` once before `ratatui::init()` and writes it in the reload state. The new process sets that mode back with `tcsetattr` and immediately calls `ratatui::init()`, so crossterm captures the user's real mode and the final quit restores it. The window with `ISIG` on is the few microseconds between the two calls (I).
 - The new process re-enters the modes (`enter_modes`, mouse sync) and clears and redraws the whole screen. A second `CSI ? 1049 h` while already on the alternate screen: U per terminal (xterm saves the cursor and clears; others may ignore it); the full redraw makes either harmless.
 - Keys typed in the gap stay in the tty buffer and reach the new process, except what crossterm had already read (I, small window).
-- Signal dispositions reset at `exec` to the default except ignored ones (I, POSIX); the new process installs its handlers at start as today. A SIGHUP in the gap (the terminal closing) ends the process, as it would end lazarobox anyway.
+- Signal dispositions reset at `exec` to the default except ignored ones (I, POSIX); the new process installs its handlers at start as today. The signal mask is inherited too; whether tokio or a child spawn leaves anything blocked or ignored on the main thread was not checked, so the integration test reads `SigBlk` and `SigIgn` of `/proc/self/status` after a real `exec` (task 2.8). A SIGHUP in the gap (the terminal closing) ends the process, as it would end lazarobox anyway.
 
 ### D12. Security
 
@@ -269,16 +316,18 @@ The old-binary descriptor (Linux only) is `open("/proc/self/exe", O_RDONLY)` wit
 - No descriptor reaches a pane child: portable-pty still closes everything above 2 in the child (§1.2); `AdoptedHandle` is never used to spawn.
 - The new binary must pass D9's trust rule before it is run with the panes' descriptors.
 - The chat tools refuse `/proc/<pid>/fd` like any path outside the read roots (I: the read policy is root-based, src/core/ai/tools/paths.rs).
-- The WSL drive write grant (README.md:693) is **not** carried: the next write asks again (conservative; the binary that will hold the grant changed).
+- **What the user granted to a chat is not carried** (§1.5): the `/write`, `/exec` and `/github` grants, auto-apply, the WSL drive write grant (README.md:742) and a `run` approval mode chosen over a configured `ask`. The chat asks again, as after any resume; the binary that would hold the grant changed.
+- **What restricts a chat is carried (Q10).** A chat launched for a task has a `loadout` that caps its tools, and the user may have chosen `ask` over a configured `run`. Both live only in memory, and a resume puts the configured mode back (src/app/history.rs:577-582). Dropping them would reopen the chat with **more** than the user allowed, so the state holds the loadout (its name, or its caps when inline) and the mode, and the new process applies the mode only when it is the stricter one. A loadout that cannot be read refuses the state in pass 1.
 
 ### D13. Testing
 
 Unit tests (pure, RED first):
 
 - reload state encode/decode round trip for every pane kind; refused: wrong magic, unknown format version, other pid, older than 30 s, over the cap, truncated blob, header that is not JSON, non-UTF-8 path round trip;
-- layout export/import: split trees, weights, focus, zoom, `last_shell`, `next_pane_id`;
+- layout export/import: split trees, weights, focus, zoom, `last_shell`, `next_pane_id`; refused: an id twice, an id at or above `next_pane_id`, a leaf with no pane, a pane with no leaf, an agent program that is not in the list;
 - screen snapshot round trip on a `Pane` fed known output: colours (indexed and RGB), bold/italic/underline/inverse, wide and combining characters, wrapped rows, cursor position and visibility, history length and content, a 10 000-row history trimmed to the bound with the marker line, application keypad and cursor, bracketed paste, mouse modes, focus reports, cursor shape, OSC 7 folder; the alternate screen with the primary underneath (nvim-like: prompt, `CSI ? 1049 h`, full-screen draw), with the switch in the middle of a chunk; replies from the restore are discarded;
 - busy check: one test per reason in D7, and an idle chat with history is not busy;
+- a reopened chat keeps its loadout and the stricter approval mode, and holds no grant;
 - `__adopt --formats` output; the cli `KNOWN` list.
 
 Integration (`tests/reload_exec.rs`, unix): the test spawns its own test binary (`std::env::current_exe()`, `--exact <stage test> --test-threads=1 --nocapture`) as a child with `LAZAROBOX_RELOAD_STAGE=1`, so the `exec` never replaces the harness running the other tests. Stage 1 starts `/bin/sh` through `spawn_portable`, prints a marker, freezes, writes a reload state, clears `FD_CLOEXEC` and execs the same test binary with `LAZAROBOX_RELOAD_STAGE=2`. Stage 2 adopts through the library (no TUI), asserts: same PID, the shell answers through the adopted master, the restored screen equals the snapshot, `waitpid` reports the shell's `exit 7`, and on Linux `/proc/self/fd` holds only 0, 1, 2 and the kept descriptors. The parent asserts stage 2's exit code and output. A second case: a close-on-exec master is not inherited and its shell ends with SIGHUP.
@@ -289,13 +338,17 @@ Manual (Linux, Kitty and WSL Windows Terminal): nvim in a pane, htop, `sleep 300
 
 ## 3. Open questions
 
+The owner's answers are the comments of issue #598: 2026-11-10 13:39 (the direction and the goal), 2026-11-10 18:47 (four decisions) and the decision of 2026-12-16 on macOS. Each question says what they settle. Everything marked **recommended** is this document's proposal and **has not been approved by the owner**.
+
 ### Q1. The key, and where it appears
 
 - **A. Enter on the Updates row once an update was installed in this run** (the row reads `X.Y.Z installed: Enter reloads`; today Enter does nothing there). Discoverable where the user already is, no new key. Only after an update from the row.
 - **B. A also, plus a prefix key always available** (for example `Ctrl+Space R`). Also reloads after a `cargo install` typed by hand or a local build; needs a free key and the D9 probe tells "same version" from "newer".
 - **C. A, plus offering it when the binary on disk reports a different version** (`<exe> --version` read when the menu opens). Covers a manual install without a new global key; one short probe per menu open.
 
-Recommendation: **A** now; C as a follow-up if manual installs matter. The notice after a successful install says `Updated to X.Y.Z. Enter on Updates reloads it.`
+**Partly settled.** The goal of 2026-11-10 13:39 puts the key "on the Updates row". Which key, and whether the reload is offered at other times, is not settled. The user sees it.
+
+Recommended: **A** now; C as a follow-up if manual installs matter. The notice after a successful install says `Updated to X.Y.Z. Enter on Updates reloads it.`
 
 ### Q2. Screen state method
 
@@ -303,7 +356,7 @@ Recommendation: **A** now; C as a follow-up if manual installs matter. The notic
 - **B. Replay a bounded raw output log** (for example the last 2 MiB per pane, fed to a new parser). Simple and keeps every mode the parser knows, but costs memory in every pane all the time, holds secrets in memory all the time, loses history older than the window, and is wrong when the window starts after a mode change (an nvim started before the window comes back on the primary screen).
 - **C. A, plus B's log only for panes on the alternate screen.** Better fidelity for full-screen apps, two mechanisms to maintain.
 
-Recommendation: **A with the redraw nudge** (D5). Full-screen programs repaint themselves on SIGWINCH, so the fidelity gap only matters for shells, which rarely set what is lost.
+**Settled: A, scrollback included** (2026-11-10 18:47, decision 1: "vt100 serialization, scrollback included. No output replay"). The redraw nudge and the 8 MiB bound are additions of this design, recommended: full-screen programs repaint themselves on SIGWINCH, so the fidelity gap only matters for shells, which rarely set what is lost.
 
 ### Q3. What counts as busy, and an idle chat with history
 
@@ -311,32 +364,89 @@ Recommendation: **A with the redraw nudge** (D5). Full-screen programs repaint t
 - **B. The D7 list, and a `y/n` prompt whenever any chat is open.** Safer-feeling, but asks every time for nothing that is lost.
 - **C. Refuse only on in-flight turns and approvals; let staged writes, notes and runs be dropped with a warning.** Fewer refusals, but loses work the user has not seen.
 
-Recommendation: **A**. Scope 2 asks nothing when nothing is busy; scope 1 asks like quit (`Restart? still running: … (y/n)`), because its pane programs do stop.
+**Partly settled.** Decision 2 (2026-11-10 18:47) fixes the rule: busy means "work that lives inside the lazarobox process", a long command in a shell does not refuse, and the refusal names what runs. The longer D7 list follows that rule. That an idle chat with history reloads without a prompt follows from it too, but the owner did not say it. The user sees it.
+
+One case the user will notice: a chat with messages that are in no history (the history is off, or the conversation was deleted) refuses until it is closed, because a reload would lose it. Recommended; the alternative is a `y/n` that says so.
+
+Recommended: **A**. Scope 2 asks nothing when nothing is busy; scope 1 asks like quit (`Restart? still running: … (y/n)`), because its pane programs do stop.
 
 ### Q4. Platforms for scope 2
 
-- **A. Linux, WSL2 included; macOS and WSL1 get scope 1.** Matches 1.0 (README.md:178) and the probes.
+- **A. Linux, WSL2 included; macOS and WSL1 get scope 1.** Matches 1.0 (README.md:218) and the probes.
 - **B. Linux and macOS.** Same POSIX rules, but unverified on a Mac and without the D10 old-binary fallback there.
 - **C. Linux only, WSL excluded until a Windows Terminal check.**
 
-Recommendation: **A**, with macOS added after a manual test on a real Mac (as the quit-names-pane-jobs change did, its task 1.5).
+**Settled: A, with macOS at the end** (owner, 2026-12-16). Scope 2 ships for Linux and WSL first; macOS runs scope 1 meanwhile, and its full reload is the last piece of work of this goal, deferred and not dropped. This replaces the part of decision 3 (2026-11-10 18:47) that put macOS in scope 2 from the start: without `/proc/self/exe` and `execveat` a failed adoption there would lose every pane. What macOS needs first is in section 4, risk 1. WSL1 was never probed and is told from WSL2 by its missing `memfd_create` or `execveat` (I): it falls to scope 1.
 
 ### Q5. Does scope 1 ship first?
 
-- **A. Yes: S1 and S2 first.** Useful on its own (no more lost layout after an update), builds the `__adopt` start, the probe, the reload state and the terminal handling that scope 2 reuses, and is scope 2's fallback.
+- **A. Yes: S1 to S2c first.** Useful on its own (no more lost layout after an update), builds the `__adopt` start, the probe, the reload state and the terminal handling that scope 2 reuses, and is scope 2's fallback.
 - **B. Serialization core first (S3), then scope 2, scope 1 last.** Reaches the goal sooner on paper, but ships nothing usable until the riskiest slice lands and has no fallback meanwhile.
 
-Recommendation: **A**.
+**Not settled.** The comment of 2026-11-10 13:39 calls scope 1 a "stepping stone", "useful on its own", but does not give an order. The user sees it: with A the first release with the key restarts the shells on Linux too.
+
+Recommended: **A**.
+
+### Q6. Panes of a task's terminal agent
+
+An agent pane (`claude`, `codex`, `gemini`, `opencode`) is new since this change was first designed (§1.2). In scope 1 its program ends like everything in a pane.
+
+Scope 1:
+
+- **A. A shell in the task's worktree**, with a line in the pane: `claude ended with the restart; launch it again from the task board`. Nothing starts that the user did not ask for, and the code is the shell path.
+- **B. Start the agent again**, vetted as at its launch. The pane looks the same, but it is a new session of that CLI: its conversation is gone from the screen, and a program lazarobox neither masks nor approves starts without a key press for it.
+- **C. Refuse the reload while an agent pane is open.** Loses nothing, and blocks the reload for as long as an agent works, which can be hours.
+
+Recommended: **A** in scope 1. The `Restart?` prompt must name the agent itself: the running-jobs list leaves out the process a pane was started with (src/runtime/jobs.rs:1-8, :93), and in an agent pane that process **is** the agent. The quit prompt does not name it today either; that is outside this change.
+
+Scope 2: the child is adopted like a `job` pane, since it reports its exit (`report_status`), and the task link is carried, so the board and the agent overview still show it. Recommended; the alternative (adopt it as a plain shell) loses the link, and then the board no longer knows that an agent works there and would launch a second one without the confirmation it asks for today (I, src/app/tasks/launch.rs:450).
+
+The user sees both. A chat launched for a task keeps its link in both scopes.
+
+### Q7. How a chat is reopened
+
+The only way in today is the conversation list: `on_resumed` ignores an answer for a pane whose list is closed (src/app/history.rs:566-568) and refuses a conversation open in another pane (:569-572). With history on, a new chat opens on its list (src/app/history.rs:45-47), so the path exists; what is missing is that nobody presses Enter and that a key typed meanwhile can close the list.
+
+- **A. The same steps a user would take**: open the chat in its folder, and when its folder is settled (`finish_open`, src/app/picker.rs:427-445) send `StoreCmd::Resume`. The pane is marked as reopening: its list takes no key until the answer, then the draft is put back. Every rule of a resume applies (grants end, the folder is judged again, the session is adopted).
+- **B. A separate entry that builds the chat from the state and the store's rows**, without the list. No window for a key, but a second path that must repeat every rule of `on_resumed`, the security ones included.
+- **C. Open the list with the conversation selected and let the user press Enter.** Almost no code; not a reload.
+
+Recommended: **A**. What the user sees with it: a chat whose folder is broad (the home folder) or gone opens the folder picker, as any resume does (src/app/folder.rs:431-484); a conversation that can no longer be read leaves its pane on the list, with the reason and the draft kept.
+
+### Q8. Engram's `End` on a reload
+
+`End` closes the engram session of a chat with a summary. It is only sent when notes were written in this view or the user approved a summary (src/core/ai/chat/memory.rs:974-995). A resume adopts the same session id again (src/app/history.rs:607-609).
+
+- **A. Send it, as quitting does.** Nothing new: a reload looks to engram like a quit and a resume, which already works today. A later note in the same chat reopens the work under an ended session, as it does now.
+- **B. Do not send it.** One session for one conversation, which is truer, but the approved summary and the list of notes live only in memory: they would have to be carried, and a reload that fails to reopen a chat would leave its session open for ever.
+
+Recommended: **A**. The user sees no difference in lazarobox; in engram the session shows an end at the reload.
+
+### Q9. When the new process opens `chat.db` (scope 2)
+
+- **A. After the point of no return** (D10). If the adoption fails, the old binary finds the history as it left it. It costs an order in `run_adopted` that differs from a normal start.
+- **B. At the same place as today, first thing.** Simpler, and wrong the day a version raises the schema: the new binary migrates, fails to adopt, and the old one runs again with `history unavailable: store schema N is newer than this build`.
+
+Recommended: **A**. The user sees nothing unless a reload fails. Scope 1 has no old binary to go back to, so the order does not matter there.
+
+### Q10. What restricts a chat
+
+- **A. Carry the loadout and the stricter approval mode** (D12).
+- **B. Refuse the reload while a chat has a loadout.** Safe, but a chat launched from the board blocks every reload until it is closed.
+- **C. Lose them, as quitting and resuming by hand does today.** The chat comes back with the tools of the config, which may be more than its task allowed, and nothing tells the user.
+
+Recommended: **A**. Not a visible change; C would be a silent one.
 
 ## 4. Residual risks
 
 These stay after the design above; none changes a scope decision.
 
-1. **The old-binary fallback is Linux-only (D10).** It needs `/proc/self/exe` and `execveat` on a descriptor. On macOS (no `/proc`; never probed, U) a new process that cannot read the reload state starts with one new shell and closes the inherited masters, so **every pane's program ends** (SIGHUP when the master closes). The loss is shown (a notice, then printed after the next quit) but it is destructive, not recoverable. Under Open question 4 recommendation A macOS runs scope 1, where the shells are torn down by design and the prompt says so, so the exposure is limited to the case where Q4 is decided B.
+1. **The old-binary fallback is Linux-only (D10).** It needs `/proc/self/exe` and `execveat` on a descriptor. On macOS (no `/proc`; never probed, U) a new process that cannot read the reload state starts with one new shell and closes the inherited masters, so **every pane's program ends** (SIGHUP when the master closes). The loss is shown (a notice, then printed after the next quit) but it is destructive, not recoverable. By the owner's decision of 2026-12-16 (Q4) macOS runs scope 1, where the shells are torn down by design and the prompt says so, so nobody is exposed to this today. Before scope 2 is offered there, three things are needed: a fallback that does not depend on `/proc` (for example a copy of the old binary kept beside the new one, not designed yet), the probes of section 5 run on a real Mac, and a manual check of the terminal.
 2. **A probe that passes does not prove the adoption.** `__adopt --formats` (D9) shows that the new binary starts, parses its arguments and lists the writer's format. It does not read a real reload state. A new binary whose probe passes but whose adoption later fails (a bug, a panic outside `catch_unwind`, a descriptor it mishandles) is saved only by the Linux fallback, and only when that new process still gets as far as running it: one that is killed or crashes before it (a missing library, SIGSEGV, the OOM killer) leaves the panes without an owner, and their masters close with it. Elsewhere there is no fallback at all (risk 1).
 3. **Unprobed (U).** A SIGHUP or a closing terminal in the gap between `exec` and the new process's handlers ends the process (it would end lazarobox anyway, D11), and what happens to the panes then follows from the masters closing; I did not probe that sequence mid-reload. A second `CSI ? 1049 h` while the terminal is already on the alternate screen is handled differently per terminal (xterm clears; others may ignore it), and only the full redraw makes it harmless (D11); it was not probed on Kitty or Windows Terminal.
 4. **macOS was never probed.** Every P in this document ran on Linux 6.18 under WSL2. `execve`, `FD_CLOEXEC` and `waitpid` of a child forked before `exec` follow POSIX, but the memfd-less file path (D3), `ps`-based liveness and the terminal behaviour are unverified there; WSL1 is unverified too.
-5. **Live orchestrator runs are not carried (D7).** The reload is refused while one is live or while its engram saves are outstanding. The cost is a refusal the user must resolve; the benefit is that no run is lost. If a later change adopts runs, D7 and D8 change with it.
+5. **Children with no owner after `exec`.** Any child the reload does not know about stays a child of the same PID, and nobody waits for it in the new process. D7 refuses the known cases (task git, tool calls, runs); what a `git` does when its pipes close in the middle of a `worktree add` was not probed, and by D7 it should not happen.
+6. **Live orchestrator runs are not carried (D7).** The reload is refused while one is live or while its engram saves are outstanding. The cost is a refusal the user must resolve; the benefit is that no run is lost. If a later change adopts runs, D7 and D8 change with it.
 
 ## 5. Probes run (P)
 
