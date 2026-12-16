@@ -231,3 +231,16 @@ fn the_command_text_never_reaches_the_request() {
     );
     assert!(!chat_of(&a).orch());
 }
+
+// The coordinator's context budget pays for the schemas it is sent: the
+// orchestrator's, not the chat's.
+#[test]
+fn the_coordinator_reserves_the_orchestrator_schemas() {
+    let mut a = orch_with_grant();
+    let effects = ask(&mut a, "plan it");
+    let (_, _, request, _) = orchestrated(&effects).expect("a turn");
+    assert_eq!(
+        chat_of(&a).tools_reserve(),
+        crate::core::ai::chat::adapters::tools_reserve_tokens(request.families)
+    );
+}

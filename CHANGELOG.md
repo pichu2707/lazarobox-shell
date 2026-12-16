@@ -18,6 +18,7 @@ baseline.
 
 ### Fixed
 
+- **The coordinator's context budget counts its own tool schemas.** The reserve was computed from the chat's tool families, while the coordinator is sent the orchestrator's (more of them: 2041 estimated tokens against 1843 in the measured case), so its history could be sized too large for a small window.
 - **The llama-server lazarobox starts no longer shrinks to a 4096-token window.** `--fit` can shrink an unset window (it showed 4096 on the reported server), which a coordinator turn (`list_panes`, then `read_pane`) overflowed. Now `--fit-ctx 16384` is added to the command line when your `args` and environment set none of `-c`/`--ctx-size`, `--fit-ctx` or `--fit` (or their `LLAMA_ARG_*` variables) and the installed `llama-server` lists `--fit-ctx` in `--help`; otherwise the command line is as before. A server you started yourself is never touched.
 
 ## [1.62.0] - 2026-12-16
