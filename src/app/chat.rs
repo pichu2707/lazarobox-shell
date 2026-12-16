@@ -772,7 +772,12 @@ impl App {
             }
             _ => None,
         };
-        let families = self.offered_families(id);
+        // A coordinator is sent its own toolset: the budget pays for that one.
+        let families = if self.orchestrating(id) {
+            self.coordinator_families(id)
+        } else {
+            self.offered_families(id)
+        };
         self.tell_github_hint(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();

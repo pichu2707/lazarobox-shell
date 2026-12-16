@@ -49,7 +49,8 @@ impl Lab {
     fn program(&self, body: &str) {
         let path = self.dir.path().join("llama-server");
         let text = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{body}\n",
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then cat '{}' 2>/dev/null; exit 0; fi\nprintf '%s\\n' \"$*\" >> '{}'\n{body}\n",
+            self.dir.path().join("help").display(),
             self.record().display()
         );
         crate::runtime::test_script::write_executable(&path, text);
@@ -68,6 +69,11 @@ impl Lab {
         )
         // Never the real `/slots`: a lazarobox of the user may run on the port.
         .with_slots(slots(None))
+    }
+
+    /// What `llama-server --help` prints.
+    fn help(&self, text: &str) {
+        fs::write(self.dir.path().join("help"), text).unwrap();
     }
 
     fn starts(&self) -> Vec<String> {
@@ -889,4 +895,42 @@ fn processing_slots_are_counted() {
     let body = br#"[{"id":0,"is_processing":true},{"id":1,"is_processing":false},{"id":2}]"#;
     assert_eq!(processing(body), Some(1));
     assert_eq!(processing(b"{}"), None);
+}
+
+// Spec: the managed server asks for a window a tool turn fits in.
+async fn started_with(args: &[&str], help: &str) -> String {
+    let lab = Lab::new();
+    lab.help(help);
+    let managed = lab
+        .managed("exec sleep 30", answers_once(&lab.record()), WAIT)
+        .with_args(args.iter().map(|a| (*a).to_owned()).collect());
+    assert_eq!(managed.ensure().await, Ok(()));
+    managed.shutdown().await;
+    lab.starts().remove(0)
+}
+
+const FIT_HELP: &str = "-fitc, --fit-ctx N    minimum ctx size that can be set by --fit option\n";
+
+#[tokio::test]
+async fn a_server_that_knows_fit_ctx_is_asked_for_a_larger_minimum_window() {
+    let line = started_with(&["-ngl", "99"], FIT_HELP).await;
+    assert!(line.ends_with("--fit-ctx 16384 -ngl 99"), "{line}");
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_list_fit_ctx_gets_todays_command_line() {
+    let line = started_with(&[], "--ctx-size N  size of the prompt context\n").await;
+    assert!(!line.contains("--fit-ctx"), "{line}");
+}
+
+#[tokio::test]
+async fn a_window_the_user_set_is_left_alone() {
+    for args in [&["-c", "8192"][..], &["--fit-ctx=2048"], &["--fit", "off"]] {
+        let line = started_with(args, FIT_HELP).await;
+        assert_eq!(
+            line.matches("fit-ctx").count(),
+            args.join(" ").matches("fit-ctx").count()
+        );
+        assert!(!line.contains("16384"), "{line}");
+    }
 }

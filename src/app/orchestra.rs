@@ -5,7 +5,7 @@
 //! UI.
 
 use super::*;
-use crate::core::ai::tools::registry::Family;
+use crate::core::ai::tools::registry::{Family, FamilySet};
 use crate::core::ai::{
     chat::{
         CloseOffer, Entry, GateOffer, OrchAlert, OrchNote,
@@ -179,6 +179,18 @@ impl App {
 
     /// Whether pane `id` orchestrates: the global gate and the pane's mode
     /// both on.
+    /// The families the coordinator of chat `id` is offered: the orchestrator
+    /// toolset narrowed by the loadout, plus the issue draft when the chat has
+    /// it. The turn and its context budget both read this.
+    pub(super) fn coordinator_families(&self, id: PaneId) -> FamilySet {
+        let set = self.narrow(id, Toolset::Orchestrator.families());
+        if self.offered_families(id).contains(Family::IssueDraft) {
+            set.with(Family::IssueDraft)
+        } else {
+            set
+        }
+    }
+
     pub fn orchestrating(&self, id: PaneId) -> bool {
         self.orch_gate()
             && self
@@ -1432,10 +1444,7 @@ impl App {
         // `memory_note` is not re-added here on purpose: the coordinator reads
         // tool and worker output, so a forged output could plant a note.
         // A loadout narrows the coordinator too: the read families go with it.
-        request.families = self.narrow(id, Toolset::Orchestrator.families());
-        if self.offered_families(id).contains(Family::IssueDraft) {
-            request.families = request.families.with(Family::IssueDraft);
-        }
+        request.families = self.coordinator_families(id);
         // A turn sent while a resumed run waits is the user's reply.
         self.reply_started(id);
         // This turn replaces the run: it starts from the menu values, not from
