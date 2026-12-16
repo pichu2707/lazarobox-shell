@@ -148,3 +148,53 @@ fn a_tiny_pane_with_rows_never_panics() {
         }
     }
 }
+
+// Spec "A hint is readable whole": the row of a refused remote call wraps to
+// the pane and keeps its fix, in a chat and for a worker's pane line.
+const WHOLE: &str = "refused: on_branch: HEAD is detached, and remote git works on the current branch of origin. Fix: only the user can do this: check out a branch, then ask again";
+
+fn a_refused_push() -> ChatState {
+    let (mut chat, turn) = open_turn();
+    chat.apply(turn, call(1, "git_push", ""));
+    chat.apply(turn, result(1, ToolStatus::Error, WHOLE));
+    chat
+}
+
+/// What the pane shows, as one line: nothing may be lost at a wrap.
+fn whole(buf: &Buffer) -> String {
+    text(buf).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn snapshot_a_refused_remote_call_shows_its_whole_hint_at_80_columns() {
+    let buf = draw(&a_refused_push(), 80, 9);
+    insta::assert_snapshot!(text(&buf));
+    assert!(
+        whole(&buf).contains(&format!("error: {WHOLE}")),
+        "{}",
+        text(&buf)
+    );
+}
+
+#[test]
+fn snapshot_a_refused_remote_call_shows_its_whole_hint_at_40_columns() {
+    let buf = draw(&a_refused_push(), 40, 13);
+    insta::assert_snapshot!(text(&buf));
+    assert!(
+        whole(&buf).contains(&format!("error: {WHOLE}")),
+        "{}",
+        text(&buf)
+    );
+}
+
+#[test]
+fn snapshot_a_worker_pane_line_shows_its_whole_hint_at_80_and_40_columns() {
+    let (mut chat, turn) = open_turn();
+    let line = format!("worker 2/3 code ollama>llama3:8b: git_push origin: {WHOLE}");
+    chat.apply(turn, StreamEvent::Notice(line));
+    for (width, name) in [(80, "worker_line_80"), (40, "worker_line_40")] {
+        let buf = draw(&chat, width, 13);
+        insta::assert_snapshot!(name, text(&buf));
+        assert!(whole(&buf).contains(WHOLE), "{}", text(&buf));
+    }
+}

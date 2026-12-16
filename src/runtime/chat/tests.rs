@@ -1107,6 +1107,30 @@ fn tool_summaries_are_flattened_sanitized_and_capped_on_the_way_to_the_app() {
     assert_eq!(summary.chars().count(), SUMMARY_CAP);
 }
 
+// Spec "A hint is readable whole": a hint passes the filter whole (sanitized,
+// bounded), and the result of any other tool is cut as before.
+#[test]
+fn a_hint_result_is_not_cut_at_the_row_cap_on_the_way_to_the_app() {
+    use crate::core::ai::tools::summary::{HINT_CAP, SUMMARY_CAP};
+    let hint = "refused: on_branch: HEAD is detached, and remote git works on the current branch of origin. Fix: only the user can do this: check out a branch, then ask again";
+    assert!(hint.chars().count() > SUMMARY_CAP);
+    let mut pipe = Pipe::new();
+    pipe.event(tool_call(1, "q"));
+    let kept = |pipe: &mut Pipe, id: u64, text: &str| match &pipe.event(tool_result(id, text))[0] {
+        StreamEvent::ToolResult { summary, .. } => summary.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(kept(&mut pipe, 1, hint), hint);
+    pipe.event(tool_call(2, "q"));
+    let long = format!("{hint}\u{1b}[31m {}", "y".repeat(HINT_CAP));
+    let row = kept(&mut pipe, 2, &long);
+    assert_eq!(row.chars().count(), HINT_CAP);
+    assert!(!row.chars().any(char::is_control), "{row}");
+    pipe.event(tool_call(3, "q"));
+    let plain = format!("refused: {}", "x".repeat(HINT_CAP));
+    assert_eq!(kept(&mut pipe, 3, &plain).chars().count(), SUMMARY_CAP);
+}
+
 #[test]
 fn tool_events_keep_their_place_between_deltas_and_stop_after_the_final_event() {
     let mut pipe = Pipe::new();

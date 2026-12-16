@@ -1,0 +1,11 @@
+---
+source: src/ui/components/chat/tool_tests.rs
+expression: text(&buf)
+---
+› where is the course?
+
+• worker 2/3 code ollama>llama3:8b: git_push origin: refused: on_branch: HEAD is
+  detached, and remote git works on the current branch of origin. Fix: only the
+  user can do this: check out a branch, then ask again
+
+waiting for the model…
