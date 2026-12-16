@@ -666,7 +666,10 @@ async fn a_git_config_that_fails_times_out_or_is_cut_is_a_preflight_fault() {
 async fn a_git_config_that_finds_nothing_is_an_unset_identity_and_a_value_is_read() {
     let (_dir, ctx) = script_ctx("exit 1", Duration::from_secs(10));
     let (identity, hooks) = config(&ctx, &real).await.unwrap();
-    assert_eq!((identity, hooks), (Err(GitError::IdentityUnset), String::new()));
+    assert_eq!(
+        (identity, hooks),
+        (Err(GitError::IdentityUnset), String::new())
+    );
     let (_dir, ctx) = script_ctx(
         "printf 'user.name\\nA\\0user.email\\na@b.c\\0'",
         Duration::from_secs(10),

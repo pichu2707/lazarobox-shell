@@ -5570,10 +5570,72 @@ fn no_repo_says_a_local_repo_is_enough_and_how_to_get_one() {
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
     let text = a.notice().unwrap().to_owned();
     assert!(text.contains("local git repo"), "{text}");
-    assert!(text.contains("git init") && text.contains("ask the chat"), "{text}");
+    assert!(
+        text.contains("git init") && text.contains("ask the chat"),
+        "{text}"
+    );
     // The status row holds 60 cells of it at 80 columns: it shows whole. At
     // 40 it keeps the start, which names the need.
     shows_whole(&super::orchestra_toggle::screen_at(&a, 80, 25), &text);
     let narrow = super::orchestra_toggle::screen_at(&a, 40, 25);
-    assert!(narrow.lines().last().unwrap().contains("tasks need"), "{narrow}");
+    assert!(
+        narrow.lines().last().unwrap().contains("tasks need"),
+        "{narrow}"
+    );
+}
+
+/// The board after a merge check found `branch` with commits the base lacks
+/// and no pull request (the local refs said so), shown on `cols` columns.
+fn unmerged_screen(branch: &str, cols: u16) -> String {
+    let mut store = merge_store();
+    store.tasks[0].branch = Some(branch.to_owned());
+    let mut a = launched(cols, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(store)));
+    let (seq, _) = merges(&effects).remove(0);
+    let found = Found::Local {
+        tip: "def".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: false,
+    };
+    a.update(merged_reply(seq, found));
+    super::orchestra_toggle::screen_at(&a, cols, 25)
+}
+
+#[test]
+fn an_unmerged_task_without_a_pr_says_how_to_finish_it() {
+    for cols in [80, 40] {
+        let shown = unmerged_screen("task/1-a", cols);
+        shows_whole(&shown, "git merge task/1-a then R then c");
+        assert!(shown.contains("shell"), "{shown}");
+    }
+}
+
+#[test]
+fn the_finish_command_quotes_the_branch_and_wraps_on_a_narrow_board() {
+    let shown = unmerged_screen("task/1-a;x", 80);
+    assert!(shown.contains("git merge 'task/1-a;x'"), "{shown}");
+    let wrapped = "task/1-a-title-that-wraps-more-12";
+    let shown = unmerged_screen(wrapped, 40);
+    shows_whole(&shown, &format!("git merge \\ {wrapped}"));
+    // A branch that fits no row is not shown cut: there is no help at all.
+    let long = "task/1-a-very-long-title-that-goes-on-and-on-1";
+    let shown = unmerged_screen(long, 40);
+    assert!(!shown.contains("git merge"), "{shown}");
+}
+
+#[test]
+fn a_merged_or_unchanged_branch_gets_no_finish_help() {
+    let mut a = launched(80, 25);
+    press(&mut a, "B");
+    let effects = a.update(reply(PaneId::FIRST, TasksReply::Loaded(merge_store())));
+    let (seq, _) = merges(&effects).remove(0);
+    let found = Found::Local {
+        tip: "abc".to_owned(),
+        start: Some("abc".to_owned()),
+        ancestor: false,
+    };
+    a.update(merged_reply(seq, found));
+    let shown = super::orchestra_toggle::screen_at(&a, 80, 25);
+    assert!(!shown.contains("git merge"), "{shown}");
 }

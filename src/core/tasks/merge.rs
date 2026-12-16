@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use super::{Task, TaskId, TaskState, launch::refname_ok};
+use crate::core::ai::chat::wrap::{text_width, wrap_words};
 
 /// The key of `Task::extra` that holds the PR state the last check saw.
 const SEEN_KEY: &str = "pr_seen";
@@ -128,6 +129,45 @@ pub fn verdict(task: &Task, found: &Found) -> Verdict {
     }
     verdict.pr = number.filter(|n| now != PrState::Closed && task.pr != Some(*n));
     verdict
+}
+
+/// The branch of `task` when it holds commits the base lacks and has no pull
+/// request: the local refs read it (tip past its start, not merged), and a
+/// name that git or a shell could misread is never offered.
+pub fn finish_branch(task: &Task, found: &Found) -> Option<String> {
+    let Found::Local {
+        tip,
+        start: Some(start),
+        ancestor: false,
+    } = found
+    else {
+        return None;
+    };
+    let branch = task.branch.as_deref().filter(|b| refname_ok(b))?;
+    (task.pr.is_none() && task.state != TaskState::Done && start != tip).then(|| branch.to_owned())
+}
+
+/// The help rows of such a task, at most `width` columns wide. The command
+/// is never cut: a branch that fits no row gives no help at all.
+pub fn finish_lines(branch: &str, width: usize) -> Vec<String> {
+    let quoted = crate::core::ai::shell_quote(branch);
+    let command = format!("  git merge {quoted}");
+    let rows = if text_width(&command) <= width {
+        vec![command]
+    } else if text_width(&quoted) + 2 <= width {
+        vec!["  git merge \\".to_owned(), format!("  {quoted}")]
+    } else {
+        return Vec::new();
+    };
+    let indented = |text: &str| -> Vec<String> {
+        (wrap_words(text, width - 2).into_iter())
+            .map(|row| format!("  {row}"))
+            .collect()
+    };
+    let mut lines = indented("not merged. In a shell at the project, run:");
+    lines.extend(rows);
+    lines.extend(indented("then R (marks it done), then c (cleans up)"));
+    lines
 }
 
 /// Writes `verdict` into `task`.

@@ -140,6 +140,11 @@ The merge check MUST run only when the board opens and when the refresh key is p
 - WHEN the fallback runs
 - THEN the branch is not an ancestor, the task is not moved and no claim of merged is made
 
+#### Scenario: Unmerged commits without a pull request [auto]
+- GIVEN a branch past its start commit, not an ancestor of the base, with no pull request and the check read from the local refs
+- WHEN the board shows the task after the check
+- THEN under its row the board says to run `git merge <branch>` (quoted for the shell, never cut) in a shell pane at the project, then `R` and `c`, and a branch that fits no row gets no help
+
 #### Scenario: Manual done is kept [auto]
 - GIVEN a task moved to `done` by hand and an open PR on its branch
 - WHEN the check runs

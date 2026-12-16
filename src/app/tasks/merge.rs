@@ -65,6 +65,15 @@ impl App {
             self.notice = Some(UNREAD.to_owned());
             return Vec::new();
         }
+        let finish: Vec<(TaskId, String)> = (found.iter())
+            .filter_map(|(id, f)| {
+                let task = store.tasks.iter().find(|t| t.id == *id)?;
+                Some((*id, merge::finish_branch(task, f)?))
+            })
+            .collect();
+        if let Some(board) = self.tasks.as_mut() {
+            board.finish = finish;
+        }
         let verdicts: Vec<(TaskId, Verdict)> = found
             .iter()
             .filter_map(|(id, f)| {

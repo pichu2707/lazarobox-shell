@@ -231,8 +231,14 @@ async fn the_program_refusal_names_run_in_pane_only_when_the_turn_has_it() {
         "program not allowed: use cargo, npm, pnpm, yarn, pytest, go or python3 -m pytest"
     );
     for (call, why) in [
-        (command("cargo", &["publish"], None), "subcommand not allowed"),
-        (command("cargo", &["test", "--config", "x"], None), "flag not allowed"),
+        (
+            command("cargo", &["publish"], None),
+            "subcommand not allowed",
+        ),
+        (
+            command("cargo", &["test", "--config", "x"], None),
+            "flag not allowed",
+        ),
     ] {
         assert_eq!(refused(&w, call).await, (why.to_owned(), false));
     }

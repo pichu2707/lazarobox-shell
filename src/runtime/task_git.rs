@@ -2542,11 +2542,17 @@ pub(crate) mod tests {
         fs::create_dir(&repo).unwrap();
         run(&repo, &["init", "-q", "-b", "main"]);
         let said = reason(add(&Git::default(), &repo, "a"));
-        assert!(said.contains("no commits") && said.contains("make a first commit"), "{said}");
+        assert!(
+            said.contains("no commits") && said.contains("make a first commit"),
+            "{said}"
+        );
         let plain = tempfile::tempdir_in("/tmp").unwrap();
         let plain = plain.path();
         let said = reason(add(&Git::default(), plain, "a"));
-        assert!(said.contains("local git repo") && said.contains("git init"), "{said}");
+        assert!(
+            said.contains("local git repo") && said.contains("git init"),
+            "{said}"
+        );
     }
 
     #[test]

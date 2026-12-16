@@ -108,7 +108,9 @@ impl GitError {
     /// to do, with the tool only when this turn holds it (`can_set`).
     pub fn for_commit(self, can_set: bool) -> &'static str {
         match (self, can_set) {
-            (Self::Identity, true) => "invalid commit identity: set a valid one with git_identity_set",
+            (Self::Identity, true) => {
+                "invalid commit identity: set a valid one with git_identity_set"
+            }
             (Self::Identity, false) => {
                 "invalid commit identity: ask the user to fix git user.name and user.email"
             }

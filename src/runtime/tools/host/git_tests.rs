@@ -924,14 +924,20 @@ async fn a_commit_without_an_identity_names_the_tool_that_sets_one() {
     let out = turn(&w, Locality::Local, asks.clone(), write_set())
         .call(commit("feat: two"))
         .await;
-    assert!(out.is_error && out.text.starts_with("no commit identity"), "{out:?}");
+    assert!(
+        out.is_error && out.text.starts_with("no commit identity"),
+        "{out:?}"
+    );
     assert!(out.text.contains("git_identity_set"), "{out:?}");
     let worker = FamilySet::LEGACY.with(Family::Git).with(Family::GitStage);
     let out = turn(&w, Locality::Local, asks.clone(), worker)
         .call(commit("feat: two"))
         .await;
     assert!(out.text.starts_with("no commit identity"), "{out:?}");
-    assert!(!out.text.contains("git_identity_set") && out.text.contains("ask the user"), "{out:?}");
+    assert!(
+        !out.text.contains("git_identity_set") && out.text.contains("ask the user"),
+        "{out:?}"
+    );
     assert!(asks.asked().is_empty());
 }
 

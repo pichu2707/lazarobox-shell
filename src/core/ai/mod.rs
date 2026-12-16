@@ -150,7 +150,7 @@ pub fn start_command(
 
 /// `text` as one shell word: bare when it is only plain path characters,
 /// else single-quoted.
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@:,=".contains(c);
     if !text.is_empty() && text.chars().all(plain) {
         return text.to_owned();
