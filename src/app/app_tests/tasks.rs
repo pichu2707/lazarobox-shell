@@ -3260,10 +3260,7 @@ fn confirm_shows_size_and_state() {
         assert!(line.contains(part), "{part}: {line}");
     }
     // The keys come first: a footer that cuts the line loses the detail.
-    assert!(
-        line.starts_with("clean #1? y removes, any other key cancels"),
-        "{line}"
-    );
+    assert!(line.starts_with("clean #1? y removes, n cancels"), "{line}");
 }
 
 #[test]
@@ -5678,7 +5675,7 @@ fn an_unmerged_task_without_a_pr_says_how_to_finish_it() {
     for cols in [80, 40] {
         let shown = unmerged_screen("task/1-a", cols);
         shows_whole(&shown, "git -C /srv/app merge task/1-a then R close then c");
-        assert!(shown.contains("tab"), "{shown}");
+        assert!(shown.contains("panes"), "{shown}");
     }
 }
 

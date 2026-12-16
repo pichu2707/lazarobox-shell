@@ -143,7 +143,7 @@ The merge check MUST run only when the board opens and when the refresh key is p
 #### Scenario: Unmerged commits without a pull request [auto]
 - GIVEN a branch past its start commit, not an ancestor of the base, with no pull request and the check read from the local refs
 - WHEN the board shows the task after the check
-- THEN under its row the board says to run `git -C <project> merge <branch>` (both quoted for the shell, never cut) in a shell pane, then `R`, close the task's tab and `c`; nothing is shown when the base is a remote-tracking ref, the main checkout is not on the base, the task started off the base or is stacked, a check read nothing, or the command fits no row
+- THEN under its row the board says to run `git -C <project> merge <branch>` (both quoted for the shell, never cut) in a shell pane, then `R`, close its panes and `c`; nothing is shown when the repository has any remote, the main checkout is not on the base, the task started off the base or is stacked, a check read nothing, or the command fits no row
 
 #### Scenario: Manual done is kept [auto]
 - GIVEN a task moved to `done` by hand and an open PR on its branch
@@ -264,7 +264,7 @@ Cleanup is a pure port of the rules of `scripts/clean-builds.sh`. It MUST remove
 #### Scenario: A live agent of the task [auto]
 - GIVEN a live agent whose cwd is the worktree
 - WHEN cleanup is confirmed
-- THEN nothing is removed and the notice lists `an agent is running there; close its tab first`
+- THEN nothing is removed and the notice lists `a pane is open there; close it first`
 
 #### Scenario: All reasons listed [auto]
 - GIVEN a dirty and unmerged and locked worktree

@@ -183,7 +183,7 @@ pub fn finish_lines(branch: &str, project: &str, width: usize) -> Vec<String> {
     let mut lines = indented("not merged. In a shell pane, run:");
     lines.extend(rows);
     lines.extend(indented(
-        "then R (marks it done), close the task's tab, then c (removes the worktree)",
+        "then R (marks it done), close its panes, then c (removes the worktree)",
     ));
     lines
 }

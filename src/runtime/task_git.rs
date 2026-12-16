@@ -611,10 +611,14 @@ fn found_for(
         Err(_) => return Found::Unread,
     };
     let start = probe.start.clone();
-    // A merge in the main checkout lands on the base only when the base is a
-    // local branch (not `origin/main`), the checkout is on it and the task
-    // started on it (a stacked one did not).
-    let on_base = base == name
+    // A merge in the main checkout is the way only with no remote at all (a
+    // pull request may be it otherwise), when the checkout is on the base and
+    // the task started on it (a stacked one did not).
+    let no_remote = git
+        .run(repo, &["remote"])
+        .is_ok_and(|r| r.trim().is_empty());
+    let on_base = no_remote
+        && base == name
         && git
             .run(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
             .is_ok_and(|head| head == name)
@@ -1337,6 +1341,14 @@ pub(crate) mod tests {
                 "refs/remotes/origin/main",
             ],
         );
+        run(&repo, &["remote", "add", "origin", "/nowhere"]);
+        assert_eq!(here_of(&repo), None);
+    }
+
+    // A remote with no `origin/HEAD` still means a pull request may be the way.
+    #[test]
+    fn a_repository_with_any_remote_gets_no_merge_help() {
+        let (_dir, repo, _start) = rig_with_open_branch();
         run(&repo, &["remote", "add", "origin", "/nowhere"]);
         assert_eq!(here_of(&repo), None);
     }

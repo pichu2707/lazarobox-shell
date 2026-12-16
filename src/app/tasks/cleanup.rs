@@ -34,7 +34,7 @@ impl Board {
         let seen = self.inspected.as_ref().filter(|(i, _)| *i == id);
         let state = seen.map_or("checking…".to_owned(), |(_, v)| v.state());
         format!(
-            "clean #{}? y removes, any other key cancels · {size} · {branch} · {state}",
+            "clean #{}? y removes, n cancels · {size} · {branch} · {state}",
             id.0
         )
     }
