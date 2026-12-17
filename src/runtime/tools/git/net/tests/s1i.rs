@@ -805,7 +805,19 @@ async fn a_repack_killed_by_the_file_size_limit_is_a_too_big_store_not_a_full_di
     tight.setup.fsize = 1024;
     tight.setup.store_max = 2048;
     let r = vet(&tight, &read, &s, RemoteOp::Fetch).await;
-    assert!(matches!(r, Err(NetFault::StoreTooBig(..))), "{r:?}");
+    if !matches!(r, Err(NetFault::StoreTooBig(..))) {
+        // Say what ended the repack (#1094): its status or signal and its
+        // text tell a file size limit from a really full disk.
+        let probe = net_run(&tight, &read, &s, repack_argv(s.safe())).await;
+        let seen = match &probe {
+            Ok(done) => format!("{:?}\nstderr: {}", done.ended, text(done)),
+            Err(fault) => format!("the repack did not run: {fault:?}"),
+        };
+        panic!(
+            "expected StoreTooBig, got {r:?}\nrepack run again: {seen}\nstore bytes: {:?}",
+            tree_bytes(s.path())
+        );
+    }
 }
 
 // --- round 7: every cause has its own text ---
