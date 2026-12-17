@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.62.2] - 2026-12-17
+
 ### Changed
 
 - **A chat launched for a task gets the task's text, ready and not sent.** With no loadout, the empty input line of the chat opened with `a` now holds a delimited block with the task's title and note (masked and defanged like any context block) and a line saying that files git ignores (`.venv`, `node_modules`, `.env`) are not in the worktree. Nothing is sent: you read it and press `Enter`. After the block, outside it, the line `Work on task #1, described above.` is yours to edit or delete, and the cursor sits at its end; the block itself says it only describes the task. A draft is never touched, a block that does not fit is dropped with a notice, and on the conversation list the notice says that `n` starts the conversation. A loadout keeps deciding for itself, and terminal agents get nothing (#1085).
@@ -3582,7 +3584,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.1...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.2...HEAD
+[1.62.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.1...v1.62.2
 [1.62.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.0...v1.62.1
 [1.62.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.1...v1.62.0
 [1.61.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.0...v1.61.1
