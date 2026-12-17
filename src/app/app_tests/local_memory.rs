@@ -186,7 +186,7 @@ fn a_folder_without_git_says_so() {
     assert_eq!(
         systems(&a),
         [
-            "memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)"
+            "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
         ]
     );
 }
@@ -243,7 +243,7 @@ fn a_chat_without_a_folder_says_there_is_no_git_project() {
     assert_eq!(
         systems(&a),
         [
-            "memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)"
+            "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
         ]
     );
 }
@@ -1693,4 +1693,255 @@ fn an_answer_reaches_every_chat_on_the_store_that_holds_the_notes_and_says_so_th
             .count();
         assert_eq!(said, 1, "pane {pane:?} says it once");
     }
+}
+
+// #1085, 7: a chat opened where there was no git notices `git init`.
+
+fn repo_checked(found: Option<bool>) -> AppEvent {
+    AppEvent::RepoChecked {
+        pane: chat_id(),
+        cwd: CWD.into(),
+        found,
+    }
+}
+
+fn press_enter(a: &mut App) -> Vec<Effect> {
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )))
+}
+
+/// Ends the turn that `effects` started.
+fn end_turn(a: &mut App, effects: &[Effect]) {
+    let turn = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::ChatSend { turn, .. } => Some(*turn),
+            _ => None,
+        })
+        .expect("a ChatSend");
+    a.update(AppEvent::Chat(
+        chat_id(),
+        turn,
+        StreamEvent::Done(Finish::Stop),
+    ));
+}
+
+fn check_repo() -> Effect {
+    Effect::CheckRepo {
+        pane: chat_id(),
+        cwd: CWD.into(),
+    }
+}
+
+/// How many turns `effects` start, and the user text of the first.
+fn sends(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::ChatSend { request, .. } => request.messages.last().map(|m| m.content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A chat whose folder the prompt's look found outside any repository, with
+/// `hello` typed.
+fn without_git() -> App {
+    let (mut a, _) = opened(true);
+    a.update(repo_checked(Some(false)));
+    type_text(&mut a, "hello");
+    a
+}
+
+/// `without_git` after the first Enter and an answer that found a repository:
+/// the new prompt is not back yet.
+fn found_waiting_for_the_prompt() -> (App, Vec<Effect>) {
+    let mut a = without_git();
+    press_enter(&mut a);
+    let effects = a.update(repo_checked(Some(true)));
+    (a, effects)
+}
+
+fn new_prompt() -> AppEvent {
+    AppEvent::PromptReady(
+        chat_id(),
+        Resolved {
+            text: "system with project".into(),
+            notices: Vec::new(),
+        },
+    )
+}
+
+#[test]
+fn a_send_in_a_chat_without_git_checks_for_a_repository_first() {
+    let mut a = without_git();
+    assert_eq!(press_enter(&mut a), vec![check_repo()]);
+}
+
+#[test]
+fn a_second_enter_while_the_look_runs_parks_the_present_text_once() {
+    let mut a = without_git();
+    press_enter(&mut a);
+    type_text(&mut a, " there");
+    assert_eq!(press_enter(&mut a), vec![]);
+    let effects = a.update(repo_checked(Some(false)));
+    assert_eq!(sends(&effects), ["hello there"], "{effects:?}");
+}
+
+#[test]
+fn a_second_enter_while_the_notes_reload_parks_the_present_text_once() {
+    let (mut a, effects) = found_waiting_for_the_prompt();
+    let cmds = local_cmds(&effects);
+    let [LocalCmd::Load { epoch, .. }] = &cmds[..] else {
+        panic!("one load expected: {effects:?}");
+    };
+    let epoch = *epoch;
+    assert_eq!(a.update(new_prompt()), vec![]);
+    type_text(&mut a, " there");
+    assert_eq!(press_enter(&mut a), vec![], "the gate is still closed");
+    let sent = a.update(loaded(epoch, true, 0, 0));
+    assert_eq!(sends(&sent), ["hello there"], "{sent:?}");
+}
+
+#[test]
+fn esc_then_enter_while_the_look_runs_waits_for_the_answer_and_sends_once() {
+    let mut a = without_git();
+    press_enter(&mut a);
+    a.update(AppEvent::Key(KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    )));
+    assert_eq!(press_enter(&mut a), vec![], "no send goes unchecked");
+    let effects = a.update(repo_checked(Some(true)));
+    assert!(sends(&effects).is_empty(), "{effects:?}");
+    a.update(new_prompt());
+    let cmds = local_cmds(&effects);
+    let [LocalCmd::Load { epoch, .. }] = &cmds[..] else {
+        panic!("one load expected: {effects:?}");
+    };
+    let sent = a.update(loaded(*epoch, true, 0, 0));
+    assert_eq!(sends(&sent), ["hello"], "{sent:?}");
+}
+
+#[test]
+fn no_repository_found_sends_what_the_chat_had_and_asks_again_next_time() {
+    let mut a = without_git();
+    press_enter(&mut a);
+    let before = systems(&a);
+    let effects = a.update(repo_checked(Some(false)));
+    assert_eq!(sends(&effects), ["hello"]);
+    assert_eq!(
+        systems(&a),
+        before,
+        "nothing is said and nothing is repeated"
+    );
+    end_turn(&mut a, &effects);
+    type_text(&mut a, "again");
+    assert_eq!(press_enter(&mut a), vec![check_repo()]);
+}
+
+#[test]
+fn a_look_that_could_not_tell_sends_the_message_as_it_was() {
+    let mut a = without_git();
+    press_enter(&mut a);
+    let effects = a.update(repo_checked(None));
+    assert_eq!(sends(&effects), ["hello"]);
+    assert!(!systems(&a).iter().any(|l| l.contains("found")));
+}
+
+#[test]
+fn a_repository_found_refreshes_the_prompt_and_the_notes_before_the_send() {
+    let (mut a, effects) = found_waiting_for_the_prompt();
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::PreparePrompt { pane, .. } if *pane == chat_id())),
+        "{effects:?}"
+    );
+    let cmds = local_cmds(&effects);
+    let [LocalCmd::Load { epoch, cwd, .. }] = &cmds[..] else {
+        panic!("one load expected: {effects:?}");
+    };
+    let epoch = *epoch;
+    assert_eq!(cwd, CWD);
+    assert!(sends(&effects).is_empty());
+    let refreshed =
+        "memory: a git repository was found here; the project and its notes were refreshed";
+    assert_eq!(systems(&a).iter().filter(|l| *l == refreshed).count(), 1);
+    // The message goes once the new prompt and the notes are in.
+    assert!(sends(&a.update(new_prompt())).is_empty());
+    let sent = a.update(loaded(epoch, true, 0, 0));
+    assert_eq!(sends(&sent), ["hello"], "{sent:?}");
+    // The chat has a repository now: later sends check nothing.
+    end_turn(&mut a, &sent);
+    type_text(&mut a, "more");
+    let next = press_enter(&mut a);
+    assert_eq!(sends(&next), ["more"], "{next:?}");
+    assert!(!next.contains(&check_repo()));
+}
+
+#[test]
+fn notes_that_do_not_come_in_time_let_the_message_go_with_a_line() {
+    let (mut a, _) = found_waiting_for_the_prompt();
+    a.update(new_prompt());
+    fn late() -> std::time::Instant {
+        std::time::Instant::now() + std::time::Duration::from_secs(3600)
+    }
+    assert!(
+        a.memory_waiting(),
+        "the timer runs while the notes are awaited"
+    );
+    a.clock = late;
+    let sent = a.update(AppEvent::MemoryTick);
+    assert_eq!(sends(&sent), ["hello"], "{sent:?}");
+    let line = "memory: the notes are not loaded yet; this message goes without them";
+    assert_eq!(systems(&a).iter().filter(|l| *l == line).count(), 1);
+}
+
+#[test]
+fn with_local_memory_off_the_project_line_still_refreshes_and_says_so_truthfully() {
+    let (mut a, _) = opened(false);
+    a.update(repo_checked(Some(false)));
+    type_text(&mut a, "hello");
+    assert_eq!(press_enter(&mut a), vec![check_repo()]);
+    let effects = a.update(repo_checked(Some(true)));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::PreparePrompt { .. })),
+        "{effects:?}"
+    );
+    assert!(local_cmds(&effects).is_empty());
+    let line = "a git repository was found here; the project line was refreshed";
+    assert!(systems(&a).iter().any(|l| l == line), "{:?}", systems(&a));
+    let sent = a.update(new_prompt());
+    assert_eq!(sends(&sent), ["hello"], "{sent:?}");
+}
+
+#[test]
+fn an_answer_for_another_folder_or_a_closed_chat_is_ignored() {
+    let mut a = without_git();
+    press_enter(&mut a);
+    let other = AppEvent::RepoChecked {
+        pane: chat_id(),
+        cwd: "/srv/other".into(),
+        found: Some(true),
+    };
+    assert_eq!(a.update(other), vec![]);
+    let gone = AppEvent::RepoChecked {
+        pane: PaneId::for_test(99),
+        cwd: CWD.into(),
+        found: Some(true),
+    };
+    assert_eq!(a.update(gone), vec![]);
+}
+
+#[test]
+fn a_chat_with_a_repository_checks_nothing() {
+    let (mut a, _) = opened(true);
+    a.update(repo_checked(Some(true)));
+    type_text(&mut a, "hello");
+    assert_eq!(sends(&press_enter(&mut a)), ["hello"]);
 }

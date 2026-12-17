@@ -186,6 +186,7 @@ impl App {
         let mut ids: Vec<PaneId> = self.panes.keys().copied().collect();
         ids.sort();
         let mut lost = Vec::new();
+        let mut released = false;
         for id in ids {
             let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
                 continue;
@@ -201,6 +202,11 @@ impl App {
             if expired.resolve == Some(true) {
                 self.notice = Some(note::not_ready(&text));
             }
+            if expired.notes {
+                chat.push_system(super::local_memory::NOTES_LATE_LINE);
+                self.dirty = true;
+                released = true;
+            }
             for save in &expired.saves {
                 super::notes::save_not_done(chat, Some(save), &text);
                 lost.push((id, save.id));
@@ -209,6 +215,10 @@ impl App {
         }
         // A run's save that got no answer switches the run to memory only.
         let mut effects = self.expire_stores(now);
+        // A message that waited for the notes of a new repository goes now.
+        if released {
+            effects.extend(self.run_waiting_sends());
+        }
         for (id, token) in lost {
             effects.extend(self.run_save_lost(id, token));
         }

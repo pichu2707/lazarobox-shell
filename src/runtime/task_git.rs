@@ -253,6 +253,13 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
             made: None,
         };
     }
+    if let TaskGitCmd::Commits { seq, token, .. } = cmd {
+        return TaskGitReply::Commits {
+            seq: *seq,
+            token: *token,
+            unborn: false,
+        };
+    }
     failed(seq_of(cmd), "tasks: the git thread is not running")
 }
 
@@ -261,7 +268,8 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
         TaskGitCmd::Sizes { seq, .. } | TaskGitCmd::Add { seq, .. } => *seq,
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
         TaskGitCmd::Facts { seq, .. } => *seq,
-        TaskGitCmd::Agents | TaskGitCmd::Context { .. } => 0,
+        TaskGitCmd::Agents { .. } | TaskGitCmd::Context { .. } => 0,
+        TaskGitCmd::Commits { seq, .. } => *seq,
     }
 }
 
@@ -369,7 +377,13 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                 note.as_deref(),
             )),
         },
-        TaskGitCmd::Agents => TaskGitReply::Agents {
+        TaskGitCmd::Commits { seq, token, cwd } => TaskGitReply::Commits {
+            seq,
+            token,
+            unborn: unborn(git, &cwd),
+        },
+        TaskGitCmd::Agents { seq } => TaskGitReply::Agents {
+            seq,
             found: (launch::TERMINAL_AGENTS.into_iter())
                 .filter(|name| find_on_path(name, &git.path).is_some())
                 .map(str::to_owned)
@@ -867,6 +881,17 @@ fn repo_of(cwd: &Path) -> Result<PathBuf, String> {
         return Err("tests never use the project's own repo".to_owned());
     }
     Ok(repo)
+}
+
+/// Whether the repo of `cwd` has no commit: only when git says `HEAD` is not
+/// there (exit 1, nothing printed). A folder that is no repo, a git that is
+/// missing or late, or any other failure claims nothing.
+fn unborn(git: &Git, cwd: &str) -> bool {
+    let Ok(repo) = repo_of(Path::new(cwd)) else {
+        return false;
+    };
+    let head = git.run(&repo, &["rev-parse", "--verify", "-q", "HEAD"]);
+    matches!(head, Err(Fail::Git(line)) if line.is_empty())
 }
 
 /// The branch a stacked creation builds on, when it can: a task branch git
@@ -2865,10 +2890,47 @@ pub(crate) mod tests {
             path: dir.path().as_os_str().to_owned(),
             ..Git::default()
         };
-        let TaskGitReply::Agents { found } = handle(&git, TaskGitCmd::Agents) else {
+        let TaskGitReply::Agents { found, .. } = handle(&git, TaskGitCmd::Agents { seq: 4 }) else {
             panic!("not the agents");
         };
         assert_eq!(found, ["codex", "opencode"]);
+    }
+
+    /// The `unborn` of the answer to the commit check in `dir`.
+    fn unborn_in(dir: &Path) -> bool {
+        let cwd = dir.to_string_lossy().into_owned();
+        let cmd = TaskGitCmd::Commits {
+            seq: 1,
+            token: 2,
+            cwd,
+        };
+        match handle(&Git::default(), cmd) {
+            TaskGitReply::Commits {
+                seq: 1,
+                token: 2,
+                unborn,
+            } => unborn,
+            other => panic!("not the commit check: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_commit_check_says_a_repo_has_no_commits_only_when_git_says_so() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let repo = dir.path().canonicalize().unwrap().join("app");
+        fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        assert!(unborn_in(&repo), "an unborn branch");
+        let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+        run(
+            &repo,
+            &[&commit[..], &["--allow-empty", "-m", "first"]].concat(),
+        );
+        assert!(!unborn_in(&repo), "a first commit");
+        // Not a repo, or a folder that is not there: nothing is claimed.
+        let plain = tempfile::tempdir_in("/tmp").unwrap();
+        assert!(!unborn_in(plain.path()));
+        assert!(!unborn_in(&repo.join("missing")));
     }
 
     /// A home with the repo `app` and the worktree `app-task-1-a` beside it,

@@ -1352,6 +1352,9 @@ async fn run_loop(
                     folder::Answer::Origin(pane, folder, dialog, repo) => {
                         AppEvent::OriginProbed { pane, folder, dialog, repo }
                     }
+                    folder::Answer::Repo(pane, cwd, found) => {
+                        AppEvent::RepoChecked { pane, cwd, found }
+                    }
                     folder::Answer::Completed(pane, id, text, found) => {
                         AppEvent::FolderCompleted { pane, id, text, found }
                     }
@@ -2405,6 +2408,15 @@ impl Panes {
                         repo: GhRepo::Unreadable,
                     }),
                 },
+                Effect::CheckRepo { pane, cwd } => match self.folder_probes.as_ref() {
+                    Some(prober) => prober.start_repo(pane, cwd),
+                    // No runtime to look with: the message goes as it was.
+                    None => feedback.push(AppEvent::RepoChecked {
+                        pane,
+                        cwd,
+                        found: None,
+                    }),
+                },
                 Effect::ProbeFolders {
                     pane,
                     id,
@@ -2538,7 +2550,14 @@ impl Panes {
                     profile,
                     origin,
                     context,
-                } => (self.prepare)(pane, profile, origin, context),
+                } => {
+                    // The same walk tells whether the folder has a repository:
+                    // the chat looks again before a send only if it has none.
+                    if let (Some(prober), Some(cwd)) = (self.folder_probes.as_ref(), &origin) {
+                        prober.start_repo(pane, cwd.clone());
+                    }
+                    (self.prepare)(pane, profile, origin, context);
+                }
                 // Only flagged here: the BEL joins the host bytes after the
                 // draw (see `stage_bell`), never in the middle of a frame.
                 Effect::Bell => self.bell = true,

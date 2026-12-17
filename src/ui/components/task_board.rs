@@ -500,7 +500,7 @@ impl<'a> TaskBoard<'a> {
     fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, totals: Totals) {
         let width = usize::from(area.width);
         // A key that waits for more takes the whole row.
-        if let Some((line, cursor)) = self.board.prompt(width) {
+        if let Some((line, cursor)) = self.board.prompt_with(width, &|id| self.app.task_runs(id)) {
             buf.set_stringn(
                 area.x,
                 area.y,

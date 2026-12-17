@@ -5,10 +5,13 @@
 //! recorded here so that every decision (what to link, what to end) is a
 //! plain function of this state.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use super::{
-    ChatState, Entry,
+    ChatState, Entry, Phase,
     note::{NOTHING_TO_SAVE, NoteEditor},
     yank,
 };
@@ -157,6 +160,8 @@ pub struct Expired {
     pub context: bool,
     /// The saves that got no answer.
     pub saves: Vec<PendingSave>,
+    /// The notes a send waited for after a repository was found.
+    pub notes: bool,
 }
 
 /// The memory slot of a chat.
@@ -228,6 +233,39 @@ pub struct ChatMemory {
     local_pending: Option<(String, bool)>,
     /// Lines about a save in flight, shown when its answer arrives.
     local_lines: Vec<String>,
+    /// What the looks at the folder said about a repository (#1085), never
+    /// the memory.
+    repo: RepoWatch,
+}
+
+/// What a chat knows about a repository in its folder.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+enum RepoWatch {
+    /// Nothing to look for: a repository was found, or no look answered yet.
+    #[default]
+    Unknown,
+    /// The look made when the prompt was prepared could not tell: the next
+    /// send looks again, as for `Absent`.
+    Maybe,
+    /// A look found no repository in the folder.
+    Absent,
+    /// A send waits for the look at this folder.
+    Checking(PathBuf),
+    /// A repository appeared: a send waits for the notes of the new load,
+    /// asked at this instant.
+    Refreshing(Instant),
+}
+
+/// What the answer of a look at the folder means for the chat.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RepoAnswer {
+    /// Nobody waits for it, or it only told what the folder holds.
+    Ignored,
+    /// The send waited and the folder is not in a repository, or nothing
+    /// could be told: it goes as the chat had it.
+    NotFound,
+    /// The send waited, the chat is idle and a repository exists now.
+    Found,
 }
 
 impl ChatMemory {
@@ -252,6 +290,7 @@ impl ChatMemory {
             epoch: 0,
             relink: false,
             save_floor: 0,
+            repo: RepoWatch::Unknown,
             local_root: None,
             local_notes: Vec::new(),
             local_loaded: false,
@@ -276,9 +315,79 @@ impl ChatMemory {
 impl ChatState {
     /// Keeps what the load of the local memory found.
     pub fn set_local(&mut self, root: Option<Root>, notes: Vec<Loaded>) {
+        self.end_notes_wait();
         self.memory.local.forget_refs();
         self.memory.local_root = root;
         self.memory.local_notes = notes;
+    }
+
+    /// A chat whose folder had no repository looks, before a send, whether
+    /// one exists now: the folder to look at, and the send waits for it.
+    pub fn begin_repo_check(&mut self) -> Option<PathBuf> {
+        let cwd = self.origin_cwd()?.to_path_buf();
+        matches!(self.memory.repo, RepoWatch::Absent | RepoWatch::Maybe).then(|| {
+            self.memory.repo = RepoWatch::Checking(cwd.clone());
+            cwd
+        })
+    }
+
+    /// Whether a send waits for the look at the folder or for the new notes.
+    pub fn repo_gate(&self) -> bool {
+        matches!(
+            self.memory.repo,
+            RepoWatch::Checking(_) | RepoWatch::Refreshing(_)
+        )
+    }
+
+    /// The look at `cwd` answered (`None`: it could not tell). It means
+    /// something only for the folder the chat has. While a send waits for it,
+    /// a repository found with the chat idle is `Found`; otherwise the send
+    /// goes as it was and the look is left for the next one. Without a send
+    /// waiting it only tells whether the folder has a repository.
+    pub fn repo_answer(&mut self, cwd: &Path, found: Option<bool>) -> RepoAnswer {
+        if self.origin_cwd() != Some(cwd) {
+            return RepoAnswer::Ignored;
+        }
+        match &self.memory.repo {
+            RepoWatch::Checking(asked) if asked == cwd => {
+                let idle = self.phase() == Phase::Idle;
+                self.memory.repo = RepoWatch::Absent;
+                match found {
+                    Some(true) if idle => RepoAnswer::Found,
+                    _ => RepoAnswer::NotFound,
+                }
+            }
+            RepoWatch::Unknown | RepoWatch::Maybe | RepoWatch::Absent => {
+                // A look that could not tell changes nothing a chat knew.
+                self.memory.repo = match (found, &self.memory.repo) {
+                    (Some(false), _) | (None, RepoWatch::Absent) => RepoWatch::Absent,
+                    (Some(true), _) => RepoWatch::Unknown,
+                    (None, _) => RepoWatch::Maybe,
+                };
+                RepoAnswer::Ignored
+            }
+            _ => RepoAnswer::Ignored,
+        }
+    }
+
+    /// A repository appeared in the folder: forgets what memory knew (as a
+    /// change of folder does, the folder itself untouched) and drops the
+    /// pinned prompt. Returns whether the prompt must be prepared now.
+    pub fn refresh_for_repo(&mut self) -> bool {
+        self.reset_memory_for_folder();
+        self.invalidate_prompt()
+    }
+
+    /// The new load of the notes was asked at `now`: a send waits for its
+    /// answer, up to `MEMORY_WAIT`.
+    pub fn wait_for_notes(&mut self, now: Instant) {
+        self.memory.repo = RepoWatch::Refreshing(now);
+    }
+
+    fn end_notes_wait(&mut self) {
+        if matches!(self.memory.repo, RepoWatch::Refreshing(_)) {
+            self.memory.repo = RepoWatch::Unknown;
+        }
     }
 
     /// Says whether the load of the notes has answered: asking again clears it.
@@ -293,6 +402,7 @@ impl ChatState {
 
     /// The load that was waiting failed: the panel says so instead of loading.
     pub fn set_local_failed(&mut self) {
+        self.end_notes_wait();
         self.memory.local_loaded = true;
         self.memory.local_failed = true;
     }
@@ -735,6 +845,7 @@ impl ChatState {
         memory.local_notes.clear();
         memory.local_loaded = false;
         memory.local_failed = false;
+        memory.repo = RepoWatch::Unknown;
         memory.local = Default::default();
         memory.local_others = Others::default();
         memory.local_topic = None;
@@ -829,6 +940,7 @@ impl ChatState {
         self.memory.resolving_since.is_some()
             || self.memory.context_since.is_some()
             || !self.memory.pending_saves.is_empty()
+            || matches!(self.memory.repo, RepoWatch::Refreshing(_))
     }
 
     /// Gives up on every wait older than `MEMORY_WAIT` at `now`. A project
@@ -850,6 +962,12 @@ impl ChatState {
             expired.context = true;
             self.memory.context = Fetch::Done;
             self.memory.context_since = None;
+        }
+        if let RepoWatch::Refreshing(since) = self.memory.repo
+            && ran_out(since)
+        {
+            expired.notes = true;
+            self.memory.repo = RepoWatch::Unknown;
         }
         let (late, waiting) = std::mem::take(&mut self.memory.pending_saves)
             .into_iter()

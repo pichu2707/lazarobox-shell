@@ -377,7 +377,7 @@ impl App {
         let mut effects = Vec::new();
         let decision = match self.typed_bytes(target, command) {
             Ok(bytes) => {
-                let number = self.pane_number(target).unwrap_or(0);
+                let number = self.pane_number(target);
                 if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                     chat.push_system_line(run_sent_line(number, not_run));
                     if call.is_some() {
@@ -436,7 +436,7 @@ impl App {
     /// pane checks and the bytes for `text`, already validated, framed by the
     /// state of the pane now. A run appends its `\r` to these.
     pub(super) fn frame_bytes(&mut self, target: PaneId, text: &str) -> Result<Vec<u8>, Refused> {
-        let number = self.pane_number(target).unwrap_or(0);
+        let number = self.pane_number(target);
         let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
             return Err(Refused {
                 notice: TARGET_GONE.to_owned(),
@@ -496,9 +496,10 @@ impl App {
         }
     }
 
-    /// The 1-based number of `pane` in the active tab.
-    pub(super) fn pane_number(&self, pane: PaneId) -> Option<usize> {
-        Some(self.tab().tree.leaves().iter().position(|p| *p == pane)? + 1)
+    /// The number `list_panes` and `read_pane` give `pane`: app-wide, stable
+    /// and never reused, so a label and a tool result name the same pane.
+    pub(super) fn pane_number(&self, pane: PaneId) -> usize {
+        pane.number() as usize
     }
 
     /// `Prefix e`: opens the confirm for the last shell block of the focused
@@ -972,7 +973,10 @@ impl App {
     /// `run` when `y` presses Enter and `type` when it only types; `None`
     /// when it is not one. The cwd is cleaned: it is text from the shell.
     fn pane_label(&self, pane: PaneId, verb: &str) -> Option<String> {
-        let number = self.pane_number(pane)?;
+        if !self.tab().tree.leaves().contains(&pane) {
+            return None;
+        }
+        let number = self.pane_number(pane);
         let state = self.panes.get(&pane).filter(|s| s.pty().is_some())?;
         Some(match state.effective_cwd() {
             Some(cwd) => format!(

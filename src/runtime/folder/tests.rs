@@ -978,3 +978,68 @@ fn a_linked_worktree_takes_the_file_of_its_main_repository() {
         Some(RepoPolicy::local(own))
     );
 }
+
+// #1085, 7: a chat whose folder had no repository looks again before a send.
+// The look is the one the notes use, answers once, and never blocks.
+#[tokio::test]
+async fn a_prober_says_whether_a_folder_is_in_a_repository_now() {
+    let f = git_fixture();
+    let home = f.root.join("home");
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let prober = Prober::new(f.env.clone(), tx);
+    let pane = crate::core::layout::PaneId::FIRST;
+    for (sub, expected) in [
+        ("project/src", Some(true)),
+        ("plain/x", Some(false)),
+        ("gone", Some(false)),
+    ] {
+        let cwd = home.join(sub);
+        prober.start_repo(pane, cwd.clone());
+        let Some(Answer::Repo(got, folder, found)) = rx.recv().await else {
+            panic!("expected a repo answer");
+        };
+        assert_eq!((got, folder, found), (pane, cwd, expected), "{sub}");
+    }
+}
+
+#[tokio::test]
+async fn a_look_that_finds_the_disk_busy_answers_false_at_once() {
+    let f = git_fixture();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let prober = Prober::new(f.env.clone(), tx);
+    let _stuck = RepoHeld::take(&prober.repo, crate::core::layout::PaneId::FIRST).expect("free");
+    let cwd = f.root.join("home/project/src");
+    prober.start_repo(crate::core::layout::PaneId::FIRST, cwd.clone());
+    let Some(Answer::Repo(_, folder, found)) = rx.recv().await else {
+        panic!("expected a repo answer");
+    };
+    assert_eq!((folder, found), (cwd, None));
+}
+
+#[tokio::test]
+async fn looks_of_two_panes_both_answer_and_one_pane_is_never_looked_at_twice() {
+    use crate::core::layout::PaneId;
+    let f = git_fixture();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let prober = Prober::new(f.env.clone(), tx);
+    let cwd = f.root.join("home/project/src");
+    let (one, two) = (PaneId::FIRST, PaneId::for_test(2));
+    prober.start_repo(one, cwd.clone());
+    prober.start_repo(two, cwd.clone());
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let Some(Answer::Repo(pane, _, found)) = rx.recv().await else {
+            panic!("expected a repo answer");
+        };
+        got.push((pane, found));
+    }
+    got.sort();
+    assert_eq!(got, [(one, Some(true)), (two, Some(true))]);
+    // The same pane twice while its first look is on the disk: one is busy.
+    let _held = RepoHeld::take(&prober.repo, one).expect("free");
+    prober.start_repo(one, cwd);
+    let Some(Answer::Repo(_, _, found)) = rx.recv().await else {
+        panic!("expected a repo answer");
+    };
+    assert_eq!(found, None);
+}

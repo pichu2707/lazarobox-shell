@@ -51,6 +51,14 @@ A task worktree MUST be created on the first agent launch for the task, or by an
 - WHEN creation runs
 - THEN a notice says the repo has no commits yet and to make a first commit, and nothing is created
 
+#### Scenario: A repo with no commits is said before the worktree question [auto]
+- GIVEN a task with no worktree
+- WHEN a row of the picker is chosen, or `s` is pressed
+- THEN git is asked off the UI thread whether `HEAD` exists, the notice reads `tasks: checking the repo for a first commit` meanwhile, and the worktree question opens only when the answer says there is a commit or cannot tell (no repo, git missing or late)
+- AND with no commit the notice reads `tasks: the repo has no commits yet; make a first commit`, no question opens and nothing is created
+- AND only the answer of the last ask of that board counts: an older one, or one of another board, is dropped; an answer that finds the user in another question says `try again` and opens nothing
+- AND the check of the creation still runs, since the repo can change in between
+
 ### Requirement: Disk warning before creating (S2)
 Before creating a task worktree the board MUST show, in a confirmation, how many task worktrees already exist and their total size on disk (for example `3 task worktrees · 41.2 GB`), and MUST create only after the user confirms with an unmodified `y`. With none, it MUST say `0 task worktrees`. The size MUST include build folders (`target/`) and MUST be computed off the UI thread; while it is being computed the confirmation MUST say `calculating…` and MUST still be answerable. A size that cannot be read (permission, vanished folder) MUST be shown as unknown for that worktree, counted in the number, and never block the confirmation. The board only warns: it MUST NOT refuse creation for size, MUST NOT set a shared build directory and MUST NOT remove anything. Any other key cancels with a notice. A held `y` MUST act once.
 

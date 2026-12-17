@@ -82,7 +82,7 @@ impl App {
         if self.orchestrating(chat) {
             return;
         }
-        let number = self.pane_number(target).unwrap_or(0);
+        let number = self.pane_number(target);
         let pty = self.panes.get_mut(&target).and_then(PaneState::pty_mut);
         let Some(pty) = pty.filter(|pty| pty.proc_cwd.is_some()) else {
             return;

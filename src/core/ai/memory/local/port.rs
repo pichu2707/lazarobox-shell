@@ -19,7 +19,7 @@ use crate::core::{
 pub const MAX_NOTES: usize = 5000;
 
 /// The line for a folder outside any git repository.
-pub const NO_GIT_LINE: &str = "memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)";
+pub const NO_GIT_LINE: &str = "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)";
 
 /// Where a chat's memory is: the store root (the main checkout for a linked
 /// worktree) and the area of the chat folder.
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(
             loaded(false, 0, 0, 0).lines(),
             [
-                "memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)"
+                "memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)"
             ]
         );
     }

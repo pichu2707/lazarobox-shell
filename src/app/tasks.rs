@@ -93,6 +93,14 @@ enum View {
     Blocked(String),
 }
 
+/// A check for a first commit that a worktree question waits for.
+pub(super) struct Committing {
+    pub(super) token: u64,
+    pub(super) id: TaskId,
+    /// The launch the worktree is for, when it is for one.
+    pub(super) after: Option<(TaskId, Choice)>,
+}
+
 /// What the keys do now.
 enum Mode {
     Nav,
@@ -204,6 +212,9 @@ pub struct Board {
     tails: RefCell<TailCache>,
     /// The terminal agents the picker lists as found.
     detected: Vec<String>,
+    /// The check for a first commit that a worktree question waits for: its
+    /// token, the task, and the launch the worktree is for.
+    committing: Option<Committing>,
     /// The kits of the config, as the picker opened with them.
     kits: Vec<AgentKit>,
     /// The task a chat is being opened for once its worktree exists.
@@ -263,6 +274,7 @@ impl Board {
             recording: None,
             tails: RefCell::default(),
             detected: Vec::new(),
+            committing: None,
             kits: Vec::new(),
             after: None,
             relaunch: None,
@@ -326,6 +338,11 @@ impl Board {
                 self.held.push((id, f));
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detected(&self) -> &[String] {
+        &self.detected
     }
 
     /// The number of this board.
@@ -415,6 +432,16 @@ impl Board {
     /// column of the cursor in it when there is one. Never holds a title but
     /// the one being typed.
     pub fn prompt(&self, width: usize) -> Option<(String, Option<usize>)> {
+        self.prompt_with(width, &|_| false)
+    }
+
+    /// [`Self::prompt`], with `running` telling whether a task has an agent
+    /// whose program runs: asked when the line is drawn, so it is never old.
+    pub fn prompt_with(
+        &self,
+        width: usize,
+        running: &dyn Fn(TaskId) -> bool,
+    ) -> Option<(String, Option<usize>)> {
         let (label, field) = match &self.mode {
             Mode::Nav => return None,
             Mode::Input(aim, field, _) => (aim.label.clone(), field),
@@ -441,7 +468,21 @@ impl Board {
                     1 => " \u{b7} 1 task waits on it and stays blocked".to_owned(),
                     n => format!(" \u{b7} {n} tasks wait on it and stay blocked"),
                 };
-                let line = format!("delete #{}? y deletes, any other key cancels{waits}", id.0);
+                // A running agent is the news: it leads, with the key, and the
+                // rest is shortened so that a narrow row still shows them.
+                let line = if running(*id) {
+                    let stay = match waiting {
+                        0 => String::new(),
+                        1 => " \u{b7} 1 task stays blocked".to_owned(),
+                        n => format!(" \u{b7} {n} tasks stay blocked"),
+                    };
+                    format!(
+                        "#{}? agent keeps running \u{b7} y deletes{stay} \u{b7} other keys cancel",
+                        id.0
+                    )
+                } else {
+                    format!("delete #{}? y deletes, any other key cancels{waits}", id.0)
+                };
                 return Some((line, None));
             }
             Mode::Start(id) => {
@@ -1079,10 +1120,14 @@ impl App {
                 }
                 Vec::new()
             }
-            TaskGitReply::Agents { found } => {
-                if let Some(board) = self.tasks.as_mut() {
+            TaskGitReply::Agents { seq, found } => {
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.seq == *seq) {
                     board.detected.clone_from(found);
                 }
+                Vec::new()
+            }
+            TaskGitReply::Commits { seq, token, unborn } => {
+                self.on_commits((*seq, *token), *unborn);
                 Vec::new()
             }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
@@ -1314,6 +1359,12 @@ impl App {
             let id = task.map(|t| t.id);
             return id.map_or_else(Vec::new, |id| self.begin_clean(id));
         }
+        if let ('s', Some(t), None) = (key, task, refusal)
+            && !gone(t)
+        {
+            let id = t.id;
+            return self.ask_commits(id, None);
+        }
         let mode = match (key, task) {
             ('b', Some(t)) => board
                 .store()
@@ -1332,7 +1383,7 @@ impl App {
         };
         let mut effects = Vec::new();
         if matches!(mode, Mode::Pick(..)) {
-            effects.push(Effect::TaskGit(TaskGitCmd::Agents));
+            effects.push(Effect::TaskGit(TaskGitCmd::Agents { seq: board.seq }));
         }
         let kits = (key == 'a').then(|| self.ai.agent_kits().to_vec());
         match (refusal, self.tasks.as_mut()) {

@@ -252,6 +252,14 @@ pub enum AppEvent {
         dialog: bool,
         repo: GhRepo,
     },
+    /// The answer to `Effect::CheckRepo`: whether `cwd`, the folder the chat
+    /// had when it asked, is now part of a repository.
+    RepoChecked {
+        pane: PaneId,
+        cwd: PathBuf,
+        /// `None`: the look could not tell.
+        found: Option<bool>,
+    },
     /// The answer to `Effect::ProbeFolders`: every candidate, judged.
     FoldersProbed {
         pane: PaneId,
@@ -715,6 +723,15 @@ pub enum Effect {
         pane: PaneId,
         folder: PathBuf,
         dialog: bool,
+    },
+    /// Look, off the UI thread, whether `cwd`, the folder of chat `pane`,
+    /// is part of a repository now. Read only; answered with one
+    /// `AppEvent::RepoChecked`, `found: None` when it fails or is too slow.
+    /// One is also made when a prompt is prepared, to learn whether the folder
+    /// has a repository.
+    CheckRepo {
+        pane: PaneId,
+        cwd: PathBuf,
     },
     /// Judge the folder picker candidates of chat `pane`; with `git`, the pane
     /// folders move up to their git roots. Answered with one
@@ -2484,6 +2501,12 @@ impl App {
                         policy: None,
                     }),
                 })),
+                // A repo with a commit: the worktree question opens.
+                Effect::TaskGit(TaskGitCmd::Commits { seq, token, .. }) => {
+                    let unborn = false;
+                    let reply = TaskGitReply::Commits { seq, token, unborn };
+                    settled.extend(self.update(AppEvent::TaskGit(reply)));
+                }
                 effect => settled.push(effect),
             }
         }
@@ -2594,6 +2617,7 @@ impl App {
             AppEvent::Chat(id, turn, event) => self.on_chat(id, turn, event),
             AppEvent::Memory(reply) => self.on_memory_reply(&reply),
             AppEvent::LocalMemory(reply) => self.on_local_reply(&reply),
+            AppEvent::RepoChecked { pane, cwd, found } => self.on_repo_checked(pane, &cwd, found),
             AppEvent::TaskGit(reply) => self.on_task_git(&reply),
             AppEvent::Store(reply) => {
                 let mut effects = self.on_history_reply(&reply);
@@ -4044,7 +4068,6 @@ impl App {
         let Some(&(_, old)) = tiling.panes.iter().find(|(pane, _)| *pane == id) else {
             return Vec::new();
         };
-        let number = self.tabs[t].tree.leaves().iter().position(|p| *p == id);
         let removal = self.tabs[t].tree.remove(id);
         // A pane the tree did not hold is not closing: nothing is cancelled.
         if !matches!(removal, Removal::NotFound) {
@@ -4059,9 +4082,7 @@ impl App {
                 ends.extend(self.close_run_effects(&[id]));
                 ends.extend(self.deny_closing_runs(&[id]));
                 // The output the pane's last command left is not sent.
-                if let Some(index) = number {
-                    self.drop_held_of_pane(t, index + 1);
-                }
+                self.drop_held_of_pane(self.pane_number(id));
                 self.panes.remove(&id);
                 self.drop_pane_stores(id);
                 ends.extend(self.keep_pane_closed(id));
