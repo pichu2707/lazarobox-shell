@@ -34,7 +34,7 @@ use crate::core::{
 use crate::app::loadout::R_LOADOUT;
 use crate::core::tasks::{TaskId, launch::Choice};
 
-fn caps(value: Value) -> LoadoutRef {
+pub(super) fn caps(value: Value) -> LoadoutRef {
     match decode(&value) {
         Saved::Ref(r) => r,
         other => panic!("{other:?}"),
@@ -253,14 +253,14 @@ fn opens_a_chat(effects: &[Effect]) -> bool {
         .any(|e| matches!(e, Effect::ProbeFolder { .. }))
 }
 
-fn task_store(title: &str, loadout: Option<Saved>) -> Store {
+pub(super) fn task_store(title: &str, loadout: Option<Saved>) -> Store {
     let mut st = store(&[title, "other"]);
     st.tasks[0].worktree = Some(TREE.to_owned());
     st.tasks[0].loadout = loadout;
     st
 }
 
-fn board(st: Store) -> App {
+pub(super) fn board(st: Store) -> App {
     found(launchable_with(st), &["claude"])
 }
 
@@ -2895,6 +2895,7 @@ mod context {
                 root: TREE.to_owned(),
                 token,
                 paths: vec!["docs/a.md".to_owned(), "b.md".to_owned()],
+                title: None,
                 note: Some("mind the cap".to_owned()),
             }]
         );
@@ -2917,13 +2918,9 @@ mod context {
     }
 
     #[test]
-    fn a_loadout_without_context_or_none_asks_for_nothing() {
+    fn a_loadout_without_context_or_note_asks_for_nothing() {
         let (_, _, effects) = launched_with(json!({"families": ["read"]}), "n");
         assert_eq!(commands(&effects), vec![]);
-        let mut a = board(task_store("a", None));
-        choose_chat(&mut a);
-        let pane = a.focused();
-        assert_eq!(commands(&probed(&mut a, pane, Verdict::Concrete)), vec![]);
     }
 
     #[test]
@@ -3161,7 +3158,7 @@ mod context {
             path: "a.md".to_owned(),
             text: "x\u{feff}y\u{200b}z\rw".to_owned(),
         };
-        let block = render_context(TaskId(1), None, &[file]).text;
+        let block = render_context(TaskId(1), None, None, &[file]).text;
         answer_with(&mut a, pane, Some(&block), two_files());
         assert_eq!(chat(&a, pane).composer().text(), block);
         assert_eq!(chat(&a, pane).context(), Some(&two_files()));
@@ -3201,7 +3198,7 @@ mod context {
             path: "a.md".to_owned(),
             text: "\t".repeat(4096),
         };
-        let block = render_context(TaskId(1), None, &[file]).text;
+        let block = render_context(TaskId(1), None, None, &[file]).text;
         answer_with(&mut a, pane, Some(&block), two_files());
         assert_eq!(
             chat(&a, pane).composer().text().chars().count(),
@@ -3239,7 +3236,7 @@ mod context {
             path: "docs/a.md".to_owned(),
             text: body.to_owned(),
         };
-        render_context(TaskId(1), Some("a note"), &[file]).text
+        render_context(TaskId(1), None, Some("a note"), &[file]).text
     }
 
     // The task file holds the path only: neither the launch, nor the answer
@@ -3275,7 +3272,7 @@ mod context {
         a.update(super::super::chat_live::prompt_ready("system", &[]));
         a.task_links.insert(TaskId(1), vec![Link::Chat(id2())]);
         a.context_asked
-            .insert(id2(), (TaskId(1), 9, "/w/t".to_owned()));
+            .insert(id2(), (TaskId(1), 9, "/w/t".to_owned(), false));
         a
     }
 

@@ -87,10 +87,11 @@ pub fn give(
     env: &ToolEnv,
     id: TaskId,
     paths: &[String],
+    title: Option<&str>,
     note: Option<&str>,
 ) -> (Option<String>, ContextReport) {
     let (files, report) = read(env, paths);
-    block(id, note, files, report)
+    block(id, title, note, files, report)
 }
 
 /// The block of `files` and the note, and the report with the files that did
@@ -98,15 +99,17 @@ pub fn give(
 /// give: no file was read and no note was asked for.
 pub fn block(
     id: TaskId,
+    title: Option<&str>,
     note: Option<&str>,
     files: Vec<ContextFile>,
     mut report: ContextReport,
 ) -> (Option<String>, ContextReport) {
-    let note = note.map(|n| redact(n).text);
-    if files.is_empty() && note.as_deref().is_none_or(str::is_empty) {
+    let (title, note) = (title.map(|t| redact(t).text), note.map(|n| redact(n).text));
+    let empty = |t: &Option<String>| t.as_deref().is_none_or(str::is_empty);
+    if files.is_empty() && empty(&title) && empty(&note) {
         return (None, report);
     }
-    let made = render_context(id, note.as_deref(), &files);
+    let made = render_context(id, title.as_deref(), note.as_deref(), &files);
     let kept = files.len() - made.left_out;
     let cut = |f: &&ContextFile| f.text.contains(READ_MARKER) || f.text.contains(NO_CUT_MARKER);
     report.cut = files[..kept].iter().filter(cut).count();
@@ -275,7 +278,7 @@ mod tests {
             fs::write(r.wt.join(name), "z".repeat(3000)).unwrap();
         }
         let (files, report) = read(&r.env, &paths(&["a", "b", "c", "d"]));
-        let (text, report) = block(TaskId(5), None, files, report);
+        let (text, report) = block(TaskId(5), None, None, files, report);
         let text = text.unwrap();
         assert!(text.chars().count() <= BLOCK_CHARS);
         assert_eq!(report.given, 2);
@@ -287,7 +290,7 @@ mod tests {
         let r = rig();
         fs::write(r.wt.join("secret-token.md"), "secret-token body").unwrap();
         let (files, report) = read(&r.env, &paths(&["secret-token.md", "secret-token-gone.md"]));
-        let (_, report) = block(TaskId(5), Some("secret-token"), files, report);
+        let (_, report) = block(TaskId(5), None, Some("secret-token"), files, report);
         let said = format!("{} {report:?}", report.summary());
         assert!(!said.contains("secret-token"), "{said}");
     }
@@ -301,12 +304,33 @@ mod tests {
         }
         fs::write(r.wt.join("c"), "word ".repeat(5000)).unwrap();
         let (files, report) = read(&r.env, &paths(&["a", "b", "c"]));
-        let (_, report) = block(TaskId(5), None, files, report);
+        let (_, report) = block(TaskId(5), None, None, files, report);
         assert_eq!((report.given, report.cut), (2, 0));
         assert_eq!(left(&report), vec![(3, Left::Room)]);
         // The same file alone is in the block, cut.
         let (files, report) = read(&r.env, &paths(&["c"]));
-        let (_, report) = block(TaskId(5), None, files, report);
+        let (_, report) = block(TaskId(5), None, None, files, report);
         assert_eq!((report.given, report.cut), (1, 1));
+    }
+
+    // A task with a title and nothing else still gives a block, masked.
+    #[test]
+    fn a_title_alone_gives_a_block_with_the_secret_masked() {
+        let token = "sk-AAAAAAAAAAAAAAAAAAAAZZZZZZZZZZZZZZZZZZZZ";
+        let title = format!("Rotate {token}");
+        let (text, report) = block(
+            TaskId(5),
+            Some(&title),
+            None,
+            Vec::new(),
+            ContextReport::default(),
+        );
+        let text = text.expect("a block for the title");
+        assert!(text.contains("title: Rotate "), "{text}");
+        assert!(!text.contains("AAAAAAAAAA"), "{text}");
+        assert_eq!(report, ContextReport::default());
+        // No title, no note and no file: nothing to give.
+        let none = block(TaskId(5), None, None, Vec::new(), ContextReport::default());
+        assert_eq!(none.0, None);
     }
 }
