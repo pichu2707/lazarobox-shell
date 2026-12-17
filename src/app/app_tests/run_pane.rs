@@ -288,6 +288,25 @@ fn the_label_names_the_pane_number_and_a_tilde_cwd() {
     assert_eq!(label(&a, id2()), "type in pane 1 (~/dev)");
 }
 
+// #1085, 9: the number in the label is the app-wide one that `list_panes`
+// shows, not the position in the tab.
+#[test]
+fn the_label_uses_the_app_wide_number_and_not_the_position_in_the_tab() {
+    let mut a = launched(80, 25).with_ai(ollama());
+    a.new_tab();
+    press(&mut a, "c");
+    let chat_pane = a.focused();
+    answer(&mut a, chat_pane, BLOCK);
+    press(&mut a, "e");
+    let shell = chat(&a, chat_pane).run_target().unwrap();
+    let text = label(&a, chat_pane);
+    // The shell of the second tab is the first pane of its tab, and pane 2
+    // of the app.
+    assert_eq!(a.tab().tree.leaves()[0], shell);
+    assert_eq!(shell.number(), 2);
+    assert!(text.starts_with("type in pane 2"), "{text:?}");
+}
+
 #[test]
 fn the_label_has_no_control_characters() {
     let mut a = launched(80, 25)

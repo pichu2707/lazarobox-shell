@@ -4044,7 +4044,6 @@ impl App {
         let Some(&(_, old)) = tiling.panes.iter().find(|(pane, _)| *pane == id) else {
             return Vec::new();
         };
-        let number = self.tabs[t].tree.leaves().iter().position(|p| *p == id);
         let removal = self.tabs[t].tree.remove(id);
         // A pane the tree did not hold is not closing: nothing is cancelled.
         if !matches!(removal, Removal::NotFound) {
@@ -4059,9 +4058,7 @@ impl App {
                 ends.extend(self.close_run_effects(&[id]));
                 ends.extend(self.deny_closing_runs(&[id]));
                 // The output the pane's last command left is not sent.
-                if let Some(index) = number {
-                    self.drop_held_of_pane(t, index + 1);
-                }
+                self.drop_held_of_pane(self.pane_number(id));
                 self.panes.remove(&id);
                 self.drop_pane_stores(id);
                 ends.extend(self.keep_pane_closed(id));

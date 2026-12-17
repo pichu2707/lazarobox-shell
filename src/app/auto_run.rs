@@ -409,7 +409,7 @@ impl App {
             call: slot.call,
             cwd: cwd.clone(),
         };
-        let (number, written) = (self.pane_number(target).unwrap_or(0), (self.clock)());
+        let (number, written) = (self.pane_number(target), (self.clock)());
         if let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) {
             // A hidden cursor gives no line to move past: the first probe that
             // sees one anchors the run (see `Settle::unanchored`).
@@ -554,12 +554,7 @@ impl App {
             End::FullScreen | End::UserTyped | End::PaneGone => None,
         };
         let report = RunReport {
-            // A command the user ran keeps the label it was typed under.
-            number: if resume {
-                run.number
-            } else {
-                number.unwrap_or(run.number)
-            },
+            number,
             end,
             cwd: cwd_result(real_cwd, osc7),
             cd_target: run.cd_target,
@@ -660,13 +655,13 @@ impl App {
         effects
     }
 
-    /// The pane numbered `number` of tab `tab` has closed: the final output
-    /// of a command it ran, held until its chat is free, is dropped, with a
-    /// line. A chat that closed with it is gone and says nothing.
-    pub(super) fn drop_held_of_pane(&mut self, tab: usize, number: usize) {
-        let leaves = self.tabs[tab].tree.leaves();
+    /// The pane numbered `number` has closed: the final output of a command
+    /// it ran, held until its chat is free, is dropped, with a line. The
+    /// number is app-wide and never reused, so it names that pane alone. A
+    /// chat that closed with it is gone and says nothing.
+    pub(super) fn drop_held_of_pane(&mut self, number: usize) {
         let dropped: Vec<_> = (self.held_resumes)
-            .extract_if(.., |h| h.1 == number && leaves.contains(&h.0))
+            .extract_if(.., |h| h.1 == number)
             .collect();
         for (chat, number, ..) in dropped {
             self.say_in_chat(chat, format!("pane {number}: {NOT_SENT}"));

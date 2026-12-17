@@ -371,7 +371,7 @@ fn a_queued_line_for_a_tile_in_another_tab_never_says_pane_0() {
     let (a, _) = live();
     let mut a = on_chat(a);
     a.new_tab();
-    assert_eq!(a.pane_number(chat_id()), None, "the chat is in tab 1");
+    assert!(!a.tab().tree.leaves().contains(&chat_id()), "the chat is in tab 1");
     // The board is still on the chat's tile: send from it.
     let effects = send_line(&mut a, "next");
     let _ = effects;

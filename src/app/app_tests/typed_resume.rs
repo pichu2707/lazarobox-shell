@@ -564,7 +564,7 @@ fn two_followed_commands_reach_the_model_in_one_combined_note() {
     let sent = a.update(AppEvent::Run(
         id2(),
         RunEvent::Resume {
-            number: 2,
+            number: second.number() as usize,
             text: "OUT-TWO".to_owned(),
         },
     ));
@@ -718,7 +718,7 @@ fn both_commands_settling_before_the_first_report_returns_send_one_note() {
         resume_event(&mut a, 1, "OUT-ONE").is_empty(),
         "pane 2's report is due"
     );
-    let sent = resume_event(&mut a, 2, "OUT-TWO");
+    let sent = resume_event(&mut a, second.number() as usize, "OUT-TWO");
     assert!(matches!(sent[..], [Effect::ChatSend { .. }]), "{sent:?}");
     let note = chat_of(&a).messages().last().unwrap().text.clone();
     assert!(
@@ -769,11 +769,11 @@ fn stopping_the_wait_from_another_tab_names_the_pane() {
 #[test]
 fn a_lower_pane_closing_does_not_renumber_the_wait() {
     let (mut a, second) = two_followed();
-    let before = a.pane_number(second).unwrap();
+    let before = a.pane_number(second);
     assert!(before > 1, "the shell comes before it");
     // The pane before it closes: its position changes, its label must not.
     a.tab_mut().tree.remove(SHELL);
-    assert_ne!(a.pane_number(second), Some(before));
+    assert_eq!(a.pane_number(second), before);
     a.stop_following(id2(), false);
     assert!(says(
         &a,
@@ -1159,7 +1159,7 @@ fn closing_the_pane_drops_the_output_it_holds() {
     );
     assert!(a.held_resumes.is_empty(), "{:?}", a.held_resumes);
     assert!(says(&a, &format!("pane 1: {NOT_SENT}")));
-    assert!(a.pane_number(second).is_some());
+    assert_eq!(a.pane_number(second), second.number() as usize);
 }
 
 // Follow-up of #857, 2: an unknown foreground is not the shell.

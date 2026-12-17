@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A pane has one number, the one the model reads in `list_panes` (#1085).** The run confirm (`run in pane N (cwd)`), its notices, the typed-run and auto-run lines and the results the model reads used the pane's position in its tab, so the same pane could be pane 4 for `list_panes` and pane 2 for a run. They now use the app-wide number, which is stable and never reused. The working folder stays in the texts that show it.
+
 ## [1.62.3] - 2026-12-17
 
 ### Fixed
