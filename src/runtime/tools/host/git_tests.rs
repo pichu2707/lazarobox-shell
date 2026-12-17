@@ -2461,3 +2461,119 @@ async fn an_approved_add_and_commit_wait_for_the_git_write_lock() {
     assert!(!add_call.await.unwrap().is_error);
     commit_call.await.unwrap();
 }
+
+/// Approves an add of `paths` and says whether it went through.
+async fn approved_add(w: &World, paths: &[&str]) -> ToolOutcomeText {
+    let yes = Asks::new(Decision::Sent);
+    let out = turn(w, Locality::Local, yes, write_set())
+        .call(add(paths))
+        .await;
+    ToolOutcomeText {
+        error: out.is_error,
+        text: out.text,
+    }
+}
+
+struct ToolOutcomeText {
+    error: bool,
+    text: String,
+}
+
+fn put(w: &World, rel: &str, text: &str) {
+    let path = w.proj.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+// A new file in a folder used to fail: git's pathspec lost it as soon as an
+// exclude did not cover its folder (#1085 follow-up).
+#[tokio::test]
+async fn adding_a_new_file_in_a_folder_stages_it() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "mysite/models.py", "m\n");
+    put(&w, "mysite/app/deep/views.py", "v\n");
+    put(&w, "top.py", "t\n");
+    for path in ["mysite/models.py", "mysite/app/deep/views.py", "top.py"] {
+        let out = approved_add(&w, &[path]).await;
+        assert!(!out.error, "{path}: {}", out.text);
+    }
+    assert_eq!(
+        indexed(&w.proj),
+        "mysite/app/deep/views.py\nmysite/models.py\ntop.py\n"
+    );
+}
+
+#[tokio::test]
+async fn adding_a_folder_or_dot_stages_new_files_and_keeps_secrets_out() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "mysite/models.py", "m\n");
+    put(&w, "mysite/.env", "TOKEN=x\n");
+    put(&w, "mysite/deep/.env.local", "TOKEN=y\n");
+    let out = approved_add(&w, &["mysite"]).await;
+    assert!(!out.error, "{}", out.text);
+    assert_eq!(indexed(&w.proj), "mysite/models.py\n");
+    put(&w, "other/x.py", "x\n");
+    let out = approved_add(&w, &["."]).await;
+    assert!(!out.error, "{}", out.text);
+    assert_eq!(indexed(&w.proj), "mysite/models.py\nother/x.py\n");
+}
+
+#[tokio::test]
+async fn adding_a_modified_or_deleted_file_stages_the_change() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "sub/k.txt", "k\n");
+    sh(&w.proj, &["add", "."]);
+    sh(&w.proj, &["commit", "-q", "-m", "second"]);
+    put(&w, "a.txt", "changed\n");
+    std::fs::remove_file(w.proj.join("sub/k.txt")).unwrap();
+    let out = approved_add(&w, &["a.txt", "sub/k.txt"]).await;
+    assert!(!out.error, "{}", out.text);
+    assert_eq!(indexed(&w.proj), "a.txt\nsub/k.txt\n");
+}
+
+#[tokio::test]
+async fn adding_odd_names_stages_exactly_those_files() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "d/with space.txt", "1\n");
+    put(&w, "d/ñandú.txt", "2\n");
+    put(&w, "d/-dash.txt", "3\n");
+    put(&w, "d/star*.txt", "4\n");
+    put(&w, "d/other.txt", "5\n");
+    let out = approved_add(
+        &w,
+        &[
+            "d/with space.txt",
+            "d/ñandú.txt",
+            "d/-dash.txt",
+            "d/star*.txt",
+        ],
+    )
+    .await;
+    assert!(!out.error, "{}", out.text);
+    // Git quotes the non-ASCII name in its own listing.
+    assert_eq!(
+        indexed(&w.proj),
+        "d/-dash.txt\nd/star*.txt\nd/with space.txt\n\"d/\\303\\261and\\303\\272.txt\"\n"
+    );
+}
+
+#[tokio::test]
+async fn an_add_of_an_ignored_or_secret_only_path_says_why_and_stages_nothing() {
+    let Some(w) = repo_world() else { return };
+    put(&w, ".gitignore", "skip.txt\n");
+    put(&w, "skip.txt", "s\n");
+    put(&w, "sub/.env", "TOKEN=x\n");
+    let ignored = approved_add(&w, &["skip.txt"]).await;
+    assert!(
+        ignored.error && ignored.text.contains("ignored"),
+        "{}",
+        ignored.text
+    );
+    let secret_dir = approved_add(&w, &["sub"]).await;
+    assert!(
+        secret_dir.error && secret_dir.text.contains("no file matches"),
+        "{}",
+        secret_dir.text
+    );
+    assert_eq!(indexed(&w.proj), "");
+}

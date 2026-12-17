@@ -411,14 +411,71 @@ pub fn log_argv(
     Ok(argv)
 }
 
-/// `git add` of literal paths.
-pub fn add_argv(dir: &GitDir, paths: &[&str]) -> Result<Vec<String>, GitError> {
-    add_with(dir, paths, false)
+/// How many resolved paths one `git add` argv carries: keeps the argv far
+/// below the platform limit (macOS is the tightest) for a big folder.
+pub const ADD_CHUNK: usize = 200;
+
+/// The listing that decides what an add stages: the modified, deleted and new
+/// (not ignored) files under the paths, secrets excluded, NUL separated. Git's
+/// own `add` pathspec drops a new file in a folder as soon as an exclude does
+/// not cover that folder, so the add itself gets only the files this lists.
+pub fn add_list_argv(dir: &GitDir, paths: &[&str]) -> Result<Vec<String>, GitError> {
+    check_add(paths)?;
+    let mut argv = base(dir);
+    argv.extend(
+        [
+            "ls-files",
+            "-z",
+            "--modified",
+            "--deleted",
+            "--others",
+            "--exclude-standard",
+            "--",
+        ]
+        .map(str::to_owned),
+    );
+    argv.extend(paths.iter().map(|path| literal(path)));
+    argv.extend(excludes());
+    Ok(argv)
 }
 
-/// The same add as a dry run: it lists what would be staged and stages nothing.
-pub fn add_dry_argv(dir: &GitDir, paths: &[&str]) -> Result<Vec<String>, GitError> {
-    add_with(dir, paths, true)
+/// The files of an [`add_list_argv`] listing: sorted, without repeats (a
+/// deleted file is also modified) and without a secret name, as a second guard
+/// behind the excludes. `None` when a name is not valid UTF-8 (it could not
+/// be passed back to git).
+pub fn parse_add_list(raw: &str) -> Option<Vec<String>> {
+    if raw.contains('\u{FFFD}') {
+        return None;
+    }
+    let names: std::collections::BTreeSet<&str> = raw
+        .split('\0')
+        .filter(|name| !name.is_empty() && !secret_path(name))
+        .collect();
+    Some(names.into_iter().map(str::to_owned).collect())
+}
+
+/// The `git add` runs for resolved files, [`ADD_CHUNK`] literal paths each and
+/// no exclude (the list already left the secrets out).
+pub fn add_argvs(dir: &GitDir, files: &[String]) -> Vec<Vec<String>> {
+    files
+        .chunks(ADD_CHUNK)
+        .map(|chunk| {
+            let mut argv = base(dir);
+            argv.extend(["add", "--"].map(str::to_owned));
+            argv.extend(chunk.iter().map(|file| literal(file)));
+            argv
+        })
+        .collect()
+}
+
+/// A dry run of `add` over the plain paths, used only when the listing is
+/// empty: git then says why in its own words (an ignored path, a lock).
+pub fn add_why_argv(dir: &GitDir, paths: &[&str]) -> Result<Vec<String>, GitError> {
+    check_add(paths)?;
+    let mut argv = base(dir);
+    argv.extend(["add", "--dry-run", "--"].map(str::to_owned));
+    argv.extend(paths.iter().map(|path| literal(path)));
+    Ok(argv)
 }
 
 /// Whether the paths of an add are allowed: between 1 and
@@ -434,20 +491,6 @@ pub fn check_add(paths: &[&str]) -> Result<(), GitError> {
         }
         check(path)
     })
-}
-
-fn add_with(dir: &GitDir, paths: &[&str], dry: bool) -> Result<Vec<String>, GitError> {
-    check_add(paths)?;
-    let mut argv = base(dir);
-    argv.push("add".to_owned());
-    if dry {
-        argv.push("--dry-run".to_owned());
-    }
-    argv.push("--".to_owned());
-    argv.extend(paths.iter().map(|path| literal(path)));
-    // A folder or `.` would stage the secrets below it: exclude them too.
-    argv.extend(excludes());
-    Ok(argv)
 }
 
 /// The names the index would commit, NUL separated, with no secret exclude
@@ -759,14 +802,39 @@ mod tests {
         assert!(has(&head_tree_argv(&gd()), "HEAD^{tree}"));
     }
 
+    /// The one-chunk `add` argv of a single file.
+    fn add_one() -> Vec<String> {
+        add_argvs(&gd(), &["a.rs".to_owned()])[0].clone()
+    }
+
     #[test]
-    fn the_add_preview_is_the_add_with_a_dry_run() {
-        let real = add_argv(&gd(), &["src", "a.rs"]).unwrap();
-        let dry = add_dry_argv(&gd(), &["src", "a.rs"]).unwrap();
-        assert!(!has(&real, "--dry-run") && has(&dry, "--dry-run"));
-        let without: Vec<&String> = dry.iter().filter(|a| *a != "--dry-run").collect();
-        assert_eq!(without, real.iter().collect::<Vec<_>>());
-        assert_eq!(add_dry_argv(&gd(), &[".env"]), Err(GitError::Path));
+    fn the_add_why_is_a_dry_run_of_the_plain_paths() {
+        let why = add_why_argv(&gd(), &["src", "a.rs"]).unwrap();
+        let sep = why.iter().position(|a| a == "--").unwrap();
+        assert_eq!(why[sep - 2..sep], ["add", "--dry-run"]);
+        assert_eq!(why[sep + 1..], [":(literal)src", ":(literal)a.rs"]);
+        assert_eq!(add_why_argv(&gd(), &[".env"]), Err(GitError::Path));
+    }
+
+    #[test]
+    fn the_add_runs_are_chunked_literal_and_carry_no_exclude() {
+        let files: Vec<String> = (0..ADD_CHUNK + 1).map(|n| format!("d/-f{n}")).collect();
+        let runs = add_argvs(&gd(), &files);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            runs[1][runs[1].len() - 1],
+            format!(":(literal)d/-f{ADD_CHUNK}")
+        );
+        assert!(runs.iter().flatten().all(|a| !a.starts_with(":(exclude")));
+        assert!(add_argvs(&gd(), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_add_list_is_sorted_deduplicated_and_secret_free() {
+        let raw = "b.rs\0a.rs\0b.rs\0src/.env\0.ENV\0";
+        assert_eq!(parse_add_list(raw).unwrap(), ["a.rs", "b.rs"]);
+        assert_eq!(parse_add_list("").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_add_list("bad\u{FFFD}.rs\0"), None);
     }
 
     #[test]
@@ -775,7 +843,7 @@ mod tests {
             status_argv(&gd()),
             diff_argv(&gd(), false, None).unwrap(),
             log_argv(&gd(), None, None).unwrap(),
-            add_argv(&gd(), &["a.rs"]).unwrap(),
+            add_one(),
             commit_argv(&gd(), &who(), "msg").unwrap(),
             identity_set_argvs(&gd(), &who())[0].clone(),
             identity_set_argvs(&gd(), &who())[1].clone(),
@@ -865,10 +933,10 @@ mod tests {
     }
 
     #[test]
-    fn add_is_literal_and_refuses_secrets() {
-        let argv = add_argv(&gd(), &["a.rs", ":(top)x", "*.rs"]).unwrap();
+    fn the_add_list_is_literal_and_refuses_secrets() {
+        let argv = add_list_argv(&gd(), &["a.rs", ":(top)x", "*.rs"]).unwrap();
         let sep = argv.iter().position(|a| a == "--").unwrap();
-        assert_eq!(argv[sep - 1], "add");
+        assert_eq!(argv[sep - 1], "--exclude-standard");
         assert_eq!(
             argv[sep + 1..sep + 4],
             [":(literal)a.rs", ":(literal):(top)x", ":(literal)*.rs"]
@@ -884,14 +952,14 @@ mod tests {
             "a\0b",
         ] {
             assert_eq!(
-                add_argv(&gd(), &["ok", bad]),
+                add_list_argv(&gd(), &["ok", bad]),
                 Err(GitError::Path),
                 "{bad:?}"
             );
         }
-        assert_eq!(add_argv(&gd(), &[]), Err(GitError::PathCount));
+        assert_eq!(add_list_argv(&gd(), &[]), Err(GitError::PathCount));
         let many = vec!["a"; MAX_ADD_PATHS + 1];
-        assert_eq!(add_argv(&gd(), &many), Err(GitError::PathCount));
+        assert_eq!(add_list_argv(&gd(), &many), Err(GitError::PathCount));
     }
 
     #[test]
@@ -939,7 +1007,7 @@ mod tests {
             status_argv(&gd()),
             diff_argv(&gd(), true, None).unwrap(),
             log_argv(&gd(), None, None).unwrap(),
-            add_argv(&gd(), &["a"]).unwrap(),
+            add_one(),
             commit_argv(&gd(), &who(), "m").unwrap(),
             identity_set_argvs(&gd(), &who())[0].clone(),
             identity_get_argv(&gd()),
@@ -1070,8 +1138,8 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
     }
 
     #[test]
-    fn add_appends_the_secret_excludes_after_the_paths() {
-        let argv = add_argv(&gd(), &["."]).unwrap();
+    fn the_add_list_appends_the_secret_excludes_after_the_paths() {
+        let argv = add_list_argv(&gd(), &["."]).unwrap();
         let ex = excludes();
         assert_eq!(argv[argv.len() - ex.len()..], ex[..]);
         assert_eq!(argv[argv.len() - ex.len() - 1], ":(literal).");
@@ -1087,6 +1155,14 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
             .output()
             .ok()?;
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// What `git_add` does to `paths`: list, filter, then add the files.
+    fn stage(dir: &std::path::Path, paths: &[&str]) {
+        let raw = git(dir, &add_list_argv(&gd(), paths).unwrap()).unwrap();
+        for argv in add_argvs(&gd(), &parse_add_list(&raw).unwrap()) {
+            git(dir, &argv);
+        }
     }
 
     #[test]
@@ -1114,12 +1190,12 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "x").unwrap();
         }
-        git(dir.path(), &add_argv(&gd(), &["."]).unwrap());
+        stage(dir.path(), &["."]);
         let staged = git(dir.path(), &args(&["diff", "--cached", "--name-only"])).unwrap();
         let mut names: Vec<_> = staged.lines().collect();
         names.sort();
         assert_eq!(names, ["ok.txt", "src/keep.rs"]);
-        git(dir.path(), &add_argv(&gd(), &["src"]).unwrap());
+        stage(dir.path(), &["src"]);
         let staged = git(dir.path(), &args(&["diff", "--cached", "--name-only"])).unwrap();
         assert!(!staged.contains(".ENV"));
     }
@@ -1201,9 +1277,9 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
         }
         assert!(specs.contains(&":(exclude,glob,icase)**/.lbx-*.tmp".to_owned()));
         for bad in ["a/.ssh/id_rsa", ".SSH/x", "q/.Config/GH/hosts", ".aws"] {
-            assert_eq!(add_argv(&gd(), &[bad]), Err(GitError::Path), "{bad}");
+            assert_eq!(add_list_argv(&gd(), &[bad]), Err(GitError::Path), "{bad}");
         }
-        assert!(add_argv(&gd(), &[".config/other/x", "gh/x"]).is_ok());
+        assert!(add_list_argv(&gd(), &[".config/other/x", "gh/x"]).is_ok());
         // Connector token locations (openspec mcp-connectors C6, C8).
         for bad in [
             ".clasprc.json",
@@ -1212,9 +1288,9 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
             ".config/mcp-gsc/token.json",
             ".config/lazarobox/secrets.toml",
         ] {
-            assert_eq!(add_argv(&gd(), &[bad]), Err(GitError::Path), "{bad}");
+            assert_eq!(add_list_argv(&gd(), &[bad]), Err(GitError::Path), "{bad}");
         }
-        assert!(add_argv(&gd(), &[".clasp.json", ".config/mcp-gsc-x/a"]).is_ok());
+        assert!(add_list_argv(&gd(), &[".clasp.json", ".config/mcp-gsc-x/a"]).is_ok());
         // A secret root that is a file is excluded itself, not only its
         // contents.
         assert!(specs.contains(&":(exclude,glob,icase)**/.clasprc.json".to_owned()));
@@ -1231,7 +1307,7 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
             status_argv(&gd()),
             diff_argv(&gd(), false, None).unwrap(),
             log_argv(&gd(), None, None).unwrap(),
-            add_argv(&gd(), &["a"]).unwrap(),
+            add_one(),
             commit_argv(&gd(), &who(), "m").unwrap(),
         ];
         for argv in &all {
@@ -1348,7 +1424,7 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
             "a\tb",
             "a\u{200b}b",
         ] {
-            assert_eq!(add_argv(&gd(), &[bad]), Err(GitError::Path), "{bad:?}");
+            assert_eq!(add_list_argv(&gd(), &[bad]), Err(GitError::Path), "{bad:?}");
             assert_eq!(diff_argv(&gd(), false, Some(bad)), Err(GitError::Path));
             assert_eq!(log_argv(&gd(), None, Some(bad)), Err(GitError::Path));
         }
@@ -1359,7 +1435,7 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
         let linked = GitDir::new("/home/u/repo/.git/worktrees/w1", "/home/u/repo/.git/").unwrap();
         for argv in [
             status_argv(&linked),
-            add_argv(&linked, &["a"]).unwrap(),
+            add_argvs(&linked, &["a".to_owned()])[0].clone(),
             commit_argv(&linked, &who(), "m").unwrap(),
         ] {
             assert!(pair(&argv, "core.hooksPath=/home/u/repo/.git/hooks"));
@@ -1382,9 +1458,7 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "x").unwrap();
         }
-        let add = add_argv(&gd(), &["."]).unwrap();
-        assert!(has(&add, ":(literal)."));
-        git(dir.path(), &add);
+        stage(dir.path(), &["."]);
         let staged = git(dir.path(), &args(&["diff", "--cached", "--name-only"])).unwrap();
         let mut names: Vec<_> = staged.lines().collect();
         names.sort();

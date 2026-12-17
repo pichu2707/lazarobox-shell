@@ -879,7 +879,7 @@ fn a_git_commit_in_the_real_jail_cannot_write_outside_its_grants() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let opened = open(&ctx, &read).await.expect("preflight");
-        let add = pure::add_argv(&opened.dir, &["a.txt"]).unwrap();
+        let add = pure::add_argvs(&opened.dir, &["a.txt".to_owned()])[0].clone();
         let added = git_run(&ctx, &opened, add, false, &read).await.unwrap();
         assert_eq!(
             added.done.ended.exit,

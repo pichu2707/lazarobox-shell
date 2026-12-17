@@ -52,7 +52,10 @@ pub(super) const REPO_REFUSED: &str = "the repository location is not available"
 const TOO_LARGE: &str = "the output is too large to list";
 pub(super) const FAILED: &str = "git failed";
 const TOO_MANY_PATHS: &str = "too many or too long paths to show in the question; add fewer";
-const NO_MATCH: &str = "no file matches those paths";
+const NO_MATCH: &str = "no file matches those paths: check the names; a file that is ignored, already staged or a secret is not staged";
+const ADD_TOO_LARGE: &str = "too many files under those paths to list; add a narrower folder";
+const ADD_BAD_NAME: &str =
+    "a file name under those paths is not valid UTF-8; rename it or add other paths";
 const NOTHING_STAGED: &str = "nothing is staged";
 const SECRET_STAGED: &str =
     "the index holds a file that looks like a secret; the user must unstage it";
@@ -226,8 +229,32 @@ pub(super) async fn plan(
     }
 }
 
+/// The files an add of `paths` stages: modified, deleted and new files, the
+/// secrets and ignored files out. The ask counts them and the run stages
+/// exactly them, so the two cannot differ. Empty means nothing matches, and
+/// the error says why (git's own reason for an ignored path, a lock).
+async fn add_files(opened: &Opened, paths: &[String]) -> Result<Vec<String>, String> {
+    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let list = pure::add_list_argv(&opened.repo.dir, &refs).map_err(GitError::reason)?;
+    let ran = exec(opened, list, true).await?;
+    let files = match runtime::status_output(&ran.done) {
+        Output::Text(raw) => pure::parse_add_list(&raw).ok_or(ADD_BAD_NAME)?,
+        Output::Truncated => return Err(ADD_TOO_LARGE.to_owned()),
+        Output::Failed => return Err(failed_with(&ran.done.capture.text(), FAILED)),
+    };
+    if !files.is_empty() {
+        return Ok(files);
+    }
+    let why = pure::add_why_argv(&opened.repo.dir, &refs).map_err(GitError::reason)?;
+    let ran = exec(opened, why, true).await?;
+    Err(match runtime::status_output(&ran.done) {
+        Output::Failed => failed_with(&ran.done.capture.text(), NO_MATCH),
+        _ => NO_MATCH.to_owned(),
+    })
+}
+
 /// The ask of an add: the paths as the prompt shows them whole, and how many
-/// files a dry run says would be staged (the secret excludes apply).
+/// files would be staged (the secret excludes apply).
 async fn plan_add(
     host: &ToolHost,
     scope: &TurnScope,
@@ -235,18 +262,7 @@ async fn plan_add(
 ) -> Result<ApprovalAsk, String> {
     let shown = add_line(paths).ok_or(TOO_MANY_PATHS)?;
     let opened = open(host, scope).await?;
-    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let dry = pure::add_dry_argv(&opened.repo.dir, &refs).map_err(GitError::reason)?;
-    let ran = exec(&opened, dry, true).await?;
-    let files = match runtime::status_output(&ran.done) {
-        Output::Text(raw) => raw.lines().filter(|l| !l.is_empty()).count(),
-        Output::Truncated => return Err(TOO_LARGE.to_owned()),
-        // Git's own words say why: a path that matches nothing, or a lock.
-        Output::Failed => return Err(failed_with(&ran.done.capture.text(), NO_MATCH)),
-    };
-    if files == 0 {
-        return Err(NO_MATCH.to_owned());
-    }
+    let files = add_files(&opened, paths).await?.len();
     Ok(ApprovalAsk::GitAdd {
         paths: shown,
         files: Some(files),
@@ -348,7 +364,10 @@ pub(super) async fn run(
         return fail(&why);
     }
     let result = match call {
-        Call::GitAdd { paths } => add(host, scope, paths, &nonce).await,
+        Call::GitAdd { paths } => match add(host, scope, paths, &nonce).await {
+            Ok(done) => Ok(done),
+            Err(why) => Ok(fail(&why)),
+        },
         Call::GitCommit { message } => commit(host, scope, message, reviewed, &nonce).await,
         Call::GitIdentitySet { name, email } => identity(host, scope, name, email, &nonce).await,
         Call::GitCommitReauthor => reauthor(host, scope, reviewed, &nonce).await,
@@ -360,37 +379,35 @@ pub(super) async fn run(
     result.unwrap_or_else(fail)
 }
 
-/// The approved add: stages the paths, secrets excluded.
+/// The approved add: lists the files again and stages exactly those, in
+/// literal chunks, secrets out.
 async fn add(
     host: &ToolHost,
     scope: &TurnScope,
     paths: &[String],
     nonce: &str,
-) -> Result<(Outcome, ToolStatus, String), &'static str> {
+) -> Result<(Outcome, ToolStatus, String), String> {
     let opened = open(host, scope).await?;
-    let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    let argv = pure::add_argv(&opened.repo.dir, &refs).map_err(GitError::reason)?;
-    let ran = exec(&opened, argv, false).await?;
-    let ended = &ran.done.ended;
-    let ok = ended.exit == Some(0) && !ended.timed_out;
-    if ok {
-        let result = (ToolStatus::Ok, "git add");
-        return Ok(finish(
-            &opened,
-            ran.changes,
-            result,
-            "staged".to_owned(),
-            nonce,
-        ));
+    let files = add_files(&opened, paths).await?;
+    let mut changes = Vec::new();
+    for argv in pure::add_argvs(&opened.repo.dir, &files) {
+        let ran = exec(&opened, argv, false).await?;
+        let ended = &ran.done.ended;
+        let ok = ended.exit == Some(0) && !ended.timed_out;
+        changes.extend(ran.changes);
+        if !ok {
+            let (outcome, status, summary) = git_failed(&ran.done.capture.text(), nonce);
+            return Ok(finish(
+                &opened,
+                changes,
+                (status, &summary),
+                outcome.text,
+                nonce,
+            ));
+        }
     }
-    let (outcome, status, summary) = git_failed(&ran.done.capture.text(), nonce);
-    Ok(finish(
-        &opened,
-        ran.changes,
-        (status, &summary),
-        outcome.text,
-        nonce,
-    ))
+    let result = (ToolStatus::Ok, "git add");
+    Ok(finish(&opened, changes, result, "staged".to_owned(), nonce))
 }
 
 /// The approved identity write: both keys with `git config --local` in the

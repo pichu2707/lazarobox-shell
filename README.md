@@ -1243,7 +1243,7 @@ Two independent switches, both off by default: **Git** (`git = true`) offers the
 
 **Reading.** Secret names (`.env`, `.npmrc`...) are excluded by _pathspec_, so a tracked and modified `.env` does not appear in the diff or the log, and all output is redacted and delivered as untrusted data. They are rejected while a write batch is prepared or proposed, and a rejected path opens no notice.
 
-**`git_add`.** A notice line with the paths and the number of files. If the paths do not fit entirely on that line, or any contains `'`, it is rejected (there is no alternative review). It never adds secrets or anything inside `.git/`, not even with a folder or `.`.
+**`git_add`.** A notice line with the paths and the number of files. If the paths do not fit entirely on that line, or any contains `'`, it is rejected (there is no alternative review). It never adds secrets or anything inside `.git/`, not even with a folder or `.`. It stages the modified, deleted and new files under the paths (not ignored ones), the same number the question shows; a path that matches nothing says why.
 
 **`git_commit`.** It opens a full-pane review, the same on all engines, with:
 

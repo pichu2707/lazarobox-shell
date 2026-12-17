@@ -459,7 +459,7 @@ async fn a_commit_goes_through_with_the_repo_identity() {
     let Some(repo) = repo() else { return skipped() };
     std::fs::write(repo.root.join("a.txt"), "two\n").unwrap();
     let opened = open(&repo.ctx, &real).await.unwrap();
-    let add = pure::add_argv(&opened.dir, &["a.txt"]).unwrap();
+    let add = pure::add_argvs(&opened.dir, &["a.txt".to_owned()])[0].clone();
     assert_eq!(
         run(&repo.ctx, &opened, add, false, &real)
             .await
@@ -571,7 +571,7 @@ fn hook(dir: &Path, name: &str, body: &str) {
 }
 
 async fn add_and_commit(ctx: &Ctx, opened: &super::Repo) -> (Ran, Ran) {
-    let add = pure::add_argv(&opened.dir, &["a.txt"]).unwrap();
+    let add = pure::add_argvs(&opened.dir, &["a.txt".to_owned()])[0].clone();
     let added = run(ctx, opened, add, false, &real).await.unwrap();
     let who = opened.identity.clone().unwrap();
     let commit = pure::commit_argv(&opened.dir, &who, "second").unwrap();

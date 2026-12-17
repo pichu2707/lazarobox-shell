@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`git_add` stages a new file in a subfolder.** Adding `mysite/models.py` (an untracked file inside a folder) always failed with `no file matches those paths`, because git drops such a file from an `add` as soon as one of the secret excludes does not cover its folder. Folders, `.`, top-level files and tracked files were not affected. The add now lists the modified, deleted and new files under the paths with `git ls-files` (secrets and ignored files out), counts them in the question, and stages exactly those as literal paths, so a name with spaces, accents or a leading dash is safe and `.env` files stay out. A path that matches nothing says why: git's own reason for an ignored path, or `no file matches those paths: check the names; a file that is ignored, already staged or a secret is not staged`.
+
 ## [1.62.4] - 2026-12-17
 
 ### Fixed
