@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.62.3] - 2026-12-17
+
 ### Fixed
 
 - **The agents of a task are never taken for those of another repository (#1085).** Task numbers are only unique within one repository, and with two repositories in one session the agents of #1 of the first counted as agents of #1 of the second: launching it asked to share a worktree and opened beside the wrong agent, `Enter` and `x` reached it, the cleanup said an agent was still there, and a save in one repository forgot the agents of the other. Agents are now kept by repository and number; on the board of another repository an agent keeps its tile, under no task, and `b`, `h` and `v` on it say `tasks: that agent's task is in another repository` (`v` on the tile of an agent with no task now says so too, instead of nothing). Opening the board from another folder or worktree of the same repository still shows its agents.
@@ -3589,7 +3591,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.2...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.3...HEAD
+[1.62.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.2...v1.62.3
 [1.62.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.1...v1.62.2
 [1.62.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.0...v1.62.1
 [1.62.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.1...v1.62.0
