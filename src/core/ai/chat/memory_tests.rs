@@ -355,11 +355,9 @@ fn only_a_look_that_found_no_repository_arms_the_check() {
     let mut unknown = chat();
     unknown.set_folder("/w/a".into());
     assert_eq!(unknown.begin_repo_check(), None);
-    // A look that could not tell, or a repository, arms nothing.
-    for found in [None, Some(true)] {
-        unknown.repo_answer(Path::new("/w/a"), found);
-        assert_eq!(unknown.begin_repo_check(), None);
-    }
+    // A repository arms nothing.
+    unknown.repo_answer(Path::new("/w/a"), Some(true));
+    assert_eq!(unknown.begin_repo_check(), None);
 }
 
 #[test]
@@ -395,4 +393,23 @@ fn the_wait_for_new_notes_ends_with_the_notes_or_after_the_wait() {
     assert!(!state.expire_waits(t0).notes);
     assert!(state.expire_waits(t0 + MEMORY_WAIT).notes);
     assert!(!state.repo_gate());
+}
+
+#[test]
+fn a_look_that_cannot_tell_keeps_a_known_absence() {
+    let mut state = without_repo();
+    state.repo_answer(Path::new("/w/a"), None);
+    assert!(state.begin_repo_check().is_some());
+}
+
+#[test]
+fn a_chat_whose_first_look_could_not_tell_looks_at_its_next_send() {
+    let mut state = chat();
+    state.set_folder("/w/a".into());
+    state.repo_answer(Path::new("/w/a"), None);
+    assert!(state.begin_repo_check().is_some());
+    assert_eq!(
+        state.repo_answer(Path::new("/w/a"), Some(true)),
+        RepoAnswer::Found
+    );
 }

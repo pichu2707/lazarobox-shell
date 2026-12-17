@@ -233,18 +233,21 @@ pub struct ChatMemory {
     local_pending: Option<(String, bool)>,
     /// Lines about a save in flight, shown when its answer arrives.
     local_lines: Vec<String>,
-    /// Whether the folder is known to be outside any repository (#1085): from
-    /// the look made when the prompt was prepared, never from the memory.
+    /// What the looks at the folder said about a repository (#1085), never
+    /// the memory.
     repo: RepoWatch,
 }
 
 /// What a chat knows about a repository in its folder.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 enum RepoWatch {
-    /// Nothing to look for: a repository was found, or the load has not said.
+    /// Nothing to look for: a repository was found, or no look answered yet.
     #[default]
     Unknown,
-    /// The load of the notes found no repository.
+    /// The look made when the prompt was prepared could not tell: the next
+    /// send looks again, as for `Absent`.
+    Maybe,
+    /// A look found no repository in the folder.
     Absent,
     /// A send waits for the look at this folder.
     Checking(PathBuf),
@@ -322,7 +325,7 @@ impl ChatState {
     /// one exists now: the folder to look at, and the send waits for it.
     pub fn begin_repo_check(&mut self) -> Option<PathBuf> {
         let cwd = self.origin_cwd()?.to_path_buf();
-        (self.memory.repo == RepoWatch::Absent).then(|| {
+        matches!(self.memory.repo, RepoWatch::Absent | RepoWatch::Maybe).then(|| {
             self.memory.repo = RepoWatch::Checking(cwd.clone());
             cwd
         })
@@ -354,11 +357,12 @@ impl ChatState {
                     _ => RepoAnswer::NotFound,
                 }
             }
-            RepoWatch::Unknown | RepoWatch::Absent => {
-                self.memory.repo = if found == Some(false) {
-                    RepoWatch::Absent
-                } else {
-                    RepoWatch::Unknown
+            RepoWatch::Unknown | RepoWatch::Maybe | RepoWatch::Absent => {
+                // A look that could not tell changes nothing a chat knew.
+                self.memory.repo = match (found, &self.memory.repo) {
+                    (Some(false), _) | (None, RepoWatch::Absent) => RepoWatch::Absent,
+                    (Some(true), _) => RepoWatch::Unknown,
+                    (None, _) => RepoWatch::Maybe,
                 };
                 RepoAnswer::Ignored
             }
