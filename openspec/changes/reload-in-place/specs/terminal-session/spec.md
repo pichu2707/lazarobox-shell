@@ -7,7 +7,7 @@ This delta targets `openspec/specs/terminal-session/spec.md`. It adds two requir
 ## ADDED Requirements
 
 ### Requirement: Adopted panes behave as spawned panes [S4]
-A pane adopted after a reload MUST behave as a pane spawned in this process: its output is delivered ordered and by `PaneId`, it is resized, written to, probed for its folder, its foreground program and whether a program is reading a password, and closed with the same SIGHUP, grace and SIGKILL teardown, inside the same 3-second quit bound. Its exit MUST be reported once, with the exit status for a pane that reports one. New panes opened after the reload are spawned as before.
+A pane adopted after a reload MUST behave as a pane spawned in this process: its output is delivered ordered and by `PaneId`, it is resized, written to, probed for its folder, its foreground program and whether a program is reading a password, and closed with the same SIGHUP, grace and SIGKILL teardown, inside the same 3-second quit bound. Its exit MUST be reported once, with the exit status for a pane that reports one, and the signal when one killed it. New panes opened after the reload are spawned as before.
 
 #### Scenario: Resize reaches the adopted child [auto, unix PTY, real exec]
 - GIVEN an adopted shell pane

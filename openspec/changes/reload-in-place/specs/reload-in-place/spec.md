@@ -132,7 +132,7 @@ In both scopes the reload MUST be refused, with nothing changed, while any chat 
 - THEN it is not refused for the run
 
 ### Requirement: Reload state file [S1]
-The reload state MUST be readable only through a descriptor that survives `exec`: on Linux an anonymous memory file with no name; elsewhere a file created with `O_EXCL|O_NOFOLLOW` and mode 0600 in lazarobox's 0700 private run folder and unlinked before `exec`. It MUST start with the magic `LAZAROBOX-RELOAD-STATE`, a format version and the writer's version, and hold the process id, the creation time, the host terminal's size, the start folder, the tabs (layout tree, weights, focus, zoom, last shell), the next pane id, and each pane: kind (`shell`, `job`, `ended`, `agent`, `chat`), size, folder, and for scope 2 the master descriptor number, child pid and start time and a screen snapshot; for a chat its conversation id, folder, draft, ORCH flag, task, loadout and an approval mode stricter than the config's; for an agent its program, repository, worktree and task; for an ended pane what ran (an update with its version and result, or an agent with its task and its exit status when known), whether its mark is already shown, and in scope 1 the text of its last screen; and the pane sessions the quit prompt names. That text MUST be plain, with no control characters, at most 64 KiB per pane, and scope 1 MUST hold no screen text of any other pane. It MUST NOT hold the environment, tokens, secrets, chat messages, approvals or anything the user granted to a chat. The new process MUST refuse a reload state with another magic, a format version it does not list, another process id, ids or a layout that do not match, an agent program it does not know, a loadout it cannot read, a scope it does not implement, older than 30 seconds, larger than 64 MiB, not owned by its user or with group or other permission bits; it MUST NOT write it, and it MUST keep the descriptor open until adoption has fully succeeded, closing it then. The writer MUST set the mode to 0600 with `fchmod` before sealing, because `memfd_create` creates the file with mode 0777.
+The reload state MUST be readable only through a descriptor that survives `exec`: on Linux an anonymous memory file with no name; elsewhere a file created with `O_EXCL|O_NOFOLLOW` and mode 0600 in lazarobox's 0700 private run folder and unlinked before `exec`. It MUST start with the magic `LAZAROBOX-RELOAD-STATE`, a format version and the writer's version, and hold the process id, the creation time, the host terminal's size, the start folder, the tabs (layout tree, weights, focus, zoom, last shell), the next pane id, and each pane: kind (`shell`, `job`, `ended`, `agent`, `chat`), size, folder, and for scope 2 the master descriptor number, child pid and start time and a screen snapshot; for a chat its conversation id, folder, draft, ORCH flag, task, loadout and an approval mode stricter than the config's; for an agent its program, repository, worktree and task; for an ended pane what ran (an update with its version and result, or an agent with its task, its exit status and signal when known, and whether it was stopped from the board), whether its mark is already shown, and in scope 1 its text; and the pane sessions the quit prompt names. That text MUST be plain, with no control characters, at most 256 KiB per pane, and scope 1 MUST hold no screen text of any other pane. It MUST NOT hold the environment, tokens, secrets, chat messages, approvals or anything the user granted to a chat. The new process MUST refuse a reload state with another magic, a format version it does not list, another process id, ids or a layout that do not match, an agent program it does not know, a loadout it cannot read, a scope it does not implement, older than 30 seconds, larger than 64 MiB, not owned by its user or with group or other permission bits; it MUST NOT write it, and it MUST keep the descriptor open until adoption has fully succeeded, closing it then. The writer MUST set the mode to 0600 with `fchmod` before sealing, because `memfd_create` creates the file with mode 0777.
 
 #### Scenario: Round trip [auto]
 - GIVEN two tabs, one with a vertical split of a shell and a chat, the other zoomed on an ended pane
@@ -206,32 +206,42 @@ In scope 1 the old process MUST ask first, as quit does, naming the agents (owne
 - THEN the statusline reads `Restart? still running: sleep 77 (y/n)`, and after `y` the new process's notice names `sleep 77`
 
 ### Requirement: Ended panes stay, marked, until the user closes them [S1, S2d, S5b]
-A pane that is still open although its program had ended before the reload (a failed update tab; an update or a task's agent that ended in the last pane of the app) MUST come back in its place as an ended pane, in both scopes (owner, 2026-12-16, Open question 11). It MUST show its last screen, in scope 1 as plain text and in scope 2 as the restored screen with its history, and below it, once however many reloads follow, a mark that says what ran and that it had finished before the restart (scope 2: the reload), with an agent's exit code when known or the update's result. No process MUST be started for it. It MUST NOT refuse the reload nor be named by the `Restart?` prompt. Only the user closes it, with the key and the question that close any pane. An ended agent's tile MUST still be on the task board, as done or failed. When a pane closes by itself outside a reload does not change.
+A pane that is still open although its program had ended before the reload (a task's agent, however it ended; a failed update tab; a finished update in the last pane of the app) MUST come back in its place as an ended pane, in both scopes (owner, 2026-12-16, Open question 11). It MUST keep its record: the program, the exit status, the signal, whether it was stopped from the board, and the task, or the update's version and result. It MUST keep the mark it had, and MUST NOT get another one, however many reloads follow. In scope 2 it MUST show its restored screen with its history. In scope 1 it MUST show its screen and its scrollback as plain text, without colours, the newest rows first to be kept within the bound; when older rows are dropped its first row MUST say `[older scrollback not kept by the reload]`. No process MUST be started or adopted for it. It MUST behave as an ended pane does without a reload (agent-launch "The pane of an ended terminal agent stays"): the notice for a key, no command written to it, `(ended)` in `list_panes`. It MUST NOT refuse the reload nor be named by the `Restart?` prompt. Only the user closes it, with the key and the question that close any pane. An ended agent's tile MUST still be on the task board, as done, failed or cancelled. A pane whose agent was adopted and ends after the reload MUST stay and be marked too.
 
 #### Scenario: A failed update tab [auto]
-- GIVEN the tab of a failed update to `1.62.0` showing `The update did not finish (error 101)`, then a later update installed
+- GIVEN the tab of a failed update showing `The update did not finish (error 101)`, then a later update installed
 - WHEN scope 1 runs
-- THEN that tab shows the same text and, below it, `[the update to 1.62.0 had finished before the restart: it failed]`, and no process was started for it
+- THEN that tab shows the same text with that line once, and no process was started for it
 
-#### Scenario: A finished agent [auto]
-- GIVEN the pane of `claude` for task 17, kept after it exited with code 0
+#### Scenario: Finished agents [auto]
+- GIVEN three kept panes of `claude`: one that exited with code 0, one killed by SIGTERM and one stopped from the board
 - WHEN scope 1 runs
-- THEN the pane shows its last screen as text and `[claude had finished before the restart (exit code 0)]`, and the board shows its tile as done
+- THEN they show their text and `[claude finished (exit code 0)]`, `[claude was killed (Terminated)]` and `[claude stopped from the board]`, each once, and the board shows their tiles as done, failed and cancelled
 
 #### Scenario: Only the user closes it [auto]
-- GIVEN an ended pane after a reload, with another tab open
+- GIVEN the pane of a finished `claude` after a reload, with another tab open
 - WHEN a letter is typed in it, and then `Ctrl+Space w q` and `y` are pressed
-- THEN the letter does nothing, `Close pane? (y/n)` is asked, and the pane closes
+- THEN the letter shows `Ctrl+Space w q closes this pane · claude finished, nothing runs here`, `Close pane? (y/n)` is asked, and the pane closes
 
 #### Scenario: A second reload [auto]
-- GIVEN an ended pane that already shows its mark
+- GIVEN an ended pane that came back from a reload
 - WHEN it is reloaded again
-- THEN its text is the same and the mark is there once
+- THEN its text and its record are the same and the mark is there once
+
+#### Scenario: More text than is kept in scope 1 [auto]
+- GIVEN a kept agent pane whose scrollback and screen hold more than 256 KiB of text
+- WHEN scope 1 runs
+- THEN the pane has the newest rows and the mark, and its first row says `[older scrollback not kept by the reload]`
 
 #### Scenario: An ended pane in scope 2 [auto]
-- GIVEN a failed update tab with more output than its screen holds
+- GIVEN a kept agent pane with coloured text and more output than its screen holds
 - WHEN scope 2 runs
-- THEN the tab shows the same screen with its history and one mark, and no descriptor was kept for it
+- THEN it shows the same screen, colours and history with one mark, and no descriptor was kept for it
+
+#### Scenario: An agent that ends after the reload [auto, unix PTY, real exec]
+- GIVEN an agent pane adopted in scope 2
+- WHEN its process is killed by SIGTERM
+- THEN its pane stays with `[claude was killed (Terminated)]`
 
 ### Requirement: A reload never widens a chat [S2d]
 After a reload of either scope a chat MUST NOT be able to do more than before it (owner, 2026-12-16, Open question 10): the tool caps of the task it was launched for MUST still hold, and `ask` chosen over a configured `run` MUST still be `ask`. Nothing the user granted to the chat MUST survive: write, command and GitHub grants, the drive write permission, auto-apply and `run` chosen over a configured `ask` all end, as in a resume.
