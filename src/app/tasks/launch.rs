@@ -45,7 +45,7 @@ const NO_ROOM: &str = "tasks: no room to open the agent here";
 const NO_SHELL_ROOM: &str = "tasks: no room for a shell beside the chat; it opened alone";
 
 /// The columns a tab needs for a shell beside its chat: below them the chat
-/// would be left under 50 and the question of a command would be cut.
+/// would be left under 49 and the question of a command would be cut.
 const SHELL_MIN_COLS: u16 = 100;
 
 /// A chat opening for a task, with what marking the task needs once its
@@ -62,6 +62,8 @@ pub(crate) struct Opening {
     /// The shell opened beside the chat; it goes with the chat if the folder
     /// is refused.
     shell: Option<PaneId>,
+    /// The chat opened without a shell because the tab had no room for one.
+    alone: bool,
 }
 
 /// The task a launch marks `doing`, and what it needs to try again: the mark
@@ -170,11 +172,11 @@ impl App {
 }
 
 impl App {
-    /// The shell lazarobox opened for task `id`, while it is a live pane. An
+    /// The shell lazarobox opened in `worktree`, while it is a live pane. An
     /// ended pane is only kept for its mark, and a shell the user opened is
     /// theirs: neither is adopted.
-    fn shell_of(&self, id: TaskId) -> Option<PaneId> {
-        let pane = *self.task_shells.get(&id)?;
+    fn shell_of(&self, worktree: &Path) -> Option<PaneId> {
+        let pane = *self.task_shells.get(worktree)?;
         let live = self.panes.get(&pane).is_some_and(|s| !s.is_ended());
         live.then_some(pane)
     }
@@ -210,7 +212,7 @@ impl App {
         self.board_seq += 1;
         let token = self.board_seq;
         self.context_asked
-            .insert(pane, (open.task, token, root.clone()));
+            .insert(pane, (open.task, token, root.clone(), open.alone));
         Some(Effect::TaskGit(TaskGitCmd::Context {
             pane,
             id: open.task,
@@ -254,9 +256,10 @@ impl App {
         // The answer is for the chat it was asked for, in the folder it was
         // asked in: anything else is dropped, and said.
         let asked = self.context_asked.get(&pane).cloned();
+        let alone = asked.as_ref().is_some_and(|a| a.3);
         let linked = (self.task_links.get(&id)).is_some_and(|l| l.contains(&Link::Chat(pane)));
         let origin = self.chat_origin(pane);
-        let same = asked.as_ref().is_some_and(|(task, tok, root)| {
+        let same = asked.as_ref().is_some_and(|(task, tok, root, _)| {
             *task == id && *tok == token && origin.as_deref() == Some(Path::new(&root))
         });
         if !(linked && same) {
@@ -270,7 +273,7 @@ impl App {
             });
             // Only the read that was asked for is spent: a stale answer
             // leaves the newer one pending.
-            if asked.is_some_and(|(_, tok, _)| tok == token) {
+            if asked.is_some_and(|(_, tok, ..)| tok == token) {
                 self.context_asked.remove(&pane);
             }
             return Vec::new();
@@ -304,10 +307,10 @@ impl App {
         if brief {
             // A brief: no loadout to show it in, and the line may be hidden.
             // The launch said there was no room for a shell: say it still.
-            let alone = self.notice.as_deref() == Some(NO_SHELL_ROOM);
             let line = match (report.overflow, report.draft, self.list_open(pane)) {
                 (true, ..) => "the task text did not fit the input line; nothing was pasted",
                 (_, true, _) => "the task text was not pasted: the input line has a draft",
+                (..) if pasted.is_none() => "there is no task text to put in the input line",
                 (..) if alone => "",
                 (_, _, true) => "task text ready; n starts the conversation, then Enter sends it",
                 _ => "the task text is in the input line; Enter sends it",
@@ -689,7 +692,7 @@ impl App {
         let path = PathBuf::from(path);
         // A running agent, or else the shell lazarobox opened for it, is where
         // the new one opens.
-        let live = (self.running_pane(id)).or_else(|| self.shell_of(id));
+        let live = (self.running_pane(id)).or_else(|| self.shell_of(&path));
         if let Some(pane) = live {
             self.show_pane_quietly(pane);
         }
@@ -724,7 +727,7 @@ impl App {
             (room && shell != pane).then_some(shell)
         });
         match shell {
-            Some(Some(shell)) => drop(self.task_shells.insert(id, shell)),
+            Some(Some(shell)) => drop(self.task_shells.insert(path.clone(), shell)),
             // Said first, so that a notice of the launch itself can follow.
             Some(None) => self.notice = Some(NO_SHELL_ROOM.to_owned()),
             None => {}
@@ -778,6 +781,7 @@ impl App {
             kind,
             loadout,
             shell: shell.flatten(),
+            alone: matches!(shell, Some(None)),
         };
         self.task_opening.insert(pane, open);
         let now = self.now();

@@ -1383,13 +1383,15 @@ pub struct App {
     launch_reads: u64,
     /// The agents of each task, in memory only.
     task_links: HashMap<TaskId, Vec<Link>>,
-    /// The shell opened beside the chat of each task.
-    task_shells: HashMap<TaskId, PaneId>,
+    /// The shell opened beside the chat of each task, by the task's worktree:
+    /// a task number is only unique within one repository.
+    task_shells: HashMap<PathBuf, PaneId>,
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The context read each chat waits for: its task, the token of the
-    /// read and the folder it was asked in.
-    context_asked: HashMap<PaneId, (TaskId, u64, String)>,
+    /// read, the folder it was asked in and whether it opened without a
+    /// shell for lack of room.
+    context_asked: HashMap<PaneId, (TaskId, u64, String, bool)>,
     /// The task whose launch is being marked `doing` by a save in flight.
     marking: Option<tasks::Mark>,
     /// The tasks whose facts a save in flight carried when its board closed,

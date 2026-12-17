@@ -3272,7 +3272,7 @@ mod context {
         a.update(super::super::chat_live::prompt_ready("system", &[]));
         a.task_links.insert(TaskId(1), vec![Link::Chat(id2())]);
         a.context_asked
-            .insert(id2(), (TaskId(1), 9, "/w/t".to_owned()));
+            .insert(id2(), (TaskId(1), 9, "/w/t".to_owned(), false));
         a
     }
 

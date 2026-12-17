@@ -357,3 +357,87 @@ fn a_shell_the_user_opened_in_the_worktree_is_not_adopted() {
     assert!(!leaves(&a).contains(&shell));
     assert_eq!(leaves(&a).len(), 2, "its own chat and its own shell");
 }
+
+#[test]
+fn a_task_id_in_another_worktree_does_not_reuse_the_shell() {
+    let (mut a, chat, shell, mut st) = landed();
+    a.remove_pane(chat);
+    // The same task number, as in another repository: another worktree.
+    st.tasks[0].worktree = Some("/launch-task-1-b".to_owned());
+    relaunch(&mut a, st);
+    assert!(a.panes.contains_key(&shell));
+    assert!(!leaves(&a).contains(&shell), "{:?}", a.notice());
+    assert_eq!(leaves(&a).len(), 2, "its own chat and its own shell");
+    let shells = a.panes.keys().filter(|p| is_shell(&a, **p)).count();
+    assert_eq!(shells, 3, "the first pane, the old shell and the new one");
+}
+
+/// Launches a chat at `cols` and answers its context read with `made`.
+fn context_answer(a: &mut App, made: Option<String>) {
+    choose_chat(a);
+    let chat = a.focused();
+    probed(a, chat, Verdict::Concrete);
+    context_answer_for(a, chat, made);
+}
+
+fn context_answer_for(a: &mut App, chat: PaneId, made: Option<String>) {
+    let token = a.context_asked.get(&chat).map_or(0, |asked| asked.1);
+    a.update(AppEvent::TaskGit(TaskGitReply::Context {
+        pane: chat,
+        id: TaskId(1),
+        token,
+        made: Some((made, Default::default())),
+    }));
+}
+
+#[test]
+fn a_replaced_notice_does_not_lose_the_missing_shell() {
+    let mut a = sized(80);
+    a.history = true;
+    choose_chat(&mut a);
+    let chat = a.focused();
+    probed(&mut a, chat, Verdict::Concrete);
+    a.notice = Some("tasks: something else happened".to_owned());
+    context_answer_for(
+        &mut a,
+        chat,
+        Some("<task-context id=\"1\">\nText.".to_owned()),
+    );
+    assert!(
+        a.notice()
+            .is_some_and(|n| n.ends_with("no room for a shell")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn a_stale_no_room_notice_of_another_task_adds_nothing() {
+    let mut a = sized(120);
+    a.history = true;
+    choose_chat(&mut a);
+    let chat = a.focused();
+    probed(&mut a, chat, Verdict::Concrete);
+    a.notice = Some("tasks: no room for a shell beside the chat; it opened alone".to_owned());
+    context_answer_for(
+        &mut a,
+        chat,
+        Some("<task-context id=\"1\">\nText.".to_owned()),
+    );
+    assert!(
+        a.notice()
+            .is_some_and(|n| !n.contains("no room for a shell")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn no_task_text_is_never_said_to_be_in_the_input_line() {
+    let mut a = sized(120);
+    a.history = true;
+    context_answer(&mut a, None);
+    let line = a.notice().unwrap_or_default().to_owned();
+    assert!(!line.contains("is in the input line"), "{line}");
+    assert!(line.contains("no task text"), "{line}");
+}

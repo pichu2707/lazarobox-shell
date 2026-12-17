@@ -206,4 +206,3 @@ A lazarobox chat launched for a task that has no loadout (or launched with the l
 - GIVEN a task titled `Add login` with note `mind the cap` and no loadout
 - WHEN its chat is launched
 - THEN the input line holds the block with both, nothing is sent and the notice says Enter sends it
-
