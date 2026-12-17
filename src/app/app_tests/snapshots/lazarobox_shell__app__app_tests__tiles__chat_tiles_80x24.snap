@@ -1,6 +1,5 @@
 ---
 source: src/app/app_tests/tiles.rs
-assertion_line: 150
 expression: "screen(&sized(3, (80, 24)), (80, 24)).join(\"\\n\")"
 ---
  1 launch  2  3
@@ -12,15 +11,15 @@ no tasks · n creates one  ┌ · idle · no loadout  t1 p2 ──────�
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
                           ┌ · idle · no loadout  t2 p4 ────────────────────────┐
-                          │  remembered for this folder (after git init, a new │
-                          │  chat picks it up)                                 │
+                          │  remembered for this folder (after git init, your  │
+                          │  next message picks it up)                         │
                           │• working on pane 4                                 │
                           │• tests are green                                   │
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
                           ┌ · idle · no loadout  t3 p6 ────────────────────────┐
-                          │  remembered for this folder (after git init, a new │
-                          │  chat picks it up)                                 │
+                          │  remembered for this folder (after git init, your  │
+                          │  next message picks it up)                         │
                           │• working on pane 6                                 │
                           │• tests are green                                   │
                           │idle · 0s ago                                       │

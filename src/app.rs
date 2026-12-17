@@ -252,6 +252,13 @@ pub enum AppEvent {
         dialog: bool,
         repo: GhRepo,
     },
+    /// The answer to `Effect::CheckRepo`: whether `cwd`, the folder the chat
+    /// had when it asked, is now part of a repository.
+    RepoChecked {
+        pane: PaneId,
+        cwd: PathBuf,
+        found: bool,
+    },
     /// The answer to `Effect::ProbeFolders`: every candidate, judged.
     FoldersProbed {
         pane: PaneId,
@@ -715,6 +722,13 @@ pub enum Effect {
         pane: PaneId,
         folder: PathBuf,
         dialog: bool,
+    },
+    /// Look, off the UI thread, whether `cwd`, the folder of chat `pane`,
+    /// is part of a repository now. Read only; answered with one
+    /// `AppEvent::RepoChecked`, `found: false` when it fails or is too slow.
+    CheckRepo {
+        pane: PaneId,
+        cwd: PathBuf,
     },
     /// Judge the folder picker candidates of chat `pane`; with `git`, the pane
     /// folders move up to their git roots. Answered with one
@@ -2594,6 +2608,7 @@ impl App {
             AppEvent::Chat(id, turn, event) => self.on_chat(id, turn, event),
             AppEvent::Memory(reply) => self.on_memory_reply(&reply),
             AppEvent::LocalMemory(reply) => self.on_local_reply(&reply),
+            AppEvent::RepoChecked { pane, cwd, found } => self.on_repo_checked(pane, &cwd, found),
             AppEvent::TaskGit(reply) => self.on_task_git(&reply),
             AppEvent::Store(reply) => {
                 let mut effects = self.on_history_reply(&reply);

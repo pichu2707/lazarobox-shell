@@ -12,6 +12,7 @@ baseline.
 
 ### Fixed
 
+- **A chat opened before `git init` notices the repository on the next message (#1085).** A chat opened in a folder with no git kept its old project line and had no project memory until a new chat opened. When you send the next message after the folder became part of a repository, the chat looks again (off the UI thread, read only, bounded), says `memory: a git repository was found here; the project and its notes were refreshed`, prepares its prompt and loads its notes, and then sends the message (one prompt-cache miss). It changes nothing the chat may do: the folder, its jail, grants, approvals and policies stay as they were. If the look fails or is slow, the message goes as it was, and only chats that found no repository look at all. The no-git line now says `after git init, your next message picks it up`.
 - **A pane has one number, the one the model reads in `list_panes` (#1085).** The run confirm (`run in pane N (cwd)`), its notices, the typed-run and auto-run lines and the results the model reads used the pane's position in its tab, so the same pane could be pane 4 for `list_panes` and pane 2 for a run. They now use the app-wide number, which is stable and never reused. The working folder stays in the texts that show it.
 
 ## [1.62.3] - 2026-12-17

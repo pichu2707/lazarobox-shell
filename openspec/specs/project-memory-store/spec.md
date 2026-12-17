@@ -100,12 +100,19 @@ Before lazarobox creates `.lzr/`, it MUST append the entry `.lzr/` to the repo's
 - THEN the entry is not added again and no line is shown
 
 ### Requirement: No git repo and read-only repo [S1]
-Outside a git repo, lazarobox MUST NOT create `.lzr/` and MUST show the visible line `memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)`; whether notes fall back to the private chat store is a design choice, but nothing is written inside the chat folder. In a repo where `.lzr/` cannot be created or written, lazarobox MUST write nothing, show the visible line `memory not saved: <path> is read-only`, and the chat MUST continue normally. Neither case may fail, block or delay a reply.
+Outside a git repo, lazarobox MUST NOT create `.lzr/` and MUST show the visible line `memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)`; whether notes fall back to the private chat store is a design choice, but nothing is written inside the chat folder. In a repo where `.lzr/` cannot be created or written, lazarobox MUST write nothing, show the visible line `memory not saved: <path> is read-only`, and the chat MUST continue normally. Neither case may fail, block or delay a reply.
+
+A chat whose folder had no repository MUST look again when the user sends the next message: off the UI thread, read only, with the same walk the notes use and a bound. When the folder is part of a repository now, the chat MUST show once the line `memory: a git repository was found here; the project and its notes were refreshed`, prepare its system prompt again (the project line), reset what engram memory knew and load the local notes, and the message MUST go after the new prompt and the notes are in. The look MUST NOT change the chat folder, its verdict, jail, grants, approvals or repository policies, and notes made by others still go through the trust question. When the look finds nothing, fails or is too slow the message MUST go with what the chat had, with no new line, and the look is repeated at the next send; a chat that has a repository, or has local memory off, never looks. An answer for a chat that closed, or whose folder changed meanwhile, MUST be ignored.
+
+#### Scenario: git init after the chat opened
+- GIVEN a chat opened in a folder with no git repository
+- WHEN the user runs `git init` there and sends a message
+- THEN the line `memory: a git repository was found here; the project and its notes were refreshed` is shown once and the message goes after the prompt and the notes were refreshed, and later sends look for nothing
 
 #### Scenario: No git repo
 - GIVEN a chat in a folder that is not inside a git repo
 - WHEN the chat opens and a summary would be saved
-- THEN no `.lzr/` is created, `memory: no git repository here; nothing is remembered for this folder (after git init, a new chat picks it up)` is shown once, and the chat works
+- THEN no `.lzr/` is created, `memory: no git repository here; nothing is remembered for this folder (after git init, your next message picks it up)` is shown once, and the chat works
 
 #### Scenario: Read-only repo
 - GIVEN a repo whose root is not writable

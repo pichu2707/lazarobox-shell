@@ -5,7 +5,10 @@
 //! recorded here so that every decision (what to link, what to end) is a
 //! plain function of this state.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use super::{
     ChatState, Entry,
@@ -228,6 +231,22 @@ pub struct ChatMemory {
     local_pending: Option<(String, bool)>,
     /// Lines about a save in flight, shown when its answer arrives.
     local_lines: Vec<String>,
+    /// Whether the folder is known to be outside any repository (#1085).
+    repo: RepoWatch,
+}
+
+/// What a chat knows about a repository in its folder.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+enum RepoWatch {
+    /// Nothing to look for: a repository was found, or the load has not said.
+    #[default]
+    Unknown,
+    /// The load of the notes found no repository.
+    Absent,
+    /// A send waits for the look at this folder.
+    Checking(PathBuf),
+    /// A repository appeared: a send waits for the notes of the new load.
+    Refreshing,
 }
 
 impl ChatMemory {
@@ -252,6 +271,7 @@ impl ChatMemory {
             epoch: 0,
             relink: false,
             save_floor: 0,
+            repo: RepoWatch::Unknown,
             local_root: None,
             local_notes: Vec::new(),
             local_loaded: false,
@@ -276,9 +296,55 @@ impl ChatMemory {
 impl ChatState {
     /// Keeps what the load of the local memory found.
     pub fn set_local(&mut self, root: Option<Root>, notes: Vec<Loaded>) {
+        self.memory.repo = if root.is_some() {
+            RepoWatch::Unknown
+        } else {
+            RepoWatch::Absent
+        };
         self.memory.local.forget_refs();
         self.memory.local_root = root;
         self.memory.local_notes = notes;
+    }
+
+    /// A chat whose folder had no repository looks, before a send, whether
+    /// one exists now: the folder to look at, and the send waits for it.
+    pub fn begin_repo_check(&mut self) -> Option<PathBuf> {
+        let cwd = self.origin_cwd()?.to_path_buf();
+        (self.memory.repo == RepoWatch::Absent).then(|| {
+            self.memory.repo = RepoWatch::Checking(cwd.clone());
+            cwd
+        })
+    }
+
+    /// Whether a send waits for the look at the folder or for the new notes.
+    pub fn repo_gate(&self) -> bool {
+        matches!(
+            self.memory.repo,
+            RepoWatch::Checking(_) | RepoWatch::Refreshing
+        )
+    }
+
+    /// The look at `cwd` answered. `false` for an answer nobody waits for (the
+    /// folder changed meanwhile); otherwise the chat waits no more.
+    pub fn end_repo_check(&mut self, cwd: &Path) -> bool {
+        let mine = matches!(&self.memory.repo, RepoWatch::Checking(c) if c == cwd);
+        if mine {
+            self.memory.repo = RepoWatch::Absent;
+        }
+        mine
+    }
+
+    /// A repository appeared in the folder: forgets what memory knew (as a
+    /// change of folder does, the folder itself untouched) and drops the
+    /// pinned prompt. Returns whether the prompt must be prepared now.
+    pub fn refresh_for_repo(&mut self) -> bool {
+        self.reset_memory_for_folder();
+        self.invalidate_prompt()
+    }
+
+    /// The new load of the notes was asked: a send waits for its answer.
+    pub fn wait_for_notes(&mut self) {
+        self.memory.repo = RepoWatch::Refreshing;
     }
 
     /// Says whether the load of the notes has answered: asking again clears it.
@@ -293,6 +359,7 @@ impl ChatState {
 
     /// The load that was waiting failed: the panel says so instead of loading.
     pub fn set_local_failed(&mut self) {
+        self.memory.repo = RepoWatch::Unknown;
         self.memory.local_loaded = true;
         self.memory.local_failed = true;
     }
@@ -735,6 +802,7 @@ impl ChatState {
         memory.local_notes.clear();
         memory.local_loaded = false;
         memory.local_failed = false;
+        memory.repo = RepoWatch::Unknown;
         memory.local = Default::default();
         memory.local_others = Others::default();
         memory.local_topic = None;

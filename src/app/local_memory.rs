@@ -21,6 +21,10 @@ use crate::core::ai::tools::memory_note::{
 /// The line that says a note reached `.lzr/`, once per chat.
 const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
 
+/// The line that says a chat noticed the repository its folder now belongs to.
+const REPO_FOUND_LINE: &str =
+    "memory: a git repository was found here; the project and its notes were refreshed";
+
 /// What `/memory` says when the local memory is off.
 const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)";
 
@@ -286,6 +290,52 @@ impl App {
             epoch,
             cwd,
         })]
+    }
+
+    /// A send in a chat whose folder had no repository looks for one first:
+    /// the text is parked and the look runs off the UI thread. `None` for a
+    /// chat that needs no look, so the send goes on.
+    pub(super) fn check_repo_before_send(&mut self, id: PaneId, text: &str) -> Option<Effect> {
+        if !self.ai.memory.local || text.trim().is_empty() {
+            return None;
+        }
+        let cwd = self.panes.get_mut(&id)?.chat_mut()?.begin_repo_check()?;
+        self.drop_parked_send(id);
+        self.waiting_sends.push((id, text.to_owned()));
+        Some(Effect::CheckRepo { pane: id, cwd })
+    }
+
+    /// The look at the folder of chat `id` answered. A repository found
+    /// refreshes what the chat pinned about its project: the prompt and the
+    /// memory, under the folder it already had. The parked message goes when
+    /// they are ready; with nothing found, or a look that failed, it goes as
+    /// the chat had it.
+    pub(super) fn on_repo_checked(&mut self, id: PaneId, cwd: &Path, found: bool) -> Vec<Effect> {
+        let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
+            return Vec::new();
+        };
+        if !chat.end_repo_check(cwd) {
+            return Vec::new();
+        }
+        if !found {
+            return self.run_waiting_sends();
+        }
+        let prompt_now = chat.refresh_for_repo();
+        chat.push_system(REPO_FOUND_LINE);
+        self.dirty = true;
+        let mut effects: Vec<Effect> = Vec::new();
+        if prompt_now {
+            effects.extend(self.prepare_prompt(id));
+        }
+        effects.extend(self.begin_memory(id));
+        let load = self.begin_local_memory(id);
+        if !load.is_empty()
+            && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
+        {
+            chat.wait_for_notes();
+        }
+        effects.extend(load);
+        effects
     }
 
     /// `/memory`: clears the composer and shows, as display-only lines, what
@@ -660,6 +710,10 @@ impl App {
             .collect();
         if let Some((text, approved)) = pending {
             effects.extend(self.save_local_summary(id, &text, approved));
+        }
+        // A message that waited for the notes of a new repository goes now.
+        if matches!(reply, LocalReply::Loaded { .. } | LocalReply::Failed { .. }) {
+            effects.extend(self.run_waiting_sends());
         }
         effects
     }

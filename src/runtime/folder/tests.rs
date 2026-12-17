@@ -978,3 +978,36 @@ fn a_linked_worktree_takes_the_file_of_its_main_repository() {
         Some(RepoPolicy::local(own))
     );
 }
+
+// #1085, 7: a chat whose folder had no repository looks again before a send.
+// The look is the one the notes use, answers once, and never blocks.
+#[tokio::test]
+async fn a_prober_says_whether_a_folder_is_in_a_repository_now() {
+    let f = git_fixture();
+    let home = f.root.join("home");
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let prober = Prober::new(f.env.clone(), tx);
+    let pane = crate::core::layout::PaneId::FIRST;
+    for (sub, expected) in [("project/src", true), ("plain/x", false), ("gone", false)] {
+        let cwd = home.join(sub);
+        prober.start_repo(pane, cwd.clone());
+        let Some(Answer::Repo(got, folder, found)) = rx.recv().await else {
+            panic!("expected a repo answer");
+        };
+        assert_eq!((got, folder, found), (pane, cwd, expected), "{sub}");
+    }
+}
+
+#[tokio::test]
+async fn a_look_that_finds_the_disk_busy_answers_false_at_once() {
+    let f = git_fixture();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let prober = Prober::new(f.env.clone(), tx);
+    let _stuck = prober.repo.start().expect("free");
+    let cwd = f.root.join("home/project/src");
+    prober.start_repo(crate::core::layout::PaneId::FIRST, cwd.clone());
+    let Some(Answer::Repo(_, folder, found)) = rx.recv().await else {
+        panic!("expected a repo answer");
+    };
+    assert_eq!((folder, found), (cwd, false));
+}

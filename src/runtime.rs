@@ -1352,6 +1352,9 @@ async fn run_loop(
                     folder::Answer::Origin(pane, folder, dialog, repo) => {
                         AppEvent::OriginProbed { pane, folder, dialog, repo }
                     }
+                    folder::Answer::Repo(pane, cwd, found) => {
+                        AppEvent::RepoChecked { pane, cwd, found }
+                    }
                     folder::Answer::Completed(pane, id, text, found) => {
                         AppEvent::FolderCompleted { pane, id, text, found }
                     }
@@ -2403,6 +2406,15 @@ impl Panes {
                         folder,
                         dialog,
                         repo: GhRepo::Unreadable,
+                    }),
+                },
+                Effect::CheckRepo { pane, cwd } => match self.folder_probes.as_ref() {
+                    Some(prober) => prober.start_repo(pane, cwd),
+                    // No runtime to look with: the message goes as it was.
+                    None => feedback.push(AppEvent::RepoChecked {
+                        pane,
+                        cwd,
+                        found: false,
                     }),
                 },
                 Effect::ProbeFolders {
