@@ -282,7 +282,14 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 #### Scenario: Delete a task with live agents [auto]
 - GIVEN a task with a live chat agent and no worktree
 - WHEN delete is confirmed
-- THEN the confirmation said an agent is live, the task is gone and the chat pane is still open
+- THEN the confirmation read `#N? agent keeps running · y deletes · other keys cancel` (with `· K tasks stay blocked` after `y deletes` when tasks wait on it), the task is gone, the agent still runs and its pane is still open
+- AND the agent is looked up when the question is drawn, so it follows an agent that ends or starts while the question is open
+- AND the agent notice and `y deletes` fit 40 columns, and with `#NN` and `NN tasks stay blocked` they fit 80
+
+#### Scenario: Delete confirmation ignores ended and other-repository agents [auto]
+- GIVEN a task whose agent's program has ended, or whose number is also a task of another repository that has a live agent
+- WHEN delete is pressed
+- THEN the confirmation does not mention an agent
 
 #### Scenario: Delete confirmation names the waiting tasks [D2 · auto, app test]
 - GIVEN task 5 with tasks 6 and 7 waiting on it

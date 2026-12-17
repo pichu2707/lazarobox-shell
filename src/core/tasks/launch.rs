@@ -80,8 +80,11 @@ pub enum TaskGitCmd {
         title: String,
         from: Option<Stack>,
     },
-    /// Which of the terminal agents are on the PATH.
-    Agents,
+    /// Which of the terminal agents are on the PATH, for the board `seq`.
+    Agents { seq: u64 },
+    /// Whether the repo of `cwd` has no commit yet, asked before a worktree
+    /// question. `token` tells this ask from an older one.
+    Commits { seq: u64, token: u64, cwd: String },
     /// What each of these branches says about its merge, in the repo of `cwd`.
     Merge {
         seq: u64,
@@ -156,7 +159,14 @@ pub enum TaskGitReply {
         stacked_on: Option<TaskId>,
     },
     Agents {
+        seq: u64,
         found: Vec<String>,
+    },
+    Commits {
+        seq: u64,
+        token: u64,
+        /// The repo has no commit: only when git said so, never on a doubt.
+        unborn: bool,
     },
     Merged {
         seq: u64,
