@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The cleanup question no longer says that `n` closes the panes.** For a worktree that cannot be removed it read `#2 cannot be removed: a pane is open there; close it first · n closes`, and `n` only closed the question. It now says `n dismisses this`; the panes are closed by hand and `c` asks again.
+
 ## [1.62.4] - 2026-12-17
 
 ### Fixed

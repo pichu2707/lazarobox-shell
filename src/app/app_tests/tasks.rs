@@ -3301,7 +3301,7 @@ fn a_refused_look_names_why_in_the_confirmation() {
     let line = prompt(&a).unwrap();
     // The reason comes first, and `y removes` is not said: it cannot.
     assert!(
-        line.starts_with("#1 cannot be removed: locked, untracked files · n closes"),
+        line.starts_with("#1 cannot be removed: locked, untracked files · n dismisses this"),
         "{line}"
     );
     assert!(!line.contains("y removes"), "{line}");
