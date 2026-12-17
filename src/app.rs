@@ -2484,6 +2484,12 @@ impl App {
                         policy: None,
                     }),
                 })),
+                // A repo with a commit: the worktree question opens.
+                Effect::TaskGit(TaskGitCmd::Commits { seq, token, .. }) => {
+                    let unborn = false;
+                    let reply = TaskGitReply::Commits { seq, token, unborn };
+                    settled.extend(self.update(AppEvent::TaskGit(reply)));
+                }
                 effect => settled.push(effect),
             }
         }

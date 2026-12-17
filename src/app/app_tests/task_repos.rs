@@ -296,15 +296,27 @@ fn closing_an_opening_agent_ends_no_launch_of_another_repository() {
 
 // Deleting a task whose agent runs: the question says the agent stays.
 
-const AGENT_STAYS: &str =
-    "delete #1? y deletes, any other key cancels \u{b7} its agent keeps running";
+const PLAIN: &str = "delete #1? y deletes, any other key cancels";
+
+/// The question as drawn on a row of `width` cells.
+fn row(a: &App, width: usize) -> String {
+    let (line, _) = a
+        .board()
+        .unwrap()
+        .prompt_with(width, &|id| a.task_runs(id))
+        .unwrap();
+    line.chars().take(width).collect()
+}
 
 #[test]
 fn deleting_a_task_with_a_running_agent_says_the_agent_keeps_running() {
     let (mut a, pane) = one_agent();
     board_on(&mut a, LAUNCH, REPO, store(&["a", "b"]));
     a.update_settled(key('d'));
-    assert_eq!(prompt(&a).as_deref(), Some(AGENT_STAYS));
+    assert_eq!(
+        prompt(&a).as_deref(),
+        Some("#1? agent keeps running \u{b7} y deletes \u{b7} other keys cancel")
+    );
     // Deleting still works and never touches the pane.
     let sent = the_save(&a.update_settled(key('y')));
     assert_eq!(sent.tasks.len(), 1);
@@ -313,14 +325,54 @@ fn deleting_a_task_with_a_running_agent_says_the_agent_keeps_running() {
 
 #[test]
 fn the_agent_of_another_repository_or_an_ended_one_is_not_said() {
-    let plain = "delete #1? y deletes, any other key cancels";
     let (mut a, _) = one_agent();
     board_on(&mut a, OTHER, OTHER, store(&["x"]));
     a.update_settled(key('d'));
-    assert_eq!(prompt(&a).as_deref(), Some(plain), "another repository");
+    assert_eq!(prompt(&a).as_deref(), Some(PLAIN), "another repository");
     let (mut a, pane) = one_agent();
     a.update(AppEvent::Pty(pane, crate::core::pty::PtyEvent::Exited));
     board_on(&mut a, LAUNCH, REPO, store(&["a", "b"]));
     a.update_settled(key('d'));
-    assert_eq!(prompt(&a).as_deref(), Some(plain), "its program ended");
+    assert_eq!(prompt(&a).as_deref(), Some(PLAIN), "its program ended");
+}
+
+#[test]
+fn the_question_follows_the_agent_while_it_is_open() {
+    let (mut a, pane) = one_agent();
+    board_on(&mut a, LAUNCH, REPO, store(&["a", "b"]));
+    a.update_settled(key('d'));
+    assert!(row(&a, 80).contains("agent keeps running"));
+    a.update(AppEvent::Pty(pane, crate::core::pty::PtyEvent::Exited));
+    assert_eq!(row(&a, 80), PLAIN, "it ended while the question was open");
+}
+
+#[test]
+fn the_important_words_of_the_question_survive_80_and_40_columns() {
+    // Two-digit number, and a dozen tasks waiting on it.
+    let titles: Vec<String> = (0..13).map(|n| format!("t{n}")).collect();
+    let names: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut store = store(&names);
+    for (n, task) in store.tasks.iter_mut().enumerate() {
+        task.id = TaskId(11 + n as u32);
+        task.blocked_by = if n == 0 { vec![] } else { vec![TaskId(11)] };
+    }
+    let (mut a, pane) = one_agent();
+    let link = crate::core::tasks::launch::Link::Chat(pane);
+    a.task_links.insert(task_key(11), vec![link]);
+    board_on(&mut a, LAUNCH, REPO, store);
+    a.update_settled(key('d'));
+    let wide = row(&a, 80);
+    for part in [
+        "#11?",
+        "agent keeps running",
+        "y deletes",
+        "12 tasks stay blocked",
+    ] {
+        assert!(wide.contains(part), "{part}: {wide}");
+    }
+    let narrow = row(&a, 40);
+    assert!(
+        narrow.contains("agent keeps running") && narrow.contains("y delete"),
+        "{narrow}"
+    );
 }

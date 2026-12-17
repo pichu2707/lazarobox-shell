@@ -17,8 +17,8 @@ use crate::core::{
     tasks::{
         Launch,
         launch::{
-            Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, TERMINAL_AGENTS, TaskKey, Term, beside,
-            end_of, fingerprint, launch_notice,
+            Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, NO_COMMITS, TERMINAL_AGENTS, TaskKey, Term,
+            beside, end_of, fingerprint, launch_notice,
         },
         tail,
     },
@@ -33,6 +33,7 @@ const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
+const ASKING: &str = "tasks: checking the repo for a first commit";
 const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc closes";
 /// How long a launch waits for the first sign of life of its process.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
@@ -350,6 +351,11 @@ impl App {
         Vec::new()
     }
 
+    /// Whether an agent of task `id` of the open board has a program that runs.
+    pub(crate) fn task_runs(&self, id: TaskId) -> bool {
+        self.running_pane(id).is_some()
+    }
+
     /// The first pane of `id` that is still open and whose program runs.
     pub(super) fn running_pane(&self, id: TaskId) -> Option<PaneId> {
         let links = self.links_of(id)?;
@@ -575,17 +581,53 @@ impl App {
             }
             Some(Some(_)) if self.running_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
             Some(Some(path)) => self.launch(id, path, choice),
-            // The picker's detection saw no commit: say so now, before a
-            // worktree is asked for. The creation checks again.
-            Some(None) if self.tasks.as_ref().is_some_and(|b| b.unborn) => {
-                self.notice = Some(format!("tasks: {}", crate::core::tasks::launch::NO_COMMITS));
-                Vec::new()
-            }
-            Some(None) => {
-                if let Some(board) = self.tasks.as_mut() {
-                    board.after = Some((id, choice));
-                }
-                self.keep(Mode::Start(id))
+            Some(None) => self.ask_commits(id, Some((id, choice))),
+        }
+    }
+
+    /// Before a worktree is asked for: git is asked, off the UI thread,
+    /// whether the repo has a commit. The question opens when the answer says
+    /// so or cannot tell, and `after` is the launch it is for.
+    pub(super) fn ask_commits(
+        &mut self,
+        id: TaskId,
+        after: Option<(TaskId, Choice)>,
+    ) -> Vec<Effect> {
+        let Some(board) = self.tasks.as_ref() else {
+            return Vec::new();
+        };
+        let (seq, cwd) = (board.seq, board.cwd.clone());
+        self.board_seq += 1;
+        let token = self.board_seq;
+        if let Some(board) = self.tasks.as_mut() {
+            board.committing = Some(Committing { token, id, after });
+        }
+        self.notice = Some(ASKING.to_owned());
+        vec![Effect::TaskGit(TaskGitCmd::Commits { seq, token, cwd })]
+    }
+
+    /// The answer of a commit check. Only the last ask of this board counts:
+    /// an older one or another board's is dropped. A repo with no commit is
+    /// said and nothing opens; the creation checks again as a safety net.
+    pub(super) fn on_commits(&mut self, (seq, token): (u64, u64), unborn: bool) {
+        let board = self.tasks.as_mut().filter(|b| b.seq == seq);
+        let Some(Committing { id, after, .. }) =
+            board.and_then(|b| b.committing.take_if(|c| c.token == token))
+        else {
+            return;
+        };
+        if self.notice.as_deref() == Some(ASKING) {
+            self.notice = None;
+        }
+        if unborn {
+            self.notice = Some(format!("tasks: {NO_COMMITS}"));
+            return;
+        }
+        match self.tasks.as_mut().filter(|b| matches!(b.mode, Mode::Nav)) {
+            Some(board) => (board.after, board.mode) = (after, Mode::Start(id)),
+            None => {
+                let line = format!("tasks: #{}: the repo check ended; try again", id.0);
+                self.notice = Some(line);
             }
         }
     }

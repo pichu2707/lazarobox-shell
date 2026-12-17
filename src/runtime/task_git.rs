@@ -253,6 +253,13 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
             made: None,
         };
     }
+    if let TaskGitCmd::Commits { seq, token, .. } = cmd {
+        return TaskGitReply::Commits {
+            seq: *seq,
+            token: *token,
+            unborn: false,
+        };
+    }
     failed(seq_of(cmd), "tasks: the git thread is not running")
 }
 
@@ -262,6 +269,7 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
         TaskGitCmd::Facts { seq, .. } => *seq,
         TaskGitCmd::Agents { .. } | TaskGitCmd::Context { .. } => 0,
+        TaskGitCmd::Commits { seq, .. } => *seq,
     }
 }
 
@@ -369,12 +377,17 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
                 note.as_deref(),
             )),
         },
-        TaskGitCmd::Agents { cwd } => TaskGitReply::Agents {
+        TaskGitCmd::Commits { seq, token, cwd } => TaskGitReply::Commits {
+            seq,
+            token,
+            unborn: unborn(git, &cwd),
+        },
+        TaskGitCmd::Agents { seq } => TaskGitReply::Agents {
+            seq,
             found: (launch::TERMINAL_AGENTS.into_iter())
                 .filter(|name| find_on_path(name, &git.path).is_some())
                 .map(str::to_owned)
                 .collect(),
-            unborn: unborn(git, &cwd),
         },
         TaskGitCmd::Sizes { seq, paths } => TaskGitReply::Sizes {
             seq,
@@ -2877,24 +2890,32 @@ pub(crate) mod tests {
             path: dir.path().as_os_str().to_owned(),
             ..Git::default()
         };
-        let cwd = String::new();
-        let TaskGitReply::Agents { found, .. } = handle(&git, TaskGitCmd::Agents { cwd }) else {
+        let TaskGitReply::Agents { found, .. } = handle(&git, TaskGitCmd::Agents { seq: 4 }) else {
             panic!("not the agents");
         };
         assert_eq!(found, ["codex", "opencode"]);
     }
 
-    /// The `unborn` of the answer to the agents' detection in `dir`.
+    /// The `unborn` of the answer to the commit check in `dir`.
     fn unborn_in(dir: &Path) -> bool {
         let cwd = dir.to_string_lossy().into_owned();
-        match handle(&Git::default(), TaskGitCmd::Agents { cwd }) {
-            TaskGitReply::Agents { unborn, .. } => unborn,
-            other => panic!("not the agents: {other:?}"),
+        let cmd = TaskGitCmd::Commits {
+            seq: 1,
+            token: 2,
+            cwd,
+        };
+        match handle(&Git::default(), cmd) {
+            TaskGitReply::Commits {
+                seq: 1,
+                token: 2,
+                unborn,
+            } => unborn,
+            other => panic!("not the commit check: {other:?}"),
         }
     }
 
     #[test]
-    fn the_detection_says_a_repo_has_no_commits_only_when_git_says_so() {
+    fn the_commit_check_says_a_repo_has_no_commits_only_when_git_says_so() {
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let repo = dir.path().canonicalize().unwrap().join("app");
         fs::create_dir(&repo).unwrap();

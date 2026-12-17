@@ -573,7 +573,7 @@ pub(super) fn the_save(effects: &[Effect]) -> Store {
 }
 
 pub(super) fn prompt(a: &App) -> Option<String> {
-    Some(a.board()?.prompt(80)?.0)
+    Some(a.board()?.prompt_with(80, &|id| a.task_runs(id))?.0)
 }
 
 #[test]
@@ -1269,10 +1269,8 @@ pub(super) fn launchable() -> App {
 /// What the git thread answers to the detection of the terminal agents.
 pub(super) fn found(mut a: App, names: &[&str]) -> App {
     let found = names.iter().map(|n| (*n).to_owned()).collect();
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
-        found,
-        unborn: false,
-    }));
+    let seq = own(&a);
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { seq, found }));
     a
 }
 
@@ -1321,6 +1319,9 @@ pub(super) fn at(a: &mut App, ms: u64, ev: AppEvent) -> Vec<Effect> {
 /// A launch reads the tasks file again first: this answers that read with the
 /// board's own store (the file did not change) and returns what follows.
 pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
+    for (seq, token) in commit_checks(&effects) {
+        a.update(commits(seq, token, false));
+    }
     let Some(LocalCmd::TasksLoad { seq, .. }) = loads(&effects).into_iter().next() else {
         return effects;
     };
@@ -2084,18 +2085,16 @@ fn opening_the_picker_detects_the_agents_off_the_ui_thread() {
     press(&mut a, "B");
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     let effects = a.update_settled(key('a'));
-    let cwd = LAUNCH.to_owned();
-    assert_eq!(git_cmds(&effects), vec![TaskGitCmd::Agents { cwd }]);
+    let seq = own(&a);
+    assert_eq!(git_cmds(&effects), vec![TaskGitCmd::Agents { seq }]);
     let line = prompt(&a).unwrap();
     assert!(
         line.contains("claude ✗"),
         "none are known before the answer: {line}"
     );
     let found = vec!["claude".to_owned()];
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
-        found,
-        unborn: false,
-    }));
+    let seq = own(&a);
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { seq, found }));
     let line = prompt(&a).unwrap();
     assert!(
         line.contains("claude") && !line.contains("claude ✗"),
@@ -2150,10 +2149,8 @@ pub(super) fn reopen(a: &mut App) {
         TasksReply::Loaded(launched_store()),
     ));
     let found = vec!["claude".to_owned(), "codex".to_owned()];
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
-        found,
-        unborn: false,
-    }));
+    let seq = own(a);
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { seq, found }));
 }
 
 pub(super) fn term_of(a: &App, id: u32) -> crate::core::tasks::launch::Term {
@@ -4661,9 +4658,10 @@ fn early_comes_before_the_second_agent_confirmation() {
     again.tasks[0].blocked_by = vec![TaskId(2)];
     let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(again)));
+    let seq = own(&a);
     a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        seq,
         found: vec!["claude".to_owned(), "codex".to_owned()],
-        unborn: false,
     }));
     let first = choose_row(&mut a, 2, 9_000);
     assert!(spawns(&first).is_empty());
@@ -5832,44 +5830,134 @@ fn the_finish_help_never_vanishes_on_a_real_screen() {
     assert!(shown.contains("~/'my site'"), "{shown}");
 }
 
-// Launching before the first commit: said before the worktree question.
+// The repo is asked for a first commit, off the UI thread, each time a
+// worktree question would open (a launch that needs one, or `s`).
 
-/// What the git thread answers when the picker of #2 (no worktree) opened.
-fn agents_reply(a: &mut App, unborn: bool) {
-    let found = vec!["claude".to_owned()];
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found, unborn }));
+/// The `(seq, token)` of the commit checks among `effects`.
+fn commit_checks(effects: &[Effect]) -> Vec<(u64, u64)> {
+    let checks = git_cmds(effects).into_iter();
+    checks
+        .filter_map(|c| match c {
+            TaskGitCmd::Commits { seq, token, .. } => Some((seq, token)),
+            _ => None,
+        })
+        .collect()
 }
 
-#[test]
-fn a_launch_in_a_repo_with_no_commits_is_refused_before_the_worktree_question() {
+fn commits(seq: u64, token: u64, unborn: bool) -> AppEvent {
+    AppEvent::TaskGit(TaskGitReply::Commits { seq, token, unborn })
+}
+
+const CHECKING: &str = "tasks: checking the repo for a first commit";
+const NO_COMMITS: &str = "tasks: the repo has no commits yet; make a first commit";
+
+/// The board of `launchable`, with the chat row of #2's picker chosen: the
+/// worktree question waits for the check. Returns its `(seq, token)`.
+fn asked_to_launch_two() -> (App, (u64, u64)) {
     let mut a = launchable();
     a.update_settled(key('j'));
     a.update_settled(key('a'));
-    agents_reply(&mut a, true);
-    let effects = a.update_settled(enter());
+    let effects = a.update(enter());
+    let check = commit_checks(&effects);
+    assert_eq!(check.len(), 1, "{effects:?}");
+    (a, check[0])
+}
+
+#[test]
+fn a_launch_that_needs_a_worktree_checks_for_commits_before_asking() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    assert_eq!(prompt(&a), None, "no worktree question yet");
+    assert_eq!(a.notice(), Some(CHECKING), "Enter is never ignored");
+    assert_eq!(seq, own(&a));
+    a.update(commits(seq, token, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+    assert_eq!(a.notice(), None, "the checking line is gone");
+}
+
+#[test]
+fn a_repo_with_no_commits_is_said_and_no_worktree_question_opens() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    let effects = a.update(commits(seq, token, true));
     assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(prompt(&a), None, "no worktree question");
-    assert_eq!(
-        a.notice(),
-        Some("tasks: the repo has no commits yet; make a first commit")
-    );
-}
-
-#[test]
-fn a_repo_that_may_have_commits_still_asks_the_worktree_question() {
-    let mut a = launchable();
-    a.update_settled(key('j'));
+    assert_eq!(prompt(&a), None);
+    assert_eq!(a.notice(), Some(NO_COMMITS));
+    // A first commit later: the next launch checks again, nothing is stale.
     a.update_settled(key('a'));
-    agents_reply(&mut a, false);
-    a.update_settled(enter());
+    let again = commit_checks(&a.update(enter()));
+    assert_eq!(again.len(), 1);
+    a.update(commits(again[0].0, again[0].1, false));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
 }
 
 #[test]
-fn a_task_with_a_worktree_is_not_held_back_by_the_unborn_answer() {
+fn an_old_answer_never_decides_a_newer_check() {
+    let (mut a, (seq, old)) = asked_to_launch_two();
+    // The user presses Esc-less keys: a second launch asks again.
+    a.update_settled(key('a'));
+    let (_, new) = commit_checks(&a.update(enter()))[0];
+    assert_ne!(old, new);
+    a.update(commits(seq, old, true));
+    assert_eq!(prompt(&a), None);
+    assert_ne!(a.notice(), Some(NO_COMMITS), "the old answer is dropped");
+    a.update(commits(seq, new, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+}
+
+#[test]
+fn an_answer_for_another_board_is_dropped() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    a.update(commits(seq + 1, token, true));
+    assert_eq!(a.notice(), Some(CHECKING));
+    assert_eq!(prompt(&a), None);
+}
+
+#[test]
+fn an_answer_that_finds_the_user_busy_does_not_open_a_question() {
+    let (mut a, (seq, token)) = asked_to_launch_two();
+    a.update_settled(key('n'));
+    a.update(commits(seq, token, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+    assert!(
+        a.notice().is_some_and(|n| n.contains("try again")),
+        "{:?}",
+        a.notice()
+    );
+}
+
+#[test]
+fn s_checks_for_commits_before_the_worktree_question() {
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    NOW_MS.with(|n| n.set(5_000));
+    let effects = a.update(key('s'));
+    let check = commit_checks(&effects);
+    assert_eq!(check.len(), 1, "{effects:?}");
+    assert_eq!((prompt(&a), a.notice()), (None, Some(CHECKING)));
+    a.update(commits(check[0].0, check[0].1, true));
+    assert_eq!((prompt(&a), a.notice()), (None, Some(NO_COMMITS)));
+    NOW_MS.with(|n| n.set(9_000));
+    let check = commit_checks(&a.update(key('s')));
+    a.update(commits(check[0].0, check[0].1, false));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+}
+
+#[test]
+fn a_task_with_a_worktree_is_not_checked_and_says_nothing() {
     let mut a = launchable();
     a.update_settled(key('a'));
-    agents_reply(&mut a, true);
     let effects = a.update_settled(enter());
-    assert!(!probe_effects(&effects).is_empty() || !loads(&effects).is_empty());
+    assert!(commit_checks(&effects).is_empty());
+    assert!(!loads(&effects).is_empty() || !probe_effects(&effects).is_empty());
+    assert_eq!(a.notice(), None);
+}
+
+#[test]
+fn a_late_detection_of_another_board_is_not_applied() {
+    let mut a = launchable();
+    let seq = own(&a);
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        seq: seq + 1,
+        found: vec!["gemini".to_owned()],
+    }));
+    assert!(a.board().unwrap().detected().iter().all(|n| n != "gemini"));
 }

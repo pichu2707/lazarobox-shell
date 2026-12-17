@@ -12,8 +12,8 @@ baseline.
 
 ### Fixed
 
-- **A launch in a repository with no commit says so before the worktree question (#1085).** Choosing an agent for a task with no worktree, in a repository with no first commit, now says `tasks: the repo has no commits yet; make a first commit` at once and opens no worktree question. The picker's own off-thread git read (the one that finds the terminal agents) also asks whether `HEAD` exists; a read that fails or cannot tell claims nothing, and the check of the creation still runs as a safety net.
-- **Deleting a task says when its agent is still running (#1085).** The delete question of the task board now ends with `· its agent keeps running` when a program or chat launched for that task (in this repository, never one of the same number elsewhere) is still running. Deleting stays possible and never stops the agent or closes its pane; an agent whose program has ended is not mentioned.
+- **A launch or `s` in a repository with no commit says so before the worktree question (#1085).** Choosing an agent for a task with no worktree, or pressing `s`, now asks git off the UI thread whether the repo has a commit (`tasks: checking the repo for a first commit` meanwhile). With none it says `tasks: the repo has no commits yet; make a first commit` and opens no worktree question; a check that fails or cannot tell opens the question as before, and the check of the creation still runs as a safety net. An answer that is old, or of another board, is dropped. The detection of the terminal agents of another board is no longer applied to the open one.
+- **Deleting a task says when its agent is still running (#1085).** When a program or chat launched for that task (in this repository, never one of the same number elsewhere) is still running, the delete question reads `#12? agent keeps running · y deletes · other keys cancel`, with `· N tasks stay blocked` after `y deletes` when tasks wait on it; it fits 40 columns up to `y deletes`. It follows the agent while the question is open. Deleting stays possible and never stops the agent or closes its pane; an agent whose program has ended is not mentioned.
 
 ## [1.62.3] - 2026-12-17
 
