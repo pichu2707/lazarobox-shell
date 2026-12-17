@@ -205,6 +205,9 @@ pub struct Board {
     tails: RefCell<TailCache>,
     /// The terminal agents the picker lists as found.
     detected: Vec<String>,
+    /// The repo had no commit when the picker opened: a launch that needs a
+    /// worktree says so before asking for one.
+    unborn: bool,
     /// The kits of the config, as the picker opened with them.
     kits: Vec<AgentKit>,
     /// The task a chat is being opened for once its worktree exists.
@@ -264,6 +267,7 @@ impl Board {
             recording: None,
             tails: RefCell::default(),
             detected: Vec::new(),
+            unborn: false,
             kits: Vec::new(),
             after: None,
             relaunch: None,
@@ -1088,9 +1092,10 @@ impl App {
                 }
                 Vec::new()
             }
-            TaskGitReply::Agents { found } => {
+            TaskGitReply::Agents { found, unborn } => {
                 if let Some(board) = self.tasks.as_mut() {
                     board.detected.clone_from(found);
+                    board.unborn = *unborn;
                 }
                 Vec::new()
             }
@@ -1341,7 +1346,8 @@ impl App {
         };
         let mut effects = Vec::new();
         if matches!(mode, Mode::Pick(..)) {
-            effects.push(Effect::TaskGit(TaskGitCmd::Agents));
+            let cwd = board.cwd.clone();
+            effects.push(Effect::TaskGit(TaskGitCmd::Agents { cwd }));
         }
         let kits = (key == 'a').then(|| self.ai.agent_kits().to_vec());
         match (refusal, self.tasks.as_mut()) {

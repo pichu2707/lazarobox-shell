@@ -1269,7 +1269,10 @@ pub(super) fn launchable() -> App {
 /// What the git thread answers to the detection of the terminal agents.
 pub(super) fn found(mut a: App, names: &[&str]) -> App {
     let found = names.iter().map(|n| (*n).to_owned()).collect();
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        found,
+        unborn: false,
+    }));
     a
 }
 
@@ -2081,14 +2084,18 @@ fn opening_the_picker_detects_the_agents_off_the_ui_thread() {
     press(&mut a, "B");
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     let effects = a.update_settled(key('a'));
-    assert_eq!(git_cmds(&effects), vec![TaskGitCmd::Agents]);
+    let cwd = LAUNCH.to_owned();
+    assert_eq!(git_cmds(&effects), vec![TaskGitCmd::Agents { cwd }]);
     let line = prompt(&a).unwrap();
     assert!(
         line.contains("claude ✗"),
         "none are known before the answer: {line}"
     );
     let found = vec!["claude".to_owned()];
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        found,
+        unborn: false,
+    }));
     let line = prompt(&a).unwrap();
     assert!(
         line.contains("claude") && !line.contains("claude ✗"),
@@ -2143,7 +2150,10 @@ pub(super) fn reopen(a: &mut App) {
         TasksReply::Loaded(launched_store()),
     ));
     let found = vec!["claude".to_owned(), "codex".to_owned()];
-    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found }));
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents {
+        found,
+        unborn: false,
+    }));
 }
 
 pub(super) fn term_of(a: &App, id: u32) -> crate::core::tasks::launch::Term {
@@ -4653,6 +4663,7 @@ fn early_comes_before_the_second_agent_confirmation() {
     a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(again)));
     a.update(AppEvent::TaskGit(TaskGitReply::Agents {
         found: vec!["claude".to_owned(), "codex".to_owned()],
+        unborn: false,
     }));
     let first = choose_row(&mut a, 2, 9_000);
     assert!(spawns(&first).is_empty());
@@ -5819,4 +5830,46 @@ fn the_finish_help_never_vanishes_on_a_real_screen() {
     assert!(shown.contains("~/Documents/site"), "{shown}");
     let shown = board_of_project("/home/user/my site", "task/1-a", 120, 30);
     assert!(shown.contains("~/'my site'"), "{shown}");
+}
+
+// Launching before the first commit: said before the worktree question.
+
+/// What the git thread answers when the picker of #2 (no worktree) opened.
+fn agents_reply(a: &mut App, unborn: bool) {
+    let found = vec!["claude".to_owned()];
+    a.update(AppEvent::TaskGit(TaskGitReply::Agents { found, unborn }));
+}
+
+#[test]
+fn a_launch_in_a_repo_with_no_commits_is_refused_before_the_worktree_question() {
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    a.update_settled(key('a'));
+    agents_reply(&mut a, true);
+    let effects = a.update_settled(enter());
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(prompt(&a), None, "no worktree question");
+    assert_eq!(
+        a.notice(),
+        Some("tasks: the repo has no commits yet; make a first commit")
+    );
+}
+
+#[test]
+fn a_repo_that_may_have_commits_still_asks_the_worktree_question() {
+    let mut a = launchable();
+    a.update_settled(key('j'));
+    a.update_settled(key('a'));
+    agents_reply(&mut a, false);
+    a.update_settled(enter());
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+}
+
+#[test]
+fn a_task_with_a_worktree_is_not_held_back_by_the_unborn_answer() {
+    let mut a = launchable();
+    a.update_settled(key('a'));
+    agents_reply(&mut a, true);
+    let effects = a.update_settled(enter());
+    assert!(!probe_effects(&effects).is_empty() || !loads(&effects).is_empty());
 }

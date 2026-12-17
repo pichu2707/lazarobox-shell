@@ -575,6 +575,12 @@ impl App {
             }
             Some(Some(_)) if self.running_pane(id).is_some() => self.keep(Mode::Shared(id, choice)),
             Some(Some(path)) => self.launch(id, path, choice),
+            // The picker's detection saw no commit: say so now, before a
+            // worktree is asked for. The creation checks again.
+            Some(None) if self.tasks.as_ref().is_some_and(|b| b.unborn) => {
+                self.notice = Some(format!("tasks: {}", crate::core::tasks::launch::NO_COMMITS));
+                Vec::new()
+            }
             Some(None) => {
                 if let Some(board) = self.tasks.as_mut() {
                     board.after = Some((id, choice));

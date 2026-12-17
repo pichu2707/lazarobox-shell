@@ -80,8 +80,9 @@ pub enum TaskGitCmd {
         title: String,
         from: Option<Stack>,
     },
-    /// Which of the terminal agents are on the PATH.
-    Agents,
+    /// Which of the terminal agents are on the PATH, and whether the repo of
+    /// `cwd` has no commit yet.
+    Agents { cwd: String },
     /// What each of these branches says about its merge, in the repo of `cwd`.
     Merge {
         seq: u64,
@@ -157,6 +158,8 @@ pub enum TaskGitReply {
     },
     Agents {
         found: Vec<String>,
+        /// The repo has no commit: only when git said so, never on a doubt.
+        unborn: bool,
     },
     Merged {
         seq: u64,
