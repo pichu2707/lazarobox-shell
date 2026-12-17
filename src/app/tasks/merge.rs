@@ -67,10 +67,12 @@ impl App {
             self.notice = Some(UNREAD.to_owned());
             return Vec::new();
         }
+        let home = self.home.as_deref().and_then(|h| h.to_str());
         let finish: Vec<(TaskId, (String, String))> = (found.iter())
             .filter_map(|(id, f)| {
                 let task = store.tasks.iter().find(|t| t.id == *id)?;
-                Some((*id, merge::finish_branch(task, f)?))
+                let (branch, project) = merge::finish_branch(task, f)?;
+                Some((*id, (branch, merge::shell_project(&project, home))))
             })
             .collect();
         if let Some(board) = self.tasks.as_mut() {

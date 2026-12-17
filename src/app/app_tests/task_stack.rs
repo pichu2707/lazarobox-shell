@@ -271,7 +271,7 @@ fn the_confirmation_says_what_is_built_on_the_task() {
     a.update(cleaned(seq, 1, Clearance::Refuse(why), None));
     let line = prompt(&a).unwrap();
     assert!(
-        line.contains("not removable: tasks built on it: #2"),
+        line.starts_with("#1 cannot be removed: tasks built on it: #2"),
         "{line}"
     );
 }

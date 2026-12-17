@@ -32,11 +32,24 @@ impl Board {
             .and_then(|t| t.branch.as_deref())
             .unwrap_or("no branch");
         let seen = self.inspected.as_ref().filter(|(i, _)| *i == id);
-        let state = seen.map_or("checking…".to_owned(), |(_, v)| v.state());
-        format!(
-            "clean #{}? y removes, n cancels · {size} · {branch} · {state}",
-            id.0
-        )
+        let n = id.0;
+        // Only what holds in the state shown: no keys before the look is back,
+        // and no `y removes` for a worktree that cannot be removed.
+        match seen.map(|(_, v)| v) {
+            None => format!("clean #{n}? checking… · {size} · {branch}"),
+            Some(Verdict::Refuse(_)) => {
+                let why = seen.map_or_else(String::new, |(_, v)| v.state());
+                let why = why.strip_prefix("not removable: ").unwrap_or(&why);
+                format!("#{n} cannot be removed: {why} · n closes · {size} · {branch}")
+            }
+            Some(Verdict::Gone) => {
+                format!("clean #{n}? y clears the record, n cancels · {size} · {branch}")
+            }
+            Some(verdict) => format!(
+                "clean #{n}? y removes, n cancels · {size} · {branch} · {}",
+                verdict.state()
+            ),
+        }
     }
 }
 
@@ -175,7 +188,14 @@ impl App {
             self.notice = (!held).then(|| crate::app::run::JUST_OPENED.to_owned());
             return self.keep(Mode::Clean(id, armed));
         }
+        // Why the question says it cannot be removed. A `y` then removes
+        // nothing, even if that changed since: the screen never offered it.
+        let mut refused = None;
         if (key.code, key.modifiers) == (KeyCode::Char('y'), KeyModifiers::NONE) {
+            refused = (self.tasks.as_ref())
+                .and_then(|b| b.inspected.as_ref())
+                .filter(|(seen, verdict)| *seen == id && matches!(verdict, Verdict::Refuse(_)))
+                .and_then(|(_, verdict)| verdict.refusal());
             // The facts read needs the branch the removal would delete.
             let looked = (self.tasks.as_ref()).is_some_and(|b| {
                 b.inspected.as_ref().is_some_and(|i| i.0 == id) && !b.is_reading(id)
@@ -184,12 +204,14 @@ impl App {
                 self.notice = Some(STILL_CHECKING.to_owned());
                 return self.keep(Mode::Clean(id, armed));
             }
-            return self.clean_cmd(id, true);
+            if refused.is_none() {
+                return self.clean_cmd(id, true);
+            }
         }
         if let Some(board) = self.tasks.as_mut() {
             board.cleaning = None;
         }
-        self.notice = Some(DECLINED.to_owned());
+        self.notice = Some(refused.unwrap_or_else(|| DECLINED.to_owned()));
         Vec::new()
     }
 

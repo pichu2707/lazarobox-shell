@@ -158,6 +158,9 @@ impl App {
         };
         let how = match ran {
             Ran::Agent { stopped: true, .. } => "stopped",
+            Ran::Agent {
+                signal: Some(_), ..
+            } => "was killed",
             _ => "finished",
         };
         self.notice = Some(format!(
