@@ -441,17 +441,46 @@ pub fn add_list_argv(dir: &GitDir, paths: &[&str]) -> Result<Vec<String>, GitErr
 
 /// The files of an [`add_list_argv`] listing: sorted, without repeats (a
 /// deleted file is also modified) and without a secret name, as a second guard
-/// behind the excludes. `None` when a name is not valid UTF-8 (it could not
-/// be passed back to git).
-pub fn parse_add_list(raw: &str) -> Option<Vec<String>> {
-    if raw.contains('\u{FFFD}') {
-        return None;
+/// behind the excludes. `Err` holds the first name that is not valid UTF-8,
+/// escaped: it could not be passed back to git.
+pub fn parse_add_list(raw: &[u8]) -> Result<Vec<String>, String> {
+    let mut names = std::collections::BTreeSet::new();
+    for name in raw.split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        let name = std::str::from_utf8(name).map_err(|_| name.escape_ascii().to_string())?;
+        if !secret_path(name) {
+            names.insert(name.to_owned());
+        }
     }
-    let names: std::collections::BTreeSet<&str> = raw
+    Ok(names.into_iter().collect())
+}
+
+/// A fingerprint of an add's file list: the ask carries it, so the run can
+/// tell that the files are the ones the user approved.
+pub fn add_digest(files: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The names of the `-z` listing of [`index_names_argv`] that look like
+/// secrets and were not already in `before`: what an add just staged against
+/// its own rules. A secret staged before the add stays the user's.
+pub fn leaked_secrets(before: &str, after: &str) -> Vec<String> {
+    let known: std::collections::BTreeSet<&str> = before.split('\0').collect();
+    after
         .split('\0')
-        .filter(|name| !name.is_empty() && !secret_path(name))
-        .collect();
-    Some(names.into_iter().map(str::to_owned).collect())
+        .filter(|name| !name.is_empty() && !known.contains(name) && secret_path(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `git reset` of literal paths: takes them out of the index again.
+pub fn unstage_argv(dir: &GitDir, files: &[String]) -> Vec<String> {
+    let mut argv = base(dir);
+    argv.extend(["reset", "-q", "--"].map(str::to_owned));
+    argv.extend(files.iter().map(|file| literal(file)));
+    argv
 }
 
 /// The `git add` runs for resolved files, [`ADD_CHUNK`] literal paths each and
@@ -831,10 +860,33 @@ mod tests {
 
     #[test]
     fn the_add_list_is_sorted_deduplicated_and_secret_free() {
-        let raw = "b.rs\0a.rs\0b.rs\0src/.env\0.ENV\0";
+        let raw = b"b.rs\0a.rs\0b.rs\0src/.env\0.ENV\0";
         assert_eq!(parse_add_list(raw).unwrap(), ["a.rs", "b.rs"]);
-        assert_eq!(parse_add_list("").unwrap(), Vec::<String>::new());
-        assert_eq!(parse_add_list("bad\u{FFFD}.rs\0"), None);
+        assert_eq!(parse_add_list(b"").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_add_list(b"ok\0bad-\xff.rs\0"),
+            Err("bad-\\xff.rs".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_digest_follows_the_list() {
+        let (a, b) = (["a".to_owned()], ["a".to_owned(), "b".to_owned()]);
+        assert_eq!(add_digest(&a), add_digest(&a));
+        assert_ne!(add_digest(&a), add_digest(&b));
+    }
+
+    #[test]
+    fn only_a_secret_staged_by_the_add_is_a_leak() {
+        let before = "keep/.env\0a.rs\0";
+        let after = "keep/.env\0a.rs\0t/.env\0t/x.py\0";
+        assert_eq!(leaked_secrets(before, after), ["t/.env"]);
+        assert!(leaked_secrets(after, after).is_empty());
+        let un = unstage_argv(&gd(), &["t/.env".to_owned()]);
+        assert_eq!(
+            un[un.len() - 4..],
+            ["reset", "-q", "--", ":(literal)t/.env"]
+        );
     }
 
     #[test]
@@ -1160,9 +1212,33 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
     /// What `git_add` does to `paths`: list, filter, then add the files.
     fn stage(dir: &std::path::Path, paths: &[&str]) {
         let raw = git(dir, &add_list_argv(&gd(), paths).unwrap()).unwrap();
-        for argv in add_argvs(&gd(), &parse_add_list(&raw).unwrap()) {
+        for argv in add_argvs(&gd(), &parse_add_list(raw.as_bytes()).unwrap()) {
             git(dir, &argv);
         }
+    }
+
+    #[test]
+    fn the_unstage_argv_takes_a_staged_secret_out_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        if git(dir.path(), &args(&["init", "-q"])).is_none() {
+            return;
+        }
+        for file in ["t/.env", "t/x.py"] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        git(dir.path(), &args(&["add", "-f", "t"]));
+        let names = argv_names(dir.path());
+        assert_eq!(leaked_secrets("", &names), ["t/.env"]);
+        git(dir.path(), &unstage_argv(&gd(), &["t/.env".to_owned()]));
+        assert_eq!(argv_names(dir.path()), "t/x.py\0");
+    }
+
+    /// The `-z` names of the index, as the host reads them.
+    fn argv_names(dir: &std::path::Path) -> String {
+        git(dir, &index_names_argv(&gd())).unwrap()
     }
 
     #[test]

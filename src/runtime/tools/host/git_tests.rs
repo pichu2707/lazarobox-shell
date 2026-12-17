@@ -578,14 +578,19 @@ async fn an_add_asks_with_the_paths_and_stages_only_after_y() {
             .call(add(&["b.txt"]))
             .await;
         assert!(out.is_error, "{out:?}");
-        assert_eq!(
-            no.asked(),
-            vec![ApprovalAsk::GitAdd {
-                paths: "b.txt".into(),
+        let asked = no.asked();
+        let [
+            ApprovalAsk::GitAdd {
+                paths,
                 files: Some(1),
                 worker: None,
-            }]
-        );
+                listing: Some(_),
+            },
+        ] = &asked[..]
+        else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(paths, "b.txt");
         assert_eq!(indexed(&w.proj), "", "{locality:?}");
     }
     let unprompted = Asks::new(Decision::Unprompted);
@@ -2217,6 +2222,7 @@ async fn a_worker_add_asks_with_its_label_and_stages_only_after_y() {
                 paths,
                 files: Some(1),
                 worker: Some((_, label)),
+                listing: Some(_),
             },
         ] = &asks.asked()[..]
         else {
@@ -2576,4 +2582,131 @@ async fn an_add_of_an_ignored_or_secret_only_path_says_why_and_stages_nothing() 
         secret_dir.text
     );
     assert_eq!(indexed(&w.proj), "");
+}
+
+/// Names the index holds, one per line, as git prints them raw.
+fn staged_names(cwd: &Path) -> Vec<String> {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--cached",
+            "--name-only",
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn commit_all(w: &World, message: &str) {
+    sh(&w.proj, &["add", "-A"]);
+    sh(&w.proj, &["commit", "-q", "-m", message]);
+}
+
+// A tracked file that became a folder: `--modified` lists the path, and a
+// literal `git add` of it would recurse into the folder and stage its secrets.
+#[tokio::test]
+async fn a_file_that_became_a_folder_never_stages_the_secrets_inside() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "t", "was a file\n");
+    put(&w, "u", "was a file\n");
+    commit_all(&w, "files");
+    std::fs::remove_file(w.proj.join("t")).unwrap();
+    std::fs::remove_file(w.proj.join("u")).unwrap();
+    put(&w, "t/.env", "TOKEN=x\n");
+    put(&w, "t/x.py", "x\n");
+    put(&w, "u/n/.env.local", "TOKEN=y\n");
+    put(&w, "u/n/y.py", "y\n");
+    let out = approved_add(&w, &["t", "u"]).await;
+    assert!(!out.error, "{}", out.text);
+    let staged = staged_names(&w.proj);
+    assert!(staged.iter().all(|n| !n.contains(".env")), "{staged:?}");
+    assert!(staged.contains(&"t/x.py".to_owned()), "{staged:?}");
+    assert!(staged.contains(&"u/n/y.py".to_owned()), "{staged:?}");
+}
+
+#[tokio::test]
+async fn a_file_that_became_a_symlink_to_a_folder_stages_the_link_only() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "s", "was a file\n");
+    put(&w, "real/.env", "TOKEN=x\n");
+    put(&w, "real/ok.py", "ok\n");
+    commit_all(&w, "files");
+    std::fs::remove_file(w.proj.join("s")).unwrap();
+    std::os::unix::fs::symlink("real", w.proj.join("s")).unwrap();
+    let out = approved_add(&w, &["s"]).await;
+    assert!(!out.error, "{}", out.text);
+    assert_eq!(staged_names(&w.proj), ["s"]);
+}
+
+// A later chunk that fails leaves the earlier ones staged: the text says how many.
+#[tokio::test]
+async fn a_partial_add_says_how_many_files_were_staged_before_git_failed() {
+    let Some(w) = repo_world() else { return };
+    for n in 0..200 {
+        put(&w, &format!("many/f{n:03}.txt"), "x\n");
+    }
+    put(&w, "many/zz-unreadable.txt", "x\n");
+    std::fs::set_permissions(
+        w.proj.join("many/zz-unreadable.txt"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let out = approved_add(&w, &["many"]).await;
+    assert!(out.error, "{}", out.text);
+    assert!(
+        out.text
+            .starts_with("200 of 201 files were staged before git failed: "),
+        "{}",
+        out.text
+    );
+    assert_eq!(staged_names(&w.proj).len(), 200);
+}
+
+// What the user approved is what is staged: a file made after the question
+// stops the add, and nothing is staged.
+#[tokio::test]
+async fn an_add_stops_when_the_files_changed_after_the_question() {
+    let Some(w) = repo_world() else { return };
+    put(&w, "d/one.txt", "1\n");
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let mut rx = rx;
+        while rx.recv().await.is_some() {}
+    });
+    let mut scope = TurnScope::new(tx, Locality::Local, w.proj.clone());
+    scope.families = write_set();
+    scope.stage_key = Some(key());
+    let call = add(&["d"]);
+    let planned = super::git::plan(&w.host, &scope, &call).await.unwrap();
+    put(&w, "d/two.txt", "2\n");
+    let (out, _, _) = super::git::run(&w.host, &scope, &call, planned).await;
+    assert!(out.is_error && out.text.contains("look again"), "{out:?}");
+    assert_eq!(staged_names(&w.proj), Vec::<String>::new());
+}
+
+// One name that is not UTF-8 is named (escaped) and the way on is said.
+#[tokio::test]
+async fn a_name_that_is_not_utf8_is_named_and_the_way_on_is_said() {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(w) = repo_world() else { return };
+    put(&w, "ok.txt", "ok\n");
+    let bad = std::ffi::OsStr::from_bytes(b"bad-\xff.txt");
+    std::fs::write(w.proj.join(bad), "x\n").unwrap();
+    let out = approved_add(&w, &["."]).await;
+    assert!(out.error, "{}", out.text);
+    assert!(out.text.contains("bad-\\xff.txt"), "{}", out.text);
+    assert!(
+        out.text.contains("add the other paths by name"),
+        "{}",
+        out.text
+    );
+    assert_eq!(staged_names(&w.proj), Vec::<String>::new());
 }

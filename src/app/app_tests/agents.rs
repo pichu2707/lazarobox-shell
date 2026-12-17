@@ -1438,6 +1438,7 @@ pub(super) fn worker_git_asks() -> Vec<ApprovalAsk> {
             paths: "a.rs".into(),
             files: Some(1),
             worker: Some(who()),
+            listing: None,
         },
         ApprovalAsk::Commit(std::sync::Arc::new(CommitReview::by_worker(
             facts,

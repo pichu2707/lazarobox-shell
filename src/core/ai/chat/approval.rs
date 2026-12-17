@@ -228,6 +228,9 @@ pub enum ApprovalAsk {
     GitAdd {
         paths: String,
         files: Option<usize>,
+        /// The fingerprint of the files the host counted, so the run stages
+        /// exactly those (`None` before the host has looked).
+        listing: Option<u64>,
         worker: Option<(WorkerKey, String)>,
     },
     /// Write `name` and `email` as the repository's own `user.name` and
@@ -524,8 +527,7 @@ pub fn ask_for(call: &Call, locality: Locality) -> Option<ApprovalAsk> {
         Call::GitAdd { paths } => Some(ApprovalAsk::GitAdd {
             paths: flat(&joined_paths(paths), GIT_ADD_SHOWN).0,
             files: None,
-            worker: None,
-        }),
+            worker: None, listing: None, }),
         // The identity changes the repo's config: it always asks. The host
         // refused a name or email that is not one clean line before this.
         Call::GitIdentitySet { name, email } => Some(ApprovalAsk::GitIdentity {
@@ -3180,6 +3182,7 @@ mod tests {
                     paths: "src/a.rs 'my notes.md'".into(),
                     files: None,
                     worker: None,
+                    listing: None,
                 })
             );
         }
@@ -3234,6 +3237,7 @@ mod tests {
             paths: "a.txt".into(),
             files: Some(1),
             worker: who(),
+            listing: None,
         };
         let diff = b"diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-a\n+b\n";
         let facts = ("m", None, &[][..], &diff[..]);
@@ -3257,6 +3261,7 @@ mod tests {
             paths: "a.txt".into(),
             files: Some(1),
             worker: None,
+            listing: None,
         };
         let plain = ApprovalAsk::Commit(Arc::new(CommitReview::new("m", None, &[], diff)));
         for ask in [own, plain] {
@@ -3274,6 +3279,7 @@ mod tests {
             paths: "a".into(),
             files: Some(1),
             worker,
+            listing: None,
         };
         let delete = |worker| ApprovalAsk::GitBranchDelete {
             branch: "b".into(),

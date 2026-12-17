@@ -54,8 +54,10 @@ pub(super) const FAILED: &str = "git failed";
 const TOO_MANY_PATHS: &str = "too many or too long paths to show in the question; add fewer";
 const NO_MATCH: &str = "no file matches those paths: check the names; a file that is ignored, already staged or a secret is not staged";
 const ADD_TOO_LARGE: &str = "too many files under those paths to list; add a narrower folder";
-const ADD_BAD_NAME: &str =
-    "a file name under those paths is not valid UTF-8; rename it or add other paths";
+const ADD_CHANGED: &str = "the files under those paths changed after the question; nothing was staged: look again with git_status and ask again";
+const ADD_NOT_ASKED: &str = "the add was not the one the user approved; ask again";
+const ADD_LEAKED: &str = "path(s) that look like secrets were staged by the add and have been unstaged again; check git_status";
+const ADD_UNSTAGE_FAILED: &str = "path(s) that look like secrets are staged and could not be unstaged; the user must unstage them (git reset)";
 const NOTHING_STAGED: &str = "nothing is staged";
 const SECRET_STAGED: &str =
     "the index holds a file that looks like a secret; the user must unstage it";
@@ -238,10 +240,21 @@ async fn add_files(opened: &Opened, paths: &[String]) -> Result<Vec<String>, Str
     let list = pure::add_list_argv(&opened.repo.dir, &refs).map_err(GitError::reason)?;
     let ran = exec(opened, list, true).await?;
     let files = match runtime::status_output(&ran.done) {
-        Output::Text(raw) => pure::parse_add_list(&raw).ok_or(ADD_BAD_NAME)?,
+        Output::Text(_) => pure::parse_add_list(&ran.done.capture.bytes()).map_err(|name| {
+            format!(
+                "the file name {name} is not valid UTF-8 and cannot be staged: \
+                 add the other paths by name, or rename it"
+            )
+        })?,
         Output::Truncated => return Err(ADD_TOO_LARGE.to_owned()),
         Output::Failed => return Err(failed_with(&ran.done.capture.text(), FAILED)),
     };
+    // A folder git lists (a file that became a folder, which `git add` would
+    // recurse into with no secret exclude) is never added as a path: its files
+    // are listed on their own. A repository inside (a gitlink) stays.
+    let files: Vec<String> = (files.into_iter())
+        .filter(|file| !is_plain_dir(&opened.ctx.root.join(file)))
+        .collect();
     if !files.is_empty() {
         return Ok(files);
     }
@@ -253,6 +266,11 @@ async fn add_files(opened: &Opened, paths: &[String]) -> Result<Vec<String>, Str
     })
 }
 
+/// Whether `path` is a folder (a symlink is not) with no repository inside.
+fn is_plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !path.join(".git").exists())
+}
+
 /// The ask of an add: the paths as the prompt shows them whole, and how many
 /// files would be staged (the secret excludes apply).
 async fn plan_add(
@@ -262,11 +280,12 @@ async fn plan_add(
 ) -> Result<ApprovalAsk, String> {
     let shown = add_line(paths).ok_or(TOO_MANY_PATHS)?;
     let opened = open(host, scope).await?;
-    let files = add_files(&opened, paths).await?.len();
+    let files = add_files(&opened, paths).await?;
     Ok(ApprovalAsk::GitAdd {
         paths: shown,
-        files: Some(files),
+        files: Some(files.len()),
         worker: worker_of(scope),
+        listing: Some(pure::add_digest(&files)),
     })
 }
 
@@ -364,7 +383,7 @@ pub(super) async fn run(
         return fail(&why);
     }
     let result = match call {
-        Call::GitAdd { paths } => match add(host, scope, paths, &nonce).await {
+        Call::GitAdd { paths } => match add(host, scope, paths, reviewed, &nonce).await {
             Ok(done) => Ok(done),
             Err(why) => Ok(fail(&why)),
         },
@@ -379,35 +398,98 @@ pub(super) async fn run(
     result.unwrap_or_else(fail)
 }
 
-/// The approved add: lists the files again and stages exactly those, in
-/// literal chunks, secrets out.
+/// The names in the index, NUL separated.
+async fn index_names(opened: &Opened) -> Result<String, String> {
+    let ran = exec(opened, pure::index_names_argv(&opened.repo.dir), true).await?;
+    match runtime::status_output(&ran.done) {
+        Output::Text(raw) => Ok(raw),
+        Output::Truncated => Err(STAGE_TOO_LARGE.to_owned()),
+        Output::Failed => Err(FAILED.to_owned()),
+    }
+}
+
+/// The approved add: lists the files again, stages exactly the ones the user
+/// approved (else nothing) in literal chunks, and unstages any secret that
+/// still got in.
 async fn add(
     host: &ToolHost,
     scope: &TurnScope,
     paths: &[String],
+    reviewed: Option<ApprovalAsk>,
     nonce: &str,
 ) -> Result<(Outcome, ToolStatus, String), String> {
+    let Some(ApprovalAsk::GitAdd {
+        listing: Some(approved),
+        ..
+    }) = reviewed
+    else {
+        return Err(ADD_NOT_ASKED.to_owned());
+    };
     let opened = open(host, scope).await?;
     let files = add_files(&opened, paths).await?;
+    if pure::add_digest(&files) != approved {
+        return Err(ADD_CHANGED.to_owned());
+    }
+    let before = index_names(&opened).await?;
     let mut changes = Vec::new();
-    for argv in pure::add_argvs(&opened.repo.dir, &files) {
+    let mut staged = 0;
+    let mut failure = None;
+    for (argv, chunk) in pure::add_argvs(&opened.repo.dir, &files)
+        .into_iter()
+        .zip(files.chunks(pure::ADD_CHUNK))
+    {
         let ran = exec(&opened, argv, false).await?;
         let ended = &ran.done.ended;
         let ok = ended.exit == Some(0) && !ended.timed_out;
         changes.extend(ran.changes);
         if !ok {
-            let (outcome, status, summary) = git_failed(&ran.done.capture.text(), nonce);
-            return Ok(finish(
-                &opened,
-                changes,
-                (status, &summary),
-                outcome.text,
-                nonce,
-            ));
+            failure = Some(git_failed(&ran.done.capture.text(), nonce));
+            break;
         }
+        staged += chunk.len();
     }
-    let result = (ToolStatus::Ok, "git add");
-    Ok(finish(&opened, changes, result, "staged".to_owned(), nonce))
+    // The last guard: nothing the secret rules refuse stays staged, even if a
+    // folder grew under a path after the listing.
+    let leaked = pure::leaked_secrets(&before, &index_names(&opened).await?);
+    let mut lead = String::new();
+    if !leaked.is_empty() {
+        let unstage = exec(
+            &opened,
+            pure::unstage_argv(&opened.repo.dir, &leaked),
+            false,
+        )
+        .await?;
+        changes.extend(unstage.changes);
+        let reset = unstage.done.ended.exit == Some(0);
+        let note = if reset {
+            ADD_LEAKED
+        } else {
+            ADD_UNSTAGE_FAILED
+        };
+        lead = format!("{} {note}\n", leaked.len());
+    }
+    let Some((outcome, status, summary)) = failure else {
+        let result = match lead.is_empty() {
+            true => (ToolStatus::Ok, "git add"),
+            false => (ToolStatus::Error, "git add unstaged secrets"),
+        };
+        return Ok(finish(
+            &opened,
+            changes,
+            result,
+            format!("{lead}staged"),
+            nonce,
+        ));
+    };
+    if staged > 0 {
+        lead.push_str(&format!(
+            "{staged} of {} files were staged before git failed: ",
+            files.len()
+        ));
+    }
+    let summary = format!("{lead}{summary}");
+    let text = format!("{lead}{}", outcome.text);
+    Ok(finish(&opened, changes, (status, &summary), text, nonce))
 }
 
 /// The approved identity write: both keys with `git config --local` in the

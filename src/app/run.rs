@@ -744,6 +744,7 @@ impl App {
                 paths,
                 files,
                 worker,
+                ..
             } => Some(ApprovalPrompt {
                 target: worker_target(
                     worker.as_ref().map(|(_, label)| label.as_str()),
