@@ -211,21 +211,29 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
             },
             Err(reason) => LocalReply::TrustFailed { pane, reason },
         },
-        LocalCmd::TasksLoad { pane, cwd, seq } => LocalReply::Tasks {
-            pane,
-            seq,
-            reply: tasks_load(home, &cwd),
-        },
+        LocalCmd::TasksLoad { pane, cwd, seq } => {
+            let repo = tasks_repo(home, &cwd);
+            LocalReply::Tasks {
+                pane,
+                seq,
+                reply: tasks_load(repo.as_deref()),
+                repo,
+            }
+        }
         LocalCmd::TasksSave {
             pane,
             cwd,
             store,
             seq,
-        } => LocalReply::Tasks {
-            pane,
-            seq,
-            reply: tasks_save(home, &cwd, store),
-        },
+        } => {
+            let repo = tasks_repo(home, &cwd);
+            LocalReply::Tasks {
+                pane,
+                seq,
+                reply: tasks_save(repo.as_deref(), store),
+                repo,
+            }
+        }
         LocalCmd::Cleanup { pane, root, cwd } => match clean_up(data, home, &root, &cwd) {
             Ok((removed, notice)) => LocalReply::Cleaned {
                 pane,
@@ -241,9 +249,14 @@ pub fn handle(data: Option<&Path>, home: Option<&Path>, cmd: LocalCmd) -> LocalR
 /// The tasks file, in `.lzr/` next to the notes.
 const TASKS_FILE: &str = "tasks.json";
 
-/// The tasks file of the repo of `cwd`, read: an empty store when there is none.
-fn tasks_load(home: Option<&Path>, cwd: &str) -> TasksReply {
-    let Some((root, _)) = workspace::memory_root(Path::new(cwd), home) else {
+/// The repository whose tasks file a board on `cwd` uses, by its real path.
+fn tasks_repo(home: Option<&Path>, cwd: &str) -> Option<PathBuf> {
+    workspace::memory_root(Path::new(cwd), home).map(|(root, _)| root)
+}
+
+/// The tasks file of `repo`, read: an empty store when there is none.
+fn tasks_load(repo: Option<&Path>) -> TasksReply {
+    let Some(root) = repo else {
         return TasksReply::NoRepo;
     };
     match read_tasks(&root.join(STORE_DIR).join(TASKS_FILE)) {
@@ -262,12 +275,12 @@ fn read_tasks(path: &Path) -> Result<Store, ReadOnly> {
     }
 }
 
-/// Saves `mine` as the tasks file of the repo of `cwd`, if the file is still
+/// Saves `mine` as the tasks file of `repo`, if the file is still
 /// at the `rev` `mine` was read at. The file is read again under the lock, so
 /// two lazarobox processes never overwrite each other; an unreadable or newer
 /// file is never written.
-fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
-    let Some((root, _)) = workspace::memory_root(Path::new(cwd), home) else {
+fn tasks_save(repo: Option<&Path>, mine: Store) -> TasksReply {
+    let Some(root) = repo else {
         return TasksReply::NoRepo;
     };
     let lzr = root.join(STORE_DIR);
@@ -289,8 +302,8 @@ fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
         // never costs the entry.
         let early = fs::symlink_metadata(&file)
             .is_err()
-            .then(|| gitignore::ensure(&root));
-        fs::create_dir_all(&lzr).map_err(|e| failure(&e, &root))?;
+            .then(|| gitignore::ensure(root));
+        fs::create_dir_all(&lzr).map_err(|e| failure(&e, root))?;
         let _lock = lock(&lzr.join("tasks.lock")).map_err(|e| match e.kind() {
             ErrorKind::TimedOut => Failure::Io("tasks are locked by another process".to_owned()),
             _ => failure(&e, &lzr),
@@ -308,7 +321,7 @@ fn tasks_save(home: Option<&Path>, cwd: &str, mine: Store) -> TasksReply {
             .map_err(|e| failure(&e, &lzr))?;
         Ok(TasksReply::Saved {
             store,
-            gitignore: first.then(|| early.unwrap_or_else(|| gitignore::ensure(&root))),
+            gitignore: first.then(|| early.unwrap_or_else(|| gitignore::ensure(root))),
         })
     };
     run().unwrap_or_else(TasksReply::Failed)
@@ -3085,6 +3098,46 @@ mod tests {
                 LocalReply::Tasks { reply, .. } => reply,
                 other => panic!("{other:?}"),
             }
+        }
+
+        /// The agents of a task are told apart by this path: every folder of
+        /// one repository must give the same one, and no other repository.
+        #[test]
+        fn an_answer_names_the_repository_of_its_tasks_file() {
+            let rig = Rig::new();
+            let sub = rig.repo.join("src/deep");
+            fs::create_dir_all(&sub).unwrap();
+            let asked = |cwd: &Path| {
+                let load = LocalCmd::TasksLoad {
+                    pane: PANE,
+                    cwd: cwd.to_string_lossy().into_owned(),
+                    seq: 1,
+                };
+                match handle(Some(&rig.data), None, load) {
+                    LocalReply::Tasks { repo, .. } => repo,
+                    other => panic!("{other:?}"),
+                }
+            };
+            let own = rig.repo.canonicalize().unwrap();
+            assert_eq!(asked(&rig.repo), Some(own.clone()));
+            assert_eq!(asked(&sub), Some(own.clone()));
+            let save = LocalCmd::TasksSave {
+                pane: PANE,
+                cwd: sub.to_string_lossy().into_owned(),
+                store: store(0, "a"),
+                seq: 2,
+            };
+            match handle(Some(&rig.data), None, save) {
+                LocalReply::Tasks { repo, reply, .. } => {
+                    assert_eq!(repo, Some(own));
+                    assert!(matches!(reply, TasksReply::Saved { .. }), "{reply:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+            // A repository inside it is another one.
+            let nested = rig.repo.join("nested");
+            fs::create_dir_all(nested.join(".git")).unwrap();
+            assert_eq!(asked(&nested), Some(nested.canonicalize().unwrap()));
         }
 
         /// A store at `rev` holding one task named `title`.

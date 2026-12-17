@@ -17,8 +17,8 @@ use crate::core::{
     tasks::{
         Launch,
         launch::{
-            Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, TERMINAL_AGENTS, Term, beside, end_of,
-            fingerprint, launch_notice,
+            Choice, EXIT_COLS, EXIT_ROWS, Kit, Link, TERMINAL_AGENTS, TaskKey, Term, beside,
+            end_of, fingerprint, launch_notice,
         },
         tail,
     },
@@ -53,6 +53,8 @@ const SHELL_MIN_COLS: u16 = 100;
 pub(crate) struct Opening {
     task: TaskId,
     path: PathBuf,
+    /// The repository of the task, and the folder its board was opened on.
+    repo: PathBuf,
     cwd: String,
     store: Store,
     /// What the task records: `chat` or the program.
@@ -74,10 +76,11 @@ pub(crate) struct Mark {
     pub(super) kind: &'static str,
     pub(super) loadout: Option<LoadoutRef>,
     pub(super) at: i64,
+    pub(super) repo: PathBuf,
     pub(super) cwd: String,
     pub(super) retried: bool,
     /// The board number its save carried: only that answer is the mark's.
-    pub(super) seq: u64,
+    pub(in crate::app) seq: u64,
 }
 
 fn not_beside(id: TaskId, path: &str) -> String {
@@ -181,12 +184,24 @@ impl App {
         live.then_some(pane)
     }
 
-    /// The task an agent pane was launched for.
+    /// The task an agent pane was launched for, of any repository.
     pub(crate) fn task_of(&self, pane: PaneId) -> Option<TaskId> {
+        self.task_key_of(pane).map(|key| key.id)
+    }
+
+    /// [`Self::task_of`] with the repository of the task.
+    pub(super) fn task_key_of(&self, pane: PaneId) -> Option<&TaskKey> {
         let linked = |links: &Vec<Link>| links.iter().any(|l| l.pane() == pane);
         (self.task_links.iter())
             .find(|(_, links)| linked(links))
-            .map(|(id, _)| *id)
+            .map(|(key, _)| key)
+    }
+
+    /// The agents of task `id` of the open board, never those of the task
+    /// with the same number in another repository.
+    fn links_of(&self, id: TaskId) -> Option<&Vec<Link>> {
+        let repo = self.tasks.as_ref()?.repo().to_path_buf();
+        self.task_links.get(&TaskKey { repo, id })
     }
 
     /// The read of the context a chat launched for `open` asks for: the files
@@ -257,7 +272,7 @@ impl App {
         // asked in: anything else is dropped, and said.
         let asked = self.context_asked.get(&pane).cloned();
         let alone = asked.as_ref().is_some_and(|a| a.3);
-        let linked = (self.task_links.get(&id)).is_some_and(|l| l.contains(&Link::Chat(pane)));
+        let linked = self.task_of(pane) == Some(id);
         let origin = self.chat_origin(pane);
         let same = asked.as_ref().is_some_and(|(task, tok, root, _)| {
             *task == id && *tok == token && origin.as_deref() == Some(Path::new(&root))
@@ -337,7 +352,7 @@ impl App {
 
     /// The first pane of `id` that is still open and whose program runs.
     pub(super) fn running_pane(&self, id: TaskId) -> Option<PaneId> {
-        let links = self.task_links.get(&id)?;
+        let links = self.links_of(id)?;
         let runs = |p: &PaneId| self.panes.get(p).is_some_and(|s| !s.is_ended());
         (links.iter().map(|l| l.pane())).find(runs)
     }
@@ -345,7 +360,7 @@ impl App {
     /// The pane to jump to for `id`: one that runs, else the last that is
     /// open, an ended agent's.
     pub(super) fn live_pane(&self, id: TaskId) -> Option<PaneId> {
-        let links = self.task_links.get(&id)?;
+        let links = self.links_of(id)?;
         let open = links
             .iter()
             .map(|l| l.pane())
@@ -356,7 +371,7 @@ impl App {
     /// The first chat of `id` that is still open: `l` shows its loadout, not
     /// that of a terminal agent that happens to come first.
     pub(super) fn live_chat(&self, id: TaskId) -> Option<PaneId> {
-        let links = self.task_links.get(&id)?;
+        let links = self.links_of(id)?;
         let chats = links.iter().filter_map(|l| match l {
             Link::Chat(pane) => Some(*pane),
             Link::Term(_) => None,
@@ -655,8 +670,9 @@ impl App {
             board.launching = None;
         }
         let board = self.tasks.as_ref();
-        let (cwd, store) = (board.map(|b| b.cwd.clone()), board.and_then(|b| b.store()));
-        let (Some(cwd), Some(store)) = (cwd, store.cloned()) else {
+        let at_board = board.map(|b| (b.repo().to_path_buf(), b.cwd.clone()));
+        let store = board.and_then(|b| b.store());
+        let (Some((repo, cwd)), Some(store)) = (at_board, store.cloned()) else {
             return Vec::new();
         };
         // The file may have changed since the picker: the task must still be
@@ -759,7 +775,11 @@ impl App {
                 })
             }
         };
-        (self.task_links.entry(id).or_default()).push(link);
+        let key = TaskKey {
+            repo: repo.clone(),
+            id,
+        };
+        (self.task_links.entry(key).or_default()).push(link);
         if let (Some(program), Some(pty)) = (
             program,
             self.panes.get_mut(&pane).and_then(PaneState::pty_mut),
@@ -776,6 +796,7 @@ impl App {
         let open = Opening {
             task: id,
             path,
+            repo,
             cwd,
             store,
             kind,
@@ -801,16 +822,18 @@ impl App {
             kind: open.kind,
             loadout: open.loadout,
             at: (self.wall)(),
+            repo: open.repo,
             cwd: open.cwd,
             retried: false,
             seq: 0,
         };
         // The board as it is now, when it is the one that launched.
-        let board = self.tasks.as_ref().filter(|b| b.cwd == mark.cwd);
+        let (repo, cwd) = (mark.repo.clone(), mark.cwd.clone());
+        let board = self.tasks.as_ref().filter(|b| b.is_of(&repo, &cwd));
         let store = board.and_then(|b| b.store().cloned()).unwrap_or(open.store);
         let same_board = board.is_some_and(|b| matches!(b.mode, Mode::Nav));
         let mut effects = self.mark_doing(mark, store);
-        match self.tasks.as_mut() {
+        match self.tasks.as_mut().filter(|b| b.is_of(&repo, &cwd)) {
             // Never pulls the user out of what they are doing on the board.
             Some(board) if !effects.is_empty() => {
                 board.landing = same_board.then_some(pane);
@@ -825,7 +848,9 @@ impl App {
     /// Saves `mark` on `store`: the task goes to `doing`, and the launch is
     /// recorded.
     pub(super) fn mark_doing(&mut self, mut mark: Mark, store: Store) -> Vec<Effect> {
-        mark.seq = self.tasks.as_ref().map_or(0, |b| b.seq);
+        let board = self.tasks.as_ref();
+        let board = board.filter(|b| b.is_of(&mark.repo, &mark.cwd));
+        mark.seq = board.map_or(0, |b| b.seq);
         let (id, kind, at) = (mark.id, mark.kind, mark.at);
         let loadout = mark.loadout.clone();
         let edit = Self::task_edit(id, move |task| {
@@ -840,7 +865,7 @@ impl App {
             });
             Ok(())
         });
-        let effects = self.save_in(mark.cwd.clone(), store, edit);
+        let effects = self.save_in((&mark.repo, mark.cwd.clone()), store, edit);
         self.marking = (!effects.is_empty()).then_some(mark);
         effects
     }
@@ -858,7 +883,8 @@ impl App {
             self.gone_trees
                 .insert(open.path.to_string_lossy().into_owned());
         }
-        if let Some(board) = self.tasks.as_mut() {
+        let board = self.tasks.as_mut();
+        if let Some(board) = board.filter(|b| b.is_of(&open.repo, &open.cwd)) {
             board.launching = None;
         }
         let mut effects = (open.shell.into_iter())
@@ -875,12 +901,13 @@ impl App {
             l.retain(|l| l.pane() != pane || matches!(l, Link::Term(t) if t.end.is_some()))
         });
         self.task_links.retain(|_, links| !links.is_empty());
-        let task = self.task_opening.remove(&pane).map(|o| o.task);
-        if let Some(board) = self
-            .tasks
-            .as_mut()
-            .filter(|b| task.is_some() && b.launching.map(|l| l.0) == task)
-        {
+        let Some(open) = self.task_opening.remove(&pane) else {
+            return;
+        };
+        let board = self.tasks.as_mut();
+        if let Some(board) = board.filter(|b| {
+            b.is_of(&open.repo, &open.cwd) && b.launching.is_some_and(|l| l.0 == open.task)
+        }) {
             board.launching = None;
         }
     }
@@ -944,10 +971,8 @@ impl App {
             term.tail = tail;
         }
         // Only the last ended agents of a task keep their link.
-        if let Some(links) = self
-            .task_of(pane)
-            .and_then(|id| self.task_links.get_mut(&id))
-        {
+        let key = self.task_key_of(pane).cloned();
+        if let Some(links) = key.and_then(|key| self.task_links.get_mut(&key)) {
             let ended = |l: &Link| matches!(l, Link::Term(t) if t.end.is_some());
             let mut extra = links
                 .iter()
@@ -987,7 +1012,7 @@ impl App {
 
     /// The pane of the last terminal agent of `id` that is still open.
     pub(super) fn live_term(&self, id: TaskId) -> Option<(PaneId, &'static str)> {
-        let links = self.task_links.get(&id)?;
+        let links = self.links_of(id)?;
         links.iter().rev().find_map(|l| match l {
             Link::Term(t) if t.end.is_none() && self.panes.contains_key(&t.pane) => {
                 Some((t.pane, t.program))

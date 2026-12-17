@@ -1644,7 +1644,7 @@ fn l_on_a_task_with_a_terminal_and_a_chat_opens_the_chat() {
     assert!(asked.is_empty(), "the second agent asks first: {asked:?}");
     at(&mut a, 52_000, key('y'));
     assert_eq!(
-        a.task_links.get(&TaskId(1)).map(Vec::len),
+        a.task_links.get(&task_key(1)).map(Vec::len),
         Some(2),
         "{:?}",
         a.notice()
@@ -3101,7 +3101,7 @@ mod context {
     fn a_reply_for_a_pane_that_now_belongs_to_another_task_pastes_nothing() {
         let (mut a, pane, _) = launched_with(json!({"context": ["a.md"]}), "");
         a.task_links.clear();
-        a.task_links.insert(TaskId(2), vec![Link::Chat(pane)]);
+        a.task_links.insert(task_key(2), vec![Link::Chat(pane)]);
         answer_with(&mut a, pane, Some("block"), two_files());
         dropped(&a, pane);
     }
@@ -3270,7 +3270,7 @@ mod context {
         hold(&mut a, loadout);
         chat_mut(&mut a, id2()).set_folder(PathBuf::from("/w/t"));
         a.update(super::super::chat_live::prompt_ready("system", &[]));
-        a.task_links.insert(TaskId(1), vec![Link::Chat(id2())]);
+        a.task_links.insert(task_key(1), vec![Link::Chat(id2())]);
         a.context_asked
             .insert(id2(), (TaskId(1), 9, "/w/t".to_owned(), false));
         a

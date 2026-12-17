@@ -75,6 +75,7 @@ fn open_board(a: &mut App) {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         pane: chat_id(),
         seq: 1,
+        repo: Some(REPO.into()),
         reply: TasksReply::Loaded(Store::empty()),
     }));
 }
@@ -88,7 +89,7 @@ fn on_chat(a: App) -> App {
 pub(super) fn on_chat_sized(mut a: App, (cols, rows): (u16, u16)) -> App {
     a.update(AppEvent::Resize { cols, rows });
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
     tap(&mut a, KeyCode::Tab);
     screen(&a, (cols, rows));
@@ -136,7 +137,7 @@ fn reversed(a: &App) -> usize {
 fn tab_moves_between_the_column_and_the_tiles() {
     let mut a = ready_app();
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
     assert!(!a.board().unwrap().tiles_focused());
     assert_eq!(reversed(&a), 0);
@@ -158,6 +159,7 @@ fn tab_with_no_tile_says_so() {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         pane: PaneId::FIRST,
         seq: 1,
+        repo: Some(REPO.into()),
         reply: TasksReply::Loaded(Store::empty()),
     }));
     assert!(a.board().is_some() && a.board_tiles().is_empty());
@@ -174,7 +176,7 @@ fn arrows_walk_the_tiles_and_stop_at_the_ends() {
     let (first, second) = (chat_id(), a.focused());
     assert_ne!(first, second);
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(first), Link::Chat(second)]);
+        .insert(task_key(900), vec![Link::Chat(first), Link::Chat(second)]);
     open_board(&mut a);
     tap(&mut a, KeyCode::Tab);
     let picked = |a: &App| a.board().unwrap().selected_tile();
@@ -197,7 +199,7 @@ fn enter_on_a_picked_tile_jumps_to_its_chat() {
     press(&mut a, "tn");
     assert_ne!(a.focused(), chat_id());
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
     tap(&mut a, KeyCode::Tab);
     assert_eq!(tap(&mut a, KeyCode::Enter), vec![]);
@@ -209,7 +211,7 @@ fn enter_on_a_picked_tile_jumps_to_its_chat() {
 fn i_and_y_need_a_picked_tile_and_n_still_creates_a_task() {
     let mut a = ready_app();
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
     for c in ['i', 'y'] {
         assert_eq!(tap_char(&mut a, c), vec![], "{c}");
@@ -530,7 +532,7 @@ fn input_mode_keeps_text_off_other_chats() {
     press(&mut a, "c");
     let (first, second) = (chat_id(), a.focused());
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(first), Link::Chat(second)]);
+        .insert(task_key(900), vec![Link::Chat(first), Link::Chat(second)]);
     chat_mut(&mut a).composer_mut().paste("draft");
     let kept = chat_of(&a).composer().text();
     open_board(&mut a);
@@ -690,7 +692,7 @@ fn not_armed_notice() {
             rows: 30,
         });
         a.task_links
-            .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+            .insert(task_key(900), vec![Link::Chat(chat_id())]);
         open_board(&mut a);
         a.update(AppEvent::Key(KeyEvent::new(
             KeyCode::Tab,
@@ -818,7 +820,7 @@ fn a_workers_git_asks_are_not_answered_from_a_tile() {
 fn b_on_a_picked_tile_opens_the_picker_of_its_task() {
     let mut a = ready_app();
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
     let mut store = Store::empty();
     for id in [5, 900] {
@@ -830,6 +832,7 @@ fn b_on_a_picked_tile_opens_the_picker_of_its_task() {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         pane: chat_id(),
         seq: 1,
+        repo: Some(REPO.into()),
         reply: TasksReply::Loaded(store),
     }));
     tap(&mut a, KeyCode::Tab);

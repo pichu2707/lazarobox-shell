@@ -10,6 +10,11 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The agents of a task are never taken for those of another repository (#1085).** Task numbers are only unique within one repository, and with two repositories in one session the agents of #1 of the first counted as agents of #1 of the second: launching it asked to share a worktree and opened beside the wrong agent, `Enter` and `x` reached it, the cleanup said an agent was still there, and a save in one repository forgot the agents of the other. Agents are now kept by repository and number; on the board of another repository an agent keeps its tile, under no task, and `b`, `h` and `v` on it say `tasks: that agent's task is in another repository` (`v` on the tile of an agent with no task now says so too, instead of nothing). Opening the board from another folder or worktree of the same repository still shows its agents.
+- **The board no longer shows the tasks of another repository when an agent of that one starts.** An agent that first spoke while the board of a different repository was open marked its own task, and the answer of that save replaced the tasks on the open board, whose next edit could then be sent to the wrong tasks file.
+
 ## [1.62.2] - 2026-12-17
 
 ### Changed

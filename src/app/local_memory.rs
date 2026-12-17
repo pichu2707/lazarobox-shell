@@ -436,8 +436,11 @@ impl App {
     /// answer for a closed pane or for the folder the chat left is dropped.
     pub(super) fn on_local_reply(&mut self, reply: &LocalReply) -> Vec<Effect> {
         // The task board answers for itself; no chat has anything to add.
-        if let LocalReply::Tasks { reply, seq, .. } = reply {
-            return self.on_tasks_reply(*seq, reply);
+        if let LocalReply::Tasks {
+            reply, seq, repo, ..
+        } = reply
+        {
+            return self.on_tasks_reply(*seq, repo.as_deref(), reply);
         }
         let id = reply.pane();
         let now = (self.wall)();

@@ -36,7 +36,12 @@ pub(super) fn reply(pane: PaneId, reply: TasksReply) -> AppEvent {
 }
 
 pub(super) fn answer(seq: u64, pane: PaneId, reply: TasksReply) -> AppEvent {
-    AppEvent::LocalMemory(LocalReply::Tasks { pane, seq, reply })
+    AppEvent::LocalMemory(LocalReply::Tasks {
+        pane,
+        seq,
+        repo: Some(REPO.into()),
+        reply,
+    })
 }
 
 pub(super) fn store(titles: &[&str]) -> Store {
@@ -541,7 +546,7 @@ fn typed(a: &mut App, text: &str) {
     }
 }
 
-fn saves(effects: &[Effect]) -> Vec<Store> {
+pub(super) fn saves(effects: &[Effect]) -> Vec<Store> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -1316,8 +1321,15 @@ pub(super) fn reread(a: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
     let Some(LocalCmd::TasksLoad { seq, .. }) = loads(&effects).into_iter().next() else {
         return effects;
     };
-    let store = a.board().and_then(|b| b.store().cloned()).expect("a store");
-    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)))
+    let board = a.board().expect("a board");
+    let store = board.store().cloned().expect("a store");
+    let repo = Some(board.own_repo());
+    a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        pane: PaneId::FIRST,
+        seq,
+        repo,
+        reply: TasksReply::Loaded(store),
+    }))
 }
 
 /// The save of a launch, answered as the disk would.
@@ -2135,7 +2147,7 @@ pub(super) fn reopen(a: &mut App) {
 }
 
 pub(super) fn term_of(a: &App, id: u32) -> crate::core::tasks::launch::Term {
-    match a.task_links[&TaskId(id)].last() {
+    match a.task_links[&task_key(id)].last() {
         Some(Link::Term(term)) => term.clone(),
         other => panic!("{other:?}"),
     }
@@ -2365,7 +2377,10 @@ fn ended_with(status: Option<u32>, stopped: bool) -> End {
     let pane = spawns(&choose_row(&mut a, 1, 1_000))[0].0;
     first_output(&mut a, pane);
     if stopped
-        && let Some(Link::Term(t)) = a.task_links.get_mut(&TaskId(1)).and_then(|l| l.last_mut())
+        && let Some(Link::Term(t)) = a
+            .task_links
+            .get_mut(&task_key(1))
+            .and_then(|l| l.last_mut())
     {
         t.stopped = true;
     }
@@ -2746,10 +2761,13 @@ fn ended_links_are_capped_and_a_deleted_tasks_links_go() {
     let (mut a, pane) = launching_claude();
     first_output(&mut a, pane);
     let old: Vec<Link> = (0..10).map(|_| ended_link(&a)).collect();
-    a.task_links.get_mut(&TaskId(1)).unwrap().splice(0..0, old);
+    a.task_links
+        .get_mut(&task_key(1))
+        .unwrap()
+        .splice(0..0, old);
     a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
     a.update(AppEvent::Pty(pane, PtyEvent::Exited));
-    let links = &a.task_links[&TaskId(1)];
+    let links = &a.task_links[&task_key(1)];
     let ended = links
         .iter()
         .filter(|l| matches!(l, Link::Term(t) if t.end.is_some()));
@@ -2757,11 +2775,11 @@ fn ended_links_are_capped_and_a_deleted_tasks_links_go() {
     assert_eq!(links.last().map(Link::pane), Some(pane), "the newest stays");
     let mut a = open(&["a", "b"]);
     let link = ended_link(&a);
-    a.task_links.insert(TaskId(1), vec![link]);
+    a.task_links.insert(task_key(1), vec![link]);
     a.update_settled(key('d'));
     let sent = the_save(&a.update_settled(key('y')));
     settle(&mut a, sent);
-    assert!(!a.task_links.contains_key(&TaskId(1)));
+    assert!(!a.task_links.contains_key(&task_key(1)));
 }
 
 // ---- S4b: re-review fixes ----
@@ -3479,7 +3497,7 @@ fn the_key_is_only_for_done_tasks_with_a_worktree() {
 fn a_live_agent_of_the_task_is_passed_to_the_check() {
     let mut a = launchable_with(done_store());
     let link = crate::core::tasks::launch::Link::Chat(PaneId::FIRST);
-    a.task_links.insert(TaskId(1), vec![link]);
+    a.task_links.insert(task_key(1), vec![link]);
     let effects = a.update_settled(key('c'));
     assert!(cleanups(&effects)[0].2, "{effects:?}");
 }

@@ -734,6 +734,7 @@ mod tests {
             app.update(AppEvent::LocalMemory(LocalReply::Tasks {
                 pane: PaneId::FIRST,
                 seq: 1,
+                repo: Some("/repo".into()),
                 reply,
             }));
         }
@@ -1009,6 +1010,7 @@ mod tests {
         app.update(AppEvent::LocalMemory(LocalReply::Tasks {
             pane,
             seq: 1,
+            repo: Some("/repo".into()),
             reply,
         }));
         let board = app.board().unwrap();

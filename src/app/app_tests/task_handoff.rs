@@ -71,6 +71,7 @@ fn load(a: &mut App, pane: PaneId, store: Store) {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         pane,
         seq: 1,
+        repo: Some(REPO.into()),
         reply: TasksReply::Loaded(store),
     }));
 }
@@ -86,7 +87,7 @@ fn chat_tile_of(mut a: App, store: Store) -> App {
         rows: 30,
     });
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     a.open_board();
     load(&mut a, chat_id(), store);
     tap(&mut a, KeyCode::Tab);
@@ -107,7 +108,7 @@ fn term_tile(store: Store) -> (App, PaneId) {
         end: None,
         tail: Vec::new(),
     };
-    a.task_links.insert(TaskId(900), vec![Link::Term(term)]);
+    a.task_links.insert(task_key(900), vec![Link::Term(term)]);
     a.update(AppEvent::Pty(pane, PtyEvent::Output(b"$ ".to_vec())));
     press(&mut a, "B");
     load(&mut a, PaneId::FIRST, store);
@@ -238,7 +239,7 @@ fn h_refuses_a_chat_with_a_draft_and_keeps_it() {
 fn h_needs_a_picked_tile_and_a_loaded_board() {
     let mut a = ready_app();
     a.task_links
-        .insert(TaskId(900), vec![Link::Chat(chat_id())]);
+        .insert(task_key(900), vec![Link::Chat(chat_id())]);
     a.open_board();
     // Still loading.
     assert_eq!(tap_char(&mut a, 'h'), vec![]);

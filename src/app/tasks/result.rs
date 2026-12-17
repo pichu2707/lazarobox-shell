@@ -137,7 +137,7 @@ impl App {
             return Vec::new();
         };
         let Some(owner) = tile.task else {
-            self.notice = Some(NO_TASK.to_owned());
+            self.notice = Some(self.no_task_line(tile.key.pane(), NO_TASK).to_owned());
             return Vec::new();
         };
         let store = self
@@ -207,7 +207,11 @@ impl App {
     /// `v`: the result line of the selected task, or the picked tile's.
     pub(super) fn open_result(&mut self) {
         if self.tiles_focused() {
-            let Some(owner) = self.picked_tile().and_then(|t| t.task) else {
+            let Some(tile) = self.picked_tile() else {
+                return;
+            };
+            let Some(owner) = tile.task else {
+                self.notice = Some(self.no_task_line(tile.key.pane(), NO_TASK).to_owned());
                 return;
             };
             if let Some(board) = self.tasks.as_mut() {

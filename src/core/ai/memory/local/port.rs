@@ -284,6 +284,9 @@ pub enum LocalReply {
         pane: PaneId,
         /// The board a load answers; `0` for a save.
         seq: u64,
+        /// The repository whose tasks file this is about: the main checkout
+        /// for a linked worktree. `None` when there is none or it is unknown.
+        repo: Option<PathBuf>,
         reply: TasksReply,
     },
     Failed {
@@ -344,11 +347,13 @@ impl LocalCmd {
             Self::TasksLoad { pane, seq, .. } => LocalReply::Tasks {
                 pane: *pane,
                 seq: *seq,
+                repo: None,
                 reply: TasksReply::Failed(failure),
             },
             Self::TasksSave { pane, seq, .. } => LocalReply::Tasks {
                 pane: *pane,
                 seq: *seq,
+                repo: None,
                 reply: TasksReply::Failed(failure),
             },
             _ => LocalReply::Failed {
@@ -1064,6 +1069,7 @@ mod tests {
             LocalReply::Tasks {
                 pane: PaneId::FIRST,
                 seq: 4,
+                repo: None,
                 reply: TasksReply::Failed(failure.clone()),
             }
         );
@@ -1078,6 +1084,7 @@ mod tests {
             LocalReply::Tasks {
                 pane: PaneId::FIRST,
                 seq: 6,
+                repo: None,
                 reply: TasksReply::Failed(failure),
             }
         );
