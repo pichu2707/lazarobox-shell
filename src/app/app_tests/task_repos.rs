@@ -2,8 +2,8 @@
 //! so the agents of #1 of a repository are never those of #1 of another.
 
 use super::tasks::{
-    TREE, choose_chat, choose_row, cleanups, enter, first_output, found, own, probed, saves, store,
-    the_save,
+    TREE, choose_chat, choose_row, cleanups, enter, first_output, found, own, probed, prompt,
+    saves, store, the_save,
 };
 use super::*;
 use crate::core::{
@@ -292,4 +292,35 @@ fn closing_an_opening_agent_ends_no_launch_of_another_repository() {
     assert!(a.board().unwrap().launching.is_some());
     a.remove_pane(first);
     assert!(a.board().unwrap().launching.is_some(), "still opening");
+}
+
+// Deleting a task whose agent runs: the question says the agent stays.
+
+const AGENT_STAYS: &str =
+    "delete #1? y deletes, any other key cancels \u{b7} its agent keeps running";
+
+#[test]
+fn deleting_a_task_with_a_running_agent_says_the_agent_keeps_running() {
+    let (mut a, pane) = one_agent();
+    board_on(&mut a, LAUNCH, REPO, store(&["a", "b"]));
+    a.update_settled(key('d'));
+    assert_eq!(prompt(&a).as_deref(), Some(AGENT_STAYS));
+    // Deleting still works and never touches the pane.
+    let sent = the_save(&a.update_settled(key('y')));
+    assert_eq!(sent.tasks.len(), 1);
+    assert!(a.panes.get(&pane).is_some_and(|s| !s.is_ended()));
+}
+
+#[test]
+fn the_agent_of_another_repository_or_an_ended_one_is_not_said() {
+    let plain = "delete #1? y deletes, any other key cancels";
+    let (mut a, _) = one_agent();
+    board_on(&mut a, OTHER, OTHER, store(&["x"]));
+    a.update_settled(key('d'));
+    assert_eq!(prompt(&a).as_deref(), Some(plain), "another repository");
+    let (mut a, pane) = one_agent();
+    a.update(AppEvent::Pty(pane, crate::core::pty::PtyEvent::Exited));
+    board_on(&mut a, LAUNCH, REPO, store(&["a", "b"]));
+    a.update_settled(key('d'));
+    assert_eq!(prompt(&a).as_deref(), Some(plain), "its program ended");
 }

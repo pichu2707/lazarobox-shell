@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Deleting a task says when its agent is still running (#1085).** The delete question of the task board now ends with `· its agent keeps running` when a program or chat launched for that task (in this repository, never one of the same number elsewhere) is still running. Deleting stays possible and never stops the agent or closes its pane; an agent whose program has ended is not mentioned.
+
 ## [1.62.3] - 2026-12-17
 
 ### Fixed

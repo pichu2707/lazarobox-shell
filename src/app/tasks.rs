@@ -102,7 +102,8 @@ enum Mode {
     /// The chooser of a state for this task.
     Move(TaskId),
     /// The confirmation of the delete of this task.
-    Delete(TaskId),
+    /// Delete `TaskId`; the flag is whether an agent of it runs.
+    Delete(TaskId, bool),
     /// The confirmation of a worktree for this task, with the disk it adds to.
     Start(TaskId),
     /// The confirmation of forgetting the recorded worktree of this task, whose
@@ -434,14 +435,22 @@ impl Board {
                     None,
                 ));
             }
-            Mode::Delete(id) => {
+            Mode::Delete(id, live) => {
                 let waiting = (self.store()).map_or(0, |store| graph::dependents(store, *id).len());
                 let waits = match waiting {
                     0 => String::new(),
                     1 => " \u{b7} 1 task waits on it and stays blocked".to_owned(),
                     n => format!(" \u{b7} {n} tasks wait on it and stay blocked"),
                 };
-                let line = format!("delete #{}? y deletes, any other key cancels{waits}", id.0);
+                let agent = if *live {
+                    " \u{b7} its agent keeps running"
+                } else {
+                    ""
+                };
+                let line = format!(
+                    "delete #{}? y deletes, any other key cancels{agent}{waits}",
+                    id.0
+                );
                 return Some((line, None));
             }
             Mode::Start(id) => {
@@ -1207,7 +1216,7 @@ impl App {
             Mode::Nav => self.on_nav_key(key, held),
             Mode::Field(edit, field, fresh) => self.on_field_key((edit, field, fresh), key, held),
             Mode::Move(id) => self.on_move_key(id, key, held),
-            Mode::Delete(id) => self.on_delete_key(id, key, held),
+            Mode::Delete(id, live) => self.on_delete_key((id, live), key, held),
             Mode::Start(id) => self.on_start_key(id, key, held),
             Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, choice) => self.on_pick_key(id, choice, key, held),
@@ -1320,7 +1329,7 @@ impl App {
                 .map_or(Mode::Nav, |store| deps::open(store, t)),
             ('r', Some(t)) => Mode::Field(Edit::Rename(t.id), Field::new(&t.title), true),
             ('m', Some(t)) => Mode::Move(t.id),
-            ('d', Some(t)) => Mode::Delete(t.id),
+            ('d', Some(t)) => Mode::Delete(t.id, self.running_pane(t.id).is_some()),
             ('s', Some(t)) if gone(t) => Mode::Forget(t.id),
             ('s', Some(t)) => Mode::Start(t.id),
             ('a', Some(t)) => Mode::Pick(t.id, Choice::first(Some(t))),
@@ -1453,9 +1462,14 @@ impl App {
     }
 
     /// Only `y` deletes; any other key keeps the task.
-    fn on_delete_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
+    fn on_delete_key(
+        &mut self,
+        (id, live): (TaskId, bool),
+        key: &KeyEvent,
+        held: bool,
+    ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Delete(id));
+            return self.keep(Mode::Delete(id, live));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some(KEPT.to_owned());
@@ -1463,7 +1477,7 @@ impl App {
         }
         if self.tasks.as_ref().is_some_and(|b| b.saving) {
             self.notice = Some(SAVING.to_owned());
-            return self.keep(Mode::Delete(id));
+            return self.keep(Mode::Delete(id, live));
         }
         let gone = self.gone_trees.clone();
         self.delete_notice(id);

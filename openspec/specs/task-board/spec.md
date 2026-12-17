@@ -282,7 +282,12 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 #### Scenario: Delete a task with live agents [auto]
 - GIVEN a task with a live chat agent and no worktree
 - WHEN delete is confirmed
-- THEN the confirmation said an agent is live, the task is gone and the chat pane is still open
+- THEN the confirmation said `its agent keeps running` (after `y deletes, any other key cancels`), the task is gone, the agent still runs and its pane is still open
+
+#### Scenario: Delete confirmation ignores ended and other-repository agents [auto]
+- GIVEN a task whose agent's program has ended, or whose number is also a task of another repository that has a live agent
+- WHEN delete is pressed
+- THEN the confirmation does not mention an agent
 
 #### Scenario: Delete confirmation names the waiting tasks [D2 · auto, app test]
 - GIVEN task 5 with tasks 6 and 7 waiting on it
