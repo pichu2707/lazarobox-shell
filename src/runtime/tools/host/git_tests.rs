@@ -2693,6 +2693,9 @@ async fn an_add_stops_when_the_files_changed_after_the_question() {
 }
 
 // One name that is not UTF-8 is named (escaped) and the way on is said.
+// Not on macOS: its file systems refuse such a name (EILSEQ), so it cannot
+// exist there.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn a_name_that_is_not_utf8_is_named_and_the_way_on_is_said() {
     use std::os::unix::ffi::OsStrExt;
