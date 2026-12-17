@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.62.4] - 2026-12-17
+
 ### Fixed
 
 - **A chat opened before `git init` notices the repository on the next message (#1085).** A chat opened in a folder with no git kept its old project line and had no project memory until a new chat opened. When you send the next message after the folder became part of a repository, the chat looks again before each message while its folder has no repository (off the UI thread, read only, bounded at 3 s, silent when nothing is found), says `memory: a git repository was found here; the project and its notes were refreshed`, prepares its prompt and loads its notes, and then sends the message (one prompt-cache miss). It changes nothing the chat may do: the folder, its jail, grants, approvals and policies stay as they were. If the look fails or is slow, the message goes as it was; if the notes take too long it goes without them and says `memory: the notes are not loaded yet; this message goes without them`. While the look or the reload runs, a second Enter replaces the parked text and nothing is sent twice. With local memory off, only the project line is refreshed (`a git repository was found here; the project line was refreshed`). Queued, resumed and orchestrator turns do not look. The no-git line now says `after git init, your next message picks it up`.
@@ -3598,7 +3600,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.3...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.4...HEAD
+[1.62.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.3...v1.62.4
 [1.62.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.2...v1.62.3
 [1.62.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.1...v1.62.2
 [1.62.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.0...v1.62.1
