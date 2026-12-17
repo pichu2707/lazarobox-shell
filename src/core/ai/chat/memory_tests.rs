@@ -336,3 +336,63 @@ fn set_folder_resets_the_memory_too() {
     state.set_folder("/w/b".into());
     assert_eq!(state.readiness(), &Readiness::Unknown);
 }
+
+// #1085, 7: the folder is known to have no repository only from a look at it.
+
+fn without_repo() -> ChatState {
+    let mut state = chat();
+    state.set_folder("/w/a".into());
+    state.repo_answer(Path::new("/w/a"), Some(false));
+    state
+}
+
+#[test]
+fn only_a_look_that_found_no_repository_arms_the_check() {
+    assert_eq!(
+        without_repo().begin_repo_check(),
+        Some(PathBuf::from("/w/a"))
+    );
+    let mut unknown = chat();
+    unknown.set_folder("/w/a".into());
+    assert_eq!(unknown.begin_repo_check(), None);
+    // A look that could not tell, or a repository, arms nothing.
+    for found in [None, Some(true)] {
+        unknown.repo_answer(Path::new("/w/a"), found);
+        assert_eq!(unknown.begin_repo_check(), None);
+    }
+}
+
+#[test]
+fn turning_local_memory_off_does_not_say_there_is_no_repository() {
+    let mut state = chat();
+    state.set_folder("/w/a".into());
+    state.set_local(None, Vec::new());
+    assert_eq!(state.begin_repo_check(), None);
+}
+
+#[test]
+fn a_repository_found_while_a_turn_runs_is_left_for_the_next_send() {
+    let mut state = without_repo();
+    state.begin_repo_check();
+    sent(&mut state, "q");
+    assert_eq!(
+        state.repo_answer(Path::new("/w/a"), Some(true)),
+        RepoAnswer::NotFound
+    );
+    assert!(!state.repo_gate());
+    assert!(state.begin_repo_check().is_some(), "asked again later");
+}
+
+#[test]
+fn the_wait_for_new_notes_ends_with_the_notes_or_after_the_wait() {
+    let mut state = without_repo();
+    let t0 = Instant::now();
+    state.wait_for_notes(t0);
+    assert!(state.repo_gate() && state.memory_waiting());
+    state.set_local(None, Vec::new());
+    assert!(!state.repo_gate());
+    state.wait_for_notes(t0);
+    assert!(!state.expire_waits(t0).notes);
+    assert!(state.expire_waits(t0 + MEMORY_WAIT).notes);
+    assert!(!state.repo_gate());
+}

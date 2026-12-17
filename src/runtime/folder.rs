@@ -45,8 +45,8 @@ pub enum Answer {
     /// The GitHub repository of a folder's `origin` (pane, folder, whether
     /// `/github` asked rather than the hint).
     Origin(PaneId, PathBuf, bool, GhRepo),
-    /// Whether a folder is part of a repository now (pane, folder, found).
-    Repo(PaneId, PathBuf, bool),
+    /// Whether a folder is part of a repository now (pane, folder, found; `None`: too slow or busy).
+    Repo(PaneId, PathBuf, Option<bool>),
     /// The directory names that complete the field text the picker sent
     /// (pane, picker id, text).
     Completed(PaneId, u64, String, Completion),
@@ -160,7 +160,7 @@ impl Prober {
     /// Looks whether `cwd` is part of a repository the way the notes of a
     /// chat find theirs (see `workspace::memory_root`), and sends exactly one answer.
     /// Reads only. Too slow, or while an earlier look is still on the disk,
-    /// it answers `false`: the message that waits for it goes as it was.
+    /// it answers `None`: the message that waits for it goes as it was.
     /// Returns at once; needs a tokio runtime.
     pub fn start_repo(&self, pane: PaneId, cwd: PathBuf) {
         let (tx, home, held) = (self.tx.clone(), self.env.home.clone(), self.repo.start());
@@ -178,7 +178,7 @@ impl Prober {
                 }
                 None => None,
             };
-            let _ = tx.send(Answer::Repo(pane, cwd, found == Some(true))).await;
+            let _ = tx.send(Answer::Repo(pane, cwd, found)).await;
         });
     }
 

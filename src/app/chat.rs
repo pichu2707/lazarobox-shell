@@ -655,7 +655,7 @@ impl App {
             }
             return self.queue_notes(id).into_iter().collect();
         }
-        if availability == Availability::Checking || chat.prompt().is_none() {
+        if availability == Availability::Checking || chat.prompt().is_none() || chat.repo_gate() {
             if !text.trim().is_empty() {
                 self.drop_parked_send(id);
                 self.waiting_sends.push((id, text));

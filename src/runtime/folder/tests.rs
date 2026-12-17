@@ -988,7 +988,11 @@ async fn a_prober_says_whether_a_folder_is_in_a_repository_now() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     let prober = Prober::new(f.env.clone(), tx);
     let pane = crate::core::layout::PaneId::FIRST;
-    for (sub, expected) in [("project/src", true), ("plain/x", false), ("gone", false)] {
+    for (sub, expected) in [
+        ("project/src", Some(true)),
+        ("plain/x", Some(false)),
+        ("gone", Some(false)),
+    ] {
         let cwd = home.join(sub);
         prober.start_repo(pane, cwd.clone());
         let Some(Answer::Repo(got, folder, found)) = rx.recv().await else {
@@ -1009,5 +1013,5 @@ async fn a_look_that_finds_the_disk_busy_answers_false_at_once() {
     let Some(Answer::Repo(_, folder, found)) = rx.recv().await else {
         panic!("expected a repo answer");
     };
-    assert_eq!((folder, found), (cwd, false));
+    assert_eq!((folder, found), (cwd, None));
 }

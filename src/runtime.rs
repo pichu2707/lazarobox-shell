@@ -2414,7 +2414,7 @@ impl Panes {
                     None => feedback.push(AppEvent::RepoChecked {
                         pane,
                         cwd,
-                        found: false,
+                        found: None,
                     }),
                 },
                 Effect::ProbeFolders {
@@ -2550,7 +2550,14 @@ impl Panes {
                     profile,
                     origin,
                     context,
-                } => (self.prepare)(pane, profile, origin, context),
+                } => {
+                    // The same walk tells whether the folder has a repository:
+                    // the chat looks again before a send only if it has none.
+                    if let (Some(prober), Some(cwd)) = (self.folder_probes.as_ref(), &origin) {
+                        prober.start_repo(pane, cwd.clone());
+                    }
+                    (self.prepare)(pane, profile, origin, context);
+                }
                 // Only flagged here: the BEL joins the host bytes after the
                 // draw (see `stage_bell`), never in the middle of a frame.
                 Effect::Bell => self.bell = true,

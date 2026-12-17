@@ -257,7 +257,8 @@ pub enum AppEvent {
     RepoChecked {
         pane: PaneId,
         cwd: PathBuf,
-        found: bool,
+        /// `None`: the look could not tell.
+        found: Option<bool>,
     },
     /// The answer to `Effect::ProbeFolders`: every candidate, judged.
     FoldersProbed {
@@ -725,7 +726,9 @@ pub enum Effect {
     },
     /// Look, off the UI thread, whether `cwd`, the folder of chat `pane`,
     /// is part of a repository now. Read only; answered with one
-    /// `AppEvent::RepoChecked`, `found: false` when it fails or is too slow.
+    /// `AppEvent::RepoChecked`, `found: None` when it fails or is too slow.
+    /// One is also made when a prompt is prepared, to learn whether the folder
+    /// has a repository.
     CheckRepo {
         pane: PaneId,
         cwd: PathBuf,

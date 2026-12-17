@@ -5,7 +5,8 @@
 use super::run::JUST_OPENED;
 use super::*;
 use crate::core::ai::chat::{
-    Phase, approval::ASK_ARM_DELAY, engine::NoteAnswer, folder::MemoryArg, memory_view::MemoryKey,
+    Phase, approval::ASK_ARM_DELAY, engine::NoteAnswer, folder::MemoryArg, memory::RepoAnswer,
+    memory_view::MemoryKey,
 };
 use crate::core::ai::memory::local::{
     conflict::{self, Verdict},
@@ -24,6 +25,14 @@ const SAVED_LINE: &str = "memory: saved to .lzr/ in this project";
 /// The line that says a chat noticed the repository its folder now belongs to.
 const REPO_FOUND_LINE: &str =
     "memory: a git repository was found here; the project and its notes were refreshed";
+
+/// The same, with the local memory off: there are no notes to refresh.
+const REPO_FOUND_PROJECT_LINE: &str =
+    "a git repository was found here; the project line was refreshed";
+
+/// A message went before the notes of a new repository were read.
+pub(super) const NOTES_LATE_LINE: &str =
+    "memory: the notes are not loaded yet; this message goes without them";
 
 /// What `/memory` says when the local memory is off.
 const OFF_LINE: &str = "Memory is off; turn on Local memory in the menu (Ctrl+Space m, Chat tab)";
@@ -294,9 +303,9 @@ impl App {
 
     /// A send in a chat whose folder had no repository looks for one first:
     /// the text is parked and the look runs off the UI thread. `None` for a
-    /// chat that needs no look, so the send goes on.
+    /// chat that needs no look (or has nothing to refresh), so the send goes on.
     pub(super) fn check_repo_before_send(&mut self, id: PaneId, text: &str) -> Option<Effect> {
-        if !self.ai.memory.local || text.trim().is_empty() {
+        if !(self.ai.memory.local || self.ai.context()) || text.trim().is_empty() {
             return None;
         }
         let cwd = self.panes.get_mut(&id)?.chat_mut()?.begin_repo_check()?;
@@ -305,23 +314,32 @@ impl App {
         Some(Effect::CheckRepo { pane: id, cwd })
     }
 
-    /// The look at the folder of chat `id` answered. A repository found
-    /// refreshes what the chat pinned about its project: the prompt and the
-    /// memory, under the folder it already had. The parked message goes when
-    /// they are ready; with nothing found, or a look that failed, it goes as
-    /// the chat had it.
-    pub(super) fn on_repo_checked(&mut self, id: PaneId, cwd: &Path, found: bool) -> Vec<Effect> {
+    /// The look at the folder of chat `id` answered. A repository found while
+    /// a send waits refreshes what the chat pinned about its project: the
+    /// prompt and the memory, under the folder it already had. The parked
+    /// message goes when they are ready; with nothing found, a look that
+    /// failed, or a turn running, it goes as the chat had it.
+    pub(super) fn on_repo_checked(
+        &mut self,
+        id: PaneId,
+        cwd: &Path,
+        found: Option<bool>,
+    ) -> Vec<Effect> {
+        let now = (self.clock)();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
-        if !chat.end_repo_check(cwd) {
-            return Vec::new();
-        }
-        if !found {
-            return self.run_waiting_sends();
+        match chat.repo_answer(cwd, found) {
+            RepoAnswer::Ignored => return Vec::new(),
+            RepoAnswer::NotFound => return self.run_waiting_sends(),
+            RepoAnswer::Found => {}
         }
         let prompt_now = chat.refresh_for_repo();
-        chat.push_system(REPO_FOUND_LINE);
+        chat.push_system(if self.ai.memory.local {
+            REPO_FOUND_LINE
+        } else {
+            REPO_FOUND_PROJECT_LINE
+        });
         self.dirty = true;
         let mut effects: Vec<Effect> = Vec::new();
         if prompt_now {
@@ -332,7 +350,7 @@ impl App {
         if !load.is_empty()
             && let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
         {
-            chat.wait_for_notes();
+            chat.wait_for_notes(now);
         }
         effects.extend(load);
         effects
