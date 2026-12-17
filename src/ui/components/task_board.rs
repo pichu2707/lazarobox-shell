@@ -51,7 +51,7 @@ const KEYS_COLUMN: [&str; 9] = [
     "x stop",
 ];
 /// The same while the tiles have it.
-const KEYS_TILES: [&str; 4] = ["i type", "y approve", "n deny", "Enter go"];
+const KEYS_TILES: [&str; 5] = ["i type", "y approve", "n deny", "Enter go", "h hand off"];
 const KEY_TAB_TASKS: &str = "Tab tasks";
 const KEY_CLOSE: &str = "Esc close";
 /// The screen's name, last on the footer and the first piece to go.
@@ -1387,6 +1387,9 @@ mod tests {
             assert!(text.contains("Esc close"), "{width}: {text:?}");
             insta::assert_snapshot!(name, text);
         }
+        // Where there is room the tiles' footer names `h`, before `Tab tasks`.
+        let wide = footer_text(none, 9, true, 140);
+        assert!(wide.contains("Enter go · h hand off · Tab tasks"), "{wide}");
         for tiles in [false, true] {
             for width in 20..=140 {
                 let text = footer_text(none, 9, tiles, width);

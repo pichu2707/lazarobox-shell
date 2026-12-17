@@ -12,6 +12,8 @@ const KEYS: &str = "tasks: u reads git again, e edits the note, Esc closes";
 const NOTE_SAME: &str = "tasks: result note unchanged";
 const UNREADABLE: &str = "tasks: the result in the file cannot be read; it was left as it is";
 const NOTE_CUT: &str = "tasks: result note cut to 500 characters";
+const REPEATED: &str =
+    "tasks: those results were already sent to this agent; h again sends them again";
 const NO_TASK: &str = "tasks: that agent was not launched for a task";
 
 /// The tasks that reached done between two stores and have a branch to read.
@@ -178,9 +180,25 @@ impl App {
             ));
             return Vec::new();
         }
+        // The same results to the same chat: the first repeat only warns.
+        if let Some(board) = self.tasks.as_mut() {
+            let same = |h: &(AgentKey, String, bool)| h.0 == tile.key && h.1 == rendered.text;
+            if let Some(last) = board.handed.as_mut().filter(|h| same(h) && !h.2) {
+                last.2 = true;
+                self.notice = Some(REPEATED.to_owned());
+                return Vec::new();
+            }
+        }
         // A chat that queues the text says so, and that notice stays.
         self.notice = None;
-        match self.send_to_chat(tile.key.pane(), &tile.place, &rendered.text) {
+        let result = self.send_to_chat(tile.key.pane(), &tile.place, &rendered.text);
+        if result.is_ok() {
+            // Sent or queued: either way the results are on their way.
+            if let Some(board) = self.tasks.as_mut() {
+                board.handed = Some((tile.key, rendered.text.clone(), false));
+            }
+        }
+        match result {
             Ok(effects) if !effects.iter().any(|e| matches!(e, Effect::ChatSend { .. })) => {
                 self.notice.get_or_insert_with(|| NOT_SENT.to_owned());
                 effects
