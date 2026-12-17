@@ -40,7 +40,7 @@ impl Board {
             Some(Verdict::Refuse(_)) => {
                 let why = seen.map_or_else(String::new, |(_, v)| v.state());
                 let why = why.strip_prefix("not removable: ").unwrap_or(&why);
-                format!("#{n} cannot be removed: {why} · n closes · {size} · {branch}")
+                format!("#{n} cannot be removed: {why} · n dismisses this · {size} · {branch}")
             }
             Some(Verdict::Gone) => {
                 format!("clean #{n}? y clears the record, n cancels · {size} · {branch}")

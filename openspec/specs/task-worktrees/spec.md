@@ -274,6 +274,11 @@ Cleanup is a pure port of the rules of `scripts/clean-builds.sh`. It MUST remove
 - WHEN cleanup is confirmed
 - THEN nothing is removed and the notice lists `a pane is open there; close it first`
 
+#### Scenario: The question says what its key does [auto]
+- GIVEN a confirmation that says the worktree cannot be removed
+- WHEN it is drawn
+- THEN it reads `#N cannot be removed: <reasons> · n dismisses this`, because `n` or any other key only closes the question and closes no pane; for an open pane the reasons say `a pane is open there; close it first`, and the user closes the panes by hand
+
 #### Scenario: All reasons listed [auto]
 - GIVEN a dirty and unmerged and locked worktree
 - WHEN cleanup is confirmed
