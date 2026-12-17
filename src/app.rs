@@ -61,7 +61,7 @@ use crate::core::{
     pty::{PtyEvent, SpawnSpec},
     tasks::{
         TaskId,
-        launch::{Link, TaskGitCmd, TaskGitReply},
+        launch::{Link, TaskGitCmd, TaskGitReply, TaskKey},
     },
     update::{Fallback, InstallEnv, UpdateAction},
 };
@@ -1381,8 +1381,8 @@ pub struct App {
     /// Reads of the tasks file asked by launches so far: each has its own
     /// token, so only the answer to that read serves its launch.
     launch_reads: u64,
-    /// The agents of each task, in memory only.
-    task_links: HashMap<TaskId, Vec<Link>>,
+    /// The agents of each task of any repository, in memory only.
+    task_links: HashMap<TaskKey, Vec<Link>>,
     /// The shell opened beside the chat of each task, by the task's worktree:
     /// a task number is only unique within one repository.
     task_shells: HashMap<PathBuf, PaneId>,
@@ -6788,6 +6788,17 @@ mod app_tests {
 
     /// An app with no tool engine: the tests that offer tools opt in with
     /// `with_tool_engines`, so none depends on which engines are verified.
+    /// The repository of the tasks file in the tests that use only one.
+    const REPO: &str = "/repo";
+
+    /// Task `id` of that repository.
+    fn task_key(id: u32) -> TaskKey {
+        TaskKey {
+            repo: REPO.into(),
+            id: TaskId(id),
+        }
+    }
+
     fn launched(cols: u16, rows: u16) -> App {
         timed(App::new(cols, rows))
             .with_env(Some("/bin/zsh"), None, LAUNCH.into())
@@ -10079,6 +10090,8 @@ mod app_tests {
     mod star;
     mod task_brief;
     mod task_handoff;
+    /// Two repositories with the same task numbers in one session.
+    mod task_repos;
     mod task_shell;
     mod task_stack;
     mod tasks;

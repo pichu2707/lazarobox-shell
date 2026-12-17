@@ -17,7 +17,9 @@ use crate::core::tasks::launch::NO_REPO;
 use crate::core::tasks::{
     TITLE_MAX, Task, TaskId, TaskState, TitleError, clean_title, deps as graph,
     field::{Field, Outcome},
-    launch::{Choice, Link, Size, TaskGitCmd, TaskGitReply, pick_line, pick_segment, total_label},
+    launch::{
+        Choice, Link, Size, TaskGitCmd, TaskGitReply, TaskKey, pick_line, pick_segment, total_label,
+    },
     stack,
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
@@ -69,6 +71,7 @@ const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
 const ENDED: &str = "tasks: that agent has ended";
 /// `b` on the tile of a chat opened by hand.
 const NO_TASK: &str = "tasks: that chat has no task";
+const ELSEWHERE: &str = "tasks: that agent's task is in another repository";
 const WORKER: &str = "tasks: a worker takes no text; Enter jumps to its chat";
 const INPUT_KEYS: &str = "tasks: Enter sends, Esc cancels";
 const INPUT_FULL: &str = "tasks: a line holds at most 512 characters";
@@ -175,6 +178,9 @@ pub struct Board {
     /// The folder the board was opened on: every save goes to its repo, wherever
     /// the focused pane is by then.
     cwd: String,
+    /// The repository whose tasks file the board shows; `None` until an answer
+    /// names it. Two folders of one repository are the same board.
+    repo: Option<PathBuf>,
     /// Which load this board waits for.
     seq: u64,
     view: View,
@@ -206,7 +212,7 @@ pub struct Board {
     /// worktree and its picker row. The file decides what the agent gets.
     relaunch: Option<Relaunch>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
-    launching: Option<(TaskId, Instant)>,
+    pub(super) launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
     landing: Option<PaneId>,
     /// Whether the arrows pick tiles, and the tile picked.
@@ -243,6 +249,7 @@ impl Board {
     pub(crate) fn loading(seq: u64, cwd: String) -> Board {
         Board {
             cwd,
+            repo: None,
             seq,
             view: View::Loading,
             selected: 0,
@@ -274,6 +281,18 @@ impl Board {
             held: Vec::new(),
             writing: Vec::new(),
         }
+    }
+
+    /// The repository of the board's tasks: the folder it was opened on until
+    /// an answer names it.
+    fn repo(&self) -> &Path {
+        self.repo.as_deref().unwrap_or(Path::new(&self.cwd))
+    }
+
+    /// Whether the board shows the tasks of `repo`; by the folder `cwd` while
+    /// its repository is not known.
+    fn is_of(&self, repo: &Path, cwd: &str) -> bool {
+        (self.repo.as_deref()).map_or(self.cwd == cwd, |own| own == repo)
     }
 
     /// The branch of task `id` that the last merge check found unmerged.
@@ -313,6 +332,12 @@ impl Board {
     #[cfg(test)]
     pub(crate) fn own_seq(&self) -> u64 {
         self.seq
+    }
+
+    /// The repository the answers of this board name.
+    #[cfg(test)]
+    pub(crate) fn own_repo(&self) -> PathBuf {
+        self.repo().to_path_buf()
     }
 
     /// The token of the read a launch waits for.
@@ -599,10 +624,13 @@ impl App {
 
     /// The tiles of the grid, waiting first: one per chat agent of any tab,
     /// launched for a task or opened by hand, and one per terminal agent of a
-    /// task. A chat with no task has a tile with no task.
+    /// task. A chat with no task has a tile with no task, and so has an agent
+    /// of another repository: the board cannot show its task.
     pub fn board_tiles(&self) -> Vec<Tile> {
         let now = self.now();
         let mut mcp = loadout::McpCache::default();
+        let repo = self.tasks.as_ref().map(Board::repo);
+        let own = |key: &TaskKey| (repo == Some(&*key.repo)).then_some(key.id);
         let mut tiles: Vec<Tile> = self
             .agent_rows()
             .iter()
@@ -610,17 +638,20 @@ impl App {
                 let mut tile = tiles::tile_of(row, now);
                 tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
                     .then(|| self.loadout_chip(tile.key.pane(), &mut mcp));
+                tile.task = self.task_key_of(tile.key.pane()).and_then(own);
                 tile
             })
             .collect();
-        let terms = self.task_links.iter().flat_map(|(id, links)| {
+        let terms = self.task_links.iter().flat_map(|(key, links)| {
             links.iter().filter_map(move |link| match link {
                 Link::Term(term) => {
                     let tab = self
                         .tabs
                         .iter()
                         .position(|t| t.tree.leaves().contains(&term.pane));
-                    Some(tiles::term_tile(term, *id, tab, now))
+                    let mut tile = tiles::term_tile(term, key.id, tab, now);
+                    tile.task = own(key);
+                    Some(tile)
                 }
                 Link::Chat(_) => None,
             })
@@ -711,7 +742,12 @@ impl App {
 
     /// An answer of the `.lzr` thread about the tasks. Every outcome that
     /// needs a word is a notice; none is dropped.
-    pub(super) fn on_tasks_reply(&mut self, seq: u64, reply: &TasksReply) -> Vec<Effect> {
+    pub(super) fn on_tasks_reply(
+        &mut self,
+        seq: u64,
+        repo: Option<&Path>,
+        reply: &TasksReply,
+    ) -> Vec<Effect> {
         self.dirty = true;
         // The read of a launch is told apart by its token; an answer to any
         // other read, an older board's included, leaves the launch waiting.
@@ -721,6 +757,9 @@ impl App {
         // An answer belongs to the board that asked: what an older board
         // saved or read ends no wait of this one and shows no tasks on it.
         let mine = own || self.tasks.as_ref().is_some_and(|b| b.seq == seq);
+        if let (true, Some(board), Some(repo)) = (mine, self.tasks.as_mut(), repo) {
+            board.repo = Some(repo.to_path_buf());
+        }
         // Any answer but a load ends the save that waited for it.
         let ends_wait = mine && !matches!(reply, TasksReply::Loaded(_));
         let (focus, unrecorded, summary) = ends_wait
@@ -847,9 +886,12 @@ impl App {
                     (Some(first), Some(then)) => Some(join_notices(&first, &then)),
                     (first, then) => first.or(then),
                 };
-                // A deleted task keeps no agent link.
-                if self.tasks.is_some() {
-                    (self.task_links).retain(|id, _| store.tasks.iter().any(|t| t.id == *id));
+                // A deleted task keeps no agent link; the tasks of another
+                // repository are not in this store.
+                if let Some(board) = self.tasks.as_ref() {
+                    (self.task_links).retain(|key, _| {
+                        key.repo != board.repo() || store.tasks.iter().any(|t| t.id == key.id)
+                    });
                 }
                 let launched;
                 (effects, launched) = match after {
@@ -1226,8 +1268,11 @@ impl App {
     fn begin(&mut self, key: char) -> Vec<Effect> {
         // With a tile picked, `b` is about that agent's task.
         if key == 'b' && self.tiles_focused() {
-            let Some(owner) = self.picked_tile().and_then(|t| t.task) else {
-                self.notice = Some(NO_TASK.to_owned());
+            let Some(tile) = self.picked_tile() else {
+                return Vec::new();
+            };
+            let Some(owner) = tile.task else {
+                self.notice = Some(self.no_task_line(tile.key.pane(), NO_TASK).to_owned());
                 return Vec::new();
             };
             if let Some(board) = self.tasks.as_mut() {
@@ -1576,19 +1621,21 @@ impl App {
         let Some(board) = self.tasks.as_ref() else {
             return Vec::new();
         };
-        let cwd = board.cwd.clone();
+        let (repo, cwd) = (board.repo().to_path_buf(), board.cwd.clone());
         let Some(store) = board.store().cloned() else {
             self.notice = Some(READING.to_owned());
             return Vec::new();
         };
-        self.save_in(cwd, store, edit)
+        self.save_in((&repo, cwd), store, edit)
     }
 
-    /// Sends `store` edited by `edit` to be saved in the repo of `cwd`, at the
-    /// `rev` it was read at; the board, if open, waits for the answer.
+    /// Sends `store` edited by `edit` to be saved in `repo`, the one of `cwd`,
+    /// at the `rev` it was read at; the board waits for the answer when it is
+    /// open on that repository. The board of another one does not: the answer
+    /// would put these tasks on it.
     fn save_in(
         &mut self,
-        cwd: String,
+        (repo, cwd): (&Path, String),
         mut store: Store,
         edit: impl FnOnce(&mut Store, i64) -> Result<Option<TaskId>, &'static str>,
     ) -> Vec<Effect> {
@@ -1596,7 +1643,7 @@ impl App {
         match edit(&mut store, now) {
             Ok(focus) => {
                 let mut seq = 0;
-                if let Some(board) = self.tasks.as_mut() {
+                if let Some(board) = self.tasks.as_mut().filter(|b| b.is_of(repo, &cwd)) {
                     (board.saving, board.focus, seq) = (true, focus, board.seq);
                 }
                 vec![Effect::LocalMemory(LocalCmd::TasksSave {
@@ -1739,6 +1786,17 @@ impl App {
             self.notice = Some(NO_TILE.to_owned());
         }
         tile
+    }
+
+    /// Why the tile of `pane` has no task on this board: `none` when its agent
+    /// works for no task at all.
+    fn no_task_line(&self, pane: PaneId, none: &'static str) -> &'static str {
+        let known = self.tasks.as_ref().is_some_and(|b| b.repo.is_some());
+        match (self.task_of(pane), known) {
+            (None, _) => none,
+            (Some(_), true) => ELSEWHERE,
+            (Some(_), false) => READING,
+        }
     }
 
     /// `l`: the effective-set view of the picked chat tile, or of the selected

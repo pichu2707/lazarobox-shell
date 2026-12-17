@@ -29,7 +29,7 @@ fn chats(chats: usize) -> App {
         .collect();
     // Linked to a task, as a chat launched from the board.
     let links = ids.iter().map(|id| Link::Chat(*id)).collect();
-    a.task_links.insert(TaskId(900), links);
+    a.task_links.insert(task_key(900), links);
     for id in ids {
         let chat = a.panes.get_mut(&id).and_then(PaneState::chat_mut).unwrap();
         chat.push_system_line(format!("working on pane {}", id.number()));
@@ -45,6 +45,7 @@ fn open(a: &mut App) {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         pane,
         seq: 1,
+        repo: Some(REPO.into()),
         reply,
     }));
 }
@@ -176,10 +177,10 @@ fn tiles_never_panic_down_to_1x1() {
 /// move to 901), at `size`.
 fn two_tasks(chats_n: usize, split: usize, size: (u16, u16)) -> App {
     let mut a = chats(chats_n);
-    let links = a.task_links.remove(&TaskId(900)).unwrap();
+    let links = a.task_links.remove(&task_key(900)).unwrap();
     let (first, rest) = links.split_at(split);
-    a.task_links.insert(TaskId(901), first.to_vec());
-    a.task_links.insert(TaskId(900), rest.to_vec());
+    a.task_links.insert(task_key(901), first.to_vec());
+    a.task_links.insert(task_key(900), rest.to_vec());
     a.update(AppEvent::Resize {
         cols: size.0,
         rows: size.1,
@@ -194,6 +195,7 @@ fn two_tasks(chats_n: usize, split: usize, size: (u16, u16)) -> App {
     a.update(AppEvent::LocalMemory(LocalReply::Tasks {
         pane,
         seq: 1,
+        repo: Some(REPO.into()),
         reply,
     }));
     a
@@ -391,7 +393,7 @@ pub(super) fn term_app(text: &str) -> (App, PaneId) {
         end: None,
         tail: Vec::new(),
     };
-    a.task_links.insert(TaskId(900), vec![Link::Term(term)]);
+    a.task_links.insert(task_key(900), vec![Link::Term(term)]);
     a.update(AppEvent::Pty(
         pane,
         PtyEvent::Output(text.as_bytes().to_vec()),

@@ -383,6 +383,7 @@ fn the_task_still_jumps_to_its_ended_pane() {
 #[test]
 fn an_ended_pane_does_not_hold_back_removing_the_worktree() {
     let (mut a, pane) = agent();
+    reopen(&mut a);
     assert!(a.task_live(TaskId(1), TREE), "a running agent does");
     end(&mut a, pane, Some(0));
     a.update(AppEvent::Cwd(pane, TREE.into()));
@@ -531,7 +532,7 @@ fn a_pane_is_kept_when_its_link_was_trimmed() {
         end(&mut a, pane, Some(0));
         last = pane;
     }
-    assert!(a.task_links[&TaskId(1)].len() <= 8);
+    assert!(a.task_links[&task_key(1)].len() <= 8);
     assert!(a.pane(first).is_some(), "the first pane is still open");
     assert!(rows(&a, first).iter().any(|r| r == "[claude finished]"));
     assert!(a.pane(last).is_some());

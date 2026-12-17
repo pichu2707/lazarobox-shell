@@ -355,6 +355,14 @@ pub enum Link {
     Term(Term),
 }
 
+/// The task an agent works for. A task number is only unique within one
+/// repository, so it goes with the one whose tasks file holds it.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct TaskKey {
+    pub repo: PathBuf,
+    pub id: TaskId,
+}
+
 impl Link {
     pub fn pane(&self) -> PaneId {
         match self {

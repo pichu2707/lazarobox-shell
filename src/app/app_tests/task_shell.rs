@@ -65,8 +65,8 @@ fn the_first_chat_of_a_task_gets_a_shell_beside_it_in_the_worktree() {
     assert_eq!(spawns(&effects), vec![(shell, PathBuf::from(TREE))]);
     // The focus stays on the chat, and the shell is no agent of the task.
     assert_eq!(a.tab().focus, chat);
-    assert_eq!(a.task_links[&TaskId(1)].len(), 1);
-    assert!(matches!(a.task_links[&TaskId(1)][0], Link::Chat(p) if p == chat));
+    assert_eq!(a.task_links[&task_key(1)].len(), 1);
+    assert!(matches!(a.task_links[&task_key(1)][0], Link::Chat(p) if p == chat));
     // The chat has a pane to run in now.
     assert_eq!(a.default_run_target_in(a.tab()), Some(shell));
 }
