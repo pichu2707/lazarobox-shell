@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.62.1] - 2026-12-17
+
 ### Changed
 
 - **The merge help of the task board never vanishes for a long folder (#1085).** The home folder is written `~` outside the quotes, the command breaks with a trailing `\` between words (after `git -C`, the path and `merge`), and when a word still fits no row the help gives the steps in words. The cleanup question says first when a worktree cannot be removed (`#2 cannot be removed: a pane is open there; close it first · n closes · ...`), claims no keys while it is still looking, and keeps `clean #2? y removes, n cancels · ...` for one that can be removed. A `y` on a worktree shown as not removable removes nothing, also when the reason has gone since. Typing in the pane of a program that a signal killed says `was killed`, not `finished`.
@@ -3575,7 +3577,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.1...HEAD
+[1.62.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.0...v1.62.1
 [1.62.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.1...v1.62.0
 [1.61.1]: https://github.com/pichu2707/lazarobox-shell/compare/v1.61.0...v1.61.1
 [1.61.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.60.0...v1.61.0
