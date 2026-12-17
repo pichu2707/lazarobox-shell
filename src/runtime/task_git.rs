@@ -3650,6 +3650,6 @@ pub(crate) mod tests {
         assert_eq!(text.matches("</task-context>").count(), 1, "{text}");
         assert_eq!(text.matches("<task-context").count(), 1, "{text}");
         assert!(!text.contains("AAAAAAAAAA"), "{text}");
-        assert!(text.contains("are not in this worktree;"), "{text}");
+        assert!(text.contains("are not in this worktree:"), "{text}");
     }
 }
