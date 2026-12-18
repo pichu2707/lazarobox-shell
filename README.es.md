@@ -1243,7 +1243,7 @@ Dos interruptores independientes, ambos desactivados por defecto: **Git** (`git 
 
 **Lectura.** Los nombres de secretos (`.env`, `.npmrc`...) se excluyen por _pathspec_, así que un `.env` rastreado y modificado no aparece en el diff ni en el log, y toda la salida se censura y se entrega como dato no fiable. Se rechazan mientras haya un lote de escritura preparado o propuesto, y una ruta rechazada no abre ningún aviso.
 
-**`git_add`.** Una línea de aviso con las rutas y el número de ficheros. Si las rutas no caben enteras en esa línea, o alguna contiene `'`, se rechaza (no hay revisión alternativa). Nunca añade secretos ni nada dentro de `.git/`, ni siquiera con una carpeta o `.`. Añade los ficheros modificados, borrados y nuevos bajo las rutas (no los ignorados), los mismos que cuenta la pregunta; una ruta que no coincide con nada dice por qué.
+**`git_add`.** Una línea de aviso con las rutas y el número de ficheros. Si las rutas no caben enteras en esa línea, o alguna contiene `'`, se rechaza (no hay revisión alternativa). Nunca añade secretos ni nada dentro de `.git/`, ni siquiera con una carpeta o `.`. Añade los ficheros modificados, borrados y nuevos bajo las rutas (no los ignorados), los mismos que cuenta la pregunta; una ruta que no coincide con nada dice por qué. Si los ficheros bajo las rutas cambian entre la pregunta y tu `y`, no se añade nada y el modelo recibe que vuelva a mirar; si git falla a mitad, el resultado dice cuántos ficheros se añadieron antes de parar.
 
 **`git_commit`.** Abre una revisión a panel completo, igual en todos los motores, con:
 
