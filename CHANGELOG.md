@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.62.5] - 2026-12-18
+
 ### Fixed
 
 - **`git_add` stages a new file in a subfolder.** Adding `mysite/models.py` (an untracked file inside a folder) always failed with `no file matches those paths`, because git drops such a file from an `add` as soon as one of the secret excludes does not cover its folder. Folders, `.`, top-level files and tracked files were not affected. The add now lists the modified, deleted and new files under the paths with `git ls-files` (secrets and ignored files out), counts them in the question, and stages exactly those as literal paths, so a name with spaces, accents or a leading dash is safe and `.env` files stay out. A path that matches nothing says why: git's own reason for an ignored path, or `no file matches those paths: check the names; a file that is ignored, already staged or a secret is not staged`. The add stops with `look again` if the files changed after the question, never hands git a folder (a file that became a folder would have staged its `.env`), unstages any secret that still got in, says `N of M files were staged before git failed` when a later batch fails, and names a file whose name is not UTF-8.
@@ -3607,7 +3609,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.4...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.5...HEAD
+[1.62.5]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.4...v1.62.5
 [1.62.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.3...v1.62.4
 [1.62.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.2...v1.62.3
 [1.62.2]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.1...v1.62.2
