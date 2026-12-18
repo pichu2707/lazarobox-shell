@@ -10,6 +10,13 @@ baseline.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`git_add` stages a new file in a subfolder.** Adding `mysite/models.py` (an untracked file inside a folder) always failed with `no file matches those paths`, because git drops such a file from an `add` as soon as one of the secret excludes does not cover its folder. Folders, `.`, top-level files and tracked files were not affected. The add now lists the modified, deleted and new files under the paths with `git ls-files` (secrets and ignored files out), counts them in the question, and stages exactly those as literal paths, so a name with spaces, accents or a leading dash is safe and `.env` files stay out. A path that matches nothing says why: git's own reason for an ignored path, or `no file matches those paths: check the names; a file that is ignored, already staged or a secret is not staged`. The add stops with `look again` if the files changed after the question, never hands git a folder (a file that became a folder would have staged its `.env`), unstages any secret that still got in, says `N of M files were staged before git failed` when a later batch fails, and names a file whose name is not UTF-8.
+- **The cleanup question no longer says that `n` closes the panes.** For a worktree that cannot be removed it read `#2 cannot be removed: a pane is open there; close it first · n closes`, and `n` only closed the question. It now says `n dismisses this`; the panes are closed by hand and `c` asks again.
+- **The handoff key `h` is in the footer of the tiles and does not repeat by accident.** The footer reads `i type · y approve · n deny · Enter go · h hand off · Tab tasks · Esc close` where it fits. A second `h` with the same results on the same chat tile sends nothing and says `tasks: those results were already sent to this agent; h again sends them again`; one more `h` sends them again. The memory is in the running app only.
+- **The text of a task says what to do about files git ignores.** The sentence that says `.venv`, `node_modules` and `.env` are not in the worktree now adds: recreate environments and dependencies there (for example `python -m venv .venv`, then reinstall) instead of linking the main checkout's, and ask the user for secret files such as `.env`. Your `.gitignore` is not touched.
+
 ## [1.62.4] - 2026-12-17
 
 ### Fixed

@@ -170,6 +170,38 @@ fn h_chat_tile_sends_block_masked() {
     assert!(masked.starts_with("<task-result id=\"5\""), "{masked}");
 }
 
+// The same results to the same tile twice: the second `h` asks first, the
+// third sends again. Different results are not a repeat.
+#[test]
+fn h_twice_with_the_same_results_warns_before_sending_again() {
+    let mut a = chat_tile(handoff_store());
+    assert_eq!(sends(&tap_char(&mut a, 'h')), 1);
+    let again = tap_char(&mut a, 'h');
+    assert_eq!(again, vec![]);
+    assert_eq!(
+        notice(&a),
+        "tasks: those results were already sent to this agent; h again sends them again"
+    );
+    // The chat is busy with the first by now: the second goes to its queue.
+    tap_char(&mut a, 'h');
+    assert!(notice(&a).contains("queued"), "{}", notice(&a));
+    // Handed again: the next press warns again.
+    assert_eq!(tap_char(&mut a, 'h'), vec![]);
+    assert!(notice(&a).contains("already sent"), "{}", notice(&a));
+}
+
+#[test]
+fn h_with_new_results_after_a_handoff_sends_without_warning() {
+    let mut a = chat_tile(handoff_store());
+    assert_eq!(sends(&tap_char(&mut a, 'h')), 1);
+    let mut store = handoff_store();
+    store.tasks[0] = finished(5, "Fix login", Some(result_of("another note")));
+    load(&mut a, chat_id(), store);
+    // The chat is busy with the first: queued, with no warning.
+    tap_char(&mut a, 'h');
+    assert!(notice(&a).contains("queued"), "{}", notice(&a));
+}
+
 #[test]
 fn h_hands_over_only_the_done_blockers_with_a_result() {
     let mut store = handoff_store();

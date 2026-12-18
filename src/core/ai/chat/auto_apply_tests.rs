@@ -528,6 +528,7 @@ fn a_commit_or_a_screen_is_not_a_batch_and_never_offers_a() {
         paths: "a.txt".into(),
         files: Some(1),
         worker: None,
+        listing: None,
     };
     c.approvals_mut()
         .request_call(ask, 1, CallId(1), None)

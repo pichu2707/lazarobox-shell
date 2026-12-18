@@ -228,6 +228,14 @@ The number of tiles per page MUST derive from the grid area size, with a minimum
 - WHEN rendered with tiles
 - THEN one `terminal too small` line shows in the grid area and the footer still shows
 
+### Requirement: The handoff key is named and a repeat asks first
+The footer of the tiles MUST name `h hand off` after `Enter go`, cut like the other hints at narrow widths. `h` on a chat tile that was already given the same results (same tile, same text) MUST send nothing the first time and say `tasks: those results were already sent to this agent; h again sends them again`; the next `h` sends them again. Different results are not a repeat. The memory of what was sent lives only in the running app and is never stored.
+
+#### Scenario: A second h warns [auto]
+- GIVEN `h` handed results to a chat tile
+- WHEN `h` is pressed again with the same results
+- THEN nothing is sent and the notice says they were already sent; a third `h` sends them again
+
 ### Requirement: Footer totals (S1, S3)
 The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. At narrow widths the keys MUST be cut before the totals. Totals MUST be recomputed on every redraw.
 

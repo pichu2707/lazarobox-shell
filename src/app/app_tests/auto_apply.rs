@@ -283,6 +283,7 @@ fn no_other_tool_is_covered() {
             paths: "a.txt".into(),
             files: Some(1),
             worker: None,
+            listing: None,
         },
         ApprovalAsk::External {
             server: "fs".into(),

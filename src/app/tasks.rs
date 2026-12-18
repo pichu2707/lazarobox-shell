@@ -222,6 +222,9 @@ pub struct Board {
     /// A launch that waits for the tasks file to be read again: its task, its
     /// worktree and its picker row. The file decides what the agent gets.
     relaunch: Option<Relaunch>,
+    /// The last results `h` sent to a chat tile, and whether a repeat was
+    /// already warned about. In memory only.
+    handed: Option<(AgentKey, String, bool)>,
     /// The task whose chat is opening: nothing else is edited meanwhile.
     pub(super) launching: Option<(TaskId, Instant)>,
     /// The chat to show when the save that marks its task comes back.
@@ -278,6 +281,7 @@ impl Board {
             kits: Vec::new(),
             after: None,
             relaunch: None,
+            handed: None,
             launching: None,
             landing: None,
             tiles_focus: false,
