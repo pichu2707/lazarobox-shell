@@ -194,7 +194,7 @@ fn arrows_walk_the_tiles_and_stop_at_the_ends() {
 }
 
 #[test]
-fn enter_on_a_picked_tile_jumps_to_its_chat() {
+fn g_on_a_picked_tile_jumps_to_its_chat() {
     let mut a = ready_app();
     press(&mut a, "tn");
     assert_ne!(a.focused(), chat_id());
@@ -202,7 +202,7 @@ fn enter_on_a_picked_tile_jumps_to_its_chat() {
         .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
     tap(&mut a, KeyCode::Tab);
-    assert_eq!(tap(&mut a, KeyCode::Enter), vec![]);
+    assert_eq!(tap_char(&mut a, 'g'), vec![]);
     assert_eq!((a.focused(), a.input()), (chat_id(), InputMode::Terminal));
     assert!(a.board().is_none());
 }
@@ -215,7 +215,11 @@ fn i_and_y_need_a_picked_tile_and_n_still_creates_a_task() {
     open_board(&mut a);
     for c in ['i', 'y'] {
         assert_eq!(tap_char(&mut a, c), vec![], "{c}");
-        assert!(notice(&a).contains("Tab"), "{c}: {}", notice(&a));
+        assert!(
+            notice(&a).contains("Enter opens the agent"),
+            "{c}: {}",
+            notice(&a)
+        );
         assert_eq!(prompt(&a), None, "{c}");
     }
     // With the column in focus `n` is still the key that creates a task.

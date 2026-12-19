@@ -109,6 +109,7 @@ fn cd(a: &mut App, target: &str, result: Result<Probed, Refusal>) -> Vec<Effect>
 fn cd_confirmed(a: &mut App, target: &str, result: Result<Probed, Refusal>) {
     cd(a, target, result.clone());
     assert!(matches!(pending(a), Some(ApprovalAsk::Folder { .. })));
+    super::chat_folder::delay_over(a);
     let effects = a.update(key('y'));
     let Some((_, purpose @ Purpose::Confirm(_))) = probe_purposes(&effects).into_iter().next()
     else {
@@ -358,6 +359,7 @@ fn a_folder_change_clears_the_grant_and_coming_back_asks_again() {
     cd_confirmed(&mut a, OTHER, drive(OTHER));
     assert_eq!(grant_of(&a), None);
     assert_eq!(asked_for(&a), Some(PathBuf::from(OTHER)));
+    wait_for_arming();
     a.update(key('n'));
     cd_confirmed(&mut a, APP, drive(APP));
     assert_eq!(grant_of(&a), None);
@@ -471,6 +473,7 @@ fn a_turn_carries_the_grant_of_its_chat() {
     super::run_pane::answer(&mut a, id2(), "hi");
     a.apply_folder(id2(), "/w/a".into());
     cd_confirmed(&mut a, APP, drive(APP));
+    wait_for_arming();
     a.update(key('n'));
     assert_eq!(pending(&a), None);
     // Each folder change asked for the system prompt again; a stale answer

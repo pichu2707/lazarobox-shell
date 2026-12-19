@@ -165,7 +165,7 @@ impl App {
             (key.code, key.modifiers),
             (KeyCode::Char('y' | 'n') | KeyCode::Esc, KeyModifiers::NONE)
         );
-        if answers && !self.approval_armed(id) {
+        if answers && !self.approval_armed_at(id) {
             self.ignored_key(&key, JUST_OPENED);
             return Vec::new();
         }
@@ -215,6 +215,7 @@ impl App {
             .answer(approval_id, reply, Press::Press)?;
         chat.set_run_target(None);
         chat.set_orphan(None);
+        chat.set_armed_at(None);
         // A tool call has its own result row, and a batch review its notice;
         // only the user's own action leaves a line behind.
         let batch = matches!(
@@ -395,6 +396,7 @@ impl App {
                 // A run being settled in this pane is no longer the only thing
                 // in it.
                 self.note_typed(target);
+                self.say_needs_you(id, target);
                 not_run.map_or(Decision::Sent, Decision::SentNotRun)
             }
             Err(refused) => {
@@ -608,7 +610,7 @@ impl App {
 
     fn pending_prompt(&self, id: PaneId) -> Option<ApprovalPrompt> {
         let chat = self.panes.get(&id)?.chat_state()?;
-        let armed = self.approval_armed(id);
+        let armed = self.approval_armed_at(id);
         let approval = chat.approvals().pending()?;
         let mut why = approval.why().map(str::to_owned);
         match approval.ask() {

@@ -175,8 +175,9 @@ impl App {
 
     /// Whether `n` and Esc answer the batch of chat `id` now.
     fn review_answerable(&mut self, id: PaneId) -> bool {
-        let now = (self.clock)();
-        self.review_mut(id).is_some_and(|view| view.answerable(now))
+        let (now, armed) = ((self.clock)(), self.approval_armed_at(id));
+        (self.review_mut(id))
+            .is_some_and(|view| view.answerable(now) && (armed || !view.reviewable()))
     }
 
     /// A key while a batch is under review. Scrolling keys (a held one

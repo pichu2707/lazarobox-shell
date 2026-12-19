@@ -303,16 +303,54 @@ fn the_same_folder_says_so_and_opens_nothing() {
 
 use crate::core::ai::chat::approval::ApprovalAsk;
 
-/// `/cd /w/b` typed and probed: the confirmation is open.
+/// `/cd /w/b` typed and probed: the confirmation is open and takes answers.
 fn asking() -> App {
     let mut a = in_folder();
     ask(&mut a, "/cd /w/b");
     probed(&mut a, concrete("/w/b"));
+    delay_over(&mut a);
     a
+}
+
+/// The delay of the question of the chat is over, whatever the clock.
+pub(super) fn delay_over(a: &mut App) {
+    let chat = a.panes.get_mut(&id2()).and_then(PaneState::chat_mut);
+    chat.unwrap().set_armed_at(None);
+}
+
+#[test]
+fn no_key_answers_the_confirmation_before_its_delay() {
+    for (code, moves) in [('y', true), ('n', false)] {
+        let mut a = in_folder().with_clock(mock_now);
+        ask(&mut a, "/cd /w/b");
+        probed(&mut a, concrete("/w/b"));
+        let now = NOW_MS.with(|n| n.get());
+        for c in ['y', 'n', 'x'] {
+            assert_eq!(at(&mut a, now + 100, key(c)), vec![], "{c}");
+            assert!(pending_ask(&a).is_some(), "{c}");
+            assert!(a.notice().is_some_and(|n| n.contains("just opened")));
+        }
+        NOW_MS.with(|n| n.set(now + 800));
+        a.update(plain(KeyCode::Char(code)));
+        assert_eq!(
+            a.cd_requests
+                .get(&id2())
+                .is_some_and(|r| r.confirm.is_some()),
+            moves
+        );
+        assert_eq!(pending_ask(&a).is_some(), moves);
+    }
+    // Ctrl+C is never an answer on its way.
+    let mut a = in_folder().with_clock(mock_now);
+    ask(&mut a, "/cd /w/b");
+    probed(&mut a, concrete("/w/b"));
+    a.update(code(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(pending_ask(&a), None);
 }
 
 /// `y` and the answer of the check that follows it: the same folder again.
 fn yes(a: &mut App) -> Vec<Effect> {
+    delay_over(a);
     let effects = a.update(key('y'));
     let Some((path, Purpose::Confirm(token))) = probes(&effects).into_iter().next() else {
         return effects;

@@ -14,9 +14,11 @@ use crate::core::ai::loadout::view::TILE_NOT_APPLIED;
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
+        chat::wrap::text_width,
         sanitize,
     },
     layout::{Axis, PaneId, Rect, Separator},
+    width::cut_graphemes,
 };
 
 /// The narrowest task column; below twice this the column takes the width.
@@ -68,6 +70,8 @@ pub struct Beside {
     pub board: Rect,
     /// `None` while there is only room for the board.
     pub chat: Option<Rect>,
+    /// The row over the chat that names it; with no height when there is none.
+    pub head: Rect,
     pub separator: Option<Separator>,
 }
 
@@ -79,9 +83,11 @@ pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool) -> Beside {
     if !fits || chat_has_keys && zoomed {
         let footer = areas(body).footer;
         let height = body.height - footer.height;
+        let panel = chat_has_keys.then(|| headed(Rect { height, ..body }));
         return Beside {
             board: if chat_has_keys { footer } else { body },
-            chat: chat_has_keys.then_some(Rect { height, ..body }),
+            chat: panel.map(|p| p.1),
+            head: panel.map_or(Rect::default(), |p| p.0),
             separator: None,
         };
     }
@@ -95,11 +101,38 @@ pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool) -> Beside {
         len: body.height,
     };
     let part = |(x, width)| Rect { x, width, ..body };
+    let (head, chat) = headed(part((x + 1, width)));
     Beside {
         board: part((body.x, left)),
-        chat: Some(part((x + 1, width))),
+        chat: Some(chat),
+        head,
         separator: Some(line),
     }
+}
+
+/// The header row of `panel`, unless it is too short, and the rest of it.
+fn headed(panel: Rect) -> (Rect, Rect) {
+    let row = u16::from(panel.height >= TILE_H);
+    let (y, height) = (panel.y + row, panel.height - row);
+    (
+        Rect {
+            height: row,
+            ..panel
+        },
+        Rect { y, height, ..panel },
+    )
+}
+
+/// The header of the panel, `#1 Blog models · my-site · ! waiting 12s`, from
+/// `who` (`#1 ` or nothing), the title, the project and the state. The title
+/// is cut to 12 columns, then the project goes; the rest stays whole.
+pub fn panel_head([who, title, project, state]: [&str; 4], width: usize) -> String {
+    let room = |tail: &str| width.saturating_sub(text_width(who) + text_width(tail));
+    let mut tail = format!(" · {project} · {state}");
+    if room(&tail) < text_width(title).min(12) {
+        tail = format!(" · {state}");
+    }
+    format!("{who}{}{tail}", cut_graphemes(title, room(&tail)))
 }
 
 impl Areas {
@@ -490,20 +523,20 @@ mod tests {
             (b.board.width, b.chat.map(|c| (c.x, c.width, c.height)))
         };
         for keys in [false, true] {
-            assert_eq!(at(102, keys, false), (52, Some((53, 49, 20))));
-            assert_eq!(at(140, keys, false), (83, Some((84, 56, 20))));
-            assert_eq!(at(200, keys, false), (119, Some((120, 80, 20))));
+            assert_eq!(at(102, keys, false), (52, Some((53, 49, 19))));
+            assert_eq!(at(140, keys, false), (83, Some((84, 56, 19))));
+            assert_eq!(at(200, keys, false), (119, Some((120, 80, 19))));
         }
         let line = beside(body(102, 20), true, false).separator.unwrap();
         assert_eq!((line.x, line.y, line.len), (52, 0, 20));
         // Narrow: one side at a time, the footer row stays.
         assert_eq!(at(101, false, false), (101, None));
         for (w, zoom) in [(101, false), (140, true)] {
-            assert_eq!(at(w, true, zoom), (w, Some((0, w, 19))));
+            assert_eq!(at(w, true, zoom), (w, Some((0, w, 18))));
             let b = beside(body(w, 20), true, zoom);
             assert_eq!((b.board.y, b.board.height, b.separator), (19, 1, None));
         }
-        assert_eq!(at(140, false, true).1, Some((84, 56, 20)), "board's keys");
+        assert_eq!(at(140, false, true).1, Some((84, 56, 19)), "board's keys");
     }
 
     #[test]
@@ -520,7 +553,7 @@ mod tests {
                     let b = beside(area, chat, zoom);
                     let cells = |r: Rect| u32::from(r.width) * u32::from(r.height);
                     let line = b.separator.map_or(0, |s| u32::from(s.len));
-                    let all = cells(b.board) + b.chat.map_or(0, cells) + line;
+                    let all = cells(b.board) + b.chat.map_or(0, cells) + cells(b.head) + line;
                     assert_eq!(all, cells(area), "{w}x{h}");
                     for r in [Some(b.board), b.chat].into_iter().flatten() {
                         assert!(r.x >= 3 && r.x + r.width <= 3 + w, "{w}x{h}");

@@ -21,7 +21,7 @@ use crate::core::{
     },
 };
 
-const READY: &str = "tasks: #1: the task text is in the input line; Enter sends it";
+const READY: &str = "tasks: #1: Enter opens its chat, then Enter starts it";
 
 /// A board 120 columns wide, where a chat has room for its shell and the
 /// launch says nothing of one.
@@ -186,7 +186,7 @@ fn a_draft_is_never_touched() {
 }
 
 #[test]
-fn on_the_conversation_list_the_notice_says_which_key_starts_it() {
+fn a_chat_born_on_the_conversation_list_leaves_it_for_the_task_text() {
     let mut a = board(task_store("Add login", None));
     a.history = true;
     choose_chat(&mut a);
@@ -194,10 +194,8 @@ fn on_the_conversation_list_the_notice_says_which_key_starts_it() {
     probed(&mut a, pane, Verdict::Concrete);
     assert!(a.list_open(pane), "the chat opens on the list");
     answer(&mut a, pane, Some(&block("Add login", "n")));
-    assert_eq!(
-        notice(&a),
-        "tasks: #1: task text ready; n starts the conversation, then Enter sends it"
-    );
+    assert!(!a.list_open(pane), "Enter would open another conversation");
+    assert_eq!(notice(&a), READY);
     assert!(notice(&a).chars().count() <= 80);
 }
 

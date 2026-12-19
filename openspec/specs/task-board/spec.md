@@ -52,7 +52,7 @@ A task MUST have: a stable `id` (not a `PaneId`, never reused inside a repo), `t
 - THEN the loadout is unchanged
 
 ### Requirement: Opening the board (S1)
-The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. Closing the board takes two steps. With the task column focused, the first `Esc` or `Ctrl+C` in navigation mode MUST close nothing: it MUST show the notice `Esc again closes the board`, and the next `Esc` or `Ctrl+C` MUST close the board and return to TERMINAL with the previous focus unchanged. Any other key, a paste, or an answer that replaces the notice MUST cancel the pending close, so that the close is pending only while the notice is on the screen. With the tiles focused, `Esc` and `Ctrl+C` MUST return the focus to the task column and MUST NOT close the board. A held key MUST NOT close the board or make the close pending: one hold of `Esc` does at most one step, also when the hold began in a dialog. Reopening the board in the same repository (from any folder or linked worktree that resolves to the same repository root) MUST select the task that was selected when it closed and, if the tiles had the focus and the tile's pane is still there, the same picked tile; otherwise the board MUST open as usual, with no error. Only the position of the last board that was closed after reading its tasks is kept; a board that could not read them MUST leave it as it was. A tile focus or tile the user chose while the tasks loaded MUST NOT be overridden. This position MUST be kept in memory only, MUST NOT be saved, and MUST NOT include dialogs, typed text or the pending close. A load that answers after the user has moved the selection MUST NOT override it. It applies to every way the board closes, `Enter`'s jump included. While the board has the keys, none reaches a PTY or a composer, except the text typed in input mode, which goes only to the selected tile's agent. While the board chat has the keys, they go to that chat only (see The chat beside the board).
+The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. Closing the board takes two steps. With the task column focused, the first `Esc` or `Ctrl+C` in navigation mode MUST close nothing: it MUST show the notice `Esc again closes the board`, and the next `Esc` or `Ctrl+C` MUST close the board and return to TERMINAL with the previous focus unchanged. Any other key, a paste, or an answer that replaces the notice MUST cancel the pending close, so that the close is pending only while the notice is on the screen. With the tiles focused, `Esc` and `Ctrl+C` MUST return the focus to the task column and MUST NOT close the board. A held key MUST NOT close the board or make the close pending: one hold of `Esc` does at most one step, also when the hold began in a dialog. Reopening the board in the same repository (from any folder or linked worktree that resolves to the same repository root) MUST select the task that was selected when it closed; otherwise the board MUST open as usual, with no error. It MUST open with the task column focused, with no chat beside. Only the position of the last board that was closed after reading its tasks is kept; a board that could not read them MUST leave it as it was. A tile focus or tile the user chose while the tasks loaded MUST NOT be overridden. This position MUST be kept in memory only, MUST NOT be saved, and MUST NOT include dialogs, typed text or the pending close. A load that answers after the user has moved the selection MUST NOT override it. It applies to every way the board closes, a jump included. While the board has the keys, none reaches a PTY or a composer, except the text typed in input mode, which goes only to the selected tile's agent. While a chat beside the board has the keys, they go to that chat only (see Input reaches only the agent that is drawn with the keys).
 
 #### Scenario: Open from the composer [auto]
 - GIVEN an idle chat with the composer holding `/tasks`
@@ -84,6 +84,7 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - GIVEN the board closed with the third task selected
 - WHEN it is opened again in the same repository and its tasks load
 - THEN the third task is selected; in another repository the first one is
+- AND the column has the focus, also when the tiles had it
 
 #### Scenario: Board from a linked worktree [auto]
 - GIVEN a task created in the main checkout and a lazarobox opened in that task's worktree
@@ -101,9 +102,9 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - THEN a notice says `git init first: tasks need a local repo` (a local repo is enough, no GitHub) and the board does not open
 
 ### Requirement: The chat beside the board
-`o` in navigation mode, from the column or the tiles, MUST give the keys to the board chat: a lazarobox chat for the whole board, linked to no task. There MUST be at most one per repository. When there is none, `o` MUST open it through the normal chat open path, in a tab of its own, with the repository of the board as its folder, no loadout, no shell and an empty conversation, so that the next key typed is text. A chat opened by hand or for a task MUST NOT be used as the board chat, and one whose folder was changed with `/cd` MUST stop being it. Until the board knows its repository, `o` MUST be refused with a notice. While the folder of a new board chat is being checked, a key or a paste MUST show a notice and not be dropped in silence.
+`o` in navigation mode, from the column or the tiles, MUST give the keys to the board chat: a lazarobox chat for the whole board, linked to no task. There MUST be at most one per repository. When there is none, `o` MUST open it through the normal chat open path, in a tab of its own, with the repository of the board as its folder, no loadout, no shell and an empty conversation, so that the next key typed is text. A chat opened by hand or for a task MUST NOT be used as the board chat, and one whose folder was changed with `/cd` MUST stop being it, and stays beside while it is there. Until the board knows its repository, `o` MUST be refused with a notice. While the folder of a new board chat is being checked, a key or a paste MUST show a notice and not be dropped in silence.
 
-The board MUST stay open while the board chat has the keys. `Ctrl+Space h`, `Ctrl+Space B` and `/tasks` MUST give the keys back to the board without reading the tasks again and with its selection kept. `Esc`, `Ctrl+C`, `Tab`, `y`, `n` and a paste in the chat MUST act in the chat only and MUST NOT close the board or start its close. The screen MUST show which side has the keys in words, not only by colour: the mode in the status line and a footer that starts with the key to the other side (`o chat`, or `Ctrl+Space h board` after the number of waiting agents). With no chat beside the board, the footer names `o chat` after the key of the tiles. The rows of the board MUST look selected only while it has the keys. Only a focused composer shows the cursor.
+The board MUST stay open while the board chat has the keys. `Ctrl+Space h`, `Ctrl+Space B` and `/tasks` MUST give the keys back to the board without reading the tasks again and with its selection kept. `Esc`, `Ctrl+C`, `Tab`, `y`, `n` and a paste in the chat MUST act in the chat only and MUST NOT close the board or start its close. The screen MUST show which side has the keys in words, not only by colour: the mode in the status line and, while the panel has them, a footer that names the key back to the board and the agent the keys go to (`Ctrl+Space h board · keys go to #2`). The footer of the column MUST name `o chat`, with a chat beside or not. While the chat beside is drawn and asks, and the board has the keys, the footer MUST begin with whose question it is (`#1 asks: open it`, or `the chat asks: o` for the board chat) in the place of the number of tasks, and its waiting count MUST be of the others. An agent of another repository MUST be named by its project, never by a number, in the footer, the header and the notices. The rows of the board MUST look selected only while it has the keys. Only a focused composer shows the cursor.
 
 #### Scenario: Open and type [auto]
 - GIVEN the board open over a shell in a repository with no board chat
@@ -130,10 +131,90 @@ The board MUST stay open while the board chat has the keys. `Ctrl+Space h`, `Ctr
 - WHEN `o` is pressed
 - THEN a notice says the tasks are still being read and no pane opens
 
-### Requirement: Layout of the board and its chat
-When the tab body is at least 102 columns wide, the board MUST be at the left and the board chat at the right, with at least 52 and 49 columns. Below that only the side with the keys MUST be drawn. Zoom (`Ctrl+Space w z`) in the board chat MUST draw only the chat until it is pressed again or the board gets the keys. Whenever the chat is drawn alone, the last row of the body MUST stay the board's footer, with the number of waiting agents and the key back to the board. A resize MUST change between the two layouts without moving the keys, and MUST NOT panic at any size down to 1x1.
+### Requirement: The agent beside the board
+`Enter` in navigation mode, on a task or on a tile, MUST draw the lazarobox chat of that agent in the panel beside the board and give it the keys, for an agent of any repository. It is the chat itself: the keys, approvals, views and refusals of a chat pane apply unchanged. With a chat beside, `Enter` on another agent and `o` MUST replace it, and the chat that leaves the panel MUST keep running in its tab.
 
-Opening, showing, zooming or closing the board chat MUST NOT change the size of any other pane, apart from the row a tab bar takes when it appears or goes.
+For a task, `Enter` MUST choose the chat beside if it works for that task, else the one that has waited longest, else the last one launched, and with more than one it MUST say how many there are. A task whose only open agent is a terminal agent, and the tile of one, MUST open its own tab and close the board, with a notice that says why. A task with no agent MUST open the picker that `a` opens (see agent-launch), except a `done` one, which shows a notice that names `a`. The `Enter` that opened the picker MUST NOT choose in it, held or pressed twice. A worker's tile MUST open the chat it works for. A chat that ended its turn, failed or was cancelled, one on its conversation list and one whose folder is being checked MUST open as they are.
+
+`g` MUST go to the agent's own tab and close the board. `Enter` on a tile MUST leave the focus of the board on the task column. `y` and `i` with the column focused MUST answer and type nothing, and their notice MUST name `Enter`.
+
+While a chat is beside, its tab MUST keep its tree and its zoom, and no other pane of it may change size. A command approved in the panel MUST run in the chat's shell even though that shell is not on screen; when it is typed and not run, or waits for input there, a notice MUST say how to reach it.
+
+#### Scenario: Open, answer, go back [auto]
+- GIVEN tasks #1 and #4 with a chat each in tabs 2 and 3, #1 waiting for a command and #1 selected
+- WHEN `Enter`, `y` (after the delay), `Ctrl+Space` `h`, `Down` and `Enter` are pressed
+- THEN the command of #1 is answered once, the board never closed, and the chat of #4 is beside with the keys
+
+#### Scenario: A terminal agent [auto]
+- GIVEN a task whose only agent is `claude`, running
+- WHEN `Enter` is pressed
+- THEN its tab is active, the board is closed, the notice says it opens in its own tab and no ResizePty is emitted
+
+#### Scenario: Several agents [auto]
+- GIVEN a task with two idle chats and a third that waits
+- WHEN `Enter` is pressed, then `Ctrl+Space` `h` and `Enter`
+- THEN the one that waits opens both times and the notice says there are 3 agents
+
+#### Scenario: A zoomed terminal in the same tab [auto]
+- GIVEN a chat and a terminal agent in one tab, with the terminal zoomed
+- WHEN the chat is opened beside the board, zoomed there, left, and the board is closed
+- THEN no ResizePty is emitted
+
+#### Scenario: The hidden shell [auto]
+- GIVEN a chat beside that asks to run a command in its shell
+- WHEN `y` is pressed in the panel
+- THEN the command runs in that shell only and its result shows in the panel
+
+#### Scenario: y in the column [auto]
+- GIVEN the column focused and a waiting agent on the selected task
+- WHEN `y` is pressed
+- THEN nothing is answered and the notice says that `Enter` opens the agent
+
+### Requirement: The header of the panel
+The first row of the panel MUST name the chat: the number and title of its task, its project and its state with its time (`#1 Blog models · my-site · ! waiting 12s`); `board chat` and the project for the board chat; the chat's title, or its place, for a chat with no task. When it does not fit, the title MUST be cut first with `…` and the project MUST go next; the number and the state MUST stay whole from 49 columns. The title of a chat whose first message is a task block MUST be the title in that block, in the header and on the tile.
+
+#### Scenario: At 49 columns [auto, snapshot]
+- GIVEN the chat of #123, with an 80-character title, waiting
+- WHEN the panel is 49 columns wide
+- THEN the header shows `#123`, a title cut with `…` and `! waiting` with its time
+
+#### Scenario: A task block is not a title [auto, unit]
+- GIVEN a chat whose first message starts with `<task-context` and has `title: Blog models`
+- WHEN its tile is drawn
+- THEN its title is `Blog models`
+
+### Requirement: Input reaches only the agent that is drawn with the keys
+With the board open, a key or a paste MUST reach a chat only when that chat is the one beside, is drawn and has the keys. Only a key of the user may give the keys to the panel, and only a key may change the chat beside while the panel has them: the end of a launch, a worktree, a read, a save, a folder check or a turn MUST NOT. If the chat beside is gone, the board MUST take the keys before the next key is handled, with a notice. The key that gave the keys to a chat MUST NOT be typed in it, nor the rest of its hold. A question in the chat that gets the keys MUST wait its delay again before it takes an answer, of whatever kind it is: an approval, a folder change, the offer of a memory server, the alert of a failed worker, the provider notice, a held close, a gate or a delegation. If the chat beside goes while the prefix, a group, copy or resize mode waits for a key, the board MUST take the keys too; a menu, a list or a confirmation keeps them until it closes. No key of the board may act on the chat beside unless it is the one the selection names. An answer of the tasks file to a launch MUST keep the selected task.
+
+#### Scenario: Late events while typing [auto]
+- GIVEN the chat of #1 beside with the keys
+- WHEN a launch, a worktree, a save, a folder check and the end of another agent arrive one by one, and `x` is typed after each
+- THEN every `x` is in the composer of #1, and no WritePty is emitted
+
+#### Scenario: The chat beside closes [auto]
+- GIVEN a chat beside with the keys whose pane goes because its folder is refused
+- WHEN the next key arrives
+- THEN the board handles it and no pane gets it
+
+#### Scenario: A held key [auto]
+- GIVEN `Enter` held on the board
+- WHEN the Presses of the hold go on
+- THEN the composer of the chat that arrived is empty and its question is pending
+
+#### Scenario: An answer typed for the last agent [auto]
+- GIVEN two agents that have waited for a minute
+- WHEN `Enter` on the second one and, 100 ms later, `y` are pressed
+- THEN the second question is still pending and a notice says it just opened
+
+#### Scenario: The selection is not moved by a launch [auto]
+- GIVEN #1 launched and #4 selected since
+- WHEN the save that marks #1 `doing` is answered
+- THEN #4 is selected
+
+### Requirement: Layout of the board and its chat
+When the tab body is at least 102 columns wide, the board MUST be at the left and the panel at the right, with at least 52 and 49 columns. The panel is a header row and the chat beside under it. Below that only the side with the keys MUST be drawn. Zoom (`Ctrl+Space w z`) in the panel MUST draw only the panel, without changing the zoom of the chat's tab, until it is pressed again or the board gets the keys. Whenever the panel is drawn alone, the last row of the body MUST stay the board's footer, with the number of other agents that wait and the key back to the board. A resize MUST change between the two layouts without moving the keys, and MUST NOT panic at any size down to 1x1.
+
+Opening, changing, zooming or closing the chat beside MUST NOT change the size of any other pane, apart from the row a tab bar takes when it appears or goes.
 
 #### Scenario: Width limit [auto, snapshot]
 - GIVEN the board chat open
@@ -146,12 +227,12 @@ Opening, showing, zooming or closing the board chat MUST NOT change the size of 
 - THEN no ResizePty is emitted
 
 #### Scenario: The way back in a narrow terminal [auto, snapshot]
-- GIVEN 80 columns, a waiting agent and the board chat with the keys
+- GIVEN 80 columns, a waiting agent and another chat beside with the keys
 - WHEN rendered
-- THEN the last body row reads `1 waiting · Ctrl+Space h board` first
+- THEN the last body row starts with `1 waiting · Ctrl+Space h board`
 
 ### Requirement: Closing the board or its chat
-Closing the board MUST leave the board chat running in its tab, MUST return the focus to the pane the board was opened over when it still exists, and a notice MUST name the chat's tab. Closing the chat's pane MUST leave the board open with the keys and the full width, with a notice. A jump to an agent closes the board as before, MUST leave the chat running and MUST name its tab too. Going to another tab from the board chat, or changing its folder, MUST close the board, with a notice that names the key to open it again. Commands that would change panes hidden by the board (splits, resize, a new chat pane, closing the tab) MUST be refused with a notice while the board chat has the keys, and so MUST a focus move to a side that has nothing.
+Closing the board MUST leave the chat beside running in its tab, MUST return the focus to the pane the board was opened over when it still exists, and a notice MUST name the chat's tab. Closing the chat's pane MUST leave the board open with the keys and the full width, with a notice. A jump to an agent closes the board, MUST leave the chat beside running and MUST name its tab too. Going to a tab from the panel MUST close the board, with a notice that names the key to open it again, also when it is the tab of the chat beside. Changing the folder of the chat MUST NOT close the board. Commands that would change panes hidden by the board (splits, resize, a new chat pane, closing the tab) MUST be refused with a notice while the panel has the keys, and so MUST a focus move to a side that has nothing.
 
 #### Scenario: The chat survives the board [auto]
 - GIVEN an answer running in the board chat and the board opened over pane 1
@@ -173,11 +254,16 @@ Closing the board MUST leave the board chat running in its tab, MUST return the 
 - WHEN `Ctrl+Space b 1` is pressed
 - THEN tab 1 is active, the board is closed and a notice says `Ctrl+Space B` opens it again
 
+#### Scenario: The tab of the chat itself [auto]
+- GIVEN the chat of #1 beside with the keys, in tab 3
+- WHEN `Ctrl+Space b 3` is pressed
+- THEN tab 3 is shown with the chat focused and the board is closed
+
 ### Requirement: Nothing takes the keys from the board chat
-While the board chat has the keys, a launch, a worktree, a read or a save that ends MUST NOT move the focus or the active tab: the agent opens in its own tab, and a notice says in which. A question of the board MUST wait until the board has the keys, and the footer MUST say so meanwhile (`a question waits · Ctrl+Space h board`).
+While the board chat or an agent beside has the keys, a launch, a worktree, a read or a save that ends MUST NOT move the focus, the active tab or the chat beside: the agent opens in its own tab, and a notice says in which. A question of the board MUST wait until the board has the keys, and the footer MUST say so meanwhile (`a question waits` and `Ctrl+Space h board`).
 
 #### Scenario: A late launch [auto]
-- GIVEN a launch of `claude` waiting for its worktree and the user typing in the board chat
+- GIVEN a launch of `claude` waiting for its worktree and the user typing in the chat beside
 - WHEN the worktree is ready and `x` is typed
 - THEN `claude` is open in its own tab, the composer ends in `x` and no WritePty is emitted
 
@@ -187,7 +273,7 @@ While the board chat has the keys, a launch, a worktree, a read or a save that e
 - THEN the cleanup question shows only after the board gets the keys
 
 ### Requirement: A question in the board chat
-A pending approval of the board chat MUST NOT be answered by `y` or `n` on the board while the chat is drawn. While the board has the keys, its footer MUST start by saying that the chat asks and that `o` goes there. While the chat is not drawn, its tile MUST show it as waiting, under the same rules as any chat tile.
+A pending approval of the chat beside, the board chat or an agent, MUST NOT be answered by `y` or `n` on the board while the chat is drawn. It MUST count among the agents that wait, and `Enter` on its task, or `o` for the board chat, goes to it. While the chat is not drawn, its tile MUST show it as waiting, under the same rules as any chat tile.
 
 #### Scenario: y on the board [auto]
 - GIVEN both sides drawn, a pending question in the board chat and the board with the keys
@@ -281,7 +367,7 @@ The left column MUST list the tasks, each with its id, title and state, and unde
 - THEN no line is wider than 80 columns, the waiting line is cut with `…` and the id, state and `new agent` row are intact
 
 ### Requirement: Agent tiles (S1, S3)
-The grid MUST hold one tile per chat agent of any tab, linked to a task or not, and one per terminal agent launched for a task, live or ended since the board opened, and nothing else. A chat linked to no task of this board MUST have a tile with no task. The board chat MUST NOT have a tile while it is drawn beside the board, and MUST have one while it is not; its workers keep theirs. A tile MUST show: the agent title and its task (id and title), when it has one, a state chip, the live tail of its output and an input line. The chip MUST be one of `running`, `waiting`, `done`, `failed`, `cancelled`. Chat agents map from layer 1 (`working` is `running`, `waiting` is `waiting`, `idle` after a finished turn is `done`, `failed`, `cancelled` as is); a terminal agent that is alive is `running` and one that exited is `done` (exit code 0) or `failed` (any other code), whether its pane is still open or not. The tail MUST be the last lines of the text the agent's own pane already shows, sanitized (control characters and escape sequences removed), capped in lines and in width, wrapped or cut with `…`. For a chat agent that text is the already masked transcript text; for a terminal agent it is the screen text, which lazarobox cannot mask (see agent-launch). The grid shows tails of every chat in every tab, the same content the chat view shows: nothing masked in the chat is unmasked in a tile. A worker tile has no transcript tail and shows its status line (state and elapsed or ended time, as the agents panel does). Tiles MUST share the whole grid area evenly, with the columns and rows chosen for the number of tiles on the page and never below the minimum tile size. The tail MUST NOT be stored, MUST NOT be logged and MUST NOT appear in any notice or alert. Tail refresh MUST NOT start a request, steal focus or touch chat state. Tiles MUST be ordered `waiting` first, then `running`, then the rest, stable inside a group (task id, then launch time).
+The grid MUST hold one tile per chat agent of any tab, linked to a task or not, and one per terminal agent launched for a task, live or ended since the board opened, and nothing else. A chat linked to no task of this board MUST have a tile with no task. The chat drawn beside the board MUST NOT have a tile meanwhile; it MUST keep its row in the task column, marked, and its place in every count, and its workers keep their tiles. A tile MUST show: the agent title and its task (id and title), when it has one, a state chip, the live tail of its output and an input line. The chip MUST be one of `running`, `waiting`, `done`, `failed`, `cancelled`. Chat agents map from layer 1 (`working` is `running`, `waiting` is `waiting`, `idle` after a finished turn is `done`, `failed`, `cancelled` as is); a terminal agent that is alive is `running` and one that exited is `done` (exit code 0) or `failed` (any other code), whether its pane is still open or not. The tail MUST be the last lines of the text the agent's own pane already shows, sanitized (control characters and escape sequences removed), capped in lines and in width, wrapped or cut with `…`. For a chat agent that text is the already masked transcript text; for a terminal agent it is the screen text, which lazarobox cannot mask (see agent-launch). The grid shows tails of every chat in every tab, the same content the chat view shows: nothing masked in the chat is unmasked in a tile. A worker tile has no transcript tail and shows its status line (state and elapsed or ended time, as the agents panel does). Tiles MUST share the whole grid area evenly, with the columns and rows chosen for the number of tiles on the page and never below the minimum tile size. The tail MUST NOT be stored, MUST NOT be logged and MUST NOT appear in any notice or alert. Tail refresh MUST NOT start a request, steal focus or touch chat state. Tiles MUST be ordered `waiting` first, then `running`, then the rest, stable inside a group (task id, then launch time).
 
 #### Scenario: One tile per agent [auto, TestBackend + insta]
 - GIVEN two agents linked to tasks and a chat pane linked to none
@@ -316,7 +402,12 @@ The grid MUST hold one tile per chat agent of any tab, linked to a task or not, 
 #### Scenario: The board chat is not shown twice [auto]
 - GIVEN the board chat drawn beside the board
 - WHEN the tiles are built, and again after the terminal shrinks to 80 columns with the board holding the keys
-- THEN it has no tile the first time and one tile with no task the second
+- THEN it has no tile the first time and one tile with no task the second, and it is counted both times
+
+#### Scenario: The agent beside keeps its row [auto]
+- GIVEN the only agent of #1 drawn beside the board
+- WHEN the board is rendered
+- THEN #1 shows its agent row with `▸`, not `no live agent`, and the header counts it
 
 ### Requirement: Paging and small terminals (S1)
 The number of tiles per page MUST derive from the grid area size, with a minimum tile size below which fewer columns or rows are used; when not even one tile fits, the grid MUST show one line saying the terminal is too small and the footer MUST stay. When there are more tiles than fit, tiles MUST page in groups: `PageDown`/`PageUp` (and `]`/`[`) change the page, stop at both ends (no wrap), and moving the selection past the last tile of a page MUST move to the next page. The page indicator (`page 2/3`) MUST show in the footer whenever there is more than one page. A resize MUST keep the selected tile on screen by changing the page. The board MUST be readable at 80 columns. Rendering MUST NOT panic at any size down to 1x1, with any number of tasks and tiles, including none.
@@ -357,7 +448,7 @@ The number of tiles per page MUST derive from the grid area size, with a minimum
 - THEN one `terminal too small` line shows in the grid area and the footer still shows
 
 ### Requirement: The handoff key is named and a repeat asks first
-The footer of the tiles MUST name `h hand off` after `Enter go`, cut like the other hints at narrow widths. `h` on a chat tile that was already given the same results (same tile, same text) MUST send nothing the first time and say `tasks: those results were already sent to this agent; h again sends them again`; the next `h` sends them again. Different results are not a repeat. The memory of what was sent lives only in the running app and is never stored.
+The footer of the tiles MUST name `h hand off` after `g its tab`, cut like the other hints at narrow widths. `h` on a chat tile that was already given the same results (same tile, same text) MUST send nothing the first time and say `tasks: those results were already sent to this agent; h again sends them again`; the next `h` sends them again. Different results are not a repeat. The memory of what was sent lives only in the running app and is never stored.
 
 #### Scenario: A second h warns [auto]
 - GIVEN `h` handed results to a chat tile
@@ -365,7 +456,7 @@ The footer of the tiles MUST name `h hand off` after `Enter go`, cut like the ot
 - THEN nothing is sent and the notice says they were already sent; a third `h` sends them again
 
 ### Requirement: Footer totals (S1, S3)
-The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `n new`: at 80 columns `a agent`, `Tab tiles`, `o chat`, `n new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
+The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `n new`, and with the tiles focused before `Enter open`: at 80 columns the waiting count, `Enter open`, `a agent`, `o chat`, `n new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
 
 #### Scenario: Totals [auto]
 - GIVEN three tasks, five agents of which two are live
@@ -380,7 +471,7 @@ The footer MUST show the totals: tasks, agents and live agents (for example `3 t
 #### Scenario: Footer at 80 columns [auto, TestBackend + insta]
 - GIVEN totals and the keys of navigation mode
 - WHEN rendered at 80 columns
-- THEN the line is at most 80 columns, the task and waiting counts are intact and `o chat`, `n new` and `Esc Esc close` show
+- THEN the line is at most 80 columns, the task and waiting counts are intact and `Enter open`, `o chat`, `n new` and `Esc Esc close` show
 
 ### Requirement: Create, rename, move and delete (S1)
 From the board, the keys MUST create a task (prompting for a title), rename the selected task, move it to a state (a small chooser of the four states) and delete it, and, with `b`, open the dependency picker (see task-dependencies). Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. When tasks wait on the task being deleted, the confirmation MUST say how many (`2 tasks wait on it and stay blocked`); they stay blocked and show `waiting on #N (deleted)` until the edge is removed with `b`. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.
@@ -476,21 +567,21 @@ The board SHALL look like a supervisor, with the colours of the theme only. A he
 - THEN `supervise` goes first, then the keys, then `waiting`, `live`, `agents`
 
 ### Requirement: Managing agents from tiles and the column (S3)
-On a selected agent (tile or column row) the board MUST offer: jump to its pane, answer its pending approval, stop it, mark its task done and launch a new agent for its task. `Enter` in navigation mode on an agent MUST jump (activate the tab, focus the pane, close the board, as in agent-overview); on a task row it MUST do nothing destructive and show a notice naming the keys; on a `new agent` row it MUST open the launch picker (see agent-launch). A held `Enter` MUST act once. Stop MUST ask for a confirmation, MUST cancel a running chat stream or end a terminal agent's process (the process is killed and its pane stays, marked as stopped, see agent-launch), and MUST be refused with a notice on an agent already ended. Mark done MUST move the task to `done` (a manual move) and, if it has a worktree, offer the cleanup (see task-worktrees). A jump to a target that no longer exists MUST NOT panic: it shows a notice and leaves the board open.
+On a selected agent (tile or column row) the board MUST offer: open it beside, jump to its pane, answer its pending approval, stop it, mark its task done and launch a new agent for its task. `Enter` in navigation mode MUST open the agent beside the board (see The agent beside the board). `g` MUST jump (activate the tab, focus the pane, close the board, as in agent-overview). A held `Enter` or `g` MUST act once. Stop MUST ask for a confirmation, MUST cancel a running chat stream or end a terminal agent's process (the process is killed and its pane stays, marked as stopped, see agent-launch), and MUST be refused with a notice on an agent already ended. Mark done MUST move the task to `done` (a manual move) and, if it has a worktree, offer the cleanup (see task-worktrees). Opening or jumping to a target that no longer exists MUST NOT panic: it shows a notice and leaves the board open.
 
 #### Scenario: Jump [auto]
 - GIVEN a tile for a chat in pane 2 of tab 2 and the active tab is 1
-- WHEN `Enter` is pressed on it
+- WHEN `g` is pressed on it
 - THEN tab 2 is active, pane 2 is focused and the board is closed
 
 #### Scenario: Jump to a vanished pane [auto]
 - GIVEN a selected tile whose pane closed after the last redraw
-- WHEN `Enter` is pressed
+- WHEN `Enter` or `g` is pressed
 - THEN a notice says the agent is gone, the board stays open and nothing panics
 
-#### Scenario: Held Enter jumps once [auto]
+#### Scenario: Held Enter opens once [auto]
 - GIVEN `Enter` held as Presses every 50 ms
-- WHEN the first Press jumped
+- WHEN the first Press opened the agent beside
 - THEN the following Presses of the hold do nothing
 
 #### Scenario: Stop a running chat [auto]
@@ -508,15 +599,20 @@ On a selected agent (tile or column row) the board MUST offer: jump to its pane,
 - WHEN mark done is pressed
 - THEN the task is `done` and, if it has a worktree, the cleanup confirmation opens
 
-#### Scenario: Enter on a task row [auto]
-- GIVEN a task row selected
+#### Scenario: Enter on a task with no agent [auto]
+- GIVEN a `todo` task with no agent, and then a `done` one
 - WHEN `Enter` is pressed
-- THEN a notice lists the keys for that task and nothing is changed
+- THEN the first opens the picker with nothing started, and the second only shows a notice that names `a`
+
+#### Scenario: The Enter that opens the picker [auto]
+- GIVEN a task with no agent and `Enter` held, with the system's delay before it repeats, or pressed twice in 0.8 s
+- WHEN the picker opens with the first press
+- THEN nothing is chosen: only an `Enter` pressed anew after 0.8 s chooses
 
 ### Requirement: The tile input line and answering (S5)
-Each tile MUST have an input line. `i` (or `Enter` on a tile whose agent can take text) MUST enter input mode on the selected tile; `Esc` MUST leave input mode and keep the board open. In input mode, typed text MUST go only to the selected tile's agent and nothing else: for a chat agent it MUST behave as typing in that chat's composer and Enter as its send, under the same rules and refusals as the composer (for example, sending while a stream runs follows the chat's wait-or-cancel line; the refusal shows as a notice); for a terminal agent it MUST be written to its PTY as typing in its pane. Free text MUST NOT be interpreted as an answer to an approval, and a chat's slash commands typed there MUST follow the composer's rules. The input line MUST NOT hold text across a close of the board for another agent, and unsent text MUST NOT be stored.
+Each tile MUST have an input line. `i` MUST enter input mode on the selected tile; `Esc` MUST leave input mode and keep the board open. In input mode, typed text MUST go only to the selected tile's agent and nothing else: for a chat agent it MUST behave as typing in that chat's composer and Enter as its send, under the same rules and refusals as the composer (for example, sending while a stream runs follows the chat's wait-or-cancel line; the refusal shows as a notice); for a terminal agent it MUST be written to its PTY as typing in its pane. Free text MUST NOT be interpreted as an answer to an approval, and a chat's slash commands typed there MUST follow the composer's rules. The input line MUST NOT hold text across a close of the board for another agent, and unsent text MUST NOT be stored.
 
-Answering approvals from a tile MUST follow layer 1's "approve only what was shown whole" rule. In navigation mode on a `waiting` chat tile, `y` approves and `n` denies that agent's pending approval through the same path as the chat's own approval keys, so the arming delay and the held-key rule apply; only an unmodified lowercase `y` approves. The tile MUST show the pending ask (tool and argument summary, sanitized and literal) and `y` MUST approve only when that ask is shown whole in the tile, uncut. An ask that does not fit whole, or that is flagged as needing full view, MUST stay pending when `y` or `n` is pressed, nothing is written, and a notice says it needs the full view and that `Enter` jumps to the chat. `y`/`n` on a tile that is not waiting, on a terminal agent tile (it has no approvals the board can answer) and in input mode (where they are text) MUST NOT answer, and outside input mode MUST show a notice.
+Answering approvals from a tile MUST follow layer 1's "approve only what was shown whole" rule. In navigation mode on a `waiting` chat tile, `y` approves and `n` denies that agent's pending approval through the same path as the chat's own approval keys, so the arming delay and the held-key rule apply; only an unmodified lowercase `y` approves. The tile MUST show the pending ask (tool and argument summary, sanitized and literal) and `y` MUST approve only when that ask is shown whole in the tile, uncut. An ask that does not fit whole, or that is flagged as needing full view, MUST stay pending when `y` or `n` is pressed, nothing is written, and a notice says it needs the full view and that `Enter` opens the chat. `y`/`n` on a tile that is not waiting, on a terminal agent tile (it has no approvals the board can answer) and in input mode (where they are text) MUST NOT answer, and outside input mode MUST show a notice.
 
 #### Scenario: Enter input mode [auto]
 - GIVEN a selected running tile
@@ -556,7 +652,7 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 #### Scenario: Ask too long for the tile [auto, TestBackend + insta]
 - GIVEN a waiting tile whose ask is longer than the tile can show
 - WHEN `y` is pressed
-- THEN the ask stays pending, nothing is written and a notice says it needs the full view and `Enter` jumps to the chat
+- THEN the ask stays pending, nothing is written and a notice says it needs the full view and `Enter` opens the chat
 
 #### Scenario: Full-view flag refuses y and n [auto]
 - GIVEN a waiting tile whose ask is flagged as needing full view

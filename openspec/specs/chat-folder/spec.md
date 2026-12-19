@@ -212,7 +212,7 @@ A composer text whose first token is exactly `/cd` (the text is `/cd`, or `/cd` 
 - THEN no tool changes the folder and the answer text changes nothing
 
 ### Requirement: `/cd` confirmation
-A valid `/cd` MUST always ask before changing the folder, drawn inside the chat pane, showing the old and the new folder: `Change folder? <old> -> <new> (y/n)`. Only an unmodified lowercase `y` confirms; any other key cancels and changes nothing. Busy state MUST be checked again at the moment of `y`; if the chat became busy meanwhile the change is refused with the same reason as below. The composer text is cleared on a confirmed change and kept on cancel or refusal.
+A valid `/cd` MUST always ask before changing the folder, drawn inside the chat pane, showing the old and the new folder: `Change folder? <old> -> <new> (y/n)`. Only an unmodified lowercase `y` confirms; any other key cancels and changes nothing. For 0.8 s after it opens, and again when its chat gets the keys from the task board, no key but `Ctrl+C` MUST answer it, and a notice says so. Busy state MUST be checked again at the moment of `y`; if the chat became busy meanwhile the change is refused with the same reason as below. The composer text is cleared on a confirmed change and kept on cancel or refusal.
 
 #### Scenario: Confirm [auto]
 - GIVEN the prompt for `/cd /w/b` from `/w/a`
@@ -223,6 +223,11 @@ A valid `/cd` MUST always ask before changing the folder, drawn inside the chat 
 - GIVEN that prompt
 - WHEN `n`, Esc, `x`, `Y` and Enter are pressed in separate runs
 - THEN the folder is unchanged in each and the composer text is kept
+
+#### Scenario: A key on its way [auto]
+- GIVEN that prompt, opened 100 ms ago
+- WHEN `y`, `n` and `x` are pressed
+- THEN the prompt is still open, the folder is unchanged and a notice says it just opened
 
 #### Scenario: Prompt shows both folders [auto, TestBackend + insta]
 - GIVEN that prompt rendered in 60x10

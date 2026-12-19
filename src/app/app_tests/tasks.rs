@@ -234,10 +234,9 @@ fn unbound_key_notice() {
 }
 
 #[test]
-fn enter_on_a_task_names_the_keys() {
+fn g_on_a_task_with_no_agent_names_the_keys() {
     let mut a = open(&["a"]);
-    let enter = AppEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(a.update(enter).is_empty());
+    assert!(a.update(key('g')).is_empty());
     assert!(a.notice().is_some_and(|n| n.contains("Esc")));
 }
 
@@ -1587,18 +1586,9 @@ fn later_agent_splits_into_task_tab() {
     let first = a.focused();
     let effects = probed(&mut a, first, Verdict::Concrete);
     land(&mut a, &effects);
-    assert_eq!(
-        a.input(),
-        InputMode::Terminal,
-        "the board closed on the tab"
-    );
+    assert_eq!(a.input(), InputMode::Tasks, "the board stays");
     let tab = a.active_tab();
-    let seq = load_seq(&press(&mut a, "B"));
-    a.update(answer(
-        seq,
-        PaneId::FIRST,
-        TasksReply::Loaded(launched_store()),
-    ));
+    reopen(&mut a);
     choose_chat_at(&mut a, 9_000);
     at(&mut a, 12_000, key('y'));
     assert_eq!(a.tab_count(), 2, "no second tab");
@@ -1622,15 +1612,9 @@ fn jump_activates_task_tab() {
     let pane = a.focused();
     let effects = probed(&mut a, pane, Verdict::Concrete);
     land(&mut a, &effects);
-    a.activate(0);
+    reopen(&mut a);
     assert_eq!(a.active_tab(), 0);
-    let seq = load_seq(&press(&mut a, "B"));
-    a.update(answer(
-        seq,
-        PaneId::FIRST,
-        TasksReply::Loaded(launched_store()),
-    ));
-    at(&mut a, 9_000, enter());
+    at(&mut a, 9_000, key('g'));
     assert_eq!(
         (a.active_tab(), a.focused(), a.input()),
         (1, pane, InputMode::Terminal)
@@ -1641,7 +1625,7 @@ fn jump_activates_task_tab() {
 #[test]
 fn jump_no_live_agent_notice() {
     let mut a = launchable();
-    a.update_settled(enter());
+    a.update_settled(key('g'));
     assert!(
         a.notice().is_some_and(|n| n.contains("no live agent")),
         "{:?}",
@@ -1651,7 +1635,7 @@ fn jump_no_live_agent_notice() {
     // After a restart no agent is linked either.
     let mut a = launchable();
     a.update_settled(key('j'));
-    a.update_settled(enter());
+    a.update_settled(key('g'));
     assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
 }
 
@@ -1682,7 +1666,7 @@ fn a_closed_pane_drops_its_link() {
     let pane = a.focused();
     a.remove_pane(pane);
     assert!(a.agent_rows().is_empty());
-    at(&mut a, 9_000, enter());
+    at(&mut a, 9_000, key('g'));
     assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
 }
 
@@ -1948,12 +1932,7 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     );
     // The board shows the file again; another launch is allowed once the
     // task's live chat is confirmed shared.
-    let seq = load_seq(&press(&mut a, "B"));
-    a.update(answer(
-        seq,
-        PaneId::FIRST,
-        TasksReply::Loaded(launched_store()),
-    ));
+    reopen(&mut a);
     let asked = choose_chat_at(&mut a, 20_000);
     assert!(probe_effects(&asked).is_empty(), "{asked:?}");
     let effects = at(&mut a, 23_000, key('y'));
@@ -2161,6 +2140,9 @@ pub(super) fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 pub(super) fn reopen(a: &mut App) {
+    if a.board().is_some() {
+        close_board(a);
+    }
     let seq = load_seq(&press(a, "B"));
     a.update(answer(
         seq,
@@ -2603,7 +2585,7 @@ fn stop_says_why_when_there_is_nothing_to_stop() {
     a.update_settled(key('x'));
     assert_eq!(prompt(&a), None);
     assert!(
-        a.notice().is_some_and(|n| n.contains("Enter jumps")),
+        a.notice().is_some_and(|n| n.contains("Enter opens it")),
         "{:?}",
         a.notice()
     );

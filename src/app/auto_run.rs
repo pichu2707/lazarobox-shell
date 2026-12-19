@@ -510,6 +510,7 @@ impl App {
         let end = run.settle.step(&probe);
         if let Some(number) = run.settle.take_waiting().then_some(run.number) {
             self.say_in_chat(chat, format!("pane {number}: {WAITING}"));
+            self.say_needs_you(chat, target);
         }
         match end {
             Some(end) => self.end_run(target, end, cwd),

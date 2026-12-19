@@ -39,12 +39,12 @@ fn follow_refused(reason: &str) -> String {
 /// submitted, to tell an edited or repeated command from the one that asked.
 pub(super) struct CdRequest {
     pub(super) token: u64,
-    arg: String,
+    pub(super) arg: String,
     /// The folder the user confirmed, while the last check of it runs.
-    confirm: Option<PathBuf>,
+    pub(super) confirm: Option<PathBuf>,
     /// Asked after a model's `cd` (chat-folder-follow), not typed: the
     /// composer holds no `/cd`, keeps its text, and a refusal is silent.
-    follow: bool,
+    pub(super) follow: bool,
 }
 
 /// A send waits for memory: it must not leave under another folder.
@@ -339,8 +339,12 @@ impl App {
                             note: follow_note(follow, verdict != Verdict::Concrete),
                             checking: false,
                         };
+                        let armed = (self.clock)() + ask.arm_delay();
                         match chat.approvals_mut().request(ask, Origin::Block) {
-                            Ok(_) => return Vec::new(),
+                            Ok(_) => {
+                                chat.set_armed_at(Some(armed));
+                                return Vec::new();
+                            }
                             Err(_) => refused("an approval is pending"),
                         }
                     }
@@ -561,7 +565,7 @@ impl App {
             self.ignored_key(&key, super::run::ANSWER_FIRST);
             return Vec::new();
         }
-        if !cancels && !self.approval_armed(id) {
+        if !cancels && !self.approval_armed_at(id) {
             self.ignored_key(&key, super::run::JUST_OPENED);
             return Vec::new();
         }
@@ -607,11 +611,16 @@ impl App {
     /// runs only Esc answers, the rest is swallowed. A bare modifier is
     /// not an answer, and neither is a held key, except Esc and `n`, which
     /// only cancel: the Enter that sent `/cd` may still be down when the ask
-    /// opens.
+    /// opens. Nothing but Ctrl+C answers before its delay is over.
     pub(super) fn on_folder_key(&mut self, id: PaneId, key: KeyEvent, repeat: bool) -> Vec<Effect> {
         let cancels = matches!(key.code, KeyCode::Esc | KeyCode::Char('n'))
             && key.modifiers == KeyModifiers::NONE;
         if matches!(key.code, KeyCode::Modifier(_)) || repeat && !cancels {
+            return Vec::new();
+        }
+        let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL;
+        if !ctrl_c && !self.approval_armed_at(id) {
+            self.ignored_key(&key, super::run::JUST_OPENED);
             return Vec::new();
         }
         let checking = self

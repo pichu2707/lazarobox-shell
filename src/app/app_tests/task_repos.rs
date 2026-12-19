@@ -53,6 +53,9 @@ fn with_tree(titles: &[&str], tree: &str) -> Store {
 
 /// The board opened on `cwd`, of `repo`, with `store`.
 fn board_on(a: &mut App, cwd: &str, repo: &str, store: Store) {
+    if a.board().is_some() {
+        close_board(a);
+    }
     a.activate(0);
     a.update(AppEvent::Cwd(PaneId::FIRST, cwd.into()));
     press(a, "B");

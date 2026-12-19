@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_agent.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b
+#1 Blog models · repo · idle · 4s ago
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Ctrl+Space h board · keys go to #1
+ ◐ CHAT  /launch-task-1-a                                 ollama › llama3:8b

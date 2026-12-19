@@ -437,7 +437,7 @@ impl App {
             Some(false) => return Some(ANSWER_IN_CHAT),
             Some(true) => {}
         }
-        (!self.approval_armed(pane)).then_some(super::run::JUST_OPENED)
+        (!self.approval_armed_at(pane)).then_some(super::run::JUST_OPENED)
     }
 
     fn agents_step(&mut self, rows: &[AgentRow], down: bool) {

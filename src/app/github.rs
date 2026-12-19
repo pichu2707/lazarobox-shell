@@ -6,7 +6,8 @@ use super::*;
 use crate::core::ai::{
     chat::{
         approval::{
-            Approval, ApprovalAsk, GITHUB_DECLINED_LINE, GITHUB_GRANTED_LINE, Origin, Reply,
+            ASK_ARM_DELAY, Approval, ApprovalAsk, GITHUB_DECLINED_LINE, GITHUB_GRANTED_LINE,
+            Origin, Reply,
         },
         engine::{Availability, Tools, tools_for},
         guidance::github_hint,
@@ -471,11 +472,17 @@ impl App {
         if !self.github_ask_pending(id) && !self.write_ask_pending(id) {
             return;
         }
+        self.rearm_question(id);
+    }
+
+    /// The question of chat `id`, of any kind, waits its delay again.
+    pub(super) fn rearm_question(&mut self, id: PaneId) {
         let clock = (self.clock)();
-        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut)
-            && let Some(delay) = chat.approvals().pending().map(|a| a.ask().arm_delay())
-        {
-            chat.set_armed_at(Some(clock + delay));
+        if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
+            if let Some(delay) = chat.approvals().pending().map(|a| a.ask().arm_delay()) {
+                chat.set_armed_at(Some(clock + delay));
+            }
+            chat.rearm_note_question(clock + ASK_ARM_DELAY);
         }
     }
 

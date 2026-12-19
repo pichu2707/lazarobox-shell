@@ -831,18 +831,6 @@ impl App {
         effects
     }
 
-    /// Whether the keys answer the prompt of chat `id`.
-    pub(super) fn approval_armed(&self, id: PaneId) -> bool {
-        let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
-            return true;
-        };
-        let model_opened = chat
-            .approvals()
-            .pending()
-            .is_some_and(|approval| approval.origin() == Origin::Tool);
-        !model_opened || chat.armed_at().is_none_or(|at| (self.clock)() >= at)
-    }
-
     /// Closes the model-note questions of chat `id` whose call `stale` names:
     /// nothing is written, and the chat says so.
     pub(super) fn close_note_questions(

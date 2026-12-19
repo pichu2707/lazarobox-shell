@@ -3,7 +3,7 @@ source: src/app/app_tests/board_chat.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 repo
-Supervise · 3 tasks · 0 agents · 0 live             │
+Supervise · 3 tasks · 1 agents · 1 live · 1 waiting │board chat · repo · ! waiting 2s
 #1 todo ⎇ a              no other agent open        │
   no live agent                                     │
 #2 todo b                                           │
@@ -24,5 +24,5 @@ Supervise · 3 tasks · 0 agents · 0 live             │
                                                     │it in this folder until you quit
                                                     │you still review each change and command as in yo
                                                     │ur home
-the chat asks: o · 3 tasks · a agent · Esc Esc close│y allow | n or Esc decline
+the chat asks: o · Enter open · Esc Esc close       │y allow | n or Esc decline
  ◐ TASKS  /repo                                                                 ollama › llama3:8b

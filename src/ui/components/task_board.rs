@@ -43,24 +43,32 @@ use crate::{
 };
 
 /// The footer's keys while the task column has the focus, `Esc Esc close` apart.
-const KEYS_COLUMN: [&str; 9] = [
+const KEYS_COLUMN: [&str; 12] = [
+    "Enter open",
     "a agent",
-    "Tab tiles",
+    "o chat",
     "n new",
-    "r rename",
-    "m move",
-    "d delete",
+    "Tab tiles",
     "b waits on",
     "s worktree",
     "x stop",
+    "g its tab",
+    "r rename",
+    "m move",
+    "d delete",
 ];
 /// The same while the tiles have it.
-const KEYS_TILES: [&str; 5] = ["i type", "y approve", "n deny", "Enter go", "h hand off"];
-const KEY_TAB_TASKS: &str = "Tab tasks";
-const KEY_CHAT: &str = "o chat";
-const CHAT_ASKS: &str = "the chat asks: o";
+const KEYS_TILES: [&str; 8] = [
+    "i type",
+    "y approve",
+    "n deny",
+    "Enter open",
+    "g its tab",
+    "h hand off",
+    "Tab tasks",
+    "o chat",
+];
 const KEY_BOARD: &str = "Ctrl+Space h board";
-const CHAT_KEYS: &str = "keys go to the chat";
 const KEY_CLOSE: &str = "Esc Esc close";
 /// What Esc does with the tiles focused: it goes back, it does not close.
 const KEY_BACK: &str = "Esc back";
@@ -321,7 +329,8 @@ impl<'a> TaskBoard<'a> {
         tabs: &[(String, bool)],
         (at, totals): (usize, Totals),
     ) {
-        let width = usize::from(area.width);
+        // No row of its own: the row there is the footer's.
+        let width = usize::from(area.width * area.height.min(1));
         let tasks = self.board.tasks().len();
         let s = if tasks == 1 { "" } else { "s" };
         let counts = [
@@ -504,7 +513,8 @@ impl<'a> TaskBoard<'a> {
                 }
                 Line::Agent(tile) => {
                     let kind = tile.term.unwrap_or("chat");
-                    let text = format!("  {} {kind} {}", tile.place, tile.status);
+                    let mark = ["  ", "\u{25b8} "][usize::from(self.app.drawn_beside(tile))];
+                    let text = format!("{mark}{} {kind} {}", tile.place, tile.status);
                     let mut style = base.fg(self.theme.text_muted);
                     if lit && self.board.marks(tile.key) {
                         style = style.add_modifier(Modifier::REVERSED);
@@ -531,11 +541,41 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, totals: Totals) {
+    /// The row over the chat beside the board: whose it is and how it is.
+    fn panel_head(&self, buf: &mut Buffer, base: Style, agents: &[Tile]) {
+        let head = self.app.board_split().map(|split| split.at.head);
+        let area = Rect::from(head.unwrap_or_default()).intersection(buf.area);
+        let drawn = agents.iter().find(|tile| self.app.drawn_beside(tile));
+        let Some(tile) = drawn.filter(|_| !area.is_empty()) else {
+            return;
+        };
+        let pane = tile.key.pane();
+        let mut tasks = self.board.tasks().into_iter();
+        let task = tasks.find(|task| Some(task.id) == tile.task);
+        let title = match self.app.pane_view(pane) {
+            _ if self.app.is_board_chat(Some(pane)) => Some("board chat".to_owned()),
+            Some(PaneView::Chat(chat)) if task.is_none() => self.board.title(pane, chat),
+            _ => task.map(|task| task.title.clone()),
+        };
+        let who = (tile.task).map_or(String::new(), |id| format!("#{} ", id.0));
+        let title = title.unwrap_or_else(|| tile.place.clone());
+        let wait = ["", "! "][usize::from(tile.chip == Chip::Waiting)];
+        let state = format!("{wait}{}", tile.status);
+        let parts = [&who, &title, &self.app.agent_project(pane), &state];
+        let width = usize::from(area.width);
+        let text = tiles::panel_head(parts.map(String::as_str), width);
+        let accent = self.theme.input_accent(self.app.input());
+        let color = [self.theme.text_muted, accent][usize::from(self.app.chat_has_keys())];
+        buf.set_stringn(area.x, area.y, text, width, base.fg(color));
+    }
+
+    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, (totals, others): (Totals, usize)) {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
+        let name = self.app.agent_name(self.app.focused());
+        let who = name.unwrap_or_else(|| "the chat".to_owned());
         if self.app.chat_has_keys() {
-            let text = chat_footer(totals, self.board.question_waits(), width);
+            let text = chat_footer(others, self.board.question_waits(), &who, width);
             buf.set_stringn(area.x, area.y, text, width, muted);
             return;
         }
@@ -556,34 +596,36 @@ impl<'a> TaskBoard<'a> {
             }
             return;
         }
-        // The way to the chat beside comes first, and says when it asks: `y`
-        // and `n` on the board do not answer it.
-        let asks = |(chat, _)| self.app.approval_prompt(chat).is_some();
-        let lead = match self.app.board_split() {
-            Some(_) if self.app.drawn_chat().is_some_and(asks) => format!("{CHAT_ASKS} · "),
-            Some(_) => format!("{KEY_CHAT} · "),
-            None => String::new(),
+        let (tasks, tiles) = (self.board.tasks().len(), self.board.tiles_focused());
+        // `y` and `n` here do not answer the chat in sight, whatever it asks:
+        // that comes first, and the waiting count is of the others.
+        let text = if totals.waiting > others {
+            let chat = self.app.drawn_chat().map(|(chat, _)| chat);
+            let way = ["open it", "o"][usize::from(self.app.is_board_chat(chat))];
+            let rest = Totals {
+                waiting: others,
+                running: totals.running + totals.waiting - others,
+                ..totals
+            };
+            footer_from(format!("{who} asks: {way}"), rest, tiles, width)
+        } else {
+            footer_text(totals, tasks, tiles, width)
         };
-        let text = footer_text(
-            totals,
-            self.board.tasks().len(),
-            self.board.tiles_focused(),
-            lead.is_empty(),
-            width.saturating_sub(text_width(&lead)),
-        );
-        let text = format!("{lead}{text}");
         buf.set_stringn(area.x, area.y, text, width, muted);
     }
 
-    /// Draws the board in `area` with `tiles` as the agents. `source` says
+    /// Draws the board in `area` with its `agents`: all in the column and the
+    /// counts, and a tile for each but the one drawn beside. `source` says
     /// what each tile shows of its chat, for the width and rows it has.
     pub fn draw(
         &self,
         area: Rect,
         buf: &mut Buffer,
-        tiles: &[Tile],
+        agents: &[Tile],
         source: &dyn Fn(&Tile, usize, usize) -> Source,
     ) {
+        let grid = agents.iter().filter(|tile| !self.app.drawn_beside(tile));
+        let tiles: &[Tile] = &grid.cloned().collect::<Vec<_>>();
         let base = Style::default().bg(self.theme.bg_base);
         self.board.forget_ask();
         Clear.render(area, buf);
@@ -595,8 +637,9 @@ impl<'a> TaskBoard<'a> {
             parts.grid.into(),
             parts.footer.into(),
         );
-        let shades = Shades::new(self.theme, self.board.store(), tiles);
-        self.column(column, buf, (base, &shades), tiles);
+        let shades = Shades::new(self.theme, self.board.store(), agents);
+        self.panel_head(buf, base, agents);
+        self.column(column, buf, (base, &shades), agents);
         let per_page = parts.per_page();
         let pages = Pager::pages(tiles.len(), per_page);
         let page = self.board.page(pages);
@@ -614,7 +657,7 @@ impl<'a> TaskBoard<'a> {
             let muted = base.fg(self.theme.text_muted);
             buf.set_stringn(grid.x + 1, grid.y, note, room, muted);
         }
-        let live: Vec<_> = tiles.iter().map(|t| t.key.pane()).collect();
+        let live: Vec<_> = agents.iter().map(|t| t.key.pane()).collect();
         self.board.keep_tails(&live);
         if let Some(lines) = self.board.loadout_view() {
             self.loadout_view(grid, lines, buf, base);
@@ -624,8 +667,9 @@ impl<'a> TaskBoard<'a> {
         let labels = tiles::page_labels(tiles.len(), per_page);
         let waits = tiles::waiting_pages(tiles, per_page);
         let tabs: Vec<(String, bool)> = labels.into_iter().zip(waits).collect();
-        self.header(header, buf, base, &tabs, (page, Totals::of(tiles)));
-        self.footer(footer, buf, base, Totals::of(tiles));
+        let (totals, others) = (Totals::of(agents), Totals::of(tiles).waiting);
+        self.header(header, buf, base, &tabs, (page, totals));
+        self.footer(footer, buf, base, (totals, others));
     }
 }
 
@@ -651,34 +695,32 @@ impl TaskBoard<'_> {
 }
 
 /// The footer: the counts, then the keys the focus answers to, then the
-/// screen's name at the right. `chat` adds the key of the board chat.
-/// What does not fit goes from the right: the name,
+/// screen's name at the right. What does not fit goes from the right: the name,
 /// the keys but the last, `Esc Esc close` or `Esc back` (last to go among them), then the counts one by one.
 /// In the column `live` and `agents` go before the key `n new` does.
-fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usize) -> String {
+fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
+    footer_from(format!("{tasks} task{s}"), totals, tiles, width)
+}
+
+/// [`footer_text`] with `first` in the place of the number of tasks.
+fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> String {
     let mut parts = vec![
-        ("", format!("{tasks} task{s}")),
+        ("", first),
         (" · ", format!("{} agents", totals.agents())),
         (" · ", format!("{} live", totals.live())),
     ];
     if totals.waiting > 0 {
         parts.push((" · ", format!("{} waiting", totals.waiting)));
     }
-    let mut hints: Vec<&str> = match tiles {
-        true => KEYS_TILES.into_iter().chain([KEY_TAB_TASKS]).collect(),
-        false => KEYS_COLUMN.to_vec(),
-    };
-    if chat {
-        let tab = hints.iter().position(|h| h.starts_with("Tab "));
-        hints.insert(tab.map_or(0, |at| at + 1), KEY_CHAT);
-    }
+    let hints: &[&str] = if tiles { &KEYS_TILES } else { &KEYS_COLUMN };
     let last = if tiles { KEY_BACK } else { KEY_CLOSE };
     let close_w = text_width(" · ") + text_width(last);
     let size = |(sep, part): &(&str, String)| text_width(sep) + text_width(part);
-    // The header has the counts too: two of them go before `n new` does.
-    if let Some(new) = hints.iter().position(|h| *h == "n new") {
-        let keys: usize = hints[..=new].iter().map(|h| text_width(h) + 3).sum();
+    // The header has the counts too: two of them go before this key does.
+    let must = if tiles { "Enter open" } else { "n new" };
+    if let Some(at) = hints.iter().position(|h| *h == must) {
+        let keys: usize = hints[..=at].iter().map(|h| text_width(h) + 3).sum();
         for n in [2, 1] {
             if parts.iter().map(size).sum::<usize>() + keys + close_w > width {
                 parts.remove(n);
@@ -687,7 +729,7 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usi
     }
     let (counts, waits) = (parts.len(), totals.waiting > 0);
     let wait_w = parts.last().filter(|_| waits).map_or(0, size);
-    parts.extend(hints.into_iter().map(|h| (" · ", h.to_owned())));
+    parts.extend(hints.iter().map(|h| (" · ", (*h).to_owned())));
     parts.push((" · ", last.to_owned()));
     let total = parts.len();
     let mut text = String::new();
@@ -721,9 +763,9 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usi
     cut_graphemes(&text, width)
 }
 
-/// The footer while the chat has the keys.
-fn chat_footer(totals: Totals, question: bool, width: usize) -> String {
-    let wait = match totals.waiting {
+/// The footer while the chat of `who` has the keys and `others` wait.
+fn chat_footer(others: usize, question: bool, who: &str, width: usize) -> String {
+    let wait = match others {
         0 => String::new(),
         n => format!("{n} waiting · "),
     };
@@ -731,7 +773,10 @@ fn chat_footer(totals: Totals, question: bool, width: usize) -> String {
         "{}{KEY_BOARD}",
         ["", "a question waits · "][usize::from(question)]
     );
-    let texts = [format!("{wait}{way} · {CHAT_KEYS}"), format!("{wait}{way}")];
+    let texts = [
+        format!("{wait}{way} · keys go to {who}"),
+        format!("{wait}{way}"),
+    ];
     let fits = texts.into_iter().find(|text| text_width(text) <= width);
     fits.unwrap_or_else(|| cut_graphemes(&way, width))
 }
@@ -741,7 +786,7 @@ impl Widget for TaskBoard<'_> {
         if area.is_empty() {
             return;
         }
-        let tiles = self.app.board_tiles();
+        let agents = self.app.board_agents();
         let source = |tile: &Tile, width: usize, rows: usize| {
             let AgentKey::Chat(pane) = tile.key else {
                 return Source::default();
@@ -765,7 +810,7 @@ impl Widget for TaskBoard<'_> {
                 tail: self.board.tail(pane, chat, width, rows),
             }
         };
-        self.draw(area, buf, &tiles, &source);
+        self.draw(area, buf, &agents, &source);
     }
 }
 
@@ -873,7 +918,7 @@ mod tests {
             rows.iter().any(|r| r.starts_with("4 tasks · 0 agents")),
             "{rows:#?}"
         );
-        assert!(rows[23].ends_with("supervise"), "{:?}", rows[23]);
+        assert!(rows[23].ends_with("Esc Esc close"), "{:?}", rows[23]);
     }
 
     #[test]
@@ -894,7 +939,7 @@ mod tests {
     fn footer_totals() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].starts_with("4 tasks · 0 agents · a agent"),
+            rows[22].starts_with("4 tasks · 0 agents · Enter open"),
             "{:?}",
             rows[22]
         );
@@ -974,8 +1019,8 @@ mod tests {
     fn footer_keys_name_the_edit_keys() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].contains("a agent")
-                && rows[22].contains("Tab tiles")
+            rows[22].contains("Enter open")
+                && rows[22].contains("a agent")
                 && rows[22].contains("Esc close"),
             "{:?}",
             rows[22]
@@ -1580,16 +1625,16 @@ mod tests {
             idle: 1,
             ended: 1,
         };
-        let full = footer_text(totals, 4, false, true, 180);
+        let full = footer_text(totals, 4, false, 220);
         assert!(
-            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · a agent"),
+            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · Enter open"),
             "{full:?}"
         );
         assert!(full.ends_with("supervise"), "{full:?}");
         let marks = ["waiting", "tasks", "Esc", "agents", "live", "supervise"];
         let mut gone = 0;
         for width in (10..=140).rev() {
-            let text = footer_text(totals, 4, false, true, width);
+            let text = footer_text(totals, 4, false, width);
             assert!(text.chars().count() <= width, "{width}: {text:?}");
             let kept = marks.iter().take_while(|m| text.contains(**m)).count();
             assert!(marks.len() - kept >= gone, "{width}: pieces came back");
@@ -1600,21 +1645,18 @@ mod tests {
             );
             gone = marks.len() - kept;
         }
-        let at80 = footer_text(totals, 4, false, true, 80);
+        let at80 = footer_text(totals, 4, false, 80);
         assert!(
             at80.contains("Esc") && !at80.contains("supervise"),
             "{at80:?}"
         );
-        let at60 = footer_text(totals, 4, false, true, 60);
+        let at60 = footer_text(totals, 4, false, 60);
         assert_eq!(
             at60,
-            "4 tasks · 1 waiting · a agent · Tab tiles · Esc Esc close"
+            "4 tasks · 1 waiting · Enter open · a agent · Esc Esc close"
         );
-        assert_eq!(
-            footer_text(totals, 4, false, true, 30),
-            "4 tasks · 1 waiting"
-        );
-        assert_eq!(footer_text(totals, 4, false, true, 12), "1 waiting");
+        assert_eq!(footer_text(totals, 4, false, 30), "4 tasks · 1 waiting");
+        assert_eq!(footer_text(totals, 4, false, 12), "1 waiting");
     }
 
     #[test]
@@ -1625,10 +1667,10 @@ mod tests {
             idle: 1,
             ended: 0,
         };
-        let keys = "a agent · Tab tiles · o chat · n new · Esc Esc close";
+        let keys = "Enter open · a agent · o chat · n new · Esc Esc close";
         for (waiting, counts) in [(0, "12 tasks · 3 agents"), (1, "12 tasks · 1 waiting")] {
             assert_eq!(
-                footer_text(totals(waiting), 12, false, true, 80),
+                footer_text(totals(waiting), 12, false, 80),
                 format!("{counts} · {keys}")
             );
         }
@@ -1649,7 +1691,7 @@ mod tests {
             ("footer_tiles_80", true, 80),
             ("footer_column_60", false, 60),
         ] {
-            let text = footer_text(none, 9, tiles, true, width);
+            let text = footer_text(none, 9, tiles, width);
             assert!(text_width(&text) <= width, "{width}: {text:?}");
             // One Esc only goes back from the tiles; the column needs two.
             let key = if tiles { "Esc back" } else { "Esc Esc close" };
@@ -1658,11 +1700,14 @@ mod tests {
             insta::assert_snapshot!(name, text);
         }
         // Where there is room the tiles' footer names `h`, before `Tab tasks`.
-        let wide = footer_text(none, 9, true, true, 140);
-        assert!(wide.contains("Enter go · h hand off · Tab tasks"), "{wide}");
+        let wide = footer_text(none, 9, true, 140);
+        assert!(
+            wide.contains("Enter open · g its tab · h hand off · Tab tasks"),
+            "{wide}"
+        );
         for tiles in [false, true] {
             for width in 20..=140 {
-                let text = footer_text(none, 9, tiles, true, width);
+                let text = footer_text(none, 9, tiles, width);
                 assert!(text_width(&text) <= width, "{width}: {text:?}");
                 assert!(!text.contains('…'), "{width}: {text:?}");
                 assert!(
