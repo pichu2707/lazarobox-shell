@@ -39,7 +39,41 @@ impl Default for LazaroboxTheme {
     }
 }
 
+/// The colors of the board's groups: far from the state colors and from each
+/// other, light enough for the dark background.
+const GROUPS: [(u8, u8, u8); 5] = [
+    (0x5B, 0x8D, 0xEF),
+    (0x9D, 0x6B, 0xFF),
+    (0xE0, 0x40, 0xC0),
+    (0xC9, 0xA2, 0x27),
+    (0xD7, 0xE2, 0x5C),
+];
+/// The least RGB distance between a group color and a state color.
+const GROUP_APART: u32 = 70;
+
+fn apart(a: (u8, u8, u8), b: Color) -> bool {
+    let Color::Rgb(r, g, bl) = b else { return true };
+    let d = |x: u8, y: u8| u32::from(x.abs_diff(y)).pow(2);
+    d(a.0, r) + d(a.1, g) + d(a.2, bl) >= GROUP_APART.pow(2)
+}
+
 impl LazaroboxTheme {
+    /// The colors a group of the board may take: the fixed ones that stay
+    /// clear of this theme's state colors, which `[theme]` may have changed.
+    pub fn group_colors(&self) -> Vec<Color> {
+        let states = [
+            self.warning_orange,
+            self.primary_cyan,
+            self.error_red,
+            self.success_green,
+            self.text_muted,
+            self.bg_base,
+        ];
+        let free = |c: &&(u8, u8, u8)| states.iter().all(|s| apart(**c, *s));
+        let mine = GROUPS.iter().filter(free);
+        mine.map(|(r, g, b)| Color::Rgb(*r, *g, *b)).collect()
+    }
+
     /// The default palette with the colors of `[theme]` over it.
     pub fn with_colors(colors: &ThemeColors) -> Self {
         let mut theme = Self::default();
@@ -261,6 +295,69 @@ mod tests {
         for mode in others {
             assert_ne!(t.input_accent(mode), t.info_blue, "{mode:?}");
         }
+    }
+
+    fn rgb(color: Color) -> (u8, u8, u8) {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("{color:?}")
+        };
+        (r, g, b)
+    }
+
+    fn glow(c: (u8, u8, u8)) -> f64 {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+    }
+
+    #[test]
+    fn group_colors_keep_clear_of_the_state_colors_and_each_other() {
+        let t = LazaroboxTheme::default();
+        let colors = t.group_colors();
+        assert_eq!(colors.len(), 5, "every one stays with the default theme");
+        for c in &colors {
+            for s in [
+                t.warning_orange,
+                t.primary_cyan,
+                t.error_red,
+                t.success_green,
+                t.text_muted,
+            ] {
+                assert!(apart(rgb(*c), s), "{c:?} near {s:?}");
+            }
+        }
+        for (n, a) in colors.iter().enumerate() {
+            for b in &colors[n + 1..] {
+                assert!(apart(rgb(*a), *b), "{a:?} near {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn group_colors_are_legible_on_the_background() {
+        let t = LazaroboxTheme::default();
+        let bg = glow(rgb(t.bg_base));
+        for c in t.group_colors() {
+            let ratio = (glow(rgb(c)) + 0.05) / (bg + 0.05);
+            assert!(ratio >= 4.5, "{c:?} contrast {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_configured_state_color_drops_the_group_colors_it_comes_near() {
+        let t = LazaroboxTheme {
+            primary_cyan: Color::Rgb(0x5B, 0x8D, 0xEF),
+            ..LazaroboxTheme::default()
+        };
+        let colors = t.group_colors();
+        assert_eq!(colors.len(), 4);
+        assert!(!colors.contains(&Color::Rgb(0x5B, 0x8D, 0xEF)));
     }
 
     // Spec (#544): `[theme]` colors apply over the default palette.
