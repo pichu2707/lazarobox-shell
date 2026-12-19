@@ -272,7 +272,7 @@ An approval keeps its own gates: `prompt_fits` on the panel's size, the delay, o
 
 ### D12. Who has finished
 
-Owner, 2026-12-19, after a demo with six agents: three different states read `idle`. Built in PR 2.
+Owner, 2026-12-19, after a demo with six agents: three different states read `idle`. Planned for PR 2.
 
 | State | When | Shown |
 |---|---|---|

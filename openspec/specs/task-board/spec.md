@@ -652,7 +652,7 @@ On a selected agent (tile or column row) the board MUST offer: open it beside, j
 #### Scenario: The Enter that opens the picker [auto]
 - GIVEN a task with no agent and `Enter` held, with the system's delay before it repeats, or pressed twice in 0.8 s
 - WHEN the picker opens with the first press
-- THEN nothing is chosen until `Enter` is let go and pressed again
+- THEN nothing is chosen: only an `Enter` pressed anew after 0.8 s chooses
 
 ### Requirement: The tile input line and answering (S5)
 Each tile MUST have an input line. `i` MUST enter input mode on the selected tile; `Esc` MUST leave input mode and keep the board open. In input mode, typed text MUST go only to the selected tile's agent and nothing else: for a chat agent it MUST behave as typing in that chat's composer and Enter as its send, under the same rules and refusals as the composer (for example, sending while a stream runs follows the chat's wait-or-cancel line; the refusal shows as a notice); for a terminal agent it MUST be written to its PTY as typing in its pane. Free text MUST NOT be interpreted as an answer to an approval, and a chat's slash commands typed there MUST follow the composer's rules. The input line MUST NOT hold text across a close of the board for another agent, and unsent text MUST NOT be stored.
