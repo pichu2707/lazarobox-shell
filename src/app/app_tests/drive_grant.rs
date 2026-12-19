@@ -109,6 +109,7 @@ fn cd(a: &mut App, target: &str, result: Result<Probed, Refusal>) -> Vec<Effect>
 fn cd_confirmed(a: &mut App, target: &str, result: Result<Probed, Refusal>) {
     cd(a, target, result.clone());
     assert!(matches!(pending(a), Some(ApprovalAsk::Folder { .. })));
+    super::chat_folder::delay_over(a);
     let effects = a.update(key('y'));
     let Some((_, purpose @ Purpose::Confirm(_))) = probe_purposes(&effects).into_iter().next()
     else {

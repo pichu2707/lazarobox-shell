@@ -120,6 +120,7 @@ fn asked() -> App {
         purpose,
         result: concrete(OTHER),
     });
+    super::chat_folder::delay_over(&mut a);
     a
 }
 
@@ -205,6 +206,7 @@ fn moving_the_folder_keeps_the_composer_draft() {
         purpose,
         result: concrete(OTHER),
     });
+    super::chat_folder::delay_over(&mut a);
     let effects = a.update(key('y'));
     let [(_, purpose)] = follow_probes(&effects)[..] else {
         panic!("{effects:?}");

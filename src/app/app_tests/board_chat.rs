@@ -260,6 +260,10 @@ fn a_chat_that_moved_to_another_folder_is_not_the_board_chat_any_more() {
     };
     let asked = tap(&mut a, KeyCode::Enter);
     probe(&mut a, asked);
+    // The question takes no answer until its delay is over.
+    let early = tap_char(&mut a, 'y');
+    assert!(early.is_empty(), "{early:?}");
+    NOW_MS.with(|n| n.set(n.get() + 800));
     let asked = tap_char(&mut a, 'y');
     assert!(matches!(
         asked.as_slice(),
