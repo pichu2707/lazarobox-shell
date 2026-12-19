@@ -11,8 +11,8 @@ use super::github_grant::{finish, send, tools_app};
 use super::orchestra_send::{orch_app, orchestrated, toggle};
 use super::run_pane::chat;
 use super::tasks::{
-    TREE, answer, at, choose_chat, found, launchable_with, loads, own, probed, reply, store,
-    the_save,
+    TREE, answer, at, choose_chat, close_board, found, launchable_with, loads, own, probed, reply,
+    store, the_save,
 };
 use super::write_grant::{lines, submit};
 use super::*;
@@ -830,11 +830,14 @@ fn a_launch_whose_read_never_comes_back_times_out_and_is_dropped() {
 fn closing_the_board_while_the_read_waits_drops_the_launch_with_a_notice() {
     let mut a = board(task_store("a", None));
     let token = token_of(&start_launch(&mut a, 0));
-    a.update_settled(AppEvent::Key(KeyEvent::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    )));
-    assert!(a.board().is_none(), "Esc closes the board");
+    for _ in 0..2 {
+        let_go();
+        a.update_settled(AppEvent::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+        )));
+    }
+    assert!(a.board().is_none(), "Esc twice closes the board");
     let notice = a.notice().unwrap_or_default().to_owned();
     assert!(
         notice.contains("#1") && notice.contains("dropped"),
@@ -1831,10 +1834,6 @@ fn the_early_question_keeps_what_the_picker_showed() {
 
 // ---- P4d: a reply belongs to the board that asked ----
 
-fn esc_key() -> AppEvent {
-    AppEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-}
-
 // Board 1 closes with a save in flight; board 2 opens and waits to launch
 // once its worktree is recorded. The late answer of board 1 neither takes
 // that wait nor replaces the tasks board 2 shows.
@@ -1842,7 +1841,7 @@ fn esc_key() -> AppEvent {
 fn a_late_save_of_an_older_board_leaves_the_next_board_alone() {
     use crate::core::tasks::launch::{TaskGitCmd, TaskGitReply};
     let mut a = found(launchable_with(store(&["a", "b"])), &["claude"]);
-    a.update_settled(esc_key());
+    close_board(&mut a);
     let seq = token_of(&super::press(&mut a, "B"));
     a.update(answer(
         seq,

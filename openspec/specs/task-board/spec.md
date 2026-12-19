@@ -52,7 +52,7 @@ A task MUST have: a stable `id` (not a `PaneId`, never reused inside a repo), `t
 - THEN the loadout is unchanged
 
 ### Requirement: Opening the board (S1)
-The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. `Esc` and `Ctrl+C` in navigation mode MUST close the board and return to TERMINAL with the previous focus unchanged. No key reaches a PTY or a composer while the board is open, except the text typed in input mode, which goes only to the selected tile's agent.
+The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. Closing the board takes two steps. With the task column focused, the first `Esc` or `Ctrl+C` in navigation mode MUST close nothing: it MUST show the notice `Esc again closes the board`, and the next `Esc` or `Ctrl+C` MUST close the board and return to TERMINAL with the previous focus unchanged. Any other key, a paste, or an answer that replaces the notice MUST cancel the pending close, so that the close is pending only while the notice is on the screen. With the tiles focused, `Esc` and `Ctrl+C` MUST return the focus to the task column and MUST NOT close the board. A held key MUST NOT close the board or make the close pending: one hold of `Esc` does at most one step, also when the hold began in a dialog. Reopening the board in the same repository and folder MUST select the task that was selected when it closed and, if the tiles had the focus and the tile's pane is still there, the same picked tile; otherwise the board MUST open as usual, with no error. This position MUST be kept in memory only, MUST NOT be saved, and MUST NOT include dialogs, typed text or the pending close. A load that answers after the user has moved the selection MUST NOT override it. It applies to every way the board closes, `Enter`'s jump included. No key reaches a PTY or a composer while the board is open, except the text typed in input mode, which goes only to the selected tile's agent.
 
 #### Scenario: Open from the composer [auto]
 - GIVEN an idle chat with the composer holding `/tasks`
@@ -66,8 +66,24 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 
 #### Scenario: Close restores focus [auto]
 - GIVEN the board open over pane 2 of tab 1
-- WHEN `Esc` is pressed in navigation mode
+- WHEN `Esc` is pressed twice in navigation mode, each a new press
 - THEN the mode is TERMINAL and pane 2 of tab 1 is still focused
+
+#### Scenario: One Esc only arms the close [auto]
+- GIVEN the board open with the task column focused
+- WHEN `Esc` is pressed once
+- THEN the board stays open and the notice reads `Esc again closes the board`
+- AND another key, or a second `Esc` that is part of a hold, does not close it
+
+#### Scenario: Esc on the tiles goes back [auto]
+- GIVEN the board open with the tiles focused
+- WHEN `Esc` or `Ctrl+C` is pressed
+- THEN the task column has the focus and the board is still open
+
+#### Scenario: Reopen returns to where it was [auto]
+- GIVEN the board closed with the third task selected
+- WHEN it is opened again in the same repository and its tasks load
+- THEN the third task is selected; in another repository the first one is
 
 #### Scenario: Board from a linked worktree [auto]
 - GIVEN a task created in the main checkout and a lazarobox opened in that task's worktree
@@ -77,7 +93,7 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 #### Scenario: Empty board [auto, TestBackend + insta]
 - GIVEN a repo with no tasks
 - WHEN the board is opened
-- THEN one line says there are no tasks and names the key that creates one, the grid area says no agents, and `Esc` closes it
+- THEN one line says there are no tasks and names the key that creates one, the grid area says no agents, and `Esc` twice closes it
 
 #### Scenario: Not a git repo [auto]
 - GIVEN a folder that is not in a git repo
@@ -237,7 +253,7 @@ The footer of the tiles MUST name `h hand off` after `Enter go`, cut like the ot
 - THEN nothing is sent and the notice says they were already sent; a third `h` sends them again
 
 ### Requirement: Footer totals (S1, S3)
-The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. At narrow widths the keys MUST be cut before the totals. Totals MUST be recomputed on every redraw.
+The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals. Totals MUST be recomputed on every redraw.
 
 #### Scenario: Totals [auto]
 - GIVEN three tasks, five agents of which two are live

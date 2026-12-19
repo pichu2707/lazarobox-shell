@@ -35,7 +35,7 @@ mod result;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -44,6 +44,8 @@ const NONE_SELECTED: &str = "tasks: no task selected; n creates one";
 const HAS_WORKTREE: &str =
     "tasks: this task still has a worktree; clean it up first (press c on it when it is done)";
 const CREATING: &str = "tasks: a worktree is being created; wait for it";
+/// The notice that says the next Esc or Ctrl+C closes the board.
+const CLOSE_HINT: &str = "Esc again closes the board";
 const KEEPS_CREATING: &str =
     "tasks: git keeps creating the worktree; it is recorded if the board is open when it ends";
 const HAS_ONE: &str = "tasks: this task already has a worktree";
@@ -257,6 +259,20 @@ pub struct Board {
     /// The facts the save that runs carries: gone once it is answered `Saved`,
     /// back in `held` for any other answer.
     writing: Vec<(TaskId, crate::core::tasks::result::ResultFacts)>,
+    /// Whether the notice says that the next Esc or Ctrl+C closes the board.
+    armed: bool,
+    /// Where the last board of this folder was left, until its tasks load.
+    restore: Option<Memory>,
+}
+
+/// Where a closed board was left: kept in memory only, for the next one.
+#[derive(Clone)]
+pub(super) struct Memory {
+    cwd: String,
+    repo: PathBuf,
+    task: Option<TaskId>,
+    /// The picked tile, when the tiles had the focus.
+    tile: Option<AgentKey>,
 }
 
 impl Board {
@@ -296,7 +312,19 @@ impl Board {
             reading: Vec::new(),
             held: Vec::new(),
             writing: Vec::new(),
+            armed: false,
+            restore: None,
         }
+    }
+
+    /// Where the board stands, once its repository is known.
+    fn memory(&self) -> Option<Memory> {
+        Some(Memory {
+            cwd: self.cwd.clone(),
+            repo: self.repo.clone()?,
+            task: self.selected_id(),
+            tile: self.tiles_focus.then_some(self.tile).flatten(),
+        })
     }
 
     /// The repository of the board's tasks: the folder it was opened on until
@@ -715,7 +743,8 @@ impl App {
         };
         self.board_seq += 1;
         let cwd = cwd.to_string_lossy().into_owned();
-        let board = Board::loading(self.board_seq, cwd.clone());
+        let mut board = Board::loading(self.board_seq, cwd.clone());
+        board.restore = self.board_memory.clone().filter(|m| m.cwd == cwd);
         self.tasks = Some(board);
         self.input = InputMode::Tasks;
         self.dirty = true;
@@ -781,8 +810,68 @@ impl App {
                 }
             }
         }
+        // A board closed before its tasks came leaves what the last one kept.
+        let left = self.tasks.as_ref().and_then(Board::memory);
+        self.board_memory = left.or_else(|| self.board_memory.take());
         self.tasks = None;
         self.input = InputMode::Terminal;
+    }
+
+    /// Puts a reopened board back on its task and tile, once its tasks are
+    /// there and only if the user has not moved yet.
+    fn restore_board(&mut self) {
+        let (tiles, per_page) = (self.board_tiles(), self.per_page());
+        let Some(board) = self.tasks.as_mut() else {
+            return;
+        };
+        let Some(was) = board.restore.take() else {
+            return;
+        };
+        if board.repo.as_deref() != Some(was.repo.as_path()) || board.selected != 0 {
+            return;
+        }
+        if let Some(id) = was.task {
+            board.select(id);
+        }
+        let at = was.tile.and_then(|k| tiles.iter().position(|t| t.key == k));
+        if let (Some(key), Some(at)) = (was.tile, at) {
+            board.tile = Some(key);
+            board.tiles_focus = true;
+            board.pager.show(at.checked_div(per_page).unwrap_or(0));
+        }
+    }
+
+    /// Before a key: the close stays armed only while the notice still says so.
+    pub(super) fn sync_armed(&mut self) {
+        let shown = self
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains(CLOSE_HINT));
+        if let Some(board) = self.tasks.as_mut() {
+            board.armed &= shown;
+        }
+    }
+
+    /// Esc or Ctrl+C in the column or on the tiles. A held key takes no step:
+    /// it only keeps the hint it found on the screen.
+    fn step_out(&mut self, armed: bool, held: bool) {
+        if held {
+            return self.arm(armed);
+        }
+        if self.tiles_focused() {
+            return self.toggle_tiles();
+        }
+        match armed {
+            true => self.close_board(),
+            false => self.arm(true),
+        }
+    }
+
+    fn arm(&mut self, on: bool) {
+        if let (true, Some(board)) = (on, self.tasks.as_mut()) {
+            board.armed = !board.tiles_focus;
+            self.notice = board.armed.then(|| CLOSE_HINT.to_owned());
+        }
     }
 
     /// An answer of the `.lzr` thread about the tasks. Every outcome that
@@ -873,6 +962,7 @@ impl App {
                 if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
                     (effects, refused) = self.noting(|app| app.launch_with(r.id, r.path, r.choice));
                 }
+                self.restore_board();
                 effects.extend(self.measure(None));
                 effects.extend(self.check_merge(false));
                 let skipped = store.skipped();
@@ -1252,8 +1342,9 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
+        let armed = std::mem::take(&mut board.armed);
         let mut effects = match std::mem::replace(&mut board.mode, Mode::Nav) {
-            Mode::Nav => self.on_nav_key(key, held),
+            Mode::Nav => self.on_nav_key(key, held, armed),
             Mode::Field(edit, field, fresh) => self.on_field_key((edit, field, fresh), key, held),
             Mode::Move(id) => self.on_move_key(id, key, held),
             Mode::Delete(id) => self.on_delete_key(id, key, held),
@@ -1274,12 +1365,12 @@ impl App {
         effects
     }
 
-    fn on_nav_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
+    fn on_nav_key(&mut self, key: &KeyEvent, held: bool, armed: bool) -> Vec<Effect> {
         let plain = matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
         let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
         match key.code {
-            _ if ctrl_c => self.close_board(),
-            KeyCode::Esc if plain => self.close_board(),
+            _ if ctrl_c => self.step_out(armed, held),
+            KeyCode::Esc if plain => self.step_out(armed, held),
             KeyCode::Up | KeyCode::Char('k') if plain => self.move_selection(false),
             KeyCode::Down | KeyCode::Char('j') if plain => self.move_selection(true),
             KeyCode::Tab if plain && !held => self.toggle_tiles(),
@@ -1721,6 +1812,7 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
+        board.armed = false;
         let (field, fresh, title) = match &mut board.mode {
             Mode::Field(_, field, fresh) => (field, fresh, true),
             Mode::Input(_, field, fresh) => (field, fresh, false),
