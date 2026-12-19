@@ -68,13 +68,11 @@ impl App {
     /// A wheel tick over the tiles moves them one row, whoever has the keys,
     /// while the board shows them and a view of the app does not cover it.
     pub(crate) fn wheel_on_tiles(&mut self, mouse: &MouseEvent, down: bool) -> bool {
-        let sight = matches!(
-            self.input,
-            InputMode::Tasks | InputMode::Terminal | InputMode::ChatCopy(_)
-        );
+        use InputMode::{ChatCopy, Tasks, Terminal};
+        let sight = matches!(self.input, Tasks | Terminal | ChatCopy(_));
         let shown = sight && self.board().is_some_and(|b| b.loadout_view().is_none());
-        let grid = self.board_parts(self.board_area()).grid;
-        let over = shown && self.config.mouse && rect_has(&grid, mouse.column, mouse.row);
+        let on = |grid: &Rect| rect_has(grid, mouse.column, mouse.row);
+        let over = shown && self.config.mouse && on(&self.board_parts(self.board_area()).grid);
         if over {
             self.scroll_tiles(down, Some(1));
         }

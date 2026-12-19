@@ -1945,11 +1945,9 @@ impl App {
             // With no agent there, the tile picked before, else the first in
             // view.
             let task = board.selected_id();
-            let is_kept =
-                |t: &&Tile| Some(t.key) == board.tile && (mine.is_none() || t.task == task);
-            let kept = tiles.iter().find(is_kept).map(|t| t.key).or(mine);
-            let first = tiles.get(first).unwrap_or(&tiles[0]).key;
-            board.tile = Some(kept.unwrap_or(first));
+            let kept = |t: &&Tile| Some(t.key) == board.tile && (mine.is_none() || t.task == task);
+            let kept = tiles.iter().find(kept).map(|t| t.key).or(mine);
+            board.tile = kept.or(tiles.get(first).map(|t| t.key));
             board.tiles_focus = true;
         }
     }

@@ -107,11 +107,7 @@ pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool, rows: usize) -> Bes
             parts: areas(board),
             chat: panel.map(|p| p.1),
             head: panel.map_or(Rect::default(), |p| p.0),
-            attention: Rect {
-                y: body.y + height,
-                height: row,
-                ..body
-            },
+            attention: rows_of(body, body.y + height, row),
             separator: None,
         };
     }
@@ -214,6 +210,11 @@ pub struct View {
     pub below: Rect,
 }
 
+/// `height` rows of `area` from row `y`.
+fn rows_of(area: Rect, y: u16, height: u16) -> Rect {
+    Rect { y, height, ..area }
+}
+
 /// The columns and rows for `count` tiles in `area`; none when not even the
 /// smallest tile fits.
 fn shape(count: usize, area: Rect) -> (usize, usize) {
@@ -235,12 +236,12 @@ impl Areas {
     /// grid is: with agents out of view both rows that count them are taken.
     pub fn view(&self, count: usize, top: usize, keep: Option<usize>) -> View {
         let mut area = self.grid;
-        let row = move |y, height| Rect { y, height, ..area };
-        let (mut above, mut below) = (row(area.y, 0), row(area.y, 0));
+        let (mut above, mut below) = (rows_of(area, area.y, 0), rows_of(area, area.y, 0));
         let (mut cols, mut rows) = shape(count, area);
         if cols * rows < count && area.height >= TILE_H + 2 {
-            (above, below) = (row(area.y, 1), row(area.y + area.height - 1, 1));
-            area = row(area.y + 1, area.height - 2);
+            above = rows_of(area, area.y, 1);
+            below = rows_of(area, area.y + area.height - 1, 1);
+            area = rows_of(area, area.y + 1, area.height - 2);
             (cols, rows) = shape(count, area);
         }
         if cols == 0 {
