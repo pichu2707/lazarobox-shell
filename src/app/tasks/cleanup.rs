@@ -72,7 +72,7 @@ impl App {
     /// Opens the confirmation of the next queued offer, when nothing else has
     /// the board: one at a time, each after the last was answered. It waits
     /// while the chat has the keys: `y` would not answer it.
-    pub(super) fn offer_next(&mut self) -> Vec<Effect> {
+    pub(crate) fn offer_next(&mut self) -> Vec<Effect> {
         if self.chat_has_keys() {
             return Vec::new();
         }
@@ -80,7 +80,11 @@ impl App {
             return Vec::new();
         };
         let busy = board.saving || board.creating.is_some() || board.launching.is_some();
-        if busy || board.cleaning.is_some() || !matches!(board.mode, Mode::Nav) {
+        if busy
+            || board.typing_number()
+            || board.cleaning.is_some()
+            || !matches!(board.mode, Mode::Nav)
+        {
             return Vec::new();
         }
         let next = loop {

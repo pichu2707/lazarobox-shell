@@ -3488,7 +3488,11 @@ impl App {
     /// Resolve a key against the pending table (the root or an open group).
     /// `ShowCommands` is a no-op until the command viewer lands.
     fn on_pending_key(&mut self, table: &'static [Binding], key: &KeyEvent) -> Vec<Effect> {
-        let step = prefix::lookup(table, key);
+        let step = match prefix::lookup(table, key) {
+            // `w z` in one key for the chat of the board.
+            Step::Cancel if self.sizes_chat(key) => Step::Run(PrefixAction::ToggleZoom),
+            step => step,
+        };
         if let Some(effects) = self.step_beside(step) {
             return effects;
         }
@@ -10138,6 +10142,7 @@ mod app_tests {
     mod board_chat;
     mod board_close;
     mod board_layout;
+    mod board_scroll;
     /// The GitHub star prompt (goal #744).
     mod star;
     mod task_brief;

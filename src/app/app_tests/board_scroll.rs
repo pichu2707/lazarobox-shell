@@ -1,0 +1,489 @@
+//! The board with more agents than fit: what is in view, the size of the chat
+//! and the way to a task by its number.
+
+use super::board_agent::{agents, assert_beside, beside_one, joined, launch, open, pick, select};
+use super::board_chat::{ask_drive, asks, board_on, chat_mut, composer, go, prefixed, ready};
+use super::tasks::{prompt, selected, store};
+use super::tile_input::{notice, tap, tap_char};
+use super::tiles::screen;
+use super::*;
+use crate::core::ai::chat::approval::ASK_ARM_DELAY;
+use crate::core::{ai::agents::AgentKey, tasks::TaskId};
+
+const BIG: (u16, u16) = (194, 35);
+
+/// Fourteen tasks with an agent each, #1 selected and no chat drawn: #11 waits.
+fn fourteen((cols, rows): (u16, u16)) -> (App, Vec<PaneId>) {
+    let mut store = store(&["a task"; 14]);
+    for (n, task) in (1..).zip(&mut store.tasks) {
+        task.worktree = Some(super::board_agent::tree_of(n).to_owned());
+    }
+    let mut a = board_on(ready(cols, rows), store);
+    let panes: Vec<PaneId> = (1..=14).map(|id| launch(&mut a, id)).collect();
+    for pane in &panes {
+        chat_mut(&mut a, *pane).composer_mut().clear();
+    }
+    ask_drive(&mut a, panes[10]);
+    select(&mut a, 1);
+    (a, panes)
+}
+
+/// The numbers of the tiles that are drawn, from their top borders.
+fn in_view(a: &App, size: (u16, u16)) -> Vec<u32> {
+    let text = screen(a, size).join("\n");
+    let mut found = Vec::new();
+    for part in text.split(['┌', '┏']).skip(1) {
+        let number = part.trim_start_matches(['▸', ' ']).strip_prefix('#');
+        let digits = number.map(|n| n.chars().take_while(char::is_ascii_digit));
+        found.extend(digits.and_then(|d| d.collect::<String>().parse::<u32>().ok()));
+    }
+    found.sort_unstable();
+    found
+}
+
+fn type_in(a: &mut App, text: &str) {
+    for c in text.chars() {
+        tap_char(a, c);
+    }
+}
+
+fn wheel(a: &mut App, down: bool, (column, row): (u16, u16)) -> Vec<Effect> {
+    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
+    let kinds = [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown];
+    a.update(AppEvent::Mouse(MouseEvent {
+        kind: kinds[usize::from(down)],
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }))
+}
+
+fn wait(ms: u64) {
+    NOW_MS.with(|n| n.set(n.get() + ms));
+}
+
+// ---- what is in view ---------------------------------------------------------
+
+#[test]
+fn the_grid_follows_the_selected_task_by_whole_rows() {
+    let (mut a, _) = fourteen(BIG);
+    assert_eq!(in_view(&a, BIG), (1..=9).collect::<Vec<_>>());
+    let text = joined(&a, BIG.0, BIG.1);
+    assert!(text.contains("↓ 5 more · 1 waiting"), "{text}");
+    select(&mut a, 9);
+    assert_eq!(in_view(&a, BIG)[0], 1);
+    tap_char(&mut a, 'j');
+    assert_eq!(in_view(&a, BIG), (4..=12).collect::<Vec<_>>());
+    let text = joined(&a, BIG.0, BIG.1);
+    assert!(text.contains("↑ 3 more") && text.contains("↓ 2 more"));
+    select(&mut a, 14);
+    assert_eq!(in_view(&a, BIG), (7..=14).collect::<Vec<_>>());
+    select(&mut a, 7);
+    assert_eq!(in_view(&a, BIG)[0], 7, "it moves the least");
+}
+
+#[test]
+fn a_tile_picked_or_open_is_in_view_also_after_a_resize() {
+    let (mut a, panes) = fourteen(BIG);
+    pick_last(&mut a);
+    for size in [(80, 24), (120, 40), (165, 42), (102, 24), BIG] {
+        a.update(AppEvent::Resize {
+            cols: size.0,
+            rows: size.1,
+        });
+        assert!(in_view(&a, size).contains(&14), "{size:?}");
+    }
+    // The chat that opens, from a grid that is somewhere else.
+    for _ in 0..3 {
+        tap(&mut a, KeyCode::PageUp);
+    }
+    assert_eq!(in_view(&a, BIG)[0], 1);
+    a.show_beside(panes[12]);
+    a.update(AppEvent::AnimTick);
+    assert!(in_view(&a, BIG).contains(&13));
+    // Agents that go leave no hole under the last one.
+    for pane in &panes[..8] {
+        a.remove_pane(*pane);
+    }
+    a.update(AppEvent::AnimTick);
+    assert_eq!(in_view(&a, BIG), (9..=14).collect::<Vec<_>>());
+}
+
+/// `Tab` and the arrows to the tile of #14.
+fn pick_last(a: &mut App) {
+    tap(a, KeyCode::Tab);
+    for _ in 0..14 {
+        tap(a, KeyCode::Down);
+    }
+}
+
+#[test]
+fn the_page_keys_and_the_wheel_move_only_the_grid() {
+    let (mut a, _) = fourteen(BIG);
+    tap(&mut a, KeyCode::PageUp);
+    assert_eq!(notice(&a), "tasks: no more agents above");
+    tap(&mut a, KeyCode::PageDown);
+    assert_eq!(in_view(&a, BIG)[0], 7);
+    assert_eq!(selected(&a), Some(TaskId(1)), "the selection stays");
+    // Nothing that happens on its own takes the grid back.
+    a.update(AppEvent::AnimTick);
+    assert_eq!(in_view(&a, BIG)[0], 7);
+    tap(&mut a, KeyCode::PageDown);
+    assert_eq!(notice(&a), "tasks: no more agents below");
+    tap_char(&mut a, 'j');
+    assert_eq!(in_view(&a, BIG)[0], 1, "an arrow brings it back");
+    // The wheel is one row, over the tiles only, with the chat's keys too.
+    open(&mut a, 1);
+    for (down, first) in [(true, 4), (true, 7), (false, 4)] {
+        assert_eq!(wheel(&mut a, down, (150, 10)), vec![]);
+        assert_eq!(in_view(&a, BIG)[0], first);
+    }
+    wheel(&mut a, true, (10, 3));
+    assert_eq!(in_view(&a, BIG)[0], 4, "over the list");
+    for _ in 0..2 {
+        wheel(&mut a, true, (150, 10));
+    }
+    assert_eq!(notice(&a), "tasks: no more agents below");
+    assert_eq!(a.input(), InputMode::Terminal, "the chat keeps the keys");
+}
+
+#[test]
+fn a_tile_out_of_view_takes_no_answer() {
+    let (mut a, panes) = fourteen(BIG);
+    tap(&mut a, KeyCode::Tab);
+    for _ in 0..13 {
+        if a.board().unwrap().selected_tile() != Some(AgentKey::Chat(panes[10])) {
+            tap(&mut a, KeyCode::Down);
+        }
+    }
+    tap(&mut a, KeyCode::PageUp);
+    tap(&mut a, KeyCode::PageUp);
+    assert!(!in_view(&a, BIG).contains(&11));
+    wait(1000);
+    tap_char(&mut a, 'y');
+    assert!(asks(&a, panes[10]), "{}", notice(&a));
+}
+
+#[test]
+fn the_list_counts_the_tasks_out_of_view() {
+    let (mut a, _) = fourteen(BIG);
+    open(&mut a, 1);
+    prefixed(&mut a, "h");
+    let column = |a: &App| -> Vec<String> {
+        let at = a.board_split().unwrap().at.parts.column;
+        let rows = screen(a, BIG);
+        let rows = &rows[usize::from(at.y)..usize::from(at.y + at.height)];
+        rows.iter().map(|r| r.chars().take(40).collect()).collect()
+    };
+    let rows = column(&a);
+    let last = rows.last().unwrap().trim_end();
+    assert!(
+        last.starts_with("↓ ") && last.ends_with(" more · 1 waiting"),
+        "{rows:#?}"
+    );
+    let seen = |rows: &[String]| rows.iter().filter(|r| r.starts_with('#')).count();
+    assert_eq!(last, format!("↓ {} more · 1 waiting", 14 - seen(&rows)));
+    // The selected task and its agent are in view from one end to the other.
+    for id in 1..=14 {
+        select(&mut a, id);
+        let rows = column(&a);
+        let at = rows.iter().position(|r| r.starts_with(&format!("#{id} ")));
+        let at = at.unwrap_or_else(|| panic!("#{id}: {rows:#?}"));
+        assert!(rows[at + 1].contains(" chat "), "#{id}: {rows:#?}");
+        assert_eq!(rows[0].starts_with('↑'), !rows[0].starts_with("#1 "));
+    }
+    let rows = column(&a);
+    assert!(rows[0].starts_with("↑ ") && rows[0].contains(" more"));
+}
+
+// ---- the size of the chat ----------------------------------------------------
+
+#[test]
+fn z_makes_the_chat_take_the_whole_body_and_back() {
+    let mut a = board_on(ready(BIG.0, BIG.1), super::board_agent::tasks());
+    tap_char(&mut a, 'z');
+    assert_eq!(notice(&a), "tasks: no chat is open here; Enter opens one");
+    let (mut a, one, _) = agents(BIG.0, BIG.1);
+    open(&mut a, 1);
+    prefixed(&mut a, "h");
+    let wide = |a: &App| a.tiling().panes[0].1.width == BIG.0;
+    assert!(!wide(&a));
+    tap_char(&mut a, 'z');
+    assert_beside(&a, one);
+    assert!(wide(&a));
+    assert!(!composer(&a, one).contains('z'));
+    assert!(joined(&a, BIG.0, BIG.1).contains("Ctrl+Space z chat size"));
+    prefixed(&mut a, "z");
+    assert!(!wide(&a));
+    assert_beside(&a, one);
+    prefixed(&mut a, "z");
+    assert!(wide(&a));
+    // `w z`, the zoom of any pane, is the same key here.
+    prefixed(&mut a, "wz");
+    assert!(!wide(&a));
+}
+
+#[test]
+fn the_size_of_the_chat_stays_from_one_agent_to_another() {
+    let (mut a, _, two) = beside_one(BIG.0, BIG.1);
+    let width = |a: &App| a.tiling().panes[0].1.width;
+    prefixed(&mut a, "z");
+    prefixed(&mut a, "h");
+    assert!(width(&a) < BIG.0, "the board in sight");
+    open(&mut a, 2);
+    assert_beside(&a, two);
+    assert_eq!(width(&a), BIG.0);
+    prefixed(&mut a, "h");
+    go(&mut a);
+    assert_eq!(width(&a), BIG.0, "the board chat too");
+}
+
+#[test]
+fn a_screen_for_one_side_says_that_z_changes_nothing() {
+    let (mut a, _, _) = beside_one(80, 24);
+    prefixed(&mut a, "z");
+    assert_eq!(
+        notice(&a),
+        "tasks: the chat is already alone; there is no room for both"
+    );
+    a.update(AppEvent::Resize {
+        cols: BIG.0,
+        rows: BIG.1,
+    });
+    assert!(a.tiling().panes[0].1.width < BIG.0, "nor later");
+}
+
+#[test]
+fn the_whole_chat_keeps_a_row_for_who_needs_the_user() {
+    let (mut a, panes) = fourteen(BIG);
+    open(&mut a, 1);
+    prefixed(&mut a, "z");
+    let row = |a: &App, (cols, rows)| {
+        let at = a.board_split().unwrap().at;
+        let all = screen(a, (cols, rows));
+        all[usize::from(at.board.y) - 1].clone()
+    };
+    let size = |a: &App| a.panes[&panes[0]].size;
+    let before = size(&a);
+    assert_eq!(row(&a, BIG), "! #11");
+    ask_drive(&mut a, panes[1]);
+    ask_drive(&mut a, panes[0]);
+    a.update(AppEvent::AnimTick);
+    assert_eq!(row(&a, BIG), "! #2 · ! #11", "not the one that is open");
+    assert_eq!(size(&a), before, "the chat does not change its size");
+    for pane in [1, 10] {
+        let asks = chat_mut(&mut a, panes[pane]).approvals_mut();
+        let id = asks.pending().unwrap().id();
+        asks.withdraw(id);
+    }
+    assert_eq!(row(&a, BIG), "no other agent needs you");
+    // On a screen for one side too, unless the chat needs the row.
+    a.update(AppEvent::Resize { cols: 80, rows: 24 });
+    assert_eq!(row(&a, (80, 24)), "no other agent needs you");
+    a.update(AppEvent::Resize { cols: 80, rows: 12 });
+    assert!(!joined(&a, 80, 12).contains("needs you"));
+}
+
+#[test]
+fn only_a_change_of_chat_restarts_the_delay_of_a_question() {
+    let (mut a, one, two) = beside_one(BIG.0, BIG.1);
+    ask_drive(&mut a, one);
+    ask_drive(&mut a, two);
+    a.rearm_question(one);
+    let armed = |a: &App, pane| super::run_pane::chat(a, pane).armed_at();
+    let first = armed(&a, one);
+    let late = u64::try_from(ASK_ARM_DELAY.as_millis()).unwrap();
+    for _ in 0..4 {
+        prefixed(&mut a, "z");
+    }
+    for size in [(165, 42), (80, 24), BIG] {
+        a.update(AppEvent::Resize {
+            cols: size.0,
+            rows: size.1,
+        });
+    }
+    assert_eq!(armed(&a, one), first, "the size alone does not");
+    // The keys go to another chat: its question waits the whole delay.
+    prefixed(&mut a, "z");
+    prefixed(&mut a, "h");
+    wait(5 * late);
+    open(&mut a, 2);
+    assert!(armed(&a, two).unwrap() > (a.clock)());
+    tap_char(&mut a, 'y');
+    assert!(asks(&a, two), "too early");
+    wait(late);
+    prefixed(&mut a, "h");
+    tap_char(&mut a, 'z');
+    tap_char(&mut a, 'y');
+    assert!(asks(&a, two), "`z` gave it the keys just now");
+    wait(late);
+    tap_char(&mut a, 'y');
+    assert!(!asks(&a, two));
+}
+
+// ---- a number ----------------------------------------------------------------
+
+#[test]
+fn a_number_goes_to_its_task_its_tile_and_its_row() {
+    let (mut a, panes) = fourteen(BIG);
+    tap_char(&mut a, '1');
+    assert_eq!(selected(&a), Some(TaskId(1)));
+    assert_eq!(prompt(&a).as_deref(), Some("go to #1"));
+    tap_char(&mut a, '2');
+    assert_eq!(selected(&a), Some(TaskId(12)));
+    assert_eq!(prompt(&a).as_deref(), Some("go to #12"));
+    assert!(in_view(&a, BIG).contains(&12));
+    // With the tiles in focus it picks the tile of the agent.
+    wait(1000);
+    tap(&mut a, KeyCode::Tab);
+    type_in(&mut a, "3");
+    let picked = a.board().unwrap().selected_tile();
+    assert_eq!(picked, Some(AgentKey::Chat(panes[2])));
+    tap(&mut a, KeyCode::Enter);
+    assert_beside(&a, panes[2]);
+    assert!(composer(&a, panes[2]).is_empty());
+}
+
+#[test]
+fn a_number_is_over_a_second_after_its_last_digit() {
+    let (mut a, _) = fourteen(BIG);
+    tap_char(&mut a, '1');
+    assert!(a.animating(), "the clock runs while it waits");
+    wait(999);
+    a.update(AppEvent::AnimTick);
+    assert!(prompt(&a).is_some());
+    wait(1);
+    a.update(AppEvent::AnimTick);
+    assert_eq!((prompt(&a), notice(&a)), (None, String::new()));
+    assert!(!a.animating());
+    tap_char(&mut a, '2');
+    assert_eq!(selected(&a), Some(TaskId(2)), "not #12");
+    // Late, with no tick between them, it starts again too.
+    wait(1000);
+    tap_char(&mut a, '1');
+    assert_eq!(selected(&a), Some(TaskId(1)));
+}
+
+#[test]
+fn another_key_ends_the_number_and_does_its_work() {
+    let (mut a, panes) = fourteen(BIG);
+    type_in(&mut a, "1j");
+    assert_eq!((selected(&a), prompt(&a)), (Some(TaskId(2)), None));
+    tap_char(&mut a, '4');
+    assert_eq!(selected(&a), Some(TaskId(4)));
+    tap(&mut a, KeyCode::Enter);
+    assert_beside(&a, panes[3]);
+}
+
+#[test]
+fn a_number_with_no_task_says_so() {
+    let (mut a, panes) = fourteen(BIG);
+    tap_char(&mut a, '7');
+    tap_char(&mut a, '7');
+    assert_eq!(notice(&a), "tasks: no task #77");
+    assert_eq!((selected(&a), prompt(&a)), (Some(TaskId(7)), None));
+    tap_char(&mut a, '0');
+    assert_eq!(notice(&a), "tasks: no task #0");
+    // #1 goes: 1 is the start of others, so it says it when it is over.
+    let mut store = a.board().unwrap().store().unwrap().clone();
+    store.tasks.remove(0);
+    store.rev += 1;
+    use crate::core::ai::memory::local::port::TasksReply;
+    a.update(super::tasks::reply(
+        PaneId::FIRST,
+        TasksReply::Loaded(store),
+    ));
+    tap_char(&mut a, '1');
+    assert_eq!(notice(&a), "");
+    tap(&mut a, KeyCode::Enter);
+    assert_eq!(notice(&a), "tasks: no task #1");
+    assert_eq!(a.input(), InputMode::Tasks, "Enter opened nothing");
+    tap_char(&mut a, '1');
+    wait(1000);
+    a.update(AppEvent::AnimTick);
+    assert_eq!(notice(&a), "tasks: no task #1");
+    assert!(panes.iter().all(|p| composer(&a, *p).is_empty()));
+}
+
+#[test]
+fn the_digits_reach_nothing_but_the_board() {
+    let (mut a, panes) = fourteen(BIG);
+    pick(&mut a, panes[0]);
+    let mut effects = Vec::new();
+    for c in "1234567890".chars() {
+        effects.extend(tap_char(&mut a, c));
+    }
+    assert_eq!(effects, vec![]);
+    assert_eq!(a.input(), InputMode::Tasks);
+    assert!(panes.iter().all(|p| composer(&a, *p).is_empty()));
+    // A question that is open takes the digit.
+    wait(1000);
+    tap(&mut a, KeyCode::Tab);
+    select(&mut a, 2);
+    tap_char(&mut a, 'm');
+    assert!(prompt(&a).unwrap().starts_with("move #2"));
+    tap_char(&mut a, '1');
+    assert_eq!(prompt(&a), None);
+    assert_eq!(selected(&a), Some(TaskId(2)), "not the start of a number");
+    // A field takes its digits.
+    tap_char(&mut a, 'r');
+    tap_char(&mut a, '9');
+    assert!(prompt(&a).unwrap().ends_with('9'));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+}
+
+#[test]
+fn a_done_task_is_not_asked_about_in_the_middle_of_a_number() {
+    let (mut a, _) = fourteen(BIG);
+    select(&mut a, 5);
+    tap_char(&mut a, 'm');
+    let sent = super::tasks::the_save(&tap_char(&mut a, '4'));
+    tap_char(&mut a, '1');
+    super::tasks::settled(&mut a, sent);
+    assert_eq!(prompt(&a).as_deref(), Some("go to #1"));
+    tap_char(&mut a, '2');
+    assert_eq!(prompt(&a).as_deref(), Some("go to #12"));
+    wait(1000);
+    a.update(AppEvent::AnimTick);
+    assert!(prompt(&a).unwrap().contains("#5"), "{:?}", prompt(&a));
+}
+
+#[test]
+fn no_size_changes_a_shell_nor_panics_with_fourteen_agents() {
+    let (mut a, _) = fourteen(BIG);
+    open(&mut a, 12);
+    let shells = |effects: &[Effect]| super::board_chat::resizes(effects);
+    for keys in ["z", "h", "z", "z"] {
+        let effects = prefixed(&mut a, keys);
+        assert_eq!(shells(&effects), 0, "{keys}");
+    }
+    for cols in [1, 28, 60, 101, 102, 194] {
+        for rows in [1, 2, 3, 8, 11, 16, 24, 35] {
+            a.update(AppEvent::Resize { cols, rows });
+            screen(&a, (cols, rows));
+            prefixed(&mut a, "h");
+            type_in(&mut a, "14");
+            tap(&mut a, KeyCode::PageUp);
+            screen(&a, (cols, rows));
+            tap(&mut a, KeyCode::Enter);
+            prefixed(&mut a, "z");
+        }
+    }
+}
+
+#[test]
+fn fourteen_agents_at_every_size() {
+    for (cols, rows) in [BIG, (80, 24)] {
+        let (mut a, _) = fourteen((cols, rows));
+        let shot = |a: &App, name: &str| {
+            let (lines, _) = super::board_chat::drawn(a, (cols, rows));
+            insta::assert_snapshot!(format!("fourteen_{name}_{cols}x{rows}"), lines.join("\n"));
+        };
+        type_in(&mut a, "12");
+        shot(&a, "number");
+        tap(&mut a, KeyCode::Enter);
+        shot(&a, "keys");
+        prefixed(&mut a, "z");
+        shot(&a, "whole");
+    }
+}

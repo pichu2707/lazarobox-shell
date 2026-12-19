@@ -8,7 +8,7 @@ Supervise · 3 tasks · 1 agents · 1 live
   no live agent                                   │                                                  │
 #2 todo b                                         │                                                  │
   no live agent                                   │                                                  │
-#3 todo c                                         │                                                  │
+↓ 1 more                                          │                                                  │
 board chat · repo · idle · 1s ago ─────────────── │                                                  │
                                                   │                                                  │
                                                   │                                                  │
@@ -24,5 +24,5 @@ board chat · repo · idle · 1s ago ──────────────�
 This chat cannot read or change the tasks yet;    │                                                  │
 Ctrl+Space h goes to the board                    │idle · 1s ago                                     │
 hi                                                └──────────────────────────────────────────────────┘
-Ctrl+Space h board · keys go to the chat
+Ctrl+Space h board · keys go to the chat · Ctrl+Space z chat size
  ◐ CHAT  /repo                                                                  ollama › llama3:8b

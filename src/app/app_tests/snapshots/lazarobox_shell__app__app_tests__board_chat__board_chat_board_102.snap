@@ -8,7 +8,7 @@ Supervise · 3 tasks · 1 agents · 1 live · 1 waiting
   no live agent                                   ┃Allow writes, commands and git in /repo? (y/n) ·  ┃
 #2 todo b                                         ┃/repo                                             ┃
   no live agent                                   ┃                                                  ┃
-#3 todo c                                         ┃                                                  ┃
+↓ 1 more                                          ┃                                                  ┃
 board chat · repo · ! waiting 2s ──────────────── ┃                                                  ┃
                                                   ┃                                                  ┃
                                                   ┃                                                  ┃

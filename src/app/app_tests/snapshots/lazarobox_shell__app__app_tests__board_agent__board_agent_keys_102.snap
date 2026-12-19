@@ -5,14 +5,14 @@ expression: "lines.join(\"\\n\")"
  1 launch  2 launch-task-1-a  3 launch-task-2-b
 Supervise · 3 tasks · 2 agents · 2 live
 #1 doing ⎇ Blog models                            ┌▸ #1 Blog models  · idle · no loadout ────────────┐
-▸ t2 p2 chat idle · 5s ago                        │                                                  │
+▸ t2 p2 chat idle · 9s ago                        │                                                  │
 #2 doing ⎇ Page templates                         │                                                  │
   t3 p4 chat idle · 1s ago                        │                                                  │
-#3 todo Feed                                      │                                                  │
-#1 Blog models · repo · idle · 5s ago ─────────── │                                                  │
+↓ 1 more                                          │                                                  │
+#1 Blog models · repo · idle · 9s ago ─────────── │                                                  │
                                                   │                                                  │
                                                   │                                                  │
-                                                  │idle · 5s ago                                     │
+                                                  │idle · 9s ago                                     │
                                                   └──────────────────────────────────────────────────┘
                                                   ┌ #2 Page templates  · idle · no loadout ──────────┐
                                                   │                                                  │
@@ -24,5 +24,5 @@ Supervise · 3 tasks · 2 agents · 2 live
                                                   │                                                  │
                                                   │idle · 1s ago                                     │
                                                   └──────────────────────────────────────────────────┘
-Ctrl+Space h board · keys go to #1 Blog models
+Ctrl+Space h board · keys go to #1 Blog models · Ctrl+Space z chat size
  ◐ CHAT  /launch-task-1-a                                                       ollama › llama3:8b

@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_scroll.rs
+expression: "lines.join(\"\\n\")"
+---
+ 13 launch-task-12-x  14 launch-task-13-x  15 launch-task-14-x
+Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
+↑ 3 more                  ↑ 10 more
+#4 doing ⎇ a task         ┏ #11 a task  ! waiting · no loadout ━━━━━━━━━━━━━━━━┓
+  t5 p5 chat idle · 2m ago┃Allow writes, commands and git in /repo? (y/n) ·    ┃
+#5 doing ⎇ a task         ┃/repo                                               ┃
+  t6 p6 chat idle · 2m ago┃                                                    ┃
+#6 doing ⎇ a task         ┃                                                    ┃
+  t7 p7 chat idle · 1m ago┃                                                    ┃
+#7 doing ⎇ a task         ┃                                                    ┃
+  t8 p8 chat idle · 1m ago┃waiting 7s · answer in the chat                     ┃
+#8 doing ⎇ a task         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  t9 p9 chat idle · 1m ago┌ #12 a task  · idle · no loadout ───────────────────┐
+#9 doing ⎇ a task         │                                                    │
+  t10 p10 chat idle · 1m …│                                                    │
+#10 doing ⎇ a task        │                                                    │
+  t11 p11 chat idle · 1m …│                                                    │
+#11 doing ⎇ a task        │                                                    │
+  t12 p12 chat waiting 7s │                                                    │
+#12 doing ⎇ a task        │idle · 36s ago                                      │
+  t13 p13 chat idle · 36s…└────────────────────────────────────────────────────┘
+↓ 2 more                  ↓ 2 more
+go to #12
+ ◐ TASKS  /launch-task-14-x                               ollama › llama3:8b

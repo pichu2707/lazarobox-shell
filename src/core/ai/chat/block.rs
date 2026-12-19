@@ -36,7 +36,7 @@ impl Leading<'_> {
     /// The message with its block in one line.
     pub fn folded(&self) -> String {
         let (name, lines) = (self.name(), self.lines);
-        let head = format!("{name} · {lines} lines · Ctrl+Space w z: all");
+        let head = format!("{name} · {lines} lines · Ctrl+Space z: all");
         format!("{head}\n{}", self.rest).trim_end().to_owned()
     }
 }
@@ -83,7 +83,7 @@ mod tests {
         assert_eq!(block.rest, "Work on task #12, described above.");
         assert_eq!(
             block.folded(),
-            "context of task #12 · 5 lines · Ctrl+Space w z: all\nWork on task #12, described above."
+            "context of task #12 · 5 lines · Ctrl+Space z: all\nWork on task #12, described above."
         );
     }
 

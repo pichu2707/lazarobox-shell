@@ -5,12 +5,12 @@ expression: "lines.join(\"\\n\")"
  1 launch  2 launch-task-1-a  3 launch-task-2-b
 Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
 #1 doing ⎇ Blog models                                       ┏▸ #1 Blog models  ! waiting · no loadout ━━━━━━━━━┓┌ #2 Page templates  · idle · no loadout ──────────┐
-▸ t2 p2 chat waiting 6s                                      ┃Allow writes, commands and git in /repo? (y/n) ·  ┃│                                                  │
+▸ t2 p2 chat waiting 10s                                     ┃Allow writes, commands and git in /repo? (y/n) ·  ┃│                                                  │
 #2 doing ⎇ Page templates                                    ┃/repo                                             ┃│                                                  │
   t3 p4 chat idle · 2s ago                                   ┃                                                  ┃│                                                  │
 #3 todo Feed                                                 ┃                                                  ┃│                                                  │
   no live agent                                              ┃                                                  ┃│                                                  │
-#1 Blog models · repo · ! waiting 6s ─────────────────────── ┃                                                  ┃│                                                  │
+#1 Blog models · repo · ! waiting 10s ────────────────────── ┃                                                  ┃│                                                  │
                                                              ┃                                                  ┃│                                                  │
                                                              ┃                                                  ┃│                                                  │
                                                              ┃                                                  ┃│                                                  │
@@ -23,7 +23,7 @@ Allow writes, commands and git in /repo? (y/n)               ┃                
 /repo                                                        ┃                                                  ┃│                                                  │
 the model may write files, run commands and use git in this  ┃                                                  ┃│                                                  │
 folder until you quit                                        ┃                                                  ┃│                                                  │
-you still review each change and command as in your home     ┃waiting 6s · answer in the chat                   ┃│idle · 2s ago                                     │
+you still review each change and command as in your home     ┃waiting 10s · answer in the chat                  ┃│idle · 2s ago                                     │
 y allow | n or Esc decline                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└──────────────────────────────────────────────────┘
-#1 asks: open it · 2 agents · 2 live · Enter open · a agent · o chat · n new · Tab tiles · b waits on · s worktree · x stop · g its tab · r rename · Esc Esc close
+#1 asks: open it · 2 agents · 2 live · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · Esc Esc close
  ◐ TASKS  /launch-task-1-a                                                                                                                     ollama › llama3:8b

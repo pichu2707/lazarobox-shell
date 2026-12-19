@@ -39,7 +39,7 @@ pub(super) fn tasks() -> Store {
 }
 
 pub(super) fn select(a: &mut App, id: u32) {
-    for c in "kkkkkkjjjjjj".chars() {
+    for c in "k".repeat(14).chars().chain("j".repeat(14).chars()) {
         if selected(a) != Some(TaskId(id)) {
             tap_char(a, c);
         }
@@ -104,7 +104,9 @@ fn tab_of(a: &App, pane: PaneId) -> usize {
 pub(super) fn tree_of(id: u32) -> &'static str {
     let more = ["/launch-task-3-c", "/launch-task-4-d"];
     let last = ["/launch-task-5-e", "/launch-task-6-f"];
-    [[TREE, TREE_2], more, last].concat()[id as usize - 1]
+    let known = [[TREE, TREE_2], more, last].concat();
+    let other = || &*format!("/launch-task-{id}-x").leak();
+    known.get(id as usize - 1).copied().unwrap_or_else(other)
 }
 
 /// The same, and the launch recorded.

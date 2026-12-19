@@ -402,14 +402,14 @@ fn prefix_keys_that_need_the_hidden_panes_are_refused() {
 }
 
 #[test]
-fn zoom_gives_the_chat_the_whole_body_less_the_footer() {
+fn zoom_gives_the_chat_the_whole_body_less_two_rows() {
     let (mut a, chat) = beside(140, 30);
     prefixed(&mut a, "wz");
     let body = a.screen().body;
     let [(id, rect)] = a.tiling().panes[..] else {
         panic!()
     };
-    assert_eq!((id, rect.width, rect.height), (chat, 140, body.height - 2));
+    assert_eq!((id, rect.width, rect.height), (chat, 140, body.height - 3));
     prefixed(&mut a, "wz");
     assert!(a.tiling().panes[0].1.width < 140);
     prefixed(&mut a, "wz");
@@ -655,8 +655,8 @@ fn the_chat_is_laid_out_at_the_size_it_is_drawn() {
 }
 
 #[test]
-fn paging_uses_the_part_of_the_board() {
-    let mut a = ready(140, 14);
+fn scrolling_uses_the_part_of_the_board() {
+    let mut a = ready(140, 20);
     for _ in 0..3 {
         press(&mut a, "tn");
         press(&mut a, "c");
@@ -664,11 +664,12 @@ fn paging_uses_the_part_of_the_board() {
     let mut a = board_on(a, tasks());
     tap_char(&mut a, ']');
     let full = notice(&a);
-    assert!(full.contains("last page"), "all fit: {full}");
+    assert!(full.contains("no more agents below"), "all fit: {full}");
     go(&mut a);
     prefixed(&mut a, "h");
-    tap_char(&mut a, ']');
-    assert_eq!(a.notice(), None, "there is a second page now");
+    // The last tile, of the chat that opened, is in view: the rest is above.
+    tap_char(&mut a, '[');
+    assert_eq!(a.notice(), None, "there are agents above now");
 }
 
 // ---- answers that come late --------------------------------------------------

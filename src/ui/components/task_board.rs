@@ -1,4 +1,4 @@
-//! The supervise screen of the task board: a header bar with the page tabs,
+//! The supervise screen of the task board: a header bar with the counts,
 //! the task column on the left, the grid of agent tiles on the right and the
 //! totals at the bottom. It covers the tab body; nothing here writes anything,
 //! reads a file or waits.
@@ -31,7 +31,7 @@ use crate::{
             groups::Groups,
             store::Store,
             tail::TailLine,
-            tiles::{self, Chip, Pager, Tile, Totals, ask_rows, status_row},
+            tiles::{self, Chip, Tile, Totals, ask_rows, status_row},
         },
     },
     ui::{
@@ -43,12 +43,14 @@ use crate::{
 };
 
 /// The footer's keys while the task column has the focus, `Esc Esc close` apart.
-const KEYS_COLUMN: [&str; 12] = [
+const KEYS_COLUMN: [&str; 14] = [
     "Enter open",
     "a agent",
     "o chat",
     "n new",
     "Tab tiles",
+    "0-9 go to #",
+    "z chat size",
     "b waits on",
     "s worktree",
     "x stop",
@@ -69,12 +71,15 @@ const KEYS_TILES: [&str; 8] = [
     "o chat",
 ];
 const KEY_BOARD: &str = "Ctrl+Space h board";
+/// Last on the footer of the chat, where there is room for both sides.
+const KEY_SIZE: &str = " · Ctrl+Space z chat size";
 const KEY_CLOSE: &str = "Esc Esc close";
 /// What Esc does with the tiles focused: it goes back, it does not close.
 const KEY_BACK: &str = "Esc back";
 /// The screen's name, last on the footer and the first piece to go.
 const MODE: &str = "supervise";
 const NO_TASKS: &str = "no tasks · n creates one";
+const NOBODY: &str = "no other agent needs you";
 const NO_AGENTS: &str = "no chat or agent open · a launches one";
 const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
@@ -136,6 +141,9 @@ fn glyph(chip: Chip, frame: usize) -> char {
 
 /// The rows the question of a waiting tile takes at most.
 const ASK_MAX: u16 = 4;
+
+/// The rows of a list that can give two to count what is out of view.
+const LIST_CUT: usize = 4;
 
 /// The columns the title keeps before the loadout chip is cut.
 const MIN_TITLE: usize = 24;
@@ -306,35 +314,27 @@ impl<'a> TaskBoard<'a> {
         );
     }
 
-    /// The tiles of one page, each in its cell.
+    /// The tiles in view, each in its cell.
     fn grid(
         &self,
         cells: &[crate::core::layout::Rect],
-        page: &[Tile],
+        shown: &[Tile],
         buf: &mut Buffer,
-        shown: Look,
+        look: Look,
         source: &dyn Fn(&Tile, usize, usize) -> Vec<TailLine>,
     ) {
-        for (cell, tile) in cells.iter().zip(page) {
+        for (cell, tile) in cells.iter().zip(shown) {
             let area: Rect = (*cell).into();
             let inner = Block::bordered().inner(area);
             let rows = usize::from(inner.height.saturating_sub(1));
             let tail = source(tile, usize::from(inner.width), rows);
-            self.tile(area, tile, &tail, buf, shown);
+            self.tile(area, tile, &tail, buf, look);
         }
     }
 
-    /// `Supervise · N tasks · A agents · L live · W waiting` and the page tabs.
-    /// When it is narrow the tabs shrink to `page i/n · [ ]`, `page i/n` and a
-    /// bare dot, then the counts go from the right; the waiting count stays.
-    fn header(
-        &self,
-        area: Rect,
-        buf: &mut Buffer,
-        base: Style,
-        tabs: &[(String, bool)],
-        (at, totals): (usize, Totals),
-    ) {
+    /// `Supervise · N tasks · A agents · L live · W waiting`. When it is narrow
+    /// the counts go from the right; the waiting count stays.
+    fn header(&self, area: Rect, buf: &mut Buffer, base: Style, totals: Totals) {
         // No row of its own: the row there is the footer's.
         let width = usize::from(area.width * area.height.min(1));
         let tasks = self.board.tasks().len();
@@ -369,46 +369,23 @@ impl<'a> TaskBoard<'a> {
         }
         if let Some(wait) = wait {
             put(used, &wait, attn);
-            used += wait_w;
         }
-        // The tabs, else `page i/n · [ ]`, else `page i/n`, else a bare dot
-        // for a waiting tile on another page.
-        let others = tabs.iter().enumerate().any(|(n, (_, w))| n != at && *w);
-        let page = format!("page {}/{}", at + 1, tabs.len());
-        let dot = |mut v: Vec<(String, Style)>| {
-            if others {
-                v.push((" ●".to_owned(), attn));
-            }
-            v
-        };
-        let mut tabbed = Vec::new();
-        for (n, (label, waits)) in tabs.iter().enumerate() {
-            if n > 0 {
-                tabbed.push((" · ".to_owned(), muted));
-            }
-            tabbed.push((label.clone(), if n == at { cyan } else { muted }));
-            if *waits {
-                tabbed.push(("●".to_owned(), attn));
-            }
-        }
-        let mut options = vec![
-            tabbed,
-            dot(vec![(format!("{page} · [ ]"), muted)]),
-            dot(vec![(page, muted)]),
-        ];
-        if others {
-            options.push(vec![("●".to_owned(), attn)]);
-        }
-        let size = |o: &Vec<(String, Style)>| o.iter().map(|(t, _)| text_width(t)).sum::<usize>();
-        let fit = options
-            .iter()
-            .find(|o| tabs.len() > 1 && used + 2 + size(o) <= width);
-        if let Some(option) = fit {
-            let mut x = width - size(option);
-            for (text, style) in option {
-                put(x, text, *style);
-                x += text_width(text);
-            }
+    }
+
+    /// The row that counts what is out of view to one side, if anything is.
+    fn out_of_view(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        base: Style,
+        (arrow, more): (char, usize),
+        chips: impl Iterator<Item = Chip>,
+    ) {
+        let text = tiles::out_of_view(arrow, more, chips).filter(|_| !area.is_empty());
+        if let Some((text, chip)) = text {
+            let width = usize::from(area.width);
+            let text = cut_graphemes(&text, width);
+            buf.set_stringn(area.x, area.y, text, width, base.fg(self.chip_color(chip)));
         }
     }
 
@@ -422,7 +399,8 @@ impl<'a> TaskBoard<'a> {
     }
 
     /// The column: each task, then a row for each of its agents, with the
-    /// picked tile's task and agent (else the selected task) in view.
+    /// picked tile's task and agent (else the selected task) in view, and a row
+    /// at each end that counts what is out of it.
     fn column(&self, area: Rect, buf: &mut Buffer, shown: Look, tiles: &[Tile]) {
         let (base, shades) = shown;
         let width = usize::from(area.width);
@@ -436,68 +414,42 @@ impl<'a> TaskBoard<'a> {
             buf.set_stringn(area.x, area.y, text, width, base.fg(color));
             return;
         };
-        let height = usize::from(area.height);
-        let picked = self
-            .board
-            .selected_tile()
-            .filter(|_| self.board.tiles_focused());
-        let owner = picked
-            .and_then(|key| tiles.iter().find(|t| t.key == key))
-            .and_then(|t| tasks.iter().position(|task| Some(task.id) == t.task));
-        let marked = owner.unwrap_or(selected);
         // Nothing looks picked while the keys go to the chat.
         let lit = !self.app.chat_has_keys();
-        let mut lines = Vec::new();
-        let (mut head, mut end, mut at) = (0, 0, None);
-        let graph = self.board.graph();
-        for (n, task) in tasks.iter().enumerate() {
-            let mine: Vec<&Tile> = tiles.iter().filter(|t| t.task == Some(task.id)).collect();
-            let wait = graph.as_ref().map(|g| g.wait_of(task.id));
-            let waiting = wait.and_then(|w| waiting_text(&w, width));
-            // The task row and the waiting row come before the agents; a cut
-            // list also needs rows for `↑N` and `+N`.
-            let room = height.saturating_sub(1 + usize::from(waiting.is_some()));
-            let cap = match mine.len() <= room {
-                true => mine.len(),
-                false => room.saturating_sub(2).max(1),
-            };
-            let hidden = mine.len().saturating_sub(cap);
-            let hit = mine.iter().position(|t| Some(t.key) == picked);
-            let from = hit
-                .filter(|_| n == marked)
-                .map_or(0, |p| p.saturating_sub(cap / 2).min(hidden));
-            if n == marked {
-                head = lines.len();
-            }
-            lines.push(Line::Task(n));
-            match waiting {
-                Some(text) => lines.push(Line::Waiting(text)),
-                None if mine.is_empty() => lines.push(Line::NoAgent),
-                None => {}
-            }
-            if n == marked
-                && let Some((branch, project)) = self.board.finish_of(task.id)
-            {
-                let help = crate::core::tasks::merge::finish_lines(branch, project, width);
-                lines.extend(help.into_iter().map(Line::Waiting));
-            }
-            if from > 0 {
-                lines.push(Line::Above(from));
-            }
-            lines.extend(mine.iter().skip(from).take(cap).map(|t| Line::Agent(t)));
-            if hidden > from {
-                lines.push(Line::More(hidden - from));
-            }
-            if n == marked {
-                end = lines.len() - 1;
-                at = lines[head..]
-                    .iter()
-                    .position(|l| matches!(l, Line::Agent(t) if self.board.marks(t.key)));
+        let height = usize::from(area.height);
+        let marked = self.marked(selected, tiles);
+        let (mut lines, mut keep) = self.lines(marked, (width, height), tiles);
+        // Two rows of a list that does not fit are for what it leaves out.
+        let cut = lines.len() > height && height >= LIST_CUT;
+        let room = height - if cut { 2 } else { 0 };
+        if cut {
+            (lines, keep) = self.lines(marked, (width, room), tiles);
+        }
+        let (head, focus) = keep;
+        let mut top = (focus + 1).saturating_sub(room).min(head);
+        // It starts at a task, not at the agent of one that is out.
+        let task = |line: &Line| matches!(line, Line::Task(_));
+        top += lines[top..=head].iter().position(task).unwrap_or(0);
+        // At an end only the other one counts anything.
+        let above = usize::from(cut && top > 0);
+        let mut end = (top + height - above).min(lines.len());
+        end -= usize::from(cut && end < lines.len());
+        for (arrow, out, y) in [
+            ('↑', &lines[..top], 0),
+            ('↓', &lines[end..], area.height.saturating_sub(1)),
+        ] {
+            let more = out.iter().filter(|line| task(line)).count();
+            let chips = out.iter().filter_map(|l| match l {
+                Line::Agent(tile) => Some(tile.chip),
+                _ => None,
+            });
+            if cut {
+                let row = Rect::new(area.x, area.y + y, area.width, 1);
+                self.out_of_view(row, buf, base, (arrow, more), chips);
             }
         }
-        let focus = at.map_or(end, |p| head + p);
-        let top = (focus + 1).saturating_sub(height).min(head);
-        for (y, line) in (area.y..).zip(lines.iter().skip(top).take(height)) {
+        let rows = area.y + u16::try_from(above).unwrap_or(0)..;
+        for (y, line) in rows.zip(&lines[top..end]) {
             match line {
                 Line::Task(n) => {
                     let task = &tasks[*n];
@@ -547,6 +499,81 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
+    /// The tile that is picked while the arrows pick tiles.
+    fn picked(&self) -> Option<AgentKey> {
+        let focused = self.board.tiles_focused();
+        self.board.selected_tile().filter(|_| focused)
+    }
+
+    /// The row of the task of the picked tile, else `selected`.
+    fn marked(&self, selected: usize, tiles: &[Tile]) -> usize {
+        let picked = self.picked();
+        let owner = tiles.iter().find(|t| Some(t.key) == picked);
+        let at = |task| self.board.tasks().iter().position(|t| Some(t.id) == task);
+        owner.and_then(|t| at(t.task)).unwrap_or(selected)
+    }
+
+    /// Every line of the list, and what stays in view: the row of the task
+    /// `marked` and its last one, or the one of its picked agent.
+    fn lines<'t>(
+        &self,
+        marked: usize,
+        (width, height): (usize, usize),
+        tiles: &'t [Tile],
+    ) -> (Vec<Line<'t>>, (usize, usize)) {
+        let tasks = self.board.tasks();
+        let picked = self.picked();
+        let mut lines = Vec::new();
+        let (mut head, mut end, mut at) = (0, 0, None);
+        let graph = self.board.graph();
+        for (n, task) in tasks.iter().enumerate() {
+            let mine: Vec<&Tile> = tiles.iter().filter(|t| t.task == Some(task.id)).collect();
+            let wait = graph.as_ref().map(|g| g.wait_of(task.id));
+            let waiting = wait.and_then(|w| waiting_text(&w, width));
+            // The task row and the waiting row come before the agents; a cut
+            // list also needs rows for `↑N` and `+N`.
+            let room = height.saturating_sub(1 + usize::from(waiting.is_some()));
+            let cap = match mine.len() <= room {
+                true => mine.len(),
+                false => room.saturating_sub(2).max(1),
+            };
+            let hidden = mine.len().saturating_sub(cap);
+            let hit = mine.iter().position(|t| Some(t.key) == picked);
+            let from = hit
+                .filter(|_| n == marked)
+                .map_or(0, |p| p.saturating_sub(cap / 2).min(hidden));
+            if n == marked {
+                head = lines.len();
+            }
+            lines.push(Line::Task(n));
+            match waiting {
+                Some(text) => lines.push(Line::Waiting(text)),
+                None if mine.is_empty() => lines.push(Line::NoAgent),
+                None => {}
+            }
+            if n == marked
+                && let Some((branch, project)) = self.board.finish_of(task.id)
+            {
+                let help = crate::core::tasks::merge::finish_lines(branch, project, width);
+                lines.extend(help.into_iter().map(Line::Waiting));
+            }
+            if from > 0 {
+                lines.push(Line::Above(from));
+            }
+            lines.extend(mine.iter().skip(from).take(cap).map(|t| Line::Agent(t)));
+            if hidden > from {
+                lines.push(Line::More(hidden - from));
+            }
+            if n == marked {
+                end = lines.len() - 1;
+                at = lines[head..]
+                    .iter()
+                    .position(|l| matches!(l, Line::Agent(t) if self.board.marks(t.key)));
+            }
+        }
+        (lines, (head, at.map_or(end, |p| head + p)))
+    }
+
     /// The row over the chat beside the board: whose it is and how it is.
     fn panel_head(&self, buf: &mut Buffer, base: Style, agents: &[Tile]) {
         let head = self.app.board_split().map(|split| split.at.head);
@@ -584,6 +611,35 @@ impl<'a> TaskBoard<'a> {
         buf.set_stringn(area.x, area.y, text, width, base.fg(color));
     }
 
+    /// The row under a chat in the whole body: who else needs the user.
+    fn attention(&self, buf: &mut Buffer, base: Style, agents: &[Tile]) {
+        let split = self.app.board_split();
+        let row = split.map_or_else(Default::default, |split| split.at.attention);
+        let area = Rect::from(row).intersection(buf.area);
+        if area.is_empty() {
+            return;
+        }
+        Clear.render(area, buf);
+        buf.set_style(area, base);
+        let width = usize::from(area.width);
+        let open = agents.iter().find(|tile| self.app.drawn_beside(tile));
+        let names = tiles::attention(agents, open.map(|tile| tile.key), width);
+        let muted = base.fg(self.theme.text_muted);
+        let mut at = (area.x, area.y);
+        let mut put = |text: &str, style| {
+            let left = usize::from(area.right().saturating_sub(at.0));
+            at = buf.set_stringn(at.0, at.1, text, left, style);
+        };
+        if names.is_empty() {
+            put(NOBODY, muted);
+        }
+        for (n, (text, chip)) in names.iter().enumerate() {
+            put(["", " · "][usize::from(n > 0)], muted);
+            let color = base.fg(self.chip_color(*chip));
+            put(text, color.add_modifier(Modifier::BOLD));
+        }
+    }
+
     fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, (totals, others): (Totals, usize)) {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
@@ -594,7 +650,12 @@ impl<'a> TaskBoard<'a> {
                 true => vec![who],
                 false => vec![name.full(), who],
             };
-            let text = chat_footer(others, self.board.question_waits(), &names, width);
+            let mut text = chat_footer(others, self.board.question_waits(), &names, width);
+            let both = (self.app.board_split())
+                .is_some_and(|s| self.board.zoom() || s.at.parts.column.height > 0);
+            if both && text_width(&text) + text_width(KEY_SIZE) <= width {
+                text.push_str(KEY_SIZE);
+            }
             buf.set_stringn(area.x, area.y, text, width, muted);
             return;
         }
@@ -662,14 +723,12 @@ impl<'a> TaskBoard<'a> {
         parts.grid = grid.into();
         let shades = Shades::new(self.theme, self.board.store(), tiles);
         self.panel_head(buf, base, tiles);
+        self.attention(buf, base, tiles);
         self.column(column, buf, (base, &shades), tiles);
-        let per_page = parts.per_page();
-        let pages = Pager::pages(tiles.len(), per_page);
-        let page = self.board.page(pages);
-        let shown = &tiles[(page * per_page).min(tiles.len())..];
-        let shown = &shown[..per_page.min(shown.len())];
-        let cells = parts.cells(shown.len());
-        let note = match (tiles.is_empty(), cells.is_empty()) {
+        let view = parts.view(tiles.len(), self.board.top(), None);
+        let (before, rest) = tiles.split_at(view.first);
+        let (shown, after) = rest.split_at(view.cells.len());
+        let note = match (tiles.is_empty(), view.cells.is_empty()) {
             (true, _) => Some(NO_AGENTS),
             (false, true) => Some(TOO_SMALL),
             _ => None,
@@ -684,15 +743,16 @@ impl<'a> TaskBoard<'a> {
         if let Some(lines) = self.board.loadout_view() {
             self.loadout_view(grid, lines, buf, base);
         } else {
-            self.grid(&cells, shown, buf, (base, &shades), source);
+            self.grid(&view.cells, shown, buf, (base, &shades), source);
+            for (area, arrow, out) in [(view.above, '↑', before), (view.below, '↓', after)] {
+                let chips = out.iter().map(|t| t.chip);
+                self.out_of_view(area.into(), buf, base, (arrow, out.len()), chips);
+            }
         }
-        let labels = tiles::page_labels(tiles.len(), per_page);
-        let waits = tiles::waiting_pages(tiles, per_page);
-        let tabs: Vec<(String, bool)> = labels.into_iter().zip(waits).collect();
         let totals = Totals::of(tiles);
         let asks = |t: &&Tile| t.chip == Chip::Waiting && self.app.drawn_beside(t);
         let others = totals.waiting - tiles.iter().filter(asks).count();
-        self.header(header, buf, base, &tabs, (page, totals));
+        self.header(header, buf, base, totals);
         self.footer(footer, buf, base, (totals, others));
     }
 }
@@ -1196,37 +1256,32 @@ mod tests {
             .map(|n| mk(n, Chip::Idle, "idle · 1m ago"))
             .collect();
         let wide = rows_of(&paint((80, 24), &tiles));
-        assert!(wide[0].contains("1–3 · 4–6 · 7–9"), "{:?}", wide[0]);
+        assert!(wide[0].contains("9 agents"), "{:?}", wide[0]);
         let narrow = rows_of(&paint((30, 24), &tiles));
         assert!(narrow[0].starts_with("Supervise"), "{:?}", narrow[0]);
-        assert!(!narrow[0].contains("1–3"), "{:?}", narrow[0]);
         assert!(narrow[0].chars().count() <= 30);
     }
 
     #[test]
-    fn page_with_a_waiting_tile_has_the_attention_dot() {
-        // 80x24 holds three tiles a page; the waiting one is on page 2.
+    fn the_rows_out_of_view_say_who_needs_the_user() {
+        // 80x24 holds two tiles: the failed one is below.
         let mut tiles = four();
         tiles.swap(1, 3);
         let buf = paint((80, 24), &tiles);
-        let row = rows_of(&buf)[0].clone();
-        assert!(row.contains("1–3 · 4●"), "{row:?}");
-        let theme = LazaroboxTheme::default();
-        let start = row.chars().position(|c| c == '1').filter(|_| true).unwrap();
-        let tabs = row.find("1–3").unwrap();
-        let col = row[..tabs].chars().count();
-        let _ = start;
-        let cell = |off: usize| buf[(u16::try_from(col + off).unwrap(), 0)].clone();
-        assert_eq!(cell(0).fg, theme.primary_cyan);
-        assert!(cell(0).modifier.contains(Modifier::BOLD), "current page");
-        assert_eq!(
-            cell(6).fg,
-            theme.text_muted,
-            "the other page is dim: {row:?}"
+        let rows = rows_of(&buf);
+        let below = rows.iter().position(|r| r.contains('↓')).unwrap();
+        assert!(
+            rows[below].ends_with("↓ 2 more · 1 waiting · 1 failed"),
+            "{:?}",
+            rows[below]
         );
-        assert_eq!(cell(7).symbol(), "●");
-        assert_eq!(cell(7).fg, theme.warning_orange);
-        assert_eq!(row.matches('●').count(), 1);
+        let theme = LazaroboxTheme::default();
+        let arrow = at(&buf, u16::try_from(below).unwrap(), "↓");
+        assert_eq!(arrow.fg, theme.warning_orange);
+        assert!(!rows.iter().any(|r| r.contains('↑')), "{rows:#?}");
+        // Every one in view: no row for them.
+        let rows = rows_of(&paint((140, 30), &four()));
+        assert!(!rows.iter().any(|r| r.contains('↓')), "{rows:#?}");
     }
 
     #[test]
@@ -1517,7 +1572,7 @@ mod tests {
         assert_eq!(dim.fg, theme.text_muted);
     }
 
-    /// `n` idle tiles, the last one waiting: on the last page.
+    /// `n` idle tiles, the last one waiting: out of view.
     fn many(n: u32) -> Vec<Tile> {
         (1..=n)
             .map(|i| match i == n {
@@ -1539,21 +1594,7 @@ mod tests {
             let cell = &buf[(u16::try_from(row[..col].chars().count()).unwrap(), 0)];
             assert_eq!(cell.fg, theme.warning_orange, "{width}");
             assert!(cell.modifier.contains(Modifier::BOLD), "{width}");
-            if width > 40 {
-                assert!(row.contains('●'), "{width}: a bare dot at least: {row:?}");
-            }
         }
-    }
-
-    #[test]
-    fn header_shows_the_page_and_the_paging_keys_when_tabs_do_not_fit() {
-        let idle: Vec<Tile> = (1..=30)
-            .map(|n| mk(n, Chip::Idle, "idle · 1m ago"))
-            .collect();
-        let row = rows_of(&paint((80, 24), &idle))[0].clone();
-        assert!(row.contains("page 1/") && row.ends_with("· [ ]"), "{row:?}");
-        let row = rows_of(&paint((80, 24), &many(30)))[0].clone();
-        assert!(row.contains("1 waiting") && row.contains('●'), "{row:?}");
     }
 
     #[test]
@@ -1633,7 +1674,7 @@ mod tests {
             idle: 1,
             ended: 1,
         };
-        let full = footer_text(totals, 4, false, 220);
+        let full = footer_text(totals, 4, false, 260);
         assert!(
             full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · Enter open"),
             "{full:?}"

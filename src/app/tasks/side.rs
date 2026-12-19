@@ -9,6 +9,7 @@ use crate::core::prefix::{PrefixAction, Step};
 use crate::core::width::cut_graphemes;
 
 const ONLY_BOARD: &str = "tasks: only the board is beside this chat; Ctrl+Space h goes there";
+const ALONE: &str = "tasks: the chat is already alone; there is no room for both";
 const CLOSE_FIRST: &str = "tasks: close the board first (Ctrl+Space h, then Esc)";
 const BOARD_CLOSED: &str = "tasks: the board closed; Ctrl+Space B opens it again";
 const CHAT_CLOSED: &str = "tasks: the chat beside the board closed";
@@ -142,7 +143,7 @@ impl App {
             if let Some(key) = key.filter(|key| key.repo == board.repo()) {
                 board.select(key.id);
             }
-            (board.beside, board.tiles_focus, board.zoom) = (Some(pane), false, false);
+            (board.beside, board.tiles_focus) = (Some(pane), false);
         }
         self.count_list_rows();
         self.bring(pane);
@@ -171,6 +172,12 @@ impl App {
         self.offer_next()
     }
 
+    /// Whether `key`, right after the prefix, is the size of the board's chat.
+    pub(crate) fn sizes_chat(&self, key: &KeyEvent) -> bool {
+        let plain = key.modifiers.is_empty() && key.code == KeyCode::Char('z');
+        plain && self.input == InputMode::Prefix && self.chat_has_keys()
+    }
+
     /// A key after the prefix while the chat has the keys; `None` when it does
     /// the same as anywhere else. Nothing here acts on a pane the board hides.
     pub(crate) fn step_beside(&mut self, step: Step) -> Option<Vec<Effect>> {
@@ -183,8 +190,12 @@ impl App {
             }
             PrefixAction::Focus(_) => ONLY_BOARD,
             PrefixAction::ToggleZoom => {
-                let board = self.tasks.as_mut()?;
-                board.zoom = !board.zoom;
+                let before = self.board_split();
+                self.tasks.as_mut()?.zoom ^= true;
+                if self.board_split() == before {
+                    self.tasks.as_mut()?.zoom ^= true;
+                    self.notice = Some(ALONE.to_owned());
+                }
                 self.input = InputMode::Terminal;
                 return Some(Vec::new());
             }
@@ -400,6 +411,7 @@ impl App {
             effects.extend(self.relayout());
             self.dirty = true;
         }
+        self.settle_tiles();
         effects
     }
 

@@ -64,6 +64,10 @@ pub(super) fn screen(a: &App, size: (u16, u16)) -> Vec<String> {
         .collect()
 }
 
+fn text_of(rows: &[String]) -> String {
+    rows.join("\n")
+}
+
 fn sized(chats_n: usize, size: (u16, u16)) -> App {
     let mut a = chats(chats_n);
     a.update(AppEvent::Resize {
@@ -115,16 +119,16 @@ fn the_tail_shows_the_last_rows_of_the_chat_clean() {
 }
 
 #[test]
-fn the_footer_counts_the_chips_and_the_page() {
+fn the_footer_counts_the_chips_and_the_grid_the_rest() {
     let a = sized(4, (80, 25));
     let rows = screen(&a, (80, 25));
     let footer = rows.iter().find(|r| r.contains("agents")).unwrap();
     assert!(footer.contains("4 agents · 4 live"), "{footer:?}");
-    assert!(rows[1].contains("1–3 · 4"), "{:?}", rows[1]);
+    assert!(text_of(&rows).contains("↓ 2 more"), "{rows:#?}");
 }
 
 #[test]
-fn page_keys_turn_the_grid_and_stop_at_both_ends() {
+fn page_keys_move_the_grid_by_the_rows_in_view_and_stop_at_both_ends() {
     let mut a = sized(4, (80, 25));
     let first = screen(&a, (80, 25)).join("\n");
     a.update_settled(AppEvent::Key(KeyEvent::new(
@@ -134,15 +138,15 @@ fn page_keys_turn_the_grid_and_stop_at_both_ends() {
     assert!(a.notice().is_none(), "{:?}", a.notice());
     let second = screen(&a, (80, 25));
     assert!(
-        second.iter().filter(|r| r.contains("┌ #900 ")).count() == 1,
-        "page 2 shows tile 4 only: {second:?}"
+        second.iter().filter(|r| r.contains("┌ #900 ")).count() == 2,
+        "tiles 3 and 4: {second:?}"
     );
     assert_ne!(second.join("\n"), first);
     a.update_settled(AppEvent::Key(KeyEvent::new(
         KeyCode::PageDown,
         KeyModifiers::NONE,
     )));
-    assert_eq!(a.notice(), Some("tasks: this is the last page"));
+    assert_eq!(a.notice(), Some("tasks: no more agents below"));
 }
 
 #[test]
