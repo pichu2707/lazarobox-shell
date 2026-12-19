@@ -2,8 +2,8 @@
 //! so the agents of #1 of a repository are never those of #1 of another.
 
 use super::tasks::{
-    TREE, choose_chat, choose_row, cleanups, enter, first_output, found, own, probed, prompt,
-    saves, store, the_save,
+    TREE, choose_chat, choose_row, cleanups, close_board, enter, first_output, found, own, probed,
+    prompt, saves, store, the_save,
 };
 use super::*;
 use crate::core::{
@@ -153,7 +153,7 @@ fn a_tile_names_a_task_only_on_the_board_of_its_repository() {
     let (mut a, pane) = other_board(&["x"]);
     let seen = tile(&a, pane);
     assert_eq!((seen.task, seen.chip), (None, Chip::Running));
-    a.update_settled(esc());
+    close_board(&mut a);
     board_on(&mut a, LAUNCH, REPO, with_tree(&["a", "b"], TREE));
     assert_eq!(tile(&a, pane).task, Some(TaskId(1)));
 }
@@ -171,7 +171,7 @@ fn a_chat_tile_names_a_task_only_on_the_board_of_its_repository() {
     assert_eq!(tile(&a, chat).task, Some(TaskId(1)));
     let own_chip = chip(&a);
     assert!(own_chip.is_some());
-    a.update_settled(esc());
+    close_board(&mut a);
     board_on(&mut a, OTHER, OTHER, with_tree(&["x"], OTHER_TREE));
     assert_eq!(tile(&a, chat).task, None);
     assert_eq!(chip(&a), own_chip, "what it was launched with stays told");
@@ -212,7 +212,7 @@ fn a_save_in_one_repository_keeps_the_agents_of_another() {
     let seq = own(&a);
     saved(&mut a, seq, OTHER, sent);
     assert!(tile(&a, pane).term.is_some());
-    a.update_settled(esc());
+    close_board(&mut a);
     board_on(&mut a, LAUNCH, REPO, with_tree(&["a", "b"], TREE));
     assert_eq!(tile(&a, pane).task, Some(TaskId(1)));
     a.update_settled(enter());
@@ -234,7 +234,7 @@ fn silent_agent(titles: &[&str]) -> (App, PaneId) {
     let mut a = first_board();
     choose_row(&mut a, 1, 1_000);
     let pane = a.focused();
-    a.update_settled(esc());
+    close_board(&mut a);
     board_on(&mut a, OTHER, OTHER, with_tree(titles, OTHER_TREE));
     (a, pane)
 }

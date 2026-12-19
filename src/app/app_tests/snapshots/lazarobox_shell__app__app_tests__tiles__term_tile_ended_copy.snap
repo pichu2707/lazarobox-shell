@@ -1,6 +1,5 @@
 ---
 source: src/app/app_tests/tiles.rs
-assertion_line: 414
 expression: text
 ---
 Supervise · 0 tasks · 1 agents · 0 live
@@ -26,4 +25,4 @@ no tasks · n creates one  ┌ ✓ done · n/a  t1 p1 · claude ─────�
                           │                                                    │
                           │done · 0s                                           │
                           └────────────────────────────────────────────────────┘
-0 tasks · 1 agents · 0 live · a agent · Tab tiles · n new · r rename · Esc close
+0 tasks · 1 agents · 0 live · a agent · Tab tiles · n new · Esc Esc close
