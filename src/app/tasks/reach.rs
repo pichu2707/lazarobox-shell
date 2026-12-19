@@ -6,6 +6,7 @@ use super::{super::scroll::rect_has, *};
 /// A number typed on the board is over this long after its last digit.
 const NUMBER_WAIT: Duration = Duration::from_secs(1);
 
+const STAYS: &str = "tasks: the tile you write to stays in view";
 const NO_CHAT: &str = "tasks: no chat is open here; Enter opens one";
 
 impl Board {
@@ -29,44 +30,55 @@ impl App {
         parts.view(count, top, None)
     }
 
+    /// Whether the grid has room for a tile.
+    pub(super) fn has_room(&self) -> bool {
+        self.tiles_view(1).rows > 0
+    }
+
+    /// The picked tile, in view again for a text that goes to it.
+    pub(super) fn tile_to_write(&mut self) -> Option<Tile> {
+        let tile = self.picked_tile()?;
+        if !self.has_room() {
+            self.notice = Some(NO_ROOM.to_owned());
+            return None;
+        }
+        self.tasks.as_mut()?.away = false;
+        Some(tile)
+    }
+
     /// Moves the grid `by` rows, or by the rows in view: only the grid, so the
     /// next arrow brings the picked tile back.
     pub(super) fn scroll_tiles(&mut self, down: bool, by: Option<usize>) {
+        self.dirty = true;
+        if let Some(Mode::Input(..)) = self.tasks.as_ref().map(|b| &b.mode) {
+            self.notice = Some(STAYS.to_owned());
+            return;
+        }
         let view = self.tiles_view(self.board_tiles().len());
         let by = by.unwrap_or(view.rows);
-        let to = match down {
-            true => (view.top + by).min(view.last),
-            false => view.top.saturating_sub(by),
-        };
+        let to = [view.top.saturating_sub(by), (view.top + by).min(view.last)][usize::from(down)];
         if to == view.top {
             let side = ["above", "below"][usize::from(down)];
             self.notice = Some(format!("tasks: no more agents {side}"));
         } else if let Some(board) = self.tasks.as_mut() {
             (board.top, board.away) = (to, true);
         }
-        self.dirty = true;
     }
 
-    /// A wheel tick over the tiles moves them one row, whoever has the keys.
+    /// A wheel tick over the tiles moves them one row, whoever has the keys,
+    /// while the board shows them and a view of the app does not cover it.
     pub(crate) fn wheel_on_tiles(&mut self, mouse: &MouseEvent, down: bool) -> bool {
-        let (grid, config) = (self.tiles_area(), self.config.mouse);
-        let over = grid.is_some_and(|grid| rect_has(&grid, mouse.column, mouse.row));
-        if over && config {
-            self.scroll_tiles(down, Some(1));
-        }
-        over
-    }
-
-    /// Where the tiles are while the board shows them and a view of the app
-    /// does not cover it.
-    fn tiles_area(&self) -> Option<Rect> {
-        let board = self.tasks.as_ref()?;
         let sight = matches!(
             self.input,
             InputMode::Tasks | InputMode::Terminal | InputMode::ChatCopy(_)
         );
+        let shown = sight && self.board().is_some_and(|b| b.loadout_view().is_none());
         let grid = self.board_parts(self.board_area()).grid;
-        (sight && board.loadout_view().is_none()).then_some(grid)
+        let over = shown && self.config.mouse && rect_has(&grid, mouse.column, mouse.row);
+        if over {
+            self.scroll_tiles(down, Some(1));
+        }
+        over
     }
 
     /// The tile to keep in view: the picked one, the one of the chat with the
@@ -85,9 +97,9 @@ impl App {
     /// The end of every update: the tile to keep is in view, unless the user
     /// scrolled away and neither it nor the grid changed and no agent went.
     pub(super) fn settle_tiles(&mut self) {
-        if self.tasks.is_none() {
+        let Some((grid, was, count)) = self.board().map(|b| b.seen) else {
             return;
-        }
+        };
         let tiles = self.board_tiles();
         let parts = self.board_parts(self.board_area());
         let key = self.sought(&tiles);
@@ -95,7 +107,6 @@ impl App {
         let Some(board) = self.tasks.as_mut().filter(|_| parts.grid.height > 0) else {
             return;
         };
-        let (grid, was, count) = board.seen;
         board.away &= (grid, was) == (parts.grid, key) && tiles.len() >= count;
         board.seen = (parts.grid, key, tiles.len());
         let keep = at.filter(|_| !board.away);
@@ -119,6 +130,11 @@ impl App {
     /// else: a digit, or the `Enter` of a number that has no task.
     pub(super) fn takes_number(&mut self, key: &KeyEvent, held: bool) -> bool {
         self.expire_number();
+        // A question that opens by itself does not take the digits of a number.
+        let nav = |b: &Board| b.typing_number() || matches!(b.mode, Mode::Nav);
+        if !self.tasks.as_ref().is_some_and(nav) {
+            return false;
+        }
         match key.code {
             KeyCode::Char(c @ '0'..='9') if key.modifiers.is_empty() => {
                 if !held {
@@ -170,11 +186,10 @@ impl App {
 
     /// The number is over: `true`, with a notice, when no task has it.
     fn end_number(&mut self) -> bool {
-        let board = self.tasks.as_mut();
-        let Some((board, (text, _))) = board.and_then(|b| b.number.take().map(|n| (b, n))) else {
+        let Some((text, _)) = self.tasks.as_mut().and_then(|b| b.number.take()) else {
             return false;
         };
-        let none = board.numbered(&text).is_none();
+        let none = self.board().and_then(|b| b.numbered(&text)).is_none();
         if none {
             self.notice = Some(format!("tasks: no task #{text}"));
         }

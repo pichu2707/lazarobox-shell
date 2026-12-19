@@ -247,11 +247,8 @@ impl Areas {
             return View::default();
         }
         let last = count.div_ceil(cols).saturating_sub(rows);
-        let top = match keep.map(|at| at / cols) {
-            Some(row) => top.clamp((row + 1).saturating_sub(rows), row),
-            None => top,
-        }
-        .min(last);
+        let least = |row: usize| top.clamp((row + 1).saturating_sub(rows), row);
+        let top = keep.map_or(top, |at| least(at / cols)).min(last);
         // `n` of `parts` equal slices of `total`: where slice `i` starts.
         let at = |total: u16, parts: usize, i: usize| {
             u16::try_from(usize::from(total) * i / parts).unwrap_or(total)

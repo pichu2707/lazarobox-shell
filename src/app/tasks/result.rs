@@ -135,7 +135,7 @@ impl App {
             self.notice = Some(PICK_A_TILE.to_owned());
             return Vec::new();
         }
-        let Some(tile) = self.picked_tile() else {
+        let Some(tile) = self.tile_to_write() else {
             return Vec::new();
         };
         let Some(owner) = tile.task else {

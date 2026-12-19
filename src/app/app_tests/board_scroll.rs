@@ -9,6 +9,8 @@ use super::tiles::screen;
 use super::*;
 use crate::core::ai::chat::approval::ASK_ARM_DELAY;
 use crate::core::{ai::agents::AgentKey, tasks::TaskId};
+use crate::ui::theme::LazaroboxTheme;
+use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 
 const BIG: (u16, u16) = (194, 35);
 
@@ -486,4 +488,235 @@ fn fourteen_agents_at_every_size() {
         prefixed(&mut a, "z");
         shot(&a, "whole");
     }
+}
+
+// ---- writing to a tile that was out of view -----------------------------------
+
+/// The tiles in focus with the one of #11 picked and scrolled out of view.
+fn away_from_11(size: (u16, u16)) -> (App, Vec<PaneId>) {
+    let (mut a, panes) = fourteen(size);
+    let asks = chat_mut(&mut a, panes[10]).approvals_mut();
+    let id = asks.pending().unwrap().id();
+    asks.withdraw(id);
+    tap(&mut a, KeyCode::Tab);
+    type_in(&mut a, "11");
+    wait(1000);
+    for _ in 0..2 {
+        tap(&mut a, KeyCode::PageUp);
+    }
+    assert!(!in_view(&a, size).contains(&11));
+    (a, panes)
+}
+
+#[test]
+fn a_line_to_an_agent_opens_with_its_tile_in_view() {
+    let (mut a, _) = away_from_11(BIG);
+    tap_char(&mut a, 'i');
+    assert!(prompt(&a).unwrap().starts_with("to #11: "));
+    assert!(in_view(&a, BIG).contains(&11));
+}
+
+#[test]
+fn a_line_to_an_agent_keeps_its_tile_in_view() {
+    let (mut a, panes) = away_from_11(BIG);
+    tap_char(&mut a, 'i');
+    tap_char(&mut a, 'x');
+    for down in [false, false, false] {
+        wheel(&mut a, down, (150, 10));
+        assert!(in_view(&a, BIG).contains(&11));
+        assert_eq!(notice(&a), "tasks: the tile you write to stays in view");
+    }
+    for size in [(80, 24), (120, 40), BIG] {
+        a.update(AppEvent::Resize {
+            cols: size.0,
+            rows: size.1,
+        });
+        assert!(in_view(&a, size).contains(&11), "{size:?}");
+    }
+    // Agents that end above it, and one that starts.
+    for pane in &panes[..4] {
+        a.remove_pane(*pane);
+        a.update(AppEvent::AnimTick);
+        assert!(in_view(&a, BIG).contains(&11));
+    }
+    let late = a.task_links[&task_key(14)].clone();
+    a.task_links.insert(task_key(1), late);
+    a.update(AppEvent::AnimTick);
+    assert!(in_view(&a, BIG).contains(&11));
+    assert_eq!(prompt(&a).as_deref(), Some("to #11: x"));
+    // Its own agent ends: nothing is sent to another one.
+    a.remove_pane(panes[10]);
+    a.update(AppEvent::AnimTick);
+    assert_eq!(tap(&mut a, KeyCode::Enter), vec![]);
+    assert!(notice(&a).contains("ended") || notice(&a).contains("gone"));
+    assert!(panes[11..].iter().all(|p| composer(&a, *p).is_empty()));
+}
+
+#[test]
+fn no_line_opens_nor_is_sent_to_a_tile_there_is_no_room_for() {
+    let resize = |a: &mut App, (cols, rows)| {
+        a.update(AppEvent::Resize { cols, rows });
+    };
+    let (mut a, panes) = away_from_11(BIG);
+    resize(&mut a, (40, 12));
+    tap_char(&mut a, 'i');
+    let no_room = "tasks: there is no room to show that agent; make the terminal larger";
+    assert_eq!((prompt(&a), notice(&a).as_str()), (None, no_room));
+    tap_char(&mut a, 'h');
+    assert_eq!(notice(&a), no_room, "nor the line of `h`");
+    // It gets small with the line open: the text waits and is not sent.
+    resize(&mut a, BIG);
+    tap_char(&mut a, 'i');
+    type_in(&mut a, "hello");
+    resize(&mut a, (40, 12));
+    assert_eq!(tap(&mut a, KeyCode::Enter), vec![]);
+    assert_eq!(notice(&a), no_room);
+    assert!(prompt(&a).unwrap().ends_with("hello"));
+    assert!(composer(&a, panes[10]).is_empty());
+    resize(&mut a, BIG);
+    assert!(in_view(&a, BIG).contains(&11));
+    tap(&mut a, KeyCode::Enter);
+    assert_ne!(notice(&a), no_room, "the chat decides again");
+}
+
+// ---- edges --------------------------------------------------------------------
+
+#[test]
+fn a_key_after_a_number_without_a_task_still_does_its_work() {
+    let mut store = store(&["a", "b"]);
+    store.tasks[1].id = TaskId(123);
+    store.next_id = 124;
+    let mut a = board_on(ready(BIG.0, BIG.1), store);
+    type_in(&mut a, "12");
+    assert_eq!(prompt(&a).as_deref(), Some("go to #12"));
+    assert_eq!(selected(&a), Some(TaskId(1)));
+    tap_char(&mut a, 'j');
+    assert_eq!(selected(&a), Some(TaskId(123)), "the arrow moved");
+    assert_eq!(prompt(&a), None);
+    assert_eq!(notice(&a), "tasks: no task #12");
+}
+
+#[test]
+fn a_held_digit_is_one_digit() {
+    let (mut a, _) = fourteen(BIG);
+    tap_char(&mut a, '1');
+    for _ in 0..5 {
+        wait(30);
+        a.update(key('1'));
+    }
+    assert_eq!(prompt(&a).as_deref(), Some("go to #1"));
+    assert_eq!(selected(&a), Some(TaskId(1)));
+}
+
+#[test]
+fn the_wheel_does_nothing_with_the_mouse_off() {
+    let (mut a, _) = fourteen(BIG);
+    a.config.mouse = false;
+    wheel(&mut a, true, (150, 10));
+    assert_eq!(in_view(&a, BIG)[0], 1);
+    wheel(&mut a, false, (150, 10));
+    assert_eq!(notice(&a), "");
+}
+
+#[test]
+fn a_scrolled_grid_comes_back_for_an_agent_that_goes_or_an_arrow_at_the_end() {
+    let (mut a, panes) = fourteen(BIG);
+    tap(&mut a, KeyCode::PageDown);
+    assert!(!in_view(&a, BIG).contains(&1));
+    // Not the one that is drawn: the grid keeps its size.
+    let grid = a.board_split().unwrap().at.parts.grid;
+    a.remove_pane(panes[12]);
+    a.update(AppEvent::AnimTick);
+    assert_eq!(a.board_split().unwrap().at.parts.grid, grid);
+    assert!(in_view(&a, BIG).contains(&1), "an agent went");
+    let (mut a, _) = fourteen(BIG);
+    select(&mut a, 14);
+    for _ in 0..2 {
+        tap(&mut a, KeyCode::PageUp);
+    }
+    assert!(!in_view(&a, BIG).contains(&14));
+    tap_char(&mut a, 'j');
+    assert_eq!(selected(&a), Some(TaskId(14)));
+    assert!(in_view(&a, BIG).contains(&14), "nothing below to go to");
+    // The same with the tiles in focus.
+    pick_last(&mut a);
+    for _ in 0..2 {
+        tap(&mut a, KeyCode::PageUp);
+    }
+    assert!(!in_view(&a, BIG).contains(&14));
+    tap(&mut a, KeyCode::Down);
+    assert!(in_view(&a, BIG).contains(&14), "nor below the last tile");
+}
+
+#[test]
+fn a_number_or_tab_takes_a_scrolled_grid_back() {
+    let (mut a, _) = fourteen(BIG);
+    select(&mut a, 2);
+    tap(&mut a, KeyCode::PageDown);
+    assert!(!in_view(&a, BIG).contains(&2));
+    tap_char(&mut a, '2');
+    assert!(in_view(&a, BIG).contains(&2), "#2 was selected already");
+    wait(1000);
+    // The tile that Tab picks again is the one of the selected task.
+    select(&mut a, 1);
+    tap(&mut a, KeyCode::Tab);
+    tap(&mut a, KeyCode::Tab);
+    tap(&mut a, KeyCode::PageDown);
+    assert!(!in_view(&a, BIG).contains(&1));
+    tap(&mut a, KeyCode::Tab);
+    assert!(a.board().unwrap().tiles_focused());
+    let picked = a.board().unwrap().selected_tile();
+    assert_eq!(picked, Some(a.board_tiles()[0].key));
+    assert!(in_view(&a, BIG).contains(&1));
+}
+
+#[test]
+fn a_number_without_an_agent_gives_the_focus_to_the_list() {
+    let (mut a, panes) = fourteen(BIG);
+    a.remove_pane(panes[2]);
+    tap(&mut a, KeyCode::Tab);
+    tap_char(&mut a, '3');
+    assert_eq!(selected(&a), Some(TaskId(3)));
+    assert!(!a.board().unwrap().tiles_focused());
+    tap(&mut a, KeyCode::Enter);
+    assert!(prompt(&a).unwrap().contains("#3"), "{:?}", prompt(&a));
+    assert_eq!(a.input(), InputMode::Tasks, "no other agent opened");
+}
+
+#[test]
+fn a_digit_between_two_esc_keeps_the_board_open() {
+    let (mut a, _) = fourteen(BIG);
+    tap(&mut a, KeyCode::Esc);
+    assert_eq!(notice(&a), "Esc again closes the board");
+    tap_char(&mut a, '2');
+    tap(&mut a, KeyCode::Esc);
+    assert!(a.board().is_some(), "the digit was another thing");
+    assert_eq!(notice(&a), "Esc again closes the board");
+    tap(&mut a, KeyCode::Esc);
+    assert!(a.board().is_none());
+}
+
+#[test]
+fn the_row_of_who_needs_the_user_is_bold_and_its_separators_are_not() {
+    let (mut a, panes) = fourteen(BIG);
+    ask_drive(&mut a, panes[2]);
+    open(&mut a, 1);
+    prefixed(&mut a, "z");
+    let mut terminal = Terminal::new(TestBackend::new(BIG.0, BIG.1)).unwrap();
+    terminal
+        .draw(|f| crate::ui::render(f, &a, &LazaroboxTheme::default()))
+        .unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let row = (0..BIG.1)
+        .find(|y| {
+            let text: String = (0..BIG.0).map(|x| buf[(x, *y)].symbol()).collect();
+            text.contains("! #3 · ! #11")
+        })
+        .unwrap_or_else(|| panic!("{:#?}", screen(&a, BIG)));
+    let bold = |s: &str| {
+        let at = (0..BIG.0).find(|x| buf[(*x, row)].symbol() == s).unwrap();
+        buf[(at, row)].modifier.contains(Modifier::BOLD)
+    };
+    assert!(bold("!"));
+    assert!(!bold("·"));
 }

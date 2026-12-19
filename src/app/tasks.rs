@@ -75,6 +75,7 @@ const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
 const TILE_OPEN: &str = "tasks: that chat is open; Enter goes to it";
 const ENDED: &str = "tasks: that agent has ended";
+const NO_ROOM: &str = "tasks: there is no room to show that agent; make the terminal larger";
 /// `b` on the tile of a chat opened by hand.
 const NO_TASK: &str = "tasks: that chat has no task";
 const ELSEWHERE: &str = "tasks: that agent's task is in another repository";
@@ -200,7 +201,7 @@ pub struct Board {
     view: View,
     selected: usize,
     /// The first row of tiles in view.
-    pub(super) top: usize,
+    pub(crate) top: usize,
     /// Whether the user scrolled away from the tile that is picked.
     pub(super) away: bool,
     /// The grid, the tile to keep in view and how many there are, as they were
@@ -280,7 +281,7 @@ pub struct Board {
     /// The rows the list needs, counted at the end of each update.
     list_rows: usize,
     /// Whether the panel takes the whole body while it has the keys.
-    pub(super) zoom: bool,
+    pub(crate) zoom: bool,
     /// When `Enter` opened a chat or the picker: for a moment the next key
     /// may be one typed before they were there.
     opened: Option<Instant>,
@@ -449,16 +450,6 @@ impl Board {
     /// A frame is about to be drawn: no ask is on screen until it shows one.
     pub fn forget_ask(&self) {
         self.drawn.clear();
-    }
-
-    /// Whether the chat takes the whole body while it has the keys.
-    pub fn zoom(&self) -> bool {
-        self.zoom
-    }
-
-    /// The first row of tiles in view.
-    pub fn top(&self) -> usize {
-        self.top
     }
 
     /// The last `rows` rows of the chat of `pane` at `width`, from the board's
@@ -1417,18 +1408,13 @@ impl App {
     /// A key on the board. Nothing here reaches a pane; a key that does
     /// nothing says so, once for a held one.
     pub(super) fn on_board_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
-        let Some(board) = self.tasks.as_mut() else {
-            return Vec::new();
-        };
-        let armed = std::mem::take(&mut board.armed);
-        // A question that opens by itself does not take the digits of a number.
-        let typing = board.number.is_some() || matches!(board.mode, Mode::Nav);
-        if typing && self.takes_number(key, held) {
+        if self.takes_number(key, held) {
             return self.offer_next();
         }
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
+        let armed = std::mem::take(&mut board.armed);
         let mut effects = match std::mem::replace(&mut board.mode, Mode::Nav) {
             Mode::Nav => self.on_nav_key(key, held, armed),
             Mode::Field(edit, field, fresh) => self.on_field_key((edit, field, fresh), key, held),
@@ -1922,15 +1908,13 @@ impl App {
     }
 
     fn move_selection(&mut self, down: bool) {
-        if let Some(board) = self.tasks.as_mut() {
-            board.away = false;
-        }
         if self.tiles_focused() {
             return self.move_tile(down);
         }
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
+        board.away = false;
         if let Some(at) = board.selected() {
             let last = board.tasks().len() - 1;
             board.selected = if down {
@@ -1986,6 +1970,7 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
+        board.away = false;
         let at = board
             .tile
             .and_then(|k| tiles.iter().position(|t| t.key == k));
@@ -2066,7 +2051,7 @@ impl App {
             self.notice = Some(OPEN_FIRST.to_owned());
             return;
         }
-        let Some(tile) = self.picked_tile() else {
+        let Some(tile) = self.tile_to_write() else {
             return;
         };
         match (refuses_text(&tile), self.tasks.as_mut()) {
@@ -2118,6 +2103,7 @@ impl App {
         let sent = match self.panes.get(&pane) {
             _ if text.trim().is_empty() => Err(NOTHING),
             _ if text.trim_start().starts_with('/') => Err(NO_SLASH),
+            Some(_) if !self.has_room() => Err(NO_ROOM),
             Some(state) if state.chat_state().is_some() => {
                 self.send_to_chat(pane, &aim.title, text)
             }
