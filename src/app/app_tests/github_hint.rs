@@ -302,7 +302,8 @@ fn a_chat_launched_from_the_task_board_shows_no_hint() {
             gitignore: None,
         },
     ));
-    assert!(a.tasks.is_none(), "the board closed on the chat");
+    super::tasks::close_board(&mut a);
+    a.show_pane(pane);
     a.panes.get_mut(&pane).unwrap().size.cols = 100;
     let folder = chat(&a, pane).origin_cwd().expect("a folder").to_path_buf();
     a.update(AppEvent::OriginProbed {

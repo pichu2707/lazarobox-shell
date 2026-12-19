@@ -304,11 +304,14 @@ fn another_repository_gets_the_default() {
 }
 
 #[test]
-fn the_picked_tile_comes_back_with_the_tiles_focus() {
+fn a_board_left_from_its_tiles_opens_on_the_column_with_the_task() {
     let mut a = on_tile();
     let key = AgentKey::Chat(chat_id());
     assert_eq!(a.board().and_then(|b| b.selected_tile()), Some(key));
     // Esc to the column, down to task 2, Tab to the tiles again.
+    tap(&mut a, KeyCode::Esc);
+    tap_char(&mut a, 'j');
+    tap(&mut a, KeyCode::Tab);
     close_from_tiles(&mut a);
     a.open_board();
     let seq = own(&a);
@@ -317,15 +320,14 @@ fn the_picked_tile_comes_back_with_the_tiles_focus() {
         chat_id(),
         TasksReply::Loaded(store(&["a", "b", "c"])),
     ));
-    let board = a.board().expect("open");
-    assert!(board.tiles_focused());
-    assert_eq!(board.selected_tile(), Some(key));
+    assert!(!a.board().expect("open").tiles_focused());
+    assert_eq!(selected_of(&a), Some(TaskId(2)));
 }
 
-/// Leaves the board with the tiles still focused: Enter on the tile jumps.
+/// Leaves the board with the tiles still focused: `g` on the tile jumps.
 fn close_from_tiles(a: &mut App) {
-    tap(a, KeyCode::Enter);
-    assert!(a.board().is_none(), "Enter's jump closes the board");
+    tap_char(a, 'g');
+    assert!(a.board().is_none(), "the jump closes the board");
 }
 
 #[test]
@@ -392,8 +394,7 @@ fn a_board_that_could_not_read_keeps_the_earlier_position() {
 #[test]
 fn a_tile_focus_chosen_while_loading_is_not_overridden() {
     let mut a = on_tile();
-    tap(&mut a, KeyCode::Enter);
-    assert!(a.board().is_none());
+    close_from_tiles(&mut a);
     a.open_board();
     let seq = own(&a);
     tap(&mut a, KeyCode::Tab);

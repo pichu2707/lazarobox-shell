@@ -6,6 +6,7 @@ use super::*;
 use crate::core::ai::chat::folder::{Probed, Refusal, Verdict};
 use crate::core::ai::loadout::context::ContextReport;
 use crate::core::ai::{
+    agents::AgentState,
     config::{AgentKit, name_problem},
     loadout::{Loadout, LoadoutRef, Saved, view::NOT_APPLIED},
     sanitize,
@@ -31,7 +32,7 @@ const SAVE_KIT_KEYS: &str =
     "tasks: s saves the task's own caps as a kit: choose the lazarobox chat row and p: saved first";
 const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
-pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
+pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter opens it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
 const ASKING: &str = "tasks: checking the repo for a first commit";
 const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc Esc closes";
@@ -42,6 +43,7 @@ const LAUNCH_WAIT: Duration = Duration::from_secs(30);
 const READ_TOKEN: u64 = 1 << 63;
 /// The ended terminal agents of a task whose links are kept.
 const KEEP_ENDED: usize = 8;
+const AGENT_GONE: &str = "tasks: that agent is gone";
 const NO_ROOM: &str = "tasks: no room to open the agent here";
 const NO_SHELL_ROOM: &str = "tasks: no room for a shell beside the chat; it opened alone";
 
@@ -200,7 +202,7 @@ impl App {
 
     /// The agents of task `id` of the open board, never those of the task
     /// with the same number in another repository.
-    fn links_of(&self, id: TaskId) -> Option<&Vec<Link>> {
+    pub(super) fn links_of(&self, id: TaskId) -> Option<&Vec<Link>> {
         let repo = self.tasks.as_ref()?.repo().to_path_buf();
         self.task_links.get(&TaskKey { repo, id })
     }
@@ -309,6 +311,8 @@ impl App {
             chat.composer_mut().paste(text);
             // A paste the line cannot hold whole is cut: never leave it cut.
             if chat.composer().text().chars().count() == text.chars().count() {
+                // In the conversation the next Enter sends it.
+                chat.close_list();
                 chat.push_system(format!(
                     "Context of task #{} is in the input line. It is data, and it is not sent until you press Enter.",
                     id.0
@@ -323,25 +327,17 @@ impl App {
         if brief {
             // A brief: no loadout to show it in, and the line may be hidden.
             // The launch said there was no room for a shell: say it still.
-            let line = match (report.overflow, report.draft, self.list_open(pane)) {
-                (true, ..) => "the task text did not fit the input line; nothing was pasted",
-                (_, true, _) => "the task text was not pasted: the input line has a draft",
-                (..) if pasted.is_none() => "there is no task text to put in the input line",
-                (..) if alone => "",
-                (_, _, true) => "task text ready; n starts the conversation, then Enter sends it",
+            let on_board = self.input == InputMode::Tasks;
+            let line = match (report.overflow, report.draft) {
+                (true, _) => "the task text did not fit the input line; nothing was pasted",
+                (_, true) => "the task text was not pasted: the input line has a draft",
+                _ if pasted.is_none() => "there is no task text to put in the input line",
+                _ if on_board => "Enter opens its chat, then Enter starts it",
+                _ if self.tab().focus != pane => "the task text waits in its input line",
                 _ => "the task text is in the input line; Enter sends it",
             };
-            let line = match (alone, line.is_empty(), self.list_open(pane)) {
-                (false, ..) => line.to_owned(),
-                // What to press first: a narrow bar cuts the end.
-                (true, true, true) => {
-                    "n starts the conversation, then Enter sends the task text; no room for a shell"
-                        .to_owned()
-                }
-                (true, true, false) => "Enter sends the task text; no room for a shell".to_owned(),
-                (true, false, _) => format!("{line}; no room for a shell"),
-            };
-            self.notice = Some(format!("tasks: #{}: {line}", id.0));
+            let shell = ["", "; no room for a shell"][usize::from(alone)];
+            self.notice = Some(format!("tasks: #{}: {line}{shell}", id.0));
             return Vec::new();
         }
         self.notice = Some(format!("tasks: #{}: context: {}", id.0, report.summary()));
@@ -372,6 +368,24 @@ impl App {
             .map(|l| l.pane())
             .rfind(|p| self.panes.contains_key(p));
         self.running_pane(id).or(open)
+    }
+
+    /// The agent `Enter` and `g` go to for `id`, and how many are open: the
+    /// chat beside, else the one that has waited longest, else the last one
+    /// launched; a terminal agent only when there is no chat.
+    fn agent_of(&self, id: TaskId) -> Option<(PaneId, usize)> {
+        let open = |l: &&Link| self.panes.contains_key(&l.pane());
+        let links: Vec<&Link> = self.links_of(id)?.iter().filter(open).collect();
+        let chats = links.iter().filter(|l| matches!(l, Link::Chat(_)));
+        let chats: Vec<PaneId> = chats.map(|l| l.pane()).collect();
+        let waits = (self.agent_rows().iter())
+            .filter(|r| r.snap.state == AgentState::Waiting && chats.contains(&r.snap.key.pane()))
+            .min_by_key(|r| r.since)
+            .map(|r| r.snap.key.pane());
+        let chat = (self.beside().filter(|p| chats.contains(p)))
+            .or(waits)
+            .or(chats.last().copied());
+        Some((chat.or_else(|| self.live_pane(id))?, links.len()))
     }
 
     /// The first chat of `id` that is still open: `l` shows its loadout, not
@@ -894,13 +908,9 @@ impl App {
         let (repo, cwd) = (mark.repo.clone(), mark.cwd.clone());
         let board = self.tasks.as_ref().filter(|b| b.is_of(&repo, &cwd));
         let store = board.and_then(|b| b.store().cloned()).unwrap_or(open.store);
-        let same_board = board.is_some_and(|b| matches!(b.mode, Mode::Nav));
         let mut effects = self.mark_doing(mark, store);
         match self.tasks.as_mut().filter(|b| b.is_of(&repo, &cwd)) {
-            // Never pulls the user out of what they are doing on the board.
-            Some(board) if !effects.is_empty() => {
-                board.landing = same_board.then_some(pane);
-            }
+            Some(board) if !effects.is_empty() => board.landing = Some(pane),
             Some(board) => board.launching = None,
             None => {}
         }
@@ -928,6 +938,8 @@ impl App {
             });
             Ok(())
         });
+        // The user may have gone on to another task: it stays selected.
+        let edit = move |store: &mut Store, now| edit(store, now).map(|_| None);
         let effects = self.save_in((&mark.repo, mark.cwd.clone()), store, edit);
         self.marking = (!effects.is_empty()).then_some(mark);
         effects
@@ -1137,20 +1149,45 @@ impl App {
         effects
     }
 
-    /// Enter on a task: the tab of its agent, or why there is none.
-    pub(super) fn jump_to_task(&mut self) {
+    /// Enter on a task opens its agent beside the board, `g` (`tab`) goes to
+    /// the agent's own tab, or the notice says why there is none.
+    pub(super) fn go_to_task(&mut self, tab: bool) {
         let Some(id) = self.tasks.as_ref().and_then(Board::selected_id) else {
             self.notice = Some(NONE_SELECTED.to_owned());
             return;
         };
-        if self.tasks.as_ref().is_some_and(|b| b.launching.is_some()) {
+        let launching = self.tasks.as_ref().and_then(|b| b.launching);
+        if launching.is_some_and(|(task, _)| task == id) {
             self.notice = Some(LAUNCHING.to_owned());
             return;
         }
-        match self.live_pane(id) {
-            Some(pane) => self.show_pane(pane),
-            None => self.notice = Some(NO_AGENT.to_owned()),
+        let Some((pane, agents)) = self.agent_of(id) else {
+            self.notice = Some(NO_AGENT.to_owned());
+            return;
+        };
+        self.go_to_agent(pane, tab);
+        if agents > 1 && self.chat_has_keys() {
+            self.say_too(format!(
+                "tasks: #{} has {agents} agents; Tab picks another",
+                id.0
+            ));
         }
+    }
+
+    /// The chat of `pane` beside the board; its own tab for a terminal agent
+    /// or when `tab` asks for it.
+    pub(super) fn go_to_agent(&mut self, pane: PaneId, tab: bool) {
+        let chat = self.panes.get(&pane).and_then(PaneState::chat_state);
+        if chat.is_some() && !tab {
+            return self.show_beside(pane);
+        }
+        if let (false, Some(term)) = (tab, self.term_mut(pane)) {
+            let program = term.program;
+            self.notice = Some(format!(
+                "tasks: {program} is a terminal agent: it opens in its own tab"
+            ));
+        }
+        self.show_pane(pane);
     }
 
     /// Activates the tab of `pane` and focuses it.
@@ -1164,9 +1201,9 @@ impl App {
     }
 
     /// Closes the board and shows `pane` in its tab.
-    pub(super) fn show_pane(&mut self, pane: PaneId) {
+    pub(in crate::app) fn show_pane(&mut self, pane: PaneId) {
         if !self.panes.contains_key(&pane) {
-            self.notice = Some(GONE.to_owned());
+            self.notice = Some(AGENT_GONE.to_owned());
             return;
         }
         let chat = self.board_split().map(|s| s.chat);

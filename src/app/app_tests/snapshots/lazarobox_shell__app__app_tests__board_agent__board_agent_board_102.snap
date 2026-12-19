@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_agent.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b
+Supervise · 3 tasks · 2 agents · 2 live · 1 waiting │#1 Blog models · repo · ! waiting 5s
+#1 doing ⎇ Blog models  ┌ · idle · …  t3 p4 ───────┐│
+▸ t2 p2 chat waiting 5s │                          ││
+#2 doing ⎇ Page templat…│                          ││
+  t3 p4 chat idle · 2s …│                          ││
+#3 todo Feed            │                          ││
+  no live agent         │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││
+                        │                          ││Allow writes, commands and git in /repo? (y/n)
+                        │                          ││/repo
+                        │                          ││the model may write files, run commands and use g
+                        │                          ││it in this folder until you quit
+                        │idle · 2s ago             ││you still review each change and command as in yo
+                        └──────────────────────────┘│ur home
+3 tasks · 1 waiting · Enter open · Esc Esc close    │y allow | n or Esc decline
+ ◐ TASKS  /launch-task-1-a                                                      ollama › llama3:8b

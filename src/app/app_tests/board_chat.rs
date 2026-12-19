@@ -31,7 +31,7 @@ const WAY_BACK: &str = "Ctrl+Space h board";
 const QUIET: &str = "This chat cannot read or change the tasks yet";
 
 /// The board of `store` open over the first pane.
-fn board_on(mut a: App, store: Store) -> App {
+pub(super) fn board_on(mut a: App, store: Store) -> App {
     press(&mut a, "B");
     let seq = own(&a);
     a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)));
@@ -44,7 +44,7 @@ fn tasks() -> Store {
     store
 }
 
-fn ready(cols: u16, rows: u16) -> App {
+pub(super) fn ready(cols: u16, rows: u16) -> App {
     let mut a = launched(cols, rows).with_ai(ollama());
     a.update(AppEvent::EnginesDetected(detection()));
     a
@@ -55,7 +55,7 @@ fn board(cols: u16, rows: u16) -> App {
 }
 
 /// `o` as a new press, with the probe of the chat's folder answered.
-fn go(a: &mut App) -> Vec<Effect> {
+pub(super) fn go(a: &mut App) -> Vec<Effect> {
     let_go();
     a.update_settled(key('o'))
 }
@@ -71,7 +71,7 @@ fn beside(cols: u16, rows: u16) -> (App, PaneId) {
 }
 
 /// `Ctrl+Space` and then `keys`, each as a new press.
-fn prefixed(a: &mut App, keys: &str) -> Vec<Effect> {
+pub(super) fn prefixed(a: &mut App, keys: &str) -> Vec<Effect> {
     let_go();
     a.update(ctrl_space());
     let mut all = Vec::new();
@@ -82,28 +82,28 @@ fn prefixed(a: &mut App, keys: &str) -> Vec<Effect> {
     all
 }
 
-fn typed(a: &mut App, text: &str) -> Vec<Effect> {
+pub(super) fn typed(a: &mut App, text: &str) -> Vec<Effect> {
     text.chars().flat_map(|c| tap_char(a, c)).collect()
 }
 
-fn composer(a: &App, pane: PaneId) -> String {
+pub(super) fn composer(a: &App, pane: PaneId) -> String {
     super::run_pane::chat(a, pane).composer().text()
 }
 
-fn chat_mut(a: &mut App, pane: PaneId) -> &mut ChatState {
+pub(super) fn chat_mut(a: &mut App, pane: PaneId) -> &mut ChatState {
     (a.panes.get_mut(&pane))
         .and_then(PaneState::chat_mut)
         .expect("a chat")
 }
 
-fn resizes(effects: &[Effect]) -> usize {
+pub(super) fn resizes(effects: &[Effect]) -> usize {
     effects
         .iter()
         .filter(|e| matches!(e, Effect::ResizePty(..)))
         .count()
 }
 
-fn ask_drive(a: &mut App, pane: PaneId) {
+pub(super) fn ask_drive(a: &mut App, pane: PaneId) {
     let ask = ApprovalAsk::DriveGrant {
         folder: REPO.into(),
     };
@@ -112,7 +112,7 @@ fn ask_drive(a: &mut App, pane: PaneId) {
         .unwrap();
 }
 
-fn asks(a: &App, pane: PaneId) -> bool {
+pub(super) fn asks(a: &App, pane: PaneId) -> bool {
     super::run_pane::chat(a, pane)
         .approvals()
         .pending()
@@ -269,15 +269,15 @@ fn a_chat_that_moved_to_another_folder_is_not_the_board_chat_any_more() {
         }]
     ));
     probe(&mut a, asked);
-    // It keeps the keys, as the ordinary chat it is now.
-    assert!(a.board().is_none());
+    // It stays beside with the keys, as the ordinary chat it is now.
     assert_eq!((a.focused(), a.input()), (chat, InputMode::Terminal));
-    assert!(notice(&a).contains("the board closed"), "{}", notice(&a));
+    assert_side(&a, chat);
     typed(&mut a, "z");
     assert_eq!(composer(&a, chat), "z");
-    let mut a = board_on(a, tasks());
+    prefixed(&mut a, "h");
     go(&mut a);
     assert_ne!(a.focused(), chat);
+    assert_eq!(a.input(), InputMode::Terminal);
 }
 
 // ---- who has the keys --------------------------------------------------------
@@ -363,7 +363,11 @@ fn a_held_y_that_closed_the_chat_answers_nothing_on_the_board() {
     assert!(a.pane_view(chat).is_none());
     assert_eq!(a.input(), InputMode::Tasks);
     assert!(at(&mut a, now + 400, key('y')).is_empty());
-    assert!(notice(&a).contains("board chat closed"), "{}", notice(&a));
+    assert!(
+        notice(&a).contains("the chat beside the board closed"),
+        "{}",
+        notice(&a)
+    );
 }
 
 // ---- the prefix table --------------------------------------------------------
@@ -402,7 +406,7 @@ fn zoom_gives_the_chat_the_whole_body_less_the_footer() {
     let [(id, rect)] = a.tiling().panes[..] else {
         panic!()
     };
-    assert_eq!((id, rect.width, rect.height), (chat, 140, body.height - 1));
+    assert_eq!((id, rect.width, rect.height), (chat, 140, body.height - 2));
     prefixed(&mut a, "wz");
     assert!(a.tiling().panes[0].1.width < 140);
     prefixed(&mut a, "wz");
@@ -482,7 +486,7 @@ fn a_jump_to_an_agent_names_the_tab_of_the_chat_too() {
     go(&mut a);
     prefixed(&mut a, "h");
     tap(&mut a, KeyCode::Tab);
-    tap(&mut a, KeyCode::Enter);
+    tap_char(&mut a, 'g');
     assert_eq!(a.focused(), other);
     assert!(a.board().is_none());
     assert_eq!(notice(&a), "tasks: the board chat stays open in tab 2");
@@ -553,7 +557,11 @@ fn closing_the_chat_leaves_the_board_with_the_keys() {
     assert!(a.pane_view(chat).is_none());
     assert_eq!(a.input(), InputMode::Tasks);
     assert!(a.tiling().panes.is_empty());
-    assert!(notice(&a).contains("board chat closed"), "{}", notice(&a));
+    assert!(
+        notice(&a).contains("the chat beside the board closed"),
+        "{}",
+        notice(&a)
+    );
     assert!(a.board_chats.is_empty(), "a closed chat is forgotten");
     go(&mut a);
     assert_ne!(a.focused(), chat);
@@ -855,11 +863,8 @@ fn y_and_n_on_the_board_never_answer_the_chat() {
         }
         tap(&mut a, KeyCode::Esc);
     }
-    assert!(
-        screen(&a, (140, 30))
-            .join("\n")
-            .contains("the chat asks: o")
-    );
+    let screen = screen(&a, (140, 30)).join("\n");
+    assert!(screen.contains("board chat · repo · ! waiting"), "{screen}");
 }
 
 #[test]
@@ -921,7 +926,7 @@ fn the_chat_says_it_cannot_change_the_tasks() {
 }
 
 /// The screen and where the real cursor is, when there is one.
-fn drawn(a: &App, (cols, rows): (u16, u16)) -> (Vec<String>, Option<(u16, u16)>) {
+pub(super) fn drawn(a: &App, (cols, rows): (u16, u16)) -> (Vec<String>, Option<(u16, u16)>) {
     use ratatui::{Terminal, backend::TestBackend};
     let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
     let theme = crate::ui::theme::LazaroboxTheme::default();
@@ -950,7 +955,7 @@ fn both_sides_and_the_narrow_screens() {
         prefixed(&mut a, "h");
         let lines = screen(&a, (cols, rows));
         let footer = &lines[usize::from(body.y + body.height) - 1];
-        assert!(footer.starts_with("o chat · 3 tasks"), "{cols}: {footer}");
+        assert!(footer.starts_with("3 tasks"), "{cols}: {footer}");
         assert!(cols == 40 || footer.contains("Esc Esc close"), "{footer}");
         ask_drive(&mut a, chat);
         let (lines, cursor) = drawn(&a, (cols, rows));

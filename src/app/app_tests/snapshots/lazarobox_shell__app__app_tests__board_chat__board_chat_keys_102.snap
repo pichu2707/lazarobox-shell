@@ -3,7 +3,7 @@ source: src/app/app_tests/board_chat.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 repo
-Supervise · 3 tasks · 0 agents · 0 live             │
+Supervise · 3 tasks · 1 agents · 1 live             │board chat · repo · idle · 1s ago
 #1 todo ⎇ a              no other agent open        │
   no live agent                                     │
 #2 todo b                                           │

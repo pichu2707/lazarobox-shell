@@ -36,7 +36,7 @@ mod side;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, i type, y/n answer, Enter jumps, Up/Down select, Esc Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, i type, y/n answer, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -69,22 +69,23 @@ const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key clo
 
 const NO_CHAT_FOR_VIEW: &str = "tasks: no chat to show; Tab picks a chat tile";
 const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
+const OPEN_FIRST: &str = "tasks: Enter opens the agent; answer and type there";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
 const ENDED: &str = "tasks: that agent has ended";
 /// `b` on the tile of a chat opened by hand.
 const NO_TASK: &str = "tasks: that chat has no task";
 const ELSEWHERE: &str = "tasks: that agent's task is in another repository";
-const WORKER: &str = "tasks: a worker takes no text; Enter jumps to its chat";
+const WORKER: &str = "tasks: a worker takes no text; Enter opens its chat";
 const INPUT_KEYS: &str = "tasks: Enter sends, Esc cancels";
 const INPUT_FULL: &str = "tasks: a line holds at most 512 characters";
 const NOTHING: &str = "tasks: nothing to send";
 const NO_SLASH: &str = "tasks: a line starting with / is not sent from here";
 const DRAFT: &str = "tasks: that chat has a draft in its composer; clear it first";
-const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter goes there";
+const NOT_SHOWN: &str = "tasks: that chat is not showing its conversation; Enter opens it";
 const QUEUE_FULL: &str = "tasks: that chat's queue is full; wait for the answer or press Esc there";
 const NOT_SENT: &str = "tasks: not sent; the chat could not take it now";
-const CHAT_BUSY: &str = "tasks: that chat is waiting for an answer or a folder; Enter goes there";
+const CHAT_BUSY: &str = "tasks: that chat is waiting for an answer or a folder; Enter opens it";
 const TERM_NO_ASK: &str =
     "tasks: terminal agents have no approvals here; type into the input line with i";
 
@@ -266,6 +267,10 @@ pub struct Board {
     restore: Option<Memory>,
     /// The pane the board was opened over.
     over: Option<PaneId>,
+    /// The chat in the panel beside the board: an agent's or the board's own.
+    beside: Option<PaneId>,
+    /// Whether the panel takes the whole body while it has the keys.
+    pub(super) zoom: bool,
 }
 
 /// Where a closed board was left: kept in memory only, for the next one.
@@ -273,8 +278,6 @@ pub struct Board {
 pub(super) struct Memory {
     repo: PathBuf,
     task: Option<TaskId>,
-    /// The picked tile, when the tiles had the focus.
-    tile: Option<AgentKey>,
 }
 
 impl Board {
@@ -317,6 +320,8 @@ impl Board {
             armed: false,
             restore: None,
             over: None,
+            beside: None,
+            zoom: false,
         }
     }
 
@@ -327,7 +332,6 @@ impl Board {
         Some(Memory {
             repo: self.repo.clone()?,
             task: self.selected_id(),
-            tile: self.tiles_focus.then_some(self.tile).flatten(),
         })
     }
 
@@ -706,11 +710,23 @@ impl App {
         self.tasks.as_ref()
     }
 
-    /// The tiles of the grid, waiting first: one per chat agent of any tab,
+    /// The tiles of the grid: every agent but the chat drawn beside the board.
+    pub fn board_tiles(&self) -> Vec<Tile> {
+        let mut tiles = self.board_agents();
+        tiles.retain(|t| !self.drawn_beside(t));
+        tiles
+    }
+
+    /// Whether `tile` is of the chat drawn beside the board.
+    pub fn drawn_beside(&self, tile: &Tile) -> bool {
+        (self.drawn_chat()).is_some_and(|(chat, _)| tile.key == AgentKey::Chat(chat))
+    }
+
+    /// The agents of the board, waiting first: one per chat agent of any tab,
     /// launched for a task or opened by hand, and one per terminal agent of a
     /// task. A chat with no task has a tile with no task, and so has an agent
     /// of another repository: the board cannot show its task.
-    pub fn board_tiles(&self) -> Vec<Tile> {
+    pub fn board_agents(&self) -> Vec<Tile> {
         let now = self.now();
         let mut mcp = loadout::McpCache::default();
         let repo = self.tasks.as_ref().map(Board::repo);
@@ -741,9 +757,6 @@ impl App {
             })
         });
         tiles.extend(terms);
-        // The chat drawn beside the board would be on screen twice.
-        let drawn = self.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
-        tiles.retain(|t| Some(t.key) != drawn);
         tiles::order(&mut tiles);
         tiles
     }
@@ -838,10 +851,9 @@ impl App {
         self.tasks = None;
     }
 
-    /// Puts a reopened board back on its task and tile, once its tasks are
-    /// there and only if the user has not moved yet.
+    /// Puts a reopened board back on its task, once its tasks are there and
+    /// only if the user has not moved yet.
     fn restore_board(&mut self) {
-        let (tiles, per_page) = (self.board_tiles(), self.per_page());
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
@@ -853,15 +865,6 @@ impl App {
         }
         if let Some(id) = was.task {
             board.select(id);
-        }
-        let at = was.tile.and_then(|k| tiles.iter().position(|t| t.key == k));
-        // A tile the user picked while the tasks loaded stays theirs.
-        if let (Some(key), Some(at), false) =
-            (was.tile, at, board.tiles_focus || board.tile.is_some())
-        {
-            board.tile = Some(key);
-            board.tiles_focus = true;
-            board.pager.show(at.checked_div(per_page).unwrap_or(0));
         }
     }
 
@@ -1049,7 +1052,8 @@ impl App {
             }
             TasksReply::Saved { store, gitignore } => {
                 let before = self.tasks.as_ref().and_then(|b| b.store().cloned());
-                self.reload(store, focus);
+                let kept = self.tasks.as_ref().and_then(Board::selected_id);
+                self.reload(store, focus.or(kept));
                 let freed =
                     (before.as_ref()).map_or_else(Vec::new, |b| graph::freed_by_done(b, store));
                 let finished = before.map_or_else(Vec::new, |b| result::newly_done(&b, store));
@@ -1156,10 +1160,8 @@ impl App {
         if line.is_some() {
             self.notice = line;
         }
-        match landed {
-            Some(pane) if self.chat_has_keys() => self.say_landed(pane),
-            Some(pane) => self.show_pane(pane),
-            None => {}
+        if let Some(pane) = landed {
+            self.show_landed(pane);
         }
         effects
     }
@@ -1347,7 +1349,7 @@ impl App {
                         task.extra.insert(key, Value::from(blocker.0));
                     }
                     task.updated = now;
-                    Ok(Some(task_id))
+                    Ok(None)
                 });
                 let lost = format!(
                     "tasks: worktree {path} (branch {branch}) was created but not recorded; press s on the task to record it"
@@ -1437,8 +1439,8 @@ impl App {
             {
                 return self.begin(c);
             }
-            KeyCode::Enter if plain && !held && self.tiles_focused() => self.jump_to_tile(),
-            KeyCode::Enter if plain && !held => self.jump_to_task(),
+            KeyCode::Enter if plain && !held => self.go_to_picked(false),
+            KeyCode::Char('g') if plain && !held => self.go_to_picked(true),
             KeyCode::Enter if plain => {}
             _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
             _ => {}
@@ -1931,10 +1933,12 @@ impl App {
         self.tasks.as_ref().is_some_and(|b| b.tiles_focus)
     }
 
-    /// Enter on a picked tile: the tab of its agent, and the board closes.
-    fn jump_to_tile(&mut self) {
-        if let Some(tile) = self.picked_tile() {
-            self.show_pane(tile.key.pane());
+    /// Enter and `g` (`tab`): the agent of the picked tile or of the task.
+    fn go_to_picked(&mut self, tab: bool) {
+        if !self.tiles_focused() {
+            self.go_to_task(tab);
+        } else if let Some(tile) = self.picked_tile() {
+            self.go_to_agent(tile.key.pane(), tab);
         }
     }
 
@@ -2027,7 +2031,7 @@ impl App {
     /// `i`: opens the line of the picked tile.
     fn begin_input(&mut self) {
         if !self.tiles_focused() {
-            self.notice = Some(PICK_A_TILE.to_owned());
+            self.notice = Some(OPEN_FIRST.to_owned());
             return;
         }
         let Some(tile) = self.picked_tile() else {
@@ -2162,7 +2166,7 @@ impl App {
     fn answer_from_tile(&mut self, approve: bool) -> Vec<Effect> {
         let Some(tile) = self.picked_tile() else {
             if !self.tiles_focused() {
-                self.notice = Some(PICK_A_TILE.to_owned());
+                self.notice = Some(OPEN_FIRST.to_owned());
             }
             return Vec::new();
         };

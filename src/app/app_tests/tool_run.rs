@@ -1035,6 +1035,7 @@ fn a_shell_hidden_by_the_board_is_never_typed_in_without_asking() {
     press(&mut a, "B");
     let seq = own(&a);
     a.update(answer(seq, id2(), TasksReply::Loaded(store(&["a"]))));
+    a.update(key('o'));
     assert!(a.board_split().is_some());
     assert_eq!(checked(&mut a, 1), vec![]);
     assert!(pending(&a).is_some());

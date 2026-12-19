@@ -1994,9 +1994,10 @@ impl App {
         self.tab().tiling(self.screen.body)
     }
 
-    /// Whether the focused pane is zoomed over the others.
+    /// Whether the focused pane is zoomed over the others; with the board
+    /// open, whether its panel is.
     pub fn zoomed(&self) -> bool {
-        self.tab().zoom
+        (self.tasks.as_ref()).map_or(self.tab().zoom, |b| b.zoom && self.chat_has_keys())
     }
 
     /// COPY viewport position `(rows above the live bottom, history rows)`;
@@ -10133,6 +10134,7 @@ mod app_tests {
     mod update;
 
     mod agent_kept;
+    mod board_agent;
     mod board_chat;
     mod board_close;
     /// The GitHub star prompt (goal #744).

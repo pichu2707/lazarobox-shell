@@ -396,6 +396,7 @@ impl App {
                 // A run being settled in this pane is no longer the only thing
                 // in it.
                 self.note_typed(target);
+                self.say_needs_you(id, target);
                 not_run.map_or(Decision::Sent, Decision::SentNotRun)
             }
             Err(refused) => {

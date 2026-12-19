@@ -7,6 +7,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 use unicode_segmentation::GraphemeCursor;
 
+use super::context;
 use crate::core::{
     ai::{
         chat::{
@@ -133,11 +134,17 @@ fn walk<'a>(
 }
 
 /// The first line of what the user first said to the chat: the title of its
-/// tile. Reads at most 200 characters of it, none of them a control.
+/// tile; the title of the task when it is a task block. Reads at most 200
+/// characters of it, none of them a control.
 pub fn first_user_title(entries: &[Entry]) -> Option<String> {
     entries.iter().find_map(|entry| match entry {
         Entry::Message(msg) if msg.role == Role::User => {
-            let head: String = msg.text.trim_start().chars().take(200).collect();
+            let mut text = msg.text.trim_start();
+            if text.starts_with(context::OPEN) {
+                let mut head = text.lines().take(3);
+                text = head.find_map(|line| line.strip_prefix("title: "))?;
+            }
+            let head: String = text.chars().take(200).collect();
             let line = plain(head.lines().next().unwrap_or_default());
             (!line.trim().is_empty()).then(|| line.trim().to_owned())
         }
@@ -260,6 +267,23 @@ mod tests {
         entries.push(say(Role::User, "  fix the\u{1b}[2J loop\nsecond line"));
         entries.push(say(Role::User, "later"));
         assert_eq!(first_user_title(&entries).as_deref(), Some("fix the loop"));
+    }
+
+    #[test]
+    fn first_user_title_of_a_task_block_is_the_title_of_the_task() {
+        let say = |text: &str| {
+            Entry::Message(Msg {
+                role: Role::User,
+                text: text.into(),
+                status: crate::core::ai::chat::MsgStatus::Complete,
+            })
+        };
+        let block = "<task-context id=\"1\">\ntitle: Blog models\nnotes";
+        let title = first_user_title(&[say(block)]);
+        assert_eq!(title.as_deref(), Some("Blog models"));
+        // A line of the user that only looks like one stays as typed.
+        let title = first_user_title(&[say("title: mine")]);
+        assert_eq!(title.as_deref(), Some("title: mine"));
     }
 
     #[test]

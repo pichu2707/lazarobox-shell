@@ -216,6 +216,8 @@ fn landed() -> (App, PaneId, PaneId, crate::core::tasks::store::Store) {
         shell,
         crate::core::pty::PtyEvent::Output(osc),
     ));
+    super::tasks::close_board(&mut a);
+    a.show_pane(chat);
     (a, chat, shell, st)
 }
 
@@ -334,13 +336,13 @@ fn the_task_text_notice_keeps_saying_there_is_no_shell() {
     // What to press comes first: a narrow bar cuts the end.
     assert_eq!(
         line,
-        "tasks: #1: n starts the conversation, then Enter sends the task text; no room for a shell"
+        "tasks: #1: Enter opens its chat, then Enter starts it; no room for a shell"
     );
     a.update(AppEvent::Resize { cols: 80, rows: 24 });
     let rows = super::tiles::screen(&a, (80, 24));
     let bar = rows.last().cloned().unwrap_or_default();
     assert!(
-        bar.contains("n starts the conversation, then Enter sends"),
+        bar.contains("Enter opens its chat, then Enter starts it"),
         "{bar}"
     );
 }

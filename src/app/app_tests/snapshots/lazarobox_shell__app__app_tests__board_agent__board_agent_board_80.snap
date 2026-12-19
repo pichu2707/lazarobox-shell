@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_agent.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b
+Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
+#1 doing ⎇ Blog models    ┏ ! waiting · no loadout  t2 p2 ━━━━━━━━━━━━━━━━━━━━━┓
+  t2 p2 chat waiting 5s   ┃                                                    ┃
+#2 doing ⎇ Page templates ┃                                                    ┃
+  t3 p3 chat idle · 2s ago┃                                                    ┃
+#3 todo Feed              ┃                                                    ┃
+  no live agent           ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃waiting 5s · answer in the chat                     ┃
+                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                          ┌ · idle · no loadout  t3 p3 ────────────────────────┐
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │idle · 2s ago                                       │
+                          └────────────────────────────────────────────────────┘
+3 tasks · 1 waiting · Enter open · a agent · o chat · n new · Esc Esc close
+ ◐ TASKS  /launch-task-1-a                                ollama › llama3:8b

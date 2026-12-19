@@ -1587,18 +1587,9 @@ fn later_agent_splits_into_task_tab() {
     let first = a.focused();
     let effects = probed(&mut a, first, Verdict::Concrete);
     land(&mut a, &effects);
-    assert_eq!(
-        a.input(),
-        InputMode::Terminal,
-        "the board closed on the tab"
-    );
+    assert_eq!(a.input(), InputMode::Tasks, "the board stays");
     let tab = a.active_tab();
-    let seq = load_seq(&press(&mut a, "B"));
-    a.update(answer(
-        seq,
-        PaneId::FIRST,
-        TasksReply::Loaded(launched_store()),
-    ));
+    reopen(&mut a);
     choose_chat_at(&mut a, 9_000);
     at(&mut a, 12_000, key('y'));
     assert_eq!(a.tab_count(), 2, "no second tab");
@@ -1622,15 +1613,9 @@ fn jump_activates_task_tab() {
     let pane = a.focused();
     let effects = probed(&mut a, pane, Verdict::Concrete);
     land(&mut a, &effects);
-    a.activate(0);
+    reopen(&mut a);
     assert_eq!(a.active_tab(), 0);
-    let seq = load_seq(&press(&mut a, "B"));
-    a.update(answer(
-        seq,
-        PaneId::FIRST,
-        TasksReply::Loaded(launched_store()),
-    ));
-    at(&mut a, 9_000, enter());
+    at(&mut a, 9_000, key('g'));
     assert_eq!(
         (a.active_tab(), a.focused(), a.input()),
         (1, pane, InputMode::Terminal)
@@ -1948,12 +1933,7 @@ fn a_conflict_on_the_marking_save_says_the_task_is_unmarked() {
     );
     // The board shows the file again; another launch is allowed once the
     // task's live chat is confirmed shared.
-    let seq = load_seq(&press(&mut a, "B"));
-    a.update(answer(
-        seq,
-        PaneId::FIRST,
-        TasksReply::Loaded(launched_store()),
-    ));
+    reopen(&mut a);
     let asked = choose_chat_at(&mut a, 20_000);
     assert!(probe_effects(&asked).is_empty(), "{asked:?}");
     let effects = at(&mut a, 23_000, key('y'));
@@ -2161,6 +2141,9 @@ pub(super) fn first_output(a: &mut App, pane: PaneId) -> Vec<Effect> {
 
 /// The board opened again after a launch, with `claude` and `codex` found.
 pub(super) fn reopen(a: &mut App) {
+    if a.board().is_some() {
+        close_board(a);
+    }
     let seq = load_seq(&press(a, "B"));
     a.update(answer(
         seq,
@@ -2603,7 +2586,7 @@ fn stop_says_why_when_there_is_nothing_to_stop() {
     a.update_settled(key('x'));
     assert_eq!(prompt(&a), None);
     assert!(
-        a.notice().is_some_and(|n| n.contains("Enter jumps")),
+        a.notice().is_some_and(|n| n.contains("Enter opens it")),
         "{:?}",
         a.notice()
     );

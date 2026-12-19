@@ -1981,7 +1981,8 @@ fn board_tiles_resolve_the_servers_once_per_folder() {
         gitignore: None,
     };
     a.update(reply(PaneId::FIRST, saved));
-    // The landing closed the board: it opens again over the same file.
+    super::tasks::close_board(&mut a);
+    // The board opens again over the same file.
     let seq = token_of(&super::press(&mut a, "B"));
     a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(sent)));
     let mut a = found(a, &["claude"]);
