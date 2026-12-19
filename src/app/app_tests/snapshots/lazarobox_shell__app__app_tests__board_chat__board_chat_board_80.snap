@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_chat.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 repo
+Supervise · 3 tasks · 1 agents · 1 live · 1 waiting
+#1 todo ⎇ a               ┏ ! waiting  t2 p2 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+  no live agent           ┃                                                    ┃
+#2 todo b                 ┃                                                    ┃
+  no live agent           ┃                                                    ┃
+#3 todo c                 ┃                                                    ┃
+  no live agent           ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃waiting 2s · answer in the chat                     ┃
+                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+o chat · 3 tasks · 1 waiting · a agent · Tab tiles · n new · Esc Esc close
+ ◐ TASKS  /repo                                           ollama › llama3:8b

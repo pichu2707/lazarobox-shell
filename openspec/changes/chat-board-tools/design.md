@@ -2,7 +2,7 @@
 
 Scope: slice 0 of proposal.md only. The board tools (slices 1 to 4) are not designed here.
 
-Base: `main` at 85b6dd92 plus the behaviour of `fix/board-accidental-close`, which lands first: `Esc` or `Ctrl+C` goes back one level (tiles, then column); in the column the first press shows `Esc again closes the board` and the second closes; a held key never arms or closes; a reopened board goes back to its task and tile. That branch was read uncommitted, so its names (`step_out`, `Memory`, `armed`) can still change. Code citations are `path:line` at 85b6dd92.
+Base: `main` with the two-step close (`step_out`, `arm`, `disarm_close`, `sync_armed`, `restore_board`, `Memory`, `board.armed`, `CLOSE_HINT`) and the group colours (`Shades`, `Groups`) merged: tile borders and the `#id` in the column are coloured by group, the state is in the chip, and a waiting tile has a thick border. The close key reads `Esc Esc close` in the footer of the column, and `Esc back` in the footer of the tiles. The section "What exists today" describes the code before this change; its `path:line` citations are from 85b6dd92 and have moved, so find them by name.
 
 Terms: "board chat" is the chat `o` opens. "Beside" means the board is open and that chat belongs to it, even when only one of them is drawn.
 
@@ -30,10 +30,10 @@ Supervise · 4 tasks · 2 agents · 1 waiting          │ › split this site i
   waiting on #2, #3                                 │ the tasks yet; Ctrl+Space h goes
                                                     │ to the board
 1 waiting · Ctrl+Space h board · keys go to the chat│ > █
- TERMINAL  ~/my-site                                              ollama › qwen3
+ CHAT  ~/my-site                                                  ollama › qwen3
 ```
 
-With the board in focus the status line says `TASKS`, the composer has no cursor and the footer reads `4 tasks · 2 agents · ... · o chat · a agent · ... · Esc close`.
+With the board in focus the status line says `TASKS`, the composer has no cursor and the footer reads `o chat · 4 tasks · 2 agents · ... · a agent · ... · Esc Esc close`. The drawings above and below leave the colours out.
 
 Narrow (below 102), one at a time:
 
@@ -43,8 +43,8 @@ Supervise · 4 tasks · 1 waiting           › split this site into tasks
 #2 doing ⎇ Blog models                    Here is a plan you can put ...
   t3 p5 chat waiting 12s
 #3 todo Page templates                    > █
-4 tasks · 2 agents · o chat · Esc close   1 waiting · Ctrl+Space h board
- TASKS  ~/my-site                          TERMINAL  ~/my-site
+o chat · 4 tasks · Esc Esc close          1 waiting · Ctrl+Space h board
+ TASKS  ~/my-site                          CHAT  ~/my-site
 ```
 
 The last body row stays the board's footer in both modes, so the way back and the number of waiting agents are always on screen.
@@ -65,11 +65,13 @@ Rejected: `C` (a slip of Shift from `c`, which offers to remove a worktree), `c`
 - Chat to board: `Ctrl+Space h` (focus left, the key that already moves between panes) or `Ctrl+Space B` and `/tasks` (the board's own entries). With the board open these give it the keys; they never reload it.
 - `Esc`, `Ctrl+C`, `Tab`, `y` and `n` keep their meaning in whichever has the keys. In the chat they never reach the board, so they cannot arm or close it. `o` itself disarms a pending close, as any key does.
 
-Who has the keys needs no new state: `InputMode::Tasks` is the board, and anything else while the board is open is the chat. The user sees it in four places: the real cursor (only in a focused composer), the status block (`TASKS` or `TERMINAL`), the footer, which names the way out of the side that has the keys, and the selected row, which is reversed only while the board has them. Colour is never the only sign; the separator takes the mode's accent as today.
+Who has the keys needs no new state: `InputMode::Tasks` is the board, and anything else while the board is open is the chat. The user sees it in four places: the real cursor (only in a focused composer), the status block (`TASKS`, or `CHAT`: the label of `TERMINAL` over a chat), the footer, which names the way out of the side that has the keys, and the selected row, which is reversed only while the board has them. Colour is never the only sign; the separator takes the mode's accent as today.
 
-The key that moved the focus is not typed on the other side: `hold_exit` already covers a modal view that gives way to TERMINAL (src/app.rs, end of `on_key`), and the board already ignores a held key.
+The key that moved the focus is not typed on the other side: `hold_exit` already covers a modal view that gives way to TERMINAL (src/app.rs, end of `on_key`), and the same mark drops the rest of the hold of a key that gave the board the keys (the board's own hold window is 100 ms, shorter than the first delay of a repeat).
 
 Rejected: `Tab` (completes and moves in the chat, picks tiles on the board), `Esc` from the chat (it stops a running answer, and one press too many would then reach the board: the bug being fixed), and a click to focus (clicks do not move the focus anywhere today).
+
+A key typed in the chat before its folder is checked is refused with a notice (`tasks: the chat is still opening; type again in a moment`): a chat takes no text until then.
 
 ### D3. One board chat per repository, opened by `o` only
 
@@ -96,7 +98,7 @@ Rejected:
 
 ### D5. One function for the geometry
 
-`tiles::beside(body, chat_has_keys, zoomed) -> Beside { board, chat, separator, footer }`, pure, next to `tiles::areas`:
+`tiles::beside(body, chat_has_keys, zoomed) -> Beside { board, chat, separator }`, pure (a board one row high is its footer: `areas` already says so), next to `tiles::areas`:
 
 | Case | Board | Chat |
 |---|---|---|
@@ -112,7 +114,7 @@ While the board is open, `App::tiling()` returns only the drawn chat and the sep
 
 `relayout()` takes the chat's rectangle from D5; every other pane keeps the size its tab gives it. So opening, moving the focus, zooming, resizing the terminal across 102 columns and closing only rewrap the chat. One exception, the same as for every new tab today: with a single tab open, the second one makes the tab bar appear and every pane loses one row.
 
-One check at the end of `App::update`, `settle_board_chat`, keeps this true after any event: it drops a chat that closed, closes a board whose chat lost the focus (D7) and lays out again only when the geometry changed.
+One check at the end of `App::update`, `settle_board_chat`, keeps this true after any event: it drops a chat that closed, closes a board whose chat lost the focus to a key of the user (D7) or moved to another folder, gives the chat the focus back after any other event that took it (D8), and lays out again only when the geometry changed.
 
 ### D7. Prefix keys while the chat has the keys
 
@@ -134,7 +136,8 @@ While the user types in the board chat:
 
 - A launch whose worktree or file arrives late opens in its own tab, and the chat's tab is made active again before the update ends. Otherwise the next key would be typed into the agent.
 - A saved launch does not jump; the notice says `tasks: #3's agent is open in tab 4`.
-- The offer to clean up a finished task waits until the board has the keys, so no question is shown that `y` would not answer.
+- The mode the chat is in (copy, menu, agents panel) is not touched by the tab that opens behind it.
+- The offer to clean up a finished task waits until the board has the keys, so no question is shown that `y` would not answer. The footer says `a question waits · Ctrl+Space h board` meanwhile, for a worktree question too; when it does not fit beside the waiting count, the count goes.
 
 Nothing else in a launch, a link or a worktree changes.
 
@@ -148,7 +151,7 @@ Nothing else in a launch, a link or a worktree changes.
 ### D10. What is said until the tools land
 
 - The board names the key `o chat`, never "manage".
-- The chat shows a quiet line over its composer while it is idle: `This chat cannot read or change the tasks yet; Ctrl+Space h goes to the board`. It is computed (`chat_guidance`, src/app/chat.rs:545), not a transcript line, so it stays on screen and slice 1 removes it by deleting one function. A missing engine or a pending question comes first.
+- The chat shows a quiet line over its composer while it is idle: `This chat cannot read or change the tasks yet; Ctrl+Space h goes to the board`, which ends in `Ctrl+Space B opens the board` while it is not beside the board. It is computed (`chat_guidance`, src/app/chat.rs:545), not a transcript line, so it stays on screen and slice 1 removes it by deleting one function. A missing engine or a pending question comes first.
 - Both READMEs say the same.
 
 The model is not told: a sentence in the system text needs a per-chat field in every request, for a fact slice 1 removes. The model may still claim it changed a task; the visible line is the answer to that.
@@ -199,7 +202,6 @@ Two pull requests: picker names (45), which depends on nothing, and the chat bes
 | Risk | Mitigation |
 |---|---|
 | A key typed for the chat reaches an agent or a hidden shell | `settle_board_chat` on every update, D8, and a test that drives each prefix action and each late answer with the chat in focus and asserts no `WritePty` |
-| The fix branch changes names or texts before it lands | The second pull request starts from merged `main`; its first task checks this design against it |
 | The board closes when the user changes tab from the chat | It is deliberate navigation, the notice names the key, and the board returns to its task |
 | 102 columns is wide for a laptop | Narrow mode is complete, not a fallback. The number is one constant to tune after use |
 | Spec drift found: task-board "Agent tiles" says unlinked chats have no tile, the code gives them one (`board_tiles`, src/app/tasks.rs:674) | The delta corrects that text |

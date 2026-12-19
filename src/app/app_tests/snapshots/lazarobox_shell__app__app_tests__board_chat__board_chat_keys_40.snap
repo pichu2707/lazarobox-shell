@@ -1,0 +1,16 @@
+---
+source: src/app/app_tests/board_chat.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 repo
+
+
+
+
+
+This chat cannot read or change the
+tasks yet; Ctrl+Space h goes to the
+board
+hi
+Ctrl+Space h board · keys go to the chat
+ ◐ CHAT  /repo    ollama › llama3:8b

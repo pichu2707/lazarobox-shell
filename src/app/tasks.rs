@@ -32,10 +32,11 @@ mod deps;
 mod launch;
 mod merge;
 mod result;
+mod side;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, i type, y/n answer, Enter jumps, Up/Down select, Esc Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, i type, y/n answer, Enter jumps, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -263,6 +264,8 @@ pub struct Board {
     armed: bool,
     /// Where the last board of this folder was left, until its tasks load.
     restore: Option<Memory>,
+    /// The pane the board was opened over.
+    over: Option<PaneId>,
 }
 
 /// Where a closed board was left: kept in memory only, for the next one.
@@ -313,6 +316,7 @@ impl Board {
             writing: Vec::new(),
             armed: false,
             restore: None,
+            over: None,
         }
     }
 
@@ -465,6 +469,13 @@ impl Board {
     /// the one being typed.
     pub fn prompt(&self, width: usize) -> Option<(String, Option<usize>)> {
         self.prompt_with(width, &|_| false)
+    }
+
+    /// Whether the board has a question that its chat keeps from showing.
+    pub fn question_waits(&self) -> bool {
+        let due = |t: &&Task| t.state == TaskState::Done && t.worktree.is_some();
+        let mut due = self.tasks().into_iter().filter(due);
+        !matches!(self.mode, Mode::Nav) || due.any(|t| self.offers.contains(&t.id))
     }
 
     /// [`Self::prompt`], with `running` telling whether a task has an agent
@@ -730,13 +741,20 @@ impl App {
             })
         });
         tiles.extend(terms);
+        // The chat drawn beside the board would be on screen twice.
+        let drawn = self.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
+        tiles.retain(|t| Some(t.key) != drawn);
         tiles::order(&mut tiles);
         tiles
     }
 
     /// Opens the board over the tab and asks the `.lzr` thread for the tasks.
-    /// The focus and every pane stay as they are.
+    /// The focus and every pane stay as they are. A board that is open beside
+    /// its chat only gets the keys back.
     pub(super) fn open_board(&mut self) -> Vec<Effect> {
+        if self.chat_has_keys() {
+            return self.board_takes_keys();
+        }
         let Some(cwd) = self.inherited_cwd() else {
             self.notice = Some(NO_REPO.to_owned());
             return Vec::new();
@@ -745,6 +763,7 @@ impl App {
         let cwd = cwd.to_string_lossy().into_owned();
         let mut board = Board::loading(self.board_seq, cwd.clone());
         board.restore = self.board_memory.clone();
+        board.over = Some(self.tab().focus);
         self.tasks = Some(board);
         self.input = InputMode::Tasks;
         self.dirty = true;
@@ -813,8 +832,10 @@ impl App {
         // A board closed before its tasks came leaves what the last one kept.
         let left = self.tasks.as_ref().and_then(Board::memory);
         self.board_memory = left.or_else(|| self.board_memory.take());
+        if self.input == InputMode::Tasks {
+            self.input = InputMode::Terminal;
+        }
         self.tasks = None;
-        self.input = InputMode::Terminal;
     }
 
     /// Puts a reopened board back on its task and tile, once its tasks are
@@ -880,7 +901,7 @@ impl App {
             return self.toggle_tiles();
         }
         match armed {
-            true => self.close_board(),
+            true => self.leave_board(),
             false => self.arm(true),
         }
     }
@@ -1135,8 +1156,10 @@ impl App {
         if line.is_some() {
             self.notice = line;
         }
-        if let Some(pane) = landed {
-            self.show_pane(pane);
+        match landed {
+            Some(pane) if self.chat_has_keys() => self.say_landed(pane),
+            Some(pane) => self.show_pane(pane),
+            None => {}
         }
         effects
     }
@@ -1394,6 +1417,7 @@ impl App {
             KeyCode::Tab if plain && !held => self.toggle_tiles(),
             KeyCode::Char('l') if plain && !held => self.open_loadout_view(),
             KeyCode::Char('i') if plain && !held => self.begin_input(),
+            KeyCode::Char('o') if plain && !held => return self.open_beside(),
             // `n` creates a task while the column has the focus.
             KeyCode::Char('y' | 'n')
                 if key.modifiers.is_empty() && held && self.tiles_focused() => {}
@@ -1869,7 +1893,7 @@ impl App {
     }
 
     fn turn_page(&mut self, forward: bool) {
-        let per_page = tiles::areas(self.screen().body).per_page();
+        let per_page = self.per_page();
         let tiles = self.board_tiles().len();
         let Some(board) = self.tasks.as_mut() else {
             return;
@@ -1915,7 +1939,7 @@ impl App {
     }
 
     fn per_page(&self) -> usize {
-        tiles::areas(self.screen().body).per_page()
+        tiles::areas(self.board_area()).per_page()
     }
 
     /// Up and Down with the tiles in focus: the next or previous tile, with

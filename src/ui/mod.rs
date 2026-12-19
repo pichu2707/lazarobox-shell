@@ -55,17 +55,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
     let tiling = app.tiling();
     let focused = app.focused();
     let mut focused_rect = Rect::default();
-    // The board covers the panes; they keep running under it.
-    let board = app.board();
-    if let Some(board) = board {
-        let body = within(frame, screen.body);
-        frame.render_widget(TaskBoard::new(app, board, theme), body);
+    // The board covers the panes but its own chat; they keep running under it.
+    if let Some(board) = app.board() {
+        let area = within(frame, app.board_area());
+        frame.render_widget(TaskBoard::new(app, board, theme), area);
     }
-    let (shown, separators): (&[_], &[_]) = match board {
-        Some(_) => (&[], &[]),
-        None => (&tiling.panes, &tiling.separators),
-    };
-    for &(id, rect) in shown {
+    for &(id, rect) in &tiling.panes {
         let area = within(frame, rect);
         // The separators accent the focused pane, whatever its kind.
         if id == focused {
@@ -95,12 +90,13 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
                     .copy(marks);
                 // The composer owns the real cursor of a focused chat, and the
                 // COPY cursor on the transcript replaces it in chat COPY. MENU
-                // hides it like it hides a shell's.
+                // hides it like it hides a shell's, and so does the board while
+                // it has the keys.
                 let chat_copy = matches!(app.input(), InputMode::ChatCopy(_));
-                let cursor =
-                    (id == focused && app.menu().is_none() && (!chat_copy || marks.is_some()))
-                        .then(|| chat_view.cursor(area))
-                        .flatten();
+                let typed = app.menu().is_none() && app.input() != InputMode::Tasks;
+                let cursor = (id == focused && typed && (!chat_copy || marks.is_some()))
+                    .then(|| chat_view.cursor(area))
+                    .flatten();
                 let review = chat_view.review_shown();
                 frame.render_widget(chat_view, area);
                 // The review hides the transcript the badge speaks of.
@@ -145,7 +141,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &LazaroboxTheme) {
     }
     frame.render_widget(
         SeparatorView::new(
-            separators,
+            &tiling.separators,
             focused_rect,
             theme.input_accent(app.input()),
             theme.text_muted,

@@ -1025,6 +1025,21 @@ fn a_hidden_or_zoomed_tab_between_the_check_and_the_write_prompts() {
     assert!(pending(&a).is_some(), "hidden");
 }
 
+#[test]
+fn a_shell_hidden_by_the_board_is_never_typed_in_without_asking() {
+    use super::tasks::{answer, own, store};
+    use crate::core::ai::memory::local::port::TasksReply;
+    let (mut a, turn) = run_live();
+    a.board_chats.insert(REPO.into(), id2());
+    announce(&mut a, turn, 1, run("pwd"));
+    press(&mut a, "B");
+    let seq = own(&a);
+    a.update(answer(seq, id2(), TasksReply::Loaded(store(&["a"]))));
+    assert!(a.board_split().is_some());
+    assert_eq!(checked(&mut a, 1), vec![]);
+    assert!(pending(&a).is_some());
+}
+
 // A completion menu (zsh menu-select, the fish pager) turns the Enter after a
 // Tab or an arrow into "accept": the line is still there.
 #[test]

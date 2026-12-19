@@ -1,0 +1,16 @@
+---
+source: src/app/app_tests/board_chat.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 repo
+Supervise · 3 tasks · 1 waiting
+#1 todo ⎇ a
+  no live agent
+#2 todo b
+  no live agent
+#3 todo c
+  no live agent
+
+
+o chat · 3 tasks · 1 waiting
+ ◐ TASKS  /repo   ollama › llama3:8b

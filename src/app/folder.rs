@@ -108,6 +108,8 @@ impl App {
         let lowered = self.end_write_for_folder(id);
         self.end_auto_apply(id, super::write::WHY_FOLDER);
         self.forget_github_repo(id);
+        // A chat that works elsewhere is not the board's any more.
+        (self.board_chats).retain(|repo, chat| *chat != id || *repo == new);
         let history = self.history && !restore;
         let before = self.chat_rule(id);
         let was_local = before.required();
@@ -487,6 +489,7 @@ impl App {
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
         self.repo_policies.remove(&id);
         self.run_rules.remove(&id);
+        self.board_chats.retain(|_, chat| *chat != id);
         // A staged folder is always probed again right before it is used, so
         // those no chat is in are not kept.
         let in_use: Vec<&Path> = self

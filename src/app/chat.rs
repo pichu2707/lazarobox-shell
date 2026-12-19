@@ -312,6 +312,7 @@ impl App {
             return self.on_picker_key(id, &key, repeat);
         }
         if self.folder_pending(id) {
+            self.say_opening(id);
             return Vec::new();
         }
         // A worker's transcript is the whole conversation view: it takes the
@@ -479,6 +480,7 @@ impl App {
         }
         // A chat that waits for its folder takes no text either.
         if self.folder_pending(id) {
+            self.say_opening(id);
             return;
         }
         if self.tag_editor_open(id) {
@@ -566,6 +568,7 @@ impl App {
             .or_else(|| guidance(&self.turn_availability(id).adopted()))
             .or_else(|| self.trust_prompt(id))
             .or_else(|| self.delegate_line(id))
+            .or_else(|| self.board_chat_line(id))
             .or_else(|| self.github_hint(id))
             .or_else(|| self.toggle_hint(id))
     }

@@ -16,7 +16,7 @@ use crate::core::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
         sanitize,
     },
-    layout::{PaneId, Rect},
+    layout::{Axis, PaneId, Rect, Separator},
 };
 
 /// The narrowest task column; below twice this the column takes the width.
@@ -25,6 +25,8 @@ const COLUMN_MAX: u16 = 40;
 /// The smallest tile: fewer columns or rows are used before a smaller one.
 const TILE_W: u16 = 28;
 const TILE_H: u16 = 6;
+/// The narrowest chat beside the board: less cuts a command question.
+const CHAT_MIN: u16 = 49;
 
 /// Where the parts of the board go inside the tab body.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +58,47 @@ pub fn areas(body: Rect) -> Areas {
         column: part(0, column, header, height),
         grid: part(column, body.width - column, header, height),
         footer: part(0, body.width, header + height, footer),
+    }
+}
+
+/// Where the board and the chat beside it go inside the tab body.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Beside {
+    /// Down to its footer row while the chat takes the body.
+    pub board: Rect,
+    /// `None` while there is only room for the board.
+    pub chat: Option<Rect>,
+    pub separator: Option<Separator>,
+}
+
+/// Splits `body`: both side by side when a board with one tile fits beside
+/// the chat, else only the one with the keys. The chat can also take the body
+/// of a wide terminal (`zoomed`); the footer row always stays.
+pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool) -> Beside {
+    let fits = body.width > COLUMN_MIN + TILE_W + CHAT_MIN;
+    if !fits || chat_has_keys && zoomed {
+        let footer = areas(body).footer;
+        let height = body.height - footer.height;
+        return Beside {
+            board: if chat_has_keys { footer } else { body },
+            chat: chat_has_keys.then_some(Rect { height, ..body }),
+            separator: None,
+        };
+    }
+    let width = (body.width * 2 / 5).max(CHAT_MIN);
+    let left = body.width - width - 1;
+    let x = body.x + left;
+    let line = Separator {
+        axis: Axis::X,
+        x,
+        y: body.y,
+        len: body.height,
+    };
+    let part = |(x, width)| Rect { x, width, ..body };
+    Beside {
+        board: part((body.x, left)),
+        chat: Some(part((x + 1, width))),
+        separator: Some(line),
     }
 }
 
@@ -438,6 +481,57 @@ mod tests {
         assert_eq!((a.column.y, a.grid.y), (1, 1));
         assert_eq!(a.footer.y, 23);
         assert_eq!(a.per_page(), 3);
+    }
+
+    #[test]
+    fn beside_splits_from_102_columns() {
+        let at = |w, chat, zoom| {
+            let b = beside(body(w, 20), chat, zoom);
+            (b.board.width, b.chat.map(|c| (c.x, c.width, c.height)))
+        };
+        for keys in [false, true] {
+            assert_eq!(at(102, keys, false), (52, Some((53, 49, 20))));
+            assert_eq!(at(140, keys, false), (83, Some((84, 56, 20))));
+            assert_eq!(at(200, keys, false), (119, Some((120, 80, 20))));
+        }
+        let line = beside(body(102, 20), true, false).separator.unwrap();
+        assert_eq!((line.x, line.y, line.len), (52, 0, 20));
+        // Narrow: one side at a time, the footer row stays.
+        assert_eq!(at(101, false, false), (101, None));
+        for (w, zoom) in [(101, false), (140, true)] {
+            assert_eq!(at(w, true, zoom), (w, Some((0, w, 19))));
+            let b = beside(body(w, 20), true, zoom);
+            assert_eq!((b.board.y, b.board.height, b.separator), (19, 1, None));
+        }
+        assert_eq!(at(140, false, true).1, Some((84, 56, 20)), "board's keys");
+    }
+
+    #[test]
+    fn beside_never_overlaps_nor_leaves_the_body() {
+        for w in 1..=160 {
+            for h in [1, 2, 3, 24] {
+                for (chat, zoom) in [(false, false), (true, false), (true, true)] {
+                    let area = Rect {
+                        x: 3,
+                        y: 1,
+                        width: w,
+                        height: h,
+                    };
+                    let b = beside(area, chat, zoom);
+                    let cells = |r: Rect| u32::from(r.width) * u32::from(r.height);
+                    let line = b.separator.map_or(0, |s| u32::from(s.len));
+                    let all = cells(b.board) + b.chat.map_or(0, cells) + line;
+                    assert_eq!(all, cells(area), "{w}x{h}");
+                    for r in [Some(b.board), b.chat].into_iter().flatten() {
+                        assert!(r.x >= 3 && r.x + r.width <= 3 + w, "{w}x{h}");
+                        assert!(r.y >= 1 && r.y + r.height <= 1 + h, "{w}x{h}");
+                    }
+                    if let (Some(c), true) = (b.chat, b.separator.is_some()) {
+                        assert_eq!(c.x, b.board.x + b.board.width + 1);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
