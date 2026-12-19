@@ -720,3 +720,21 @@ fn the_row_of_who_needs_the_user_is_bold_and_its_separators_are_not() {
     assert!(bold("!"));
     assert!(!bold("·"));
 }
+
+#[test]
+fn tab_picks_the_tile_of_the_selected_task_and_not_the_last_one() {
+    let (mut a, panes) = fourteen(BIG);
+    for (number, at) in [("12", 11), ("4", 3)] {
+        type_in(&mut a, number);
+        tap(&mut a, KeyCode::Tab);
+        assert_eq!(
+            a.tasks.as_ref().unwrap().tile,
+            Some(AgentKey::Chat(panes[at]))
+        );
+        tap_char(&mut a, 'i');
+        assert_eq!(prompt(&a).unwrap(), format!("to #{number}: "));
+        tap(&mut a, KeyCode::Esc);
+        tap(&mut a, KeyCode::Tab);
+        wait(1_100);
+    }
+}

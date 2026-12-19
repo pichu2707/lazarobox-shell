@@ -1931,6 +1931,7 @@ impl App {
     fn toggle_tiles(&mut self) {
         let tiles = self.board_tiles();
         let first = self.tiles_view(tiles.len()).first;
+        let mine = self.sought(&tiles);
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
@@ -1940,9 +1941,13 @@ impl App {
         } else if tiles.is_empty() {
             self.notice = Some(NO_TILES.to_owned());
         } else {
-            // The tile that was picked if it is still there, else the first
-            // one in view.
-            let kept = board.tile.filter(|k| tiles.iter().any(|t| t.key == *k));
+            // A tile of the selected task, the one picked before if it is one.
+            // With no agent there, the tile picked before, else the first in
+            // view.
+            let task = board.selected_id();
+            let is_kept =
+                |t: &&Tile| Some(t.key) == board.tile && (mine.is_none() || t.task == task);
+            let kept = tiles.iter().find(is_kept).map(|t| t.key).or(mine);
             let first = tiles.get(first).unwrap_or(&tiles[0]).key;
             board.tile = Some(kept.unwrap_or(first));
             board.tiles_focus = true;

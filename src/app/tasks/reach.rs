@@ -83,7 +83,7 @@ impl App {
 
     /// The tile to keep in view: the picked one, the one of the chat with the
     /// keys, else the first agent of the selected task, its drawn chat before.
-    fn sought(&self, tiles: &[Tile]) -> Option<AgentKey> {
+    pub(super) fn sought(&self, tiles: &[Tile]) -> Option<AgentKey> {
         let board = self.tasks.as_ref()?;
         let drawn = self.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
         if board.tiles_focus || self.chat_has_keys() {
