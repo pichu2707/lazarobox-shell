@@ -1415,6 +1415,8 @@ pub struct App {
     /// with that board's number: named when the answer that carries the same
     /// number says the save did not go through.
     closed_writing: Vec<(u64, Vec<TaskId>)>,
+    /// Where the last closed board was left, for the next one; never saved.
+    board_memory: Option<tasks::Memory>,
     /// Worktree folders a launch found missing, until they are used again.
     gone_trees: HashSet<String>,
     /// The cleanups that remove, by request: their task, repo and worktree,
@@ -1537,6 +1539,7 @@ impl App {
             context_asked: HashMap::new(),
             marking: None,
             closed_writing: Vec::new(),
+            board_memory: None,
             gone_trees: HashSet::new(),
             removals: HashMap::new(),
             installed: None,
@@ -2841,6 +2844,7 @@ impl App {
                 self.held_exit = None;
             }
         }
+        self.sync_armed();
         self.dirty |= self.notice.take().is_some();
         // The probe only watches: the key below is handled as usual.
         let mut effects = self.probe_key(&key, repeat);
@@ -10107,6 +10111,7 @@ mod app_tests {
     mod update;
 
     mod agent_kept;
+    mod board_close;
     /// The GitHub star prompt (goal #744).
     mod star;
     mod task_brief;

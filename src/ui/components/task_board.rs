@@ -38,7 +38,7 @@ use crate::{
     },
 };
 
-/// The footer's keys while the task column has the focus, `Esc close` apart.
+/// The footer's keys while the task column has the focus, `Esc Esc close` apart.
 const KEYS_COLUMN: [&str; 9] = [
     "a agent",
     "Tab tiles",
@@ -53,7 +53,9 @@ const KEYS_COLUMN: [&str; 9] = [
 /// The same while the tiles have it.
 const KEYS_TILES: [&str; 5] = ["i type", "y approve", "n deny", "Enter go", "h hand off"];
 const KEY_TAB_TASKS: &str = "Tab tasks";
-const KEY_CLOSE: &str = "Esc close";
+const KEY_CLOSE: &str = "Esc Esc close";
+/// What Esc does with the tiles focused: it goes back, it does not close.
+const KEY_BACK: &str = "Esc back";
 /// The screen's name, last on the footer and the first piece to go.
 const MODE: &str = "supervise";
 const NO_TASKS: &str = "no tasks · n creates one";
@@ -600,7 +602,7 @@ impl TaskBoard<'_> {
 
 /// The footer: the counts, then the keys the focus answers to, then the
 /// screen's name at the right. What does not fit goes from the right: the name,
-/// the keys but `Esc close` (last to go among them), then the counts one by one.
+/// the keys but the last, `Esc Esc close` or `Esc back` (last to go among them), then the counts one by one.
 fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
     let mut parts = vec![
@@ -621,9 +623,10 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> Strin
         false => KEYS_COLUMN.to_vec(),
     };
     parts.extend(hints.into_iter().map(|h| (" · ", h.to_owned())));
-    parts.push((" · ", KEY_CLOSE.to_owned()));
+    let last = if tiles { KEY_BACK } else { KEY_CLOSE };
+    parts.push((" · ", last.to_owned()));
     let total = parts.len();
-    let close_w = text_width(" · ") + text_width(KEY_CLOSE);
+    let close_w = text_width(" · ") + text_width(last);
     let mut text = String::new();
     let mut kept = 0;
     let mut cut_off = false;
@@ -631,7 +634,7 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> Strin
         let is_wait = waits && n == 3;
         let is_close = n == total - 1;
         // Until the waiting count is in, its room is not for sale; nor is
-        // the room of `Esc close` for the hints before it.
+        // the room of the closing key for the hints before it.
         let reserve = match () {
             () if waits && n < 3 => wait_w,
             () if n >= counts && !is_close => close_w,
@@ -1333,7 +1336,7 @@ mod tests {
             idle: 1,
             ended: 1,
         };
-        let full = footer_text(totals, 4, false, 160);
+        let full = footer_text(totals, 4, false, 170);
         assert!(
             full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · a agent"),
             "{full:?}"
@@ -1359,7 +1362,7 @@ mod tests {
             "{at80:?}"
         );
         let at60 = footer_text(totals, 4, false, 60);
-        assert!(at60.ends_with("1 waiting · Esc close"), "{at60:?}");
+        assert!(at60.ends_with("1 waiting · Esc Esc close"), "{at60:?}");
         assert_eq!(
             footer_text(totals, 4, false, 30),
             "4 tasks · 4 agents · 1 waiting"
@@ -1384,7 +1387,10 @@ mod tests {
         ] {
             let text = footer_text(none, 9, tiles, width);
             assert!(text_width(&text) <= width, "{width}: {text:?}");
-            assert!(text.contains("Esc close"), "{width}: {text:?}");
+            // One Esc only goes back from the tiles; the column needs two.
+            let key = if tiles { "Esc back" } else { "Esc Esc close" };
+            assert!(text.contains(key), "{width}: {text:?}");
+            assert!(tiles != text.contains("close"), "{width}: {text:?}");
             insta::assert_snapshot!(name, text);
         }
         // Where there is room the tiles' footer names `h`, before `Tab tasks`.

@@ -1419,6 +1419,7 @@ fn board_animates_while_a_worker_runs_and_no_chat_streams() {
     a.update(AppEvent::AnimTick);
     assert_ne!(a.anim_frame(), frame, "the spinner advances");
     tap(&mut a, KeyCode::Esc);
+    tap(&mut a, KeyCode::Esc);
     assert!(!a.animating(), "closed board, nothing animates");
 }
 

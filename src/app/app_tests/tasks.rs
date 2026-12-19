@@ -187,7 +187,7 @@ fn replies_that_need_a_word_are_never_dropped() {
 fn a_reply_after_close_opens_nothing() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
-    a.update(esc());
+    close_board(&mut a);
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     assert!(a.board().is_none());
     assert_eq!(a.input(), InputMode::Terminal);
@@ -444,7 +444,10 @@ fn esc_closes_restores_focus() {
     press(&mut a, "wv");
     let focus = a.focused();
     press(&mut a, "B");
-    let effects = a.update(esc());
+    let_go();
+    let mut effects = a.update(esc());
+    let_go();
+    effects.extend(a.update(esc()));
     assert!(
         effects.iter().all(|e| !matches!(e, Effect::WritePty(..))),
         "{effects:?}"
@@ -458,12 +461,16 @@ fn esc_closes_restores_focus() {
 fn ctrl_c_closes_and_the_closing_key_never_reaches_the_pty() {
     let mut a = open(&["a"]);
     let ctrl_c = AppEvent::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(a.update(ctrl_c.clone()).is_empty());
+    let_go();
     assert!(a.update(ctrl_c).is_empty());
     assert_eq!(a.input(), InputMode::Terminal);
     // The rest of a held Esc is not typed into the pane under the board.
     let mut a = open(&["a"]);
     at(&mut a, 1_000, esc());
-    let held = at(&mut a, 1_010, esc());
+    at(&mut a, 1_200, esc());
+    assert_eq!(a.input(), InputMode::Terminal);
+    let held = at(&mut a, 1_210, esc());
     assert!(held.is_empty(), "{held:?}");
 }
 
@@ -474,7 +481,7 @@ fn no_config_change() {
     press(&mut a, "B");
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["a"]))));
     a.update(key('j'));
-    a.update(esc());
+    close_board(&mut a);
     assert_eq!(*a.config(), before);
 }
 
@@ -482,7 +489,7 @@ fn no_config_change() {
 fn a_late_no_repo_reply_leaves_another_modal_alone() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
-    a.update(esc());
+    close_board(&mut a);
     press(&mut a, "m");
     assert_eq!(a.input(), InputMode::Menu);
     a.update(reply(PaneId::FIRST, TasksReply::NoRepo));
@@ -495,7 +502,7 @@ fn a_late_no_repo_reply_leaves_another_modal_alone() {
 fn a_stale_load_does_not_fill_the_newer_board() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
-    a.update(esc());
+    close_board(&mut a);
     press(&mut a, "B");
     a.update(answer(
         1,
@@ -516,7 +523,7 @@ fn a_stale_load_does_not_fill_the_newer_board() {
 fn a_stale_load_after_close_sets_no_notice() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
-    a.update(esc());
+    close_board(&mut a);
     a.update(reply(PaneId::FIRST, TasksReply::Loaded(store(&["old"]))));
     assert!(a.board().is_none());
     assert_eq!(a.notice(), None);
@@ -526,7 +533,7 @@ fn a_stale_load_after_close_sets_no_notice() {
 fn a_stale_failure_stays_visible_but_does_not_block_the_newer_board() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
-    a.update(esc());
+    close_board(&mut a);
     press(&mut a, "B");
     a.update(reply(
         PaneId::FIRST,
@@ -829,7 +836,7 @@ fn a_conflict_after_the_board_closed_still_makes_sense() {
     a.update_settled(key('n'));
     typed(&mut a, "b");
     a.update_settled(enter());
-    a.update(esc());
+    close_board(&mut a);
     a.update(answer(
         own(&a),
         PaneId::FIRST,
@@ -986,7 +993,7 @@ fn y_starts_the_creation_and_the_board_stays_live() {
             "{c}"
         );
     }
-    a.update_settled(esc());
+    close_board(&mut a);
     assert_eq!(a.input(), InputMode::Terminal, "Esc closes while git runs");
 }
 
@@ -1065,7 +1072,7 @@ fn an_added_worktree_is_recorded_once_and_measured() {
         panic!("no size job after a creation");
     };
     assert_eq!(paths.len(), 3, "the new one is measured too");
-    a.update(esc());
+    close_board(&mut a);
     assert_eq!(
         a.input(),
         InputMode::Terminal,
@@ -1132,7 +1139,7 @@ fn load_seq(effects: &[Effect]) -> u64 {
 fn reopened_while_creating() -> App {
     let mut a = confirming();
     a.update_settled(key('y'));
-    a.update_settled(esc());
+    close_board(&mut a);
     let seq = load_seq(&press(&mut a, "B"));
     let mut store = store(&["a", "b", "c"]);
     store.tasks[0].worktree = Some("/srv/app-task-1".to_owned());
@@ -1161,7 +1168,7 @@ fn replies_older_than_the_newest_size_request_are_ignored() {
 fn esc_closes_the_board_while_git_creates() {
     let mut a = confirming();
     a.update_settled(key('y'));
-    a.update_settled(esc());
+    close_board(&mut a);
     assert_eq!(a.input(), InputMode::Terminal);
     assert!(
         a.notice().is_some_and(|n| n.contains("keeps creating")),
@@ -1222,7 +1229,7 @@ fn a_worktree_that_cannot_be_recorded_is_named() {
     // The board is closed.
     let mut a = confirming();
     a.update_settled(key('y'));
-    a.update_settled(esc());
+    close_board(&mut a);
     a.update(added());
     assert_eq!(a.notice(), Some(UNRECORDED));
     // The task is gone.
@@ -1809,7 +1816,7 @@ fn closing_the_board_while_launching_still_marks_the_task_doing() {
     let mut a = launchable();
     choose_chat(&mut a);
     let pane = a.focused();
-    a.update_settled(esc());
+    close_board(&mut a);
     assert!(a.board().is_none());
     let sent = the_save(&probed(&mut a, pane, Verdict::Concrete));
     assert_eq!(sent.tasks[0].state, TaskState::Doing);
@@ -1888,7 +1895,7 @@ fn a_foreign_failure_leaves_the_open_board_alone() {
 fn a_load_does_not_consume_the_ids_of_a_closed_boards_save() {
     let (mut a, _sent) = facts_out();
     let closed = own(&a);
-    a.update_settled(esc());
+    close_board(&mut a);
     a.update(answer(
         closed,
         PaneId::FIRST,
@@ -2886,6 +2893,11 @@ pub(super) fn merged_reply(seq: u64, found: Found) -> AppEvent {
     AppEvent::TaskGit(TaskGitReply::Merged { seq, found })
 }
 
+/// A merged pull request, as the check found it for #1.
+pub(super) fn pr_merged() -> Found {
+    pr(4, PrState::Merged)
+}
+
 fn pr(number: u64, state: PrState) -> Found {
     Found::Gh(Some(Pr { number, state }))
 }
@@ -3062,7 +3074,7 @@ fn a_late_or_stale_answer_changes_nothing() {
     let (seq, _) = merges(&effects).remove(0);
     let stale = a.update(merged_reply(seq + 5, pr(4, PrState::Merged)));
     assert!(saves(&stale).is_empty());
-    a.update(esc());
+    close_board(&mut a);
     let closed = a.update(merged_reply(seq, pr(4, PrState::Merged)));
     assert!(saves(&closed).is_empty());
     assert_eq!(a.input(), InputMode::Terminal);
@@ -3465,10 +3477,7 @@ fn the_answer_after_the_board_closed_is_a_notice_and_no_save() {
     let (mut a, _) = asking();
     let effects = a.update_settled(key('y'));
     let (seq, ..) = cleanups(&effects).remove(0);
-    a.update_settled(AppEvent::Key(KeyEvent::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    )));
+    close_board(&mut a);
     let effects = a.update(cleaned(
         seq,
         1,
@@ -3632,10 +3641,7 @@ fn a_removal_answer_after_reopening_still_clears_the_record() {
     let (mut a, _) = asking();
     let effects = a.update_settled(key('y'));
     let (seq, ..) = cleanups(&effects).remove(0);
-    a.update_settled(AppEvent::Key(KeyEvent::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    )));
+    close_board(&mut a);
     let opened = press(&mut a, "B");
     let load = loads(&opened).remove(0);
     let LocalCmd::TasksLoad { seq: board, .. } = load else {
@@ -3662,10 +3668,7 @@ fn a_late_removal_answer_for_a_task_that_records_another_worktree_clears_nothing
     let (mut a, _) = asking();
     let effects = a.update_settled(key('y'));
     let (seq, ..) = cleanups(&effects).remove(0);
-    a.update_settled(AppEvent::Key(KeyEvent::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    )));
+    close_board(&mut a);
     let opened = press(&mut a, "B");
     let LocalCmd::TasksLoad { seq: board, .. } = loads(&opened).remove(0) else {
         panic!("not a load");
@@ -3688,10 +3691,7 @@ fn a_late_refusal_of_a_removal_is_still_said() {
     let (mut a, _) = asking();
     let effects = a.update_settled(key('y'));
     let (seq, ..) = cleanups(&effects).remove(0);
-    a.update_settled(AppEvent::Key(KeyEvent::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    )));
+    close_board(&mut a);
     a.update(cleaned(
         seq,
         1,
@@ -3704,12 +3704,9 @@ fn a_late_refusal_of_a_removal_is_still_said() {
 #[test]
 fn a_look_answer_with_no_board_says_nothing() {
     let (mut a, seq) = asking_open();
-    // The first Esc cancels the question, the second closes the board.
-    for _ in 0..2 {
-        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        a.update_settled(AppEvent::Key(esc));
-        let_go();
-    }
+    // The first Esc cancels the question, the next two close the board.
+    a.update_settled(esc());
+    close_board(&mut a);
     assert!(a.board().is_none());
     let before = a.notice().map(str::to_owned);
     a.update(cleaned(
@@ -4925,10 +4922,7 @@ fn a_done_task_with_the_board_closed_reads_nothing() {
     let (mut a, _) = opened(branched());
     a.update_settled(key('m'));
     let sent = the_save(&a.update_settled(key('4')));
-    a.update_settled(AppEvent::Key(KeyEvent::new(
-        KeyCode::Esc,
-        KeyModifiers::NONE,
-    )));
+    close_board(&mut a);
     assert!(a.board().is_none());
     let effects = settled(&mut a, sent);
     assert!(facts_cmds(&effects).is_empty(), "{effects:?}");
@@ -5391,6 +5385,14 @@ fn esc() -> AppEvent {
     AppEvent::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
 }
 
+/// Closes the board: the two Esc it takes, each a new press.
+pub(super) fn close_board(a: &mut App) {
+    for _ in 0..2 {
+        let_go();
+        a.update_settled(esc());
+    }
+}
+
 /// A save of the facts of #1 that is out: the board, and what it sent.
 fn facts_out() -> (App, Store) {
     let (mut a, _) = opened(branched());
@@ -5438,8 +5440,9 @@ fn facts_whose_save_was_answered_saved_are_not_saved_twice() {
 fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
     // A read still in flight.
     let (mut a, _seq) = reading(branched());
+    // The first Esc leaves the view of the result.
     a.update_settled(esc());
-    a.update_settled(esc());
+    close_board(&mut a);
     assert!(a.board().is_none());
     assert_eq!(
         a.notice(),
@@ -5452,7 +5455,7 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
         PaneId::FIRST,
         TasksReply::Failed(Failure::Io("disk full".into())),
     ));
-    a.update_settled(esc());
+    close_board(&mut a);
     assert!(a.board().is_none());
     assert_eq!(
         a.notice(),
@@ -5462,14 +5465,14 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
     let (mut a, _) = opened(branched());
     let sent = settled(&mut a, done(&branched(), &[1, 2]));
     assert_eq!(facts_cmds(&sent).len(), 1);
-    a.update_settled(esc());
+    close_board(&mut a);
     assert_eq!(
         a.notice(),
         Some("tasks: #1, #2 have no result yet; v then u reads it")
     );
     // Nothing unsaved: nothing said.
     let (mut a, _) = opened(branched());
-    a.update_settled(esc());
+    close_board(&mut a);
     assert_eq!(a.notice(), None);
 }
 
@@ -5477,7 +5480,7 @@ fn closing_the_board_with_facts_unsaved_or_unread_names_the_tasks() {
 fn closing_the_board_while_the_save_with_the_facts_runs_says_nothing() {
     // The save is out and goes on without the board: the facts are not lost.
     let (mut a, _sent) = facts_out();
-    a.update_settled(esc());
+    close_board(&mut a);
     assert!(a.board().is_none());
     assert_eq!(a.notice(), None);
 }
@@ -5487,7 +5490,7 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
     let said = |reply: TasksReply| {
         let (mut a, _sent) = facts_out();
         let closed = own(&a);
-        a.update_settled(esc());
+        close_board(&mut a);
         assert_eq!(a.notice(), None);
         // The answer of something else (another board's load) names nothing
         // and leaves the save's ids for its own answer.
@@ -5516,7 +5519,7 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
     // A save that went through says nothing of the kind.
     let (mut a, sent) = facts_out();
     let closed = own(&a);
-    a.update_settled(esc());
+    close_board(&mut a);
     a.update(answer(
         closed,
         PaneId::FIRST,
@@ -5532,10 +5535,10 @@ fn a_save_that_fails_after_the_board_closed_names_the_tasks_it_did_not_save() {
 fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
     let (mut a, _sent) = facts_out();
     let closed = own(&a);
-    a.update_settled(esc());
+    close_board(&mut a);
     // Reopened and closed again while the first save is still out.
     press(&mut a, "B");
-    a.update_settled(esc());
+    close_board(&mut a);
     a.update(answer(
         closed,
         PaneId::FIRST,
@@ -5554,7 +5557,7 @@ fn closing_again_before_the_save_answers_keeps_the_tasks_to_name() {
 fn a_failed_save_of_another_board_does_not_name_the_closed_boards_tasks() {
     let (mut a, _sent) = facts_out();
     let closed = own(&a);
-    a.update_settled(esc());
+    close_board(&mut a);
     let seq = load_seq(&press(&mut a, "B"));
     a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(branched())));
     assert_ne!(seq, closed);

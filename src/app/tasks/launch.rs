@@ -34,7 +34,7 @@ pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
 const ASKING: &str = "tasks: checking the repo for a first commit";
-const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc closes";
+const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc Esc closes";
 /// How long a launch waits for the first sign of life of its process.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
 /// The high bit of the token of a launch's read: board numbers never reach it,
