@@ -2893,6 +2893,11 @@ pub(super) fn merged_reply(seq: u64, found: Found) -> AppEvent {
     AppEvent::TaskGit(TaskGitReply::Merged { seq, found })
 }
 
+/// A merged pull request, as the check found it for #1.
+pub(super) fn pr_merged() -> Found {
+    pr(4, PrState::Merged)
+}
+
 fn pr(number: u64, state: PrState) -> Found {
     Found::Gh(Some(Pr { number, state }))
 }

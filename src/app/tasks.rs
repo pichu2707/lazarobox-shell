@@ -268,7 +268,6 @@ pub struct Board {
 /// Where a closed board was left: kept in memory only, for the next one.
 #[derive(Clone)]
 pub(super) struct Memory {
-    cwd: String,
     repo: PathBuf,
     task: Option<TaskId>,
     /// The picked tile, when the tiles had the focus.
@@ -319,8 +318,9 @@ impl Board {
 
     /// Where the board stands, once its repository is known.
     fn memory(&self) -> Option<Memory> {
+        // A board that could not read its tasks leaves the last position alone.
+        self.store()?;
         Some(Memory {
-            cwd: self.cwd.clone(),
             repo: self.repo.clone()?,
             task: self.selected_id(),
             tile: self.tiles_focus.then_some(self.tile).flatten(),
@@ -744,7 +744,7 @@ impl App {
         self.board_seq += 1;
         let cwd = cwd.to_string_lossy().into_owned();
         let mut board = Board::loading(self.board_seq, cwd.clone());
-        board.restore = self.board_memory.clone().filter(|m| m.cwd == cwd);
+        board.restore = self.board_memory.clone();
         self.tasks = Some(board);
         self.input = InputMode::Tasks;
         self.dirty = true;
@@ -834,11 +834,29 @@ impl App {
             board.select(id);
         }
         let at = was.tile.and_then(|k| tiles.iter().position(|t| t.key == k));
-        if let (Some(key), Some(at)) = (was.tile, at) {
+        // A tile the user picked while the tasks loaded stays theirs.
+        if let (Some(key), Some(at), false) =
+            (was.tile, at, board.tiles_focus || board.tile.is_some())
+        {
             board.tile = Some(key);
             board.tiles_focus = true;
             board.pager.show(at.checked_div(per_page).unwrap_or(0));
         }
+    }
+
+    /// The notice without the close hint, for a dialog that opens by itself.
+    pub(super) fn disarm_close(&mut self) {
+        if let Some(board) = self.tasks.as_mut() {
+            board.armed = false;
+        }
+        let Some(line) = self.notice.take() else {
+            return;
+        };
+        let rest: Vec<&str> = line
+            .split(" \u{b7} ")
+            .filter(|p| *p != CLOSE_HINT)
+            .collect();
+        self.notice = (!rest.is_empty()).then(|| rest.join(" \u{b7} "));
     }
 
     /// Before a key: the close stays armed only while the notice still says so.

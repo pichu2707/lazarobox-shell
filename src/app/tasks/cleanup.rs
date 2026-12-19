@@ -94,6 +94,7 @@ impl App {
         if self.notice.as_deref() == Some(DECLINED) {
             self.notice = None;
         }
+        self.disarm_close();
         self.open_clean(next, true)
     }
 

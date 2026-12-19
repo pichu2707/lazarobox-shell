@@ -2,7 +2,9 @@
 //! it, and reopening it returns to where the user was.
 
 use super::chat_live::{chat_id, ready_app};
-use super::tasks::{answer, close_board as close, own, store};
+use super::tasks::{
+    answer, close_board as close, merged_reply, open_merge, own, settled, store, the_save,
+};
 use super::tile_input::{tap, tap_char};
 use super::*;
 use crate::core::{
@@ -10,7 +12,7 @@ use crate::core::{
         agents::AgentKey,
         memory::local::port::{LocalReply, TasksReply},
     },
-    tasks::{TaskId, launch::Link},
+    tasks::{TaskId, launch::Link, store::ReadOnly},
 };
 
 const HINT: &str = "Esc again closes the board";
@@ -344,4 +346,79 @@ fn a_tile_that_is_gone_keeps_only_the_task() {
     ));
     assert_eq!(selected_of(&a), Some(TaskId(2)));
     assert!(a.board().is_some_and(|b| !b.tiles_focused()));
+}
+
+#[test]
+fn another_folder_of_the_same_repository_restores_too() {
+    let mut a = open(&["a", "b", "c"]);
+    tap_char(&mut a, 'j');
+    tap_char(&mut a, 'j');
+    close(&mut a);
+    a.update(AppEvent::Cwd(PaneId::FIRST, "/repo/sub".into()));
+    press(&mut a, "B");
+    let seq = own(&a);
+    a.update(answer(
+        seq,
+        PaneId::FIRST,
+        TasksReply::Loaded(store(&["a", "b", "c"])),
+    ));
+    assert_eq!(selected_of(&a), Some(TaskId(3)));
+}
+
+#[test]
+fn a_board_that_could_not_read_keeps_the_earlier_position() {
+    let mut a = open(&["a", "b", "c"]);
+    tap_char(&mut a, 'j');
+    close(&mut a);
+    press(&mut a, "B");
+    let seq = own(&a);
+    a.update(answer(
+        seq,
+        PaneId::FIRST,
+        TasksReply::ReadOnly(ReadOnly::Unreadable),
+    ));
+    assert!(a.board().is_some_and(|b| b.blocked().is_some()));
+    close(&mut a);
+    press(&mut a, "B");
+    let seq = own(&a);
+    a.update(answer(
+        seq,
+        PaneId::FIRST,
+        TasksReply::Loaded(store(&["a", "b", "c"])),
+    ));
+    assert_eq!(selected_of(&a), Some(TaskId(2)));
+}
+
+#[test]
+fn a_tile_focus_chosen_while_loading_is_not_overridden() {
+    let mut a = on_tile();
+    tap(&mut a, KeyCode::Enter);
+    assert!(a.board().is_none());
+    a.open_board();
+    let seq = own(&a);
+    tap(&mut a, KeyCode::Tab);
+    tap(&mut a, KeyCode::Esc);
+    assert!(a.board().is_some_and(|b| !b.tiles_focused()));
+    a.update(answer(
+        seq,
+        chat_id(),
+        TasksReply::Loaded(store(&["a", "b", "c"])),
+    ));
+    assert!(a.board().is_some_and(|b| !b.tiles_focused()));
+}
+
+#[test]
+fn a_dialog_opened_by_an_answer_disarms_the_close() {
+    let (mut a, effects) = open_merge();
+    let (seq, _) = super::tasks::merges(&effects).remove(0);
+    tap(&mut a, KeyCode::Esc);
+    assert_eq!(a.notice(), Some(HINT));
+    let sent = the_save(&a.update(merged_reply(seq, super::tasks::pr_merged())));
+    settled(&mut a, sent);
+    assert!(a.board().is_some_and(|b| b.prompt(1000).is_some()));
+    assert!(
+        !a.notice().is_some_and(|n| n.contains(HINT)),
+        "{:?}",
+        a.notice()
+    );
 }
