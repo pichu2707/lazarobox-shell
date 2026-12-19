@@ -165,7 +165,8 @@ impl App {
 
     /// Whether any chat pane, in any tab, has a stream running. The runtime
     /// keeps the animation tick armed exactly while this holds. An open task
-    /// board also animates while any agent works: its spinner is a tile's.
+    /// board also animates while any agent works, for the spinner of its tile,
+    /// and while a number typed on it waits for its next digit.
     pub fn animating(&self) -> bool {
         let streams = self
             .panes
@@ -173,6 +174,7 @@ impl App {
             .filter_map(PaneState::chat_state)
             .any(|chat| chat.stream_phase().is_some());
         streams
+            || self.board().is_some_and(Board::typing_number)
             || (self.tasks.is_some()
                 && self
                     .agent_states()
@@ -278,7 +280,10 @@ impl App {
             self.anim_frame = self.anim_frame.wrapping_add(1);
             self.dirty = true;
         }
-        Vec::new()
+        match self.expire_number() {
+            true => self.offer_next(),
+            false => Vec::new(),
+        }
     }
 
     /// Whether chat `id` gives its keys, Enter included, to a prompt, the

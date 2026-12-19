@@ -4,25 +4,25 @@ expression: "screen(&sized(3, (80, 24)), (80, 24)).join(\"\\n\")"
 ---
  1 launch  2  3
 Supervise · 0 tasks · 3 agents · 3 live
-no tasks · n creates one  ┌ #900 new chat  · idle · no loadout ────────────────┐
+no tasks · n creates one
+                          ┌ #900 new chat  · idle · no loadout ────────────────┐
                           │• working on pane 2                                 │
                           │• tests are green                                   │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
                           │                                                    │
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
                           ┌ #900 new chat  · idle · no loadout ────────────────┐
+                          │• memory: no git repository here; nothing is        │
                           │  remembered for this folder (after git init, your  │
                           │  next message picks it up)                         │
                           │• working on pane 4                                 │
                           │• tests are green                                   │
+                          │                                                    │
                           │idle · 0s ago                                       │
                           └────────────────────────────────────────────────────┘
-                          ┌ #900 new chat  · idle · no loadout ────────────────┐
-                          │  remembered for this folder (after git init, your  │
-                          │  next message picks it up)                         │
-                          │• working on pane 6                                 │
-                          │• tests are green                                   │
-                          │idle · 0s ago                                       │
-                          └────────────────────────────────────────────────────┘
+                          ↓ 1 more
 0 tasks · 3 agents · Enter open · a agent · o chat · n new · Esc Esc close
  ◐ TASKS                                                  ollama › llama3:8b

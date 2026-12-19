@@ -1,4 +1,4 @@
-//! The board's geometry, paging and order. Pure: the screen asks, the app and
+//! The board's geometry, scroll and order. Pure: the screen asks, the app and
 //! the widget answer from it.
 
 use std::time::{Duration, Instant};
@@ -24,6 +24,11 @@ const COLUMN_MAX: u16 = 40;
 /// The smallest tile: fewer columns or rows are used before a smaller one.
 const TILE_W: u16 = 28;
 const TILE_H: u16 = 6;
+/// A tile that reads well: the grid scrolls by rows before it uses less, and
+/// shows this many agents at once when they fit.
+const GOOD_W: u16 = 34;
+const GOOD_H: u16 = 8;
+const IN_VIEW: usize = 10;
 /// The narrowest chat beside the board: less cuts a command question.
 const CHAT_MIN: u16 = 49;
 
@@ -76,12 +81,15 @@ pub struct Beside {
     pub chat: Option<Rect>,
     /// The row over the chat that names it; with no height when there is none.
     pub head: Rect,
+    /// The row under a chat in the whole body that says who needs the user; with
+    /// no height when it is not there.
+    pub attention: Rect,
     pub separator: Option<Separator>,
 }
 
 /// Splits `body` with a chat open. In order: one side at a time, with the keys
 /// deciding which, when it is too narrow for both, and the chat alone also when
-/// it is `zoomed`; the chat under the list, which takes `rows` rows up to half
+/// it is `zoomed`, with a row for who needs the user; the chat under the list, which takes `rows` rows up to half
 /// of its column; at the side when the column is too low. The footer row always
 /// stays.
 pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool, rows: usize) -> Beside {
@@ -89,6 +97,9 @@ pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool, rows: usize) -> Bes
     if !fits || chat_has_keys && zoomed {
         let footer = areas(body).footer;
         let height = body.height - footer.height;
+        // It is there with nobody to name too: the chat keeps its size.
+        let row = u16::from(chat_has_keys && height >= CHAT_H + 2);
+        let height = height - row;
         let panel = chat_has_keys.then(|| headed(Rect { height, ..body }));
         let board = if chat_has_keys { footer } else { body };
         return Beside {
@@ -96,6 +107,7 @@ pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool, rows: usize) -> Bes
             parts: areas(board),
             chat: panel.map(|p| p.1),
             head: panel.map_or(Rect::default(), |p| p.0),
+            attention: rows_of(body, body.y + height, row),
             separator: None,
         };
     }
@@ -119,6 +131,7 @@ pub fn beside(body: Rect, chat_has_keys: bool, zoomed: bool, rows: usize) -> Bes
         parts: areas(board),
         chat: Some(chat),
         head,
+        attention: Rect::default(),
         separator: Some(line),
     }
 }
@@ -150,6 +163,7 @@ fn stacked(body: Rect, rows: usize) -> Beside {
         parts,
         chat: Some(chat),
         head,
+        attention: Rect::default(),
         separator: None,
     }
 }
@@ -180,52 +194,112 @@ pub fn panel_head([who, title, project, state]: [&str; 4], width: usize) -> Stri
     format!("{who}{}{tail}", cut_graphemes(title, room(&tail)))
 }
 
-impl Areas {
-    /// How many tiles fit at once.
-    pub fn per_page(&self) -> usize {
-        usize::from(self.grid.width / TILE_W) * usize::from(self.grid.height / TILE_H)
+/// The tiles in view and where each one goes.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct View {
+    /// The first row in view, and the first tile.
+    pub top: usize,
+    pub first: usize,
+    /// How many rows are in view, and the `top` that shows the end.
+    pub rows: usize,
+    pub last: usize,
+    pub cells: Vec<Rect>,
+    /// The rows that count the agents out of view; with no height when all are
+    /// in view or there is no row to spare.
+    pub above: Rect,
+    pub below: Rect,
+}
+
+/// `height` rows of `area` from row `y`.
+fn rows_of(area: Rect, y: u16, height: u16) -> Rect {
+    Rect { y, height, ..area }
+}
+
+/// The columns and rows for `count` tiles in `area`; none when not even the
+/// smallest tile fits.
+fn shape(count: usize, area: Rect) -> (usize, usize) {
+    let good = area.width >= GOOD_W && area.height >= GOOD_H;
+    let (w, h) = [(TILE_W, TILE_H), (GOOD_W, GOOD_H)][usize::from(good)];
+    let (cols, rows) = (usize::from(area.width / w), usize::from(area.height / h));
+    let count = count.min(IN_VIEW).min(cols * rows);
+    if count == 0 {
+        return (0, 0);
     }
+    let side = (1..=count).find(|n| n * n >= count).unwrap_or(1);
+    let cols = side.max(count.div_ceil(rows)).min(cols);
+    (cols, count.div_ceil(cols))
 }
 
 impl Areas {
-    /// The rectangle of each of the `count` tiles of a page, row by row. The
-    /// columns and rows are chosen for `count` (never more than fit at the
-    /// minimum tile size) and share the whole grid; a last row that is not
-    /// full leaves its end empty. Empty when not even one tile fits.
-    pub fn cells(&self, count: usize) -> Vec<Rect> {
-        let (max_cols, max_rows) = (self.grid.width / TILE_W, self.grid.height / TILE_H);
-        let count = count.min(usize::from(max_cols) * usize::from(max_rows));
-        if count == 0 {
-            return Vec::new();
+    /// The grid of `count` tiles from row `top` on, moved the least that shows
+    /// the tile `keep` whole. All the tiles have the same size, wherever the
+    /// grid is: with agents out of view both rows that count them are taken.
+    pub fn view(&self, count: usize, top: usize, keep: Option<usize>) -> View {
+        let mut area = self.grid;
+        let (mut above, mut below) = (rows_of(area, area.y, 0), rows_of(area, area.y, 0));
+        let (mut cols, mut rows) = shape(count, area);
+        if cols * rows < count && area.height >= TILE_H + 2 {
+            above = rows_of(area, area.y, 1);
+            below = rows_of(area, area.y + area.height - 1, 1);
+            area = rows_of(area, area.y + 1, area.height - 2);
+            (cols, rows) = shape(count, area);
         }
-        let (max_cols, max_rows) = (usize::from(max_cols), usize::from(max_rows));
-        let side = (1..=count).find(|n| n * n >= count).unwrap_or(1);
-        let cols = side.max(count.div_ceil(max_rows)).min(max_cols);
-        let rows = count.div_ceil(cols);
+        if cols == 0 {
+            return View::default();
+        }
+        let last = count.div_ceil(cols).saturating_sub(rows);
+        let least = |row: usize| top.clamp((row + 1).saturating_sub(rows), row);
+        let top = keep.map_or(top, |at| least(at / cols)).min(last);
         // `n` of `parts` equal slices of `total`: where slice `i` starts.
         let at = |total: u16, parts: usize, i: usize| {
             u16::try_from(usize::from(total) * i / parts).unwrap_or(total)
         };
-        (0..count)
-            .map(|n| {
-                let (row, col) = (n / cols, n % cols);
-                let (x0, x1) = (
-                    at(self.grid.width, cols, col),
-                    at(self.grid.width, cols, col + 1),
-                );
-                let (y0, y1) = (
-                    at(self.grid.height, rows, row),
-                    at(self.grid.height, rows, row + 1),
-                );
-                Rect {
-                    x: self.grid.x + x0,
-                    y: self.grid.y + y0,
-                    width: x1 - x0,
-                    height: y1 - y0,
-                }
-            })
-            .collect()
+        let cell = |n: usize| {
+            let (row, col) = (n / cols, n % cols);
+            let (x, y) = (at(area.width, cols, col), at(area.height, rows, row));
+            Rect {
+                x: area.x + x,
+                y: area.y + y,
+                width: at(area.width, cols, col + 1) - x,
+                height: at(area.height, rows, row + 1) - y,
+            }
+        };
+        let first = top * cols;
+        let cells = (0..(cols * rows).min(count - first)).map(cell).collect();
+        View {
+            top,
+            first,
+            rows,
+            last,
+            cells,
+            above,
+            below,
+        }
     }
+}
+
+/// `↓ 3 more · 1 waiting · 1 failed` for what is out of view to one side:
+/// `more` and the `chips` of its agents, with the one that gives the colour.
+/// `None` when nothing is there.
+pub fn out_of_view(
+    arrow: char,
+    more: usize,
+    chips: impl Iterator<Item = Chip>,
+) -> Option<(String, Chip)> {
+    let (mut waiting, mut failed) = (0, 0);
+    for chip in chips {
+        waiting += usize::from(chip == Chip::Waiting);
+        failed += usize::from(chip == Chip::Failed);
+    }
+    let counts = [(more, "more"), (waiting, "waiting"), (failed, "failed")];
+    let parts = counts.iter().filter(|(n, _)| *n > 0);
+    let parts: Vec<String> = parts.map(|(n, what)| format!("{n} {what}")).collect();
+    let color = match (waiting, failed) {
+        (0, 0) => Chip::Idle,
+        (0, _) => Chip::Failed,
+        _ => Chip::Waiting,
+    };
+    (!parts.is_empty()).then(|| (format!("{arrow} {}", parts.join(" · ")), color))
 }
 
 /// What a tile says of its agent.
@@ -463,29 +537,26 @@ fn status_text(chip: Chip, elapsed: Duration) -> String {
     }
 }
 
-/// The label of each page of `count` tiles at `per_page` a page: `1–6`, `7`.
-pub fn page_labels(count: usize, per_page: usize) -> Vec<String> {
-    if per_page == 0 {
-        return Vec::new();
-    }
-    (0..count.div_ceil(per_page))
-        .map(|p| {
-            let (first, last) = (p * per_page + 1, ((p + 1) * per_page).min(count));
-            match first == last {
-                true => first.to_string(),
-                false => format!("{first}–{last}"),
-            }
+/// Who needs the user besides the agent `open`: those that wait, then those
+/// that failed, each with its mark, and `+3` for the ones with no room.
+pub fn attention(tiles: &[Tile], open: Option<AgentKey>, width: usize) -> Vec<(String, Chip)> {
+    let of = |chip| tiles.iter().filter(move |t| t.chip == chip);
+    let others = of(Chip::Waiting).chain(of(Chip::Failed));
+    let all: Vec<(String, Chip)> = others
+        .filter(|t| Some(t.key) != open)
+        .map(|t| {
+            let mark = ['✗', '!'][usize::from(t.chip == Chip::Waiting)];
+            (format!("{mark} {}", t.name.short()), t.chip)
         })
-        .collect()
-}
-
-/// For each page, whether a tile of it waits for the user.
-pub fn waiting_pages(tiles: &[Tile], per_page: usize) -> Vec<bool> {
-    if per_page == 0 {
-        return Vec::new();
-    }
-    let waits = |page: &[Tile]| page.iter().any(|t| t.chip == Chip::Waiting);
-    tiles.chunks(per_page).map(waits).collect()
+        .collect();
+    let first = |kept: usize| {
+        let more = all.get(kept).map(|(_, chip)| (all.len() - kept, *chip));
+        let more = more.map(|(n, chip)| (format!("+{n}"), chip));
+        all[..kept].iter().cloned().chain(more).collect::<Vec<_>>()
+    };
+    let size = |row: &Vec<(String, Chip)>| row.iter().map(|r| text_width(&r.0) + 3).sum::<usize>();
+    let mut rows = (0..=all.len()).rev().map(first);
+    rows.find(|row| size(row) <= width + 3).unwrap_or_default()
 }
 
 /// The tiles by chip, for the footer.
@@ -518,40 +589,6 @@ impl Totals {
     /// The agents that have not ended.
     pub fn live(&self) -> usize {
         self.waiting + self.running + self.idle
-    }
-}
-
-/// The page the grid shows; it stops at both ends.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Pager {
-    page: usize,
-}
-
-impl Pager {
-    /// How many pages `count` tiles take; one at least, and one when not
-    /// even a tile fits.
-    pub fn pages(count: usize, per_page: usize) -> usize {
-        count
-            .checked_div(per_page)
-            .map_or(1, |_| count.div_ceil(per_page).max(1))
-    }
-
-    /// The page shown, kept inside `pages` (a resize may have cut them).
-    pub fn page(&self, pages: usize) -> usize {
-        self.page.min(pages.saturating_sub(1))
-    }
-
-    /// Shows `page`, which the next draw keeps inside the pages there are.
-    pub fn show(&mut self, page: usize) {
-        self.page = page;
-    }
-
-    /// Moves one page; `false` when it is already the first or the last.
-    pub fn step(&mut self, forward: bool, pages: usize) -> bool {
-        let now = self.page(pages);
-        let to = [now.saturating_sub(1), now + 1][usize::from(forward)];
-        self.page = to.min(pages.saturating_sub(1));
-        self.page != now
     }
 }
 
@@ -596,7 +633,7 @@ mod tests {
         assert_eq!((a.header.y, a.header.height, a.header.width), (0, 1, 80));
         assert_eq!((a.column.y, a.grid.y), (1, 1));
         assert_eq!(a.footer.y, 23);
-        assert_eq!(a.per_page(), 3);
+        assert_eq!(a.view(9, 0, None).cells.len(), 2);
     }
 
     /// The layout of a body with a chat open and 6 rows of tasks.
@@ -619,7 +656,7 @@ mod tests {
             assert_eq!(shape(b.parts.grid), (61, 1, 104, 38));
             assert_eq!(shape(b.parts.footer), (0, 39, 165, 1));
             assert_eq!((b.board, b.separator), (body(165, 40), None));
-            assert_eq!(b.parts.cells(6)[0].width, 34, "three a row");
+            assert_eq!(b.parts.view(6, 0, None).cells[0].width, 34, "three a row");
         }
         let widths = |w| {
             let b = split(w, 40, true, false);
@@ -668,11 +705,46 @@ mod tests {
             assert_eq!(split(101, h, false, false).chat, None);
             for (w, zoom) in [(101, false), (140, true)] {
                 let b = split(w, h, true, zoom);
-                assert_eq!(b.chat.map(shape), Some((0, 1, w, h - 2)));
+                assert_eq!(b.chat.map(shape), Some((0, 1, w, h - 3)));
+                assert_eq!(shape(b.attention), (0, h - 2, w, 1));
                 assert_eq!(shape(b.board), (0, h - 1, w, 1));
                 assert_eq!((b.parts.footer, b.separator), (b.board, None));
             }
         }
+        // A chat with no rows to spare keeps them.
+        let low = split(80, 16, true, false);
+        assert_eq!((low.chat.unwrap().height, low.attention.height), (14, 0));
+        assert_eq!(split(80, 17, true, false).chat.unwrap().height, 14);
+    }
+
+    #[test]
+    fn attention_names_who_waits_and_then_who_failed() {
+        let tile = |n: u32, state| {
+            let mut tile = tile_of(&row(n, state), Instant::now());
+            tile.name.number = format!("#{n}");
+            tile
+        };
+        use AgentState::{Failed, Idle, Waiting, Working};
+        let tiles = [
+            tile(1, Working),
+            tile(2, Waiting),
+            tile(3, Failed),
+            tile(4, Idle),
+            tile(5, Waiting),
+        ];
+        let said = |open: Option<usize>, width| {
+            let row = attention(&tiles, open.map(|n| tiles[n].key), width);
+            let row: Vec<String> = row.into_iter().map(|r| r.0).collect();
+            row.join(" · ")
+        };
+        assert_eq!(said(None, 80), "! #2 · ! #5 · ✗ #3");
+        assert_eq!(said(Some(1), 80), "! #5 · ✗ #3");
+        assert_eq!(said(None, 18), "! #2 · ! #5 · ✗ #3");
+        assert_eq!(said(None, 17), "! #2 · ! #5 · +1");
+        assert_eq!(said(None, 15), "! #2 · +2");
+        assert_eq!(said(None, 2), "+3");
+        assert_eq!(said(None, 1), "");
+        assert!(attention(&tiles[..1], None, 80).is_empty());
     }
 
     #[test]
@@ -695,7 +767,7 @@ mod tests {
                             width: 1,
                             height: s.len,
                         });
-                        let all = [p.header, p.column, p.grid, p.footer, b.head];
+                        let all = [p.header, p.column, p.grid, p.footer, b.head, b.attention];
                         let mut seen = std::collections::HashSet::new();
                         for r in all.into_iter().chain(b.chat).chain(line) {
                             for x in r.x..r.x + r.width {
@@ -716,7 +788,80 @@ mod tests {
     fn grid_140x30() {
         let a = areas(body(140, 30));
         assert_eq!((a.column.width, a.grid.width), (40, 100));
-        assert_eq!(a.per_page(), 12);
+        let seen = |count| a.view(count, 0, None).cells.len();
+        assert_eq!((seen(6), seen(99)), (6, 6));
+    }
+
+    /// The tiles of `count` agents in a body with a chat open or not: columns,
+    /// rows, the size of the first tile and whether the counts have a row.
+    fn shown(size: (u16, u16), chat: bool, count: usize) -> (usize, usize, (u16, u16), bool) {
+        let body = body(size.0, size.1);
+        let parts = match chat {
+            true => beside(body, false, false, 28).parts,
+            false => areas(body),
+        };
+        let view = parts.view(count, 0, None);
+        let cells = &view.cells;
+        let cols = cells.iter().filter(|c| c.y == cells[0].y).count();
+        let first = (cells[0].width, cells[0].height);
+        (cols, view.rows, first, view.above.height == 1)
+    }
+
+    #[test]
+    fn up_to_ten_agents_are_in_view_at_a_size_that_reads_well() {
+        assert_eq!(shown((165, 40), true, 10), (3, 4, (34, 9), false));
+        assert_eq!(shown((165, 40), true, 12), (3, 4, (34, 9), false));
+        assert_eq!(shown((165, 40), true, 13), (3, 4, (34, 9), true));
+        assert_eq!(shown((120, 38), true, 10), (2, 4, (35, 8), true));
+        assert_eq!(shown((194, 33), true, 14), (3, 3, (40, 9), true));
+        assert_eq!(shown((194, 33), false, 14), (4, 3, (38, 9), true));
+        assert_eq!(shown((80, 24), false, 14), (1, 2, (54, 10), true));
+        assert_eq!(shown((80, 24), false, 2), (1, 2, (54, 11), false));
+    }
+
+    #[test]
+    fn a_low_grid_uses_the_smallest_tile_before_none() {
+        assert_eq!(shown((60, 10), false, 1), (1, 1, (36, 8), false));
+        assert_eq!(shown((60, 9), false, 1), (1, 1, (36, 7), false));
+        assert_eq!(shown((60, 10), false, 5), (1, 1, (36, 6), true));
+        assert_eq!(shown((60, 9), false, 5), (1, 1, (36, 7), false));
+        assert_eq!(areas(body(60, 7)).view(5, 0, None), View::default());
+    }
+
+    #[test]
+    fn the_first_row_moves_the_least_that_shows_the_tile_whole() {
+        // 14 agents in three columns and three rows: five rows in all.
+        let parts = beside(body(194, 33), false, false, 28).parts;
+        let view = |top, keep| {
+            let view = parts.view(14, top, keep);
+            (view.top, view.first, view.cells.len())
+        };
+        assert_eq!(view(0, None), (0, 0, 9));
+        assert_eq!(view(2, None), (2, 6, 8), "the last row is not full");
+        assert_eq!(view(9, None), (2, 6, 8), "never past the end");
+        assert_eq!(view(0, Some(8)), (0, 0, 9), "it is in view");
+        assert_eq!(view(0, Some(9)), (1, 3, 9));
+        assert_eq!(view(0, Some(13)), (2, 6, 8));
+        assert_eq!(view(2, Some(4)), (1, 3, 9));
+        assert_eq!(view(2, Some(0)), (0, 0, 9));
+        // Every tile has the same size wherever the grid is.
+        let sizes = |top| parts.view(14, top, None).cells[0];
+        assert_eq!(sizes(0), sizes(1));
+        assert_eq!(sizes(1), sizes(2));
+    }
+
+    #[test]
+    fn what_is_out_of_view_is_counted_with_who_needs_the_user() {
+        use Chip::{Failed, Idle, Waiting};
+        let said = |more, chips: &[Chip]| out_of_view('↓', more, chips.iter().copied());
+        assert_eq!(said(0, &[]), None);
+        assert_eq!(said(3, &[Idle]), Some(("↓ 3 more".into(), Idle)));
+        assert_eq!(
+            said(3, &[Waiting, Idle, Failed]),
+            Some(("↓ 3 more · 1 waiting · 1 failed".into(), Waiting))
+        );
+        assert_eq!(said(1, &[Failed]).unwrap().1, Failed);
+        assert_eq!(said(0, &[Waiting]).unwrap().0, "↓ 1 waiting");
     }
 
     fn row(pane: u32, state: AgentState) -> AgentRow {
@@ -824,22 +969,6 @@ mod tests {
     }
 
     #[test]
-    fn page_labels_and_waiting_pages() {
-        assert_eq!(page_labels(0, 6), Vec::<String>::new());
-        assert_eq!(page_labels(5, 6), ["1–5"]);
-        assert_eq!(page_labels(13, 6), ["1–6", "7–12", "13"]);
-        assert!(page_labels(4, 0).is_empty());
-        let states = [AgentState::Idle; 4];
-        let mut tiles: Vec<Tile> = (1..)
-            .zip(states)
-            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
-            .collect();
-        tiles[3].chip = Chip::Waiting;
-        assert_eq!(waiting_pages(&tiles, 3), [false, true]);
-        assert!(waiting_pages(&tiles, 0).is_empty());
-    }
-
-    #[test]
     fn tile_holds_no_secrets() {
         let mut dirty = row(1, AgentState::Working);
         dirty.snap.engine = "claude\u{1b}[2J\u{7}".into();
@@ -852,14 +981,14 @@ mod tests {
     #[test]
     fn cells_fill_the_grid_without_overlap() {
         for (w, h, shown, count) in [
-            (80, 24, 9, 3),
-            (140, 30, 99, 12),
+            (80, 24, 9, 2),
+            (140, 30, 99, 6),
             (80, 8, 5, 1),
             (27, 24, 4, 0),
             (10, 2, 4, 0),
         ] {
             let a = areas(body(w, h));
-            let cells = a.cells(shown.min(a.per_page()));
+            let cells = a.view(shown, 0, None).cells;
             assert_eq!(cells.len(), count, "{w}x{h}");
             for (n, c) in cells.iter().enumerate() {
                 assert!(c.x + c.width <= a.grid.x + a.grid.width, "{w}x{h}");
@@ -883,7 +1012,7 @@ mod tests {
     fn cells_are_equal_and_share_the_whole_area() {
         let a = areas(body(165, 24));
         for (count, shape) in [(1, (1, 1)), (2, (2, 1)), (3, (2, 2)), (4, (2, 2))] {
-            let cells = a.cells(count);
+            let cells = a.view(count, 0, None).cells;
             assert_eq!(cells.len(), count);
             assert_eq!(span(&cells).0, a.grid.width, "{count} tiles: width");
             let cols = cells.iter().filter(|c| c.y == cells[0].y).count();
@@ -892,7 +1021,7 @@ mod tests {
             let widths = cells.iter().map(|c| c.width);
             assert!(widths.clone().max().unwrap() - widths.min().unwrap() <= 1);
         }
-        let two = a.cells(2);
+        let two = a.view(2, 0, None).cells;
         assert_eq!(
             (two[0].height, two[1].height),
             (a.grid.height, a.grid.height)
@@ -905,22 +1034,9 @@ mod tests {
             let a = areas(body(w, h));
             assert!(a.column.width + a.grid.width <= w, "{w}x{h}");
             assert!(a.column.height + a.footer.height <= h.max(a.footer.height));
-            let _ = a.per_page();
+            let _ = a.view(9, 4, Some(8));
         }
-        assert_eq!(areas(body(1, 1)).per_page(), 0);
-    }
-
-    #[test]
-    fn paging_clamps() {
-        assert_eq!(Pager::pages(0, 4), 1);
-        assert_eq!(Pager::pages(7, 4), 2);
-        assert_eq!(Pager::pages(7, 0), 1);
-        let mut pager = Pager::default();
-        assert!(!pager.step(false, 2), "first page is the end");
-        assert!(pager.step(true, 2));
-        assert!(!pager.step(true, 2), "last page is the end");
-        assert_eq!(pager.page(2), 1);
-        assert_eq!(pager.page(1), 0, "fewer pages pull it back");
+        assert_eq!(areas(body(1, 1)).view(9, 0, None), View::default());
     }
 
     fn waiting_tile(summary: Option<&str>, full_view: bool) -> Tile {

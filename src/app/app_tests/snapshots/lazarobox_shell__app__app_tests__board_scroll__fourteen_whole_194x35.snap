@@ -1,0 +1,39 @@
+---
+source: src/app/app_tests/board_scroll.rs
+expression: "lines.join(\"\\n\")"
+---
+ 5 launch-task-4-d  6 launch-task-5-e  7 launch-task-6-f  8 launch-task-7-x  9 launch-task-8-x  10 launch-task-9-x  11 launch-task-10-x  12 launch-task-11-x  13 launch-task-12-x  14 launch-task-
+#12 a task · repo · idle · 37s ago ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+! #11
+1 waiting · Ctrl+Space h board · keys go to #12 a task · Ctrl+Space z chat size
+ ◐ CHAT [Z]  /launch-task-12-x                                                                                                                                              ollama › llama3:8b

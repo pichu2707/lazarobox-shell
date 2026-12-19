@@ -72,7 +72,7 @@ A user message that starts with the block lazarobox adds shows `context of task 
 
 `Context of task #1 is in the input line…` is not an entry of the transcript: it is drawn under it until the input line is empty.
 
-In the chat drawn with the list in sight the same block takes one line: `context of task #2 · 9 lines · Ctrl+Space w z: all`. Zoomed, alone on a narrow screen or in its own tab it is whole. It is a way to draw the message: what is stored, what the engine receives and the composer do not change. COPY unfolds it, so what is copied is the text.
+In the chat drawn with the list in sight the same block takes one line: `context of task #2 · 9 lines · Ctrl+Space z: all`. Zoomed, alone on a narrow screen or in its own tab it is whole. It is a way to draw the message: what is stored, what the engine receives and the composer do not change. COPY unfolds it, so what is copied is the text.
 
 ## S4b. A tile that waits
 
@@ -97,15 +97,15 @@ Its first rows are what it asks, at most 4 and half of the tile, then the tail. 
 - State: `top`, the first row in view. It replaces `Pager`. With every agent in view `top` is 0. All tiles have the same size.
 - Moving the selection changes `top` by the least that shows the tile whole. The tile of the open agent counts as selected when a chat opens. A resize or an agent that goes clamps `top` and then does the same.
 - `PageUp` and `PageDown` move by the rows in view, the wheel by one row. They move `top` only; the next arrow brings the selection back. At an end they say so.
-- **Out of view:** one row under the header and one over the footer, only when there is something there: `↑ 3 more · 1 waiting` and `↓ 4 more · 1 failed`. They take their row from the grid before it is divided. The list says the same with its tasks.
+- **Out of view:** one row under the header and one over the footer, only when there is something there: `↑ 3 more · 1 waiting` and `↓ 4 more · 1 failed`. With agents out of view both rows are taken from the grid before it is divided, and the one with nothing to count stays empty: with one row or two, the tiles would change size while the grid moves. The list says the same with its tasks.
 
 ## S7. The size of the chat (PR B)
 
-`z` on the board and `Ctrl+Space z` in the chat go between the chat under the list and the chat in the whole body. `Board.zoom` stays true from one agent to another and when the board gets the keys. In the whole body, the row over the footer says who needs attention: `! #2 · ! #5 · ✗ #6`.
+`z` on the board and `Ctrl+Space z` in the chat go between the chat under the list and the chat in the whole body. `z` gives the keys to the chat, since the whole body is the chat's. `Board.zoom` stays true from one agent to another and when the board gets the keys. In the whole body, the row over the footer says who needs attention: `! #2 · ! #5 · ✗ #6`. The row is there with nobody to name too, so the chat keeps its size, and from 17 rows on, so a command question still fits. `Ctrl+Space z` is of the board's chat only: in the key tree each action has one key.
 
 ## S8. Going to a number (PR B)
 
-- A digit on the board, with no question or field open, starts a number; the next ones add to it, up to 6. The footer shows it: `go to #12`.
+- A digit on the board, with no question or field open, starts a number; the next ones add to it while some task starts with it. The footer shows it: `go to #12`.
 - Each digit selects the task with exactly that number, its tile and its row, and scrolls to them. `1` `2` selects #1 and then #12.
 - It expires **1 second** after the last digit, or with any other key, which does its own work: `1` `Enter` opens #1 at once. After that a digit starts again.
 - With no task of that number and none that starts with it: `tasks: no task #7`. With a longer one possible, nothing is said until it expires or `Enter` is pressed, which opens nothing.

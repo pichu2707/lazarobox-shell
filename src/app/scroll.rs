@@ -83,7 +83,7 @@ impl App {
             MouseEventKind::ScrollDown => WheelDir::Down,
             _ => return Vec::new(),
         };
-        if !self.mouse_reads_panes() {
+        if self.wheel_on_tiles(&mouse, dir == WheelDir::Down) || !self.mouse_reads_panes() {
             return Vec::new();
         }
         let tiling = self.tiling();

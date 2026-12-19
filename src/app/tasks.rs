@@ -23,7 +23,7 @@ use crate::core::tasks::{
     stack,
     store::Store,
     tail::{self, TailCache, TailLine, first_user_title},
-    tiles::{self, Chip, Pager, Tile},
+    tiles::{self, Chip, Tile},
 };
 use std::{cell::RefCell, collections::VecDeque};
 
@@ -31,12 +31,13 @@ mod cleanup;
 mod deps;
 mod launch;
 mod merge;
+mod reach;
 mod result;
 mod side;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, i type, y/n answer, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -74,6 +75,7 @@ const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
 const TILE_OPEN: &str = "tasks: that chat is open; Enter goes to it";
 const ENDED: &str = "tasks: that agent has ended";
+const NO_ROOM: &str = "tasks: there is no room to show that agent; make the terminal larger";
 /// `b` on the tile of a chat opened by hand.
 const NO_TASK: &str = "tasks: that chat has no task";
 const ELSEWHERE: &str = "tasks: that agent's task is in another repository";
@@ -186,7 +188,7 @@ struct Relaunch {
     at: Instant,
 }
 
-/// The open board: the tasks as read, the selection and the page.
+/// The open board: the tasks as read, the selection and the scroll.
 pub struct Board {
     /// The folder the board was opened on: every save goes to its repo, wherever
     /// the focused pane is by then.
@@ -198,7 +200,13 @@ pub struct Board {
     seq: u64,
     view: View,
     selected: usize,
-    pager: Pager,
+    /// The first row of tiles in view.
+    pub(crate) top: usize,
+    /// Whether the user scrolled away from the tile that is picked.
+    pub(super) away: bool,
+    /// The grid, the tile to keep in view and how many there are, as they were
+    /// at the end of the last update.
+    pub(super) seen: (Rect, Option<AgentKey>, usize),
     mode: Mode,
     /// A save is out: another edit would carry a `rev` that is about to pass.
     saving: bool,
@@ -273,10 +281,12 @@ pub struct Board {
     /// The rows the list needs, counted at the end of each update.
     list_rows: usize,
     /// Whether the panel takes the whole body while it has the keys.
-    pub(super) zoom: bool,
+    pub(crate) zoom: bool,
     /// When `Enter` opened a chat or the picker: for a moment the next key
     /// may be one typed before they were there.
     opened: Option<Instant>,
+    /// The number that is being typed, and when its last digit was.
+    number: Option<(String, Instant)>,
 }
 
 /// Where a closed board was left: kept in memory only, for the next one.
@@ -294,7 +304,9 @@ impl Board {
             seq,
             view: View::Loading,
             selected: 0,
-            pager: Pager::default(),
+            top: 0,
+            away: false,
+            seen: (Rect::default(), None, 0),
             mode: Mode::Nav,
             saving: false,
             focus: None,
@@ -330,6 +342,7 @@ impl Board {
             list_rows: 0,
             zoom: false,
             opened: None,
+            number: None,
         }
     }
 
@@ -439,11 +452,6 @@ impl Board {
         self.drawn.clear();
     }
 
-    /// The page of the grid shown out of `pages`.
-    pub fn page(&self, pages: usize) -> usize {
-        self.pager.page(pages)
-    }
-
     /// The last `rows` rows of the chat of `pane` at `width`, from the board's
     /// own cache: drawing a tile never rebuilds the chat's lines.
     pub fn tail(&self, pane: PaneId, chat: &ChatState, width: usize, rows: usize) -> Vec<TailLine> {
@@ -498,7 +506,10 @@ impl Board {
         running: &dyn Fn(TaskId) -> bool,
     ) -> Option<(String, Option<usize>)> {
         let (label, field) = match &self.mode {
-            Mode::Nav => return None,
+            Mode::Nav => {
+                let (text, _) = self.number.as_ref()?;
+                return Some((format!("go to #{text}"), None));
+            }
             Mode::Input(aim, field, _) => (aim.label.clone(), field),
             Mode::Field(edit, field, _) => match edit {
                 Edit::Create => ("new task: ".to_owned(), field),
@@ -1397,6 +1408,9 @@ impl App {
     /// A key on the board. Nothing here reaches a pane; a key that does
     /// nothing says so, once for a held one.
     pub(super) fn on_board_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        if self.takes_number(key, held) {
+            return self.offer_next();
+        }
         let Some(board) = self.tasks.as_mut() else {
             return Vec::new();
         };
@@ -1435,6 +1449,7 @@ impl App {
             KeyCode::Char('l') if plain && !held => self.open_loadout_view(),
             KeyCode::Char('i') if plain && !held => self.begin_input(),
             KeyCode::Char('o') if plain && !held => return self.open_beside(),
+            KeyCode::Char('z') if plain && !held => self.enlarge_chat(),
             // `n` creates a task while the column has the focus.
             KeyCode::Char('y' | 'n')
                 if key.modifiers.is_empty() && held && self.tiles_focused() => {}
@@ -1446,8 +1461,8 @@ impl App {
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
             KeyCode::Char('v') if plain && !held => self.open_result(),
             KeyCode::Char('h') if plain && !held => return self.hand_over(),
-            KeyCode::PageDown | KeyCode::Char(']') if plain => self.turn_page(true),
-            KeyCode::PageUp | KeyCode::Char('[') if plain => self.turn_page(false),
+            KeyCode::PageDown | KeyCode::Char(']') if plain => self.scroll_tiles(true, None),
+            KeyCode::PageUp | KeyCode::Char('[') if plain => self.scroll_tiles(false, None),
             // A held key opens nothing: its repeats would be typed into it.
             KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
                 if plain && !held =>
@@ -1899,6 +1914,7 @@ impl App {
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
+        board.away = false;
         if let Some(at) = board.selected() {
             let last = board.tasks().len() - 1;
             board.selected = if down {
@@ -1908,38 +1924,30 @@ impl App {
             };
         }
     }
-
-    fn turn_page(&mut self, forward: bool) {
-        let per_page = self.per_page();
-        let tiles = self.board_tiles().len();
-        let Some(board) = self.tasks.as_mut() else {
-            return;
-        };
-        if !board.pager.step(forward, Pager::pages(tiles, per_page)) {
-            let end = ["first", "last"][usize::from(forward)];
-            self.notice = Some(format!("tasks: this is the {end} page"));
-        }
-    }
 }
 
 impl App {
     /// Tab: the arrows pick tiles, or tasks again.
     fn toggle_tiles(&mut self) {
-        let (tiles, per_page) = (self.board_tiles(), self.per_page());
+        let tiles = self.board_tiles();
+        let first = self.tiles_view(tiles.len()).first;
+        let mine = self.sought(&tiles);
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
+        board.away = false;
         if board.tiles_focus {
             board.tiles_focus = false;
         } else if tiles.is_empty() {
             self.notice = Some(NO_TILES.to_owned());
         } else {
-            // The tile that was picked if it is still there, else the first
-            // one of the page.
-            let kept = board.tile.filter(|k| tiles.iter().any(|t| t.key == *k));
-            let page = board.page(Pager::pages(tiles.len(), per_page));
-            let first = tiles.get(page * per_page).unwrap_or(&tiles[0]).key;
-            board.tile = Some(kept.unwrap_or(first));
+            // A tile of the selected task, the one picked before if it is one.
+            // With no agent there, the tile picked before, else the first in
+            // view.
+            let task = board.selected_id();
+            let kept = |t: &&Tile| Some(t.key) == board.tile && (mine.is_none() || t.task == task);
+            let kept = tiles.iter().find(kept).map(|t| t.key).or(mine);
+            board.tile = kept.or(tiles.get(first).map(|t| t.key));
             board.tiles_focus = true;
         }
     }
@@ -1959,17 +1967,13 @@ impl App {
         Vec::new()
     }
 
-    fn per_page(&self) -> usize {
-        self.board_parts(self.board_area()).per_page()
-    }
-
-    /// Up and Down with the tiles in focus: the next or previous tile, with
-    /// the page that holds it.
+    /// Up and Down with the tiles in focus: the next or previous tile.
     fn move_tile(&mut self, down: bool) {
-        let (tiles, per_page) = (self.board_tiles(), self.per_page());
+        let tiles = self.board_tiles();
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
+        board.away = false;
         let at = board
             .tile
             .and_then(|k| tiles.iter().position(|t| t.key == k));
@@ -1980,7 +1984,6 @@ impl App {
         };
         if let Some(tile) = tiles.get(next) {
             board.tile = Some(tile.key);
-            board.pager.show(next.checked_div(per_page).unwrap_or(0));
         }
     }
 
@@ -2051,7 +2054,7 @@ impl App {
             self.notice = Some(OPEN_FIRST.to_owned());
             return;
         }
-        let Some(tile) = self.picked_tile() else {
+        let Some(tile) = self.tile_to_write() else {
             return;
         };
         match (refuses_text(&tile), self.tasks.as_mut()) {
@@ -2103,6 +2106,7 @@ impl App {
         let sent = match self.panes.get(&pane) {
             _ if text.trim().is_empty() => Err(NOTHING),
             _ if text.trim_start().starts_with('/') => Err(NO_SLASH),
+            Some(_) if !self.has_room() => Err(NO_ROOM),
             Some(state) if state.chat_state().is_some() => {
                 self.send_to_chat(pane, &aim.title, text)
             }

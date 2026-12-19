@@ -4,31 +4,31 @@ expression: "screen(&sized(5, (140, 30)), (140, 30)).join(\"\\n\")"
 ---
  1 launch  2  3  4  5
 Supervise · 0 tasks · 5 agents · 5 live
-no tasks · n creates one                ┌ #900 new chat  · idle · no l… ┐┌ #900 new chat  · idle · no l… ┐┌ #900 new chat  · idle · no lo… ┐
-                                        │• working on pane 2            ││• memory: no git repository    ││• memory: no git repository     │
-                                        │• tests are green              ││  here; nothing is remembered  ││  here; nothing is remembered   │
-                                        │                               ││  for this folder (after git   ││  for this folder (after git    │
-                                        │                               ││  init, your next message picks││  init, your next message picks │
-                                        │                               ││  it up)                       ││  it up)                        │
-                                        │                               ││• working on pane 4            ││• working on pane 6             │
-                                        │                               ││• tests are green              ││• tests are green               │
-                                        │                               ││                               ││                                │
-                                        │                               ││                               ││                                │
-                                        │                               ││                               ││                                │
-                                        │idle · 0s ago                  ││idle · 0s ago                  ││idle · 0s ago                   │
-                                        └───────────────────────────────┘└───────────────────────────────┘└────────────────────────────────┘
-                                        ┌ #900 new chat  · idle · no l… ┐┌ #900 new chat  · idle · no l… ┐
-                                        │• memory: no git repository    ││• memory: no git repository    │
-                                        │  here; nothing is remembered  ││  here; nothing is remembered  │
-                                        │  for this folder (after git   ││  for this folder (after git   │
-                                        │  init, your next message picks││  init, your next message picks│
-                                        │  it up)                       ││  it up)                       │
-                                        │• working on pane 8            ││• working on pane 10           │
-                                        │• tests are green              ││• tests are green              │
-                                        │                               ││                               │
-                                        │                               ││                               │
-                                        │                               ││                               │
-                                        │idle · 0s ago                  ││idle · 0s ago                  │
-                                        └───────────────────────────────┘└───────────────────────────────┘
-0 tasks · 5 agents · 5 live · Enter open · a agent · o chat · n new · Tab tiles · b waits on · s worktree · x stop · Esc Esc close
+no tasks · n creates one                ┌ #900 new chat  · idle · no loadout ────────────┐┌ #900 new chat  · idle · no loadout ────────────┐
+                                        │• working on pane 2                             ││• memory: no git repository here; nothing is    │
+                                        │• tests are green                               ││  remembered for this folder (after git init,   │
+                                        │                                                ││  your next message picks it up)                │
+                                        │                                                ││• working on pane 4                             │
+                                        │                                                ││• tests are green                               │
+                                        │idle · 0s ago                                   ││idle · 0s ago                                   │
+                                        └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
+                                        ┌ #900 new chat  · idle · no loadout ────────────┐┌ #900 new chat  · idle · no loadout ────────────┐
+                                        │• memory: no git repository here; nothing is    ││• memory: no git repository here; nothing is    │
+                                        │  remembered for this folder (after git init,   ││  remembered for this folder (after git init,   │
+                                        │  your next message picks it up)                ││  your next message picks it up)                │
+                                        │• working on pane 6                             ││• working on pane 8                             │
+                                        │• tests are green                               ││• tests are green                               │
+                                        │                                                ││                                                │
+                                        │idle · 0s ago                                   ││idle · 0s ago                                   │
+                                        └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
+                                        ┌ #900 new chat  · idle · no loadout ────────────┐
+                                        │• memory: no git repository here; nothing is    │
+                                        │  remembered for this folder (after git init,   │
+                                        │  your next message picks it up)                │
+                                        │• working on pane 10                            │
+                                        │• tests are green                               │
+                                        │                                                │
+                                        │idle · 0s ago                                   │
+                                        └────────────────────────────────────────────────┘
+0 tasks · 5 agents · 5 live · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · Esc Esc close
  ◐ TASKS                                                                                                              ollama › llama3:8b

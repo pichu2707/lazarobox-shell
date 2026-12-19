@@ -21,13 +21,13 @@ Strict TDD: a failing test first for each item. At most about 400 production lin
 
 ## PR B: Scroll, size and numbers — about 300 lines
 
-- [ ] B.1 Rows instead of pages, up to 10 tiles in view at 34x8 or more; `Pager` and the page tabs go (S6).
-- [ ] B.2 The selected tile, and the one of the chat that opens, always in view, also after a resize (S6).
-- [ ] B.3 The rows that count agents out of view, with waiting and failed; the same in the list for tasks out of view (S6).
-- [ ] B.4 `PageUp`, `PageDown` and the wheel; both ends say so (S6).
-- [ ] B.5 `z` and `Ctrl+Space z`, kept from one agent to another, and the row of who needs attention (S7).
-- [ ] B.6 Typing a number (S8).
-- [ ] B.7 Spec, READMEs, CHANGELOG, snapshots and a live check with 14 agents.
+- [x] B.1 Rows instead of pages, up to 10 tiles in view at 34x8 or more; `Pager` and the page tabs go (S6).
+- [x] B.2 The selected tile, and the one of the chat that opens, always in view, also after a resize (S6).
+- [x] B.3 The rows that count agents out of view, with waiting and failed; the same in the list for tasks out of view (S6).
+- [x] B.4 `PageUp`, `PageDown` and the wheel; both ends say so (S6).
+- [x] B.5 `z` and `Ctrl+Space z`, kept from one agent to another, and the row of who needs attention (S7).
+- [x] B.6 Typing a number (S8).
+- [x] B.7 Spec, READMEs, CHANGELOG, snapshots and a live check with 14 agents.
 
 ## PR C: Answering in the card — about 250 lines
 

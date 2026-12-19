@@ -224,7 +224,7 @@ fn empty_board_has_no_selection_and_keys_do_not_panic() {
 #[test]
 fn unbound_key_notice() {
     let mut a = open(&["a"]);
-    let effects = a.update(key('z'));
+    let effects = a.update(key('w'));
     assert!(effects.is_empty(), "{effects:?}");
     assert!(
         a.notice().is_some_and(|n| n.contains("Esc")),
@@ -245,14 +245,14 @@ fn page_keys_clamp_with_a_notice() {
     let mut a = open(&["a"]);
     a.update(key(']'));
     assert!(
-        a.notice().is_some_and(|n| n.contains("last page")),
+        a.notice().is_some_and(|n| n.contains("agents below")),
         "{:?}",
         a.notice()
     );
     let_go();
     a.update(key('['));
     assert!(
-        a.notice().is_some_and(|n| n.contains("first page")),
+        a.notice().is_some_and(|n| n.contains("agents above")),
         "{:?}",
         a.notice()
     );
@@ -3089,7 +3089,7 @@ fn an_answer_during_a_save_is_not_applied_and_says_so() {
 #[test]
 fn the_keys_line_lists_refresh() {
     let mut a = open(&["a"]);
-    a.update(key('z'));
+    a.update(key('w'));
     assert!(a.notice().is_some_and(|n| n.contains("R checks merges")));
 }
 

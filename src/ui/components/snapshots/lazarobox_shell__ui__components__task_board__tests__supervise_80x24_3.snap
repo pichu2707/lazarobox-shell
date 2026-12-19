@@ -3,26 +3,26 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 3 agents · 2 live · 1 waiting
-#1 todo Fix login redirec…┌ Fix login redirect loop  ⠋ running ─ claude · opus ┐
+#1 todo Fix login redirec…
+  no live agent           ┌ Fix login redirect loop  ⠋ running ─ claude · opus ┐
+#2 doing ⎇ Move the cache…│› fix the redirect loop in auth                     │
   no live agent           │I will read auth.rs first.                          │
-#2 doing ⎇ Move the cache…│⎿ read_file src/auth.rs                             │
+#3 done Write the release…│⎿ read_file src/auth.rs                             │
   no live agent           │  ok: 212 lines                                     │
-#3 done Write the release…│Found it: the cookie is set twice.                  │
-  no live agent           │running 1m12s                                       │
-#4 review ⎇ Review the pa…└────────────────────────────────────────────────────┘
-  no live agent           ┏ Add retry to the sync job  ! waiting ━━━━━━ claude ┓
+#4 review ⎇ Review the pa…│Found it: the cookie is set twice.                  │
+  no live agent           │                                                    │
+                          │                                                    │
+                          │running 1m12s                                       │
+                          └────────────────────────────────────────────────────┘
+                          ┏ Add retry to the sync job  ! waiting ━━━━━━ claude ┓
                           ┃› add a retry with backoff                          ┃
                           ┃⎿ run_shell cargo test                              ┃
                           ┃                                                    ┃
                           ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
+                          ┃                                                    ┃
                           ┃waiting 8s · answer in the chat                     ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-                          ┌ new chat  ✗ failed ───────────────── claude · opus ┐
-                          │                                                    │
-                          │                                                    │
-                          │                    failed · 23m                    │
-                          │                                                    │
-                          │                                                    │
-                          │                                                    │
-                          └────────────────────────────────────────────────────┘
+                          ↓ 1 more · 1 failed
 4 tasks · 1 waiting · Enter open · a agent · o chat · n new · Esc Esc close

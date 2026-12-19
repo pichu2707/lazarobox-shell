@@ -71,9 +71,10 @@ impl App {
 
     /// Opens the confirmation of the next queued offer, when nothing else has
     /// the board: one at a time, each after the last was answered. It waits
-    /// while the chat has the keys: `y` would not answer it.
-    pub(super) fn offer_next(&mut self) -> Vec<Effect> {
-        if self.chat_has_keys() {
+    /// while the chat has the keys, as `y` would not answer it, and while a number
+    /// is typed.
+    pub(crate) fn offer_next(&mut self) -> Vec<Effect> {
+        if self.chat_has_keys() || self.board().is_some_and(Board::typing_number) {
             return Vec::new();
         }
         let Some(board) = self.tasks.as_mut() else {

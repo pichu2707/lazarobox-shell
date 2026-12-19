@@ -186,7 +186,7 @@ fn the_context_of_the_task_takes_one_line_under_the_list() {
         let rows = rows.map(|r| r.chars().take(at.width.into()).collect::<String>());
         rows.collect::<Vec<_>>().join("\n")
     };
-    let folded = "› context of task #1 · 6 lines · Ctrl+Space w z: all";
+    let folded = "› context of task #1 · 6 lines · Ctrl+Space z: all";
     let shown = chat(&a);
     assert!(shown.contains(folded), "{shown}");
     assert!(

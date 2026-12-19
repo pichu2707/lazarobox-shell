@@ -373,7 +373,7 @@ impl App {
     /// The agent `Enter` and `g` go to for `id`, and how many are open: the
     /// chat beside, else the one that has waited longest, else the last one
     /// launched; a terminal agent only when there is no chat.
-    fn agent_of(&self, id: TaskId) -> Option<(PaneId, usize)> {
+    pub(super) fn agent_of(&self, id: TaskId) -> Option<(PaneId, usize)> {
         let open = |l: &&Link| self.panes.contains_key(&l.pane());
         let links: Vec<&Link> = self.links_of(id)?.iter().filter(open).collect();
         let chats = links.iter().filter(|l| matches!(l, Link::Chat(_)));
