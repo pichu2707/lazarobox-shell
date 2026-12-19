@@ -1,13 +1,10 @@
 //! The board's geometry, paging and order. Pure: the screen asks, the app and
 //! the widget answer from it.
 
-use std::{
-    cmp::Reverse,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use super::{
-    Task, TaskId, TaskState,
+    Task, TaskId,
     launch::{End, Term},
 };
 use crate::core::ai::loadout::view::TILE_NOT_APPLIED;
@@ -491,12 +488,6 @@ pub fn waiting_pages(tiles: &[Tile], per_page: usize) -> Vec<bool> {
     tiles.chunks(per_page).map(waits).collect()
 }
 
-/// Waiting first, then running, idle and ended; each group keeps the order
-/// the rows came in (tab, pane, worker), so no clock moves a tile.
-pub fn order(tiles: &mut [Tile]) {
-    tiles.sort_by_key(|tile| tile.chip.rank());
-}
-
 /// The tiles by chip, for the footer.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Totals {
@@ -564,12 +555,10 @@ impl Pager {
     }
 }
 
-/// The tasks in column order: by state, then newest update, then id, so the
-/// order never depends on redraw timing.
+/// The tasks in column order: by number, so no row moves while agents work.
 pub fn ordered(tasks: &[Task]) -> Vec<&Task> {
-    let rank = |state: TaskState| TaskState::ALL.iter().position(|s| *s == state);
     let mut rows: Vec<&Task> = tasks.iter().collect();
-    rows.sort_by_key(|t| (rank(t.state), Reverse(t.updated), t.id));
+    rows.sort_by_key(|t| t.id);
     rows
 }
 
@@ -759,30 +748,6 @@ mod tests {
         assert_eq!(label(AgentState::TimedOut), "failed");
         assert_eq!(label(AgentState::Done), "done");
         assert_eq!(label(AgentState::Cancelled), "cancelled");
-    }
-
-    #[test]
-    fn tile_order_waiting_running_idle_ended() {
-        let states = [
-            AgentState::Done,
-            AgentState::Idle,
-            AgentState::Working,
-            AgentState::Failed,
-            AgentState::Waiting,
-            AgentState::Working,
-        ];
-        let mut tiles: Vec<Tile> = (1..)
-            .zip(states)
-            .map(|(n, s)| tile_of(&row(n, s), Instant::now()))
-            .collect();
-        order(&mut tiles);
-        let chips: Vec<_> = tiles.iter().map(|t| t.chip.label()).collect();
-        assert_eq!(
-            chips,
-            ["waiting", "running", "running", "idle", "done", "failed"]
-        );
-        // Stable inside a group: pane 3 came before pane 6.
-        assert!(tiles[1].place.starts_with("t1 p3") && tiles[2].place.starts_with("t1 p6"));
     }
 
     #[test]
@@ -1001,17 +966,17 @@ mod tests {
     }
 
     #[test]
-    fn column_order_by_state() {
+    fn the_column_goes_by_number() {
         let tasks = [
-            task(1, TaskState::Todo, 5),
             task(2, TaskState::Done, 9),
+            task(1, TaskState::Todo, 5),
             task(3, TaskState::Doing, 1),
             task(4, TaskState::Review, 1),
             task(5, TaskState::Doing, 7),
             task(6, TaskState::Doing, 7),
         ];
         let ids: Vec<u32> = ordered(&tasks).iter().map(|t| t.id.0).collect();
-        assert_eq!(ids, [5, 6, 3, 4, 1, 2]);
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

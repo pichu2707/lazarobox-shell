@@ -11,8 +11,8 @@ use super::tile_input::{notice, tap, tap_char};
 use super::tiles::screen;
 use super::*;
 use crate::core::{
-    ai::agents::AgentKey,
-    tasks::{TaskId, tiles::Tile},
+    ai::{agents::AgentKey, memory::local::port::TasksReply},
+    tasks::{TaskId, TaskState, store::Store, tiles::Tile},
 };
 
 const TITLES: [&str; 6] = [
@@ -333,4 +333,74 @@ fn no_size_panics_with_six_agents() {
             tap(&mut a, KeyCode::Enter);
         }
     }
+}
+
+// ---- an order that does not move ---------------------------------------------
+
+/// The numbers of the list, from top to bottom.
+fn listed(a: &App) -> Vec<u32> {
+    let tasks = a.board().unwrap().tasks();
+    tasks.iter().map(|t| t.id.0).collect()
+}
+
+#[test]
+fn the_list_and_the_tiles_keep_the_order_of_the_numbers() {
+    let (mut a, panes) = six(194, 35);
+    let by_number: Vec<AgentKey> = panes.iter().copied().map(AgentKey::Chat).collect();
+    // #1 works, #2 and #5 wait and the others are idle.
+    assert_eq!(listed(&a), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(keys(&a), by_number);
+    // An agent that starts to wait moves nothing, and neither does its tab.
+    ask_drive(&mut a, panes[5]);
+    a.tabs.swap(1, 4);
+    assert_eq!(keys(&a), by_number);
+    // A second agent of #2 goes after the first one.
+    let second = launch(&mut a, 2);
+    let mut with_second = by_number.clone();
+    with_second.insert(2, AgentKey::Chat(second));
+    assert_eq!(keys(&a), with_second);
+}
+
+#[test]
+fn a_task_that_changes_state_stays_in_its_row_and_selected() {
+    let (mut a, _) = six(194, 35);
+    let mut store = a.board().unwrap().store().unwrap().clone();
+    let at = |a: &App| (selected(a), a.board().unwrap().selected());
+    super::board_agent::select(&mut a, 3);
+    assert_eq!(at(&a), (Some(TaskId(3)), Some(2)));
+    // #3 is done and #6 is the newest to change: no row moves.
+    store.tasks[2].state = TaskState::Done;
+    (store.tasks[5].state, store.tasks[5].updated) = (TaskState::Review, 900);
+    store.rev += 1;
+    let loaded =
+        |store: &Store| super::tasks::reply(PaneId::FIRST, TasksReply::Loaded(store.clone()));
+    a.update(loaded(&store));
+    assert_eq!(listed(&a), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(at(&a), (Some(TaskId(3)), Some(2)));
+    // A task above goes: the selection is on the same task, one row up.
+    store.tasks.remove(0);
+    store.rev += 1;
+    a.update(loaded(&store));
+    assert_eq!(at(&a), (Some(TaskId(3)), Some(1)));
+}
+
+#[test]
+fn agents_of_other_projects_go_after_and_chats_with_no_task_last() {
+    let (mut a, one, two) = super::board_agent::agents(194, 35);
+    // #1 of another repository, and a board chat opened after it.
+    let links = a.task_links.remove(&task_key(1)).unwrap();
+    let repo = "/work/my-api".into();
+    a.task_links.insert(
+        TaskKey {
+            repo,
+            id: TaskId(1),
+        },
+        links,
+    );
+    assert_eq!(keys(&a), [two, one].map(AgentKey::Chat));
+    let second = launch(&mut a, 2);
+    go(&mut a);
+    let board_chat = a.focused();
+    prefixed(&mut a, "h");
+    assert_eq!(keys(&a), [two, second, one, board_chat].map(AgentKey::Chat));
 }

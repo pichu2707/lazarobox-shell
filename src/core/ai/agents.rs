@@ -33,7 +33,7 @@ impl AgentKey {
     }
 
     /// Position among the agents of one pane: the chat, then its workers.
-    fn rank(self) -> Option<(u64, u32)> {
+    pub fn rank(self) -> Option<(u64, u32)> {
         match self {
             Self::Chat(_) => None,
             Self::Worker(_, key) => Some((key.run.0, key.worker.0)),

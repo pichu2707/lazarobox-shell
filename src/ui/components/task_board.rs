@@ -970,15 +970,15 @@ mod tests {
     fn column_keeps_id_and_state_when_the_title_is_cut() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[1].starts_with("#2 doing ⎇ Move the cache"),
+            rows[3].starts_with("#2 doing ⎇ Move the cache"),
             "{:?}",
-            rows[1]
+            rows[3]
         );
         assert!(
             rows.iter()
                 .any(|r| r.starts_with("#1 todo Fix login") && r.contains('…'))
         );
-        assert_eq!(rows[2].trim(), "no live agent");
+        assert_eq!(rows[4].trim(), "no live agent");
     }
 
     #[test]
@@ -1002,14 +1002,14 @@ mod tests {
 
     #[test]
     fn delete_confirm() {
-        let rows = screen_after((80, 24), Some(sample()), "jjd");
+        let rows = screen_after((80, 24), Some(sample()), "d");
         assert!(rows[22].starts_with("delete #1?"), "{:?}", rows[22]);
         insta::assert_snapshot!(rows.join("\n"));
     }
 
     #[test]
     fn worktree_confirm_footer() {
-        let rows = screen_after((80, 24), Some(sample()), "jjs");
+        let rows = screen_after((80, 24), Some(sample()), "s");
         let want =
             "worktree for #1? 2 task worktrees · calculating… · y creates, other keys cancel";
         assert_eq!(rows[22], want);
@@ -1861,7 +1861,7 @@ mod tests {
     #[test]
     fn rows_that_do_not_fit_collapse_into_a_count() {
         let tiles: Vec<Tile> = (1..=40)
-            .map(|n| agent(n, 2, Chip::Idle, "idle · 1m ago"))
+            .map(|n| agent(n, 1, Chip::Idle, "idle · 1m ago"))
             .collect();
         let rows = column_rows(&tiles);
         let shown = rows.iter().filter(|r| r.starts_with("  t1 p")).count();
@@ -2086,14 +2086,14 @@ mod tests {
         );
         let sizes = [(80, 24), (1, 1), (2, 1), (1, 2), (10, 2), (5, 2), (10, 1)];
         for size in sizes {
-            let rows = screen_after(size, Some(store.clone()), "jb");
+            let rows = screen_after(size, Some(store.clone()), "b");
             assert!(
                 rows.iter()
                     .all(|r| r.chars().count() <= usize::from(size.0)),
                 "{size:?}: {rows:?}"
             );
         }
-        let rows = screen_after((80, 24), Some(store), "jb");
+        let rows = screen_after((80, 24), Some(store), "b");
         assert!(
             rows.iter().any(|r| r.starts_with("#1 waits on: ")),
             "{rows:#?}"

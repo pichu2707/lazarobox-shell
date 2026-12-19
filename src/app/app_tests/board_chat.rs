@@ -848,7 +848,7 @@ fn the_cleanup_offer_waits_for_the_board() {
     ));
     arm();
     assert_eq!(cleanups(&tap_char(&mut a, 'y')).len(), 1);
-    assert_eq!(a.board().unwrap().tasks()[2].state, TaskState::Done);
+    assert_eq!(a.board().unwrap().tasks()[0].state, TaskState::Done);
 }
 
 // ---- questions of the chat ---------------------------------------------------

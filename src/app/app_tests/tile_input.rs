@@ -808,7 +808,8 @@ fn a_workers_git_asks_are_not_answered_from_a_tile() {
             ) {
                 break;
             }
-            tap(&mut a, KeyCode::Tab);
+            let on_tiles = usize::from(a.board().unwrap().tiles_focused());
+            tap(&mut a, [KeyCode::Tab, KeyCode::Down][on_tiles]);
             screen(&a, (240, 30));
         }
         assert!(matches!(

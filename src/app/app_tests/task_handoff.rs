@@ -308,7 +308,8 @@ fn h_refuses_an_ended_agent_and_a_worker() {
         ) {
             break;
         }
-        tap(&mut a, KeyCode::Tab);
+        let on_tiles = usize::from(a.board().unwrap().tiles_focused());
+        tap(&mut a, [KeyCode::Tab, KeyCode::Down][on_tiles]);
         screen(&a, (240, 30));
     }
     assert!(matches!(

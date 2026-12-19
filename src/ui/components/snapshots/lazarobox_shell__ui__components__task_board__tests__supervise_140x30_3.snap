@@ -3,13 +3,13 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 3 agents · 2 live · 1 waiting
-#2 doing ⎇ Move the cache behind a trait┌ Fix login redirect loop  ⠋ running ──── claude ┐┏ Add retry to the sync job  ! waiting ━━ claude ┓
+#1 todo Fix login redirect loop on the …┌ Fix login redirect loop  ⠋ running ──── claude ┐┏ Add retry to the sync job  ! waiting ━━ claude ┓
   no live agent                         │› fix the redirect loop in auth                 │┃› add a retry with backoff                      ┃
-#4 review ⎇ Review the parser change    │I will read auth.rs first.                      │┃⎿ run_shell cargo test                          ┃
+#2 doing ⎇ Move the cache behind a trait│I will read auth.rs first.                      │┃⎿ run_shell cargo test                          ┃
   no live agent                         │⎿ read_file src/auth.rs                         │┃                                                ┃
-#1 todo Fix login redirect loop on the …│  ok: 212 lines                                 │┃                                                ┃
+#3 done Write the release notes         │  ok: 212 lines                                 │┃                                                ┃
   no live agent                         │Found it: the cookie is set twice.              │┃                                                ┃
-#3 done Write the release notes         │                                                │┃                                                ┃
+#4 review ⎇ Review the parser change    │                                                │┃                                                ┃
   no live agent                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃

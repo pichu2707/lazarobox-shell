@@ -657,6 +657,15 @@ impl Board {
         }
     }
 
+    /// Shows `store` with `focus` selected, else the task that was.
+    fn show(&mut self, store: &Store, focus: Option<TaskId>) {
+        let focus = focus.or_else(|| self.selected_id());
+        self.view = View::Ready(store.clone());
+        if let Some(id) = focus {
+            self.select(id);
+        }
+    }
+
     /// The tasks in column order; none until they are read.
     pub fn tasks(&self) -> Vec<&Task> {
         self.store()
@@ -760,7 +769,13 @@ impl App {
             })
         });
         tiles.extend(terms);
-        tiles::order(&mut tiles);
+        // By task, then by launch, so that nothing an agent does moves a tile:
+        // the tasks of this board, those of other projects, chats with no task.
+        tiles.sort_by_cached_key(|tile| {
+            let pane = tile.key.pane();
+            let task = (self.task_key_of(pane)).map(|key| (own(key).is_none(), &key.repo, key.id));
+            (task.is_none(), task, pane, tile.key.rank())
+        });
         tiles
     }
 
@@ -1001,7 +1016,7 @@ impl App {
                 let Some(board) = self.tasks.as_mut().filter(|_| mine) else {
                     return Vec::new();
                 };
-                board.view = View::Ready(store.clone());
+                board.show(store, None);
                 // Only the read a launch asked for decides that launch.
                 let mut refused = None;
                 if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
@@ -1375,10 +1390,7 @@ impl App {
     /// Shows `store` on the open board, with `focus` selected when it is there.
     fn reload(&mut self, store: &Store, focus: Option<TaskId>) {
         if let Some(board) = self.tasks.as_mut().filter(|b| !b.loading_now()) {
-            board.view = View::Ready(store.clone());
-            if let Some(id) = focus {
-                board.select(id);
-            }
+            board.show(store, focus);
         }
     }
 
