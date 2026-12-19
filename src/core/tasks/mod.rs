@@ -10,6 +10,7 @@ pub mod cleanup;
 pub mod context;
 pub mod deps;
 pub mod field;
+pub mod groups;
 pub mod launch;
 pub mod merge;
 pub mod result;
