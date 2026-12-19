@@ -1320,7 +1320,7 @@ fn picker_screen(size: (u16, u16)) -> String {
     });
     step(&mut a, key('a'));
     let text = super::tiles::screen(&a, size).join("\n");
-    assert!(text.contains("agent for #1"), "{text}");
+    assert!(text.contains("#1: "), "{text}");
     assert!(
         text.lines()
             .all(|l| l.chars().count() <= usize::from(size.0))
@@ -2411,11 +2411,7 @@ fn s_where_there_is_nothing_to_save_says_so() {
             "{n}: {:?}",
             a.notice()
         );
-        assert!(
-            picker_line(&a).contains("agent for #1"),
-            "{n}: {}",
-            picker_line(&a)
-        );
+        assert!(picker_line(&a).contains("#1: "), "{n}: {}", picker_line(&a));
     }
 }
 

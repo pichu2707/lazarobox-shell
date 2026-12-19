@@ -10,6 +10,12 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **The task board no longer closes with one `Esc` too many (#1085).** In the task list the first `Esc` or `Ctrl+C` shows `Esc again closes the board` and the next one closes it; any other key or a paste cancels it. With the tiles focused `Esc` goes back to the list. Holding a key takes one step at most on terminals that report repeats. Opening the board again in the same repository returns to the same task and tile.
+- **Related agents share a border colour on the task board (#1085).** Agents on one task, or on tasks joined by pending dependencies, have the same colour on their tiles, and the `#id` of those tasks has it too. A done task joins nothing, and an agent with no relation has a muted border. The state stays in the chip, and a waiting tile keeps its thick border.
+- **The agent picker of the task board no longer lets an external program pass for lazarobox's chat.** The first row reads `lazarobox chat` and the programs of other vendors (`claude`, `codex`, `gemini`, `opencode`) come after `external:`, written once before the first one shown, also when the line is cut and starts at a later one. On a narrow screen the line keeps the picked row whole, its `external:` mark and the loadout marker, and the head `agent for #1: ` becomes `#1: ` only when the long one does not fit. The rows, their order, the keys and what the launch records do not change.
+
 ## [1.62.5] - 2026-12-18
 
 ### Fixed

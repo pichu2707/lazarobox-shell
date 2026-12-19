@@ -28,7 +28,7 @@ pub(super) const LAUNCHING: &str = "tasks: an agent is launching; wait for it";
 const PICK_KEYS: &str =
     "tasks: Up/Down choose, p loadout, s saves it as a kit, Enter launches, Esc cancels";
 const SAVE_KIT_KEYS: &str =
-    "tasks: s saves the task's own caps as a kit: choose the chat row and p: saved first";
+    "tasks: s saves the task's own caps as a kit: choose the lazarobox chat row and p: saved first";
 const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter jumps to it";
