@@ -332,12 +332,27 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 
 ### Requirement: Supervise screen look (S3c)
 
-The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting` (the waiting count in the warning colour, bold, and the last thing dropped when narrow) and, with more than one page of tiles, list the pages (`1–6 · 7–12`) with the current one highlighted and a `●` in the warning colour on each page that holds a waiting tile. When the pages do not fit it SHALL show `page i/n · [ ]`, then `page i/n`, then a bare `●` while a waiting tile is on another page. The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running), the chat title (the first line of its first user message, else where it is) and `engine · model` on the right; its border SHALL follow the state (waiting heavy and in the warning colour, failed in the error colour, idle and ended dim). The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile, `waiting 1m05s · answer in the chat` in bold in the warning colour, never more of the ask than the agents panel shows. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
+The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting` (the waiting count in the warning colour, bold, and the last thing dropped when narrow) and, with more than one page of tiles, list the pages (`1–6 · 7–12`) with the current one highlighted and a `●` in the warning colour on each page that holds a waiting tile. When the pages do not fit it SHALL show `page i/n · [ ]`, then `page i/n`, then a bare `●` while a waiting tile is on another page. The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running), the chat title (the first line of its first user message, else where it is) and `engine · model` on the right; its border SHALL show the group of the agent, not its state, which the chip already shows (a waiting tile stays heavy). Ended agents count while their tiles stay on the board. Two agents are in one group when they work on the same task or on tasks joined by pending dependencies, directly or through other tasks; a done task joins nothing, and tasks that are missing or in another repository join nothing. The tiles of a group SHALL share one colour, and the `#id` of its tasks in the column SHALL have it. A tile in no group (a lone agent, a chat with no task, an agent of another repository) SHALL keep the dim border. The group colours SHALL be a small fixed set, clearly apart (CIE Lab distance of 45 or more) from the warning, primary, error, success and muted colours and from each other, with a contrast of 4.5 or more on the background, and a configured theme SHALL drop those that fail this. A group SHALL keep its colour while the board is redrawn, its agents change state or its tiles change order: the colour comes from the lowest task id of the group, moved on to the next free one only when another group shown has it, so it may change when a group appears, goes or splits; with more groups than colours they repeat, and the task number stays the reference. The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile, `waiting 1m05s · answer in the chat` in bold in the warning colour, never more of the ask than the agents panel shows. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
 
 #### Scenario: Header and page dot [auto]
 
 - GIVEN four tiles at 80x24 (three a page) and the waiting one on page 2
 - THEN the header lists `1–3 · 4●`, the first tab bold in the accent and the dot in the warning colour
+
+#### Scenario: A group shares one colour [auto]
+
+- GIVEN tasks 2 and 3 waiting on the pending task 1, with an agent on each of the three
+- THEN the three tiles have one border colour, none of the state colours, and `#1`, `#2` and `#3` in the column have it
+
+#### Scenario: A done blocker splits the group [auto]
+
+- GIVEN the same, with task 1 done
+- THEN the agents of 2 and 3 have the dim border and their ids keep the state colour
+
+#### Scenario: Two agents on one task [auto]
+
+- GIVEN two agents on task 2, which has no dependencies
+- THEN their tiles and `#2` share a colour, and an agent alone on another task has the dim border
 
 #### Scenario: Ended tile [auto, TestBackend + insta]
 
