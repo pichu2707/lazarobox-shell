@@ -1403,6 +1403,8 @@ pub struct App {
     /// The shell opened beside the chat of each task, by the task's worktree:
     /// a task number is only unique within one repository.
     task_shells: HashMap<PathBuf, PaneId>,
+    /// The chat `o` opened on the board of each repository.
+    board_chats: HashMap<PathBuf, PaneId>,
     /// Task chats whose folder probe has not answered yet.
     task_opening: HashMap<PaneId, tasks::Opening>,
     /// The context read each chat waits for: its task, the token of the
@@ -1535,6 +1537,7 @@ impl App {
             },
             task_links: HashMap::new(),
             task_shells: HashMap::new(),
+            board_chats: HashMap::new(),
             task_opening: HashMap::new(),
             context_asked: HashMap::new(),
             marking: None,
@@ -1982,8 +1985,12 @@ impl App {
         self.screen
     }
 
-    /// Where every pane and separator of the tab goes inside the body.
+    /// Where every pane and separator of the tab goes inside the body; with
+    /// the board open, only the chat drawn beside it.
     pub fn tiling(&self) -> Tiling {
+        if self.tasks.is_some() {
+            return self.board_tiling();
+        }
         self.tab().tiling(self.screen.body)
     }
 
@@ -2540,6 +2547,8 @@ impl App {
             event,
             AppEvent::Pty(..) | AppEvent::Mouse(_) | AppEvent::AnimTick
         );
+        let by_key = matches!(event, AppEvent::Key(_));
+        let beside = self.board_split();
         let mut effects = match event {
             AppEvent::Key(key) => {
                 // Only a click right after the one that showed a URL opens it.
@@ -2767,6 +2776,7 @@ impl App {
             AppEvent::Batch(pane, event) => self.on_batch_event(pane, event),
             AppEvent::Badges(badges) => self.sync_batches(&badges),
         };
+        effects.extend(self.settle_board_chat(beside, by_key));
         debug_assert_eq!(
             self.menu.is_some(),
             self.input == InputMode::Menu,
@@ -2830,14 +2840,18 @@ impl App {
             }
         };
         let window = match self.input {
-            InputMode::Tasks => crate::core::keys::BOARD_HOLD_WINDOW,
+            // The key that gave the board the keys can still be held.
+            InputMode::Tasks if self.held_exit != Some(key.code) => {
+                crate::core::keys::BOARD_HOLD_WINDOW
+            }
             _ => crate::core::keys::HOLD_WINDOW,
         };
         let held = self.hold.track_within(&key, (self.clock)(), window);
         if let Some(code) = self.held_exit {
             // A held key that left COPY, the menu or a prompt must not reach
             // the pane as typed text.
-            if held && code == key.code && self.input == InputMode::Terminal {
+            let takes = matches!(self.input, InputMode::Terminal | InputMode::Tasks);
+            if held && code == key.code && takes {
                 return Vec::new();
             }
             if !repeat {
@@ -2854,6 +2868,7 @@ impl App {
             return effects;
         }
         self.dirty = true;
+        let on_board = self.input == InputMode::Tasks;
         let modal = matches!(
             self.input,
             InputMode::Menu
@@ -2877,8 +2892,10 @@ impl App {
             InputMode::Tasks => self.on_board_key(&key, held),
         });
         // The rest of the hold of the key that closed a modal view is not
-        // typed into the pane under it.
-        if modal && self.input == InputMode::Terminal {
+        // typed into the pane under it, nor is that of the key that went to the
+        // board a key of the board.
+        if modal && self.input == InputMode::Terminal || !on_board && self.input == InputMode::Tasks
+        {
             self.hold_exit(&key);
         }
         effects
@@ -3471,6 +3488,9 @@ impl App {
     /// `ShowCommands` is a no-op until the command viewer lands.
     fn on_pending_key(&mut self, table: &'static [Binding], key: &KeyEvent) -> Vec<Effect> {
         let step = prefix::lookup(table, key);
+        if let Some(effects) = self.step_beside(step) {
+            return effects;
+        }
         self.input = match step {
             Step::Enter(group) => InputMode::Group(group),
             Step::Run(PrefixAction::RequestQuit) => InputMode::Confirm(Confirm::Quit),
@@ -4127,8 +4147,10 @@ impl App {
     fn relayout(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         let mut rewrapped = Vec::new();
+        let beside = self.drawn_chat();
         for tab in &self.tabs {
             for (id, rect) in tab.tiling(self.screen.body).panes {
+                let rect = beside.filter(|b| b.0 == id).map_or(rect, |b| b.1);
                 let size = body_size(rect);
                 let Some(state) = self.panes.get_mut(&id) else {
                     continue;
@@ -10111,6 +10133,7 @@ mod app_tests {
     mod update;
 
     mod agent_kept;
+    mod board_chat;
     mod board_close;
     /// The GitHub star prompt (goal #744).
     mod star;

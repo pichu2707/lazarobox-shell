@@ -540,7 +540,9 @@ impl App {
             line_pending: pty.is_some_and(|pty| pty.line_pending.is_some()),
             target_focused: self.tab().focus == target,
             // A zoomed tab draws only the focused pane, never the target.
-            tab_shown: !self.tab().zoom && self.tab().tree.leaves().contains(&id),
+            tab_shown: !self.tab().zoom
+                && self.board_split().is_none()
+                && self.tab().tree.leaves().contains(&id),
             executing: pty.is_some_and(|pty| pty.run.is_some()),
             cwd_known: self.cwd_readable && pty.is_some_and(|pty| pty.proc_cwd.is_some()),
             paused: chat.run_paused(),

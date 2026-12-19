@@ -712,7 +712,22 @@ impl App {
     }
 
     /// [`Self::launch`] on the tasks as the file has them now.
+    /// While the user types in the board chat, the agent opens behind it and
+    /// the mode of the chat is not touched.
     pub(super) fn launch_with(&mut self, id: TaskId, path: String, choice: Choice) -> Vec<Effect> {
+        let typing = (self.chat_has_keys()).then(|| {
+            let mode = std::mem::replace(&mut self.input, InputMode::Terminal);
+            (self.tab().focus, mode)
+        });
+        let effects = self.open_agent(id, path, choice);
+        if let Some((chat, mode)) = typing {
+            self.bring(chat);
+            self.input = mode;
+        }
+        effects
+    }
+
+    fn open_agent(&mut self, id: TaskId, path: String, choice: Choice) -> Vec<Effect> {
         let at = choice.at;
         if let Some(board) = self.tasks.as_mut() {
             board.launching = None;

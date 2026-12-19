@@ -2,14 +2,14 @@
 
 ## Base of this delta
 
-This delta targets `openspec/specs/task-board/spec.md` as it will be after `fix/board-accidental-close`. "Opening the board" below already includes the close rules of that fix; if its own spec text differs when it lands, that text wins and only the last sentence of the paragraph is added by this change. "Agent tiles" also corrects a drift: the code already gives a tile to chats with no task (src/app/tasks.rs, `board_tiles`).
+This delta targets `openspec/specs/task-board/spec.md` with the two-step close and the group colours in it. "Opening the board" changes only in its last sentences. "Agent tiles" also corrects a drift: the code already gives a tile to chats with no task (src/app/tasks.rs, `board_tiles`).
 
 ## ADDED Requirements
 
 ### Requirement: The chat beside the board
-`o` in navigation mode, from the column or the tiles, MUST give the keys to the board chat: a lazarobox chat for the whole board, linked to no task. There MUST be at most one per repository. When there is none, `o` MUST open it through the normal chat open path, in a tab of its own, with the repository of the board as its folder, no loadout, no shell and an empty conversation, so that the next key typed is text. A chat opened by hand or for a task MUST NOT be used as the board chat, and one whose folder was changed with `/cd` MUST stop being it. Until the board knows its repository, `o` MUST be refused with a notice.
+`o` in navigation mode, from the column or the tiles, MUST give the keys to the board chat: a lazarobox chat for the whole board, linked to no task. There MUST be at most one per repository. When there is none, `o` MUST open it through the normal chat open path, in a tab of its own, with the repository of the board as its folder, no loadout, no shell and an empty conversation, so that the next key typed is text. A chat opened by hand or for a task MUST NOT be used as the board chat, and one whose folder was changed with `/cd` MUST stop being it. Until the board knows its repository, `o` MUST be refused with a notice. While the folder of a new board chat is being checked, a key or a paste MUST show a notice and not be dropped in silence.
 
-The board MUST stay open while the board chat has the keys. `Ctrl+Space h`, `Ctrl+Space B` and `/tasks` MUST give the keys back to the board without reading the tasks again and with its selection kept. `Esc`, `Ctrl+C`, `Tab`, `y`, `n` and a paste in the chat MUST act in the chat only and MUST NOT close the board or start its close. The screen MUST show which side has the keys in words, not only by colour: the mode in the status line and a footer that names the key to the other side. Only a focused composer shows the cursor.
+The board MUST stay open while the board chat has the keys. `Ctrl+Space h`, `Ctrl+Space B` and `/tasks` MUST give the keys back to the board without reading the tasks again and with its selection kept. `Esc`, `Ctrl+C`, `Tab`, `y`, `n` and a paste in the chat MUST act in the chat only and MUST NOT close the board or start its close. The screen MUST show which side has the keys in words, not only by colour: the mode in the status line and a footer that starts with the key to the other side (`o chat`, or `Ctrl+Space h board` after the number of waiting agents). With no chat beside the board, the footer names `o chat` after the key of the tiles. The rows of the board MUST look selected only while it has the keys. Only a focused composer shows the cursor.
 
 #### Scenario: Open and type [auto]
 - GIVEN the board open over a shell in a repository with no board chat
@@ -57,7 +57,7 @@ Opening, showing, zooming or closing the board chat MUST NOT change the size of 
 - THEN the last body row reads `1 waiting · Ctrl+Space h board` first
 
 ### Requirement: Closing the board or its chat
-Closing the board MUST leave the board chat running in its tab, MUST return the focus to the pane the board was opened over when it still exists, and a notice MUST name the chat's tab. Closing the chat's pane MUST leave the board open with the keys and the full width. Going to another tab from the board chat MUST close the board, with a notice that names the key to open it again. Commands that would change panes hidden by the board (splits, resize, a new chat pane, closing the tab) MUST be refused with a notice while the board chat has the keys, and so MUST a focus move to a side that has nothing.
+Closing the board MUST leave the board chat running in its tab, MUST return the focus to the pane the board was opened over when it still exists, and a notice MUST name the chat's tab. Closing the chat's pane MUST leave the board open with the keys and the full width, with a notice. A jump to an agent closes the board as before and MUST leave the chat running. Going to another tab from the board chat, or changing its folder, MUST close the board, with a notice that names the key to open it again. Commands that would change panes hidden by the board (splits, resize, a new chat pane, closing the tab) MUST be refused with a notice while the board chat has the keys, and so MUST a focus move to a side that has nothing.
 
 #### Scenario: The chat survives the board [auto]
 - GIVEN an answer running in the board chat and the board opened over pane 1
@@ -116,7 +116,7 @@ Until the chat has tools for the board, the board chat MUST show, while it is id
 ## MODIFIED Requirements
 
 ### Requirement: Opening the board (S1)
-The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. `Esc` and `Ctrl+C` in navigation mode MUST go back one level: from the tiles to the column, and in the column the first press shows `Esc again closes the board` and the second closes it and returns to TERMINAL with the focus where it was when the board opened. Any other key MUST cancel a pending close, and a held key MUST NOT start one or close. A board opened again in the same folder MUST go back to the task and tile it was left on, when they still exist. While the board has the keys, none reaches a PTY or a composer, except the text typed in input mode, which goes only to the selected tile's agent. While the board chat has the keys, they go to that chat only (see The chat beside the board).
+The board MUST open covering the tab like `/cost`, from two entries: the chat composer command `/tasks` and a prefix key (see modal-input). Opening MUST NOT start a chat request, change the focus or touch any chat state. The task list MUST be read from the store when the board opens, and the first task, if any, MUST be selected. Opening MUST start the merge check (see task-worktrees) and MUST NOT block drawing. Closing the board takes two steps. With the task column focused, the first `Esc` or `Ctrl+C` in navigation mode MUST close nothing: it MUST show the notice `Esc again closes the board`, and the next `Esc` or `Ctrl+C` MUST close the board and return to TERMINAL with the previous focus unchanged. Any other key, a paste, or an answer that replaces the notice MUST cancel the pending close, so that the close is pending only while the notice is on the screen. With the tiles focused, `Esc` and `Ctrl+C` MUST return the focus to the task column and MUST NOT close the board. A held key MUST NOT close the board or make the close pending: one hold of `Esc` does at most one step, also when the hold began in a dialog. Reopening the board in the same repository (from any folder or linked worktree that resolves to the same repository root) MUST select the task that was selected when it closed and, if the tiles had the focus and the tile's pane is still there, the same picked tile; otherwise the board MUST open as usual, with no error. Only the position of the last board that was closed after reading its tasks is kept; a board that could not read them MUST leave it as it was. A tile focus or tile the user chose while the tasks loaded MUST NOT be overridden. This position MUST be kept in memory only, MUST NOT be saved, and MUST NOT include dialogs, typed text or the pending close. A load that answers after the user has moved the selection MUST NOT override it. It applies to every way the board closes, `Enter`'s jump included. While the board has the keys, none reaches a PTY or a composer, except the text typed in input mode, which goes only to the selected tile's agent. While the board chat has the keys, they go to that chat only (see The chat beside the board).
 
 #### Scenario: Open from the composer [auto]
 - GIVEN an idle chat with the composer holding `/tasks`
@@ -130,8 +130,24 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 
 #### Scenario: Close restores focus [auto]
 - GIVEN the board open over pane 2 of tab 1
-- WHEN `Esc` is pressed twice in the column
+- WHEN `Esc` is pressed twice in navigation mode, each a new press
 - THEN the mode is TERMINAL and pane 2 of tab 1 is still focused
+
+#### Scenario: One Esc only arms the close [auto]
+- GIVEN the board open with the task column focused
+- WHEN `Esc` is pressed once
+- THEN the board stays open and the notice reads `Esc again closes the board`
+- AND another key, or a second `Esc` that is part of a hold, does not close it
+
+#### Scenario: Esc on the tiles goes back [auto]
+- GIVEN the board open with the tiles focused
+- WHEN `Esc` or `Ctrl+C` is pressed
+- THEN the task column has the focus and the board is still open
+
+#### Scenario: Reopen returns to where it was [auto]
+- GIVEN the board closed with the third task selected
+- WHEN it is opened again in the same repository and its tasks load
+- THEN the third task is selected; in another repository the first one is
 
 #### Scenario: Board from a linked worktree [auto]
 - GIVEN a task created in the main checkout and a lazarobox opened in that task's worktree

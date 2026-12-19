@@ -1,0 +1,34 @@
+---
+source: src/app/app_tests/board_chat.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 repo
+Supervise · 3 tasks · 0 agents · 0 live                                            │
+#1 todo ⎇ a                 no other agent open                                    │
+  no live agent                                                                    │
+#2 todo b                                                                          │
+  no live agent                                                                    │
+#3 todo c                                                                          │
+  no live agent                                                                    │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │This chat cannot read or change the tasks yet;
+                                                                                   │Ctrl+Space h goes to the board
+Ctrl+Space h board · keys go to the chat                                           │hi
+ ◐ CHAT  /repo                                                                                                        ollama › llama3:8b

@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **A chat beside the task board (#1085).** `o` on the board opens a lazarobox chat next to it, ready to type, with the board still on screen (one at a time below 102 columns). There is one for each repository, in a tab of its own; `Ctrl+Space` `h` goes back to the board, and the chat stays open when the board closes, with a notice that names its tab. Keys typed in the chat never reach the board or an agent, also when a launch ends meanwhile. The chat cannot read or change the tasks yet, and says so.
+
 ### Changed
 
 - **The task board no longer closes with one `Esc` too many (#1085).** In the task list the first `Esc` or `Ctrl+C` shows `Esc again closes the board` and the next one closes it; any other key or a paste cancels it. With the tiles focused `Esc` goes back to the list. Holding a key takes one step at most on terminals that report repeats. Opening the board again in the same repository returns to the same task and tile.
