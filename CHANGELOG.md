@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Changed
+
+- **The agent picker of the task board no longer lets an external program pass for lazarobox's chat.** The first row reads `lazarobox chat` and the programs of other vendors (`claude`, `codex`, `gemini`, `opencode`) come after `external:`, written once before the first one shown, also when the line is cut and starts at a later one. On a narrow screen the line keeps the picked row whole, its `external:` mark and the loadout marker, and the head `agent for #1: ` becomes `#1: ` only when the long one does not fit. The rows, their order, the keys and what the launch records do not change.
+
 ## [1.62.5] - 2026-12-18
 
 ### Fixed
