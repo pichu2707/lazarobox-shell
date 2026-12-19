@@ -6,11 +6,11 @@ Slice 0 only; the other slices get their tasks when they are designed. Strict TD
 
 Depends on nothing; can land before the close fix.
 
-- [ ] 1.1 RED/GREEN: row 0 reads `lazarobox chat`, and `external: ` comes once, before the first external program shown, also when the window starts at a later one (design D12; agent-launch, The picker appears on every launch).
-- [ ] 1.2 RED/GREEN: at every width from 34 to 120, for tasks #1 and #123, each row, and with and without a loadout: the line fits, and the picked row is whole. The chat row keeps its loadout marker, an external row keeps `external:`, and from 40 columns the start of the not-masked notice, cut with `…`. Below 34 nothing panics.
-- [ ] 1.3 RED/GREEN: the head becomes `#1: ` only when the long one does not fit. Update the existing tests that expect `[chat]` or the long head at 40 columns (src/core/tasks/launch.rs, src/app/app_tests/tasks.rs) and review the `picker_80`, `picker_40` and `picker_24` snapshots.
-- [ ] 1.4 Check: the launch record still says `chat`, and no key or order of the picker changed.
-- [ ] 1.5 README.md and README.es.md (same place in both) and CHANGELOG.
+- [x] 1.1 RED/GREEN: row 0 reads `lazarobox chat`, and `external: ` comes once, before the first external program shown, also when the window starts at a later one (design D12; agent-launch, The picker appears on every launch).
+- [x] 1.2 RED/GREEN: at every width from 34 to 120, for tasks #1 and #123, each row, and with and without a loadout: the line fits, and the picked row is whole. The chat row keeps its loadout marker, an external row keeps `external:`, and from 40 columns the start of the not-masked notice, cut with `…`. Below 34 nothing panics.
+- [x] 1.3 RED/GREEN: the head becomes `#1: ` only when the long one does not fit. Update the existing tests that expect `[chat]` or the long head at 40 columns (src/core/tasks/launch.rs, src/app/app_tests/tasks.rs) and review the `picker_80`, `picker_40` and `picker_24` snapshots.
+- [x] 1.4 Check: the launch record still says `chat`, and no key or order of the picker changed.
+- [x] 1.5 README.md and README.es.md (same place in both) and CHANGELOG.
 
 ## PR 2: The chat beside the board — about 305 lines
 
