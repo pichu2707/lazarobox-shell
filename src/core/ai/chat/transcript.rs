@@ -4,7 +4,7 @@
 use std::{cell::RefCell, sync::Arc};
 
 use super::{
-    ChatState, Entry, ReasoningState, WorkerRow,
+    ChatState, Entry, ReasoningState, WorkerRow, block,
     engine::{Role, ToolStatus},
     wrap::{expand_tabs, text_width, wrap_ranges, wrap_words},
     yank,
@@ -105,8 +105,20 @@ pub fn layout(chat: &ChatState, width: usize) -> (Vec<Line>, Vec<usize>) {
     for (index, entry) in chat.entries().iter().enumerate() {
         let mut rows = Vec::new();
         let marked = chat.is_selected(entry);
+        let folded = match entry {
+            Entry::Message(msg) if chat.folded && msg.role == Role::User => {
+                block::leading(&msg.text).map(|block| {
+                    Entry::Message(super::Msg {
+                        role: msg.role,
+                        text: block.folded(),
+                        status: msg.status,
+                    })
+                })
+            }
+            _ => None,
+        };
         entry_rows(
-            entry,
+            folded.as_ref().unwrap_or(entry),
             width,
             Marks {
                 hint: hinted == Some(index),
@@ -127,6 +139,12 @@ pub fn layout(chat: &ChatState, width: usize) -> (Vec<Line>, Vec<usize>) {
         starts.push(out.len());
         out.extend(rows);
         after_reasoning = matches!(entry, Entry::Reasoning(_));
+    }
+    if let Some(text) = chat.unsent_context() {
+        if !out.is_empty() {
+            out.push(blank());
+        }
+        push_wrapped(&mut out, LineKind::System, SYSTEM_PREFIX, "  ", text, width);
     }
     if let Some(text) = chat.waiting_text() {
         if !out.is_empty() {
@@ -515,25 +533,25 @@ fn page(height: usize) -> usize {
     height.saturating_sub(1).max(1)
 }
 
-/// The wrapped lines of one (width, generation), kept until either changes.
+/// The wrapped lines of one (width, generation), folded or not, kept until
+/// one of them changes.
 #[derive(Default)]
 pub struct LineCache(RefCell<Option<CachedLines>>);
 
-/// Width, generation and the lines built for them.
-type CachedLines = (usize, u64, Arc<Vec<Line>>);
+/// Width, generation, fold and the lines built for them.
+type CachedLines = ((usize, u64, bool), Arc<Vec<Line>>);
 
 impl LineCache {
     pub fn get(&self, chat: &ChatState, width: usize) -> Arc<Vec<Line>> {
-        let generation = chat.generation();
+        let key = (width, chat.generation(), chat.folded);
         let mut slot = self.0.borrow_mut();
-        if let Some((w, g, lines)) = &*slot
-            && *w == width
-            && *g == generation
+        if let Some((k, lines)) = &*slot
+            && *k == key
         {
             return Arc::clone(lines);
         }
         let lines = Arc::new(build(chat, width));
-        *slot = Some((width, generation, Arc::clone(&lines)));
+        *slot = Some((key, Arc::clone(&lines)));
         lines
     }
 }

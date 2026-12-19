@@ -3,13 +3,13 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 0 agents · 0 live
-#2 doing ⎇ Move the cache… no chat or agent open · a launches one
+#1 todo Fix login redirec… no chat or agent open · a launches one
   no live agent
-#4 review ⎇ Review the pa…
-  no live agent
-#1 todo Fix login redirec…
+#2 doing ⎇ Move the cache…
   no live agent
 #3 done Write the release…
+  no live agent
+#4 review ⎇ Review the pa…
   no live agent
 
 

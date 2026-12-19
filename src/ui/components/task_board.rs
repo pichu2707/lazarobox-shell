@@ -31,7 +31,7 @@ use crate::{
             groups::Groups,
             store::Store,
             tail::TailLine,
-            tiles::{self, Chip, Pager, Tile, Totals, status_row},
+            tiles::{self, Chip, Pager, Tile, Totals, ask_rows, status_row},
         },
     },
     ui::{
@@ -76,8 +76,6 @@ const KEY_BACK: &str = "Esc back";
 const MODE: &str = "supervise";
 const NO_TASKS: &str = "no tasks · n creates one";
 const NO_AGENTS: &str = "no chat or agent open · a launches one";
-/// The same with the board's own chat in sight.
-const NO_OTHERS: &str = "no other agent open";
 const TOO_SMALL: &str = "too small for the tiles";
 const LOADING: &str = "reading tasks…";
 /// The task column's second line for a task nothing runs for.
@@ -94,14 +92,6 @@ enum Line<'a> {
     Waiting(String),
     Above(usize),
     More(usize),
-}
-
-/// What a tile shows that the tile itself does not hold: the chat's title and
-/// the last rows of what it said.
-#[derive(Default)]
-pub struct Source {
-    pub title: Option<String>,
-    pub tail: Vec<TailLine>,
 }
 
 pub struct TaskBoard<'a> {
@@ -144,6 +134,9 @@ fn glyph(chip: Chip, frame: usize) -> char {
     }
 }
 
+/// The rows the question of a waiting tile takes at most.
+const ASK_MAX: u16 = 4;
+
 /// The columns the title keeps before the loadout chip is cut.
 const MIN_TITLE: usize = 24;
 
@@ -162,70 +155,77 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    /// The chip, the title and `engine · model` on the top border.
-    #[allow(clippy::too_many_arguments)]
-    fn tile_head(
-        &self,
-        area: Rect,
-        tile: &Tile,
-        picked: bool,
-        title: Option<&str>,
-        buf: &mut Buffer,
-        base: Style,
-    ) {
+    /// The name, the state, the loadout and, at the right, the engine on the
+    /// top border. What has no room goes in this order: the engine, the loadout
+    /// down to `…`, the title and the project. The number and the state stay.
+    fn tile_head(&self, area: Rect, tile: &Tile, picked: bool, buf: &mut Buffer, base: Style) {
         let room = usize::from(area.width.saturating_sub(2));
-        let (x, y) = (area.x + 1, area.y);
+        let open = self.app.drawn_beside(tile);
+        let lead = [" ", "\u{25b8} "][usize::from(open)];
+        let mut state = format!(
+            "  {} {}",
+            glyph(tile.chip, self.app.anim_frame()),
+            tile.chip.label()
+        );
+        let tiles::Name {
+            project,
+            number,
+            title,
+        } = &tile.name;
+        // One more for the space before the line of the border.
+        let fixed = text_width(&format!("{lead}{number}{state} "));
+        let spare = room.saturating_sub(fixed);
+        if let Some(loadout) = tile.loadout.as_deref().filter(|_| spare > 3) {
+            let wanted = text_width(title).min(MIN_TITLE) + 4;
+            let chip = fit(loadout, spare.saturating_sub(wanted).max(1));
+            state.push_str(&format!(" \u{b7} {chip}"));
+        }
+        let spare = room.saturating_sub(text_width(&format!("{lead}{number}{state} ")));
+        let mut name = cut_graphemes(project, spare.saturating_sub(1));
+        name.extend((!name.is_empty()).then_some(' '));
+        name.push_str(number);
+        let gap = usize::from(!number.is_empty());
+        let left = (spare + text_width(number)).saturating_sub(text_width(&name) + gap);
+        if left > 0 {
+            name.push_str(&" ".repeat(gap));
+            name.push_str(&cut_graphemes(title, left));
+        }
+        let mut style = base.fg(self.theme.neutral);
+        if open {
+            style = style.fg(self.theme.primary_cyan);
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if picked {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
         let mut chip = base.fg(self.chip_color(tile.chip));
         if tile.chip == Chip::Waiting {
             chip = chip.add_modifier(Modifier::BOLD);
         }
-        let frame = self.app.anim_frame();
-        let mut label = format!(" {} {}", glyph(tile.chip, frame), tile.chip.label());
-        // The loadout follows the state. It gives way to the title first, and is
-        // cut with `…` rather than dropped: only a tile with no room for even
-        // the `…` shows nothing.
-        if let Some(loadout) = tile.loadout.as_deref() {
-            let used = text_width(&label) + 3;
-            let spare = room.saturating_sub(used + MIN_TITLE).max(1);
-            if room > used {
-                label.push_str(&format!(" \u{b7} {}", fit(loadout, spare)));
-            }
-        }
-        let chip_w = text_width(&label).min(room);
-        buf.set_stringn(x, y, &label, room, chip);
-        let left = room - chip_w;
-        let meta = format!(" {} ", tile.meta);
-        let right = if tile.meta.is_empty() {
-            0
-        } else {
-            text_width(&meta)
+        let mut used = 0;
+        let muted = base.fg(self.theme.text_muted);
+        let mut put = |text: &str, style| {
+            let x = area.x + 1 + u16::try_from(used).unwrap_or(0);
+            buf.set_stringn(x, area.y, text, room - used, style);
+            used = (used + text_width(text)).min(room);
+            used
         };
-        // The engine goes before the title is cut to nothing.
-        let right = if left < right + 9 { 0 } else { right };
-        let avail = left.saturating_sub(right + 3);
-        if avail > 0 {
-            let name = match title {
-                Some(title) => format!("{} · {title}", tile.place),
-                None => tile.place.clone(),
-            };
-            let text = format!("  {} ", cut_graphemes(&name, avail));
-            let at = x + u16::try_from(chip_w).unwrap_or(0);
-            let mut style = base.fg(self.theme.neutral);
-            if picked {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            buf.set_stringn(at, y, &text, avail + 3, style);
-        }
-        if right > 0 {
-            let at = x + u16::try_from(room - right).unwrap_or(0);
-            buf.set_stringn(at, y, &meta, right, base.fg(self.theme.text_muted));
+        put(&format!("{lead}{name}"), style);
+        let used = put(&format!("{state} "), chip);
+        // The engine and its model, or the engine alone.
+        let engine = tile.meta.split(" \u{b7} ").next().unwrap_or_default();
+        let metas = [tile.meta.as_str(), engine].map(|meta| format!(" {meta} "));
+        let meta = metas.iter().find(|m| used + text_width(m) < room);
+        if let Some(meta) = meta.filter(|_| !tile.meta.is_empty()) {
+            let x = area.x + 1 + u16::try_from(room - text_width(meta)).unwrap_or(0);
+            buf.set_stringn(x, area.y, meta, room, muted);
         }
     }
 
     /// One tile in its cell: the head on the border, the tail inside and the
     /// status on the last row. An ended tile with nothing to tail says its
     /// status in the middle instead.
-    fn tile(&self, area: Rect, tile: &Tile, src: &Source, buf: &mut Buffer, shown: Look) {
+    fn tile(&self, area: Rect, tile: &Tile, tail: &[TailLine], buf: &mut Buffer, shown: Look) {
         let (base, shades) = shown;
         let picked = self.board.marks(tile.key) && !self.app.chat_has_keys();
         let color = shades.of(tile.task).unwrap_or(self.theme.text_muted);
@@ -238,15 +238,14 @@ impl<'a> TaskBoard<'a> {
             .border_style(base.fg(color));
         let inner = block.inner(area);
         block.render(area, buf);
-        let title = src.title.as_deref().or(tile.term);
-        self.tile_head(area, tile, picked, title, buf, base);
+        self.tile_head(area, tile, picked, buf, base);
         if inner.is_empty() {
             return;
         }
         let width = usize::from(inner.width);
         let body = inner.height - 1;
         let ended = matches!(tile.chip, Chip::Failed | Chip::Done | Chip::Cancelled);
-        if ended && src.tail.is_empty() && body > 0 {
+        if ended && tail.is_empty() && body > 0 {
             let text = cut_graphemes(&tile.status, width);
             let pad = u16::try_from(width.saturating_sub(text_width(&text)) / 2).unwrap_or(0);
             let (x, y) = (inner.x + pad, inner.y + body / 2);
@@ -266,8 +265,17 @@ impl<'a> TaskBoard<'a> {
                 .from_row(u16::try_from(top).unwrap_or(0))
                 .render(area, buf);
         }
-        let skip = src.tail.len().saturating_sub(usize::from(body));
-        for (y, line) in (inner.y..).zip(src.tail.iter().skip(skip)) {
+        // What a waiting agent asks comes before the last it said.
+        let warn = base.fg(self.theme.warning_orange);
+        let warn = warn.add_modifier(Modifier::BOLD);
+        let (asks, whole) = ask_rows(tile, width, usize::from(body.div_ceil(2).min(ASK_MAX)));
+        for (y, row) in (inner.y..).zip(&asks) {
+            buf.set_stringn(inner.x, y, row, width, warn);
+        }
+        let room = usize::from(body).saturating_sub(asks.len());
+        let skip = tail.len().saturating_sub(room);
+        let from = inner.y + body - u16::try_from(room).unwrap_or(0);
+        for (y, line) in (from..).zip(tail.iter().skip(skip)) {
             let mut style = line_style(self.theme, line.kind);
             if line.kind == LineKind::Code {
                 buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
@@ -281,14 +289,12 @@ impl<'a> TaskBoard<'a> {
             }
             buf.set_stringn(inner.x, y, &text, width, style);
         }
-        let (text, whole) = status_row(tile, width);
+        let text = status_row(tile, whole);
         if picked {
             self.app.note_ask(tile, whole);
         }
         let style = match tile.chip {
-            Chip::Waiting => base
-                .fg(self.theme.warning_orange)
-                .add_modifier(Modifier::BOLD),
+            Chip::Waiting => warn,
             _ => base.fg(self.theme.text_muted),
         };
         buf.set_stringn(
@@ -307,14 +313,14 @@ impl<'a> TaskBoard<'a> {
         page: &[Tile],
         buf: &mut Buffer,
         shown: Look,
-        source: &dyn Fn(&Tile, usize, usize) -> Source,
+        source: &dyn Fn(&Tile, usize, usize) -> Vec<TailLine>,
     ) {
         for (cell, tile) in cells.iter().zip(page) {
             let area: Rect = (*cell).into();
             let inner = Block::bordered().inner(area);
             let rows = usize::from(inner.height.saturating_sub(1));
-            let src = source(tile, usize::from(inner.width), rows);
-            self.tile(area, tile, &src, buf, shown);
+            let tail = source(tile, usize::from(inner.width), rows);
+            self.tile(area, tile, &tail, buf, shown);
         }
     }
 
@@ -550,20 +556,29 @@ impl<'a> TaskBoard<'a> {
             return;
         };
         let pane = tile.key.pane();
-        let mut tasks = self.board.tasks().into_iter();
-        let task = tasks.find(|task| Some(task.id) == tile.task);
-        let title = match self.app.pane_view(pane) {
-            _ if self.app.is_board_chat(Some(pane)) => Some("board chat".to_owned()),
-            Some(PaneView::Chat(chat)) if task.is_none() => self.board.title(pane, chat),
-            _ => task.map(|task| task.title.clone()),
+        let who = match tile.name.who() {
+            who if who.is_empty() => who,
+            who => format!("{who} "),
         };
-        let who = (tile.task).map_or(String::new(), |id| format!("#{} ", id.0));
-        let title = title.unwrap_or_else(|| tile.place.clone());
+        // A task of another repository has its project in its name.
+        let project = match tile.name.project.is_empty() {
+            true => self.app.agent_project(pane),
+            false => String::new(),
+        };
         let wait = ["", "! "][usize::from(tile.chip == Chip::Waiting)];
         let state = format!("{wait}{}", tile.status);
-        let parts = [&who, &title, &self.app.agent_project(pane), &state];
+        let parts = [&who, &tile.name.title, &project, &state];
         let width = usize::from(area.width);
-        let text = tiles::panel_head(parts.map(String::as_str), width);
+        let mut text = tiles::panel_head(parts.map(String::as_str), width);
+        // The line parts the chat from the list over it.
+        if self
+            .app
+            .board_split()
+            .is_some_and(|s| s.at.separator.is_none())
+        {
+            let room = width.saturating_sub(text_width(&text) + 1);
+            text = format!("{text} {}", "─".repeat(room));
+        }
         let accent = self.theme.input_accent(self.app.input());
         let color = [self.theme.text_muted, accent][usize::from(self.app.chat_has_keys())];
         buf.set_stringn(area.x, area.y, text, width, base.fg(color));
@@ -572,10 +587,14 @@ impl<'a> TaskBoard<'a> {
     fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, (totals, others): (Totals, usize)) {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
-        let name = self.app.agent_name(self.app.focused());
-        let who = name.unwrap_or_else(|| "the chat".to_owned());
+        let name = self.app.agent_name(AgentKey::Chat(self.app.focused()));
+        let who = name.short();
         if self.app.chat_has_keys() {
-            let text = chat_footer(others, self.board.question_waits(), &who, width);
+            let names = match name.number.is_empty() {
+                true => vec![who],
+                false => vec![name.full(), who],
+            };
+            let text = chat_footer(others, self.board.question_waits(), &names, width);
             buf.set_stringn(area.x, area.y, text, width, muted);
             return;
         }
@@ -614,32 +633,36 @@ impl<'a> TaskBoard<'a> {
         buf.set_stringn(area.x, area.y, text, width, muted);
     }
 
-    /// Draws the board in `area` with its `agents`: all in the column and the
-    /// counts, and a tile for each but the one drawn beside. `source` says
-    /// what each tile shows of its chat, for the width and rows it has.
+    /// Draws the board in `area` with its agents: all in the column, the counts
+    /// and the tiles. `source` says what each tile shows of its chat, for the
+    /// width and rows it has.
     pub fn draw(
         &self,
         area: Rect,
         buf: &mut Buffer,
-        agents: &[Tile],
-        source: &dyn Fn(&Tile, usize, usize) -> Source,
+        tiles: &[Tile],
+        source: &dyn Fn(&Tile, usize, usize) -> Vec<TailLine>,
     ) {
-        let grid = agents.iter().filter(|tile| !self.app.drawn_beside(tile));
-        let tiles: &[Tile] = &grid.cloned().collect::<Vec<_>>();
         let base = Style::default().bg(self.theme.bg_base);
         self.board.forget_ask();
         Clear.render(area, buf);
         buf.set_style(area, base);
-        let parts = tiles::areas(area.into());
-        let (header, column, grid, footer): (Rect, Rect, Rect, Rect) = (
-            parts.header.into(),
-            parts.column.into(),
-            parts.grid.into(),
-            parts.footer.into(),
-        );
-        let shades = Shades::new(self.theme, self.board.store(), agents);
-        self.panel_head(buf, base, agents);
-        self.column(column, buf, (base, &shades), agents);
+        let mut parts = self.app.board_parts(area.into());
+        // A frame can be smaller than the size the app has.
+        let inside = |part: crate::core::layout::Rect| {
+            let part = Rect::from(part).intersection(area);
+            if part.is_empty() {
+                Rect::new(area.x, area.y, 0, 0)
+            } else {
+                part
+            }
+        };
+        let [header, column, grid, footer] =
+            [parts.header, parts.column, parts.grid, parts.footer].map(inside);
+        parts.grid = grid.into();
+        let shades = Shades::new(self.theme, self.board.store(), tiles);
+        self.panel_head(buf, base, tiles);
+        self.column(column, buf, (base, &shades), tiles);
         let per_page = parts.per_page();
         let pages = Pager::pages(tiles.len(), per_page);
         let page = self.board.page(pages);
@@ -647,7 +670,6 @@ impl<'a> TaskBoard<'a> {
         let shown = &shown[..per_page.min(shown.len())];
         let cells = parts.cells(shown.len());
         let note = match (tiles.is_empty(), cells.is_empty()) {
-            (true, _) if self.app.drawn_chat().is_some() => Some(NO_OTHERS),
             (true, _) => Some(NO_AGENTS),
             (false, true) => Some(TOO_SMALL),
             _ => None,
@@ -657,7 +679,7 @@ impl<'a> TaskBoard<'a> {
             let muted = base.fg(self.theme.text_muted);
             buf.set_stringn(grid.x + 1, grid.y, note, room, muted);
         }
-        let live: Vec<_> = agents.iter().map(|t| t.key.pane()).collect();
+        let live: Vec<_> = tiles.iter().map(|t| t.key.pane()).collect();
         self.board.keep_tails(&live);
         if let Some(lines) = self.board.loadout_view() {
             self.loadout_view(grid, lines, buf, base);
@@ -667,7 +689,9 @@ impl<'a> TaskBoard<'a> {
         let labels = tiles::page_labels(tiles.len(), per_page);
         let waits = tiles::waiting_pages(tiles, per_page);
         let tabs: Vec<(String, bool)> = labels.into_iter().zip(waits).collect();
-        let (totals, others) = (Totals::of(agents), Totals::of(tiles).waiting);
+        let totals = Totals::of(tiles);
+        let asks = |t: &&Tile| t.chip == Chip::Waiting && self.app.drawn_beside(t);
+        let others = totals.waiting - tiles.iter().filter(asks).count();
         self.header(header, buf, base, &tabs, (page, totals));
         self.footer(footer, buf, base, (totals, others));
     }
@@ -763,8 +787,9 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
     cut_graphemes(&text, width)
 }
 
-/// The footer while the chat of `who` has the keys and `others` wait.
-fn chat_footer(others: usize, question: bool, who: &str, width: usize) -> String {
+/// The footer while a chat has the keys and `others` wait: the first of its
+/// `names` that fits.
+fn chat_footer(others: usize, question: bool, names: &[String], width: usize) -> String {
     let wait = match others {
         0 => String::new(),
         n => format!("{n} waiting · "),
@@ -773,10 +798,8 @@ fn chat_footer(others: usize, question: bool, who: &str, width: usize) -> String
         "{}{KEY_BOARD}",
         ["", "a question waits · "][usize::from(question)]
     );
-    let texts = [
-        format!("{wait}{way} · keys go to {who}"),
-        format!("{wait}{way}"),
-    ];
+    let named = (names.iter()).map(|who| format!("{wait}{way} · keys go to {who}"));
+    let texts = named.chain([format!("{wait}{way}")]);
     let fits = texts.into_iter().find(|text| text_width(text) <= width);
     fits.unwrap_or_else(|| cut_graphemes(&way, width))
 }
@@ -786,10 +809,10 @@ impl Widget for TaskBoard<'_> {
         if area.is_empty() {
             return;
         }
-        let agents = self.app.board_agents();
+        let agents = self.app.board_tiles();
         let source = |tile: &Tile, width: usize, rows: usize| {
             let AgentKey::Chat(pane) = tile.key else {
-                return Source::default();
+                return Vec::new();
             };
             if tile.term.is_some() {
                 let tail = self.app.term_copy(pane).iter();
@@ -797,18 +820,12 @@ impl Widget for TaskBoard<'_> {
                     kind: LineKind::Assistant,
                     text: text.clone(),
                 });
-                return Source {
-                    title: None,
-                    tail: tail.collect(),
-                };
+                return tail.collect();
             }
             let Some(PaneView::Chat(chat)) = self.app.pane_view(pane) else {
-                return Source::default();
+                return Vec::new();
             };
-            Source {
-                title: self.board.title(pane, chat),
-                tail: self.board.tail(pane, chat, width, rows),
-            }
+            self.board.tail(pane, chat, width, rows)
         };
         self.draw(area, buf, &agents, &source);
     }
@@ -953,15 +970,15 @@ mod tests {
     fn column_keeps_id_and_state_when_the_title_is_cut() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[1].starts_with("#2 doing ⎇ Move the cache"),
+            rows[3].starts_with("#2 doing ⎇ Move the cache"),
             "{:?}",
-            rows[1]
+            rows[3]
         );
         assert!(
             rows.iter()
                 .any(|r| r.starts_with("#1 todo Fix login") && r.contains('…'))
         );
-        assert_eq!(rows[2].trim(), "no live agent");
+        assert_eq!(rows[4].trim(), "no live agent");
     }
 
     #[test]
@@ -985,14 +1002,14 @@ mod tests {
 
     #[test]
     fn delete_confirm() {
-        let rows = screen_after((80, 24), Some(sample()), "jjd");
+        let rows = screen_after((80, 24), Some(sample()), "d");
         assert!(rows[22].starts_with("delete #1?"), "{:?}", rows[22]);
         insta::assert_snapshot!(rows.join("\n"));
     }
 
     #[test]
     fn worktree_confirm_footer() {
-        let rows = screen_after((80, 24), Some(sample()), "jjs");
+        let rows = screen_after((80, 24), Some(sample()), "s");
         let want =
             "worktree for #1? 2 task worktrees · calculating… · y creates, other keys cancel";
         assert_eq!(rows[22], want);
@@ -1062,7 +1079,15 @@ mod tests {
             loadout: None,
             key: pane(n),
             chip,
-            title: format!("t1 p{n}"),
+            name: tiles::Name {
+                title: match n {
+                    1 => "Fix login redirect loop",
+                    2 => "Add retry to the sync job",
+                    _ => "new chat",
+                }
+                .to_owned(),
+                ..Default::default()
+            },
             place: format!("t1 p{n}"),
             meta: "claude · opus".into(),
             status: status.into(),
@@ -1082,36 +1107,21 @@ mod tests {
     }
 
     /// What the tiles say, by pane number.
-    fn source(tile: &Tile, _width: usize, _rows: usize) -> Source {
-        let n = tile.key.pane().number();
-        let (title, tail) = match n {
-            1 => (
-                Some("Fix login redirect loop"),
-                lines(&[
-                    (LineKind::User, "› fix the redirect loop in auth"),
-                    (LineKind::Assistant, "I will read auth.rs first."),
-                    (LineKind::Tool, "» read_file src/auth.rs"),
-                    (LineKind::Tool, "  ok: 212 lines"),
-                    (LineKind::Assistant, "Found it: the cookie is set twice."),
-                ]),
-            ),
-            2 => (
-                Some("Add retry to the sync job"),
-                lines(&[
-                    (LineKind::User, "› add a retry with backoff"),
-                    (LineKind::Tool, "» run_shell cargo test"),
-                ]),
-            ),
-            4 => (
-                None,
-                lines(&[(LineKind::System, "• 3 files changed, tests green")]),
-            ),
-            5 => (Some("t1 p5"), Vec::new()),
-            _ => (None, Vec::new()),
-        };
-        Source {
-            title: title.map(str::to_owned),
-            tail,
+    fn source(tile: &Tile, _width: usize, _rows: usize) -> Vec<TailLine> {
+        match tile.key.pane().number() {
+            1 => lines(&[
+                (LineKind::User, "› fix the redirect loop in auth"),
+                (LineKind::Assistant, "I will read auth.rs first."),
+                (LineKind::Tool, "» read_file src/auth.rs"),
+                (LineKind::Tool, "  ok: 212 lines"),
+                (LineKind::Assistant, "Found it: the cookie is set twice."),
+            ]),
+            2 => lines(&[
+                (LineKind::User, "› add a retry with backoff"),
+                (LineKind::Tool, "» run_shell cargo test"),
+            ]),
+            4 => lines(&[(LineKind::System, "• 3 files changed, tests green")]),
+            _ => Vec::new(),
         }
     }
 
@@ -1417,12 +1427,11 @@ mod tests {
     #[test]
     fn tile_header_has_title_and_engine_model_right() {
         let rows = rows_of(&paint((140, 30), &four()));
-        assert!(
-            rows[1].contains("running  t1 p1 · Fix login r"),
-            "{:?}",
-            rows[1]
-        );
-        assert!(rows[1].contains("claude · opus"), "{:?}", rows[1]);
+        let head = "┌ Fix login redirect loop  ⠋ running ";
+        assert!(rows[1].contains(head), "{:?}", rows[1]);
+        assert!(rows[1].contains("─ claude ┐"), "{:?}", rows[1]);
+        let one = rows_of(&paint((140, 30), &four()[..1]));
+        assert!(one[1].ends_with("─ claude · opus ┐"), "{:?}", one[1]);
         let narrow = rows_of(&paint((80, 24), &four()[..1]));
         assert!(narrow[1].contains("running"), "{:?}", narrow[1]);
         assert!(narrow[1].chars().count() <= 80);
@@ -1464,7 +1473,9 @@ mod tests {
                 .trim_start()
                 .strip_prefix('\u{b7}')
                 .map(str::trim_start);
-            let chip = chip.and_then(|c| c.split("  ").next());
+            let chip = chip
+                .and_then(|c| c.split(['\u{2500}', '\u{2510}']).next())
+                .map(str::trim_end);
             assert!(
                 chip.is_some_and(|c| c == long
                     || (c.ends_with('\u{2026}')
@@ -1553,10 +1564,7 @@ mod tests {
         let app = App::new(80, 24);
         let board = Board::loading(1, "/srv/app".into());
         let theme = LazaroboxTheme::default();
-        let src = Source {
-            title: None,
-            tail: lines(&[(LineKind::Code, "let x = 1;")]),
-        };
+        let src = lines(&[(LineKind::Code, "let x = 1;")]);
         TaskBoard::new(&app, &board, &theme).tile(
             area,
             &tile,
@@ -1734,14 +1742,10 @@ mod tests {
         let app = App::new(80, 24);
         let board = Board::loading(1, "/srv/app".into());
         let theme = LazaroboxTheme::default();
-        let empty = Source {
-            title: None,
-            tail: Vec::new(),
-        };
         TaskBoard::new(&app, &board, &theme).tile(
             area,
             &tile,
-            &empty,
+            &[],
             &mut buf,
             (Style::default(), &Shades::new(&theme, None, &[])),
         );
@@ -1816,6 +1820,7 @@ mod tests {
     fn agent(n: u32, task: u32, chip: Chip, status: &str) -> Tile {
         let mut tile = mk(n, chip, status);
         tile.task = Some(TaskId(task));
+        tile.name.number = format!("#{task}");
         tile
     }
 
@@ -1856,7 +1861,7 @@ mod tests {
     #[test]
     fn rows_that_do_not_fit_collapse_into_a_count() {
         let tiles: Vec<Tile> = (1..=40)
-            .map(|n| agent(n, 2, Chip::Idle, "idle · 1m ago"))
+            .map(|n| agent(n, 1, Chip::Idle, "idle · 1m ago"))
             .collect();
         let rows = column_rows(&tiles);
         let shown = rows.iter().filter(|r| r.starts_with("  t1 p")).count();
@@ -1866,22 +1871,83 @@ mod tests {
         assert!(narrow.iter().all(|r| r.chars().count() <= 80));
     }
 
-    #[test]
-    fn the_tile_border_leads_with_the_place_then_the_chat_title() {
-        let rows = rows_of(&paint((140, 30), &four()));
-        assert!(
-            rows[1].contains("running  t1 p1 · Fix login r"),
-            "{:?}",
-            rows[1]
-        );
-        let bare = rows[1 + 28 / 2].clone();
-        assert!(bare.contains("failed  t1 p3 ─"), "{bare:?}");
+    /// The top border of `tile` at `width` columns.
+    fn border(tile: &Tile, width: u16) -> String {
+        let area = Rect::new(0, 0, width, 6);
+        let mut buf = Buffer::empty(area);
+        let app = App::new(80, 24);
+        let board = Board::loading(1, "/srv/app".into());
+        let theme = LazaroboxTheme::default();
+        let look = (Style::default(), &Shades::new(&theme, None, &[]));
+        TaskBoard::new(&app, &board, &theme).tile(area, tile, &[], &mut buf, look);
+        rows_of(&buf)[0].clone()
     }
 
     #[test]
-    fn a_chat_titled_like_its_place_still_shows_both() {
-        let rows = rows_of(&paint((140, 30), &[mk(5, Chip::Idle, "idle · 1m ago")]));
-        assert!(rows[1].contains("idle  t1 p5 · t1 p5"), "{:?}", rows[1]);
+    fn the_border_gives_up_the_engine_then_the_loadout_then_the_title() {
+        let mut tile = agent(1, 12, Chip::Waiting, "waiting 8s");
+        tile.loadout = Some("no loadout".to_owned());
+        let at = |width| border(&tile, width);
+        assert_eq!(
+            at(71),
+            "┏ #12 Fix login redirect loop  ! waiting · no loadout ━ claude · opus ┓"
+        );
+        assert_eq!(
+            at(56),
+            "┏ #12 Fix login redirect loop  ! waiting · no loadout ━┓"
+        );
+        assert_eq!(at(48), "┏ #12 Fix login redirect loop  ! waiting · no… ┓");
+        assert_eq!(at(40), "┏ #12 Fix login redire…  ! waiting · … ┓");
+        for width in 28..80 {
+            let row = at(width);
+            assert!(row.starts_with("┏ #12 F"), "{width}: {row}");
+            assert!(row.contains("  ! waiting "), "{width}: {row}");
+            assert_eq!(text_width(&row), usize::from(width), "{row}");
+        }
+    }
+
+    #[test]
+    fn the_project_of_another_repository_goes_after_the_title() {
+        let mut tile = agent(1, 12, Chip::Running, "running 8s");
+        tile.name.project = "my-long-api…".to_owned();
+        assert!(
+            border(&tile, 60).starts_with("┌ my-long-api… #12 Fix login redirect loop  ⠋ running")
+        );
+        assert!(border(&tile, 36).starts_with("┌ my-long-api… #12 Fix…  ⠋ running"));
+        for width in 28..80 {
+            let row = border(&tile, width);
+            assert!(row.contains("#12") && row.contains("⠋ running "), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_tile_shows_what_it_asks_before_what_it_said() {
+        let mut tile = agent(1, 1, Chip::Waiting, "waiting 1m39s");
+        let ask = |summary: &str, full_view| {
+            Some(tiles::TileAsk {
+                id: 1,
+                full_view,
+                summary: Some(summary.to_owned()),
+            })
+        };
+        tile.ask = ask(
+            "run in pane 6 (~/my-site-1) · git log --oneline --all",
+            true,
+        );
+        let rows = rows_of(&paint((80, 14), std::slice::from_ref(&tile)));
+        let inner: Vec<&str> = (rows[2..12].iter())
+            .map(|r| r.split('┃').nth(1).unwrap().trim_end())
+            .collect();
+        assert_eq!(inner[0], "run in pane 6 (~/my-site-1) · git log --oneline");
+        assert_eq!(inner[1], "--all");
+        assert_eq!(inner[2], "› fix the redirect loop in auth");
+        assert_eq!(inner[9], "waiting 1m39s · answer in the chat");
+        // Long: cut with a mark, and never the whole tile.
+        tile.ask = ask(&"word ".repeat(90), false);
+        let rows = rows_of(&paint((80, 14), std::slice::from_ref(&tile)));
+        assert_eq!(rows.iter().filter(|r| r.contains("word")).count(), 4);
+        assert!(rows[5].contains('…'), "{rows:#?}");
+        assert!(rows[11].contains("answer in the chat"), "{rows:#?}");
     }
 
     #[test]
@@ -2020,14 +2086,14 @@ mod tests {
         );
         let sizes = [(80, 24), (1, 1), (2, 1), (1, 2), (10, 2), (5, 2), (10, 1)];
         for size in sizes {
-            let rows = screen_after(size, Some(store.clone()), "jb");
+            let rows = screen_after(size, Some(store.clone()), "b");
             assert!(
                 rows.iter()
                     .all(|r| r.chars().count() <= usize::from(size.0)),
                 "{size:?}: {rows:?}"
             );
         }
-        let rows = screen_after((80, 24), Some(store), "jb");
+        let rows = screen_after((80, 24), Some(store), "b");
         assert!(
             rows.iter().any(|r| r.starts_with("#1 waits on: ")),
             "{rows:#?}"

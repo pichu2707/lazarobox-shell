@@ -4,7 +4,7 @@ expression: text
 ---
  1 launch  2 launch-task-1-a
 Supervise · 2 tasks · 1 agents · 1 live
-#1 todo ⎇ a               ┌ · idle · ro  t2 p2 ────────────────────────────────┐
+#1 todo ⎇ a               ┌ #1 a  · idle · ro ─────────────────────────────────┐
   t2 p2 chat idle · 0s ago│                                                    │
 #2 todo other             │                                                    │
   no live agent           │                                                    │

@@ -156,12 +156,20 @@ impl App {
                     if let (Some(ask), Some(prompt)) = (snap.ask.as_mut(), &prompt)
                         && Some(ask.id) == pending
                     {
-                        let raw = format!("{} \u{b7} {}", prompt.target, prompt.command);
+                        // A command comes first, then where it runs; a shell
+                        // of another tab has no place to name here.
+                        let hidden = self.run_leaves_the_tab(pane, chat);
+                        let (target, what) = (&prompt.target, &prompt.command);
+                        let raw = match hidden {
+                            Some(true) => what.clone(),
+                            Some(false) => format!("{what} \u{b7} {target}"),
+                            None => format!("{target} \u{b7} {what}"),
+                        };
                         let (line, same) = agents::summary_line(&raw);
                         ask.full_view |= prompt.notice.is_some()
                             || prompt.why.is_some()
                             || !same
-                            || self.run_leaves_the_tab(pane, chat);
+                            || hidden == Some(true);
                         summary = Some(line);
                     }
                     rows.push(AgentRow {
@@ -179,9 +187,10 @@ impl App {
         rows
     }
 
-    /// Whether the pending ask of `chat` is a command whose target is not a
-    /// shell of the shown tab: `y` would say the target is gone.
-    fn run_leaves_the_tab(&self, pane: PaneId, chat: &ChatState) -> bool {
+    /// Whether the pending command of `chat` has a target that is not a shell
+    /// of the shown tab: `y` would say the target is gone. `None` when what
+    /// it asks is not a command.
+    fn run_leaves_the_tab(&self, pane: PaneId, chat: &ChatState) -> Option<bool> {
         let is_run = (chat.approvals().pending()).is_some_and(|approval| {
             matches!(
                 approval.ask(),
@@ -192,7 +201,7 @@ impl App {
             && chat
                 .run_target()
                 .is_some_and(|target| self.shell_panes_in(self.tab()).contains(&target));
-        is_run && !in_tab
+        is_run.then_some(!in_tab)
     }
 
     /// The state of every agent and nothing else: the lean read of the clock.

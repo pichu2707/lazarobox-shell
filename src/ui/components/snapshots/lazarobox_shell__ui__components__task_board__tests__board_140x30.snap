@@ -3,13 +3,13 @@ source: src/ui/components/task_board.rs
 expression: "screen((140, 30), Some(sample())).join(\"\\n\")"
 ---
 Supervise · 4 tasks · 0 agents · 0 live
-#2 doing ⎇ Move the cache behind a trait no chat or agent open · a launches one
+#1 todo Fix login redirect loop on the … no chat or agent open · a launches one
   no live agent
-#4 review ⎇ Review the parser change
-  no live agent
-#1 todo Fix login redirect loop on the …
+#2 doing ⎇ Move the cache behind a trait
   no live agent
 #3 done Write the release notes
+  no live agent
+#4 review ⎇ Review the parser change
   no live agent
 
 

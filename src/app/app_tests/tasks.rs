@@ -4139,10 +4139,9 @@ fn unblock_selects_first_in_column_order() {
     let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
     store.tasks[2].updated = 20;
     let mut a = open_with(store);
-    a.update_settled(key('j'));
     finish_one(&mut a);
-    assert_eq!(a.notice(), Some("tasks: #3, #2 are unblocked"));
-    assert_eq!(selected(&a), Some(TaskId(3)));
+    assert_eq!(a.notice(), Some("tasks: #2, #3 are unblocked"));
+    assert_eq!(selected(&a), Some(TaskId(2)));
 }
 
 #[test]
@@ -4574,9 +4573,7 @@ fn delete_prompt_counts_only_tasks_blocked_because_of_it() {
     let mut store = linked(&["a", "b", "c"], &[(2, 1), (3, 1)]);
     store.tasks[1].state = TaskState::Doing;
     let mut a = open_with(store);
-    a.update_settled(key('j'));
     a.update_settled(key('d'));
-    // Selected is #1 (todo, after the doing #2 in column order).
     let line = prompt(&a).unwrap();
     assert!(line.contains("1 task waits on it"), "{line}");
 }
@@ -4609,7 +4606,6 @@ fn deleting_a_done_blocker_removes_its_edges() {
     let mut store = linked(&["a", "b"], &[(2, 1)]);
     store.tasks[0].state = TaskState::Done;
     let mut a = open_with(store);
-    a.update_settled(key('j'));
     a.update_settled(key('d'));
     let sent = the_save(&a.update_settled(key('y')));
     assert!(sent.tasks[0].blocked_by.is_empty());
@@ -5622,7 +5618,6 @@ fn a_read_that_found_nothing_shows_when_it_was_read() {
     let (seq, _) = facts_cmds(&sent).remove(0);
     let saved = the_save(&a.update(facts_reply(seq, vec![(1, Some(ResultFacts::default()))])));
     settled(&mut a, saved);
-    a.update_settled(key('j'));
     a.update_settled(key('v'));
     let line = prompt(&a).unwrap();
     assert!(line.contains("nothing changed (read "), "{line}");

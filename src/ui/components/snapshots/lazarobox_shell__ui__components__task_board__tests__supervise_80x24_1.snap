@@ -3,13 +3,13 @@ source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
 Supervise · 4 tasks · 1 agents · 1 live
-#2 doing ⎇ Move the cache…┌ ⠋ running  t1 p1 · Fix login redir…  claude · opus ┐
+#1 todo Fix login redirec…┌ Fix login redirect loop  ⠋ running ─ claude · opus ┐
   no live agent           │› fix the redirect loop in auth                     │
-#4 review ⎇ Review the pa…│I will read auth.rs first.                          │
+#2 doing ⎇ Move the cache…│I will read auth.rs first.                          │
   no live agent           │⎿ read_file src/auth.rs                             │
-#1 todo Fix login redirec…│  ok: 212 lines                                     │
+#3 done Write the release…│  ok: 212 lines                                     │
   no live agent           │Found it: the cookie is set twice.                  │
-#3 done Write the release…│                                                    │
+#4 review ⎇ Review the pa…│                                                    │
   no live agent           │                                                    │
                           │                                                    │
                           │                                                    │

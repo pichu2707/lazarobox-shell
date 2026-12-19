@@ -12,6 +12,7 @@ pub mod approval_rows;
 #[cfg(test)]
 mod approval_y_tests;
 pub mod auto_apply;
+pub mod block;
 pub mod budget;
 pub mod claude;
 pub mod cli;
@@ -476,6 +477,10 @@ pub struct ChatState {
     generation: u64,
     scroll: Scroll,
     cache: LineCache,
+    /// Whether the transcript shows the block of the task in one line.
+    folded: bool,
+    /// What is said of a task's context while it waits in the input line.
+    unsent_context: Option<String>,
     /// The system prompt of the conversation, resolved once when it started.
     /// `None` until the runtime has prepared it.
     prompt: Option<String>,
@@ -721,6 +726,8 @@ impl ChatState {
             generation: 0,
             scroll: Scroll::Follow,
             cache: LineCache::default(),
+            folded: false,
+            unsent_context: None,
             prompt: None,
             memory: memory::ChatMemory::new(),
             editor: None,
@@ -1968,6 +1975,29 @@ impl ChatState {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// Shows the block of the task in one line, or whole: what was sent and
+    /// what is kept stay as they are.
+    pub fn fold_context(&mut self, folded: bool) {
+        self.folded = folded;
+    }
+
+    pub fn unsent_context(&self) -> Option<&str> {
+        self.unsent_context.as_deref()
+    }
+
+    /// Says `line` under the transcript until the input line is empty.
+    pub fn set_unsent_context(&mut self, line: String) {
+        self.unsent_context = Some(line);
+        self.generation += 1;
+    }
+
+    /// The end of an update: what was sent or cleared is not waiting.
+    pub fn drop_sent_context(&mut self) {
+        if self.composer.is_empty() && self.unsent_context.take().is_some() {
+            self.generation += 1;
+        }
     }
 
     /// The wrapped transcript at `width` columns.

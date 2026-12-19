@@ -24,6 +24,10 @@ impl App {
     /// with no transcript have nothing to scroll).
     pub(super) fn enter_chat_copy(&mut self) -> InputMode {
         let focus = self.tab().focus;
+        // What is copied is the text on screen: a folded context opens first.
+        if let Some(chat) = self.panes.get_mut(&focus).and_then(PaneState::chat_mut) {
+            chat.fold_context(false);
+        }
         match self.chat_copy_view(focus) {
             Some((geo, scroll)) if self.chat_scrollable(focus) => {
                 InputMode::ChatCopy(ChatCopy::enter(geo, scroll))

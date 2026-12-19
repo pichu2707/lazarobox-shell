@@ -3,27 +3,27 @@ source: src/app/app_tests/board_agent.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-task-2-b
-Supervise · 3 tasks · 2 agents · 2 live                                                           │#1 Blog models · repo · idle · 4s ago
-#1 doing ⎇ Blog models          ┌ · idle · no loadout  t3 p4 ────────────────────────────────────┐│
-▸ t2 p2 chat idle · 4s ago      │                                                                ││
-#2 doing ⎇ Page templates       │                                                                ││
-  t3 p4 chat idle · 1s ago      │                                                                ││
-#3 todo Feed                    │                                                                ││
-  no live agent                 │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │                                                                ││
-                                │idle · 1s ago                                                   ││
-                                └────────────────────────────────────────────────────────────────┘│
-Ctrl+Space h board · keys go to #1                                                                │
+Supervise · 3 tasks · 2 agents · 2 live
+#1 doing ⎇ Blog models                                       ┌▸ #1 Blog models  · idle · no loadout ────────────┐┌ #2 Page templates  · idle · no loadout ──────────┐
+▸ t2 p2 chat idle · 5s ago                                   │                                                  ││                                                  │
+#2 doing ⎇ Page templates                                    │                                                  ││                                                  │
+  t3 p4 chat idle · 1s ago                                   │                                                  ││                                                  │
+#3 todo Feed                                                 │                                                  ││                                                  │
+  no live agent                                              │                                                  ││                                                  │
+#1 Blog models · repo · idle · 5s ago ────────────────────── │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │                                                  ││                                                  │
+                                                             │idle · 5s ago                                     ││idle · 1s ago                                     │
+                                                             └──────────────────────────────────────────────────┘└──────────────────────────────────────────────────┘
+Ctrl+Space h board · keys go to #1 Blog models
  ◐ CHAT  /launch-task-1-a                                                                                                                      ollama › llama3:8b

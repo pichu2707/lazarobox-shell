@@ -382,7 +382,6 @@ fn prefix_keys_that_need_the_hidden_panes_are_refused() {
     let first = "tasks: close the board first (Ctrl+Space h, then Esc)";
     for (keys, said) in [
         ("j", only),
-        ("k", only),
         ("l", only),
         ("wv", first),
         ("wh", first),
@@ -849,7 +848,7 @@ fn the_cleanup_offer_waits_for_the_board() {
     ));
     arm();
     assert_eq!(cleanups(&tap_char(&mut a, 'y')).len(), 1);
-    assert_eq!(a.board().unwrap().tasks()[2].state, TaskState::Done);
+    assert_eq!(a.board().unwrap().tasks()[0].state, TaskState::Done);
 }
 
 // ---- questions of the chat ---------------------------------------------------
@@ -872,19 +871,17 @@ fn y_and_n_on_the_board_never_answer_the_chat() {
 }
 
 #[test]
-fn the_chat_has_a_tile_only_while_it_is_not_drawn() {
+fn the_chat_has_a_tile_drawn_or_not() {
     let (mut a, chat) = beside(140, 30);
     let tile = |a: &App| {
         let tiles = a.board_tiles();
         tiles.iter().any(|t| t.key == AgentKey::Chat(chat))
     };
-    assert!(!tile(&a));
+    assert!(tile(&a));
     prefixed(&mut a, "h");
-    assert!(!tile(&a));
+    assert!(tile(&a));
     a.update(AppEvent::Resize { cols: 80, rows: 24 });
     assert!(tile(&a));
-    go(&mut a);
-    assert!(!tile(&a));
 }
 
 #[test]

@@ -4,17 +4,17 @@ expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-task-2-b
 Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
-#1 doing ⎇ Blog models    ┏ ! waiting · no loadout  t2 p2 ━━━━━━━━━━━━━━━━━━━━━┓
-  t2 p2 chat waiting 5s   ┃                                                    ┃
-#2 doing ⎇ Page templates ┃                                                    ┃
+#1 doing ⎇ Blog models    ┏ #1 Blog models  ! waiting · no loadout ━━━━━━━━━━━━┓
+  t2 p2 chat waiting 6s   ┃Allow writes, commands and git in /repo? (y/n) ·    ┃
+#2 doing ⎇ Page templates ┃/repo                                               ┃
   t3 p3 chat idle · 2s ago┃                                                    ┃
 #3 todo Feed              ┃                                                    ┃
   no live agent           ┃                                                    ┃
                           ┃                                                    ┃
                           ┃                                                    ┃
-                          ┃waiting 5s · answer in the chat                     ┃
+                          ┃waiting 6s · answer in the chat                     ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-                          ┌ · idle · no loadout  t3 p3 ────────────────────────┐
+                          ┌ #2 Page templates  · idle · no loadout ────────────┐
                           │                                                    │
                           │                                                    │
                           │                                                    │

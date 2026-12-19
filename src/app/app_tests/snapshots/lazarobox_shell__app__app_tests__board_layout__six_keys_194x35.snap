@@ -1,0 +1,39 @@
+---
+source: src/app/app_tests/board_layout.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-task-4-d  6 launch-task-5-e  7 launch-task-6-f
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
+#1 doing ⎇ Create the project                                           ┌▸ #1 Create the proje…  ⠋ running · … ┐┏ #2 Blog models  ! waiting · no loado… ┓┌ #3 Page templates with a…  · idle · … ┐
+▸ t2 p2 chat running 1s                                                 │• report of 1                         │┃Allow writes, commands and git in      ┃│• report of 3                          │
+#2 doing ⎇ Blog models                                                  │› start                               │┃/repo? (y/n) · /repo                   ┃│                                       │
+  t3 p4 chat waiting 1s                                                 │                                      │┃• report of 2                          ┃│                                       │
+#3 doing ⎇ Page templates with a header, a menu and a footer            │                                      │┃                                       ┃│                                       │
+  t4 p6 chat idle · 25s ago                                             │                                      │┃                                       ┃│                                       │
+#4 doing ⎇ Contact form                                                 │                                      │┃                                       ┃│                                       │
+  t5 p8 chat idle · 20s ago                                             │                                      │┃                                       ┃│                                       │
+#5 doing ⎇ Send the form by mail                                        │                                      │┃                                       ┃│                                       │
+  t6 p10 chat waiting 1s                                                │                                      │┃                                       ┃│                                       │
+#6 doing ⎇ Legal texts                                                  │                                      │┃                                       ┃│                                       │
+  t7 p12 chat idle · 7s ago                                             │                                      │┃                                       ┃│                                       │
+#1 Create the project · repo · running 1s ───────────────────────────── │                                      │┃                                       ┃│                                       │
+• report of 1                                                           │running 1s                            │┃waiting 1s · answer in the chat        ┃│idle · 25s ago                         │
+                                                                        └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
+› start                                                                 ┌ #4 Contact form  · idle · no loadout ┐┏ #5 Send the form by m…  ! waiting · … ┓┌ #6 Legal texts  · idle · no loadout ──┐
+                                                                        │• report of 4                         │┃Allow writes, commands and git in      ┃│• report of 6                          │
+waiting for the model…                                                  │                                      │┃/repo? (y/n) · /repo                   ┃│                                       │
+                                                                        │                                      │┃• report of 5                          ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │idle · 20s ago                        │┃waiting 1s · answer in the chat        ┃│idle · 7s ago                          │
+                                                                        └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
+2 waiting · Ctrl+Space h board · keys go to #1 Create the project
+ ◐ CHAT  /launch-task-1-a                                                                                                                ▰▰▰━━━━━ ⠋ thinking llama3:8b 36s  ollama › llama3:8b

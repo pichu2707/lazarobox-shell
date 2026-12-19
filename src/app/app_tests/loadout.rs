@@ -2869,15 +2869,6 @@ mod context {
             .expect("a chat")
     }
 
-    fn system_lines(a: &App, pane: PaneId) -> Vec<String> {
-        (chat(a, pane).entries().iter())
-            .filter_map(|e| match e {
-                crate::core::ai::chat::Entry::System(line) => Some(line.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
     #[test]
     fn a_chat_launch_asks_for_the_files_and_the_note_it_names() {
         let saved = json!({"context": ["docs/a.md", "b.md"], "note": true});
@@ -2984,7 +2975,7 @@ mod context {
             "<task-context id=\"1\">\nbody"
         );
         assert!(chat(&a, pane).queued().is_empty());
-        let says = system_lines(&a, pane).join("\n");
+        let says = chat(&a, pane).unsent_context().unwrap_or_default();
         assert!(
             says.contains("not sent") && says.contains("Enter"),
             "{says}"

@@ -134,10 +134,9 @@ fn page_keys_turn_the_grid_and_stop_at_both_ends() {
     assert!(a.notice().is_none(), "{:?}", a.notice());
     let second = screen(&a, (80, 25));
     assert!(
-        second.iter().any(|r| r.contains("t4 p")),
-        "page 2 shows tile 4"
+        second.iter().filter(|r| r.contains("┌ #900 ")).count() == 1,
+        "page 2 shows tile 4 only: {second:?}"
     );
-    assert!(!second.iter().any(|r| r.contains("t1 p")), "and not tile 1");
     assert_ne!(second.join("\n"), first);
     a.update_settled(AppEvent::Key(KeyEvent::new(
         KeyCode::PageDown,
@@ -345,20 +344,21 @@ fn a_stale_picked_tile_leaves_the_selected_task_marked_and_no_agent() {
 }
 
 #[test]
-fn a_tab_that_changes_place_changes_the_row_and_the_border() {
+fn a_tab_that_changes_place_changes_the_row_and_not_the_tile() {
     let mut a = two_tasks(2, 0, (140, 30));
     let text = screen(&a, (140, 30)).join("\n");
     assert!(
-        text.contains("  t1 p2 chat") && text.contains("┌ · idle · no loadout  t2 p4"),
+        text.contains("  t1 p2 chat") && text.contains("  t2 p4 chat"),
         "{text}"
     );
     a.tabs.swap(0, 1);
     let text = screen(&a, (140, 30)).join("\n");
     assert!(
-        text.contains("  t1 p4 chat") && text.contains("┌ · idle · no loadout  t2 p2"),
+        text.contains("  t1 p4 chat") && text.contains("  t2 p2 chat"),
         "{text}"
     );
     assert!(!text.contains("t1 p2") && !text.contains("t2 p4"), "{text}");
+    assert_eq!(text.matches("┌ #900 linked  · idle").count(), 2, "{text}");
 }
 
 #[test]

@@ -125,7 +125,7 @@ mod tests {
         Tile {
             key: AgentKey::Chat(PaneId::for_test(pane)),
             chip: Chip::Running,
-            title: String::new(),
+            name: Default::default(),
             place: String::new(),
             meta: String::new(),
             status: String::new(),

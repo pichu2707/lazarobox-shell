@@ -669,7 +669,7 @@ mod tests {
         let rows: Vec<(u32, &str)> = listed.iter().map(|i| (i.id.0, i.note.as_str())).collect();
         assert_eq!(
             rows,
-            [(3, "doing"), (2, "this task"), (1, "done"), (9, "deleted")]
+            [(1, "done"), (2, "this task"), (3, "doing"), (9, "deleted")]
         );
     }
 

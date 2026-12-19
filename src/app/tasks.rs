@@ -72,6 +72,7 @@ const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
 const OPEN_FIRST: &str = "tasks: Enter opens the agent; answer and type there";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
+const TILE_OPEN: &str = "tasks: that chat is open; Enter goes to it";
 const ENDED: &str = "tasks: that agent has ended";
 /// `b` on the tile of a chat opened by hand.
 const NO_TASK: &str = "tasks: that chat has no task";
@@ -160,7 +161,7 @@ fn refuses_text(tile: &Tile) -> Option<&'static str> {
 struct Aim {
     key: AgentKey,
     label: String,
-    /// Where the tile is, as its header shows it (`t1 p2`): works in any tab.
+    /// What a notice calls it: `#1`, never its title.
     title: String,
 }
 
@@ -269,6 +270,8 @@ pub struct Board {
     over: Option<PaneId>,
     /// The chat in the panel beside the board: an agent's or the board's own.
     beside: Option<PaneId>,
+    /// The rows the list needs, counted at the end of each update.
+    list_rows: usize,
     /// Whether the panel takes the whole body while it has the keys.
     pub(super) zoom: bool,
     /// When `Enter` opened a chat or the picker: for a moment the next key
@@ -324,6 +327,7 @@ impl Board {
             restore: None,
             over: None,
             beside: None,
+            list_rows: 0,
             zoom: false,
             opened: None,
         }
@@ -653,6 +657,15 @@ impl Board {
         }
     }
 
+    /// Shows `store` with `focus` selected, else the task that was.
+    fn show(&mut self, store: &Store, focus: Option<TaskId>) {
+        let focus = focus.or_else(|| self.selected_id());
+        self.view = View::Ready(store.clone());
+        if let Some(id) = focus {
+            self.select(id);
+        }
+    }
+
     /// The tasks in column order; none until they are read.
     pub fn tasks(&self) -> Vec<&Task> {
         self.store()
@@ -714,13 +727,6 @@ impl App {
         self.tasks.as_ref()
     }
 
-    /// The tiles of the grid: every agent but the chat drawn beside the board.
-    pub fn board_tiles(&self) -> Vec<Tile> {
-        let mut tiles = self.board_agents();
-        tiles.retain(|t| !self.drawn_beside(t));
-        tiles
-    }
-
     /// Whether `tile` is of the chat drawn beside the board.
     pub fn drawn_beside(&self, tile: &Tile) -> bool {
         (self.drawn_chat()).is_some_and(|(chat, _)| tile.key == AgentKey::Chat(chat))
@@ -730,7 +736,7 @@ impl App {
     /// launched for a task or opened by hand, and one per terminal agent of a
     /// task. A chat with no task has a tile with no task, and so has an agent
     /// of another repository: the board cannot show its task.
-    pub fn board_agents(&self) -> Vec<Tile> {
+    pub fn board_tiles(&self) -> Vec<Tile> {
         let now = self.now();
         let mut mcp = loadout::McpCache::default();
         let repo = self.tasks.as_ref().map(Board::repo);
@@ -743,6 +749,7 @@ impl App {
                 tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
                     .then(|| self.loadout_chip(tile.key.pane(), &mut mcp));
                 tile.task = self.task_key_of(tile.key.pane()).and_then(own);
+                tile.name = self.agent_name(tile.key);
                 tile
             })
             .collect();
@@ -755,13 +762,20 @@ impl App {
                         .position(|t| t.tree.leaves().contains(&term.pane));
                     let mut tile = tiles::term_tile(term, key.id, tab, now);
                     tile.task = own(key);
+                    tile.name = self.agent_name(tile.key);
                     Some(tile)
                 }
                 Link::Chat(_) => None,
             })
         });
         tiles.extend(terms);
-        tiles::order(&mut tiles);
+        // By task, then by launch, so that nothing an agent does moves a tile:
+        // the tasks of this board, those of other projects, chats with no task.
+        tiles.sort_by_cached_key(|tile| {
+            let pane = tile.key.pane();
+            let task = (self.task_key_of(pane)).map(|key| (own(key).is_none(), &key.repo, key.id));
+            (task.is_none(), task, pane, tile.key.rank())
+        });
         tiles
     }
 
@@ -1002,7 +1016,7 @@ impl App {
                 let Some(board) = self.tasks.as_mut().filter(|_| mine) else {
                     return Vec::new();
                 };
-                board.view = View::Ready(store.clone());
+                board.show(store, None);
                 // Only the read a launch asked for decides that launch.
                 let mut refused = None;
                 if let Some(r) = board.relaunch.take_if(|r| r.token == seq) {
@@ -1376,10 +1390,7 @@ impl App {
     /// Shows `store` on the open board, with `focus` selected when it is there.
     fn reload(&mut self, store: &Store, focus: Option<TaskId>) {
         if let Some(board) = self.tasks.as_mut().filter(|b| !b.loading_now()) {
-            board.view = View::Ready(store.clone());
-            if let Some(id) = focus {
-                board.select(id);
-            }
+            board.show(store, focus);
         }
     }
 
@@ -1949,7 +1960,7 @@ impl App {
     }
 
     fn per_page(&self) -> usize {
-        tiles::areas(self.board_area()).per_page()
+        self.board_parts(self.board_area()).per_page()
     }
 
     /// Up and Down with the tiles in focus: the next or previous tile, with
@@ -2048,8 +2059,8 @@ impl App {
             (None, Some(board)) => {
                 let aim = Aim {
                     key: tile.key,
-                    label: format!("to {}: ", tile.title),
-                    title: tile.title.clone(),
+                    label: format!("to {}: ", tile.called()),
+                    title: tile.called(),
                 };
                 board.mode = Mode::Input(aim, Field::new(""), true);
             }
@@ -2176,8 +2187,9 @@ impl App {
             }
             return Vec::new();
         };
-        if tile.term.is_some() {
-            self.notice = Some(TERM_NO_ASK.to_owned());
+        if tile.term.is_some() || self.drawn_beside(&tile) {
+            let why = [TILE_OPEN, TERM_NO_ASK][usize::from(tile.term.is_some())];
+            self.notice = Some(why.to_owned());
             return Vec::new();
         }
         let row = (self.agent_rows().into_iter()).find(|row| row.snap.key == tile.key);

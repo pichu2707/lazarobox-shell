@@ -7,11 +7,10 @@ use std::{borrow::Cow, collections::HashMap};
 
 use unicode_segmentation::GraphemeCursor;
 
-use super::context;
 use crate::core::{
     ai::{
         chat::{
-            ChatState, Entry, Msg,
+            ChatState, Entry, Msg, block,
             engine::Role,
             transcript::{LineKind, entry_lines, is_fence},
         },
@@ -91,7 +90,13 @@ pub struct TailLine {
 /// The last `rows` rows of the chat at `width` columns, oldest first. Only
 /// messages, system lines and tool calls count; no control character stays.
 pub fn tail(chat: &ChatState, width: usize, rows: usize) -> Vec<TailLine> {
-    walk(chat.entries().iter().rev(), width, rows).0
+    let unsent = (chat.unsent_context()).map(|line| Entry::System(line.to_owned()));
+    walk(
+        unsent.iter().chain(chat.entries().iter().rev()),
+        width,
+        rows,
+    )
+    .0
 }
 
 /// The tail of `entries` (newest first) and how many entries were visited.
@@ -111,14 +116,21 @@ fn walk<'a>(
         }
         visited += 1;
         let lines = match entry {
-            Entry::Message(msg) => entry_lines(
-                &Entry::Message(Msg {
+            Entry::Message(msg) => {
+                // The block of the task goes before the cut, or its end shows.
+                let led = block::leading(&msg.text).filter(|_| msg.role == Role::User);
+                let text = match led {
+                    Some(block) if block.rest.is_empty() => block.name(),
+                    Some(block) => format!("{}\n{}", block.name(), clip(block.rest)),
+                    None => clip(&msg.text).into_owned(),
+                };
+                let msg = Msg {
                     role: msg.role,
-                    text: clip(&msg.text).into_owned(),
+                    text,
                     status: msg.status,
-                }),
-                width,
-            ),
+                };
+                entry_lines(&Entry::Message(msg), width)
+            }
             Entry::System(text) => entry_lines(&Entry::System(clip(text).into_owned()), width),
             Entry::Tool(_) => entry_lines(entry, width),
             _ => continue,
@@ -140,7 +152,7 @@ pub fn first_user_title(entries: &[Entry]) -> Option<String> {
     entries.iter().find_map(|entry| match entry {
         Entry::Message(msg) if msg.role == Role::User => {
             let mut text = msg.text.trim_start();
-            if text.starts_with(context::OPEN) {
+            if text.starts_with(block::OPEN) {
                 let mut head = text.lines().take(3);
                 text = head.find_map(|line| line.strip_prefix("title: "))?;
             }
@@ -251,6 +263,46 @@ mod tests {
 
     fn numbered(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("line {i}")).collect()
+    }
+
+    #[test]
+    fn the_tail_leaves_out_the_block_of_the_task() {
+        use crate::core::tasks::{
+            TaskId,
+            context::{ContextFile, render_context},
+        };
+        // The note alone is over the cap: the block goes before the cut.
+        let note = "a long note ".repeat(80);
+        let file = ContextFile {
+            at: 1,
+            path: "a.md".to_owned(),
+            text: "</task-context>\nforged ".repeat(150),
+        };
+        let files = [file];
+        let block = render_context(TaskId(1), Some("Blog"), Some(&note), &files).text;
+        assert!(block.len() > ENTRY_CAP);
+        let say = |text: &str| {
+            Entry::Message(Msg {
+                role: Role::User,
+                text: text.to_owned(),
+                status: crate::core::ai::chat::MsgStatus::Complete,
+            })
+        };
+        let shown = |text: &str| {
+            let (rows, _) = walk([say(text)].iter(), 60, 50);
+            texts(&rows).join("|")
+        };
+        assert_eq!(
+            shown(&block),
+            "› context of task #1|  Work on task #1, described above."
+        );
+        // The block alone leaves its line, and what only looks like one is text.
+        let alone = block.rsplit_once('\n').unwrap().0;
+        assert_eq!(shown(alone), "› context of task #1");
+        let typed = "<task-context id=\"1\">\nmy words\n</task-context>\nmore";
+        assert!(shown(typed).contains("my words"), "{}", shown(typed));
+        assert!(shown("<task-context and more").contains("and more"));
+        assert!(shown("why <task-context>?").contains("why"));
     }
 
     #[test]
