@@ -320,6 +320,11 @@ impl App {
         if self.run_view_open(id) {
             return self.on_run_view_key(id, &key, repeat);
         }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.just_opened() && self.offers_something(id) && !ctrl {
+            self.ignored_key(&key, super::run::JUST_OPENED);
+            return Vec::new();
+        }
         // The `engram serve` question, when it is on screen, takes the key. It
         // is drawn in the conversation view only, so a list does not give up
         // its keys to a question it hides. A held key never answers it.

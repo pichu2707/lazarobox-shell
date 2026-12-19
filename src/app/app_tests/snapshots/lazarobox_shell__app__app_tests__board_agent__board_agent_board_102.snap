@@ -24,5 +24,5 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting │#1 Blog models · rep
                         │                          ││it in this folder until you quit
                         │idle · 2s ago             ││you still review each change and command as in yo
                         └──────────────────────────┘│ur home
-3 tasks · 1 waiting · Enter open · Esc Esc close    │y allow | n or Esc decline
+#1 asks: open it · Enter open · Esc Esc close       │y allow | n or Esc decline
  ◐ TASKS  /launch-task-1-a                                                      ollama › llama3:8b

@@ -423,7 +423,10 @@ impl App {
             }
             KeyCode::Char('p') if plain && !held => self.cycle_loadout(id, choice),
             KeyCode::Char('s') if plain && !held => self.begin_save_as(id, choice),
-            KeyCode::Enter if plain && held => self.keep(Mode::Pick(id, choice)),
+            KeyCode::Enter if plain && (held || self.just_opened()) => {
+                self.notice = (!held).then(|| PICK_KEYS.to_owned());
+                self.keep(Mode::Pick(id, choice))
+            }
             KeyCode::Enter if plain => self.choose(id, choice),
             _ => {
                 self.notice = (!held).then(|| PICK_KEYS.to_owned());
@@ -1150,20 +1153,29 @@ impl App {
     }
 
     /// Enter on a task opens its agent beside the board, `g` (`tab`) goes to
-    /// the agent's own tab, or the notice says why there is none.
-    pub(super) fn go_to_task(&mut self, tab: bool) {
-        let Some(id) = self.tasks.as_ref().and_then(Board::selected_id) else {
+    /// the agent's own tab. With no agent, Enter is `a` unless the task is
+    /// done, and the notice says the rest.
+    pub(super) fn go_to_task(&mut self, tab: bool) -> Vec<Effect> {
+        let board = self.tasks.as_ref();
+        let Some(id) = board.and_then(Board::selected_id) else {
             self.notice = Some(NONE_SELECTED.to_owned());
-            return;
+            return Vec::new();
         };
+        let task = board.and_then(|b| b.tasks().into_iter().find(|t| t.id == id));
+        let done = task.is_some_and(|t| t.state == TaskState::Done);
         let launching = self.tasks.as_ref().and_then(|b| b.launching);
         if launching.is_some_and(|(task, _)| task == id) {
             self.notice = Some(LAUNCHING.to_owned());
-            return;
+            return Vec::new();
         }
         let Some((pane, agents)) = self.agent_of(id) else {
-            self.notice = Some(NO_AGENT.to_owned());
-            return;
+            if tab || done {
+                self.notice = Some(NO_AGENT.to_owned());
+                return Vec::new();
+            }
+            let effects = self.begin('a');
+            self.opens_now();
+            return effects;
         };
         self.go_to_agent(pane, tab);
         if agents > 1 && self.chat_has_keys() {
@@ -1172,6 +1184,7 @@ impl App {
                 id.0
             ));
         }
+        Vec::new()
     }
 
     /// The chat of `pane` beside the board; its own tab for a terminal agent
@@ -1206,7 +1219,7 @@ impl App {
             self.notice = Some(AGENT_GONE.to_owned());
             return;
         }
-        let chat = self.board_split().map(|s| s.chat);
+        let chat = self.named_beside();
         self.close_board();
         self.show_pane_quietly(pane);
         self.say_chat_stays(chat);

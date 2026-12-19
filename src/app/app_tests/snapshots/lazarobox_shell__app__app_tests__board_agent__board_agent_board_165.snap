@@ -25,5 +25,5 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting                         
                                 │                                                                ││the model may write files, run commands and use git in this folder
                                 │idle · 2s ago                                                   ││ until you quit
                                 └────────────────────────────────────────────────────────────────┘│you still review each change and command as in your home
-3 tasks · 2 agents · 2 live · 1 waiting · Enter open · a agent · o chat · n new · Esc Esc close   │y allow | n or Esc decline
+#1 asks: open it · 2 agents · 2 live · Enter open · a agent · o chat · n new · Esc Esc close      │y allow | n or Esc decline
  ◐ TASKS  /launch-task-1-a                                                                                                                     ollama › llama3:8b

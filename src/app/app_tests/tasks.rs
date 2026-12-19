@@ -234,10 +234,9 @@ fn unbound_key_notice() {
 }
 
 #[test]
-fn enter_on_a_task_names_the_keys() {
+fn g_on_a_task_with_no_agent_names_the_keys() {
     let mut a = open(&["a"]);
-    let enter = AppEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(a.update(enter).is_empty());
+    assert!(a.update(key('g')).is_empty());
     assert!(a.notice().is_some_and(|n| n.contains("Esc")));
 }
 
@@ -1626,7 +1625,7 @@ fn jump_activates_task_tab() {
 #[test]
 fn jump_no_live_agent_notice() {
     let mut a = launchable();
-    a.update_settled(enter());
+    a.update_settled(key('g'));
     assert!(
         a.notice().is_some_and(|n| n.contains("no live agent")),
         "{:?}",
@@ -1636,7 +1635,7 @@ fn jump_no_live_agent_notice() {
     // After a restart no agent is linked either.
     let mut a = launchable();
     a.update_settled(key('j'));
-    a.update_settled(enter());
+    a.update_settled(key('g'));
     assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
 }
 
@@ -1667,7 +1666,7 @@ fn a_closed_pane_drops_its_link() {
     let pane = a.focused();
     a.remove_pane(pane);
     assert!(a.agent_rows().is_empty());
-    at(&mut a, 9_000, enter());
+    at(&mut a, 9_000, key('g'));
     assert!(a.notice().is_some_and(|n| n.contains("no live agent")));
 }
 

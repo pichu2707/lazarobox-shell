@@ -14,6 +14,7 @@ use super::tasks::{
 use super::tile_input::{notice, tap, tap_char, writes};
 use super::tiles::screen;
 use super::*;
+use crate::app::folder::CdRequest;
 use crate::core::{
     ai::{
         agents::AgentKey,
@@ -278,6 +279,38 @@ fn a_pane_that_goes_under_a_menu_leaves_the_board_with_the_keys() {
 }
 
 #[test]
+fn a_pane_that_goes_with_a_key_half_typed_gives_the_keys_to_the_board() {
+    for keys in ["", "t", "w"] {
+        let (mut a, one, _) = beside_one(140, 30);
+        prefixed(&mut a, keys);
+        assert!(!matches!(a.input(), InputMode::Terminal | InputMode::Tasks));
+        let before = a.board_split();
+        a.remove_pane(one);
+        a.settle_board_chat(before, false);
+        assert_eq!(a.input(), InputMode::Tasks, "{keys:?}");
+        assert_eq!(tap_char(&mut a, 'j'), vec![], "{keys:?}");
+        assert_eq!(selected(&a), Some(TaskId(2)), "{keys:?}");
+    }
+    for mode in [InputMode::Resize, InputMode::Copy(Default::default())] {
+        let (mut a, one, _) = beside_one(140, 30);
+        a.input = mode;
+        let before = a.board_split();
+        a.remove_pane(one);
+        a.settle_board_chat(before, false);
+        assert_eq!(a.input(), InputMode::Tasks);
+    }
+}
+
+#[test]
+fn a_prefix_typed_on_the_board_is_not_taken_by_it() {
+    let mut a = board_on(ready(140, 30), tasks());
+    prefixed(&mut a, "");
+    let typed = a.input();
+    a.update(AppEvent::AnimTick);
+    assert_eq!(a.input(), typed);
+}
+
+#[test]
 fn only_a_key_typed_in_the_panel_leaves_the_board() {
     // The focus is where it was: nothing happens.
     let (mut a, one, two) = beside_one(140, 30);
@@ -333,7 +366,32 @@ fn questions() -> Vec<ApprovalAsk> {
             toggle: crate::core::ai::config::ToolToggle::Write,
             folder: REPO.into(),
         },
+        ApprovalAsk::Folder {
+            from: REPO.into(),
+            to: "/elsewhere".into(),
+            note: None,
+            checking: false,
+        },
     ]
+}
+
+/// `pane` asks `ask`, with the `/cd` a folder question answers.
+fn ask_long_ago(a: &mut App, pane: PaneId, ask: &ApprovalAsk, origin: Origin) {
+    if matches!(ask, ApprovalAsk::Folder { .. }) {
+        a.cd_requests.insert(
+            pane,
+            CdRequest {
+                token: 1,
+                arg: "/elsewhere".into(),
+                confirm: None,
+                follow: false,
+            },
+        );
+    }
+    let chat = chat_mut(a, pane);
+    let old = std::time::Instant::now() - Duration::from_secs(3_600);
+    chat.approvals_mut().request(ask.clone(), origin).unwrap();
+    chat.set_armed_at(Some(old));
 }
 
 #[test]
@@ -348,21 +406,110 @@ fn a_y_on_its_way_does_not_answer_the_agent_that_arrives() {
                     a.tabs[tab].focus = shell;
                 }
                 for pane in [one, two] {
-                    let chat = chat_mut(&mut a, pane);
-                    let old = std::time::Instant::now() - Duration::from_secs(3_600);
-                    chat.approvals_mut().request(ask.clone(), origin).unwrap();
-                    chat.set_armed_at(Some(old));
+                    ask_long_ago(&mut a, pane, &ask, origin);
                 }
                 open(&mut a, 2);
                 prefixed(&mut a, "h");
                 open(&mut a, 1);
-                let now = NOW_MS.with(|n| n.get());
-                at(&mut a, now + 100, key('y'));
-                assert!(asks(&a, one), "{ask:?} {origin:?} {was_focus}");
-                assert!(asks(&a, two), "{ask:?} {origin:?} {was_focus}");
-                assert!(notice(&a).contains("just opened"), "{}", notice(&a));
+                for (c, ms) in [('n', 100), ('x', 100), ('y', 100)] {
+                    let now = NOW_MS.with(|n| n.get());
+                    let effects = at(&mut a, now + ms, key(c));
+                    assert_eq!(effects, vec![], "{c} {ask:?} {origin:?} {was_focus}");
+                    assert!(asks(&a, one), "{c} {ask:?} {origin:?} {was_focus}");
+                    assert!(asks(&a, two), "{c} {ask:?} {origin:?} {was_focus}");
+                }
             }
         }
+    }
+}
+
+type Offered = (&'static str, KeyCode, fn(&mut App, PaneId));
+
+/// What a chat can ask that is not an approval, with a key that answers it.
+fn offers() -> Vec<Offered> {
+    use crate::core::ai::{
+        chat::{CloseOffer, GateOffer, OrchAlert},
+        memory::offer::Offer,
+        orchestra::{
+            RunId, WorkerId,
+            steps::{Gate, Step},
+            worker::ErrorClass,
+        },
+    };
+    fn orchestrate(a: &mut App, pane: PaneId) {
+        a.ai.orchestrator.enabled = true;
+        let chat = chat_mut(a, pane);
+        chat.set_orch(true);
+        chat.set_orch_run(Some(RunId(7)));
+    }
+    vec![
+        ("the provider notice", KeyCode::Enter, |a, pane| {
+            a.orch_notice = Some(pane)
+        }),
+        ("a failed worker", KeyCode::Char('c'), |a, pane| {
+            chat_mut(a, pane).set_orch_alert(Some(OrchAlert {
+                run: RunId(7),
+                worker: WorkerId(1),
+                class: ErrorClass::Other,
+                text: "boom".into(),
+            }));
+        }),
+        ("the memory server", KeyCode::Char('y'), |a, pane| {
+            (a.ai.memory.enabled, a.ai.memory.acknowledged) = (true, true);
+            a.server_offer.accept(Offer {
+                path: "/bin/engram".into(),
+                port: 7437,
+            });
+            (a.offer_shown, a.offer_pane) = (true, Some(pane));
+        }),
+        ("a held close", KeyCode::Enter, |a, pane| {
+            orchestrate(a, pane);
+            chat_mut(a, pane).offer_close(CloseOffer { run: RunId(7) });
+        }),
+        ("a gate", KeyCode::Enter, |a, pane| {
+            orchestrate(a, pane);
+            chat_mut(a, pane).offer_gates(GateOffer {
+                run: RunId(7),
+                gate: Gate::Answer,
+                step: Step::Close,
+            });
+        }),
+        ("a delegation", KeyCode::Enter, |a, pane| {
+            use super::orchestra_send::{detected, orch_ai, prompt_ready};
+            a.ai = orch_ai();
+            a.tool_engines = &["claude", "ollama"];
+            a.update(detected());
+            a.update(prompt_ready(pane));
+            orchestrate(a, pane);
+            chat_mut(a, pane).set_orch_run(None);
+            chat_mut(a, pane).offer_delegate("goal".into());
+        }),
+    ]
+}
+
+#[test]
+fn a_key_on_its_way_answers_no_offer_of_the_agent_that_arrives() {
+    for (what, code, ask) in offers() {
+        let (mut a, one, _) = agents(140, 30);
+        chat_mut(&mut a, one).composer_mut().clear();
+        open(&mut a, 2);
+        prefixed(&mut a, "h");
+        select(&mut a, 1);
+        ask(&mut a, one);
+        // The `Enter` that opens is its own hold: the key comes after it.
+        let_go();
+        tap(&mut a, KeyCode::Enter);
+        let press = || AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let now = NOW_MS.with(|n| n.get());
+        assert_eq!(at(&mut a, now + 100, press()), vec![], "{what}");
+        assert_eq!(composer(&a, one), "", "{what}");
+        // Past the hold of `Enter`, which hides nothing: the delay does.
+        at(&mut a, now + 200, key('j'));
+        assert_eq!(at(&mut a, now + 700, press()), vec![], "{what}");
+        assert!(notice(&a).contains("just opened"), "{what}: {}", notice(&a));
+        at(&mut a, now + 750, AppEvent::AnimTick);
+        let effects = at(&mut a, now + 2_000, press());
+        assert!(!effects.is_empty(), "{what} is answered later");
     }
 }
 
@@ -515,18 +662,83 @@ fn a_terminal_agent_opens_in_its_own_tab_and_says_why() {
     }
 }
 
-#[test]
-fn a_task_with_no_agent_names_the_key_that_launches_one() {
+/// #3 selected, with no agent, in `state`; #1 and #2 have one each.
+fn no_agent(state: TaskState) -> App {
     let (mut a, _, _) = agents(140, 30);
-    for state in [TaskState::Todo, TaskState::Done] {
-        let mut st = a.board().unwrap().store().unwrap().clone();
-        st.tasks[2].state = state;
-        let seq = own(&a);
-        a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(st)));
-        open(&mut a, 3);
+    let mut st = a.board().unwrap().store().unwrap().clone();
+    st.tasks[2].state = state;
+    st.tasks[2].worktree = Some("/launch-task-3-feed".to_owned());
+    let seq = own(&a);
+    a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(st)));
+    select(&mut a, 3);
+    a
+}
+
+#[test]
+fn enter_on_a_task_with_no_agent_opens_the_picker_of_a() {
+    for state in [TaskState::Todo, TaskState::Doing, TaskState::Review] {
+        let mut by_a = no_agent(state);
+        let asked = tap_char(&mut by_a, 'a');
+        let mut a = no_agent(state);
+        let effects = tap(&mut a, KeyCode::Enter);
+        assert_eq!(format!("{effects:?}"), format!("{asked:?}"));
+        assert!(prompt(&a).is_some(), "{}", notice(&a));
+        assert_eq!(prompt(&a), prompt(&by_a));
         assert_eq!(a.input(), InputMode::Tasks);
+    }
+    // A done task starts nothing by itself, and `g` goes nowhere.
+    for (state, code) in [
+        (TaskState::Done, KeyCode::Enter),
+        (TaskState::Todo, KeyCode::Char('g')),
+    ] {
+        let mut a = no_agent(state);
+        assert_eq!(tap(&mut a, code), vec![]);
+        assert_eq!(prompt(&a), None);
         assert!(notice(&a).contains("a launches one"), "{}", notice(&a));
     }
+}
+
+#[test]
+fn the_enter_that_opens_the_picker_chooses_nothing_in_it() {
+    // Held with the delay of the system before it repeats, or pressed twice:
+    // the second may come with a release in between.
+    for release in [false, true] {
+        let mut a = no_agent(TaskState::Todo);
+        let_go();
+        let t0 = NOW_MS.with(|n| n.get());
+        let panes = a.panes.len();
+        at(&mut a, t0, enter());
+        let shown = prompt(&a);
+        assert!(shown.is_some());
+        if release {
+            a.update(released(KeyCode::Enter));
+        }
+        for ms in [180, 400, 660, 690, 720, 750, 780, 810, 840, 900] {
+            if release && ms > 400 {
+                break;
+            }
+            assert_eq!(at(&mut a, t0 + ms, enter()), vec![], "{release} {ms}");
+            assert_eq!(prompt(&a), shown, "{release} {ms}");
+        }
+        assert_eq!(a.panes.len(), panes);
+        // Let go and pressed again, it chooses.
+        let effects = at(&mut a, t0 + 2_000, enter());
+        assert!(!loads(&effects).is_empty(), "{effects:?}");
+    }
+    // `a` is another key: its `Enter` waits for nothing.
+    let mut a = no_agent(TaskState::Todo);
+    tap(&mut a, KeyCode::Enter);
+    tap(&mut a, KeyCode::Esc);
+    tap_char(&mut a, 'a');
+    let now = NOW_MS.with(|n| n.get());
+    assert!(!loads(&at(&mut a, now + 100, enter())).is_empty());
+}
+
+fn released(code: KeyCode) -> AppEvent {
+    AppEvent::Key(KeyEvent {
+        kind: KeyEventKind::Release,
+        ..KeyEvent::new(code, KeyModifiers::NONE)
+    })
 }
 
 #[test]
@@ -655,6 +867,43 @@ fn the_agent_beside_keeps_its_row_and_its_place_in_the_counts() {
     let text = joined(&a, 140, 30);
     assert!(text.contains("1 waiting"), "{text}");
     assert!(text.contains(&row), "{text}");
+    // The board has the keys and the question is in sight: the footer says
+    // whose it is, whatever task is selected.
+    for id in [1, 2] {
+        select(&mut a, id);
+        let footer = screen(&a, (140, 30))[28].clone();
+        assert!(footer.starts_with("#1 asks: open it · "), "{footer}");
+        assert!(footer.contains("Enter open"), "{footer}");
+    }
+    let asked = chat(&a, one).approvals().pending().unwrap().id();
+    chat_mut(&mut a, one).approvals_mut().withdraw(asked);
+    let footer = screen(&a, (140, 30))[28].clone();
+    assert!(footer.starts_with("3 tasks"), "{footer}");
+}
+
+#[test]
+fn an_agent_of_another_repository_has_no_number_of_this_board() {
+    let (mut a, one, _) = agents(140, 30);
+    let links = a.task_links.remove(&task_key(1)).unwrap();
+    let other = TaskKey {
+        repo: "/work/my-api".into(),
+        id: TaskId(1),
+    };
+    a.task_links.insert(other, links);
+    pick(&mut a, one);
+    tap(&mut a, KeyCode::Enter);
+    assert_beside(&a, one);
+    let text = joined(&a, 140, 30);
+    assert!(text.contains("my-api · idle"), "{text}");
+    assert!(text.contains("keys go to my-api"), "{text}");
+    let head = screen(&a, (140, 30))[1].clone();
+    assert!(!head.contains("│#1 "), "{head}");
+    let tab = tab_of(&a, one) + 1;
+    prefixed(&mut a, "h");
+    tap(&mut a, KeyCode::Esc);
+    tap(&mut a, KeyCode::Esc);
+    let said = format!("tasks: my-api's agent stays open in tab {tab}");
+    assert_eq!(notice(&a), said);
 }
 
 #[test]

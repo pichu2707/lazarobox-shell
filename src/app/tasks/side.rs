@@ -3,7 +3,7 @@
 //! in `InputMode::Tasks`; in any other mode, with the board open, its chat has.
 
 use super::*;
-use crate::core::ai::sanitize;
+use crate::core::ai::{chat::approval::ASK_ARM_DELAY, sanitize};
 use crate::core::layout::Tiling;
 use crate::core::prefix::{PrefixAction, Step};
 
@@ -110,6 +110,21 @@ impl App {
         self.bring(pane);
         self.input = InputMode::Terminal;
         self.rearm_question(pane);
+        self.opens_now();
+    }
+
+    /// What `Enter` opened takes no answer for a moment.
+    pub(super) fn opens_now(&mut self) {
+        let now = (self.clock)();
+        if let Some(board) = self.tasks.as_mut() {
+            board.opened = Some(now);
+        }
+    }
+
+    /// Whether that moment is not over yet.
+    pub(crate) fn just_opened(&self) -> bool {
+        let opened = self.tasks.as_ref().and_then(|b| b.opened);
+        opened.is_some_and(|at| (self.clock)().duration_since(at) < ASK_ARM_DELAY)
     }
 
     /// The open board gets the keys back, as it was left.
@@ -153,27 +168,42 @@ impl App {
     /// The user closes the board: back to the pane it was opened over, with
     /// the chat left running in its tab.
     pub(super) fn leave_board(&mut self) {
-        let chat = self.board_split().map(|s| s.chat);
+        let chat = self.named_beside();
         let over = self.tasks.as_ref().and_then(|b| b.over);
         self.close_board();
-        if let (Some(_), Some(over)) = (chat, over) {
+        if let (Some(_), Some(over)) = (&chat, over) {
             self.bring(over);
         }
         self.say_chat_stays(chat);
     }
 
     /// The tab of the `chat` that was beside a board that closed.
-    pub(super) fn say_chat_stays(&mut self, chat: Option<PaneId>) {
-        let chat = chat.filter(|id| *id != self.tab().focus);
-        if let Some(tab) = chat.and_then(|id| self.tab_index(id)) {
-            let who = match chat.and_then(|id| self.task_of(id)) {
-                Some(id) => format!("#{}'s agent", id.0),
-                _ => {
-                    ["the chat", "the board chat"][usize::from(self.is_board_chat(chat))].to_owned()
-                }
-            };
+    pub(super) fn say_chat_stays(&mut self, chat: Option<(PaneId, String)>) {
+        let chat = chat.filter(|(id, _)| *id != self.tab().focus);
+        if let Some((tab, who)) = chat.and_then(|(id, who)| Some((self.tab_index(id)?, who))) {
             self.say_too(format!("tasks: {who} stays open in tab {}", tab + 1));
         }
+    }
+
+    /// The chat beside and what to call it once the board is closed.
+    pub(super) fn named_beside(&self) -> Option<(PaneId, String)> {
+        let chat = self.board_split()?.chat;
+        let who = match self.agent_name(chat) {
+            Some(name) => format!("{name}'s agent"),
+            _ => ["the chat", "the board chat"][usize::from(self.is_board_chat(Some(chat)))].into(),
+        };
+        Some((chat, who))
+    }
+
+    /// What the board calls the agent of `pane`: the number of its task, or
+    /// its project for a task of another repository. None with no task.
+    pub fn agent_name(&self, pane: PaneId) -> Option<String> {
+        let key = self.task_key_of(pane)?;
+        let own = self.tasks.as_ref().is_some_and(|b| b.repo() == key.repo);
+        Some(match own {
+            true => format!("#{}", key.id.0),
+            false => self.agent_project(pane),
+        })
     }
 
     /// Whether `chat` is one that `o` opened.
@@ -276,9 +306,14 @@ impl App {
                 self.bring(chat);
             }
         }
-        // A view open over the panel keeps the keys until it closes.
+        // A view open over the panel keeps the keys until it closes; a mode of
+        // the pane that was there does not outlive it.
         let adrift = self.chat_has_keys() && self.board_split().is_none();
-        if adrift && self.input == InputMode::Terminal {
+        let of_pane = !matches!(
+            self.input,
+            InputMode::Menu | InputMode::Links | InputMode::Agents | InputMode::Confirm(_)
+        );
+        if adrift && (self.input == InputMode::Terminal || before.is_some() && of_pane) {
             effects = self.board_takes_keys();
         }
         // A new tab lays the chat out as if it were hidden.

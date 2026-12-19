@@ -271,6 +271,9 @@ pub struct Board {
     beside: Option<PaneId>,
     /// Whether the panel takes the whole body while it has the keys.
     pub(super) zoom: bool,
+    /// When `Enter` opened a chat or the picker: for a moment the next key
+    /// may be one typed before they were there.
+    opened: Option<Instant>,
 }
 
 /// Where a closed board was left: kept in memory only, for the next one.
@@ -322,6 +325,7 @@ impl Board {
             over: None,
             beside: None,
             zoom: false,
+            opened: None,
         }
     }
 
@@ -1439,8 +1443,8 @@ impl App {
             {
                 return self.begin(c);
             }
-            KeyCode::Enter if plain && !held => self.go_to_picked(false),
-            KeyCode::Char('g') if plain && !held => self.go_to_picked(true),
+            KeyCode::Enter if plain && !held => return self.go_to_picked(false),
+            KeyCode::Char('g') if plain && !held => return self.go_to_picked(true),
             KeyCode::Enter if plain => {}
             _ if !held => self.notice = Some(KEYS_LINE.to_owned()),
             _ => {}
@@ -1528,7 +1532,7 @@ impl App {
         match (refusal, self.tasks.as_mut()) {
             (Some(line), _) => self.notice = Some(line.to_owned()),
             (None, Some(board)) => {
-                board.mode = mode;
+                (board.mode, board.opened) = (mode, None);
                 if let Some(kits) = kits {
                     board.kits = kits;
                 }
@@ -1934,12 +1938,14 @@ impl App {
     }
 
     /// Enter and `g` (`tab`): the agent of the picked tile or of the task.
-    fn go_to_picked(&mut self, tab: bool) {
+    fn go_to_picked(&mut self, tab: bool) -> Vec<Effect> {
         if !self.tiles_focused() {
-            self.go_to_task(tab);
-        } else if let Some(tile) = self.picked_tile() {
+            return self.go_to_task(tab);
+        }
+        if let Some(tile) = self.picked_tile() {
             self.go_to_agent(tile.key.pane(), tab);
         }
+        Vec::new()
     }
 
     fn per_page(&self) -> usize {

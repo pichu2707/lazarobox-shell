@@ -550,7 +550,6 @@ impl<'a> TaskBoard<'a> {
             return;
         };
         let pane = tile.key.pane();
-        let id = self.app.task_of(pane);
         let mut tasks = self.board.tasks().into_iter();
         let task = tasks.find(|task| Some(task.id) == tile.task);
         let title = match self.app.pane_view(pane) {
@@ -558,7 +557,7 @@ impl<'a> TaskBoard<'a> {
             Some(PaneView::Chat(chat)) if task.is_none() => self.board.title(pane, chat),
             _ => task.map(|task| task.title.clone()),
         };
-        let who = id.map_or(String::new(), |id| format!("#{} ", id.0));
+        let who = (tile.task).map_or(String::new(), |id| format!("#{} ", id.0));
         let title = title.unwrap_or_else(|| tile.place.clone());
         let wait = ["", "! "][usize::from(tile.chip == Chip::Waiting)];
         let state = format!("{wait}{}", tile.status);
@@ -573,9 +572,9 @@ impl<'a> TaskBoard<'a> {
     fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, (totals, others): (Totals, usize)) {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
+        let name = self.app.agent_name(self.app.focused());
+        let who = name.unwrap_or_else(|| "the chat".to_owned());
         if self.app.chat_has_keys() {
-            let task = self.app.task_of(self.app.focused());
-            let who = task.map_or("the chat".to_owned(), |id| format!("#{}", id.0));
             let text = chat_footer(others, self.board.question_waits(), &who, width);
             buf.set_stringn(area.x, area.y, text, width, muted);
             return;
@@ -597,8 +596,21 @@ impl<'a> TaskBoard<'a> {
             }
             return;
         }
-        let tasks = self.board.tasks().len();
-        let text = footer_text(totals, tasks, self.board.tiles_focused(), width);
+        let (tasks, tiles) = (self.board.tasks().len(), self.board.tiles_focused());
+        // `y` and `n` here do not answer the chat in sight, whatever it asks:
+        // that comes first, and the waiting count is of the others.
+        let text = if totals.waiting > others {
+            let chat = self.app.drawn_chat().map(|(chat, _)| chat);
+            let way = ["open it", "o"][usize::from(self.app.is_board_chat(chat))];
+            let rest = Totals {
+                waiting: others,
+                running: totals.running + totals.waiting - others,
+                ..totals
+            };
+            footer_from(format!("{who} asks: {way}"), rest, tiles, width)
+        } else {
+            footer_text(totals, tasks, tiles, width)
+        };
         buf.set_stringn(area.x, area.y, text, width, muted);
     }
 
@@ -688,8 +700,13 @@ impl TaskBoard<'_> {
 /// In the column `live` and `agents` go before the key `n new` does.
 fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
+    footer_from(format!("{tasks} task{s}"), totals, tiles, width)
+}
+
+/// [`footer_text`] with `first` in the place of the number of tasks.
+fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> String {
     let mut parts = vec![
-        ("", format!("{tasks} task{s}")),
+        ("", first),
         (" · ", format!("{} agents", totals.agents())),
         (" · ", format!("{} live", totals.live())),
     ];
