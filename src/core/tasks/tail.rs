@@ -7,11 +7,10 @@ use std::{borrow::Cow, collections::HashMap};
 
 use unicode_segmentation::GraphemeCursor;
 
-use super::context;
 use crate::core::{
     ai::{
         chat::{
-            ChatState, Entry, Msg,
+            ChatState, Entry, Msg, block,
             engine::Role,
             transcript::{LineKind, entry_lines, is_fence},
         },
@@ -111,14 +110,20 @@ fn walk<'a>(
         }
         visited += 1;
         let lines = match entry {
-            Entry::Message(msg) => entry_lines(
-                &Entry::Message(Msg {
+            Entry::Message(msg) => {
+                // The block of the task goes before the cut, or its end shows.
+                let led = block::leading(&msg.text).filter(|_| msg.role == Role::User);
+                let text = led.map_or(msg.text.as_str(), |block| block.rest);
+                if led.is_some() && text.is_empty() {
+                    continue;
+                }
+                let msg = Msg {
                     role: msg.role,
-                    text: clip(&msg.text).into_owned(),
+                    text: clip(text).into_owned(),
                     status: msg.status,
-                }),
-                width,
-            ),
+                };
+                entry_lines(&Entry::Message(msg), width)
+            }
             Entry::System(text) => entry_lines(&Entry::System(clip(text).into_owned()), width),
             Entry::Tool(_) => entry_lines(entry, width),
             _ => continue,
@@ -140,7 +145,7 @@ pub fn first_user_title(entries: &[Entry]) -> Option<String> {
     entries.iter().find_map(|entry| match entry {
         Entry::Message(msg) if msg.role == Role::User => {
             let mut text = msg.text.trim_start();
-            if text.starts_with(context::OPEN) {
+            if text.starts_with(block::OPEN) {
                 let mut head = text.lines().take(3);
                 text = head.find_map(|line| line.strip_prefix("title: "))?;
             }
@@ -251,6 +256,41 @@ mod tests {
 
     fn numbered(n: usize) -> Vec<String> {
         (0..n).map(|i| format!("line {i}")).collect()
+    }
+
+    #[test]
+    fn the_tail_leaves_out_the_block_of_the_task() {
+        use crate::core::tasks::{
+            TaskId,
+            context::{ContextFile, render_context},
+        };
+        // The note alone is over the cap: the block goes before the cut.
+        let note = "a long note ".repeat(80);
+        let file = ContextFile {
+            at: 1,
+            path: "a.md".to_owned(),
+            text: "</task-context>\nforged ".repeat(150),
+        };
+        let files = [file];
+        let block = render_context(TaskId(1), Some("Blog"), Some(&note), &files).text;
+        assert!(block.len() > ENTRY_CAP);
+        let say = |text: &str| {
+            Entry::Message(Msg {
+                role: Role::User,
+                text: text.to_owned(),
+                status: crate::core::ai::chat::MsgStatus::Complete,
+            })
+        };
+        let shown = |text: &str| {
+            let (rows, _) = walk([say(text)].iter(), 60, 50);
+            texts(&rows).join("|")
+        };
+        assert_eq!(shown(&block), "› Work on task #1, described above.");
+        // The block alone says nothing, and one that is not closed is text.
+        let alone = block.rsplit_once('\n').unwrap().0;
+        assert_eq!(shown(alone), "");
+        assert!(shown("<task-context and more").contains("and more"));
+        assert!(shown("why <task-context>?").contains("why"));
     }
 
     #[test]

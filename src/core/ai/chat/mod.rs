@@ -12,6 +12,7 @@ pub mod approval_rows;
 #[cfg(test)]
 mod approval_y_tests;
 pub mod auto_apply;
+pub mod block;
 pub mod budget;
 pub mod claude;
 pub mod cli;
@@ -476,6 +477,8 @@ pub struct ChatState {
     generation: u64,
     scroll: Scroll,
     cache: LineCache,
+    /// Whether the transcript shows the block of the task in one line.
+    folded: bool,
     /// The system prompt of the conversation, resolved once when it started.
     /// `None` until the runtime has prepared it.
     prompt: Option<String>,
@@ -721,6 +724,7 @@ impl ChatState {
             generation: 0,
             scroll: Scroll::Follow,
             cache: LineCache::default(),
+            folded: false,
             prompt: None,
             memory: memory::ChatMemory::new(),
             editor: None,
@@ -1968,6 +1972,12 @@ impl ChatState {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// Shows the block of the task in one line, or whole: what was sent and
+    /// what is kept stay as they are.
+    pub fn fold_context(&mut self, folded: bool) {
+        self.folded = folded;
     }
 
     /// The wrapped transcript at `width` columns.
