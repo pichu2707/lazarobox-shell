@@ -561,7 +561,7 @@ impl App {
             self.ignored_key(&key, super::run::ANSWER_FIRST);
             return Vec::new();
         }
-        if !cancels && !self.approval_armed(id) {
+        if !cancels && !self.approval_armed_at(id) {
             self.ignored_key(&key, super::run::JUST_OPENED);
             return Vec::new();
         }

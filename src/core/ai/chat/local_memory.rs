@@ -151,6 +151,13 @@ impl ChatState {
         }
     }
 
+    /// The question shown takes no answer before `armed`.
+    pub fn rearm_note_question(&mut self, armed: Instant) {
+        if let Some(q) = self.memory.note_questions.front_mut() {
+            q.armed = armed;
+        }
+    }
+
     /// The question that was asked, answered.
     pub fn take_note_question(&mut self) -> Option<NoteQuestion> {
         self.memory.note_questions.pop_front()
