@@ -335,6 +335,24 @@ fn no_size_panics_with_six_agents() {
     }
 }
 
+/// The shell of the chat is in its tab, which the board hides: the pane is
+/// not gone, and the command is what matters.
+#[test]
+fn a_command_of_another_tab_is_shown_first_and_not_as_a_gone_pane() {
+    let (mut a, one, shell) = asking("git status");
+    let ask = |a: &App| tile(a, one).ask.unwrap();
+    let beside = format!("git status \u{b7} run in pane {}", shell.number());
+    let shown = ask(&a).summary.unwrap();
+    assert!(shown.starts_with(&beside), "{shown}");
+    prefixed(&mut a, "h");
+    open(&mut a, 2);
+    assert_eq!(ask(&a).summary.as_deref(), Some("git status"));
+    assert!(ask(&a).full_view, "answered in its chat only");
+    let text = joined(&a, 140, 30);
+    assert!(text.contains("┃git status  "), "{text}");
+    assert!(!text.contains("target pane is gone"), "{text}");
+}
+
 // ---- an order that does not move ---------------------------------------------
 
 /// The numbers of the list, from top to bottom.
