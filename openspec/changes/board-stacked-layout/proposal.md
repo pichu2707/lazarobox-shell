@@ -20,6 +20,10 @@ With a chat open, the list, the tiles and the chat stand side by side and the ti
 - **The tile and the row of an agent that needs the user blink:** its border goes slowly between its two weights or colours, about once a second. Only an agent that waits for an answer keeps blinking, until it is answered. One that has finished or failed blinks a few times and then stays marked, until it is opened. The text inside never blinks.
 - Blinking is never the only sign: the chip, the mark and the count say the same. It can be turned off in the config, and a board with nobody waiting does not redraw for it.
 - An agent that needs the user and is out of view makes the line that counts it blink.
+- **A tile is named by its task:** `#1 Create the project` comes first on its border, then the state. The number is never cut; the title gives way first. The address `t3 p4` leaves the tile. An agent of another project puts the project before the number; a chat with no task shows its title and no number.
+- The same number and title name the agent everywhere: list, tile, header of the chat and notices.
+- **The number goes to the agent:** typing it on the board selects that task and its tile, also when out of view, and `Enter` opens it. Numbers of several digits work. A number with no task says so.
+- The tail of a tile leaves out the context block lazarobox adds to the first message: it shows what the agent says and does.
 - The scroll replaces the pages (`1-6 · 7-12`).
 - An approval that is not whole on screen cannot be given, as today. No terminal of an agent changes size.
 
