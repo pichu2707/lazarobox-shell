@@ -10,39 +10,39 @@ Starts from `feat/board-chat`, or from `main` once it is merged.
 
 One pane beside (D1)
 
-- [ ] 1.1 RED/GREEN: `Board.beside` decides the split. `o` sets it to the board chat and reuses the same pane as today. All tests of `board_chat.rs` stay green, except those this change names.
-- [ ] 1.2 RED/GREEN: `show_beside` with a chat of another tab: its tab is active, the chat is its focus, the tree is the same, the task is selected, the tiles lose the focus, the keys are in the panel.
-- [ ] 1.3 RED/GREEN: no `ResizePty` from opening, changing, zooming, leaving and closing, with a shell beside the chat and with another pane of its tab zoomed. `Ctrl+Space w z` changes only `Board.zoom`, and the status line's `Z` reads it.
-- [ ] 1.4 RED/GREEN: the agent beside keeps its row (with `▸`), its group colour and its place in the counts, and has no tile.
-- [ ] 1.5 RED/GREEN: `/cd` in the chat beside keeps it beside. If it was the board chat, the next `o` opens another. Replaces the test that expects the board to close.
+- [x] 1.1 RED/GREEN: `Board.beside` decides the split. `o` sets it to the board chat and reuses the same pane as today. All tests of `board_chat.rs` stay green, except those this change names.
+- [x] 1.2 RED/GREEN: `show_beside` with a chat of another tab: its tab is active, the chat is its focus, the tree is the same, the task is selected, the tiles lose the focus, the keys are in the panel.
+- [x] 1.3 RED/GREEN: no `ResizePty` from opening, changing, zooming, leaving and closing, with a shell beside the chat and with another pane of its tab zoomed. `Ctrl+Space w z` changes only `Board.zoom`, and the status line's `Z` reads it.
+- [x] 1.4 RED/GREEN: the agent beside keeps its row (with `▸`), its group colour and its place in the counts, and has no tile.
+- [x] 1.5 RED/GREEN: `/cd` in the chat beside keeps it beside. If it was the board chat, the next `o` opens another. Replaces the test that expects the board to close.
 
 Keys (D3, D5)
 
-- [ ] 1.6 RED/GREEN: `Enter`, one test per row of the D3 table. No row is silent. A task with no agent shows a notice that names `a` until PR 3.
-- [ ] 1.7 RED/GREEN: `g` on the column and on a tile does what `Enter` did: tab active, pane focused, board closed. `Ctrl+Space b N` to the tab of the chat beside closes the board there.
-- [ ] 1.8 RED/GREEN: `y` and `i` in the column answer and type nothing and name `Enter`. The notices that said "Enter jumps" name the right key.
-- [ ] 1.9 RED/GREEN: the board opens on the column with the last task selected, also when it was closed from the tiles.
+- [x] 1.6 RED/GREEN: `Enter`, one test per row of the D3 table. No row is silent. A task with no agent shows a notice that names `a` until PR 3.
+- [x] 1.7 RED/GREEN: `g` on the column and on a tile does what `Enter` did: tab active, pane focused, board closed. `Ctrl+Space b N` to the tab of the chat beside closes the board there.
+- [x] 1.8 RED/GREEN: `y` and `i` in the column answer and type nothing and name `Enter`. The notices that said "Enter jumps" name the right key.
+- [x] 1.9 RED/GREEN: the board opens on the column with the last task selected, also when it was closed from the tiles.
 
 Panel (D4)
 
-- [ ] 1.10 RED/GREEN: the header, as a pure function: task, board chat, chat with no task, long title; at 49, 66 and 80 columns. `prompt_fits` counts one row less.
-- [ ] 1.11 RED/GREEN: `first_user_title` takes the `title:` line of a task block, and nothing else of the block.
-- [ ] 1.12 Snapshots: wide at 165x25 and 102x24, narrow at 80x24, with the keys on each side.
+- [x] 1.10 RED/GREEN: the header, as a pure function: task, board chat, chat with no task, long title; at 49, 66 and 80 columns. `prompt_fits` counts one row less.
+- [x] 1.11 RED/GREEN: `first_user_title` takes the `title:` line of a task block, and nothing else of the block.
+- [x] 1.12 Snapshots: wide at 165x25 and 102x24, narrow at 80x24, with the keys on each side.
 
 Safety (D11)
 
-- [ ] 1.13 RED/GREEN: settle restores `beside`: the three branches of the diagram, one test each. The pane beside gone: the board has the keys before the next key, with a notice.
-- [ ] 1.14 RED/GREEN: with #1 beside and the keys in it, send each async event (worktree, read, save, folder accepted, folder refused, end of a turn, process exit, probe) and type `x` after each: only the composer of #1 changes and no `WritePty` is sent.
-- [ ] 1.15 RED/GREEN: a held `Enter` types nothing in the chat that opens. Its question restarts the delay, also when that chat was already the focus of its tab, for a command, a write and a tool question.
-- [ ] 1.16 RED/GREEN: `y` in the panel runs a command in the hidden shell of that chat and in no other. A command typed but not run, and a program that waits there, show the notice with `g` (D2).
+- [x] 1.13 RED/GREEN: settle restores `beside`: the three branches of the diagram, one test each. The pane beside gone: the board has the keys before the next key, with a notice.
+- [x] 1.14 RED/GREEN: with #1 beside and the keys in it, send each async event (worktree, read, save, folder accepted, folder refused, end of a turn, process exit, probe) and type `x` after each: only the composer of #1 changes and no `WritePty` is sent.
+- [x] 1.15 RED/GREEN: a held `Enter` types nothing in the chat that opens. Its question restarts the delay, also when that chat was already the focus of its tab, for a command, a write and a tool question.
+- [x] 1.16 RED/GREEN: `y` in the panel runs a command in the hidden shell of that chat and in no other. A command typed but not run, and a program that waits there, show the notice with `g` (D2).
 
 Landing (D8)
 
-- [ ] 1.17 RED/GREEN: a launched chat lands beside with the keys on the board. With a chat that has the keys, with a field open, and narrow: only the notice. A terminal agent goes to its tab.
-- [ ] 1.18 RED/GREEN: a launched chat with a task text does not stay on its conversation list, so the next `Enter`, `Enter` sends it.
-- [ ] 1.19 RED/GREEN: the save that marks a launch keeps the selected task. `Enter` on another task works while a launch runs.
-- [ ] 1.20 README.md and README.es.md (the paragraphs on the board, its keys, the chat beside and the shell of a task) and CHANGELOG.
-- [ ] 1.21 Live check, stub engine, 165x25 and 80x24: launch #1 and #4, open each with `Enter`, approve a command of #1, deny one of #4, type to #1. Nothing leaves the board and `Tab` is not used.
+- [x] 1.17 RED/GREEN: a launched chat lands beside with the keys on the board. With a chat that has the keys, with a field open, and narrow: only the notice. A terminal agent goes to its tab.
+- [x] 1.18 RED/GREEN: a launched chat with a task text does not stay on its conversation list, so the next `Enter`, `Enter` sends it.
+- [x] 1.19 RED/GREEN: the save that marks a launch keeps the selected task. `Enter` on another task works while a launch runs.
+- [x] 1.20 README.md and README.es.md (the paragraphs on the board, its keys, the chat beside and the shell of a task) and CHANGELOG.
+- [x] 1.21 Live check, stub engine, 165x25 and 80x24: launch #1 and #4, open each with `Enter`, approve a command of #1, deny one of #4, type to #1. Nothing leaves the board and `Tab` is not used.
 
 ## PR 2: Who waits — about 110 lines
 
