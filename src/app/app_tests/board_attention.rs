@@ -1,0 +1,364 @@
+//! Who needs the user on the board: the states an idle chat can be in, and
+//! the notice when a turn ends.
+
+use super::board_agent::{assert_beside, joined, launch, open, prompt_ready, select, tree_of};
+use super::board_chat::{ask_drive, board_on, chat_mut, composer, drawn, prefixed, ready, typed};
+use super::run_pane::enter_turn;
+use super::tasks::{selected, store};
+use super::tile_input::{notice, tap, tap_char, writes};
+use super::tiles::screen;
+use super::*;
+use crate::core::{
+    ai::{
+        agents::AgentKey,
+        chat::engine::{ChatError, Finish, StreamEvent},
+    },
+    tasks::{
+        TaskId,
+        tiles::{Chip, Tile},
+    },
+};
+
+const BIG: (u16, u16) = (194, 35);
+const SIZES: [(u16, u16); 3] = [BIG, (120, 40), (80, 24)];
+const TITLES: [&str; 6] = [
+    "Create the project",
+    "Blog models",
+    "Page templates with a header, a menu and a footer",
+    "Contact form",
+    "Send the form by mail",
+    "Legal texts",
+];
+
+/// Six tasks with an agent each, all idle with nothing to send, and the keys
+/// on the list.
+fn team((cols, rows): (u16, u16)) -> (App, Vec<PaneId>) {
+    let mut store = store(&TITLES);
+    for (n, task) in (1..).zip(&mut store.tasks) {
+        task.worktree = Some(tree_of(n).to_owned());
+    }
+    let mut a = board_on(ready(cols, rows), store);
+    let panes: Vec<PaneId> = (1..=6).map(|id| launch(&mut a, id)).collect();
+    for pane in &panes {
+        chat_mut(&mut a, *pane).composer_mut().clear();
+    }
+    select(&mut a, 1);
+    (a, panes)
+}
+
+/// The agent of task `id` gets a message and works; the keys go back.
+fn work(a: &mut App, id: u32) -> u64 {
+    open(a, id);
+    let chat = a.focused();
+    typed(a, "start");
+    prompt_ready(a, chat);
+    wait(1000);
+    let turn = enter_turn(a);
+    prefixed(a, "h");
+    turn
+}
+
+fn ends(a: &mut App, pane: PaneId, turn: u64) -> Vec<Effect> {
+    wait(1000);
+    a.update(AppEvent::Chat(pane, turn, StreamEvent::Done(Finish::Stop)))
+}
+
+fn fails(a: &mut App, pane: PaneId, turn: u64) {
+    wait(1000);
+    let why = ChatError::Failed("no".to_owned());
+    a.update(AppEvent::Chat(pane, turn, StreamEvent::Error(why)));
+}
+
+/// #1 and #5 wait, #2 finished, #3 was not started, #4 is idle and seen and
+/// #6 works.
+fn mixed(size: (u16, u16)) -> (App, Vec<PaneId>) {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    ends(&mut a, panes[1], turn);
+    let turn = work(&mut a, 4);
+    ends(&mut a, panes[3], turn);
+    open(&mut a, 4);
+    prefixed(&mut a, "h");
+    work(&mut a, 6);
+    chat_mut(&mut a, panes[2]).composer_mut().paste("the task");
+    for at in [0, 4] {
+        wait(1000);
+        ask_drive(&mut a, panes[at]);
+        a.update(AppEvent::AnimTick);
+    }
+    select(&mut a, 1);
+    a.update(AppEvent::Resize {
+        cols: size.0,
+        rows: size.1,
+    });
+    (a, panes)
+}
+
+fn wait(ms: u64) {
+    NOW_MS.with(|n| n.set(n.get() + ms));
+}
+
+fn tile(a: &App, pane: PaneId) -> Tile {
+    let mut tiles = a.board_tiles().into_iter();
+    (tiles.find(|t| t.key == AgentKey::Chat(pane))).expect("a tile")
+}
+
+fn chips(a: &App, panes: &[PaneId]) -> Vec<Chip> {
+    panes.iter().map(|p| tile(a, *p).chip).collect()
+}
+
+/// The rows of the list, with the `cols` columns it has at most.
+fn row_of(a: &App, size: (u16, u16), start: &str) -> String {
+    let rows = screen(a, size);
+    let found = rows.iter().find(|r| r.starts_with(start));
+    found
+        .unwrap_or_else(|| panic!("{start}: {rows:#?}"))
+        .clone()
+}
+
+// ---- the states --------------------------------------------------------------
+
+#[test]
+fn an_idle_chat_says_whether_it_started_finished_or_was_seen() {
+    let (a, panes) = mixed(BIG);
+    let want = [
+        Chip::Waiting,
+        Chip::Finished,
+        Chip::NotStarted,
+        Chip::Idle,
+        Chip::Waiting,
+        Chip::Running,
+    ];
+    assert_eq!(chips(&a, &panes), want);
+    let status = |at: usize| tile(&a, panes[at]).status;
+    assert!(status(1).starts_with("finished · "), "{}", status(1));
+    assert!(status(1).ends_with(" ago · your turn"), "{}", status(1));
+    assert_eq!(status(2), "not started");
+    assert!(status(3).starts_with("idle · "), "{}", status(3));
+}
+
+#[test]
+fn a_text_that_waits_is_not_started_only_for_an_agent_of_a_task() {
+    let (mut a, panes) = team(BIG);
+    assert_eq!(tile(&a, panes[2]).chip, Chip::Idle, "nothing to send");
+    super::board_chat::go(&mut a);
+    let board_chat = a.focused();
+    typed(&mut a, "a draft");
+    assert_eq!(tile(&a, board_chat).chip, Chip::Idle);
+    prefixed(&mut a, "h");
+    // A draft after the first turn is not a task that was not sent.
+    let turn = work(&mut a, 3);
+    ends(&mut a, panes[2], turn);
+    open(&mut a, 3);
+    typed(&mut a, "more");
+    assert_eq!(tile(&a, panes[2]).chip, Chip::Idle);
+}
+
+#[test]
+fn only_a_key_that_opens_the_agent_marks_it_seen() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    ends(&mut a, panes[1], turn);
+    let chip = |a: &App| tile(a, panes[1]).chip;
+    // It is beside and in sight, and the keys are on the board.
+    assert_eq!(a.drawn_chat().map(|d| d.0), Some(panes[1]));
+    assert_eq!(chip(&a), Chip::Finished);
+    for size in SIZES {
+        a.update(AppEvent::Resize {
+            cols: size.0,
+            rows: size.1,
+        });
+    }
+    launch(&mut a, 3);
+    tap(&mut a, KeyCode::Esc);
+    tap(&mut a, KeyCode::Esc);
+    assert!(a.board().is_none());
+    let mut a = board_on(a, store(&TITLES));
+    assert_eq!(chip(&a), Chip::Finished, "a board opened again");
+    open(&mut a, 2);
+    assert_eq!(chip(&a), Chip::Idle);
+    prefixed(&mut a, "h");
+    assert_eq!(chip(&a), Chip::Idle);
+    // The next turn that ends marks it again, and its own tab counts as well.
+    let turn = work(&mut a, 2);
+    assert_eq!(chip(&a), Chip::Running);
+    ends(&mut a, panes[1], turn);
+    assert_eq!(chip(&a), Chip::Finished);
+    select(&mut a, 2);
+    tap_char(&mut a, 'g');
+    assert!(a.board().is_none() && a.focused() == panes[1]);
+    assert_eq!(chip(&a), Chip::Idle);
+}
+
+#[test]
+fn a_turn_that_ends_under_the_keys_is_seen_at_once() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    open(&mut a, 2);
+    ends(&mut a, panes[1], turn);
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Idle);
+    assert_eq!(notice(&a), "");
+    // One the user stops is not finished either.
+    work(&mut a, 2);
+    open(&mut a, 2);
+    for _ in 0..2 {
+        tap(&mut a, KeyCode::Esc);
+    }
+    prefixed(&mut a, "h");
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Idle);
+}
+
+#[test]
+fn the_states_show_on_the_tile_the_row_and_the_counts() {
+    let (mut a, _) = mixed(BIG);
+    let text = joined(&a, BIG.0, BIG.1);
+    for want in [
+        "#1 Create the project  ! waiting",
+        "#2 Blog models  ● finished",
+        "○ not started",
+        "#4 Contact form  · idle",
+        " · 2 waiting · 1 finished · 1 not started",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    for start in ["#1 ! ", "#2 ● ", "#3 ○ ", "#4 doing ", "#5 ! ", "#6 doing "] {
+        row_of(&a, BIG, start);
+    }
+    // The chat in the whole body leaves one row that names them.
+    open(&mut a, 4);
+    prefixed(&mut a, "z");
+    row_of(&a, BIG, "! #1 · ! #5 · ● #2 · ○ #3");
+}
+
+#[test]
+fn the_counts_of_what_is_out_of_view_say_the_states() {
+    let (mut a, _) = mixed((80, 24));
+    select(&mut a, 6);
+    let text = joined(&a, 80, 24);
+    assert!(
+        text.contains("↑ 4 more · 1 waiting · 1 finished · 1 not"),
+        "{text}"
+    );
+}
+
+#[test]
+fn no_room_never_cuts_the_waiting_count_for_the_others() {
+    for cols in 24..=200 {
+        let (mut a, _) = mixed(BIG);
+        a.update(AppEvent::Resize { cols, rows: 24 });
+        let head = screen(&a, (cols, 24))
+            .into_iter()
+            .find(|r| r.starts_with("Supervise"));
+        let head = head.expect("the header");
+        assert!(head.contains("· 2 waiting"), "{cols}: {head}");
+        assert!(
+            !head.contains("not started") || head.contains("1 finished"),
+            "{cols}: {head}"
+        );
+        if cols >= 60 {
+            assert!(head.contains("1 finished"), "{cols}: {head}");
+        }
+    }
+}
+
+// ---- the notice --------------------------------------------------------------
+
+#[test]
+fn a_turn_that_ends_says_whose_it_was_and_moves_nothing() {
+    let (mut a, panes) = team(BIG);
+    let two = work(&mut a, 2);
+    let three = work(&mut a, 3);
+    let four = work(&mut a, 4);
+    open(&mut a, 1);
+    let shells = |effects: &[Effect]| {
+        let rings = |e: &&Effect| matches!(e, Effect::Bell | Effect::Notify { .. });
+        (
+            effects.iter().filter(rings).count(),
+            writes(effects) + super::board_chat::resizes(effects),
+        )
+    };
+    let before = chat_mut(&mut a, panes[0]).composer().text();
+    let effects = ends(&mut a, panes[1], two);
+    assert_eq!(notice(&a), "tasks: #2's agent finished; your turn");
+    assert_eq!(shells(&effects), (0, 0), "`notify` is off here");
+    assert_beside(&a, panes[0]);
+    assert_eq!(selected(&a), Some(TaskId(1)));
+    assert_eq!(composer(&a, panes[0]), before);
+    // More of them before a key are one line, and a failure is told apart.
+    ends(&mut a, panes[2], three);
+    assert_eq!(notice(&a), "tasks: #2, #3 ended their turn; your turn");
+    tap_char(&mut a, 'x');
+    assert_eq!(notice(&a), "");
+    fails(&mut a, panes[3], four);
+    assert_eq!(notice(&a), "tasks: #4's agent failed; your turn");
+    assert_eq!(tile(&a, panes[3]).chip, Chip::Failed);
+    // It goes after a notice that was there, never in its place.
+    prefixed(&mut a, "h");
+    let turn = work(&mut a, 2);
+    a.notice = Some("Agent waiting for you in pane 9".to_owned());
+    ends(&mut a, panes[1], turn);
+    assert_eq!(
+        notice(&a),
+        "Agent waiting for you in pane 9 · #2's agent finished; your turn"
+    );
+}
+
+#[test]
+fn the_desktop_alert_of_a_turn_is_still_one() {
+    use crate::core::ai::config::{AiConfig, NotifyMode};
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    open(&mut a, 1);
+    let mut ai: AiConfig = a.ai().clone();
+    ai.set_notify(NotifyMode::Auto);
+    a.ai = ai;
+    let effects = ends(&mut a, panes[1], turn);
+    let alerts = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Notify { .. }));
+    assert_eq!(alerts.count(), 1, "{effects:?}");
+}
+
+#[test]
+fn with_the_board_closed_the_turn_is_kept_and_nothing_is_said() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    tap(&mut a, KeyCode::Esc);
+    tap(&mut a, KeyCode::Esc);
+    let said = notice(&a);
+    ends(&mut a, panes[1], turn);
+    assert_eq!(notice(&a), said);
+    let a = board_on(a, store(&TITLES));
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Finished);
+}
+
+// ---- how it looks ------------------------------------------------------------
+
+#[test]
+fn every_state_at_every_size() {
+    for (cols, rows) in SIZES {
+        let (mut a, _) = mixed((cols, rows));
+        let (lines, _) = drawn(&a, (cols, rows));
+        insta::assert_snapshot!(format!("attention_board_{cols}x{rows}"), lines.join("\n"));
+        open(&mut a, 2);
+        let (lines, _) = drawn(&a, (cols, rows));
+        insta::assert_snapshot!(format!("attention_keys_{cols}x{rows}"), lines.join("\n"));
+        prefixed(&mut a, "z");
+        let (lines, _) = drawn(&a, (cols, rows));
+        insta::assert_snapshot!(format!("attention_whole_{cols}x{rows}"), lines.join("\n"));
+    }
+}
+
+#[test]
+fn no_size_panics_with_every_state() {
+    let (mut a, _) = mixed(BIG);
+    for cols in [1, 2, 12, 24, 28, 49, 101, 130, 200] {
+        for rows in [1, 2, 3, 5, 12, 24] {
+            a.update(AppEvent::Resize { cols, rows });
+            screen(&a, (cols, rows));
+            open(&mut a, 2);
+            screen(&a, (cols, rows));
+            prefixed(&mut a, "h");
+        }
+    }
+}

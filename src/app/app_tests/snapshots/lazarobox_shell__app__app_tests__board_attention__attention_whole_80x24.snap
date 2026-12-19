@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_attention.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-tas
+#2 Blog models · repo · idle · 44s ago ─────────────────────────────────────────
+› start
+
+• the model sent no answer
+
+• usage: no data
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+! #1 · ! #5 · ○ #3
+2 waiting · Ctrl+Space h board · keys go to #2 Blog models
+ ◐ CHAT  tasks: the chat is already alon ⠹ thinking 5m25s  ollama › llama3:8b

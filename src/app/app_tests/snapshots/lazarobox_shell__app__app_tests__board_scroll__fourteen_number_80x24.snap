@@ -19,7 +19,7 @@ Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
   t10 p10 chat idle · 1m …│                                                    │
 #10 doing ⎇ a task        │                                                    │
   t11 p11 chat idle · 1m …│                                                    │
-#11 doing ⎇ a task        │                                                    │
+#11 ! doing ⎇ a task      │                                                    │
   t12 p12 chat waiting 7s │                                                    │
 #12 doing ⎇ a task        │idle · 36s ago                                      │
   t13 p13 chat idle · 36s…└────────────────────────────────────────────────────┘

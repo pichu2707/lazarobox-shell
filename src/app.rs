@@ -1387,6 +1387,8 @@ pub struct App {
     /// The open agent overview; the clock says since when each agent is in its state.
     agents: Option<agents::AgentPanel>,
     agent_clock: AgentClock,
+    /// Which agents the user has looked at.
+    attention: tasks::needs::Attention,
     /// Worker finishes waiting for their one notice (agent-overview S3).
     alerts: AlertGroup,
     /// Whether the status line already said that desktop notices fail.
@@ -1602,6 +1604,7 @@ impl App {
             link_list: None,
             agents: None,
             agent_clock: AgentClock::default(),
+            attention: Default::default(),
             alerts: AlertGroup::default(),
             desktop_lost_said: false,
             tasks: None,
@@ -4059,6 +4062,9 @@ impl App {
         effects.extend(self.queue_notes(id));
         if finished {
             self.flush_undelegated(id, how == Ended::Done);
+        }
+        if finished {
+            self.turn_ended(id, how);
         }
         // A turn ends once: later events of it are dropped above, so a pane
         // rings at most once per answer.
@@ -10139,6 +10145,7 @@ mod app_tests {
 
     mod agent_kept;
     mod board_agent;
+    mod board_attention;
     mod board_chat;
     mod board_close;
     mod board_layout;

@@ -31,6 +31,7 @@ mod cleanup;
 mod deps;
 mod launch;
 mod merge;
+pub(in crate::app) mod needs;
 mod reach;
 mod result;
 mod side;
@@ -287,6 +288,8 @@ pub struct Board {
     opened: Option<Instant>,
     /// The number that is being typed, and when its last digit was.
     number: Option<(String, Instant)>,
+    /// What the notice says of the turns that ended, and whose they were.
+    turns_said: Option<(String, Vec<String>)>,
 }
 
 /// Where a closed board was left: kept in memory only, for the next one.
@@ -343,6 +346,7 @@ impl Board {
             zoom: false,
             opened: None,
             number: None,
+            turns_said: None,
         }
     }
 
@@ -757,6 +761,9 @@ impl App {
             .iter()
             .map(|row| {
                 let mut tile = tiles::tile_of(row, now);
+                if tile.chip == Chip::Idle {
+                    tile.set_chip(self.idle_chip(tile.key.pane()), row.elapsed(now));
+                }
                 tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
                     .then(|| self.loadout_chip(tile.key.pane(), &mut mcp));
                 tile.task = self.task_key_of(tile.key.pane()).and_then(own);

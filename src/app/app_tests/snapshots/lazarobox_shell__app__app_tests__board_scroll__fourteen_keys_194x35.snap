@@ -13,7 +13,7 @@ Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
   t10 p18 chat idle · 1m ago                                            │                                      ││                                       ││                                       │
 #10 doing ⎇ a task                                                      │                                      ││                                       ││                                       │
   t11 p20 chat idle · 1m ago                                            │idle · 2m ago                         ││idle · 2m ago                          ││idle · 1m ago                          │
-#11 doing ⎇ a task                                                      └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
+#11 ! doing ⎇ a task                                                    └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
   t12 p22 chat waiting 7s                                               ┌ #7 a task  · idle · no loadout ──────┐┌ #8 a task  · idle · no loadout ───────┐┌ #9 a task  · idle · no loadout ───────┐
 #12 doing ⎇ a task                                                      │                                      ││                                       ││                                       │
 ▸ t13 p24 chat idle · 36s ago                                           │                                      ││                                       ││                                       │
