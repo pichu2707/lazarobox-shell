@@ -151,7 +151,7 @@ Opening, showing, zooming or closing the board chat MUST NOT change the size of 
 - THEN the last body row reads `1 waiting · Ctrl+Space h board` first
 
 ### Requirement: Closing the board or its chat
-Closing the board MUST leave the board chat running in its tab, MUST return the focus to the pane the board was opened over when it still exists, and a notice MUST name the chat's tab. Closing the chat's pane MUST leave the board open with the keys and the full width, with a notice. A jump to an agent closes the board as before and MUST leave the chat running. Going to another tab from the board chat, or changing its folder, MUST close the board, with a notice that names the key to open it again. Commands that would change panes hidden by the board (splits, resize, a new chat pane, closing the tab) MUST be refused with a notice while the board chat has the keys, and so MUST a focus move to a side that has nothing.
+Closing the board MUST leave the board chat running in its tab, MUST return the focus to the pane the board was opened over when it still exists, and a notice MUST name the chat's tab. Closing the chat's pane MUST leave the board open with the keys and the full width, with a notice. A jump to an agent closes the board as before, MUST leave the chat running and MUST name its tab too. Going to another tab from the board chat, or changing its folder, MUST close the board, with a notice that names the key to open it again. Commands that would change panes hidden by the board (splits, resize, a new chat pane, closing the tab) MUST be refused with a notice while the board chat has the keys, and so MUST a focus move to a side that has nothing.
 
 #### Scenario: The chat survives the board [auto]
 - GIVEN an answer running in the board chat and the board opened over pane 1
@@ -174,7 +174,7 @@ Closing the board MUST leave the board chat running in its tab, MUST return the 
 - THEN tab 1 is active, the board is closed and a notice says `Ctrl+Space B` opens it again
 
 ### Requirement: Nothing takes the keys from the board chat
-While the board chat has the keys, a launch, a worktree, a read or a save that ends MUST NOT move the focus or the active tab: the agent opens in its own tab, and a notice says in which. A question the board would open by itself MUST wait until the board has the keys.
+While the board chat has the keys, a launch, a worktree, a read or a save that ends MUST NOT move the focus or the active tab: the agent opens in its own tab, and a notice says in which. A question of the board MUST wait until the board has the keys, and the footer MUST say so meanwhile (`a question waits · Ctrl+Space h board`).
 
 #### Scenario: A late launch [auto]
 - GIVEN a launch of `claude` waiting for its worktree and the user typing in the board chat
@@ -365,7 +365,7 @@ The footer of the tiles MUST name `h hand off` after `Enter go`, cut like the ot
 - THEN nothing is sent and the notice says they were already sent; a third `h` sends them again
 
 ### Requirement: Footer totals (S1, S3)
-The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals. Totals MUST be recomputed on every redraw.
+The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `n new`: at 80 columns `a agent`, `Tab tiles`, `o chat`, `n new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
 
 #### Scenario: Totals [auto]
 - GIVEN three tasks, five agents of which two are live
@@ -380,7 +380,7 @@ The footer MUST show the totals: tasks, agents and live agents (for example `3 t
 #### Scenario: Footer at 80 columns [auto, TestBackend + insta]
 - GIVEN totals and the keys of navigation mode
 - WHEN rendered at 80 columns
-- THEN the line is at most 80 columns and the totals are intact
+- THEN the line is at most 80 columns, the task and waiting counts are intact and `o chat`, `n new` and `Esc Esc close` show
 
 ### Requirement: Create, rename, move and delete (S1)
 From the board, the keys MUST create a task (prompting for a title), rename the selected task, move it to a state (a small chooser of the four states) and delete it, and, with `b`, open the dependency picker (see task-dependencies). Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. When tasks wait on the task being deleted, the confirmation MUST say how many (`2 tasks wait on it and stay blocked`); they stay blocked and show `waiting on #N (deleted)` until the edge is removed with `b`. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.

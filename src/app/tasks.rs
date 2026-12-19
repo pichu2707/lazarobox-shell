@@ -471,6 +471,13 @@ impl Board {
         self.prompt_with(width, &|_| false)
     }
 
+    /// Whether the board has a question that its chat keeps from showing.
+    pub fn question_waits(&self) -> bool {
+        let due = |t: &&Task| t.state == TaskState::Done && t.worktree.is_some();
+        let mut due = self.tasks().into_iter().filter(due);
+        !matches!(self.mode, Mode::Nav) || due.any(|t| self.offers.contains(&t.id))
+    }
+
     /// [`Self::prompt`], with `running` telling whether a task has an agent
     /// whose program runs: asked when the line is drawn, so it is never old.
     pub fn prompt_with(

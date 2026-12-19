@@ -489,6 +489,7 @@ impl App {
     pub(super) fn drop_folder_state(&mut self, id: PaneId) {
         self.repo_policies.remove(&id);
         self.run_rules.remove(&id);
+        self.board_chats.retain(|_, chat| *chat != id);
         // A staged folder is always probed again right before it is used, so
         // those no chat is in are not kept.
         let in_use: Vec<&Path> = self

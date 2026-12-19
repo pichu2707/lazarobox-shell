@@ -474,6 +474,64 @@ fn closing_the_board_goes_back_and_names_the_tab_of_the_chat() {
 }
 
 #[test]
+fn a_jump_to_an_agent_names_the_tab_of_the_chat_too() {
+    let mut a = ready(140, 30);
+    press(&mut a, "c");
+    let other = a.focused();
+    let mut a = board_on(a, tasks());
+    go(&mut a);
+    prefixed(&mut a, "h");
+    tap(&mut a, KeyCode::Tab);
+    tap(&mut a, KeyCode::Enter);
+    assert_eq!(a.focused(), other);
+    assert!(a.board().is_none());
+    assert_eq!(notice(&a), "tasks: the board chat stays open in tab 2");
+}
+
+#[test]
+fn an_update_run_from_the_chat_is_never_a_tab_opened_in_silence() {
+    use crate::core::{layout::Rect, update::InstallEnv};
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let a = ready(140, 30)
+        .with_update(Some("99.0.0".into()))
+        .with_install_env(Some(InstallEnv {
+            exe: Some("/home/ana/.cargo/bin/lazarobox".into()),
+            bin_dir: Some("/home/ana/.cargo/bin".into()),
+            cargo: Some("/home/ana/.cargo/bin/cargo".into()),
+            cargo_refused: false,
+            path: "/usr/bin".into(),
+        }))
+        .with_cargo_check(|_| true);
+    let mut a = board_on(a, tasks());
+    go(&mut a);
+    prefixed(&mut a, "mkk");
+    // A click on any cell of the menu runs no row.
+    let term = Rect {
+        x: 0,
+        y: 0,
+        width: 140,
+        height: 30,
+    };
+    let inner = (a.menu().unwrap().popup_layout(&a.config, term))
+        .unwrap()
+        .inner;
+    for row in inner.y..inner.y + inner.height {
+        a.update(AppEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: inner.x + 2,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+    assert_eq!((a.tab_count(), a.input()), (2, InputMode::Menu));
+    // Enter does: the keys go to the new tab, and the board says it closed.
+    assert_eq!(spawns(&tap(&mut a, KeyCode::Enter)).len(), 1);
+    assert_eq!((a.tab_count(), a.active_tab()), (3, 2));
+    assert!(a.board().is_none());
+    assert!(notice(&a).contains("the board closed"), "{}", notice(&a));
+}
+
+#[test]
 fn with_the_pane_under_the_board_gone_the_chat_stays() {
     let (mut a, chat) = beside(140, 30);
     prefixed(&mut a, "h");
@@ -496,6 +554,7 @@ fn closing_the_chat_leaves_the_board_with_the_keys() {
     assert_eq!(a.input(), InputMode::Tasks);
     assert!(a.tiling().panes.is_empty());
     assert!(notice(&a).contains("board chat closed"), "{}", notice(&a));
+    assert!(a.board_chats.is_empty(), "a closed chat is forgotten");
     go(&mut a);
     assert_ne!(a.focused(), chat);
 }
@@ -718,6 +777,19 @@ fn a_repo_that_is_gone_closes_the_board_under_an_open_menu() {
     assert_eq!((a.input(), a.focused()), (InputMode::Menu, chat));
 }
 
+fn assert_question_waits(a: &mut App) {
+    for cols in [140, 80, 40] {
+        a.update(AppEvent::Resize { cols, rows: 30 });
+        let footer = screen(a, (cols, 30))[28].clone();
+        let said = footer.starts_with("a question waits · Ctrl+Space h board");
+        assert!(said, "{cols}: {footer}");
+    }
+    a.update(AppEvent::Resize {
+        cols: 140,
+        rows: 30,
+    });
+}
+
 #[test]
 fn the_question_of_a_worktree_waits_for_the_board() {
     let mut a = board(140, 30);
@@ -738,6 +810,7 @@ fn the_question_of_a_worktree_waits_for_the_board() {
         unborn,
     }));
     assert!(!screen(&a, (140, 30)).join("\n").contains("worktree for #2"));
+    assert_question_waits(&mut a);
     tap_char(&mut a, 'y');
     assert_eq!(composer(&a, chat), "y");
     prefixed(&mut a, "h");
@@ -751,6 +824,7 @@ fn the_cleanup_offer_waits_for_the_board() {
     let sent = the_save(&tap_char(&mut a, '4'));
     go(&mut a);
     assert!(cleanups(&settled(&mut a, sent)).is_empty());
+    assert_question_waits(&mut a);
     assert_eq!(prompt(&a), None);
     let asked = cleanups(&prefixed(&mut a, "h"));
     assert_eq!(asked.len(), 1);
@@ -882,6 +956,28 @@ fn both_sides_and_the_narrow_screens() {
         let (lines, cursor) = drawn(&a, (cols, rows));
         assert_eq!(cursor, None, "{cols}: the cursor is the composer's");
         insta::assert_snapshot!(format!("board_chat_board_{cols}"), lines.join("\n"));
+    }
+}
+
+#[test]
+fn a_question_does_not_push_the_way_back_out() {
+    let mut a = ready(80, 30);
+    press(&mut a, "c");
+    let other = a.focused();
+    ask_drive(&mut a, other);
+    let mut a = board_on(a, tasks());
+    tap_char(&mut a, 'm');
+    let sent = the_save(&tap_char(&mut a, '4'));
+    go(&mut a);
+    assert!(!screen(&a, (80, 30))[28].contains("question"));
+    settled(&mut a, sent);
+    for (cols, said) in [
+        (80, "1 waiting · a question waits · Ctrl+Space h board"),
+        (49, "1 waiting · a question waits · Ctrl+Space h board"),
+        (40, "a question waits · Ctrl+Space h board"),
+    ] {
+        a.update(AppEvent::Resize { cols, rows: 30 });
+        assert!(screen(&a, (cols, 30))[28].starts_with(said), "{cols}");
     }
 }
 

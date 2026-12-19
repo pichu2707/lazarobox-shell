@@ -1169,7 +1169,9 @@ impl App {
             self.notice = Some(GONE.to_owned());
             return;
         }
+        let chat = self.board_split().map(|s| s.chat);
         self.close_board();
         self.show_pane_quietly(pane);
+        self.say_chat_stays(chat);
     }
 }

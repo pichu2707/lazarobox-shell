@@ -16,7 +16,7 @@ const STILL_OPENING: &str = "tasks: the chat is still opening; type again in a m
 /// The board and the chat that is open beside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Split {
-    chat: PaneId,
+    pub(super) chat: PaneId,
     has_keys: bool,
     at: tiles::Beside,
 }
@@ -123,11 +123,16 @@ impl App {
         let chat = self.board_split().map(|s| s.chat);
         let over = self.tasks.as_ref().and_then(|b| b.over);
         self.close_board();
-        let (Some(chat), Some(over)) = (chat, over) else {
-            return;
-        };
-        self.bring(over);
-        if let Some(tab) = self.tab_index(chat).filter(|_| self.tab().focus != chat) {
+        if let (Some(_), Some(over)) = (chat, over) {
+            self.bring(over);
+        }
+        self.say_chat_stays(chat);
+    }
+
+    /// The tab of the `chat` that was beside a board that closed.
+    pub(super) fn say_chat_stays(&mut self, chat: Option<PaneId>) {
+        let chat = chat.filter(|id| *id != self.tab().focus);
+        if let Some(tab) = chat.and_then(|id| self.tab_index(id)) {
             let tab = tab + 1;
             self.say_too(format!("tasks: the board chat stays open in tab {tab}"));
         }

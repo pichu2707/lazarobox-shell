@@ -30,5 +30,5 @@ Supervise · 3 tasks · 0 agents · 0 live                                      
                                                                                    │the model may write files, run commands and use git in t
                                                                                    │his folder until you quit
                                                                                    │you still review each change and command as in your home
-the chat asks: o · 3 tasks · 0 agents · 0 live · a agent · Esc Esc close           │y allow | n or Esc decline
+the chat asks: o · 3 tasks · 0 agents · a agent · Tab tiles · n new · Esc Esc close│y allow | n or Esc decline
  ◐ TASKS  /repo                                                                                                       ollama › llama3:8b

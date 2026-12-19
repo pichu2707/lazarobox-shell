@@ -535,7 +535,7 @@ impl<'a> TaskBoard<'a> {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
         if self.app.chat_has_keys() {
-            let text = chat_footer(totals, width);
+            let text = chat_footer(totals, self.board.question_waits(), width);
             buf.set_stringn(area.x, area.y, text, width, muted);
             return;
         }
@@ -654,6 +654,7 @@ impl TaskBoard<'_> {
 /// screen's name at the right. `chat` adds the key of the board chat.
 /// What does not fit goes from the right: the name,
 /// the keys but the last, `Esc Esc close` or `Esc back` (last to go among them), then the counts one by one.
+/// In the column `live` and `agents` go before the key `n new` does.
 fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
     let mut parts = vec![
@@ -664,11 +665,6 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usi
     if totals.waiting > 0 {
         parts.push((" · ", format!("{} waiting", totals.waiting)));
     }
-    let counts = parts.len();
-    let waits = totals.waiting > 0;
-    let wait_w = parts
-        .get(3)
-        .map_or(0, |(sep, part)| text_width(sep) + text_width(part));
     let mut hints: Vec<&str> = match tiles {
         true => KEYS_TILES.into_iter().chain([KEY_TAB_TASKS]).collect(),
         false => KEYS_COLUMN.to_vec(),
@@ -677,21 +673,33 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usi
         let tab = hints.iter().position(|h| h.starts_with("Tab "));
         hints.insert(tab.map_or(0, |at| at + 1), KEY_CHAT);
     }
-    parts.extend(hints.into_iter().map(|h| (" · ", h.to_owned())));
     let last = if tiles { KEY_BACK } else { KEY_CLOSE };
+    let close_w = text_width(" · ") + text_width(last);
+    let size = |(sep, part): &(&str, String)| text_width(sep) + text_width(part);
+    // The header has the counts too: two of them go before `n new` does.
+    if let Some(new) = hints.iter().position(|h| *h == "n new") {
+        let keys: usize = hints[..=new].iter().map(|h| text_width(h) + 3).sum();
+        for n in [2, 1] {
+            if parts.iter().map(size).sum::<usize>() + keys + close_w > width {
+                parts.remove(n);
+            }
+        }
+    }
+    let (counts, waits) = (parts.len(), totals.waiting > 0);
+    let wait_w = parts.last().filter(|_| waits).map_or(0, size);
+    parts.extend(hints.into_iter().map(|h| (" · ", h.to_owned())));
     parts.push((" · ", last.to_owned()));
     let total = parts.len();
-    let close_w = text_width(" · ") + text_width(last);
     let mut text = String::new();
     let mut kept = 0;
     let mut cut_off = false;
     for (n, (sep, part)) in parts.iter().enumerate() {
-        let is_wait = waits && n == 3;
+        let is_wait = waits && n + 1 == counts;
         let is_close = n == total - 1;
         // Until the waiting count is in, its room is not for sale; nor is
         // the room of the closing key for the hints before it.
         let reserve = match () {
-            () if waits && n < 3 => wait_w,
+            () if waits && n + 1 < counts => wait_w,
             () if n >= counts && !is_close => close_w,
             () => 0,
         };
@@ -714,16 +722,18 @@ fn footer_text(totals: Totals, tasks: usize, tiles: bool, chat: bool, width: usi
 }
 
 /// The footer while the chat has the keys.
-fn chat_footer(totals: Totals, width: usize) -> String {
+fn chat_footer(totals: Totals, question: bool, width: usize) -> String {
     let wait = match totals.waiting {
         0 => String::new(),
         n => format!("{n} waiting · "),
     };
-    let text = format!("{wait}{KEY_BOARD} · {CHAT_KEYS}");
-    match text_width(&text) > width {
-        true => cut_graphemes(&format!("{wait}{KEY_BOARD}"), width),
-        false => text,
-    }
+    let way = format!(
+        "{}{KEY_BOARD}",
+        ["", "a question waits · "][usize::from(question)]
+    );
+    let texts = [format!("{wait}{way} · {CHAT_KEYS}"), format!("{wait}{way}")];
+    let fits = texts.into_iter().find(|text| text_width(text) <= width);
+    fits.unwrap_or_else(|| cut_graphemes(&way, width))
 }
 
 impl Widget for TaskBoard<'_> {
@@ -884,12 +894,14 @@ mod tests {
     fn footer_totals() {
         let rows = screen((80, 24), Some(sample()));
         assert!(
-            rows[22].starts_with("4 tasks · 0 agents · 0 live"),
+            rows[22].starts_with("4 tasks · 0 agents · a agent"),
             "{:?}",
             rows[22]
         );
+        let rows = screen((140, 30), Some(sample()));
+        assert!(rows[28].starts_with("4 tasks · 0 agents · 0 live"));
         let rows = screen((20, 24), Some(store(&[("a", TaskState::Todo, false)])));
-        assert!(rows[22].starts_with("1 task · 0 agents"), "{:?}", rows[22]);
+        assert!(rows[22].starts_with("1 task"), "{:?}", rows[22]);
     }
 
     #[test]
@@ -1574,7 +1586,7 @@ mod tests {
             "{full:?}"
         );
         assert!(full.ends_with("supervise"), "{full:?}");
-        let marks = ["waiting", "tasks", "agents", "live", "Esc", "supervise"];
+        let marks = ["waiting", "tasks", "Esc", "agents", "live", "supervise"];
         let mut gone = 0;
         for width in (10..=140).rev() {
             let text = footer_text(totals, 4, false, true, width);
@@ -1594,12 +1606,32 @@ mod tests {
             "{at80:?}"
         );
         let at60 = footer_text(totals, 4, false, true, 60);
-        assert!(at60.ends_with("1 waiting · Esc Esc close"), "{at60:?}");
+        assert_eq!(
+            at60,
+            "4 tasks · 1 waiting · a agent · Tab tiles · Esc Esc close"
+        );
         assert_eq!(
             footer_text(totals, 4, false, true, 30),
-            "4 tasks · 4 agents · 1 waiting"
+            "4 tasks · 1 waiting"
         );
         assert_eq!(footer_text(totals, 4, false, true, 12), "1 waiting");
+    }
+
+    #[test]
+    fn the_column_footer_keeps_n_new_at_80() {
+        let totals = |waiting| Totals {
+            waiting,
+            running: 2,
+            idle: 1,
+            ended: 0,
+        };
+        let keys = "a agent · Tab tiles · o chat · n new · Esc Esc close";
+        for (waiting, counts) in [(0, "12 tasks · 3 agents"), (1, "12 tasks · 1 waiting")] {
+            assert_eq!(
+                footer_text(totals(waiting), 12, false, true, 80),
+                format!("{counts} · {keys}")
+            );
+        }
     }
 
     #[test]

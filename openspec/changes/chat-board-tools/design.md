@@ -137,7 +137,7 @@ While the user types in the board chat:
 - A launch whose worktree or file arrives late opens in its own tab, and the chat's tab is made active again before the update ends. Otherwise the next key would be typed into the agent.
 - A saved launch does not jump; the notice says `tasks: #3's agent is open in tab 4`.
 - The mode the chat is in (copy, menu, agents panel) is not touched by the tab that opens behind it.
-- The offer to clean up a finished task waits until the board has the keys, so no question is shown that `y` would not answer.
+- The offer to clean up a finished task waits until the board has the keys, so no question is shown that `y` would not answer. The footer says `a question waits · Ctrl+Space h board` meanwhile, for a worktree question too; when it does not fit beside the waiting count, the count goes.
 
 Nothing else in a launch, a link or a worktree changes.
 
