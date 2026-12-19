@@ -68,9 +68,11 @@ The rows of the list keep `t3 p5`: they are under the name of their task already
 
 ## S4. The tail
 
-A user message that starts with the block lazarobox adds shows only what follows it (`Work on task #1, described above.`). The block goes before the cut at 4 KiB, or its end would show. A block that is not closed is text as any other.
+A user message that starts with the block lazarobox adds shows `context of task #1` and what follows it (`Work on task #1, described above.`). The block goes before the cut at 4 KiB, or its end would show. A block is known by the exact text lazarobox writes: its first line with one of the two `from` values, the frame line of that value, and the closing line. Anything else is text as any other. Rejected: a mark of origin on the message, since a saved conversation has no place for it and the store would change. What can still pass for one is a copy of those exact lines, and even that leaves its line.
 
-In the chat drawn with the list in sight the same block takes one line: `context of task #2 · 9 lines · Ctrl+Space w z: all`. Zoomed, alone on a narrow screen or in its own tab it is whole. It is a way to draw the message: what is stored, what the engine receives and the composer do not change.
+`Context of task #1 is in the input line…` is not an entry of the transcript: it is drawn under it until the input line is empty.
+
+In the chat drawn with the list in sight the same block takes one line: `context of task #2 · 9 lines · Ctrl+Space w z: all`. Zoomed, alone on a narrow screen or in its own tab it is whole. It is a way to draw the message: what is stored, what the engine receives and the composer do not change. COPY unfolds it, so what is copied is the text.
 
 ## S4b. A tile that waits
 

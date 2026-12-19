@@ -88,6 +88,13 @@ impl App {
         Some(board.tasks().into_iter().map(rows).sum())
     }
 
+    fn count_list_rows(&mut self) {
+        let rows = self.list_rows().unwrap_or_default();
+        if let Some(board) = self.tasks.as_mut() {
+            board.list_rows = rows;
+        }
+    }
+
     /// The chat that is drawn beside the board, and where.
     pub(crate) fn drawn_chat(&self) -> Option<(PaneId, Rect)> {
         let split = self.board_split()?;
@@ -129,7 +136,7 @@ impl App {
     /// The chat of `pane` goes beside the board with the keys, its task
     /// selected. A key typed for another agent may still be on its way: the
     /// question it has waits its delay again.
-    pub(super) fn show_beside(&mut self, pane: PaneId) {
+    pub(crate) fn show_beside(&mut self, pane: PaneId) {
         let key = self.task_key_of(pane).cloned();
         if let Some(board) = self.tasks.as_mut() {
             if let Some(key) = key.filter(|key| key.repo == board.repo()) {
@@ -137,6 +144,7 @@ impl App {
             }
             (board.beside, board.tiles_focus, board.zoom) = (Some(pane), false, false);
         }
+        self.count_list_rows();
         self.bring(pane);
         self.input = InputMode::Terminal;
         self.rearm_question(pane);
@@ -289,6 +297,7 @@ impl App {
             return self.show_pane(pane);
         };
         board.beside = Some(pane);
+        self.count_list_rows();
         self.bring(pane);
         if let (None, Some(id)) = (self.drawn_chat(), self.task_of(pane)) {
             self.say_too(format!(
@@ -372,16 +381,16 @@ impl App {
         if adrift && (self.input == InputMode::Terminal || before.is_some() && of_pane) {
             effects = self.board_takes_keys();
         }
-        let rows = self.list_rows().unwrap_or_default();
-        if let Some(board) = self.tasks.as_mut() {
-            board.list_rows = rows;
-        }
-        // With the list in sight the chat has few rows: its context takes one.
-        let split = self.board_split().filter(|s| s.at.parts.column.height > 0);
+        self.count_list_rows();
+        // With the list in sight the chat has few rows: its context takes one,
+        // but for COPY, which gives the text it shows.
+        let copies = matches!(self.input, InputMode::ChatCopy(_));
+        let split = (self.board_split()).filter(|s| s.at.parts.column.height > 0 && !copies);
         let folded = split.and_then(|s| s.at.chat.map(|_| s.chat));
         for (id, pane) in &mut self.panes {
             if let Some(chat) = pane.chat_mut() {
                 chat.fold_context(folded == Some(*id));
+                chat.drop_sent_context();
             }
         }
         // A new tab lays the chat out as if it were hidden.

@@ -90,7 +90,13 @@ pub struct TailLine {
 /// The last `rows` rows of the chat at `width` columns, oldest first. Only
 /// messages, system lines and tool calls count; no control character stays.
 pub fn tail(chat: &ChatState, width: usize, rows: usize) -> Vec<TailLine> {
-    walk(chat.entries().iter().rev(), width, rows).0
+    let unsent = (chat.unsent_context()).map(|line| Entry::System(line.to_owned()));
+    walk(
+        unsent.iter().chain(chat.entries().iter().rev()),
+        width,
+        rows,
+    )
+    .0
 }
 
 /// The tail of `entries` (newest first) and how many entries were visited.
@@ -113,13 +119,14 @@ fn walk<'a>(
             Entry::Message(msg) => {
                 // The block of the task goes before the cut, or its end shows.
                 let led = block::leading(&msg.text).filter(|_| msg.role == Role::User);
-                let text = led.map_or(msg.text.as_str(), |block| block.rest);
-                if led.is_some() && text.is_empty() {
-                    continue;
-                }
+                let text = match led {
+                    Some(block) if block.rest.is_empty() => block.name(),
+                    Some(block) => format!("{}\n{}", block.name(), clip(block.rest)),
+                    None => clip(&msg.text).into_owned(),
+                };
                 let msg = Msg {
                     role: msg.role,
-                    text: clip(text).into_owned(),
+                    text,
                     status: msg.status,
                 };
                 entry_lines(&Entry::Message(msg), width)
@@ -285,10 +292,15 @@ mod tests {
             let (rows, _) = walk([say(text)].iter(), 60, 50);
             texts(&rows).join("|")
         };
-        assert_eq!(shown(&block), "› Work on task #1, described above.");
-        // The block alone says nothing, and one that is not closed is text.
+        assert_eq!(
+            shown(&block),
+            "› context of task #1|  Work on task #1, described above."
+        );
+        // The block alone leaves its line, and what only looks like one is text.
         let alone = block.rsplit_once('\n').unwrap().0;
-        assert_eq!(shown(alone), "");
+        assert_eq!(shown(alone), "› context of task #1");
+        let typed = "<task-context id=\"1\">\nmy words\n</task-context>\nmore";
+        assert!(shown(typed).contains("my words"), "{}", shown(typed));
         assert!(shown("<task-context and more").contains("and more"));
         assert!(shown("why <task-context>?").contains("why"));
     }

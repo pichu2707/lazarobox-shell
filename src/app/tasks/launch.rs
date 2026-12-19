@@ -313,7 +313,7 @@ impl App {
             if chat.composer().text().chars().count() == text.chars().count() {
                 // In the conversation the next Enter sends it.
                 chat.close_list();
-                chat.push_system(format!(
+                chat.set_unsent_context(format!(
                     "Context of task #{} is in the input line. It is data, and it is not sent until you press Enter.",
                     id.0
                 ));

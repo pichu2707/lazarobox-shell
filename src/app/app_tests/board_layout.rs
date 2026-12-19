@@ -208,6 +208,87 @@ fn the_context_of_the_task_takes_one_line_under_the_list() {
     assert!(chat(&a).contains("<task-context"), "{}", chat(&a));
 }
 
+/// COPY on a folded message gives what was sent, not the line it takes.
+#[test]
+fn copy_in_the_chat_under_the_list_has_the_whole_context() {
+    let (mut a, one, _) = beside_one(194, 35);
+    chat_mut(&mut a, one).composer_mut().clear();
+    sent_block(&mut a);
+    prompt_ready(&mut a, one);
+    let_go();
+    enter_turn(&mut a);
+    let has = |a: &App, what: &str| {
+        let cols = usize::from(a.panes[&one].size.cols);
+        let lines = super::run_pane::chat(a, one).lines(cols);
+        lines.iter().any(|l| l.text.contains(what))
+    };
+    assert!(has(&a, "context of task #1 ·"));
+    prefixed(&mut a, "[");
+    assert!(
+        matches!(a.input(), InputMode::ChatCopy(_)),
+        "{:?}",
+        a.input()
+    );
+    assert!(has(&a, "title: Blog models") && !has(&a, "context of task #1 ·"));
+    // The cursor is on the last row of what is on screen now.
+    let total = super::run_pane::chat(&a, one)
+        .lines(usize::from(a.panes[&one].size.cols))
+        .len();
+    assert_eq!(a.chat_copy_marks().unwrap().cursor.line, total - 1);
+    for c in ['V', 'g', 'g'] {
+        tap_char(&mut a, c);
+    }
+    assert!(!tap_char(&mut a, 'y').is_empty(), "{}", notice(&a));
+    assert!(has(&a, "context of task #1 ·"), "folded again after it");
+}
+
+#[test]
+fn the_line_of_a_context_not_sent_goes_once_it_is_sent() {
+    use crate::core::tasks::context::render_context;
+    use crate::core::tasks::launch::TaskGitReply;
+    let (mut a, one, _) = super::board_agent::agents(194, 35);
+    chat_mut(&mut a, one).composer_mut().clear();
+    let origin = a.chat_origin(one).unwrap().to_string_lossy().into_owned();
+    a.context_asked.insert(one, (TaskId(1), 7, origin, false));
+    let text = render_context(TaskId(1), Some("Blog models"), None, &[]).text;
+    a.update(AppEvent::TaskGit(TaskGitReply::Context {
+        pane: one,
+        id: TaskId(1),
+        token: 7,
+        made: Some((Some(text), Default::default())),
+    }));
+    let said = "Context of task #1 is in the input";
+    let tile = |a: &App| {
+        let chat = super::run_pane::chat(a, one);
+        a.board()
+            .unwrap()
+            .tail(one, chat, 60, 20)
+            .iter()
+            .any(|l| l.text.contains(said))
+    };
+    let lines = |a: &App| {
+        let lines = super::run_pane::chat(a, one).lines(90);
+        lines.iter().any(|l| l.text.contains(said))
+    };
+    assert!(tile(&a) && lines(&a), "not sent yet");
+    open(&mut a, 1);
+    prompt_ready(&mut a, one);
+    let_go();
+    enter_turn(&mut a);
+    assert!(!tile(&a) && !lines(&a), "sent");
+}
+
+#[test]
+fn the_list_has_its_rows_from_the_moment_a_chat_opens() {
+    let (mut a, one, _) = super::board_agent::agents(194, 35);
+    tap(&mut a, KeyCode::Esc);
+    tap(&mut a, KeyCode::Esc);
+    assert!(a.board().is_none());
+    let mut a = board_on(a, store(&["a", "b", "c"]));
+    a.show_beside(one);
+    assert_eq!(a.board_split().unwrap().at.parts.column.height, 6);
+}
+
 // ---- the tile of the open agent ----------------------------------------------
 
 #[test]

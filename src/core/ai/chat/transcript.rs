@@ -140,6 +140,12 @@ pub fn layout(chat: &ChatState, width: usize) -> (Vec<Line>, Vec<usize>) {
         out.extend(rows);
         after_reasoning = matches!(entry, Entry::Reasoning(_));
     }
+    if let Some(text) = chat.unsent_context() {
+        if !out.is_empty() {
+            out.push(blank());
+        }
+        push_wrapped(&mut out, LineKind::System, SYSTEM_PREFIX, "  ", text, width);
+    }
     if let Some(text) = chat.waiting_text() {
         if !out.is_empty() {
             out.push(blank());
