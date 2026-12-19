@@ -3,9 +3,10 @@
 //! in `InputMode::Tasks`; in any other mode, with the board open, its chat has.
 
 use super::*;
-use crate::core::ai::{chat::approval::ASK_ARM_DELAY, sanitize};
+use crate::core::ai::{agents::AgentKey, chat::approval::ASK_ARM_DELAY, sanitize};
 use crate::core::layout::Tiling;
 use crate::core::prefix::{PrefixAction, Step};
+use crate::core::width::cut_graphemes;
 
 const ONLY_BOARD: &str = "tasks: only the board is beside this chat; Ctrl+Space h goes there";
 const CLOSE_FIRST: &str = "tasks: close the board first (Ctrl+Space h, then Esc)";
@@ -13,6 +14,9 @@ const BOARD_CLOSED: &str = "tasks: the board closed; Ctrl+Space B opens it again
 const CHAT_CLOSED: &str = "tasks: the chat beside the board closed";
 const NO_TOOLS_YET: &str = "This chat cannot read or change the tasks yet;";
 const STILL_OPENING: &str = "tasks: the chat is still opening; type again in a moment";
+
+/// The columns the project of another repository takes in a name.
+const PROJECT_MAX: usize = 12;
 
 /// The board and the chat that is open beside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,19 +47,45 @@ impl App {
 
     /// The chat is beside the board while it has the focus of its tab.
     pub(crate) fn board_split(&self) -> Option<Split> {
-        let zoom = self.tasks.as_ref()?.zoom;
+        let board = self.tasks.as_ref()?;
         let chat = self.beside().filter(|id| *id == self.tab().focus)?;
         let has_keys = self.chat_has_keys();
         Some(Split {
             chat,
             has_keys,
-            at: tiles::beside(self.screen.body, has_keys, zoom),
+            at: tiles::beside(self.screen.body, has_keys, board.zoom, board.list_rows),
         })
     }
 
     /// The part of the body the board is drawn in.
     pub fn board_area(&self) -> Rect {
         self.board_split().map_or(self.screen.body, |s| s.at.board)
+    }
+
+    /// Where the board, drawn in `area`, puts its parts.
+    pub fn board_parts(&self, area: Rect) -> tiles::Areas {
+        self.board_split()
+            .map_or_else(|| tiles::areas(area), |s| s.at.parts)
+    }
+
+    /// The rows the list needs to show every task with its agents.
+    fn list_rows(&self) -> Option<usize> {
+        let board = self.tasks.as_ref().filter(|b| b.beside.is_some())?;
+        let graph = board.graph()?;
+        let terms = (self.task_links.iter())
+            .flat_map(|(key, links)| links.iter().map(move |link| (key, link)))
+            .filter(|(_, link)| matches!(link, Link::Term(_)))
+            .map(|(key, _)| key);
+        let chats = self.agent_rows();
+        let chats = (chats.iter()).filter_map(|row| self.task_key_of(row.snap.key.pane()));
+        let own = |key: &&TaskKey| key.repo == board.repo();
+        let agents: Vec<TaskId> = chats.chain(terms).filter(own).map(|key| key.id).collect();
+        let rows = |task: &Task| {
+            let waits = usize::from(graph.wait_of(task.id) != graph::Wait::Free);
+            let mine = agents.iter().filter(|id| **id == task.id).count();
+            1 + (waits + mine).max(1)
+        };
+        Some(board.tasks().into_iter().map(rows).sum())
     }
 
     /// The chat that is drawn beside the board, and where.
@@ -140,7 +170,9 @@ impl App {
             return None;
         };
         let said = match action {
-            PrefixAction::Focus(Direction::Left) => return Some(self.board_takes_keys()),
+            PrefixAction::Focus(Direction::Left | Direction::Up) => {
+                return Some(self.board_takes_keys());
+            }
             PrefixAction::Focus(_) => ONLY_BOARD,
             PrefixAction::ToggleZoom => {
                 let board = self.tasks.as_mut()?;
@@ -188,22 +220,46 @@ impl App {
     /// The chat beside and what to call it once the board is closed.
     pub(super) fn named_beside(&self) -> Option<(PaneId, String)> {
         let chat = self.board_split()?.chat;
-        let who = match self.agent_name(chat) {
-            Some(name) => format!("{name}'s agent"),
+        let name = self.agent_name(AgentKey::Chat(chat));
+        let who = match name.number.is_empty() {
+            false => format!("{}'s agent", name.who()),
             _ => ["the chat", "the board chat"][usize::from(self.is_board_chat(Some(chat)))].into(),
         };
         Some((chat, who))
     }
 
-    /// What the board calls the agent of `pane`: the number of its task, or
-    /// its project for a task of another repository. None with no task.
-    pub fn agent_name(&self, pane: PaneId) -> Option<String> {
-        let key = self.task_key_of(pane)?;
-        let own = self.tasks.as_ref().is_some_and(|b| b.repo() == key.repo);
-        Some(match own {
-            true => format!("#{}", key.id.0),
-            false => self.agent_project(pane),
-        })
+    /// What the board calls an agent, the same in every place: the number and
+    /// title of its task, after its project for a task of another repository;
+    /// the title of its chat with no task.
+    pub fn agent_name(&self, agent: AgentKey) -> tiles::Name {
+        let pane = agent.pane();
+        let (key, board) = (self.task_key_of(pane), self.tasks.as_ref());
+        let own = board.filter(|b| key.is_some_and(|key| b.repo() == key.repo));
+        let project = match (key, own) {
+            (Some(_), None) => cut_graphemes(&self.agent_project(pane), PROJECT_MAX),
+            _ => String::new(),
+        };
+        let worker = match agent {
+            AgentKey::Worker(_, key) => format!("w{}", key.worker.0),
+            AgentKey::Chat(_) => String::new(),
+        };
+        let number = key.map_or(String::new(), |key| format!("#{}", key.id.0));
+        let chat = self.panes.get(&pane).and_then(PaneState::chat_state);
+        let title = match own
+            .zip(key)
+            .and_then(|(b, key)| b.store()?.tasks.iter().find(|t| t.id == key.id))
+        {
+            Some(task) => Some(task.title.clone()),
+            None if self.is_board_chat(Some(pane)) => Some("board chat".to_owned()),
+            None => board.zip(chat).and_then(|(b, chat)| b.title(pane, chat)),
+        };
+        tiles::Name {
+            project,
+            number: format!("{number} {worker}").trim().to_owned(),
+            title: title.unwrap_or_else(|| {
+                ["terminal agent", "new chat"][usize::from(chat.is_some())].into()
+            }),
+        }
     }
 
     /// Whether `chat` is one that `o` opened.
@@ -315,6 +371,18 @@ impl App {
         );
         if adrift && (self.input == InputMode::Terminal || before.is_some() && of_pane) {
             effects = self.board_takes_keys();
+        }
+        let rows = self.list_rows().unwrap_or_default();
+        if let Some(board) = self.tasks.as_mut() {
+            board.list_rows = rows;
+        }
+        // With the list in sight the chat has few rows: its context takes one.
+        let split = self.board_split().filter(|s| s.at.parts.column.height > 0);
+        let folded = split.and_then(|s| s.at.chat.map(|_| s.chat));
+        for (id, pane) in &mut self.panes {
+            if let Some(chat) = pane.chat_mut() {
+                chat.fold_context(folded == Some(*id));
+            }
         }
         // A new tab lays the chat out as if it were hidden.
         let stale =

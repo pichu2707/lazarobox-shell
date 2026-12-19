@@ -3,32 +3,32 @@ source: src/app/app_tests/board_chat.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 repo
-Supervise · 3 tasks · 1 agents · 1 live · 1 waiting                                │board chat · repo · ! waiting 2s
-#1 todo ⎇ a                 no other agent open                                    │
-  no live agent                                                                    │
-#2 todo b                                                                          │
-  no live agent                                                                    │
-#3 todo c                                                                          │
-  no live agent                                                                    │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │
-                                                                                   │This chat cannot read or change the tasks yet;
-                                                                                   │Ctrl+Space h goes to the board
-                                                                                   │Allow writes, commands and git in /repo? (y/n)
-                                                                                   │/repo
-                                                                                   │the model may write files, run commands and use git in t
-                                                                                   │his folder until you quit
-                                                                                   │you still review each change and command as in your home
-the chat asks: o · 1 agents · Enter open · a agent · o chat · n new · Esc Esc close│y allow | n or Esc decline
+Supervise · 3 tasks · 1 agents · 1 live · 1 waiting
+#1 todo ⎇ a                                         ┏▸ board chat  ! waiting ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+  no live agent                                     ┃Allow writes, commands and git in /repo? (y/n) · /repo                                ┃
+#2 todo b                                           ┃                                                                                      ┃
+  no live agent                                     ┃                                                                                      ┃
+#3 todo c                                           ┃                                                                                      ┃
+  no live agent                                     ┃                                                                                      ┃
+board chat · repo · ! waiting 2s ────────────────── ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+                                                    ┃                                                                                      ┃
+This chat cannot read or change the tasks yet;      ┃                                                                                      ┃
+Ctrl+Space h goes to the board                      ┃                                                                                      ┃
+Allow writes, commands and git in /repo? (y/n)      ┃                                                                                      ┃
+/repo                                               ┃                                                                                      ┃
+the model may write files, run commands and use git ┃                                                                                      ┃
+ in this folder until you quit                      ┃                                                                                      ┃
+you still review each change and command as in your ┃                                                                                      ┃
+ home                                               ┃waiting 2s · answer in the chat                                                       ┃
+y allow | n or Esc decline                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+the chat asks: o · 1 agents · 1 live · Enter open · a agent · o chat · n new · Tab tiles · b waits on · s worktree · x stop · Esc Esc close
  ◐ TASKS  /repo                                                                                                       ollama › llama3:8b

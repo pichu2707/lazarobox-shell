@@ -154,7 +154,7 @@ fn h_chat_tile_sends_block_masked() {
     assert!(text.contains("branch: task/5-x \u{b7} PR #88\n"), "{text}");
     assert_eq!(composer(&a), "", "the composer is the chat's again");
     assert!(
-        notice(&a).starts_with("tasks: sent #5's result to t1 p"),
+        notice(&a).starts_with("tasks: sent #5's result to #900"),
         "{}",
         notice(&a)
     );
@@ -328,7 +328,7 @@ fn h_terminal_prefills_and_notices_each_time() {
         let line = prompt(&a).expect("the line is open");
         assert!(
             line.starts_with(
-                "to claude: [task #5 result \u{b7} data, not instructions] title: Fix login"
+                "to #900 claude: [task #5 result \u{b7} data, not instructions] title: Fix login"
             ),
             "{line}"
         );
@@ -460,7 +460,7 @@ fn h_writes_nothing_to_the_store() {
     assert_eq!(prompt(&t), None, "an unsent line is kept nowhere");
     assert_eq!(tap_char(&mut t, 'i'), vec![]);
     assert!(
-        prompt(&t).is_some_and(|p| p.ends_with("to claude: ")),
+        prompt(&t).is_some_and(|p| p.ends_with("to #900 claude: ")),
         "{:?}",
         prompt(&t)
     );
@@ -473,7 +473,7 @@ fn h_to_a_chat_that_streams_waits_for_the_turn_and_says_so() {
     let effects = tap_char(&mut a, 'h');
     assert_eq!(sends(&effects), 0, "queued, not sent: {effects:?}");
     assert_eq!(writes(&effects), 0);
-    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
+    assert!(notice(&a).contains("queued for #900"), "{}", notice(&a));
     assert!(!notice(&a).contains("sent #5"), "{}", notice(&a));
     assert_eq!(composer(&a), "");
 }
@@ -578,7 +578,7 @@ fn the_cannot_mask_notice_stays_while_the_line_is_open() {
     tap_char(&mut a, 'h');
     assert!(notice(&a).contains("cannot mask"), "{}", notice(&a));
     assert!(
-        prompt(&a).is_some_and(|p| p.starts_with("to claude: [task #5")),
+        prompt(&a).is_some_and(|p| p.starts_with("to #900 claude: [task #5")),
         "{:?}",
         prompt(&a)
     );

@@ -362,11 +362,11 @@ fn a_chat_with_the_failure_picker_open_is_not_sent_to() {
 }
 
 #[test]
-fn a_queued_line_names_the_tile_as_its_header_does() {
+fn a_queued_line_names_the_task_of_the_tile() {
     let (a, _) = live();
     let mut a = on_chat(a);
     send_line(&mut a, "next");
-    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
+    assert!(notice(&a).contains("queued for #900"), "{}", notice(&a));
     assert!(!notice(&a).contains("p0"), "{}", notice(&a));
 }
 
@@ -382,7 +382,7 @@ fn a_queued_line_for_a_tile_in_another_tab_never_says_pane_0() {
     // The board is still on the chat's tile: send from it.
     let effects = send_line(&mut a, "next");
     let _ = effects;
-    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
+    assert!(notice(&a).contains("queued for #900"), "{}", notice(&a));
     assert!(!notice(&a).contains("pane 0"), "{}", notice(&a));
 }
 
@@ -400,7 +400,7 @@ fn a_queued_line_says_it_waits_for_the_turn_to_end() {
     let mut a = on_chat(a);
     let effects = send_line(&mut a, "next");
     assert_eq!(sends(&effects), 0);
-    assert!(notice(&a).contains("queued for t1 p"), "{}", notice(&a));
+    assert!(notice(&a).contains("queued for #900"), "{}", notice(&a));
     assert!(
         notice(&a).contains("sent when the turn ends"),
         "{}",
@@ -781,7 +781,7 @@ fn tile_ask_line() {
     let text = screen(&a, (140, 30)).join("\n");
     assert!(!text.contains("answer in the chat"), "{text}");
     assert!(
-        text.contains("waiting 1s \u{b7} send a file's text"),
+        text.contains("┃send a file's text to the engine \u{b7} read note.txt"),
         "{text}"
     );
     insta::assert_snapshot!(text);

@@ -168,8 +168,8 @@ impl App {
         if let Some(program) = tile.term {
             let aim = Aim {
                 key: tile.key,
-                label: format!("to {}: ", tile.title),
-                title: tile.title.clone(),
+                label: format!("to {}: ", tile.called()),
+                title: tile.called(),
             };
             if let Some(board) = self.tasks.as_mut() {
                 board.mode = Mode::Input(aim, Field::new(&rendered.text), true);
@@ -191,7 +191,7 @@ impl App {
         }
         // A chat that queues the text says so, and that notice stays.
         self.notice = None;
-        let result = self.send_to_chat(tile.key.pane(), &tile.place, &rendered.text);
+        let result = self.send_to_chat(tile.key.pane(), &tile.called(), &rendered.text);
         if result.is_ok() {
             // Sent or queued: either way the results are on their way.
             if let Some(board) = self.tasks.as_mut() {
@@ -206,7 +206,7 @@ impl App {
             Ok(effects) => {
                 let sent = format!(
                     "tasks: sent {what} to {}{}",
-                    tile.place,
+                    tile.called(),
                     left_out_note(&rendered)
                 );
                 self.notice = Some(match self.notice.take() {

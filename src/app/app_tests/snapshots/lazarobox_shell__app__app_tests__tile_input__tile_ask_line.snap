@@ -3,7 +3,8 @@ source: src/app/app_tests/tile_input.rs
 expression: text
 ---
 Supervise · 0 tasks · 1 agents · 1 live · 1 waiting
-no tasks · n creates one                ┏ ! waiting · no loadout  t1 p2 · q ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ollama · llama3:8b ┓
+no tasks · n creates one                ┏ #900 q  ! waiting · no loadout ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ollama · llama3:8b ┓
+                                        ┃send a file's text to the engine · read note.txt                                                  ┃
                                         ┃› q                                                                                               ┃
                                         ┃hello                                                                                             ┃
                                         ┃› q                                                                                               ┃
@@ -27,8 +28,7 @@ no tasks · n creates one                ┏ ! waiting · no loadout  t1 p2 · q
                                         ┃                                                                                                  ┃
                                         ┃                                                                                                  ┃
                                         ┃                                                                                                  ┃
-                                        ┃                                                                                                  ┃
-                                        ┃waiting 1s · send a file's text to the engine · read note.txt                                     ┃
+                                        ┃waiting 1s                                                                                        ┃
                                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 0 tasks · 1 agents · 1 live · 1 waiting · i type · y approve · n deny · Enter open · g its tab · h hand off · Tab tasks · o chat · Esc back
  ◐ TASKS  /launch                                                                   ▰▰▰━━━━━ ⠋ thinking llama3:8b 1s  ollama › llama3:8b

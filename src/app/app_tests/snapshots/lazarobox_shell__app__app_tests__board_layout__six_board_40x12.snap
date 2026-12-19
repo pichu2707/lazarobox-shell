@@ -1,0 +1,16 @@
+---
+source: src/app/app_tests/board_layout.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-t
+Supervise · 6 tasks · 2 waiting
+#1 doing ⎇ Create the project
+  t2 p2 chat running 2s
+#2 doing ⎇ Blog models
+  t3 p4 chat waiting 2s
+#3 doing ⎇ Page templates with a header…
+  t4 p6 chat idle · 26s ago
+#4 doing ⎇ Contact form
+  t5 p8 chat idle · 21s ago
+6 tasks · 2 waiting · Esc Esc close
+ ◐ TASKS  /laun ⠋  ollama › llama3:8b

@@ -3,7 +3,7 @@ source: src/app/app_tests/tiles.rs
 expression: text
 ---
 Supervise · 0 tasks · 1 agents · 0 live
-no tasks · n creates one  ┌ ✓ done · n/a  t1 p1 · claude ────── terminal agent ┐
+no tasks · n creates one  ┌ #900 terminal agent  ✓ done · n/a ───────── claude ┐
                           │building                                            │
                           │all tests passed                                    │
                           │                                                    │

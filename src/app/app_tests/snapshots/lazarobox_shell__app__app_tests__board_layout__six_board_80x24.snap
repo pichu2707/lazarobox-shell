@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_layout.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-tas
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting                   1–3● · 4–6
+#1 doing ⎇ Create the pro…┏ #2 Blog models  ! waiting · no loadout ━━━━━━━━━━━━┓
+  t2 p2 chat running 2s   ┃Allow writes, commands and git in /repo? (y/n) ·    ┃
+#2 doing ⎇ Blog models    ┃/repo                                               ┃
+  t3 p4 chat waiting 2s   ┃• report of 2                                       ┃
+#3 doing ⎇ Page templates…┃waiting 2s · answer in the chat                     ┃
+  t4 p6 chat idle · 26s a…┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+#4 doing ⎇ Contact form   ┏ #5 Send the form by mail  ! waiting · no loadout ━━┓
+  t5 p8 chat idle · 21s a…┃Allow writes, commands and git in /repo? (y/n) ·    ┃
+#5 doing ⎇ Send the form …┃/repo                                               ┃
+  t6 p10 chat waiting 2s  ┃• report of 5                                       ┃
+#6 doing ⎇ Legal texts    ┃                                                    ┃
+  t7 p12 chat idle · 8s a…┃waiting 2s · answer in the chat                     ┃
+                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                          ┌ #1 Create the project  ⠋ running · no loadout ─────┐
+                          │• report of 1                                       │
+                          │› start                                             │
+                          │                                                    │
+                          │                                                    │
+                          │running 2s                                          │
+                          └────────────────────────────────────────────────────┘
+6 tasks · 2 waiting · Enter open · a agent · o chat · n new · Esc Esc close
+ ◐ TASKS  /launch-task-1-a              ⠋ thinking 2m28s  ollama › llama3:8b

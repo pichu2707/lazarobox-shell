@@ -31,15 +31,15 @@ use crate::core::{
 const TREE_2: &str = "/launch-task-2-b";
 
 /// #1 and #2 with a worktree each, #3 with none.
-fn tasks() -> Store {
+pub(super) fn tasks() -> Store {
     let mut store = store(&["Blog models", "Page templates", "Feed"]);
     store.tasks[0].worktree = Some(TREE.to_owned());
     store.tasks[1].worktree = Some(TREE_2.to_owned());
     store
 }
 
-fn select(a: &mut App, id: u32) {
-    for c in ['k', 'k', 'k', 'j', 'j', 'j'] {
+pub(super) fn select(a: &mut App, id: u32) {
+    for c in "kkkkkkjjjjjj".chars() {
         if selected(a) != Some(TaskId(id)) {
             tap_char(a, c);
         }
@@ -48,7 +48,7 @@ fn select(a: &mut App, id: u32) {
 }
 
 /// `Tab` to the tiles and the arrows to the one of `pane`.
-fn pick(a: &mut App, pane: PaneId) {
+pub(super) fn pick(a: &mut App, pane: PaneId) {
     tap(a, KeyCode::Tab);
     for code in [KeyCode::Up, KeyCode::Left, KeyCode::Right, KeyCode::Down] {
         if a.board().unwrap().selected_tile() != Some(AgentKey::Chat(pane)) {
@@ -101,12 +101,14 @@ fn tab_of(a: &App, pane: PaneId) -> usize {
     a.tabs.iter().position(holds).expect("a tab")
 }
 
-fn tree_of(id: u32) -> &'static str {
-    [TREE, TREE_2][id as usize - 1]
+pub(super) fn tree_of(id: u32) -> &'static str {
+    let more = ["/launch-task-3-c", "/launch-task-4-d"];
+    let last = ["/launch-task-5-e", "/launch-task-6-f"];
+    [[TREE, TREE_2], more, last].concat()[id as usize - 1]
 }
 
 /// The same, and the launch recorded.
-fn launch(a: &mut App, id: u32) -> PaneId {
+pub(super) fn launch(a: &mut App, id: u32) -> PaneId {
     let pane = choose(a, id);
     let sent = the_save(&probe(a, pane, Ok(tree_of(id))));
     settled(a, sent);
@@ -119,7 +121,7 @@ fn enter() -> AppEvent {
 
 /// A board with a chat launched for #1 and another for #2, the keys on the
 /// board and #1 selected.
-fn agents(cols: u16, rows: u16) -> (App, PaneId, PaneId) {
+pub(super) fn agents(cols: u16, rows: u16) -> (App, PaneId, PaneId) {
     let mut a = board_on(ready(cols, rows), tasks());
     let one = launch(&mut a, 1);
     let two = launch(&mut a, 2);
@@ -129,13 +131,13 @@ fn agents(cols: u16, rows: u16) -> (App, PaneId, PaneId) {
 }
 
 /// `Enter` on task `id`.
-fn open(a: &mut App, id: u32) -> Vec<Effect> {
+pub(super) fn open(a: &mut App, id: u32) -> Vec<Effect> {
     select(a, id);
     tap(a, KeyCode::Enter)
 }
 
 /// The board with the chat of #1 beside it and the keys in it.
-fn beside_one(cols: u16, rows: u16) -> (App, PaneId, PaneId) {
+pub(super) fn beside_one(cols: u16, rows: u16) -> (App, PaneId, PaneId) {
     let (mut a, one, two) = agents(cols, rows);
     open(&mut a, 1);
     assert_beside(&a, one);
@@ -143,14 +145,14 @@ fn beside_one(cols: u16, rows: u16) -> (App, PaneId, PaneId) {
 }
 
 #[track_caller]
-fn assert_beside(a: &App, pane: PaneId) {
+pub(super) fn assert_beside(a: &App, pane: PaneId) {
     assert!(a.board().is_some(), "{}", notice(a));
     assert_eq!((a.focused(), a.input()), (pane, InputMode::Terminal));
     let shown: Vec<_> = a.tiling().panes.iter().map(|p| p.0).collect();
     assert_eq!(shown, vec![pane]);
 }
 
-fn joined(a: &App, cols: u16, rows: u16) -> String {
+pub(super) fn joined(a: &App, cols: u16, rows: u16) -> String {
     screen(a, (cols, rows)).join("\n")
 }
 
@@ -857,7 +859,7 @@ fn the_agent_beside_keeps_its_row_and_its_place_in_the_counts() {
     assert!(text.contains(&row), "{text}");
     assert!(text.contains("3 tasks · 2 agents · 2 live"), "{text}");
     let keys: Vec<_> = a.board_tiles().iter().map(|t| t.key).collect();
-    assert_eq!(keys, vec![AgentKey::Chat(two)], "no tile of its own");
+    assert_eq!(keys, [one, two].map(AgentKey::Chat), "and its tile");
     // The footer of the panel counts the others that wait.
     ask_drive(&mut a, one);
     let footer = screen(&a, (140, 30))[28].clone();
@@ -882,7 +884,7 @@ fn the_agent_beside_keeps_its_row_and_its_place_in_the_counts() {
 }
 
 #[test]
-fn an_agent_of_another_repository_has_no_number_of_this_board() {
+fn an_agent_of_another_repository_is_named_after_its_project() {
     let (mut a, one, _) = agents(140, 30);
     let links = a.task_links.remove(&task_key(1)).unwrap();
     let other = TaskKey {
@@ -894,15 +896,14 @@ fn an_agent_of_another_repository_has_no_number_of_this_board() {
     tap(&mut a, KeyCode::Enter);
     assert_beside(&a, one);
     let text = joined(&a, 140, 30);
-    assert!(text.contains("my-api · idle"), "{text}");
-    assert!(text.contains("keys go to my-api"), "{text}");
-    let head = screen(&a, (140, 30))[1].clone();
-    assert!(!head.contains("│#1 "), "{head}");
+    assert!(text.contains("\nmy-api #1 new chat · idle"), "{text}");
+    assert!(text.contains("┌▸ my-api #1 new chat  · idle"), "{text}");
+    assert!(text.contains("keys go to my-api #1"), "{text}");
     let tab = tab_of(&a, one) + 1;
     prefixed(&mut a, "h");
     tap(&mut a, KeyCode::Esc);
     tap(&mut a, KeyCode::Esc);
-    let said = format!("tasks: my-api's agent stays open in tab {tab}");
+    let said = format!("tasks: my-api #1's agent stays open in tab {tab}");
     assert_eq!(notice(&a), said);
 }
 
@@ -923,18 +924,22 @@ fn the_board_opens_on_the_column_with_the_last_task() {
 
 // ---- approvals ---------------------------------------------------------------
 
-/// #1 beside with a turn in flight that asks to run `command`.
-fn asking(command: &str) -> (App, PaneId, PaneId) {
-    let (mut a, one, _) = beside_one(140, 30);
-    a.cwd_readable = true;
-    let shell = a.task_shells[&PathBuf::from(TREE)];
+pub(super) fn prompt_ready(a: &mut App, chat: PaneId) {
     a.update(AppEvent::PromptReady(
-        one,
+        chat,
         crate::core::ai::chat::prompts::Resolved {
             text: "system".to_owned(),
             notices: Vec::new(),
         },
     ));
+}
+
+/// #1 beside with a turn in flight that asks to run `command`.
+pub(super) fn asking(command: &str) -> (App, PaneId, PaneId) {
+    let (mut a, one, _) = beside_one(140, 30);
+    a.cwd_readable = true;
+    let shell = a.task_shells[&PathBuf::from(TREE)];
+    prompt_ready(&mut a, one);
     a.update(AppEvent::Pty(shell, PtyEvent::Output(b"$ ".to_vec())));
     a.update(AppEvent::Run(
         shell,
@@ -1149,12 +1154,12 @@ fn the_task_text_waits_in_the_conversation_and_not_behind_the_list() {
 
 #[test]
 fn the_panel_is_one_row_shorter_for_its_header() {
-    let (a, one, _) = beside_one(140, 30);
+    let (a, one, _) = beside_one(140, 20);
     let (_, rect) = a.tiling().panes[0];
     let body = a.screen().body;
     assert_eq!((rect.y, rect.height), (body.y + 1, body.height - 1));
     assert_eq!(a.panes[&one].size.rows, rect.height);
-    let row = screen(&a, (140, 30))[usize::from(body.y)].clone();
+    let row = screen(&a, (140, 20))[usize::from(body.y)].clone();
     assert!(row.contains("#1 Blog models · repo · idle"), "{row}");
 }
 
@@ -1216,9 +1221,8 @@ fn the_board_chat_and_a_chat_of_no_task_have_a_header_too() {
     tap(&mut a, KeyCode::Tab);
     tap(&mut a, KeyCode::Enter);
     assert_beside(&a, by_hand);
-    let place = format!("p{} · launch", by_hand.number());
     let text = joined(&a, 140, 30);
-    assert!(text.contains(&place), "{text}");
+    assert!(text.contains("\nnew chat · launch · idle"), "{text}");
 }
 
 #[test]
