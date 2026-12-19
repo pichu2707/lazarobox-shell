@@ -35,5 +35,5 @@ waiting for the model…                                                  │   
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │idle · 28s ago                        │┃waiting 1s · answer in the chat        ┃│idle · 7s ago                          │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
-2 waiting · Ctrl+Space h board · keys go to #1 Create the project · Ctrl+Space z chat size
+2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #1 Create the project · Ctrl+Space z chat size
  ◐ CHAT  /launch-task-1-a                                                                                                                ▰▰▰━━━━━ ⠋ thinking llama3:8b 56s  ollama › llama3:8b

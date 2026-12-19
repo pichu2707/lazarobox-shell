@@ -568,6 +568,25 @@ fn status_text(chip: Chip, elapsed: Duration) -> String {
     }
 }
 
+/// Which chat to go to next: those that wait, then those whose turn ended, the
+/// longest first. The ones the user `looked` at since then go after the rest,
+/// so that going on reaches them all. A chat is one, with its workers, and the
+/// one that is `here` is none.
+pub fn next_in_need(
+    waits: impl Iterator<Item = (PaneId, Instant)>,
+    ended: impl Iterator<Item = (PaneId, Instant)>,
+    looked: impl Fn(PaneId) -> Option<Instant>,
+    here: Option<PaneId>,
+) -> Option<PaneId> {
+    let all = (waits.map(|w| (false, w))).chain(ended.map(|e| (true, e)));
+    let others = all.filter(|(_, (pane, _))| Some(*pane) != here);
+    let turn = others.map(|(ended, (pane, since))| {
+        let passed = looked(pane).filter(|at| *at >= since);
+        (passed, ended, since, pane)
+    });
+    Some(turn.min()?.3)
+}
+
 /// Who needs the user besides the agent `open`: those that wait, failed,
 /// finished and were not started, each with its mark, and `+3` for the ones with no room.
 pub fn attention(tiles: &[Tile], open: Option<AgentKey>, width: usize) -> Vec<(String, Chip)> {
@@ -617,6 +636,16 @@ impl Totals {
 
     pub fn agents(&self) -> usize {
         self.live() + self.ended
+    }
+
+    /// What `p` goes to first, and how many: `2 waiting`, else `1 finished`.
+    pub fn need(&self) -> Option<String> {
+        let all = [
+            (self.waiting, Chip::Waiting),
+            (self.finished, Chip::Finished),
+        ];
+        let (n, chip) = all.into_iter().find(|(n, _)| *n > 0)?;
+        Some(format!("{n} {}", chip.label()))
     }
 
     /// The agents that have not ended.
@@ -809,6 +838,51 @@ mod tests {
         assert_eq!(color, Chip::Finished);
         let totals = Totals::of(&tiles);
         assert_eq!((totals.live(), totals.agents()), (4, 5));
+        assert_eq!(totals.need().as_deref(), Some("1 waiting"));
+        let totals = Totals::of(&tiles[..3]);
+        assert_eq!(totals.need().as_deref(), Some("1 finished"));
+        assert_eq!(Totals::of(&tiles[..1]).need(), None);
+    }
+
+    #[test]
+    fn the_next_agent_waits_first_then_finished_and_the_ones_looked_at_last() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let pane = PaneId::for_test;
+        let list = |of: &[(u32, u64)]| -> Vec<_> {
+            of.iter().map(|(n, secs)| (pane(*n), at(*secs))).collect()
+        };
+        let next = |waits: &[(u32, u64)], ended: &[(u32, u64)], looked: &[(u32, u64)], here| {
+            let looked = list(looked);
+            let seen = |id| looked.iter().find(|l| l.0 == id).map(|l| l.1);
+            let (waits, ended) = (list(waits), list(ended));
+            let here: Option<u32> = here;
+            let to = next_in_need(
+                waits.into_iter(),
+                ended.into_iter(),
+                seen,
+                here.map(PaneId::for_test),
+            );
+            to.map(|id| id.number())
+        };
+        assert_eq!(next(&[], &[], &[], None), None);
+        // The longest wait, also against one that finished before it.
+        assert_eq!(next(&[(1, 9), (2, 5)], &[(3, 1)], &[], None), Some(2));
+        assert_eq!(next(&[(2, 5), (1, 5)], &[], &[], None), Some(1), "a tie");
+        assert_eq!(next(&[], &[(3, 8), (4, 2)], &[], None), Some(4));
+        // Not the one with the keys, and nobody else is nobody.
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &[], Some(1)), Some(2));
+        assert_eq!(next(&[(1, 5)], &[], &[], Some(1)), None);
+        // One that was looked at and still waits goes after the rest, and
+        // then in the order they were looked at.
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &[(1, 10)], None), Some(2));
+        assert_eq!(next(&[(1, 5)], &[(3, 8)], &[(1, 10)], None), Some(3));
+        let both = [(1, 12), (2, 11)];
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &both, None), Some(2));
+        // Looked at before it asked is not looked at.
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &[(1, 4)], None), Some(1));
+        // A worker that asks counts for its chat, once.
+        assert_eq!(next(&[(1, 5), (1, 8)], &[], &[], Some(1)), None);
     }
 
     #[test]

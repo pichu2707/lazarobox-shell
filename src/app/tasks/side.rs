@@ -199,6 +199,11 @@ impl App {
                 self.input = InputMode::Terminal;
                 return Some(Vec::new());
             }
+            PrefixAction::NextAgent => {
+                self.input = InputMode::Terminal;
+                self.go_to_next();
+                return Some(Vec::new());
+            }
             // The tab of the chat itself: no focus moves, so it closes here.
             PrefixAction::GotoTab(n) if usize::from(n) == self.active + 1 => {
                 self.close_board();

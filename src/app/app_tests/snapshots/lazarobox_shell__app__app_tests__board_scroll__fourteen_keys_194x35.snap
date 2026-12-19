@@ -35,5 +35,5 @@ Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
                                                                         │idle · 1m ago                         │┃waiting 7s · answer in the chat        ┃│idle · 36s ago                         │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
                                                                         ↓ 2 more
-1 waiting · Ctrl+Space h board · keys go to #12 a task · Ctrl+Space z chat size
+1 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #12 a task · Ctrl+Space z chat size
  ◐ CHAT  /launch-task-12-x                                                                                                                                                  ollama › llama3:8b

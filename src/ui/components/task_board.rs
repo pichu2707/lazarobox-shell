@@ -667,7 +667,11 @@ impl<'a> TaskBoard<'a> {
                 true => vec![who],
                 false => vec![name.full(), who],
             };
-            let mut text = chat_footer(others, self.board.question_waits(), &names, width);
+            let rest = Totals {
+                waiting: others,
+                ..totals
+            };
+            let mut text = chat_footer(rest.need(), self.board.question_waits(), &names, width);
             let both = (self.app.board_split())
                 .is_some_and(|s| self.board.zoom || s.at.parts.column.height > 0);
             if both && text_width(&text) + text_width(KEY_SIZE) <= width {
@@ -812,9 +816,10 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
         (" · ", format!("{} agents", totals.agents())),
         (" · ", format!("{} live", totals.live())),
     ];
-    if totals.waiting > 0 {
-        parts.push((" · ", format!("{} waiting", totals.waiting)));
-    }
+    let need = totals.need();
+    // The count stays where its key has no room.
+    let key = [": p", ""][usize::from(width < 15)];
+    parts.extend((need.iter()).map(|need| (" · ", format!("{need}{key}"))));
     let hints: &[&str] = if tiles { &KEYS_TILES } else { &KEYS_COLUMN };
     let last = if tiles { KEY_BACK } else { KEY_CLOSE };
     let close_w = text_width(" · ") + text_width(last);
@@ -829,7 +834,7 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
             }
         }
     }
-    let (counts, waits) = (parts.len(), totals.waiting > 0);
+    let (counts, waits) = (parts.len(), need.is_some());
     let wait_w = parts.last().filter(|_| waits).map_or(0, size);
     parts.extend(hints.iter().map(|h| (" · ", (*h).to_owned())));
     parts.push((" · ", last.to_owned()));
@@ -840,7 +845,7 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
     for (n, (sep, part)) in parts.iter().enumerate() {
         let is_wait = waits && n + 1 == counts;
         let is_close = n == total - 1;
-        // Until the waiting count is in, its room is not for sale; nor is
+        // Until the count of who needs the user is in, its room is not for sale; nor is
         // the room of the closing key for the hints before it.
         let reserve = match () {
             () if waits && n + 1 < counts => wait_w,
@@ -865,19 +870,17 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
     cut_graphemes(&text, width)
 }
 
-/// The footer while a chat has the keys and `others` wait: the first of its
-/// `names` that fits.
-fn chat_footer(others: usize, question: bool, names: &[String], width: usize) -> String {
-    let wait = match others {
-        0 => String::new(),
-        n => format!("{n} waiting · "),
-    };
+/// The footer while a chat has the keys and others `need` the user: the first
+/// of its `names` that fits, then the key to the next one goes.
+fn chat_footer(need: Option<String>, question: bool, names: &[String], width: usize) -> String {
+    let wait = need.map_or(String::new(), |need| format!("{need} · "));
+    let next = ["Ctrl+Space p next · ", ""][usize::from(wait.is_empty())];
     let way = format!(
         "{}{KEY_BOARD}",
         ["", "a question waits · "][usize::from(question)]
     );
-    let named = (names.iter()).map(|who| format!("{wait}{way} · keys go to {who}"));
-    let texts = named.chain([format!("{wait}{way}")]);
+    let named = (names.iter()).map(|who| format!("{wait}{next}{way} · keys go to {who}"));
+    let texts = named.chain([format!("{wait}{next}{way}"), format!("{wait}{way}")]);
     let fits = texts.into_iter().find(|text| text_width(text) <= width);
     fits.unwrap_or_else(|| cut_graphemes(&way, width))
 }
@@ -1722,7 +1725,7 @@ mod tests {
         };
         let full = footer_text(totals, 4, false, 260);
         assert!(
-            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting · Enter open"),
+            full.starts_with("4 tasks · 4 agents · 3 live · 1 waiting: p · Enter open"),
             "{full:?}"
         );
         assert!(full.ends_with("supervise"), "{full:?}");
@@ -1746,11 +1749,9 @@ mod tests {
             "{at80:?}"
         );
         let at60 = footer_text(totals, 4, false, 60);
-        assert_eq!(
-            at60,
-            "4 tasks · 1 waiting · Enter open · a agent · Esc Esc close"
-        );
-        assert_eq!(footer_text(totals, 4, false, 30), "4 tasks · 1 waiting");
+        assert_eq!(at60, "4 tasks · 1 waiting: p · Enter open · Esc Esc close");
+        assert_eq!(footer_text(totals, 4, false, 30), "4 tasks · 1 waiting: p");
+        assert_eq!(footer_text(totals, 4, false, 15), "1 waiting: p");
         assert_eq!(footer_text(totals, 4, false, 12), "1 waiting");
     }
 
@@ -1764,7 +1765,7 @@ mod tests {
             ..Totals::default()
         };
         let keys = "Enter open · a agent · o chat · n new · Esc Esc close";
-        for (waiting, counts) in [(0, "12 tasks · 3 agents"), (1, "12 tasks · 1 waiting")] {
+        for (waiting, counts) in [(0, "12 tasks · 3 agents"), (1, "12 tasks · 1 waiting: p")] {
             assert_eq!(
                 footer_text(totals(waiting), 12, false, 80),
                 format!("{counts} · {keys}")

@@ -1267,7 +1267,7 @@ fn after_press(c: char, in_picker: bool) -> (Option<String>, Option<String>, boo
 
 // Task 4.1 (agent-profiles): the board keys and the picker keys do not collide
 // within their context: each bound key does its own thing, and a key that is
-// bound in the other context (`p`, `f`, `l`, `b`, `s`) is not taken by this one.
+// bound in the other context (`f`, `l`, `b`, `s`) is not taken by this one.
 // The key lists below are written by hand: the keys are match arms in
 // `on_nav_key` and `on_pick_key`, not a table to derive them from. This is a
 // regression guard only; when a key is bound in either context, add it here.
@@ -1275,7 +1275,7 @@ fn after_press(c: char, in_picker: bool) -> (Option<String>, Option<String>, boo
 fn board_and_picker_keys_are_unique() {
     // Board: every bound key leaves a different state, and none of them is the
     // "unknown key" line the unbound ones leave.
-    let unbound = after_press('p', false);
+    let unbound = after_press('f', false);
     assert!(
         unbound
             .1
@@ -1283,8 +1283,7 @@ fn board_and_picker_keys_are_unique() {
             .is_some_and(|n| n.starts_with("tasks: n new,")),
         "{unbound:?}"
     );
-    assert_eq!(after_press('f', false), unbound, "f is not a board key");
-    let bound = ['l', 'b', 's', 'a', 'n', 'r', 'm', 'd', 'i'];
+    let bound = ['p', 'l', 'b', 's', 'a', 'n', 'r', 'm', 'd', 'i'];
     let outcomes: Vec<_> = bound.iter().map(|c| (*c, after_press(*c, false))).collect();
     for (i, (c, o)) in outcomes.iter().enumerate() {
         assert_ne!(*o, unbound, "board key {c} is bound");

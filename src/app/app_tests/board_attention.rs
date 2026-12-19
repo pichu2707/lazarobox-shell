@@ -1,8 +1,10 @@
-//! Who needs the user on the board: the states an idle chat can be in, and
-//! the notice when a turn ends.
+//! Who needs the user on the board: the states an idle chat can be in, the
+//! notice when a turn ends and the key that goes from one agent to the next.
 
 use super::board_agent::{assert_beside, joined, launch, open, prompt_ready, select, tree_of};
-use super::board_chat::{ask_drive, board_on, chat_mut, composer, drawn, prefixed, ready, typed};
+use super::board_chat::{
+    ask_drive, asks, board_on, chat_mut, composer, drawn, prefixed, ready, typed,
+};
 use super::run_pane::enter_turn;
 use super::tasks::{selected, store};
 use super::tile_input::{notice, tap, tap_char, writes};
@@ -332,7 +334,130 @@ fn with_the_board_closed_the_turn_is_kept_and_nothing_is_said() {
     assert_eq!(tile(&a, panes[1]).chip, Chip::Finished);
 }
 
+// ---- the next one ------------------------------------------------------------
+
+#[test]
+fn p_goes_from_one_agent_that_needs_the_user_to_the_next() {
+    let (mut a, panes) = mixed(BIG);
+    // #1 has waited longest, then #5; #2 finished; #3 and #4 are no stop.
+    tap_char(&mut a, 'p');
+    assert_beside(&a, panes[0]);
+    assert_eq!(selected(&a), Some(TaskId(1)));
+    for at in [4, 1, 0, 4, 0] {
+        wait(1000);
+        prefixed(&mut a, "p");
+        assert_beside(&a, panes[at]);
+    }
+    assert!(
+        asks(&a, panes[0]) && asks(&a, panes[4]),
+        "none was answered"
+    );
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Idle, "it was opened");
+    // One that starts to wait goes before those that were already looked at.
+    ask_drive(&mut a, panes[3]);
+    wait(1000);
+    a.update(AppEvent::AnimTick);
+    prefixed(&mut a, "p");
+    assert_beside(&a, panes[3]);
+}
+
+#[test]
+fn p_works_on_the_tiles_and_on_a_narrow_screen() {
+    for size in SIZES {
+        let (mut a, panes) = mixed(size);
+        tap(&mut a, KeyCode::Tab);
+        tap_char(&mut a, 'p');
+        assert_beside(&a, panes[0]);
+        prefixed(&mut a, "h");
+        wait(1000);
+        tap_char(&mut a, 'p');
+        assert_beside(&a, panes[4]);
+    }
+}
+
+#[test]
+fn p_with_nobody_to_go_to_says_so_and_moves_nothing() {
+    let (mut a, panes) = team(BIG);
+    tap_char(&mut a, 'p');
+    assert_eq!(notice(&a), "tasks: no agent waits or has finished");
+    assert_eq!(a.input(), InputMode::Tasks);
+    ask_drive(&mut a, panes[0]);
+    a.update(AppEvent::AnimTick);
+    tap_char(&mut a, 'p');
+    assert_beside(&a, panes[0]);
+    prefixed(&mut a, "p");
+    assert_eq!(notice(&a), "tasks: no other agent waits or has finished");
+    assert_beside(&a, panes[0]);
+    prefixed(&mut a, "h");
+    tap_char(&mut a, 'p');
+    assert_beside(&a, panes[0]);
+}
+
+#[test]
+fn ctrl_space_p_with_no_board_says_where_it_works() {
+    let mut a = ready(80, 24);
+    let effects = prefixed(&mut a, "p");
+    assert_eq!(writes(&effects), 0);
+    assert_eq!(a.input(), InputMode::Terminal);
+    assert_eq!(
+        notice(&a),
+        "Ctrl+Space p goes to the next agent that needs you; open the board first (Ctrl+Space B)"
+    );
+}
+
+#[test]
+fn a_held_p_types_nothing_and_an_early_y_answers_nobody() {
+    for from_chat in [false, true] {
+        let (mut a, panes) = mixed(BIG);
+        let to = if from_chat {
+            tap_char(&mut a, 'p');
+            wait(1000);
+            a.update(ctrl_space());
+            panes[4]
+        } else {
+            panes[0]
+        };
+        let_go();
+        for _ in 0..6 {
+            a.update(key('p'));
+            wait(30);
+        }
+        assert_beside(&a, to);
+        assert_eq!(composer(&a, to), "", "{from_chat}");
+        tap_char(&mut a, 'y');
+        assert!(asks(&a, to), "{from_chat}: too early");
+        wait(1000);
+        tap_char(&mut a, 'y');
+        assert!(!asks(&a, to), "{from_chat}");
+        assert!(asks(&a, panes[if from_chat { 0 } else { 4 }]));
+    }
+}
+
+#[test]
+fn a_plain_p_in_the_chat_is_text() {
+    let (mut a, panes) = mixed(BIG);
+    open(&mut a, 4);
+    tap_char(&mut a, 'p');
+    assert_beside(&a, panes[3]);
+    assert_eq!(composer(&a, panes[3]), "p");
+}
+
 // ---- how it looks ------------------------------------------------------------
+
+#[test]
+fn the_footers_name_the_key_that_goes_to_the_next() {
+    for size in SIZES {
+        let (mut a, _) = mixed(size);
+        let foot = |a: &App| screen(a, size)[usize::from(size.1) - 2].clone();
+        assert!(foot(&a).contains("2 waiting: p · "), "{}", foot(&a));
+        open(&mut a, 1);
+        let text = foot(&a);
+        assert!(
+            text.starts_with("1 waiting · Ctrl+Space p next · Ctrl+Space h board"),
+            "{text}"
+        );
+    }
+}
 
 #[test]
 fn every_state_at_every_size() {
@@ -356,8 +481,9 @@ fn no_size_panics_with_every_state() {
         for rows in [1, 2, 3, 5, 12, 24] {
             a.update(AppEvent::Resize { cols, rows });
             screen(&a, (cols, rows));
-            open(&mut a, 2);
+            tap_char(&mut a, 'p');
             screen(&a, (cols, rows));
+            prefixed(&mut a, "p");
             prefixed(&mut a, "h");
         }
     }

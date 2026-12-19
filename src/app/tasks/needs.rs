@@ -1,5 +1,5 @@
-//! Which agents need the user: the turns that ended and were not seen, and
-//! the notice of one.
+//! Which agents need the user: the turns that ended and were not seen, the
+//! notice of one, and the key that goes from one agent to the next.
 
 use super::*;
 use crate::core::ai::{
@@ -7,11 +7,18 @@ use crate::core::ai::{
     chat::{Entry, engine::Role, notify::Ended},
 };
 
+const NOBODY: &str = "tasks: no agent waits or has finished";
+const NOBODY_ELSE: &str = "tasks: no other agent waits or has finished";
+pub(in crate::app) const NO_BOARD: &str =
+    "Ctrl+Space p goes to the next agent that needs you; open the board first (Ctrl+Space B)";
+
 /// Who the user has looked at, in memory only.
 #[derive(Default)]
 pub(in crate::app) struct Attention {
     /// The chats whose last turn ended, and when, until the keys are in them.
     ended: HashMap<PaneId, Instant>,
+    /// When the keys were last in each chat.
+    looked: HashMap<PaneId, Instant>,
 }
 
 impl App {
@@ -77,11 +84,33 @@ impl App {
     /// The end of every update: the chat with the keys is seen.
     pub(super) fn settle_attention(&mut self) {
         let here = (self.input != InputMode::Tasks).then(|| self.tab().focus);
-        let (panes, seen) = (&self.panes, &mut self.attention);
+        let (now, panes, seen) = ((self.clock)(), &self.panes, &mut self.attention);
+        seen.looked.extend(here.map(|id| (id, now)));
+        seen.looked.retain(|id, _| panes.contains_key(id));
         let idle = |id: &PaneId| {
             let chat = panes.get(id).and_then(PaneState::chat_state);
             chat.is_some_and(|chat| chat.phase() == Phase::Idle)
         };
         (seen.ended).retain(|id, _| Some(*id) != here && idle(id));
+    }
+
+    /// `p`, also after the prefix: the next agent that needs the user, beside
+    /// the board with the keys.
+    pub(super) fn go_to_next(&mut self) {
+        // The rest of its hold is not typed into the chat that arrives.
+        self.held_exit = Some(KeyCode::Char('p'));
+        let here = self.chat_has_keys().then(|| self.tab().focus);
+        let (now, rows) = ((self.clock)(), self.agent_rows());
+        let waits = rows.iter().filter(|r| r.snap.state == AgentState::Waiting);
+        let waits = waits.map(|r| (r.snap.key.pane(), r.since.unwrap_or(now)));
+        let ended = self.attention.ended.iter().map(|(id, at)| (*id, *at));
+        let looked = |id| self.attention.looked.get(&id).copied();
+        match tiles::next_in_need(waits, ended, looked, here) {
+            Some(pane) => self.show_beside(pane),
+            None => {
+                let why = [NOBODY, NOBODY_ELSE][usize::from(here.is_some())];
+                self.notice = Some(why.to_owned());
+            }
+        }
     }
 }

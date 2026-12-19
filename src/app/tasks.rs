@@ -38,7 +38,7 @@ mod side;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
+const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, p goes to the next agent that needs you, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
@@ -1457,6 +1457,7 @@ impl App {
             KeyCode::Char('i') if plain && !held => self.begin_input(),
             KeyCode::Char('o') if plain && !held => return self.open_beside(),
             KeyCode::Char('z') if plain && !held => self.enlarge_chat(),
+            KeyCode::Char('p') if plain && !held => self.go_to_next(),
             // `n` creates a task while the column has the focus.
             KeyCode::Char('y' | 'n')
                 if key.modifiers.is_empty() && held && self.tiles_focused() => {}

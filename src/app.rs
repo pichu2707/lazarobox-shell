@@ -3546,6 +3546,7 @@ impl App {
                 | PrefixAction::ShowLinks
                 | PrefixAction::ShowAgents
                 | PrefixAction::OpenTasks
+                | PrefixAction::NextAgent
                 | PrefixAction::NewTab
                 | PrefixAction::NextTab
                 | PrefixAction::PrevTab
@@ -3565,6 +3566,10 @@ impl App {
             Step::Run(
                 action @ (PrefixAction::SendPrefixLiteral | PrefixAction::SendAliasLiteral),
             ) => self.send_prefix_literal(action == PrefixAction::SendAliasLiteral),
+            Step::Run(PrefixAction::NextAgent) => {
+                self.notice = Some(tasks::needs::NO_BOARD.to_owned());
+                Vec::new()
+            }
             Step::Run(PrefixAction::OpenMenu) => self.open_menu(),
             Step::Run(PrefixAction::ShowLinks) => self.open_link_list(),
             Step::Run(PrefixAction::ShowAgents) => self.open_agents(),

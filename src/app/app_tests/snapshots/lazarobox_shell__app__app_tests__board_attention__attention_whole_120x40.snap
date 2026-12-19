@@ -40,5 +40,5 @@ expression: "lines.join(\"\\n\")"
 
 
 ! #1 · ! #5 · ○ #3
-2 waiting · Ctrl+Space h board · keys go to #2 Blog models · Ctrl+Space z chat size
+2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #2 Blog models · Ctrl+Space z chat size
  ◐ CHAT [Z]  /launch-task-2-b                                ━━▰▰▰━━━ ⠹ thinking llama3:8b 3m37s  ollama › llama3:8b
