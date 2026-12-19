@@ -3,6 +3,8 @@
 //! totals at the bottom. It covers the tab body; nothing here writes anything,
 //! reads a file or waits.
 
+use std::collections::HashMap;
+
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -24,8 +26,10 @@ use crate::{
             loadout::view::{self, fit},
         },
         tasks::{
-            TaskState,
+            TaskId, TaskState,
             deps::waiting_text,
+            groups::Groups,
+            store::Store,
             tail::TailLine,
             tiles::{self, Chip, Pager, Tile, Totals, status_row},
         },
@@ -92,6 +96,28 @@ pub struct TaskBoard<'a> {
     theme: &'a LazaroboxTheme,
 }
 
+/// The colour of each group of the board, found once for a draw.
+struct Shades(HashMap<TaskId, Color>, Groups);
+
+impl Shades {
+    fn new(theme: &LazaroboxTheme, store: Option<&Store>, tiles: &[Tile]) -> Shades {
+        let groups = Groups::new(store.unwrap_or(&Store::empty()), tiles);
+        let palette = theme.group_colors();
+        let slots = groups.slots(palette.len());
+        let color = slots.into_iter().map(|(id, n)| (id, palette[n])).collect();
+        Shades(color, groups)
+    }
+
+    /// The colour of the group `task` is in; `None` when it is in none.
+    fn of(&self, task: Option<TaskId>) -> Option<Color> {
+        let group = self.1.of(task?)?;
+        self.0.get(&group).copied()
+    }
+}
+
+/// The base style and the group colours of a draw.
+type Look<'a> = (Style, &'a Shades);
+
 /// The glyph of a chip: the running one is the statusline's spinner frame.
 fn glyph(chip: Chip, frame: usize) -> char {
     match chip {
@@ -119,14 +145,6 @@ impl<'a> TaskBoard<'a> {
             Chip::Idle | Chip::Cancelled => self.theme.text_muted,
             Chip::Failed => self.theme.error_red,
             Chip::Done => self.theme.success_green,
-        }
-    }
-
-    /// Waiting and failed tiles stand out; idle and ended ones recede.
-    fn border_color(&self, chip: Chip) -> Color {
-        match chip {
-            Chip::Waiting | Chip::Running | Chip::Failed => self.chip_color(chip),
-            Chip::Idle | Chip::Done | Chip::Cancelled => self.theme.text_muted,
         }
     }
 
@@ -193,9 +211,10 @@ impl<'a> TaskBoard<'a> {
     /// One tile in its cell: the head on the border, the tail inside and the
     /// status on the last row. An ended tile with nothing to tail says its
     /// status in the middle instead.
-    fn tile(&self, area: Rect, tile: &Tile, src: &Source, buf: &mut Buffer, base: Style) {
+    fn tile(&self, area: Rect, tile: &Tile, src: &Source, buf: &mut Buffer, shown: Look) {
+        let (base, shades) = shown;
         let picked = self.board.marks(tile.key);
-        let color = self.border_color(tile.chip);
+        let color = shades.of(tile.task).unwrap_or(self.theme.text_muted);
         let kind = match tile.chip {
             Chip::Waiting => BorderType::Thick,
             _ => BorderType::Plain,
@@ -273,7 +292,7 @@ impl<'a> TaskBoard<'a> {
         cells: &[crate::core::layout::Rect],
         page: &[Tile],
         buf: &mut Buffer,
-        base: Style,
+        shown: Look,
         source: &dyn Fn(&Tile, usize, usize) -> Source,
     ) {
         for (cell, tile) in cells.iter().zip(page) {
@@ -281,7 +300,7 @@ impl<'a> TaskBoard<'a> {
             let inner = Block::bordered().inner(area);
             let rows = usize::from(inner.height.saturating_sub(1));
             let src = source(tile, usize::from(inner.width), rows);
-            self.tile(area, tile, &src, buf, base);
+            self.tile(area, tile, &src, buf, shown);
         }
     }
 
@@ -383,7 +402,8 @@ impl<'a> TaskBoard<'a> {
 
     /// The column: each task, then a row for each of its agents, with the
     /// picked tile's task and agent (else the selected task) in view.
-    fn column(&self, area: Rect, buf: &mut Buffer, base: Style, tiles: &[Tile]) {
+    fn column(&self, area: Rect, buf: &mut Buffer, shown: Look, tiles: &[Tile]) {
+        let (base, shades) = shown;
         let width = usize::from(area.width);
         let tasks = self.board.tasks();
         let Some(selected) = self.board.selected() else {
@@ -469,6 +489,10 @@ impl<'a> TaskBoard<'a> {
                     buf.set_stringn(area.x, y, format!("{head}{title}"), width, style);
                     let tint = style.fg(self.state_color(task.state));
                     buf.set_stringn(area.x, y, &head, width, tint);
+                    if let Some(color) = shades.of(Some(task.id)) {
+                        let id = format!("#{}", task.id.0);
+                        buf.set_stringn(area.x, y, id, width, style.fg(color));
+                    }
                 }
                 Line::Agent(tile) => {
                     let kind = tile.term.unwrap_or("chat");
@@ -547,7 +571,8 @@ impl<'a> TaskBoard<'a> {
             parts.grid.into(),
             parts.footer.into(),
         );
-        self.column(column, buf, base, tiles);
+        let shades = Shades::new(self.theme, self.board.store(), tiles);
+        self.column(column, buf, (base, &shades), tiles);
         let per_page = parts.per_page();
         let pages = Pager::pages(tiles.len(), per_page);
         let page = self.board.page(pages);
@@ -569,7 +594,7 @@ impl<'a> TaskBoard<'a> {
         if let Some(lines) = self.board.loadout_view() {
             self.loadout_view(grid, lines, buf, base);
         } else {
-            self.grid(&cells, shown, buf, base, source);
+            self.grid(&cells, shown, buf, (base, &shades), source);
         }
         let labels = tiles::page_labels(tiles.len(), per_page);
         let waits = tiles::waiting_pages(tiles, per_page);
@@ -1114,21 +1139,179 @@ mod tests {
         assert_eq!(cell(y, 90, "·").fg, theme.text_muted);
     }
 
+    /// The colour and symbol of each tile's top-left corner, in tile order.
+    fn corners(buf: &Buffer) -> Vec<(Color, String)> {
+        let a = buf.area;
+        let mut found = Vec::new();
+        for y in 0..a.height {
+            for x in 0..a.width {
+                let cell = &buf[(x, y)];
+                if matches!(cell.symbol(), "┌" | "┏") {
+                    found.push((cell.fg, cell.symbol().to_owned()));
+                }
+            }
+        }
+        found
+    }
+
+    /// The colour of the `#id` of task `id` in the column.
+    fn id_color(buf: &Buffer, id: u32) -> Color {
+        let rows = rows_of(buf);
+        let head = format!("#{id} ");
+        let y = rows.iter().position(|r| r.starts_with(&head)).unwrap();
+        buf[(0, u16::try_from(y).unwrap())].fg
+    }
+
+    fn muted() -> Color {
+        LazaroboxTheme::default().text_muted
+    }
+
+    fn grouped(tiles: &[Tile], store: Store) -> (Vec<Color>, Buffer) {
+        let buf = paint_store((140, 30), tiles, store);
+        (corners(&buf).into_iter().map(|c| c.0).collect(), buf)
+    }
+
+    fn three(states: [TaskState; 3], edges: &[(u32, u32)]) -> Store {
+        let named = ["one", "two", "three"];
+        let tasks: Vec<_> = named.iter().zip(states).map(|(n, s)| (*n, s)).collect();
+        linked(&tasks, edges)
+    }
+
     #[test]
-    fn border_follows_the_state() {
-        let buf = paint((140, 30), &four());
+    fn tasks_that_wait_on_one_pending_task_share_a_colour_on_tile_and_id() {
+        let tiles = [
+            agent(1, 1, Chip::Running, "running 1s"),
+            agent(2, 2, Chip::Idle, "idle"),
+            agent(3, 3, Chip::Failed, "failed"),
+        ];
+        let store = three([TaskState::Todo; 3], &[(2, 1), (3, 1)]);
+        let (colors, buf) = grouped(&tiles, store);
         let theme = LazaroboxTheme::default();
-        let corner = |x: u16, y: u16| buf[(x, y)].fg;
-        let (mid, low) = (1 + 28 / 2, 1);
-        assert_eq!(corner(40, low), theme.primary_cyan, "running");
-        assert_eq!(corner(90, low), theme.warning_orange, "waiting");
-        assert_eq!(corner(40, mid), theme.error_red, "failed");
-        assert_eq!(corner(90, mid), theme.text_muted, "idle");
-        assert_ne!(
-            buf[(90, low)].symbol(),
-            buf[(90, mid)].symbol(),
-            "waiting is heavier"
+        assert!(theme.group_colors().contains(&colors[0]));
+        assert_eq!(colors[0], colors[1]);
+        assert_eq!(colors[1], colors[2]);
+        for id in 1..=3 {
+            assert_eq!(id_color(&buf, id), colors[0], "#{id}");
+        }
+    }
+
+    #[test]
+    fn a_done_blocker_splits_the_group_back_to_muted() {
+        let tiles = [
+            agent(2, 2, Chip::Running, "running 1s"),
+            agent(3, 3, Chip::Running, "running 1s"),
+        ];
+        let states = [TaskState::Done, TaskState::Todo, TaskState::Todo];
+        let (colors, buf) = grouped(&tiles, three(states, &[(2, 1), (3, 1)]));
+        assert_eq!(colors, [muted(), muted()]);
+        assert_eq!(id_color(&buf, 2), muted(), "state colour, not a group");
+    }
+
+    #[test]
+    fn two_agents_on_one_task_share_a_colour_with_no_dependencies() {
+        let tiles = [
+            agent(1, 2, Chip::Running, "running 1s"),
+            agent(2, 2, Chip::Idle, "idle"),
+            agent(3, 1, Chip::Idle, "idle"),
+        ];
+        let (colors, buf) = grouped(&tiles, three([TaskState::Todo; 3], &[]));
+        assert_eq!(colors[0], colors[1]);
+        assert_ne!(colors[0], muted());
+        assert_eq!(colors[2], muted());
+        assert_eq!(id_color(&buf, 2), colors[0]);
+    }
+
+    #[test]
+    fn unrelated_agents_chats_with_no_task_and_other_repos_keep_the_muted_border() {
+        let tiles = [
+            agent(1, 1, Chip::Running, "running 1s"),
+            agent(2, 2, Chip::Waiting, "waiting 8s"),
+            mk(3, Chip::Failed, "failed"),
+        ];
+        let (colors, _) = grouped(&tiles, three([TaskState::Todo; 3], &[]));
+        assert_eq!(colors, [muted(); 3]);
+    }
+
+    #[test]
+    fn a_cycle_and_a_deleted_blocker_draw_without_trouble() {
+        let tiles = [
+            agent(1, 1, Chip::Running, "running 1s"),
+            agent(2, 3, Chip::Running, "running 1s"),
+        ];
+        let (colors, _) = grouped(
+            &tiles,
+            three([TaskState::Todo; 3], &[(1, 2), (2, 1), (3, 9)]),
         );
+        assert_ne!(colors[0], muted(), "the cycle is a group");
+        assert_eq!(colors[1], muted(), "a deleted blocker joins nothing");
+    }
+
+    #[test]
+    fn the_colour_stays_when_states_and_order_change() {
+        let store = || three([TaskState::Todo; 3], &[(2, 1), (3, 1)]);
+        let tiles = [
+            agent(1, 2, Chip::Running, "running 1s"),
+            agent(2, 3, Chip::Idle, "idle"),
+        ];
+        let (before, _) = grouped(&tiles, store());
+        let swapped = [
+            agent(2, 3, Chip::Failed, "failed"),
+            agent(1, 2, Chip::Waiting, "waiting 1s"),
+        ];
+        let (after, _) = grouped(&swapped, store());
+        assert_eq!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+        assert_ne!(before[0], muted());
+    }
+
+    #[test]
+    fn two_groups_on_the_board_differ() {
+        let tiles = [
+            agent(1, 2, Chip::Running, "running 1s"),
+            agent(2, 4, Chip::Running, "running 1s"),
+        ];
+        let tasks = [("a", TaskState::Todo); 4];
+        let (colors, buf) = grouped(&tiles, linked(&tasks, &[(2, 1), (4, 3)]));
+        assert_ne!(colors[0], colors[1]);
+        assert_ne!(colors[0], muted());
+        assert_ne!(colors[1], muted());
+        assert_eq!(id_color(&buf, 3), colors[1]);
+    }
+
+    #[test]
+    fn the_chip_keeps_the_state_colour_and_waiting_stays_thick() {
+        let tiles = [
+            agent(1, 1, Chip::Running, "running 1s"),
+            agent(2, 2, Chip::Waiting, "waiting 8s"),
+        ];
+        let store = three([TaskState::Todo; 3], &[(2, 1)]);
+        let buf = paint_store((140, 30), &tiles, store);
+        let theme = LazaroboxTheme::default();
+        let corner = corners(&buf);
+        assert_eq!(corner[0].0, corner[1].0, "one group");
+        assert_ne!(corner[1].0, theme.warning_orange);
+        assert_eq!(corner[1].1, "┏", "waiting is heavy");
+        assert_eq!(corner[0].1, "┌");
+        let find = |sym: &str| {
+            let at = (0..buf.area.width).find(|x| buf[(*x, 1)].symbol() == sym);
+            buf[(at.unwrap(), 1)].clone()
+        };
+        assert_eq!(find("!").fg, theme.warning_orange);
+        assert!(find("!").modifier.contains(Modifier::BOLD));
+        assert_eq!(find("⠋").fg, theme.primary_cyan);
+    }
+
+    #[test]
+    fn the_picked_task_row_and_tile_stay_marked_in_a_group() {
+        let tiles = [agent(1, 1, Chip::Running, "running 1s")];
+        let store = three([TaskState::Todo; 3], &[(2, 1)]);
+        let buf = paint_store((140, 30), &tiles, store);
+        let cell = buf[(0, 1)].clone();
+        assert!(
+            cell.modifier.contains(Modifier::REVERSED),
+            "task 1 selected"
+        );
+        assert_ne!(cell.fg, muted());
     }
 
     #[test]
@@ -1274,7 +1457,13 @@ mod tests {
             title: None,
             tail: lines(&[(LineKind::Code, "let x = 1;")]),
         };
-        TaskBoard::new(&app, &board, &theme).tile(area, &tile, &src, &mut buf, Style::default());
+        TaskBoard::new(&app, &board, &theme).tile(
+            area,
+            &tile,
+            &src,
+            &mut buf,
+            (Style::default(), &Shades::new(&theme, None, &[])),
+        );
         assert_eq!(buf[(28, 1)].bg, theme.bg_panel);
         assert_eq!(buf[(1, 1)].bg, theme.bg_panel);
     }
@@ -1429,7 +1618,13 @@ mod tests {
             title: None,
             tail: Vec::new(),
         };
-        TaskBoard::new(&app, &board, &theme).tile(area, &tile, &empty, &mut buf, Style::default());
+        TaskBoard::new(&app, &board, &theme).tile(
+            area,
+            &tile,
+            &empty,
+            &mut buf,
+            (Style::default(), &Shades::new(&theme, None, &[])),
+        );
         assert!(
             rows_of(&buf)[4].contains("running 1m15s"),
             "{:?}",
