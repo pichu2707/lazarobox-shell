@@ -23,5 +23,5 @@ With several agents working at once, the board does not show which ones belong t
 ## Success criteria
 
 - Two tasks that wait for the same pending task, and that task, show one colour on their tiles and ids.
-- When that task is done, the two get different colours unless another pending task joins them.
+- When that task is done, the two no longer share a colour, unless another pending task joins them: alone, each goes back to the muted border.
 - A waiting agent is still the first thing seen on the board.
