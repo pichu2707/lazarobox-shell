@@ -340,7 +340,7 @@ The first row of the review starts with the chat's folder (`~` for `$HOME`; if i
 | :--- | :--- |
 | `y` | Checks the folder one last time and changes it (it may still reject it); a held `y` never confirms |
 | While the folder is being checked (after `y`) | Only `Esc` cancels; the other keys do nothing |
-| `n` / `Esc` | Cancel, even if held |
+| `n` / `Esc`, after the first 0.8 s | Cancel, even if held |
 | Any key but `Ctrl+C` in the first 0.8 s | Answers nothing: `Prompt just opened: answer again in a moment` |
 | Any other | Cancels, unless it is a held key (the `Enter` that sent `/cd` counts as held for 500 ms) |
 

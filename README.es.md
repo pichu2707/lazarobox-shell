@@ -340,7 +340,7 @@ La primera fila de la revisión empieza por la carpeta del chat (`~` para `$HOME
 | :--- | :--- |
 | `y` | Comprueba la carpeta una última vez y la cambia (aún puede rechazarla); una `y` mantenida nunca confirma |
 | Mientras se comprueba la carpeta (tras `y`) | Solo `Esc` cancela; las demás teclas no hacen nada |
-| `n` / `Esc` | Cancelan, también si se mantienen |
+| `n` / `Esc`, pasados los primeros 0,8 s | Cancelan, también si se mantienen |
 | Cualquier tecla menos `Ctrl+C` en los primeros 0,8 s | No responde nada: `Prompt just opened: answer again in a moment` |
 | Cualquier otra | Cancela, salvo que sea una tecla mantenida (el `Enter` que envió `/cd` cuenta como mantenido 500 ms) |
 
