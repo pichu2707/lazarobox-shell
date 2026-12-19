@@ -1357,7 +1357,7 @@ fn picker_every_launch() {
     a.update_settled(esc());
     a.update_settled(key('a'));
     assert!(
-        prompt(&a).is_some_and(|p| p.contains("[chat]")),
+        prompt(&a).is_some_and(|p| p.contains("[lazarobox chat]")),
         "no earlier choice is kept: {:?}",
         prompt(&a)
     );
@@ -1368,9 +1368,15 @@ fn picker_lists_chat_and_detected() {
     let mut a = launchable();
     a.update_settled(key('a'));
     let line = prompt(&a).unwrap();
-    assert!(line.starts_with("agent for #1: [chat]"), "{line}");
-    assert!(line.contains("claude · codex"), "{line}");
-    assert!(line.contains("gemini ✗") && line.contains("opencode ✗"));
+    assert!(line.starts_with("agent for #1: [lazarobox chat]"), "{line}");
+    assert!(line.contains("external: claude · codex"), "{line}");
+    // Down shows the rest, the mark once.
+    for _ in 0..3 {
+        a.update_settled(key('j'));
+    }
+    let line = prompt(&a).unwrap();
+    assert!(line.contains("external: [gemini ✗]"), "{line}");
+    assert_eq!(line.matches("external:").count(), 1, "{line}");
     // Down stops at the last row.
     for _ in 0..9 {
         a.update_settled(key('j'));
@@ -1779,7 +1785,7 @@ fn the_picker_line_fits_and_shows_the_selected_option() {
         for row in 0..5 {
             let (line, _) = a.board().unwrap().prompt(width).unwrap();
             assert!(line.chars().count() <= width, "{width}: {line}");
-            let names = ["chat", "claude", "codex", "gemini", "opencode"];
+            let names = ["lazarobox chat", "claude", "codex", "gemini", "opencode"];
             assert!(
                 line.contains(&format!("[{}", names[row])),
                 "{width} row {row}: {line}"
@@ -1788,7 +1794,13 @@ fn the_picker_line_fits_and_shows_the_selected_option() {
             a.update_settled(key('j'));
         }
         let (line, _) = a.board().unwrap().prompt(width).unwrap();
-        assert!(line.starts_with("agent for #123: "), "{line}");
+        // The long head only where the row, its marker and the notice start fit.
+        let head = if width == 80 {
+            "agent for #123: "
+        } else {
+            "#123: "
+        };
+        assert!(line.starts_with(head), "{line}");
     }
     let mut a = launchable_with(big);
     a.update_settled(key('a'));

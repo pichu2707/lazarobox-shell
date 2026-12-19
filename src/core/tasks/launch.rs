@@ -569,6 +569,12 @@ pub fn pick_segment(task: Option<&Task>, choice: Choice, kits: &[AgentKit]) -> S
     }
 }
 
+/// The mark before the first external program shown in the picker.
+const EXTERNAL: &str = "external: ";
+
+/// The fewest characters of the not-masked notice kept when the line is tight.
+const NOTICE_START: usize = 7;
+
 /// The fewest columns of a cut loadout segment: `p: saved …` and `p: none …`
 /// still differ at this size.
 const SEGMENT_CUT_MIN: usize = 12;
@@ -585,7 +591,7 @@ pub fn pick_line(
     segment: &Segment,
 ) -> String {
     let at = choice.at;
-    let names = ["chat"].into_iter().chain(TERMINAL_AGENTS);
+    let names = ["lazarobox chat"].into_iter().chain(TERMINAL_AGENTS);
     let items: Vec<String> = names
         .enumerate()
         .map(|(n, name)| {
@@ -598,14 +604,32 @@ pub fn pick_line(
             if n == at { format!("[{name}]") } else { name }
         })
         .collect();
-    let head = format!("agent for #{}: ", id.0);
+    let shown =
+        items[at.min(items.len() - 1)].chars().count() + if at > 0 { EXTERNAL.len() } else { 0 };
+    let cut_marks = 2 * usize::from(at > 0) + 2 * usize::from(at + 1 < items.len());
+    // The long head gives way to `#1: ` when the picked option, the marker
+    // and the start of the notice would not fit with it.
+    let must = shown
+        + cut_marks
+        + if segment.min.is_empty() {
+            0
+        } else {
+            segment.min.chars().count() + 3
+        }
+        + if at > 0 { NOTICE_START + 3 } else { 0 };
+    let long = format!("agent for #{}: ", id.0);
+    let head = if long.chars().count() + must <= width {
+        long
+    } else {
+        format!("#{}: ", id.0)
+    };
     let room = width.saturating_sub(head.chars().count());
     // The loadout segment comes last and gives way to nothing but the picked
     // option: the full text is cut with `…` while enough of it stays to tell
-    // `saved` from `none`, and the short marker stays after that.
-    let shown = items[at.min(items.len() - 1)].chars().count();
-    let cut_marks = 2 * usize::from(at > 0) + 2 * usize::from(at + 1 < items.len());
-    let seg_room = room.saturating_sub(shown + 3 + cut_marks);
+    // `saved` from `none`, and the short marker stays after that. On a
+    // terminal row the start of the notice stays too.
+    let notice_min = if at > 0 { NOTICE_START + 3 } else { 0 };
+    let seg_room = room.saturating_sub(shown + 3 + cut_marks + notice_min);
     let segment = if segment.full.chars().count() <= seg_room {
         segment.full.clone()
     } else if seg_room >= SEGMENT_CUT_MIN {
@@ -617,18 +641,25 @@ pub fn pick_line(
         true => room,
         false => room.saturating_sub(segment.chars().count() + 3),
     };
-    let text = |lo: usize, hi: usize| {
-        let left = if lo > 0 { "\u{2026} " } else { "" };
-        let right = if hi + 1 < items.len() {
+    let text = |lo: usize, hi: usize, marks: bool| {
+        let left = if marks && lo > 0 { "\u{2026} " } else { "" };
+        let right = if marks && hi + 1 < items.len() {
             " \u{2026}"
         } else {
             ""
         };
-        format!("{left}{}{right}", items[lo..=hi].join(" \u{b7} "))
+        let first = lo.max(1);
+        let parts: Vec<String> = (lo..=hi)
+            .map(|n| match n == first {
+                true => format!("{EXTERNAL}{}", items[n]),
+                false => items[n].clone(),
+            })
+            .collect();
+        format!("{left}{}{right}", parts.join(" \u{b7} "))
     };
     let notice = (at > 0).then_some(PICK_NOTICE);
     let reserve = notice.map_or(0, |n| n.chars().count() + 3);
-    let fits = |lo, hi| text(lo, hi).chars().count() + reserve <= room;
+    let fits = |lo, hi| text(lo, hi, true).chars().count() + reserve <= room;
     let at = at.min(items.len() - 1);
     let (mut lo, mut hi) = (at, at);
     loop {
@@ -640,7 +671,11 @@ pub fn pick_line(
             break;
         }
     }
-    let options = text(lo, hi);
+    // The `…` marks go before the picked option does.
+    let options = match text(lo, hi, true) {
+        o if o.chars().count() <= room => o,
+        _ => text(lo, hi, false),
+    };
     let left = room.saturating_sub(options.chars().count() + 3);
     let notice = notice.filter(|_| left > 0).map(|n| {
         let cut: String = if n.chars().count() <= left {
@@ -790,7 +825,7 @@ mod tests {
         for width in [24, 40, 80] {
             for at_row in 0..5 {
                 let line = pick_line(TaskId(123), at(at_row), &found, width, &Segment::default());
-                let name = ["chat", "claude", "codex", "gemini", "opencode"][at_row];
+                let name = ["lazarobox chat", "claude", "codex", "gemini", "opencode"][at_row];
                 assert!(line.contains(&format!("[{name}")), "{line}");
                 assert!(line.chars().count() <= width.max(30), "{width}: {line}");
             }
@@ -799,6 +834,99 @@ mod tests {
             pick_line(TaskId(1), at(2), &found, 80, &Segment::default())
                 .contains("codex \u{2717}]")
         );
+    }
+
+    // Spec (agent-launch, picker names): the chat is `lazarobox chat` and
+    // `external:` comes once, before the first external program shown.
+    #[test]
+    fn the_picker_names_the_chat_and_marks_the_external_programs() {
+        let found = ["claude".to_owned(), "codex".to_owned()];
+        let seg = Segment::default();
+        let first = pick_line(TaskId(1), at(0), &found, 120, &seg);
+        assert!(
+            first.contains("[lazarobox chat] \u{b7} external: claude \u{b7} codex"),
+            "{first}"
+        );
+        let second = pick_line(TaskId(1), at(1), &found, 120, &seg);
+        assert!(second.contains("external: [claude]"), "{second}");
+        // The window starts at a later program: the mark is before the first shown.
+        let late = pick_line(TaskId(1), at(3), &found, 60, &seg);
+        assert!(
+            late.contains("\u{2026} external: [gemini \u{2717}]"),
+            "{late}"
+        );
+        for line in [first, second, late] {
+            assert_eq!(line.matches("external:").count(), 1, "{line}");
+        }
+    }
+
+    // Spec (agent-launch, picker names): from 34 columns the picked row, its
+    // group and the marker are whole; from 40 the notice starts.
+    #[test]
+    fn the_picked_row_and_its_group_are_whole_at_every_width() {
+        let found = ["claude".to_owned(), "codex".to_owned()];
+        let names = ["lazarobox chat", "claude", "codex", "gemini", "opencode"];
+        for task in [task_with(None), inline()] {
+            for id in [1, 123] {
+                for (row, name) in names.iter().enumerate() {
+                    for width in 24..=120 {
+                        let choice = ch(row, Kit::Default);
+                        let seg = pick_segment(Some(&task), choice, &[]);
+                        let line = pick_line(TaskId(id), choice, &found, width, &seg);
+                        let ctx = format!("#{id} row {row} {width}: {line}");
+                        assert!(line.chars().count() <= width.max(46), "{ctx}");
+                        if width < 34 {
+                            continue;
+                        }
+                        assert!(line.chars().count() <= width, "{ctx}");
+                        let missing = row > 0 && !found.iter().any(|f| f == name);
+                        let mark = if missing { " \u{2717}" } else { "" };
+                        let whole = format!("[{name}{mark}]");
+                        assert!(line.contains(&whole), "{ctx}");
+                        if row > 0 {
+                            assert!(line.contains("external: "), "{ctx}");
+                            assert_eq!(line.matches("external:").count(), 1, "{ctx}");
+                            let room_after = width.saturating_sub(line.chars().count());
+                            let has_loadout = task.loadout.is_some();
+                            if width >= 40 && (!has_loadout || width >= 48) {
+                                assert!(line.contains("not ma"), "{ctx} ({room_after})");
+                            }
+                        }
+                        if row == 0 {
+                            assert!(line.contains("p:"), "{ctx}");
+                        } else if task.loadout.is_some() {
+                            assert!(line.contains("n/a") || line.contains("loadout"), "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Spec (agent-launch, picker names): the head is `#1: ` only when the
+    // long one does not fit.
+    #[test]
+    fn the_head_is_short_only_when_the_long_one_does_not_fit() {
+        let found = ["claude".to_owned()];
+        let saved = ch(0, Kit::Saved);
+        let seg = pick_segment(Some(&inline()), saved, &[]);
+        let mut long_from = None;
+        for width in 34..=120 {
+            let line = pick_line(TaskId(1), saved, &found, width, &seg);
+            let long = line.starts_with("agent for #1: ");
+            assert!(long || line.starts_with("#1: "), "{width}: {line}");
+            assert!(long || long_from.is_none(), "{width}: {line}");
+            if long && long_from.is_none() {
+                long_from = Some(width);
+            }
+        }
+        assert!(
+            long_from.is_some_and(|w| w > 40 && w <= 80),
+            "{long_from:?}"
+        );
+        let line = pick_line(TaskId(123), saved, &found, 40, &seg);
+        assert!(line.starts_with("#123: [lazarobox chat]"), "{line}");
+        assert!(line.contains("p: s"), "{line}");
     }
 
     #[test]
@@ -856,7 +984,8 @@ mod tests {
             assert!(line.chars().count() <= width, "{width}: {line}");
         }
         let line = pick_line(TaskId(12), at(2), &found, 80, &Segment::default());
-        assert!(line.contains(PICK_NOTICE), "{line}");
+        // `external:` takes room: the notice may be cut, its start stays.
+        assert!(line.contains("not masked or approved"), "{line}");
     }
 
     fn task_with(loadout: Option<serde_json::Value>) -> Task {
@@ -1077,7 +1206,7 @@ mod tests {
             // The picked option and the marker stay even where they do not fit.
             assert!(line.chars().count() <= width.max(32), "{width}: {line}");
             assert!(
-                line.contains("[chat]") && line.contains("p:"),
+                line.contains("[lazarobox chat]") && line.contains("p:"),
                 "{width}: {line}"
             );
         }
@@ -1108,7 +1237,7 @@ mod tests {
                     let wants_saved = task.loadout.is_some() && kit != Kit::NoneChosen;
                     assert_eq!(saved_shown, wants_saved, "{width} {kit:?}: {line}");
                     assert_eq!(none_shown, !wants_saved, "{width} {kit:?}: {line}");
-                    assert!(line.contains("[chat]"), "{width}: {line}");
+                    assert!(line.contains("[lazarobox chat]"), "{width}: {line}");
                     assert!(line.chars().count() <= width.max(34), "{width}: {line}");
                 }
             }
