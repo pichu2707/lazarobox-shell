@@ -98,7 +98,7 @@ enum Line<'a> {
     /// What the task waits on, as the text of its line.
     Waiting(String),
     /// The agents of a task that its rows leave out, above or below.
-    Folded(char, Vec<Chip>),
+    Folded(char, Vec<&'a Tile>),
 }
 
 pub struct TaskBoard<'a> {
@@ -137,6 +137,13 @@ fn glyph(chip: Chip, frame: usize) -> char {
         Chip::Cancelled => '-',
         _ => '·',
     })
+}
+
+/// The lit half of a mark: its cell the other way round.
+fn blink(cell: Rect, buf: &mut Buffer) {
+    for at in cell.positions() {
+        buf[at].modifier.toggle(Modifier::REVERSED);
+    }
 }
 
 /// The rows the question of a waiting tile takes at most.
@@ -236,10 +243,13 @@ impl<'a> TaskBoard<'a> {
     fn tile(&self, area: Rect, tile: &Tile, tail: &[TailLine], buf: &mut Buffer, shown: Look) {
         let (base, shades) = shown;
         let picked = self.board.marks(tile.key) && !self.app.chat_has_keys();
-        let color = shades.of(tile.task).unwrap_or(self.theme.text_muted);
-        let kind = match tile.chip {
-            Chip::Waiting => BorderType::Thick,
-            _ => BorderType::Plain,
+        let color = match tile.lit {
+            true => self.chip_color(tile.chip),
+            false => shades.of(tile.task).unwrap_or(self.theme.text_muted),
+        };
+        let kind = match tile.lit || tile.chip == Chip::Waiting {
+            true => BorderType::Thick,
+            false => BorderType::Plain,
         };
         let block = Block::bordered()
             .border_type(kind)
@@ -385,11 +395,18 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    /// The row that counts what is out of view to one side, if anything is.
-    fn count(&self, area: Rect, buf: &mut Buffer, base: Style, out: Option<(String, Chip)>) {
+    /// The row that counts what is out of view to one side, if anything is. The
+    /// mark it starts with blinks for one of the agents there, `of`.
+    fn count(&self, area: Rect, buf: &mut Buffer, out: Option<(String, Chip)>, of: &[&Tile]) {
         if let Some((text, chip)) = out.filter(|_| !area.is_empty()) {
             let text = cut_graphemes(&text, usize::from(area.width));
-            buf.set_string(area.x, area.y, text, base.fg(self.chip_color(chip)));
+            let style = Style::default().bg(self.theme.bg_base);
+            buf.set_string(area.x, area.y, &text, style.fg(self.chip_color(chip)));
+            let pad = text.chars().take_while(|c| *c == ' ').count();
+            if of.iter().any(|t| t.lit) {
+                let x = area.x + u16::try_from(pad).unwrap_or(0);
+                blink(Rect::new(x, area.y, 1, 1).intersection(area), buf);
+            }
         }
     }
 
@@ -443,14 +460,16 @@ impl<'a> TaskBoard<'a> {
             ('↓', &lines[end..], area.height.saturating_sub(1)),
         ] {
             let more = out.iter().filter(|line| task(line)).count();
-            let chips = out.iter().flat_map(|l| match l {
-                Line::Agent(tile) => vec![tile.chip],
-                Line::Folded(_, chips) => chips.clone(),
+            let agents = out.iter().flat_map(|l| match l {
+                Line::Agent(tile) => vec![*tile],
+                Line::Folded(_, tiles) => tiles.clone(),
                 _ => Vec::new(),
             });
             if cut {
                 let row = Rect::new(area.x, area.y + y, area.width, 1);
-                self.count(row, buf, base, tiles::out_of_view(arrow, more, chips));
+                let agents: Vec<&Tile> = agents.collect();
+                let chips = agents.iter().map(|t| t.chip);
+                self.count(row, buf, tiles::out_of_view(arrow, more, chips), &agents);
             }
         }
         let rows = area.y + u16::try_from(above).unwrap_or(0)..;
@@ -460,6 +479,7 @@ impl<'a> TaskBoard<'a> {
                     let task = &tasks[*n];
                     let tree = self.board.worktree_mark(task);
                     let mine = tiles.iter().filter(|t| t.task == Some(task.id));
+                    let blinks = mine.clone().any(|t| t.lit);
                     let need = Chip::need(&mine.map(|t| t.chip).collect::<Vec<_>>());
                     let mark = need
                         .and_then(Chip::mark)
@@ -484,6 +504,9 @@ impl<'a> TaskBoard<'a> {
                         let warn = style.fg(self.chip_color(chip));
                         let warn = warn.add_modifier(Modifier::BOLD);
                         buf.set_stringn(x, y, mark.trim_end(), room, warn);
+                        if blinks {
+                            blink(Rect::new(x, y, 1, 1).intersection(area), buf);
+                        }
                     }
                 }
                 Line::Agent(tile) => {
@@ -504,12 +527,12 @@ impl<'a> TaskBoard<'a> {
                     let muted = base.fg(self.theme.text_muted);
                     buf.set_stringn(area.x, y, text, width, muted);
                 }
-                Line::Folded(mark, chips) => {
-                    let count = format!("  {mark}{}", chips.len());
-                    let who = tiles::out_of_view('·', 0, chips.iter().copied());
+                Line::Folded(mark, agents) => {
+                    let count = format!("  {mark}{}", agents.len());
+                    let who = tiles::out_of_view('·', 0, agents.iter().map(|t| t.chip));
                     let (who, chip) = who.unwrap_or((String::new(), Chip::Idle));
                     let row = Rect::new(area.x, y, area.width, 1);
-                    self.count(row, buf, base, Some((format!("{count} {who}"), chip)));
+                    self.count(row, buf, Some((format!("{count} {who}"), chip)), agents);
                 }
             }
         }
@@ -573,13 +596,12 @@ impl<'a> TaskBoard<'a> {
                 let help = crate::core::tasks::merge::finish_lines(branch, project, width);
                 lines.extend(help.into_iter().map(Line::Waiting));
             }
-            let folded = |tiles: &[&Tile]| tiles.iter().map(|t| t.chip).collect();
             if from > 0 {
-                lines.push(Line::Folded('↑', folded(&mine[..from])));
+                lines.push(Line::Folded('↑', mine[..from].to_vec()));
             }
             lines.extend(mine.iter().skip(from).take(cap).map(|t| Line::Agent(t)));
             if hidden > from {
-                lines.push(Line::Folded('+', folded(&mine[from + cap..])));
+                lines.push(Line::Folded('+', mine[from + cap..].to_vec()));
             }
             if n == marked {
                 end = lines.len() - 1;
@@ -766,9 +788,9 @@ impl<'a> TaskBoard<'a> {
         } else {
             self.grid(&view.cells, shown, buf, (base, &shades), source);
             for (area, arrow, out) in [(view.above, '↑', before), (view.below, '↓', after)] {
-                let chips = out.iter().map(|t| t.chip);
-                let out = tiles::out_of_view(arrow, out.len(), chips);
-                self.count(area.into(), buf, base, out);
+                let out: Vec<&Tile> = out.iter().collect();
+                let said = tiles::out_of_view(arrow, out.len(), out.iter().map(|t| t.chip));
+                self.count(area.into(), buf, said, &out);
             }
         }
         let totals = Totals::of(tiles);
@@ -1158,6 +1180,7 @@ mod tests {
     fn mk(n: u32, chip: Chip, status: &str) -> Tile {
         Tile {
             loadout: None,
+            lit: false,
             key: pane(n),
             chip,
             name: tiles::Name {
@@ -1330,6 +1353,32 @@ mod tests {
         assert_eq!(rows[8], "  +7 · 1 waiting · 1 failed", "{rows:#?}");
         let rows: Vec<String> = list(4);
         assert_eq!(rows[9], "↓ 1 waiting · 1 failed", "{rows:#?}");
+    }
+
+    #[test]
+    fn the_mark_of_a_count_blinks_for_an_agent_it_folds() {
+        let shown = |lit| {
+            let tiles: Vec<Tile> = (1..=12)
+                .map(|n| {
+                    let mut tile = mk(n, [Chip::Idle, Chip::Waiting][usize::from(n == 12)], "");
+                    tile.task = Some(TaskId(2));
+                    tile.lit = lit && n == 12;
+                    tile
+                })
+                .collect();
+            paint((140, 12), &tiles)
+        };
+        let (dark, lit) = (shown(false), shown(true));
+        assert_eq!(rows_of(&dark), rows_of(&lit), "the text stays");
+        let row = rows_of(&lit)
+            .iter()
+            .position(|r| r.starts_with("  +7"))
+            .unwrap();
+        let cells = (0..40).map(|x| (x, u16::try_from(row).unwrap()));
+        let cells: Vec<_> = cells.filter(|at| dark[*at] != lit[*at]).collect();
+        assert_eq!(cells.len(), 1);
+        assert_eq!(lit[cells[0]].symbol(), "+");
+        assert!(lit[cells[0]].modifier.contains(Modifier::REVERSED));
     }
 
     #[test]

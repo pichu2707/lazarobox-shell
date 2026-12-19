@@ -6,11 +6,17 @@ use crate::core::ai::{
     agents::{AgentKey, AgentState},
     chat::{Entry, engine::Role, notify::Ended},
 };
+use crate::core::tasks::launch::End;
 
 const NOBODY: &str = "tasks: no agent waits or has finished";
 const NOBODY_ELSE: &str = "tasks: no other agent waits or has finished";
 pub(in crate::app) const NO_BOARD: &str =
     "Ctrl+Space p goes to the next agent that needs you; open the board first (Ctrl+Space B)";
+
+/// Half a cycle of what blinks.
+const HALF: u128 = 500;
+/// How long an agent that finished or failed blinks.
+const MOMENT: Duration = Duration::from_secs(3);
 
 /// Who the user has looked at, in memory only.
 #[derive(Default)]
@@ -19,6 +25,9 @@ pub(in crate::app) struct Attention {
     ended: HashMap<PaneId, Instant>,
     /// When the keys were last in each chat.
     looked: HashMap<PaneId, Instant>,
+    /// When the first cycle began, and whether this half of one is lit.
+    cycle: Option<Instant>,
+    lit: bool,
 }
 
 impl App {
@@ -92,6 +101,59 @@ impl App {
             chat.is_some_and(|chat| chat.phase() == Phase::Idle)
         };
         (seen.ended).retain(|id, _| Some(*id) != here && idle(id));
+    }
+
+    /// The agents that blink where the board shows its list or its tiles: one
+    /// that waits, until it is answered, and one that just finished or failed.
+    fn blinking(&self) -> Vec<AgentKey> {
+        let parts = self.board_parts(self.board_area());
+        let hidden = [parts.column, parts.grid]
+            .iter()
+            .all(|r| r.width.min(r.height) == 0);
+        if self.tasks.is_none() || !self.config.blink || hidden {
+            return Vec::new();
+        }
+        let now = self.now();
+        let just = |at: Instant| now.saturating_duration_since(at) < MOMENT;
+        let ended = |key: &AgentKey| self.attention.ended.contains_key(&key.pane());
+        let chats = self.agent_states().into_iter().filter(|(key, state)| {
+            let recent = self.agent_clock.since(*key).is_some_and(just);
+            match state {
+                AgentState::Waiting => true,
+                AgentState::Failed => recent,
+                AgentState::Idle => recent && ended(key),
+                _ => false,
+            }
+        });
+        let terms = self.task_links.values().flatten();
+        let terms = terms.filter_map(|link| match link {
+            Link::Term(term) => matches!(term.end, Some((End::Failed, at)) if just(at))
+                .then_some(AgentKey::Chat(term.pane)),
+            Link::Chat(_) => None,
+        });
+        chats.map(|(key, _)| key).chain(terms).collect()
+    }
+
+    /// Whether the clock of what blinks runs: also to put out the last one.
+    pub(in crate::app) fn blinks(&self) -> bool {
+        self.attention.lit || !self.blinking().is_empty()
+    }
+
+    /// The agents that are lit now.
+    pub(super) fn lit(&self) -> Vec<AgentKey> {
+        match self.attention.lit {
+            true => self.blinking(),
+            false => Vec::new(),
+        }
+    }
+
+    /// Whether this step changes what is lit.
+    pub(in crate::app) fn step_blink(&mut self) -> bool {
+        let (now, any) = (self.now(), !self.blinking().is_empty());
+        let from = *self.attention.cycle.get_or_insert(now);
+        let half = now.saturating_duration_since(from).as_millis() / HALF;
+        let lit = any && half.is_multiple_of(2);
+        std::mem::replace(&mut self.attention.lit, lit) != lit
     }
 
     /// `p`, also after the prefix: the next agent that needs the user, beside

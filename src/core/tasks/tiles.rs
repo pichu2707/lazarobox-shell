@@ -429,6 +429,8 @@ pub struct Tile {
     /// The loadout chip of a task's agent: `ro · +1 mcp`, `no loadout`, or the
     /// terminal notice; `None` for an agent of no task.
     pub loadout: Option<String>,
+    /// It blinks, and this half of the cycle is the lit one.
+    pub lit: bool,
 }
 
 impl Tile {
@@ -518,6 +520,7 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
             summary: row.summary.clone(),
         }),
         loadout: None,
+        lit: false,
     }
 }
 
@@ -542,6 +545,7 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         term: Some(term.program),
         ask: None,
         loadout: Some(TILE_NOT_APPLIED.to_owned()),
+        lit: false,
     }
 }
 

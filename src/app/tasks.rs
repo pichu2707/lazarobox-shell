@@ -787,6 +787,10 @@ impl App {
             })
         });
         tiles.extend(terms);
+        let lit = self.lit();
+        for tile in &mut tiles {
+            tile.lit = lit.contains(&tile.key);
+        }
         // By task, then by launch, so that nothing an agent does moves a tile:
         // the tasks of this board, those of other projects, chats with no task.
         tiles.sort_by_cached_key(|tile| {

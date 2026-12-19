@@ -480,11 +480,215 @@ fn no_size_panics_with_every_state() {
     for cols in [1, 2, 12, 24, 28, 49, 101, 130, 200] {
         for rows in [1, 2, 3, 5, 12, 24] {
             a.update(AppEvent::Resize { cols, rows });
-            screen(&a, (cols, rows));
+            for _ in 0..2 {
+                wait(500);
+                a.update(AppEvent::AnimTick);
+                screen(&a, (cols, rows));
+            }
             tap_char(&mut a, 'p');
             screen(&a, (cols, rows));
             prefixed(&mut a, "p");
             prefixed(&mut a, "h");
         }
     }
+}
+
+// ---- the blinking ------------------------------------------------------------
+
+use crate::ui::theme::LazaroboxTheme;
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Modifier};
+
+fn painted(a: &App, (cols, rows): (u16, u16)) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+    let theme = LazaroboxTheme::default();
+    terminal.draw(|f| crate::ui::render(f, a, &theme)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+/// A tenth of a second, as the runtime gives it: only while it is asked for.
+/// Whether the screen is drawn again for it.
+fn tick(a: &mut App) -> bool {
+    wait(100);
+    let armed = a.animating();
+    if armed {
+        a.update(AppEvent::AnimTick);
+    }
+    a.take_dirty()
+}
+
+/// The cells that change in a cycle while nobody does anything.
+fn changes(a: &mut App, size: (u16, u16)) -> Vec<(u16, u16)> {
+    let first = painted(a, size);
+    let mut found = Vec::new();
+    for _ in 0..9 {
+        tick(a);
+        let now = painted(a, size);
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                if now[(x, y)] != first[(x, y)] && !found.contains(&(x, y)) {
+                    found.push((x, y));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The agent of `pane` waits and nobody works.
+fn one_waits(size: (u16, u16), at: usize) -> (App, Vec<PaneId>) {
+    let (mut a, panes) = team(size);
+    ask_drive(&mut a, panes[at]);
+    a.update(AppEvent::AnimTick);
+    wait(60_000);
+    a.take_dirty();
+    (a, panes)
+}
+
+#[test]
+fn only_the_border_and_the_mark_of_the_agent_that_waits_blink() {
+    for size in SIZES {
+        let (mut a, panes) = one_waits(size, 1);
+        let before = painted(&a, size);
+        let cells = changes(&mut a, size);
+        let symbols = |at: &(u16, u16)| before[*at].symbol().to_owned();
+        let border = "┏━┓┃┗┛";
+        let (edge, rest): (Vec<_>, Vec<_>) =
+            (cells.into_iter()).partition(|at| border.contains(&symbols(at)));
+        assert!(edge.len() > 50, "{size:?}: {}", edge.len());
+        // The time of a wait is text that changes by itself.
+        let time = |at: &&(u16, u16)| symbols(at).chars().all(|c| c.is_ascii_digit());
+        let rest: Vec<String> = rest.iter().filter(|at| !time(at)).map(symbols).collect();
+        assert_eq!(rest, ["!"], "{size:?}");
+        // It goes on until it is answered.
+        let asks = chat_mut(&mut a, panes[1]).approvals_mut();
+        let id = asks.pending().unwrap().id();
+        asks.withdraw(id);
+        for _ in 0..3 {
+            tick(&mut a);
+        }
+        assert!(!a.animating());
+    }
+}
+
+#[test]
+fn a_cycle_takes_a_second_and_draws_twice() {
+    let (mut a, _) = one_waits(BIG, 0);
+    assert!(a.animating());
+    let drawn: Vec<bool> = (0..40).map(|_| tick(&mut a)).collect();
+    let at: Vec<usize> = (0..40).filter(|n| drawn[*n]).collect();
+    assert_eq!(at.len(), 8, "{at:?}");
+    assert!(at.windows(2).all(|w| w[1] - w[0] == 5), "{at:?}");
+}
+
+#[test]
+fn an_agent_that_finished_or_failed_blinks_for_a_moment_and_stays_marked() {
+    for fail in [false, true] {
+        let (mut a, panes) = team(BIG);
+        let turn = work(&mut a, 2);
+        match fail {
+            true => fails(&mut a, panes[1], turn),
+            false => drop(ends(&mut a, panes[1], turn)),
+        }
+        let still = painted(&a, BIG);
+        a.take_dirty();
+        let drawn = (0..60).filter(|_| tick(&mut a)).count();
+        assert!((5..=7).contains(&drawn), "{drawn}");
+        assert!(!a.animating(), "no more ticks");
+        let end = painted(&a, BIG);
+        let at = (0..BIG.1).find(|y| end[(0, *y)].symbol() == "#" && end[(1, *y)].symbol() == "2");
+        let at = (3, at.expect("the row of #2"));
+        assert_eq!(end[at].symbol(), ["●", "✗"][usize::from(fail)]);
+        assert_eq!(end[at], still[at], "it ends as it was");
+    }
+}
+
+#[test]
+fn opening_an_agent_that_finished_ends_its_blinking() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    ends(&mut a, panes[1], turn);
+    assert!(a.animating());
+    open(&mut a, 2);
+    for _ in 0..2 {
+        tick(&mut a);
+    }
+    assert!(!a.animating());
+}
+
+#[test]
+fn nothing_blinks_with_nobody_waiting_out_of_sight_or_turned_off() {
+    let (a, _) = team(BIG);
+    assert!(!a.animating(), "nobody needs the user");
+    // The chat in the whole body, or alone on a narrow screen.
+    for size in SIZES {
+        let (mut a, _) = one_waits(size, 1);
+        open(&mut a, 1);
+        prefixed(&mut a, "z");
+        tick(&mut a);
+        assert!(!a.animating(), "{size:?}");
+    }
+    let (mut a, _) = one_waits(BIG, 1);
+    tap(&mut a, KeyCode::Esc);
+    tap(&mut a, KeyCode::Esc);
+    tick(&mut a);
+    assert!(!a.animating(), "the board is closed");
+    let (mut a, _) = one_waits(BIG, 1);
+    a.config.blink = false;
+    tick(&mut a);
+    a.take_dirty();
+    assert!(!a.animating());
+    assert!((0..20).all(|_| !tick(&mut a)));
+    let text = joined(&a, BIG.0, BIG.1);
+    assert!(text.contains("┏ #2") && text.contains("#2 ! "), "{text}");
+}
+
+#[test]
+fn the_arrow_that_counts_an_agent_out_of_view_blinks() {
+    let size = (80, 24);
+    let (mut a, _) = one_waits(size, 5);
+    select(&mut a, 1);
+    a.take_dirty();
+    let before = painted(&a, size);
+    let cells = changes(&mut a, size);
+    let cells = cells.iter().map(|at| before[*at].symbol());
+    let cells: Vec<_> = cells.filter(|s| s.parse::<u8>().is_err()).collect();
+    assert_eq!(cells, ["!", "↓"]);
+}
+
+#[test]
+fn the_mark_of_the_selected_task_blinks_too() {
+    let (mut a, _) = one_waits(BIG, 0);
+    let mark = |a: &App| painted(a, BIG)[(3, 2)].clone();
+    let lit: Vec<bool> = (0..10)
+        .map(|_| {
+            tick(&mut a);
+            let cell = mark(&a);
+            assert_eq!(cell.symbol(), "!");
+            !cell.modifier.contains(Modifier::REVERSED)
+        })
+        .collect();
+    assert_eq!(lit.iter().filter(|l| **l).count(), 5, "{lit:?}");
+}
+
+#[test]
+fn a_terminal_agent_that_fails_blinks_for_a_moment() {
+    use crate::{
+        app::Link,
+        core::tasks::launch::{End, Term},
+    };
+    let (mut a, panes) = team(BIG);
+    let term = Term {
+        pane: panes[0],
+        program: "claude",
+        since: a.now(),
+        status: None,
+        stopped: false,
+        end: Some((End::Failed, a.now())),
+        tail: Vec::new(),
+    };
+    let links = a.task_links.values_mut().next().unwrap();
+    links.push(Link::Term(term));
+    assert!(a.animating());
+    wait(3000);
+    assert!(!a.animating());
 }
