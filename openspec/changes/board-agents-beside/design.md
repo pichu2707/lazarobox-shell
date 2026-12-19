@@ -112,7 +112,7 @@ Rejected: moving the pane out of its tab into a panel (tabs, saved layouts and c
 | Task with one chat | That chat |
 | Task with several | The one beside if it is of this task; else the one that has waited longest; else the last launched. `tasks: #2 has 2 agents; Tab picks another` |
 | Task with only a terminal agent, running or ended with its pane open | Its tab, as today, with `tasks: claude is a terminal agent: it opens in its own tab` |
-| Task with none | The launch sheet (nothing starts without its `y`). On a `done` task, the notice that `a` launches one |
+| Task with none | What `a` opens: the picker in PR 1, the launch sheet from PR 3 (nothing starts without its `y`). The `Enter` that opens the picker does not choose in it, held or doubled. On a `done` task, the notice that `a` launches one |
 | Tile of a chat | That chat |
 | Tile of a worker | The chat it works for; its questions are answered there |
 | Tile of a terminal agent | Its tab |
@@ -148,6 +148,7 @@ The chat beside leaves the grid but keeps its row in the column (marked `▸`) a
 - `p` is "pending". It is free in navigation mode and after the prefix, so one letter works in both. Rejected: `w` (the window group after the prefix), `N` (one slip from `n new` and from the note key), `Tab` (taken on the board, and it completes in the chat).
 - `y` in the column answers nothing and says `tasks: Enter opens the agent; y answers there`; `i` says the same for typing. A `y` that acts on the selected row would act on what the user may not have read, and `n` is `new` there.
 - **`Tab` stays, but nothing needs it.** It is still the only way to pick one of several agents of a task and to type to a terminal agent without leaving the board. Its cost today is that reopening the board restores the tiles, so a habitual `Tab` goes back to the column: the board now always opens on the column. Its hint moves after `n new`. Removing the tile mode is for later, with use (section 7).
+- Until PR 3, `Enter` chooses in the picker, so one that has just opened it is refused for the delay of a question (0.8 s, longer than the wait of a system before a held key repeats).
 - `Ctrl+Space p` with no board open says `Ctrl+Space p goes to the next agent that waits; open the board first (Ctrl+Space B)`.
 
 Footers, each checked to fit:
@@ -162,7 +163,7 @@ Footers, each checked to fit:
 | Panel, board of 52 | `1 more · Ctrl+Space p next · Ctrl+Space h board` (47) | — |
 | Sheet | `y launches and sends · Up/Down agent · p loadout · t text · Esc cancels` (71) | `y launches and sends the text · ... · PgDn more · Esc cancels` (92) |
 
-The sheet says `y launches` alone whenever the text will not be sent. `: p` goes when nobody waits. `a question waits` stays in the panel footer and goes before the keys. The lead `the chat asks: o` goes away: the board chat is in the waiting count, and `p` reaches it.
+The sheet says `y launches` alone whenever the text will not be sent. `: p` goes when nobody waits. `a question waits` stays in the panel footer and goes before the keys. With the keys on the board and the chat in sight asking, the footer begins with `#1 asks: open it` (`the chat asks: o` for the board chat) in the place of the number of tasks: the panel draws `y` and `n`, and they answer nothing from there. PR 2 reviews it once `p` exists.
 
 ### D6. The launch sheet: one question instead of up to four
 
@@ -263,11 +264,27 @@ board open, after any update:
   anything else moved it     -> bring(beside)
 ```
 
-4. **The key that moved the keys is not typed.** `hold_exit` also after `Ctrl+Space p` and `Enter`. The question of the chat that arrives restarts its delay, whatever its kind, so a `y` on its way to the last agent does not answer the next.
+4. **The key that moved the keys is not typed.** `hold_exit` also after `Ctrl+Space p` and `Enter`. The question of the chat that arrives restarts its delay, whatever its kind, so a `y` on its way to the last agent does not answer the next. Those that are not approvals (a memory server, a failed worker, the provider notice, a held close, a gate, a delegation) share one check with the time the chat was opened.
 
 Nothing on the board acts on "the one beside" by implication: `Enter`, `g`, `a` and `x` name the selected row, `p` the one that waits. A launch that lands can change the panel under the user's eyes, never the target of a key.
 
 An approval keeps its own gates: `prompt_fits` on the panel's size, the delay, only a Press. A question that does not fit says to enlarge it: `Ctrl+Space w z`.
+
+### D12. Who has finished
+
+Owner, 2026-12-19, after a demo with six agents: three different states read `idle`. Built in PR 2.
+
+| State | When | Shown |
+|---|---|---|
+| Not started | No message sent yet, and its text waits in the composer | `not started` on the tile and the row |
+| Finished, your turn | Its last turn ended and the user has not opened it since | A mark on the tile and the row, and a count in the header |
+| Idle | Finished and seen, or a chat with nothing to do | As today |
+
+- The text is not read to guess whether the answer is a question: "finished, your turn" covers both.
+- **Seen** is set by the user's key that opens the agent, beside or in its tab. A turn that ends in the chat that has the keys is seen at once; in a chat that is beside with the keys on the board it is not. It lives in memory only.
+- When it happens with the board open, a notice names the task, beside the desktop alert there is today. It moves nothing (D11).
+- `p` goes to the agents that wait first, then to the finished ones not seen, longest first; `no agent waits for you` only with neither.
+- The waiting mark and count win over the finished ones when there is no room.
 
 ## 4. Key presses
 
@@ -289,7 +306,7 @@ Stacked on `feat/board-chat`. Production lines, estimated; tests and docs are no
 | PR | Content | Lines |
 |---|---|---|
 | 1 | The agent beside: D1 to D4, D8, D11, `g`, the column on opening | 330 (280-390) |
-| 2 | Who waits: `p`, `Ctrl+Space p`, the mark, footers (D9) | 110 |
+| 2 | Who waits and who has finished: `p`, `Ctrl+Space p`, the marks, the notice, footers (D9, D12) | 200 |
 | 3 | The sheet: one question, the text shown, still unsent (D6) | 320 (270-380) |
 | 4 | `y` sends it (D7) | 150 |
 | 5 | Other projects: names and rows (D10) | 150 |

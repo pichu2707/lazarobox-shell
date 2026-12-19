@@ -1,6 +1,6 @@
 # Tasks: Work with every agent from the board
 
-Strict TDD: each item starts with a failing test (RED), then the smallest code (GREEN). Sizes are estimates of production lines; tests, snapshots and docs are not counted. Limit: about 400 per pull request. `D1` to `D11` are the decisions of design.md.
+Strict TDD: each item starts with a failing test (RED), then the smallest code (GREEN). Sizes are estimates of production lines; tests, snapshots and docs are not counted. Limit: about 400 per pull request. `D1` to `D12` are the decisions of design.md.
 
 Every pull request ends with the checks at the bottom of this file.
 
@@ -18,7 +18,7 @@ One pane beside (D1)
 
 Keys (D3, D5)
 
-- [x] 1.6 RED/GREEN: `Enter`, one test per row of the D3 table. No row is silent. A task with no agent shows a notice that names `a` until PR 3.
+- [x] 1.6 RED/GREEN: `Enter`, one test per row of the D3 table. No row is silent. A task with no agent opens the picker of `a` (owner, after the demo of 2026-12-19), except a `done` one, which shows a notice; the `Enter` that opens it, held or doubled, chooses nothing in it.
 - [x] 1.7 RED/GREEN: `g` on the column and on a tile does what `Enter` did: tab active, pane focused, board closed. `Ctrl+Space b N` to the tab of the chat beside closes the board there.
 - [x] 1.8 RED/GREEN: `y` and `i` in the column answer and type nothing and name `Enter`. The notices that said "Enter jumps" name the right key.
 - [x] 1.9 RED/GREEN: the board opens on the column with the last task selected, also when it was closed from the tiles.
@@ -44,7 +44,7 @@ Landing (D8)
 - [x] 1.20 README.md and README.es.md (the paragraphs on the board, its keys, the chat beside and the shell of a task) and CHANGELOG.
 - [x] 1.21 Live check, stub engine, 165x25 and 80x24: launch #1 and #4, open each with `Enter`, approve a command of #1, deny one of #4, type to #1. Nothing leaves the board and `Tab` is not used.
 
-## PR 2: Who waits — about 110 lines
+## PR 2: Who waits and who has finished — about 200 lines
 
 Depends on PR 1.
 
@@ -53,16 +53,25 @@ Depends on PR 1.
 - [ ] 2.3 RED/GREEN: `Ctrl+Space p` in the panel. Only the one beside waits: `no other agent waits`. With no board: notice, no `WritePty`. A plain `p` in the chat is text, or the target of its question.
 - [ ] 2.4 RED/GREEN: a held `p` after the prefix types nothing in the chat that arrives, and an early `y` does not answer its question.
 - [ ] 2.5 RED/GREEN: `!` on the task row at 24, 52 and 98 columns. The order of the column is the same with and without a waiting agent.
-- [ ] 2.6 RED/GREEN: the footers of D5, as pure functions, at 49, 52, 80, 98 and 165 columns, with 0, 1 and 12 waiting. `the chat asks: o` goes.
-- [ ] 2.7 READMEs (keys of the board, prefix table) and CHANGELOG.
-- [ ] 2.8 Live check: two agents that wait; one key from one to the other, wide and narrow.
+- [ ] 2.6 RED/GREEN: the footers of D5, as pure functions, at 49, 52, 80, 98 and 165 columns, with 0, 1 and 12 waiting. The lead of PR 1 (`#1 asks: open it`) stays or goes with the fit of `: p`.
+
+Who has finished (owner, 2026-12-19; D12)
+
+- [ ] 2.7 Write the requirement and its scenarios in `specs/task-board/spec.md` of this change, from D12, before the code.
+- [ ] 2.8 RED/GREEN: the state, as a pure function: not started (its text not sent), finished its turn and not seen, idle and seen. A turn that ends while its chat is beside with the keys is seen at once. An answer that ends in a question is finished like any other.
+- [ ] 2.9 RED/GREEN: opening the agent, beside or in its tab, marks it seen; the next turn that ends marks it finished again. A launch that lands, a resize and a board opened again do not mark it seen.
+- [ ] 2.10 RED/GREEN: the mark of a finished agent not seen on its tile and its row, and its count in the header, at 24, 52, 98 and 165 columns; `waiting` is never cut for it.
+- [ ] 2.11 RED/GREEN: the notice on the board when a turn ends, with the number of the task (`tasks: #1's agent finished; your turn`), beside the desktop alert and with no second one. It moves neither the keys nor the chat beside, and does not cover the notice of an agent that waits.
+- [ ] 2.12 RED/GREEN: `p` and `Ctrl+Space p` go to the agents that wait first, then to the finished ones not seen, longest first. Notice only when there is neither.
+- [ ] 2.13 READMEs (keys of the board, prefix table, the states) and CHANGELOG.
+- [ ] 2.14 Live check, wide and narrow: two agents that wait, one that finished and one not started; one key from one to the next.
 
 ## PR 3: One launch question — about 320 lines
 
 Depends on PR 1. The text is shown and still waits in the input line.
 
 - [ ] 3.1 RED/GREEN: `core/tasks/sheet.rs`, rows from facts: agent, warnings (blocked, then shared folder), loadout, folder, engine, text. One test per variant, texts included (D6).
-- [ ] 3.2 RED/GREEN: `a` opens the sheet, and so does `Enter` on a task with no agent, except a `done` one. It asks for the sizes and for the text under its own number. A late answer of another sheet is dropped.
+- [ ] 3.2 RED/GREEN: `a` opens the sheet in the place of the picker, and so does `Enter` on a task with no agent, which opens that picker since PR 1. It asks for the sizes and for the text under its own number. A late answer of another sheet is dropped.
 - [ ] 3.3 RED/GREEN: `y` goes to the worktree or to the launch with nothing asked in between: free, blocked, shared folder, existing worktree, worktree on the blocker's branch with `f`.
 - [ ] 3.4 RED/GREEN: `y` is refused with a notice while the text is prepared, and when the last frame did not draw the rows above the text whole. `Enter`, `Y`, `n`, a held `y` and a paste launch nothing.
 - [ ] 3.5 RED/GREEN: `Up`/`Down`, `p` and `s` change the rows as the picker does today. A terminal agent shows its whole not-masked notice and no text.
