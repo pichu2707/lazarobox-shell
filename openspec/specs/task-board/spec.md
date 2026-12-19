@@ -218,9 +218,9 @@ With the board open, a key or a paste MUST reach a chat only when that chat is t
 - THEN #4 is selected
 
 ### Requirement: Layout of the board and its chat
-When the tab body is at least 102 columns wide and 22 rows high, the left column MUST hold the task column and, under it, the panel: a header row that a line fills, and the chat beside. The column MUST take 3/8 of the width, with at least 49 columns for the chat and one empty column after it, and the tiles MUST take the rest at the full height, between the header and the footer of the board, which keep the whole width. The task column MUST take the rows its tasks and agents need, at most half of the column and never fewer than 5, leaving at least 14 to the panel, and MUST scroll to keep the selection in view when it has more; the help line of the selected task MUST NOT change that height. With fewer than 22 rows the panel MUST be at the right of the board, with at least 49 columns for it and 52 for the board.
+When the tab body is at least 102 columns wide and 22 rows high, the left column MUST hold the task column and, under it, the panel: a header row that a line fills, and the chat beside. The column MUST take 3/8 of the width, with at least 49 columns for the chat and one empty column after it, and the tiles MUST take the rest at the full height, between the header and the footer of the board, which keep the whole width. The task column MUST take the rows its tasks and agents need, at most half of the column and never fewer than 5, leaving at least 14 to the panel, and MUST scroll to keep the selection in view when it has more, with a row at each end that counts the tasks out of view and their agents that wait or failed; the help line of the selected task MUST NOT change that height. With fewer than 22 rows the panel MUST be at the right of the board, with at least 49 columns for it and 52 for the board.
 
-Below 102 columns only the side with the keys MUST be drawn. Zoom (`Ctrl+Space w z`) in the panel MUST draw only the panel, without changing the zoom of the chat's tab, until it is pressed again or the board gets the keys. Whenever the panel is drawn alone, the last row of the body MUST stay the board's footer, with the number of other agents that wait and the key back to the board. A resize MUST change between the layouts without moving the keys, and MUST NOT panic at any size down to 1x1.
+Below 102 columns only the side with the keys MUST be drawn. `z` on the board MUST give the keys to the chat that is open and draw only the panel, and say so when none is open; `Ctrl+Space z` (and `Ctrl+Space w z`) in the panel MUST go between that and the panel with the list, without changing the zoom of the chat's tab. The size MUST stay from one agent to another, and while the board has the keys the list and the tiles MUST be drawn. Where there is room for one side only the key MUST say that it changes nothing. Whenever the panel is drawn alone, the last row of the body MUST stay the board's footer, with the number of other agents that wait and the key back to the board, and with at least 17 rows the row over it MUST name the other agents that wait and then those that failed (`! #2 · ! #5 · ✗ #6`, `+3` for those with no room), or say that no other agent needs the user, so that the chat does not change its size. Changing the size of the chat MUST NOT restart the delay of its question; giving the keys to another chat MUST. A resize MUST change between the layouts without moving the keys, and MUST NOT panic at any size down to 1x1.
 
 Opening, changing, zooming or closing the chat beside MUST NOT change the size of any other pane, apart from the row a tab bar takes when it appears or goes.
 
@@ -233,6 +233,16 @@ Opening, changing, zooming or closing the chat beside MUST NOT change the size o
 - GIVEN six tasks with an agent each, one of them beside, in a terminal of 194x35
 - WHEN rendered
 - THEN the list shows its 12 rows, the chat is under it, and the six tiles are at its right at the full height, each with the number of its task
+
+#### Scenario: The size stays [auto]
+- GIVEN the chat of #1 beside, in a terminal of 194x35
+- WHEN `Ctrl+Space z`, `Ctrl+Space h`, and `Enter` on #2
+- THEN the chat of #2 takes the whole body, and a row names who else waits
+
+#### Scenario: The size does not restart a question [auto]
+- GIVEN a chat with a question whose delay is running
+- WHEN its size changes several times
+- THEN the question takes an answer when the first delay ends
 
 #### Scenario: A low terminal [auto]
 - GIVEN a body of 102 columns
@@ -250,7 +260,7 @@ Opening, changing, zooming or closing the chat beside MUST NOT change the size o
 - THEN the last body row starts with `1 waiting · Ctrl+Space h board`
 
 ### Requirement: The context of the task in the chat beside
-While the chat of a task is drawn under or beside the list, the block lazarobox added before its text MUST take one line that says what it is, how long it is and the way to all of it (`context of task #2 · 9 lines · Ctrl+Space w z: all`), followed by the rest of the message. Zoomed, alone on the screen or in its own tab the chat MUST show the block whole. Only a block exactly as lazarobox writes it (its first two lines and its closing line) may be folded; any other message MUST show as typed. COPY in the chat MUST show the block whole and copy its text. While the block waits in the input line the chat and the tile MUST say that it is there and not sent, and MUST stop saying it once it is sent or cleared. Only the view changes: the stored message, what the engine receives and a text not sent yet in the composer MUST stay whole.
+While the chat of a task is drawn under or beside the list, the block lazarobox added before its text MUST take one line that says what it is, how long it is and the way to all of it (`context of task #2 · 9 lines · Ctrl+Space z: all`), followed by the rest of the message. Zoomed, alone on the screen or in its own tab the chat MUST show the block whole. Only a block exactly as lazarobox writes it (its first two lines and its closing line) may be folded; any other message MUST show as typed. COPY in the chat MUST show the block whole and copy its text. While the block waits in the input line the chat and the tile MUST say that it is there and not sent, and MUST stop saying it once it is sent or cleared. Only the view changes: the stored message, what the engine receives and a text not sent yet in the composer MUST stay whole.
 
 #### Scenario: Folded and whole [auto]
 - GIVEN the chat of #1 beside, with its task text sent
@@ -380,7 +390,7 @@ The left column MUST list the tasks, each with its id, title and state, and unde
 #### Scenario: Column and tile stay in step [auto]
 - GIVEN a column agent row selected
 - WHEN the board is rendered
-- THEN the tile of that agent is the highlighted one, on the page that holds it
+- THEN the tile of that agent is the highlighted one, and it is in view
 
 #### Scenario: Waiting line [D2 · auto, insta]
 - GIVEN task 9 in `todo` waiting on 5 (`doing`) and 7 (`review`)
@@ -460,28 +470,28 @@ The grid MUST hold one tile per chat agent of any tab, linked to a task or not, 
 - WHEN the board is rendered
 - THEN #1 shows its agent row with `▸`, not `no live agent`, and the header counts it
 
-### Requirement: Paging and small terminals (S1)
-The number of tiles per page MUST derive from the grid area size, with a minimum tile size below which fewer columns or rows are used; when not even one tile fits, the grid MUST show one line saying the terminal is too small and the footer MUST stay. When there are more tiles than fit, tiles MUST page in groups: `PageDown`/`PageUp` (and `]`/`[`) change the page, stop at both ends (no wrap), and moving the selection past the last tile of a page MUST move to the next page. The page indicator (`page 2/3`) MUST show in the footer whenever there is more than one page. A resize MUST keep the selected tile on screen by changing the page. The board MUST be readable at 80 columns. Rendering MUST NOT panic at any size down to 1x1, with any number of tasks and tiles, including none.
+### Requirement: Scroll and small terminals (S1)
+The grid MUST show up to 10 tiles at once, each of 34x8 or more, or as many of that size as fit; when not even one does, a tile of 28x6 MUST be enough; when that does not fit either, the grid MUST show one line saying the terminal is too small and the footer MUST stay. All tiles MUST have the same size wherever the grid is. With more tiles the grid MUST move by whole rows, and a row at each end MUST count those out of view with how many wait and how many failed (`↓ 4 more · 1 waiting · 1 failed`), when the grid has 8 rows or more; an end with nothing out of view says nothing. The picked tile, the one of the chat that opens and the one of the selected task MUST be in view whole, with the least movement, also after a resize or when an agent goes. `PageDown`/`PageUp` (and `]`/`[`) MUST move the grid by the rows in view and the mouse wheel over the tiles by one, whoever has the keys, without changing the selection; nothing but a change of selection, of the open chat or of the size, or an agent that goes, takes it back. At both ends they MUST stop and say so. The board MUST be readable at 80 columns. Rendering MUST NOT panic at any size down to 1x1, with any number of tasks and tiles, including none.
 
-#### Scenario: Page split [auto]
-- GIVEN 7 tiles and a grid that fits 4
+#### Scenario: Agents out of view [auto, snapshot]
+- GIVEN 14 agents, #11 waiting, in a terminal of 194x35 with a chat open
 - WHEN the board is rendered
-- THEN page 1 shows 4 tiles, page 2 shows 3 and the footer reads `page 1/2`
+- THEN 9 tiles are in view and the row under them reads `↓ 5 more · 1 waiting`
 
-#### Scenario: Page keys clamp [auto]
-- GIVEN page 2 of 2
+#### Scenario: Page keys stop [auto]
+- GIVEN the last row of tiles in view
 - WHEN `PageDown` is pressed
-- THEN the page stays 2 and a notice says it is the last page
+- THEN nothing moves and a notice says there are no more agents below
 
-#### Scenario: Selection crosses pages [auto]
-- GIVEN the last tile of page 1 selected
-- WHEN `Down` moves the selection to the next tile
-- THEN page 2 shows and the selected tile is on it
+#### Scenario: The selection goes on to the next row [auto]
+- GIVEN the last tile in view selected
+- WHEN `Down` moves the selection to the next one
+- THEN the grid moves one row and the selected tile is in view
 
 #### Scenario: Resize keeps the selection visible [auto]
-- GIVEN tile 6 selected on page 2 of a large terminal
+- GIVEN tile 14 selected in a large terminal
 - WHEN the terminal shrinks so only 2 tiles fit
-- THEN the page changes so tile 6 is shown
+- THEN tile 14 is in view
 
 #### Scenario: 80 columns [auto, TestBackend + insta]
 - GIVEN tasks and tiles with long titles in an 80x24 terminal
@@ -498,6 +508,24 @@ The number of tiles per page MUST derive from the grid area size, with a minimum
 - WHEN rendered with tiles
 - THEN one `terminal too small` line shows in the grid area and the footer still shows
 
+### Requirement: Going to a task by its number
+A digit on the board, with no question or field open, MUST start a number and the next ones MUST add to it, with `go to #12` in the footer. Each digit MUST select the task with exactly that number, with its row and its tile in view, and pick that tile when the tiles have the focus. The number MUST be over 1 second after its last digit, or with any other key, which does its own work. With no task of that number and none that starts with it the board MUST say `tasks: no task #77`; with one that starts with it, only when the number is over, and `Enter` MUST then open nothing. The digits of a number MUST NOT reach an agent or a question that opens by itself meanwhile, and no cleanup is offered until the number is over.
+
+#### Scenario: Two digits [auto]
+- GIVEN tasks 1 to 14
+- WHEN `1` and `2` are pressed
+- THEN #1 is selected and then #12, whose tile is in view
+
+#### Scenario: One digit and Enter [auto]
+- GIVEN tasks 1 to 14
+- WHEN `4` and `Enter` are pressed
+- THEN the chat of #4 opens at once, with nothing typed in it
+
+#### Scenario: No such task [auto]
+- GIVEN no task 77
+- WHEN `7` and `7` are pressed
+- THEN a notice says so and #7 stays selected
+
 ### Requirement: The handoff key is named and a repeat asks first
 The footer of the tiles MUST name `h hand off` after `g its tab`, cut like the other hints at narrow widths. `h` on a chat tile that was already given the same results (same tile, same text) MUST send nothing the first time and say `tasks: those results were already sent to this agent; h again sends them again`; the next `h` sends them again. Different results are not a repeat. The memory of what was sent lives only in the running app and is never stored.
 
@@ -507,7 +535,7 @@ The footer of the tiles MUST name `h hand off` after `g its tab`, cut like the o
 - THEN nothing is sent and the notice says they were already sent; a third `h` sends them again
 
 ### Requirement: Footer totals (S1, S3)
-The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), the page indicator when there is more than one page, and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `n new`, and with the tiles focused before `Enter open`: at 80 columns the waiting count, `Enter open`, `a agent`, `o chat`, `n new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
+The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `n new`, and with the tiles focused before `Enter open`: at 80 columns the waiting count, `Enter open`, `a agent`, `o chat`, `n new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
 
 #### Scenario: Totals [auto]
 - GIVEN three tasks, five agents of which two are live
@@ -586,12 +614,12 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 
 ### Requirement: Supervise screen look (S3c)
 
-The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting` (the waiting count in the warning colour, bold, and the last thing dropped when narrow) and, with more than one page of tiles, list the pages (`1–6 · 7–12`) with the current one highlighted and a `●` in the warning colour on each page that holds a waiting tile. When the pages do not fit it SHALL show `page i/n · [ ]`, then `page i/n`, then a bare `●` while a waiting tile is on another page. The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running) after the name of the agent (see The header of the panel), then its loadout, and `engine · model` on the right. What does not fit SHALL go in this order: the model, the engine, the loadout (cut with `…`), the title, the project; the number and the state SHALL stay whole at the smallest tile; the border SHALL show the group of the agent, not its state, which the chip already shows (a waiting tile stays heavy). Ended agents count while their tiles stay on the board. Two agents are in one group when they work on the same task or on tasks joined by pending dependencies, directly or through other tasks; a done task joins nothing, and tasks that are missing or in another repository join nothing. The tiles of a group SHALL share one colour, and the `#id` of its tasks in the column SHALL have it. A tile in no group (a lone agent, a chat with no task, an agent of another repository) SHALL keep the dim border. The group colours SHALL be a small fixed set, clearly apart (CIE Lab distance of 45 or more) from the warning, primary, error, success and muted colours and from each other, with a contrast of 4.5 or more on the background, and a configured theme SHALL drop those that fail this. A group SHALL keep its colour while the board is redrawn, its agents change state or its tiles change order: the colour comes from the lowest task id of the group, moved on to the next free one only when another group shown has it, so it may change when a group appears, goes or splits; with more groups than colours they repeat, and the task number stays the reference. The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The first rows of a waiting tile SHALL be what it asks, a command before the place it runs in (`git log · run in pane 6`) and alone when its shell is in a tab that is not shown, in bold in the warning colour, before the last thing the agent said: at most 4 rows and half of the tile, cut with `…`, never more of the ask than the agents panel shows. The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile whose ask cannot be answered from it, `waiting 1m05s · answer in the chat`. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
+The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting` (the waiting count in the warning colour, bold, and the last thing dropped when narrow). The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running) after the name of the agent (see The header of the panel), then its loadout, and `engine · model` on the right. What does not fit SHALL go in this order: the model, the engine, the loadout (cut with `…`), the title, the project; the number and the state SHALL stay whole at the smallest tile; the border SHALL show the group of the agent, not its state, which the chip already shows (a waiting tile stays heavy). Ended agents count while their tiles stay on the board. Two agents are in one group when they work on the same task or on tasks joined by pending dependencies, directly or through other tasks; a done task joins nothing, and tasks that are missing or in another repository join nothing. The tiles of a group SHALL share one colour, and the `#id` of its tasks in the column SHALL have it. A tile in no group (a lone agent, a chat with no task, an agent of another repository) SHALL keep the dim border. The group colours SHALL be a small fixed set, clearly apart (CIE Lab distance of 45 or more) from the warning, primary, error, success and muted colours and from each other, with a contrast of 4.5 or more on the background, and a configured theme SHALL drop those that fail this. A group SHALL keep its colour while the board is redrawn, its agents change state or its tiles change order: the colour comes from the lowest task id of the group, moved on to the next free one only when another group shown has it, so it may change when a group appears, goes or splits; with more groups than colours they repeat, and the task number stays the reference. The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The first rows of a waiting tile SHALL be what it asks, a command before the place it runs in (`git log · run in pane 6`) and alone when its shell is in a tab that is not shown, in bold in the warning colour, before the last thing the agent said: at most 4 rows and half of the tile, cut with `…`, never more of the ask than the agents panel shows. The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile whose ask cannot be answered from it, `waiting 1m05s · answer in the chat`. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
 
-#### Scenario: Header and page dot [auto]
+#### Scenario: Who needs the user out of view [auto]
 
-- GIVEN four tiles at 80x24 (three a page) and the waiting one on page 2
-- THEN the header lists `1–3 · 4●`, the first tab bold in the accent and the dot in the warning colour
+- GIVEN four tiles at 80x24, with the waiting one and the failed one below those in view
+- THEN the last row of the grid reads `↓ 2 more · 1 waiting · 1 failed` in the warning colour
 
 #### Scenario: A group shares one colour [auto]
 
