@@ -16,6 +16,8 @@ baseline.
 
 - **Work with each agent from the task board (#1085).** `Enter` on a task or a tile opens the real chat of its agent beside the board, with the keys: read it, answer with `y` or `n`, write to it. `Ctrl+Space` `h` goes back to the list and `Enter` on another task changes the chat. A row over the chat names the task, its project and its state. `g` goes to the agent's own tab, as `Enter` did before. A terminal agent still opens in its tab. On a task with no agent `Enter` opens the same picker as `a`, except on a `done` one; the `Enter` that opens it never chooses in it. While the chat in sight asks and the board has the keys, the footer says whose question it is.
 
+- **The task board says who needs you (#1085).** An agent that finished its turn and one whose task text was never sent no longer read `idle`: they are `● finished` and `○ not started` on the tile, the row and every count. A notice names the agent when its turn ends (`tasks: #2's agent finished; your turn`) and moves nothing. `p` on the board, or `Ctrl+Space` `p` in a chat beside it, goes to the next agent that needs you: the ones that wait, longest first, then the ones that finished. The border of the tile and the mark of the row blink while an agent waits, and for a moment when one finishes or fails; `[notices] blink = false` turns that off.
+
 ### Changed
 
 - **The chat of the task board goes under the list and the tiles keep the full height (#1085).** With a chat open the tiles no longer shrink to a strip: they take the rest of the screen, all of one size, and the tile of the open chat stays in its place with a `▸`. With fewer than 24 rows the chat is at the right, and below 102 columns they show one at a time. `Ctrl+Space` `k` goes back to the list, as `h` does.

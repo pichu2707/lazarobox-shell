@@ -112,7 +112,7 @@ Its first rows are what it asks, at most 4 and half of the tile, then the tail. 
 
 ## S9. Room for the blinking
 
-It belongs to the change on who waits and who has finished. What it needs is here: the weight and colour of a tile's border come from one function of the tile, the mark in the list is its own cell, and the rows of S6 that count agents out of view are lines of their own. None of them takes a clock now.
+It belongs to the change on who waits and who has finished. What it needs is here: the weight and colour of a tile's border come from one function of the tile, the mark in the list is its own cell, and the rows of S6 that count agents out of view are lines of their own. None of them takes a clock now. Built with PR 2 of board-agents-beside: see its D13.
 
 ## S10. Answering in the card (PR C)
 

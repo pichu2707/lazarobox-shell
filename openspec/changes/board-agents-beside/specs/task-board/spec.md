@@ -86,23 +86,52 @@ With the board open, a key or a paste MUST reach a chat only when that chat is t
 - WHEN the save that marks #1 `doing` is answered
 - THEN #4 is selected
 
-### Requirement: Who waits, from the list
-A task with an agent that waits for an answer MUST show `!` in the warning colour after its number, whatever the width. The order of the column MUST NOT depend on who waits. `p` in navigation mode MUST open beside, with the keys, the chat that has waited longest for an answer; with one that waits already beside, the next one, going round. It MUST take the chats of every tab, of any repository and of none, and the board chat; a worker's question counts for its chat. `Ctrl+Space` `p` MUST do the same while the panel has the keys. When nobody waits, or nobody else does, a notice MUST say so and nothing moves.
+### Requirement: Who needs the user
+The board MUST tell apart four states of a chat that is not running. `waiting` (`!`): it asks for an approval. `finished` (`●`): its last turn ended and the user has not opened it since. `not started` (`○`): it is linked to a task, its text waits in the composer and no message was sent. `idle`: anything else. An answer that ends in a question in plain text MUST count as finished: the text is not read to guess. A turn that the user cancelled, or that goes on with a queued message or a worker, MUST NOT count as ended. A chat MUST be seen only when it has the keys, beside the board or in its tab; a turn that ends there is seen at once. A launch that lands, a resize or a board opened again MUST NOT mark a chat seen. This is kept in memory only.
+
+The tile, the task row and the counts MUST say the state in words or with its mark. A task MUST show, after its number and whatever the width, the mark of its agent that needs the user most: waiting, failed (`✗`), finished, not started. The order of the list and of the tiles MUST NOT depend on it.
+
+When the turn of a chat that does not have the keys ends and the board is open, a notice MUST name the agent (`tasks: #2's agent finished; your turn`, or `failed`); those that end before another notice takes its place MUST share one line, and it MUST NOT hide what the notice already says. It MUST NOT add a desktop alert to the ones of chat-notify, and MUST NOT move the keys, the selection or the chat beside.
+
+`p` in navigation mode, and `Ctrl+Space` `p` while the chat beside has the keys, MUST open beside, with the keys, the next chat that needs the user: those that wait for an answer, the longest first and then by pane, then those whose turn ended and were not seen, the longest first. One the user has looked at since it began to wait goes after all the others, so that the key goes round. It MUST take the chats of every tab, of any repository and of none, and the board chat; a question of a worker counts for its chat. It MUST NOT stop at one not started. When nobody needs the user, or nobody else does, a notice MUST say so and nothing moves.
+
+#### Scenario: Four states [auto, snapshot]
+- GIVEN an agent whose text was never sent, one that ended its turn, one that was opened after it and one that asks
+- WHEN the board is rendered at 194x35, 120x40 and 80x24
+- THEN they read `not started`, `finished`, `idle` and `waiting`, and the header counts all but the idle one
+
+#### Scenario: A turn ends [auto]
+- GIVEN the keys in the chat of #1 beside the board
+- WHEN the turn of #2 ends
+- THEN the notice is `tasks: #2's agent finished; your turn` and the keys, the selection and the chat beside are the same
 
 #### Scenario: From one to the next [auto]
-- GIVEN the agents of #1 and #4 waiting, #4 for longer, and the column focused
-- WHEN `p` and then `Ctrl+Space` `p` are pressed
-- THEN #4 and then #1 are beside with the keys, and the board is open
+- GIVEN the agents of #1 and #4 waiting, #4 for longer, #2 finished, and the column focused
+- WHEN `p` and then `Ctrl+Space` `p` twice are pressed
+- THEN #4, #1 and #2 are beside in turn with the keys, and the board is open
 
-#### Scenario: Nobody else waits [auto]
+#### Scenario: Nobody else [auto]
 - GIVEN the only agent that waits beside with the keys
 - WHEN `Ctrl+Space` `p` is pressed
-- THEN the notice says no other agent waits and nothing else changes
+- THEN the notice is `tasks: no other agent waits or has finished` and nothing else changes
 
-#### Scenario: The mark at 24 columns [auto, snapshot]
-- GIVEN a column of 24 columns and a waiting agent on #123
-- WHEN rendered
-- THEN the row starts with `#123 !`
+#### Scenario: A late answer [auto]
+- GIVEN a chat with a question beside the board with the keys
+- WHEN `Ctrl+Space` `p` and, 100 ms later, `y` are pressed
+- THEN the question of the chat that arrives is still pending
+
+### Requirement: What blinks
+While the list or the tiles are drawn, the border of the tile, the mark of the task row and the mark that starts a row of agents out of view MUST blink, one cycle a second, for an agent that waits, until it is answered, and for three seconds for one that failed or finished and was not seen. No text may change or blink, and the state MUST read the same with the blinking off. When nothing blinks and no agent runs the board MUST NOT be redrawn, and while something blinks it MUST be redrawn at most twice a second for it. `[notices] blink = false` MUST turn it off (see configuration).
+
+#### Scenario: Only the border and the mark [auto]
+- GIVEN an agent that waits and nobody running
+- WHEN a second goes by
+- THEN only the border of its tile, the mark of its row and the times change
+
+#### Scenario: A moment [auto]
+- GIVEN an agent that finished
+- WHEN three seconds go by
+- THEN its tile and row look as a still `finished` and the animation stops
 
 ### Requirement: Agents of other projects
 An agent whose repository is not the board's MUST be named with its project, the folder name of its repository, and its task number when it has one (`my-api #3`), on its tile, in the header of the panel and in the notices that name it. The column MUST list, after the tasks, the agents that belong to no task of the board, one row each with name, state and time, and `Up`/`Down` MUST reach them. `Enter`, `g` and `l` MUST act on such a row, and the keys that act on a task MUST say that its task is in another repository, or that it has none.

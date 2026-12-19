@@ -260,6 +260,7 @@ After the prefix, the key table MUST be a tree: leaf bindings and groups `w` (la
 | `u` | list the links the focused pane shows (LINKS; see below) |
 | `a` | cycle the chat's approval mode `ask`, `auto`, `run` (see agent-tools) |
 | `A` | open the agent overview (AGENTS; see agent-overview) |
+| `p` | with the task board open, the next agent that needs the user (see below) |
 | `q` | quit (confirm) |
 | Ctrl+Space | send the prefix key itself: a NUL byte (0x00) to the focused shell pane (see Prefix key) |
 
@@ -360,6 +361,19 @@ The root of the prefix tree also contains the leaf bindings `m` with description
 - GIVEN group `w` pending, or COPY, or RESIZE
 - WHEN `A` is pressed
 - THEN no overview opens (the group cancels as for an unmapped key)
+
+### Requirement: The next agent after the prefix
+`Ctrl+Space` then `p` MUST be a root leaf of the prefix table, left out of the hint, that goes to the next agent that needs the user while the board is open and the chat beside it has the keys (see task-board). The rest of the hold of that `p` MUST NOT be typed in the chat that arrives. With no board open it MUST change nothing and show a notice that names `Ctrl+Space B`.
+
+#### Scenario: With no board [auto]
+- GIVEN a shell pane focused and the board closed
+- WHEN `Ctrl+Space` `p` is pressed
+- THEN no WritePty is emitted, the mode is TERMINAL and the notice names `Ctrl+Space B`
+
+#### Scenario: A plain p is text [auto]
+- GIVEN a chat beside the board with the keys and nothing pending
+- WHEN `p` is pressed
+- THEN the composer holds `p`
 
 ### Requirement: Group cancellation
 Inside a group, Esc, an unmapped key, or Ctrl+Space MUST cancel back to TERMINAL, and the key MUST be swallowed (no WritePty).
@@ -1229,7 +1243,7 @@ Mouse wheel events MUST be ignored in AGENTS and MUST NOT change the mode or the
 ### Requirement: TASKS mode and input mode
 `Ctrl+Space` plus the board key (and the chat command `/tasks`, see chat-pane) MUST enter TASKS, a sticky full-view mode like AGENTS: the keys defined by task-board act, every other key is swallowed with a notice (never silently), no key reaches a PTY or a composer except as defined for input mode, and the mode stays TASKS until `Esc` or `Ctrl+C` closes it in navigation mode (the second press in the column, see task-board), `g` jumps (jumping closes it), or `Enter` or `o` gives the keys to a chat beside the board. With a chat beside that has the keys the mode is TERMINAL and the board stays open; every mode entered from there returns to the chat, and `Ctrl+Space h`, `Ctrl+Space B` or `/tasks` returns to TASKS. Opening and closing return to TERMINAL.
 
-TASKS has two sub-modes. In navigation mode, `Up`/`Down`/`j`/`k` select, `PageUp`/`PageDown`/`[`/`]` page, `Enter` opens the agent beside, `g` goes to its tab, `y`/`n` answer a pending approval on the selected tile, the board's task and agent keys act, `i` enters input mode, `o` goes to the board chat, `Esc`/`Ctrl+C` go back one level and then close. In input mode, every printable key, Backspace, Delete, arrows for the line, Home/End and Enter go to the selected tile's input line only; `Esc` and `Ctrl+C` leave input mode and keep the board open; `y`, `n`, `j`, `k`, `i`, `[` and `]` are text. Prompt lines (title, rename) and confirmations (delete, stop, create worktree, second agent, cleanup) are modal inside TASKS: they take their own keys, and only an unmodified `y` confirms. Repeat is handled like Press for selection, paging and text editing keys and ignored for `Enter`, `g`, `y`, `n`, `Esc` and `Ctrl+C`; a Press that is part of a hold MUST act like a Repeat for those keys (see TERMINAL mode), so a held key never jumps, answers, confirms, launches or closes more than once. `Ctrl+Space` in TASKS MUST show a notice saying the board closes with Esc and MUST NOT enter PREFIX. A key whose Press closed the board or went to a chat beside MUST NOT leak into TERMINAL: while it is held it is dropped. A focus or tab change caused by a jump leaves TASKS; a pane removal while the board is open MUST NOT leave it (rows and tiles are rebuilt).
+TASKS has two sub-modes. In navigation mode, `Up`/`Down`/`j`/`k` select, `PageUp`/`PageDown`/`[`/`]` page, `Enter` opens the agent beside, `g` goes to its tab, `p` goes to the next agent that needs the user, `y`/`n` answer a pending approval on the selected tile, the board's task and agent keys act, `i` enters input mode, `o` goes to the board chat, `Esc`/`Ctrl+C` go back one level and then close. In input mode, every printable key, Backspace, Delete, arrows for the line, Home/End and Enter go to the selected tile's input line only; `Esc` and `Ctrl+C` leave input mode and keep the board open; `y`, `n`, `j`, `k`, `i`, `[` and `]` are text. Prompt lines (title, rename) and confirmations (delete, stop, create worktree, second agent, cleanup) are modal inside TASKS: they take their own keys, and only an unmodified `y` confirms. Repeat is handled like Press for selection, paging and text editing keys and ignored for `Enter`, `g`, `y`, `n`, `Esc` and `Ctrl+C`; a Press that is part of a hold MUST act like a Repeat for those keys (see TERMINAL mode), so a held key never jumps, answers, confirms, launches or closes more than once. `Ctrl+Space` in TASKS MUST show a notice saying the board closes with Esc and MUST NOT enter PREFIX. A key whose Press closed the board or went to a chat beside MUST NOT leak into TERMINAL: while it is held it is dropped. A focus or tab change caused by a jump leaves TASKS; a pane removal while the board is open MUST NOT leave it (rows and tiles are rebuilt).
 
 A paste in navigation mode MUST be dropped with a notice. A paste in input mode MUST be inserted into the input line as text, with control characters and escape sequences removed and newlines never submitting; it MUST NOT reach a PTY until Enter sends the line. A paste in a prompt line is inserted as text, sanitized and cut at the field limit.
 

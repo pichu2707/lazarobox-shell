@@ -42,7 +42,7 @@ After PR B, which decides which card is in view. `+` in the place of `n` needs t
 - [ ] C.7 `i` says so before typing when the composer holds a draft or a task text not sent (S10).
 - [ ] C.8 Spec, READMEs, CHANGELOG, snapshots, and a live check that answers six agents with no chat open.
 
-Later, in its own change: the blinking and its config (S9).
+The blinking and its config (S9) are built with PR 2 of board-agents-beside (its D13).
 
 ## Checks of every pull request
 

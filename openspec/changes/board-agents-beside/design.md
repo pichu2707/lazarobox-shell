@@ -135,7 +135,7 @@ The chat beside leaves the grid but keeps its row in the column (marked `▸`) a
 |---|---|---|
 | `Enter` | column, tile | Opens the agent beside, with the keys (D3) |
 | `g` | column, tile | Goes to the agent's own tab; the board closes. What `Enter` did |
-| `p` | column, tile | Next agent that waits, beside, with the keys |
+| `p` | column, tile | Next agent that waits, then one that finished, beside, with the keys (D12) |
 | `Ctrl+Space` `p` | panel | The same, from the panel |
 | `Ctrl+Space` `h` | panel | Back to the list |
 | `Ctrl+Space` `b` and the number of its tab | panel | The same as `g`; today that key does nothing there |
@@ -149,7 +149,7 @@ The chat beside leaves the grid but keeps its row in the column (marked `▸`) a
 - `y` in the column answers nothing and says `tasks: Enter opens the agent; y answers there`; `i` says the same for typing. A `y` that acts on the selected row would act on what the user may not have read, and `n` is `new` there.
 - **`Tab` stays, but nothing needs it.** It is still the only way to pick one of several agents of a task and to type to a terminal agent without leaving the board. Its cost today is that reopening the board restores the tiles, so a habitual `Tab` goes back to the column: the board now always opens on the column. Its hint moves after `n new`. Removing the tile mode is for later, with use (section 7).
 - Until PR 3, `Enter` chooses in the picker, so one that has just opened it is refused for the delay of a question (0.8 s, longer than the wait of a system before a held key repeats).
-- `Ctrl+Space p` with no board open says `Ctrl+Space p goes to the next agent that waits; open the board first (Ctrl+Space B)`.
+- `Ctrl+Space p` with no board open says `Ctrl+Space p goes to the next agent that needs you; open the board first (Ctrl+Space B)`.
 
 Footers, each checked to fit:
 
@@ -158,12 +158,12 @@ Footers, each checked to fit:
 | Column, empty panel | `3 tasks · 1 waiting: p · Enter open · a agent · o chat · n new · Esc Esc close` (78) | `3 tasks · 2 agents · 2 live · 1 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · b waits on · s worktree · x stop · g its tab · Esc Esc close` (157) |
 | Column, panel drawn (98) | not drawn at 80 | `3 tasks · 2 agents · 2 live · 1 waiting: p · Enter open · a agent · o chat · n new · Esc Esc close` (98) |
 | Tiles | `3 tasks · 1 waiting: p · i type · y approve · n deny · Enter open · Esc back` (76) | the same, then `g its tab · h hand off · Tab tasks` |
-| Panel has the keys | `1 more waits · Ctrl+Space p next · Ctrl+Space h board · keys go to #2` (69) | the same |
+| Panel has the keys | `1 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #2` | the same, with the title and `Ctrl+Space z chat size` |
 | Panel, nobody else waits | `Ctrl+Space h board · keys go to #2` | the same |
-| Panel, board of 52 | `1 more · Ctrl+Space p next · Ctrl+Space h board` (47) | — |
+| Panel, under 50 columns | `1 waiting · Ctrl+Space h board` | — |
 | Sheet | `y launches and sends · Up/Down agent · p loadout · t text · Esc cancels` (71) | `y launches and sends the text · ... · PgDn more · Esc cancels` (92) |
 
-The sheet says `y launches` alone whenever the text will not be sent. `: p` goes when nobody waits. `a question waits` stays in the panel footer and goes before the keys. With the keys on the board and the chat in sight asking, the footer begins with `#1 asks: open it` (`the chat asks: o` for the board chat) in the place of the number of tasks: the panel draws `y` and `n`, and they answer nothing from there. PR 2 reviews it once `p` exists.
+The sheet says `y launches` alone whenever the text will not be sent. `: p` goes when nobody waits. `a question waits` stays in the panel footer and goes before the keys. With the keys on the board and the chat in sight asking, the footer begins with `#1 asks: open it` (`the chat asks: o` for the board chat) in the place of the number of tasks: the panel draws `y` and `n`, and they answer nothing from there. It stays with `p`: `p` goes to the others, and the count after it is of them. As built in PR 2, the count reads `1 finished: p` when nobody waits, and loses `: p` under 15 columns.
 
 ### D6. The launch sheet: one question instead of up to four
 
@@ -225,10 +225,11 @@ The user stays on the board. When the launch is saved, `land` calls `show_beside
 ### D9. Who waits
 
 - The task row gets `!` in the warning colour after its number: `#1 ! doing Blog models`. It is never cut. The agent row under it still says `waiting 12s`.
+- As built (PR 2): `✗`, `●` and `○` take the same place for an agent that failed, finished or was not started, in that order after `!` (D12).
 - The order of the column does not change: a row that jumps under the selection is how `Enter` opens the wrong agent.
-- `p` goes by longest wait, then pane. With one that waits beside, it goes to the next and wraps. It takes every chat of every tab: other repositories, chats with no task, the board chat. A worker's question counts for its chat.
-- Nobody waits: `tasks: no agent waits for you`. Only the one beside: from the list it gets the keys; from the panel, `tasks: no other agent waits`.
-- Narrow: the mark and the count are on the list, and `1 more waits · Ctrl+Space p next` is the footer of the panel.
+- `p` goes by longest wait, then pane. One the user has looked at since it began to wait goes after the rest, so the key goes round even when the first is left unanswered. It takes every chat of every tab: other repositories, chats with no task, the board chat. A worker's question counts for its chat.
+- Nobody: `tasks: no agent waits or has finished`. Only the one beside: from the list it gets the keys; from the panel, `tasks: no other agent waits or has finished`.
+- Narrow: the mark and the count are on the list, and `1 waiting · Ctrl+Space p next` is in the footer of the panel.
 
 ### D10. Several projects
 
@@ -276,15 +277,26 @@ Owner, 2026-12-19, after a demo with six agents: three different states read `id
 
 | State | When | Shown |
 |---|---|---|
-| Not started | No message sent yet, and its text waits in the composer | `not started` on the tile and the row |
-| Finished, your turn | Its last turn ended and the user has not opened it since | A mark on the tile and the row, and a count in the header |
+| Not started | The chat of a task, no message sent yet, and its text waits in the composer | `○ not started` on the tile and the row, and a count in the header |
+| Finished, your turn | Its last turn ended and the user has not opened it since | `●` on the tile and the row, `finished · 2m ago · your turn`, and a count in the header |
 | Idle | Finished and seen, or a chat with nothing to do | As today |
 
 - The text is not read to guess whether the answer is a question: "finished, your turn" covers both.
 - **Seen** is set by the user's key that opens the agent, beside or in its tab. A turn that ends in the chat that has the keys is seen at once; in a chat that is beside with the keys on the board it is not. It lives in memory only.
 - When it happens with the board open, a notice names the task, beside the desktop alert there is today. It moves nothing (D11).
-- `p` goes to the agents that wait first, then to the finished ones not seen, longest first; `no agent waits for you` only with neither.
+- `p` goes to the agents that wait first, then to the finished ones not seen, longest first; the notice of D9 only with neither. One that failed and was not seen goes with the finished ones. One not started is marked and counted, but `p` does not stop there: it has nothing to say yet, and the user knows they did not send it.
 - The waiting mark and count win over the finished ones when there is no room.
+- Not a turn that ended: one the user cancelled, and one that goes on with a queued message or a worker.
+- The layout changed since (board-stacked-layout: the chat under the list, rows in place of pages). The states also go in the rows that count who is out of view and in the row that names who needs attention with the chat alone.
+
+### D13. Blinking
+
+From board-stacked-layout (S9 and its proposal), built with PR 2.
+
+- Only the border of the tile, the mark of the task row and the mark that starts a row of agents out of view. Lit: the border heavy in the colour of the state, the mark reversed. Dark: the board as it is when nothing blinks. Text never changes.
+- One cycle a second, all in step. An agent that waits, until it is answered; one that finished or failed, for three seconds, or until it is opened.
+- It uses the animation clock that turns the spinner (100 ms). With nobody running, a tick draws only when a half of the cycle ends: twice a second. With nobody blinking the clock stops. With the list and the tiles hidden (the chat alone) nothing blinks.
+- `[notices] blink = false` turns it off.
 
 ## 4. Key presses
 
