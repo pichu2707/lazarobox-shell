@@ -227,11 +227,13 @@ fn a_paste_disarms_the_close() {
 }
 
 #[test]
-fn no_repo_still_closes_at_once() {
+fn a_board_with_no_repo_stays_open_and_closes_in_two_steps() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     let seq = own(&a);
     a.update(answer(seq, PaneId::FIRST, TasksReply::NoRepo));
+    assert_eq!(a.input(), InputMode::Tasks);
+    close(&mut a);
     assert_eq!(a.input(), InputMode::Terminal);
 }
 

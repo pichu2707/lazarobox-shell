@@ -85,6 +85,10 @@ pub enum TaskGitCmd {
     /// Whether the repo of `cwd` has no commit yet, asked before a worktree
     /// question. `token` tells this ask from an older one.
     Commits { seq: u64, token: u64, cwd: String },
+    /// Readies the folder of `cwd` for tasks, once the user said `y`: `git
+    /// init` when it has no repo, then an empty first commit when the repo
+    /// has none.
+    Prepare { seq: u64, cwd: String },
     /// What each of these branches says about its merge, in the repo of `cwd`.
     Merge {
         seq: u64,
@@ -167,6 +171,11 @@ pub enum TaskGitReply {
         token: u64,
         /// The repo has no commit: only when git said so, never on a doubt.
         unborn: bool,
+    },
+    /// What a `Prepare` did: the line that says it, or why it failed.
+    Prepared {
+        seq: u64,
+        made: Result<String, String>,
     },
     Merged {
         seq: u64,

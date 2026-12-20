@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{ai_detect::find_on_path, folder, task_context, tools::ToolEnv, workspace};
+use super::{ai_detect::find_on_path, folder, run_check, task_context, tools::ToolEnv, workspace};
 use crate::core::{
     ai::chat::folder::Verdict,
     pty::SpawnSpec,
@@ -30,6 +30,8 @@ use crate::core::{
         stack::{self, Stack},
     },
 };
+
+mod prepare;
 
 /// The longest a `Sizes` command counts, all its folders together; a bigger
 /// tree answers `at least`.
@@ -260,8 +262,14 @@ pub fn unavailable(cmd: &TaskGitCmd) -> TaskGitReply {
             unborn: false,
         };
     }
-    failed(seq_of(cmd), "tasks: the git thread is not running")
+    if let TaskGitCmd::Prepare { seq, .. } = cmd {
+        let made = Err(NOT_RUNNING.to_owned());
+        return TaskGitReply::Prepared { seq: *seq, made };
+    }
+    failed(seq_of(cmd), NOT_RUNNING)
 }
+
+const NOT_RUNNING: &str = "tasks: the git thread is not running";
 
 fn seq_of(cmd: &TaskGitCmd) -> u64 {
     match cmd {
@@ -269,7 +277,7 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
         TaskGitCmd::Merge { seq, .. } | TaskGitCmd::Cleanup { seq, .. } => *seq,
         TaskGitCmd::Facts { seq, .. } => *seq,
         TaskGitCmd::Agents { .. } | TaskGitCmd::Context { .. } => 0,
-        TaskGitCmd::Commits { seq, .. } => *seq,
+        TaskGitCmd::Commits { seq, .. } | TaskGitCmd::Prepare { seq, .. } => *seq,
     }
 }
 
@@ -381,6 +389,10 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             seq,
             token,
             unborn: unborn(git, &cwd),
+        },
+        TaskGitCmd::Prepare { seq, cwd } => TaskGitReply::Prepared {
+            seq,
+            made: prepare::prepare(git, &run_check::process_env(), Path::new(&cwd)),
         },
         TaskGitCmd::Agents { seq } => TaskGitReply::Agents {
             seq,
