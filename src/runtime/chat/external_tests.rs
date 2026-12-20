@@ -722,8 +722,9 @@ fn tools_are_wired_for_ollama_and_for_a_jailed_cli_only() {
     assert!(wires_tools(&bare, &turn_on("ollama")));
 }
 
-/// What the turn reported its external tools weigh, up to its end.
-async fn weights(rx: &mut mpsc::Receiver<Tagged>) -> Vec<usize> {
+/// What the turn reported its external tools weigh, with the servers that
+/// offer them, up to its end.
+async fn weights(rx: &mut mpsc::Receiver<Tagged>) -> Vec<(usize, Vec<String>)> {
     let mut seen = Vec::new();
     loop {
         let (_, _, event) = timeout(Duration::from_secs(10), rx.recv())
@@ -731,7 +732,7 @@ async fn weights(rx: &mut mpsc::Receiver<Tagged>) -> Vec<usize> {
             .expect("an event within 10 s")
             .expect("the channel is open");
         match event {
-            StreamEvent::ExternalTools(tokens) => seen.push(tokens),
+            StreamEvent::ExternalTools(tokens, servers) => seen.push((tokens, servers)),
             StreamEvent::Done(_) | StreamEvent::Error(_) => return seen,
             _ => {}
         }
@@ -763,9 +764,9 @@ async fn a_turn_tells_the_app_what_its_external_tools_weigh() {
     };
     let expected = external_tools_tokens(&external.external());
     assert!(expected > 0);
-    assert_eq!(first, [expected]);
+    assert_eq!(first, [(expected, vec!["fs".to_owned()])]);
     chats.send(pane(1), 2, turn_on("ollama"));
-    assert_eq!(weights(&mut rx).await, [0]);
+    assert_eq!(weights(&mut rx).await, [(0, Vec::new())]);
     chats.shutdown(Duration::from_secs(3)).await;
 }
 

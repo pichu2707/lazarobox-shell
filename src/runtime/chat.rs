@@ -249,8 +249,9 @@ impl Pipe {
             StreamEvent::ThinkingDelta(text) => self.reasoning(&text),
             // The engine's own report: counts and ids, no text to filter.
             StreamEvent::Usage(_) | StreamEvent::UsageSoFar(_) => vec![event],
-            // A count the runtime made, no text to filter.
-            StreamEvent::ExternalTools(tokens) => vec![StreamEvent::ExternalTools(tokens)],
+            // A count the runtime made, and the names of the user's own config,
+            // which the app sanitizes as it does those of an ask.
+            StreamEvent::ExternalTools(..) => vec![event],
             // Counts of the guard, no text to filter.
             StreamEvent::Masked { secrets, personal } => {
                 vec![StreamEvent::Masked { secrets, personal }]

@@ -256,7 +256,7 @@ fn the_external_tools_the_runtime_reports_count_in_the_fill() {
     };
     assert_eq!(state.external_tools_tokens(), 0);
     assert_eq!(state.context_percent(ENGINE, MODEL), Some(25));
-    state.apply(turn, StreamEvent::ExternalTools(2_000));
+    state.apply(turn, StreamEvent::ExternalTools(2_000, Vec::new()));
     // 2504 + 2000 external = 4504 of 10000.
     assert_eq!(state.context_percent(ENGINE, MODEL), Some(45));
     assert_eq!(state.external_tools_tokens(), 2_000);
@@ -272,7 +272,7 @@ fn a_new_report_replaces_the_external_part_the_send_counted() {
         panic!("refused");
     };
     state.set_tools_reserve(1_500);
-    state.apply(turn, StreamEvent::ExternalTools(2_000));
+    state.apply(turn, StreamEvent::ExternalTools(2_000, Vec::new()));
     state.apply(turn, StreamEvent::Done(Finish::Stop));
     // The app reserves the built-ins and the reported external tools.
     state.set_tools_reserve(1_500 + state.external_tools_tokens());
@@ -281,7 +281,7 @@ fn a_new_report_replaces_the_external_part_the_send_counted() {
     };
     // 1000 + 1 history + 4 system + 3500 reserve = 4505.
     assert_eq!(state.context_percent(ENGINE, MODEL), Some(45));
-    state.apply(turn, StreamEvent::ExternalTools(500));
+    state.apply(turn, StreamEvent::ExternalTools(500, Vec::new()));
     // 4505 - 2000 + 500 = 3005.
     assert_eq!(state.context_percent(ENGINE, MODEL), Some(30));
 }
@@ -294,7 +294,7 @@ fn forgetting_the_external_tools_leaves_nothing_to_reserve() {
     let SendOutcome::Sent { turn, .. } = state.send("a", &ready(), SYSTEM) else {
         panic!("refused");
     };
-    state.apply(turn, StreamEvent::ExternalTools(2_000));
+    state.apply(turn, StreamEvent::ExternalTools(2_000, Vec::new()));
     state.forget_external_tools();
     assert_eq!(state.external_tools_tokens(), 0);
 }

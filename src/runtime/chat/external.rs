@@ -318,7 +318,7 @@ impl Start {
                 old.shutdown().await;
             }
             self.tell(pane, refused, notices, events).await;
-            let _ = events.send(StreamEvent::ExternalTools(0)).await;
+            let _ = events.send(StreamEvent::ExternalTools(0, Vec::new())).await;
             return;
         }
         let (set, kept) = self.externals.set_for(pane, active, events).await;
@@ -328,7 +328,8 @@ impl Start {
         **external = set.qualified().clone();
         // The app reserves them for the next turn and corrects this fill.
         let tokens = external_tools_tokens(&external.external());
-        let _ = events.send(StreamEvent::ExternalTools(tokens)).await;
+        let names = external.servers();
+        let _ = events.send(StreamEvent::ExternalTools(tokens, names)).await;
         let _ = self.slot.set(set);
     }
 

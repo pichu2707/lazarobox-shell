@@ -555,7 +555,7 @@ fn the_next_send_reserves_the_external_tools_the_last_turn_reported() {
     app.update(AppEvent::Chat(
         chat_id(),
         turn,
-        StreamEvent::ExternalTools(5_000),
+        StreamEvent::ExternalTools(5_000, Vec::new()),
     ));
     app.update(AppEvent::Chat(
         chat_id(),

@@ -391,8 +391,9 @@ pub enum StreamEvent {
     /// What the external MCP tools the runtime handed this turn weigh, in
     /// estimated tokens (#556); 0 when none apply any more. Sent once the
     /// runtime resolved them, before the engine runs, so the app can count
-    /// them in the fill and reserve them for the next turn.
-    ExternalTools(usize),
+    /// them in the fill and reserve them for the next turn. With them, the
+    /// servers that run and offer them, by name.
+    ExternalTools(usize, Vec<String>),
     /// What the guard masked in what this turn sends to a cloud engine: new
     /// secrets (one-way `[REDACTED]`) and new personal data items. Sent once,
     /// before the engine runs, only when a count is not zero. Unlike `Notice`

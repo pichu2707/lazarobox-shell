@@ -55,6 +55,7 @@ pub mod tag_editor;
 pub mod tags;
 pub mod text_call;
 pub mod tool;
+pub mod tool_use;
 pub mod transcript;
 pub mod usage;
 pub mod usage_fmt;
@@ -558,6 +559,8 @@ pub struct ChatState {
     session_usage: usage_view::Session,
     /// What each worker of the live run used, for its own tile.
     worker_spent: std::collections::HashMap<WorkerKey, usage_view::Spent>,
+    /// The calls of this chat and its workers since it was opened.
+    calls: tool_use::Calls,
     /// Usage of ended runs the store has not been told about yet.
     usage_outbox: Vec<usage::Pending>,
     /// The compaction or summary run in flight, for its own usage.
@@ -768,6 +771,7 @@ impl ChatState {
             memory_panel: None,
             session_usage: usage_view::Session::default(),
             worker_spent: std::collections::HashMap::new(),
+            calls: tool_use::Calls::default(),
             usage_outbox: Vec::new(),
             side_run: None,
             closing: false,
@@ -2340,6 +2344,7 @@ impl ChatState {
         // The key acts on the reply it was offered for, not on a later one.
         self.delegate = None;
         (self.turn_usage, self.usage_so_far) = (None, None);
+        self.note_servers(&[]);
         self.clean_end = false;
         self.auto_typed = 0;
         self.typed_not_run = None;
@@ -2426,7 +2431,7 @@ impl ChatState {
                 | StreamEvent::Usage(_)
                 | StreamEvent::UsageSoFar(_)
                 | StreamEvent::Reading
-                | StreamEvent::ExternalTools(_)
+                | StreamEvent::ExternalTools(..)
                 | StreamEvent::Masked { .. }
         ) {
             self.generation += 1;
@@ -2440,7 +2445,7 @@ impl ChatState {
                 | StreamEvent::Error(_)
                 | StreamEvent::Usage(_)
                 | StreamEvent::UsageSoFar(_)
-                | StreamEvent::ExternalTools(_)
+                | StreamEvent::ExternalTools(..)
                 | StreamEvent::Masked { .. }
         ) {
             self.told_sent.clear();
@@ -2485,7 +2490,8 @@ impl ChatState {
                 }
                 Follow::Nothing
             }
-            StreamEvent::ExternalTools(tokens) => {
+            StreamEvent::ExternalTools(tokens, servers) => {
+                self.note_servers(&servers);
                 // This turn's report replaces what the send counted.
                 if let Some(context) = self.fill.as_mut() {
                     context.fill.used =
@@ -2520,8 +2526,13 @@ impl ChatState {
             }
             StreamEvent::Delta(text) => self.push_delta(&text, now),
             StreamEvent::ToolCall {
-                id, name, summary, ..
+                id,
+                name,
+                summary,
+                approval,
+                ..
             } => {
+                self.note_call(id, &name, approval.as_deref());
                 self.tool_call(id, name, summary);
                 Follow::Nothing
             }
@@ -2530,6 +2541,7 @@ impl ChatState {
                 status,
                 summary,
             } => {
+                self.note_result(id, status);
                 self.tool_result(id, status, summary);
                 Follow::Nothing
             }
@@ -2902,6 +2914,8 @@ mod summary_tests;
 mod tag_editor_tests;
 #[cfg(test)]
 mod tool_tests;
+#[cfg(test)]
+mod tool_use_tests;
 #[cfg(test)]
 mod wait_tests;
 #[cfg(test)]
