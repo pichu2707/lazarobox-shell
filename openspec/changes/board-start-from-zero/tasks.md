@@ -6,3 +6,4 @@
 - [x] 4. Notices for every outcome, git identity hint, reload and new-task field
 - [x] 5. README, README.es, CHANGELOG and specs (task-board, task-worktrees)
 - [ ] 6. Live check on the real binary in an isolated home
+- [x] 7. Review fixes: refusal said up front, armed worktree question, launch-again notice, Esc during arming, reload end, write time for the commit, two-row column
