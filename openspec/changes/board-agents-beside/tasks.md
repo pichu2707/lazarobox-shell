@@ -44,27 +44,31 @@ Landing (D8)
 - [x] 1.20 README.md and README.es.md (the paragraphs on the board, its keys, the chat beside and the shell of a task) and CHANGELOG.
 - [x] 1.21 Live check, stub engine, 165x25 and 80x24: launch #1 and #4, open each with `Enter`, approve a command of #1, deny one of #4, type to #1. Nothing leaves the board and `Tab` is not used.
 
-## PR 2: Who waits and who has finished — about 200 lines
+## PR 2: Who waits and who has finished — about 350 lines, with the blinking
 
 Depends on PR 1.
 
-- [ ] 2.1 RED/GREEN: the next waiting chat, as a pure function over the agent rows: longest wait first, then pane; after the one beside; round; a worker counts for its chat, once; other repositories and chats with no task are in (D9).
-- [ ] 2.2 RED/GREEN: `p` on the column and on the tiles opens it beside with the keys. Nobody waits: notice, nothing moves.
-- [ ] 2.3 RED/GREEN: `Ctrl+Space p` in the panel. Only the one beside waits: `no other agent waits`. With no board: notice, no `WritePty`. A plain `p` in the chat is text, or the target of its question.
-- [ ] 2.4 RED/GREEN: a held `p` after the prefix types nothing in the chat that arrives, and an early `y` does not answer its question.
-- [ ] 2.5 RED/GREEN: `!` on the task row at 24, 52 and 98 columns. The order of the column is the same with and without a waiting agent.
-- [ ] 2.6 RED/GREEN: the footers of D5, as pure functions, at 49, 52, 80, 98 and 165 columns, with 0, 1 and 12 waiting. The lead of PR 1 (`#1 asks: open it`) stays or goes with the fit of `: p`.
+- [x] 2.1 RED/GREEN: the next waiting chat, as a pure function over the agent rows: longest wait first, then pane; one looked at and left goes after the rest; a worker counts for its chat, once; other repositories and chats with no task are in (D9).
+- [x] 2.2 RED/GREEN: `p` on the column and on the tiles opens it beside with the keys. Nobody waits: notice, nothing moves.
+- [x] 2.3 RED/GREEN: `Ctrl+Space p` in the panel. Only the one beside waits: `no other agent waits or has finished`. With no board: notice, no `WritePty`. A plain `p` in the chat is text, or the target of its question.
+- [x] 2.4 RED/GREEN: a held `p` after the prefix types nothing in the chat that arrives, and an early `y` does not answer its question.
+- [x] 2.5 RED/GREEN: `!` on the task row at 24, 52 and 98 columns. The order of the column is the same with and without a waiting agent.
+- [x] 2.6 RED/GREEN: the footers of D5, as pure functions, at every width, with and without waiting. The lead of PR 1 (`#1 asks: open it`) stays.
 
 Who has finished (owner, 2026-12-19; D12)
 
-- [ ] 2.7 Write the requirement and its scenarios in `specs/task-board/spec.md` of this change, from D12, before the code.
-- [ ] 2.8 RED/GREEN: the state, as a pure function: not started (its text not sent), finished its turn and not seen, idle and seen. A turn that ends while its chat is beside with the keys is seen at once. An answer that ends in a question is finished like any other.
-- [ ] 2.9 RED/GREEN: opening the agent, beside or in its tab, marks it seen; the next turn that ends marks it finished again. A launch that lands, a resize and a board opened again do not mark it seen.
-- [ ] 2.10 RED/GREEN: the mark of a finished agent not seen on its tile and its row, and its count in the header, at 24, 52, 98 and 165 columns; `waiting` is never cut for it.
-- [ ] 2.11 RED/GREEN: the notice on the board when a turn ends, with the number of the task (`tasks: #1's agent finished; your turn`), beside the desktop alert and with no second one. It moves neither the keys nor the chat beside, and does not cover the notice of an agent that waits.
-- [ ] 2.12 RED/GREEN: `p` and `Ctrl+Space p` go to the agents that wait first, then to the finished ones not seen, longest first. Notice only when there is neither.
-- [ ] 2.13 READMEs (keys of the board, prefix table, the states) and CHANGELOG.
-- [ ] 2.14 Live check, wide and narrow: two agents that wait, one that finished and one not started; one key from one to the next.
+- [x] 2.7 Write the requirement and its scenarios in `specs/task-board/spec.md` of this change, from D12, before the code.
+- [x] 2.8 RED/GREEN: the state, as a pure function: not started (its text not sent), finished its turn and not seen, idle and seen. A turn that ends while its chat is beside with the keys is seen at once. An answer that ends in a question is finished like any other.
+- [x] 2.9 RED/GREEN: opening the agent, beside or in its tab, marks it seen; the next turn that ends marks it finished again. A launch that lands, a resize and a board opened again do not mark it seen.
+- [x] 2.10 RED/GREEN: the mark of a finished agent not seen on its tile and its row, and its count in the header, at 24, 52, 98 and 165 columns; `waiting` is never cut for it.
+- [x] 2.11 RED/GREEN: the notice on the board when a turn ends, with the number of the task (`tasks: #1's agent finished; your turn`), beside the desktop alert and with no second one. It moves neither the keys nor the chat beside, and does not cover the notice of an agent that waits.
+- [x] 2.12 RED/GREEN: `p` and `Ctrl+Space p` go to the agents that wait first, then to the finished ones not seen, longest first. Notice only when there is neither.
+- [x] 2.15 RED/GREEN: the states in the rows that count who is out of view and in the row of who needs attention (board-stacked-layout).
+- [x] 2.16 RED/GREEN: the blinking (D13): only the border and the marks, two draws a second, three seconds for one that finished or failed, still with nobody to blink for, hidden or turned off.
+- [x] 2.17 RED/GREEN: after the owner tried it: the header of the panel as a heavy line from edge to edge (D4).
+- [x] 2.18 RED/GREEN: after the review: a second `p` acts on nothing in the chat that just opened; failed agents not seen are counted; a cycle starts lit.
+- [x] 2.13 READMEs (keys of the board, prefix table, the states) and CHANGELOG.
+- [x] 2.14 Live check, wide and narrow: two agents that wait, one that finished and one not started; one key from one to the next.
 
 ## PR 3: One launch question — about 320 lines
 

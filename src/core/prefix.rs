@@ -58,6 +58,8 @@ pub enum PrefixAction {
     ShowAgents,
     /// Opens the task board.
     OpenTasks,
+    /// With the board open, the next agent that needs the user.
+    NextAgent,
     Focus(Direction),
     SplitRight,
     SplitBelow,
@@ -276,6 +278,11 @@ pub const PREFIX_TREE: &[Binding] = &[
     unhinted(act('A', "agents", PrefixAction::ShowAgents)),
     // `b` is the buffer group, so the board takes the capital.
     unhinted(act('B', "task board", PrefixAction::OpenTasks)),
+    unhinted(act(
+        'p',
+        "next agent that needs you",
+        PrefixAction::NextAgent,
+    )),
     unhinted(act('?', "commands (reserved)", PrefixAction::ShowCommands)),
     Binding {
         chord: PREFIX_KEY,
@@ -823,8 +830,8 @@ mod tests {
                 chord.label()
             );
         }
-        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + board + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
-        assert_eq!(once.len(), 42);
+        // literal (the alias counted apart) + quit + copy + menu + chat + note + memory + summary + run + approval + exec + write + tags + worker + resume + discard + `?` + board + next agent + 4 focus + 5 window + 2 tab + 2 go + 9 goto + agents
+        assert_eq!(once.len(), 43);
     }
 
     #[test]

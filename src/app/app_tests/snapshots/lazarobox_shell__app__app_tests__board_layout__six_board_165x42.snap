@@ -6,17 +6,17 @@ expression: "lines.join(\"\\n\")"
 Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
 #1 doing ⎇ Create the project                                ┌▸ #1 Create the…  ⠋ running · … ┐┏ #2 Blog models  ! waiting · no… ┓┌ #3 Page templates …  · idle · … ┐
 ▸ t2 p2 chat running 2s                                      │• report of 1                   │┃Allow writes, commands and git in┃│• report of 3                    │
-#2 doing ⎇ Blog models                                       │› start                         │┃/repo? (y/n) · /repo             ┃│                                 │
+#2 ! doing ⎇ Blog models                                     │› start                         │┃/repo? (y/n) · /repo             ┃│                                 │
   t3 p4 chat waiting 2s                                      │                                │┃• report of 2                    ┃│                                 │
 #3 doing ⎇ Page templates with a header, a menu and a footer │                                │┃                                 ┃│                                 │
   t4 p6 chat idle · 38s ago                                  │                                │┃                                 ┃│                                 │
 #4 doing ⎇ Contact form                                      │                                │┃                                 ┃│                                 │
   t5 p8 chat idle · 29s ago                                  │                                │┃                                 ┃│                                 │
-#5 doing ⎇ Send the form by mail                             │                                │┃                                 ┃│                                 │
+#5 ! doing ⎇ Send the form by mail                           │                                │┃                                 ┃│                                 │
   t6 p10 chat waiting 2s                                     │                                │┃                                 ┃│                                 │
 #6 doing ⎇ Legal texts                                       │                                │┃                                 ┃│                                 │
   t7 p12 chat idle · 8s ago                                  │                                │┃                                 ┃│                                 │
-#1 Create the project · repo · running 2s ────────────────── │                                │┃                                 ┃│                                 │
+━━ #1 Create the project · repo · running 2s ━━━━━━━━━━━━━━━ │                                │┃                                 ┃│                                 │
 • report of 1                                                │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
 › start                                                      │                                │┃                                 ┃│                                 │
@@ -42,5 +42,5 @@ waiting for the model…                                       │running 2s    
                                                              │                                │┃                                 ┃│                                 │
                                                              │idle · 29s ago                  │┃waiting 2s · answer in the chat  ┃│idle · 8s ago                    │
                                                              └────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
-6 tasks · 6 agents · 6 live · 2 waiting · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · Esc Esc close
+6 tasks · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · Esc Esc close
  ◐ TASKS  /launch-task-1-a                                                                                ▰▰▰━━━━━ ⠋ thinking llama3:8b 1m54s  ollama › llama3:8b

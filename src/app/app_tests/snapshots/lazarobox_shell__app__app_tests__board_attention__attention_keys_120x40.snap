@@ -1,0 +1,44 @@
+---
+source: src/app/app_tests/board_attention.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-task-4-d  6 launch-task-5-e  7 launch-task-
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started
+#1 ! doing ⎇ Create the project                   ┏ #1 Create the p…  ! waiting · … ┓┌▸ #2 Blog models  · idle · no l… ┐
+  t2 p2 chat waiting 10s                          ┃Allow writes, commands and git in┃│› start                          │
+#2 doing ⎇ Blog models                            ┃/repo? (y/n) · /repo             ┃│• the model sent no answer       │
+▸ t3 p4 chat idle · 43s ago                       ┃                                 ┃│                                 │
+#3 ○ doing ⎇ Page templates with a header, a men… ┃                                 ┃│                                 │
+  t4 p6 chat not started                          ┃                                 ┃│                                 │
+#4 doing ⎇ Contact form                           ┃                                 ┃│                                 │
+  t5 p8 chat idle · 28s ago                       ┃                                 ┃│                                 │
+#5 ! doing ⎇ Send the form by mail                ┃                                 ┃│                                 │
+  t6 p10 chat waiting 10s                         ┃                                 ┃│                                 │
+#6 doing ⎇ Legal texts                            ┃waiting 10s · answer in the chat ┃│idle · 43s ago                   │
+  t7 p12 chat running 13s                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
+━━ #2 Blog models · repo · idle · 43s ago ━━━━━━━ ┌ #3 Page tem…  ○ not started · … ┐┌ #4 Contact form  · idle · no l… ┐
+› start                                           │                                 ││› start                          │
+                                                  │                                 ││• the model sent no answer       │
+• the model sent no answer                        │                                 ││                                 │
+                                                  │                                 ││                                 │
+• usage: no data                                  │                                 ││                                 │
+                                                  │                                 ││                                 │
+                                                  │                                 ││                                 │
+                                                  │                                 ││                                 │
+                                                  │                                 ││                                 │
+                                                  │not started                      ││idle · 28s ago                   │
+                                                  └─────────────────────────────────┘└─────────────────────────────────┘
+                                                  ┏ #5 Send the for…  ! waiting · … ┓┌ #6 Legal texts  ⠹ running · no… ┐
+                                                  ┃Allow writes, commands and git in┃│› start                          │
+                                                  ┃/repo? (y/n) · /repo             ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃                                 ┃│                                 │
+                                                  ┃waiting 10s · answer in the chat ┃│running 13s                      │
+                                                  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
+2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #2 Blog models · Ctrl+Space z chat size
+ ◐ CHAT  /launch-task-2-b                                    ━━▰▰▰━━━ ⠹ thinking llama3:8b 3m36s  ollama › llama3:8b

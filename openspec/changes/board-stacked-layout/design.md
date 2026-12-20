@@ -21,7 +21,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
 | Left column | 3/8 of the body, at least 49 for the chat, and 1 empty column after it |
 | Tiles | The rest, from the header to the footer: 122 of 194, 104 of 165, 70 of 120, 52 of 102. All of one size: a last row with fewer tiles leaves its room empty |
 | List | The rows its tasks need, at most half of the column |
-| Header of the chat | 1 row, filled with a line: it is what separates list and chat |
+| Header of the chat | 1 row, a heavy line from edge to edge with the name on it: it is what separates list and chat |
 | Chat | The rest, never less than 14 rows |
 | Header and footer of the board | The whole width |
 
@@ -112,7 +112,7 @@ Its first rows are what it asks, at most 4 and half of the tile, then the tail. 
 
 ## S9. Room for the blinking
 
-It belongs to the change on who waits and who has finished. What it needs is here: the weight and colour of a tile's border come from one function of the tile, the mark in the list is its own cell, and the rows of S6 that count agents out of view are lines of their own. None of them takes a clock now.
+It belongs to the change on who waits and who has finished. What it needs is here: the weight and colour of a tile's border come from one function of the tile, the mark in the list is its own cell, and the rows of S6 that count agents out of view are lines of their own. None of them takes a clock now. Built with PR 2 of board-agents-beside: see its D13.
 
 ## S10. Answering in the card (PR C)
 

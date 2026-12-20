@@ -181,17 +181,35 @@ fn headed(panel: Rect) -> (Rect, Rect) {
     )
 }
 
-/// The header of the panel, `#1 Blog models · my-site · ! waiting 12s`, from
-/// `who` (`#1 ` or nothing), the title, the project and the state. The title
-/// is cut to 12 columns, then the project goes; the rest stays whole. With no
-/// project there is none to name.
-pub fn panel_head([who, title, project, state]: [&str; 4], width: usize) -> String {
-    let room = |tail: &str| width.saturating_sub(text_width(who) + text_width(tail));
-    let mut tail = format!(" · {project} · {state}");
-    if project.is_empty() || room(&tail) < text_width(title).min(12) {
-        tail = format!(" · {state}");
+/// The header of the panel, `━━ #1 Blog models · my-site · ! waiting 12s ━━━`,
+/// as wide as the panel: the line parts the chat from the list over it. The
+/// title is cut to 12 columns, then the project goes (an empty one is not
+/// named), then the title. The state loses its time and the number the project
+/// of another repository before the line goes; they are never cut themselves.
+pub fn panel_head(name: &Name, project: &str, states: [&str; 2], width: usize) -> String {
+    let (who, number, [state, short]) = (name.who(), name.number.clone(), states);
+    let kept = [(&who, state), (&who, short), (&number, short)];
+    let mut found = ["━━ ", ""]
+        .into_iter()
+        .flat_map(|lead| kept.map(|(who, state)| (lead, format!("{who} "), format!(" · {state}"))));
+    let size = |(lead, who, tail): &(&str, String, String)| {
+        text_width(lead) + text_width(who.trim_start()) + text_width(tail)
+    };
+    let Some((lead, who, mut tail)) = found.find(|row| size(row) <= width) else {
+        return cut_graphemes(&format!("{number} {short}"), width);
+    };
+    let spare = width - size(&(lead, who.clone(), tail.clone()));
+    let wide = text_width(project) + 3;
+    let mut title = cut_graphemes(&name.title, spare);
+    if !project.is_empty() && spare >= wide + text_width(&name.title).min(12) {
+        tail = format!(" · {project}{tail}");
+        title = cut_graphemes(&name.title, spare - wide);
     }
-    format!("{who}{}{tail}", cut_graphemes(title, room(&tail)))
+    let text = format!("{lead}{}{title}", who.trim_start());
+    let text = format!("{}{tail}", text.trim_end());
+    let spare = width.saturating_sub(text_width(&text));
+    let line = "━".repeat(spare.saturating_sub(1));
+    format!("{text}{}{line}", " ".repeat(spare.min(1)))
 }
 
 /// The tiles in view and where each one goes.
@@ -286,19 +304,13 @@ pub fn out_of_view(
     more: usize,
     chips: impl Iterator<Item = Chip>,
 ) -> Option<(String, Chip)> {
-    let (mut waiting, mut failed) = (0, 0);
-    for chip in chips {
-        waiting += usize::from(chip == Chip::Waiting);
-        failed += usize::from(chip == Chip::Failed);
-    }
-    let counts = [(more, "more"), (waiting, "waiting"), (failed, "failed")];
-    let parts = counts.iter().filter(|(n, _)| *n > 0);
+    let chips: Vec<Chip> = chips.collect();
+    let count = |chip| chips.iter().filter(|c| **c == chip).count();
+    let needs = Chip::NEEDS.map(|chip| (count(chip), chip.label()));
+    let counts = [(more, "more")].into_iter().chain(needs);
+    let parts = counts.filter(|(n, _)| *n > 0);
     let parts: Vec<String> = parts.map(|(n, what)| format!("{n} {what}")).collect();
-    let color = match (waiting, failed) {
-        (0, 0) => Chip::Idle,
-        (0, _) => Chip::Failed,
-        _ => Chip::Waiting,
-    };
+    let color = Chip::need(&chips).unwrap_or(Chip::Idle);
     (!parts.is_empty()).then(|| (format!("{arrow} {}", parts.join(" · ")), color))
 }
 
@@ -307,6 +319,10 @@ pub fn out_of_view(
 pub enum Chip {
     Waiting,
     Running,
+    /// Its turn ended and the user has not opened it since.
+    Finished,
+    /// The text of its task was never sent.
+    NotStarted,
     Idle,
     Failed,
     Done,
@@ -314,6 +330,30 @@ pub enum Chip {
 }
 
 impl Chip {
+    /// The states that need the user, from the most urgent.
+    const NEEDS: [Chip; 4] = [
+        Chip::Waiting,
+        Chip::Failed,
+        Chip::Finished,
+        Chip::NotStarted,
+    ];
+
+    /// The most urgent need there is among `chips`.
+    pub fn need(chips: &[Chip]) -> Option<Chip> {
+        Chip::NEEDS.into_iter().find(|chip| chips.contains(chip))
+    }
+
+    /// The mark of a state that needs the user, the same wherever it shows.
+    pub fn mark(self) -> Option<char> {
+        match self {
+            Chip::Waiting => Some('!'),
+            Chip::Failed => Some('✗'),
+            Chip::Finished => Some('●'),
+            Chip::NotStarted => Some('○'),
+            _ => None,
+        }
+    }
+
     pub fn of(state: AgentState) -> Chip {
         match state {
             AgentState::Waiting => Chip::Waiting,
@@ -329,6 +369,8 @@ impl Chip {
         match self {
             Chip::Waiting => "waiting",
             Chip::Running => "running",
+            Chip::Finished => "finished",
+            Chip::NotStarted => "not started",
             Chip::Idle => "idle",
             Chip::Failed => "failed",
             Chip::Done => "done",
@@ -341,7 +383,7 @@ impl Chip {
         match self {
             Chip::Waiting => 0,
             Chip::Running => 1,
-            Chip::Idle => 2,
+            Chip::Idle | Chip::Finished | Chip::NotStarted => 2,
             Chip::Failed | Chip::Done | Chip::Cancelled => 3,
         }
     }
@@ -405,9 +447,18 @@ pub struct Tile {
     /// The loadout chip of a task's agent: `ro · +1 mcp`, `no loadout`, or the
     /// terminal notice; `None` for an agent of no task.
     pub loadout: Option<String>,
+    /// Its turn ended and the user has not opened it since.
+    pub unseen: bool,
+    /// It blinks, and this half of the cycle is the lit one.
+    pub lit: bool,
 }
 
 impl Tile {
+    /// The tile says `chip`, since `elapsed`.
+    pub fn set_chip(&mut self, chip: Chip, elapsed: Duration) {
+        (self.chip, self.status) = (chip, status_text(chip, elapsed));
+    }
+
     /// What a line to the agent is sent to: `#1`, `#1 claude`, `the chat`.
     pub fn called(&self) -> String {
         let name = self.name.short();
@@ -489,6 +540,8 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
             summary: row.summary.clone(),
         }),
         loadout: None,
+        lit: false,
+        unseen: false,
     }
 }
 
@@ -513,6 +566,8 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         term: Some(term.program),
         ask: None,
         loadout: Some(TILE_NOT_APPLIED.to_owned()),
+        lit: false,
+        unseen: false,
     }
 }
 
@@ -531,23 +586,41 @@ fn status_text(chip: Chip, elapsed: Duration) -> String {
     match chip {
         Chip::Running | Chip::Waiting => format!("{label} {}", elapsed_text(elapsed)),
         Chip::Idle => format!("{label} · {} ago", ago_text(elapsed)),
+        Chip::Finished => format!("{label} · {} ago · your turn", ago_text(elapsed)),
+        Chip::NotStarted => label.to_owned(),
         Chip::Failed | Chip::Done | Chip::Cancelled => {
             format!("{label} · {}", ago_text(elapsed))
         }
     }
 }
 
-/// Who needs the user besides the agent `open`: those that wait, then those
-/// that failed, each with its mark, and `+3` for the ones with no room.
+/// Which chat to go to next: those that wait, then those whose turn ended, the
+/// longest first. The ones the user `looked` at since then go after the rest,
+/// so that going on reaches them all. A chat is one, with its workers, and the
+/// one that is `here` is none.
+pub fn next_in_need(
+    waits: impl Iterator<Item = (PaneId, Instant)>,
+    ended: impl Iterator<Item = (PaneId, Instant)>,
+    looked: impl Fn(PaneId) -> Option<Instant>,
+    here: Option<PaneId>,
+) -> Option<PaneId> {
+    let all = (waits.map(|w| (false, w))).chain(ended.map(|e| (true, e)));
+    let others = all.filter(|(_, (pane, _))| Some(*pane) != here);
+    let turn = others.map(|(ended, (pane, since))| {
+        let passed = looked(pane).filter(|at| *at >= since);
+        (passed, ended, since, pane)
+    });
+    Some(turn.min()?.3)
+}
+
+/// Who needs the user besides the agent `open`: those that wait, failed,
+/// finished and were not started, each with its mark, and `+3` for the ones with no room.
 pub fn attention(tiles: &[Tile], open: Option<AgentKey>, width: usize) -> Vec<(String, Chip)> {
     let of = |chip| tiles.iter().filter(move |t| t.chip == chip);
-    let others = of(Chip::Waiting).chain(of(Chip::Failed));
+    let others = Chip::NEEDS.into_iter().flat_map(of);
     let all: Vec<(String, Chip)> = others
         .filter(|t| Some(t.key) != open)
-        .map(|t| {
-            let mark = ['✗', '!'][usize::from(t.chip == Chip::Waiting)];
-            (format!("{mark} {}", t.name.short()), t.chip)
-        })
+        .filter_map(|t| Some((format!("{} {}", t.chip.mark()?, t.name.short()), t.chip)))
         .collect();
     let first = |kept: usize| {
         let more = all.get(kept).map(|(_, chip)| (all.len() - kept, *chip));
@@ -559,12 +632,17 @@ pub fn attention(tiles: &[Tile], open: Option<AgentKey>, width: usize) -> Vec<(S
     rows.find(|row| size(row) <= width + 3).unwrap_or_default()
 }
 
-/// The tiles by chip, for the footer.
+/// The tiles by chip, for the header and the footer.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Totals {
     pub waiting: usize,
     pub running: usize,
+    /// With the ones that finished and were not seen, or not started.
     pub idle: usize,
+    /// The ones `p` goes to: failed, or finished, and not seen.
+    pub failed: usize,
+    pub finished: usize,
+    pub unsent: usize,
     pub ended: usize,
 }
 
@@ -572,6 +650,9 @@ impl Totals {
     pub fn of(tiles: &[Tile]) -> Totals {
         let mut totals = Totals::default();
         for tile in tiles {
+            totals.failed += usize::from(tile.chip == Chip::Failed && tile.unseen);
+            totals.finished += usize::from(tile.chip == Chip::Finished);
+            totals.unsent += usize::from(tile.chip == Chip::NotStarted);
             match tile.chip.rank() {
                 0 => totals.waiting += 1,
                 1 => totals.running += 1,
@@ -584,6 +665,18 @@ impl Totals {
 
     pub fn agents(&self) -> usize {
         self.live() + self.ended
+    }
+
+    /// What `p` goes to first, and how many: `2 waiting`, else the ones that
+    /// ended and were not seen, `1 failed · 1 finished`.
+    pub fn need(&self) -> Option<String> {
+        if self.waiting > 0 {
+            return Some(format!("{} waiting", self.waiting));
+        }
+        let ended = [(self.failed, "failed"), (self.finished, "finished")];
+        let ended = ended.into_iter().filter(|(n, _)| *n > 0);
+        let ended: Vec<String> = ended.map(|(n, what)| format!("{n} {what}")).collect();
+        (!ended.is_empty()).then(|| ended.join(" · "))
     }
 
     /// The agents that have not ended.
@@ -745,6 +838,82 @@ mod tests {
         assert_eq!(said(None, 2), "+3");
         assert_eq!(said(None, 1), "");
         assert!(attention(&tiles[..1], None, 80).is_empty());
+    }
+
+    #[test]
+    fn attention_names_who_finished_and_who_was_not_started_last() {
+        let chips = [
+            Chip::NotStarted,
+            Chip::Finished,
+            Chip::Idle,
+            Chip::Failed,
+            Chip::Waiting,
+        ];
+        let tiles: Vec<Tile> = (1..)
+            .zip(chips)
+            .map(|(n, chip)| {
+                let mut tile = tile_of(&row(n, AgentState::Idle), Instant::now());
+                tile.name.number = format!("#{n}");
+                tile.set_chip(chip, Duration::from_secs(5));
+                tile
+            })
+            .collect();
+        let row = attention(&tiles, None, 80);
+        let row: Vec<String> = row.into_iter().map(|r| r.0).collect();
+        assert_eq!(row, ["! #5", "✗ #4", "● #2", "○ #1"]);
+        assert_eq!(tiles[1].status, "finished · 5s ago · your turn");
+        assert_eq!(tiles[0].status, "not started");
+        let said = |chips: &[Chip]| out_of_view('↑', 2, chips.iter().copied()).unwrap();
+        let (text, color) = said(&[Chip::NotStarted, Chip::Finished, Chip::Finished]);
+        assert_eq!(text, "↑ 2 more · 2 finished · 1 not started");
+        assert_eq!(color, Chip::Finished);
+        let totals = Totals::of(&tiles);
+        assert_eq!((totals.live(), totals.agents()), (4, 5));
+        assert_eq!(totals.need().as_deref(), Some("1 waiting"));
+        let totals = Totals::of(&tiles[..3]);
+        assert_eq!(totals.need().as_deref(), Some("1 finished"));
+        assert_eq!(Totals::of(&tiles[..1]).need(), None);
+    }
+
+    #[test]
+    fn the_next_agent_waits_first_then_finished_and_the_ones_looked_at_last() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let pane = PaneId::for_test;
+        let list = |of: &[(u32, u64)]| -> Vec<_> {
+            of.iter().map(|(n, secs)| (pane(*n), at(*secs))).collect()
+        };
+        let next = |waits: &[(u32, u64)], ended: &[(u32, u64)], looked: &[(u32, u64)], here| {
+            let looked = list(looked);
+            let seen = |id| looked.iter().find(|l| l.0 == id).map(|l| l.1);
+            let (waits, ended) = (list(waits), list(ended));
+            let here: Option<u32> = here;
+            let to = next_in_need(
+                waits.into_iter(),
+                ended.into_iter(),
+                seen,
+                here.map(PaneId::for_test),
+            );
+            to.map(|id| id.number())
+        };
+        assert_eq!(next(&[], &[], &[], None), None);
+        // The longest wait, also against one that finished before it.
+        assert_eq!(next(&[(1, 9), (2, 5)], &[(3, 1)], &[], None), Some(2));
+        assert_eq!(next(&[(2, 5), (1, 5)], &[], &[], None), Some(1), "a tie");
+        assert_eq!(next(&[], &[(3, 8), (4, 2)], &[], None), Some(4));
+        // Not the one with the keys, and nobody else is nobody.
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &[], Some(1)), Some(2));
+        assert_eq!(next(&[(1, 5)], &[], &[], Some(1)), None);
+        // One that was looked at and still waits goes after the rest, and
+        // then in the order they were looked at.
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &[(1, 10)], None), Some(2));
+        assert_eq!(next(&[(1, 5)], &[(3, 8)], &[(1, 10)], None), Some(3));
+        let both = [(1, 12), (2, 11)];
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &both, None), Some(2));
+        // Looked at before it asked is not looked at.
+        assert_eq!(next(&[(1, 5), (2, 9)], &[], &[(1, 4)], None), Some(1));
+        // A worker that asks counts for its chat, once.
+        assert_eq!(next(&[(1, 5), (1, 8)], &[], &[], Some(1)), None);
     }
 
     #[test]

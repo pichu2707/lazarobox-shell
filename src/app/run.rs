@@ -163,7 +163,10 @@ impl App {
         // been typed for the composer. Ctrl+C always works.
         let answers = matches!(
             (key.code, key.modifiers),
-            (KeyCode::Char('y' | 'n') | KeyCode::Esc, KeyModifiers::NONE)
+            (
+                KeyCode::Char('y' | 'n' | 'p') | KeyCode::Esc,
+                KeyModifiers::NONE
+            )
         );
         if answers && !self.approval_armed_at(id) {
             self.ignored_key(&key, JUST_OPENED);

@@ -349,6 +349,7 @@ fn a_number_goes_to_its_task_its_tile_and_its_row() {
 #[test]
 fn a_number_is_over_a_second_after_its_last_digit() {
     let (mut a, _) = fourteen(BIG);
+    a.config.blink = false;
     tap_char(&mut a, '1');
     assert!(a.animating(), "the clock runs while it waits");
     wait(999);

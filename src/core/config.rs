@@ -55,6 +55,9 @@ pub struct Config {
     /// Whether the chat may ask, once in a while, for a GitHub star (default
     /// on; `[notices] star = false` turns off the prompt and its `gh` check).
     pub star_notice: bool,
+    /// Whether the task board blinks for an agent that needs the user
+    /// (default on; `[notices] blink = false` leaves the marks still).
+    pub blink: bool,
     /// How many compile jobs a new pane shell is told to run (`[build]
     /// jobs`, default `auto`).
     pub build_jobs: BuildJobs,
@@ -69,6 +72,7 @@ impl Default for Config {
             mouse: true,
             update_check: true,
             star_notice: true,
+            blink: true,
             build_jobs: BuildJobs::Auto,
             theme: ThemeColors::default(),
         }
@@ -310,6 +314,10 @@ impl Config {
             .unwrap_or(defaults.update_check);
         let star_notice = read_section_bool(&table, "notices", "star", &mut problems)
             .unwrap_or(defaults.star_notice);
+        let blink =
+            read_section_bool(&table, "notices", "blink", &mut problems).unwrap_or(defaults.blink);
+        // A `notices` that is no table is one problem, not one for each key.
+        problems.dedup();
         let build_jobs = read_build_jobs(&table, &mut problems).unwrap_or(defaults.build_jobs);
         let theme = colors::read_theme(&table, &mut problems);
         let ai = ai::config::read_with_port_env(&table, &mut problems, port_env);
@@ -330,6 +338,7 @@ impl Config {
                 mouse,
                 update_check,
                 star_notice,
+                blink,
                 build_jobs,
                 theme,
             },
@@ -438,7 +447,7 @@ const LOCAL_ONLY_UNREADABLE: &str =
 /// user's own.
 const OWNED_SECTIONS: [(&str, &[&str]); 7] = [
     ("build", &["jobs"]),
-    ("notices", &["star"]),
+    ("notices", &["blink", "star"]),
     ("statusline", &["position"]),
     ("tabbar", &["position"]),
     (THEME_TABLE, THEME_KEYS),
@@ -616,6 +625,7 @@ mod tests {
             mouse: true,
             update_check: true,
             star_notice: true,
+            blink: true,
             build_jobs: BuildJobs::Auto,
             theme: ThemeColors::default(),
         };
@@ -902,6 +912,21 @@ mod tests {
         assert!(parse("[notices]\n").star_notice);
         assert!(parse("[notices]\nstar = true").star_notice);
         assert!(!parse("[notices]\nstar = false").star_notice);
+    }
+
+    #[test]
+    fn the_board_blinks_by_default_and_can_be_kept_still() {
+        for on in ["", "[notices]\n", "[notices]\nblink = true"] {
+            assert!(parse(on).blink, "{on:?}");
+        }
+        assert!(!parse("[notices]\nblink = false").blink);
+        assert!(problems("[notices]\nblink = false").is_empty());
+        let (config, notice) = Config::load(Ok("[notices]\nblink = 0\n".into()));
+        assert!(config.blink);
+        assert_eq!(
+            notice.as_deref(),
+            Some("config: notices.blink: expected true or false")
+        );
     }
 
     #[test]

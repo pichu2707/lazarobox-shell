@@ -133,6 +133,8 @@ mod tests {
             term: None,
             ask: None,
             loadout: None,
+            lit: false,
+            unseen: false,
         }
     }
 

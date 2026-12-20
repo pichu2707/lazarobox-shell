@@ -729,6 +729,14 @@ A missing threshold key means that threshold is off. `[ai.usage.billing]` MAY ho
 - WHEN the config is read
 - THEN the threshold is off and the problem is `ai.usage.turn_tokens: expected a whole number above 0`
 
+### Requirement: Blinking of the task board
+`[notices] blink` MUST be a boolean, `true` by default, that says whether the task board blinks for an agent that needs the user (see task-board). Any other value MUST keep the default and be one problem, `notices.blink: expected true or false`. It is read at startup.
+
+#### Scenario: Turned off [auto]
+- GIVEN `[notices]` with `blink = false`
+- WHEN an agent waits with the board open and nobody runs
+- THEN nothing blinks, no tick redraws the board, and the marks and counts are the same
+
 ### Requirement: Unknown keys in owned tables
 The tables lazarobox owns are `[notices]`, `[statusline]`, `[tabbar]`, `[updates]`, `[workspace]` and `[ai]` with every table under it, each entry of `[[ai.mcp.servers]]` included. A key inside an owned table that lazarobox does not read MUST be ignored (the file still loads and every other key applies) and MUST be reported as one problem under the existing startup-notice rules: `unknown key: <path>`, where `<path>` is the full dotted path of the key, for example `unknown key: ai.tols`, `unknown key: ai.tasks.general`, `unknown key: ai.servers.llama` or `unknown key: ai.mcp.servers[0].timeout`. An unknown table inside an owned table is one unknown key, reported once, and its content is not walked. A key that is not a bare TOML key (letters, digits, `_` and `-`) MUST be shown quoted, with control characters escaped, so the notice stays one line. These problems MUST come after every other problem found while reading the file, so a wrong value stays the first problem of the notice; a problem found later at startup (such as `workspace.dir: folder not found`) may follow them. The root of the file is not an owned table: its other keys and tables (for example `theme = "x"` or `[custom]`) are the user's own and MUST NOT be reported. Every key that lazarobox reads MUST NOT be reported, the root `mouse` and `ai.servers.llamacpp.model` included. A value of the wrong shape (a non-table where a table is read) keeps its existing problem and is not walked. The requirements modified below say so where they name their unknown keys. This also amends the sentences that say unknown keys under an owned table are ignored without naming a notice (`managed` and `model` under another server id in Managed llama-server, and `[ai.orchestrator]` in Orchestrator keys) and the sentence "Problems under `ai.tasks.general` and under unknown task names are not reported": in every case the value is still ignored and the save still preserves it byte for byte (see config-persistence), and the key is now reported.
 

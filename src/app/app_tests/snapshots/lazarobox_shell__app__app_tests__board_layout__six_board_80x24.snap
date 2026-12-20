@@ -6,13 +6,13 @@ expression: "lines.join(\"\\n\")"
 Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
 #1 doing ⎇ Create the pro…
   t2 p2 chat running 2s   ┌ #1 Create the project  ⠋ running · no loadout ─────┐
-#2 doing ⎇ Blog models    │• report of 1                                       │
+#2 ! doing ⎇ Blog models  │• report of 1                                       │
   t3 p4 chat waiting 2s   │› start                                             │
 #3 doing ⎇ Page templates…│                                                    │
   t4 p6 chat idle · 38s a…│                                                    │
 #4 doing ⎇ Contact form   │                                                    │
   t5 p8 chat idle · 29s a…│                                                    │
-#5 doing ⎇ Send the form …│running 2s                                          │
+#5 ! doing ⎇ Send the for…│running 2s                                          │
   t6 p10 chat waiting 2s  └────────────────────────────────────────────────────┘
 #6 doing ⎇ Legal texts    ┏ #2 Blog models  ! waiting · no loadout ━━━━━━━━━━━━┓
   t7 p12 chat idle · 8s a…┃Allow writes, commands and git in /repo? (y/n) ·    ┃
@@ -24,5 +24,5 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
                           ┃waiting 2s · answer in the chat                     ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
                           ↓ 4 more · 1 waiting
-6 tasks · 2 waiting · Enter open · a agent · o chat · n new · Esc Esc close
+6 tasks · 2 waiting: p · Enter open · a agent · o chat · n new · Esc Esc close
  ◐ TASKS  /launch-task-1-a              ⠋ thinking 3m48s  ollama › llama3:8b

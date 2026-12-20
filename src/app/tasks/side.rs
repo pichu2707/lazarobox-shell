@@ -199,6 +199,11 @@ impl App {
                 self.input = InputMode::Terminal;
                 return Some(Vec::new());
             }
+            PrefixAction::NextAgent => {
+                self.input = InputMode::Terminal;
+                self.go_to_next();
+                return Some(Vec::new());
+            }
             // The tab of the chat itself: no focus moves, so it closes here.
             PrefixAction::GotoTab(n) if usize::from(n) == self.active + 1 => {
                 self.close_board();
@@ -239,12 +244,16 @@ impl App {
     /// The chat beside and what to call it once the board is closed.
     pub(super) fn named_beside(&self) -> Option<(PaneId, String)> {
         let chat = self.board_split()?.chat;
+        Some((chat, self.whose(chat)))
+    }
+
+    /// `#1's agent`, or what a chat with no task is called in a notice.
+    pub(super) fn whose(&self, chat: PaneId) -> String {
         let name = self.agent_name(AgentKey::Chat(chat));
-        let who = match name.number.is_empty() {
+        match name.number.is_empty() {
             false => format!("{}'s agent", name.who()),
             _ => ["the chat", "the board chat"][usize::from(self.is_board_chat(Some(chat)))].into(),
-        };
-        Some((chat, who))
+        }
     }
 
     /// What the board calls an agent, the same in every place: the number and
@@ -411,6 +420,7 @@ impl App {
             effects.extend(self.relayout());
             self.dirty = true;
         }
+        self.settle_attention();
         self.settle_tiles();
         effects
     }

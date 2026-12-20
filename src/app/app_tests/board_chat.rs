@@ -979,7 +979,10 @@ fn a_question_does_not_push_the_way_back_out() {
     assert!(!screen(&a, (80, 30))[28].contains("question"));
     settled(&mut a, sent);
     for (cols, said) in [
-        (80, "1 waiting · a question waits · Ctrl+Space h board"),
+        (
+            80,
+            "1 waiting · Ctrl+Space p next · a question waits · Ctrl+Space h board",
+        ),
         (49, "1 waiting · a question waits · Ctrl+Space h board"),
         (40, "a question waits · Ctrl+Space h board"),
     ] {
@@ -996,11 +999,15 @@ fn the_footer_of_the_chat_counts_who_waits() {
     ask_drive(&mut a, waiting);
     let mut a = board_on(a, tasks());
     go(&mut a);
-    for cols in [80, 49] {
+    for (cols, next) in [
+        (80, "Ctrl+Space p next · "),
+        (50, "Ctrl+Space p next · "),
+        (49, ""),
+    ] {
         a.update(AppEvent::Resize { cols, rows: 24 });
         let lines = screen(&a, (cols, 24));
         assert!(
-            lines[22].starts_with("1 waiting · Ctrl+Space h board"),
+            lines[22].starts_with(&format!("1 waiting · {next}Ctrl+Space h board")),
             "{cols}: {}",
             lines[22]
         );

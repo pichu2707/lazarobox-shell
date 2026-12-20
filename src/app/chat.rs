@@ -166,8 +166,14 @@ impl App {
     /// Whether any chat pane, in any tab, has a stream running. The runtime
     /// keeps the animation tick armed exactly while this holds. An open task
     /// board also animates while any agent works, for the spinner of its tile,
-    /// and while a number typed on it waits for its next digit.
+    /// while a number typed on it waits for its next digit, and while an agent
+    /// blinks.
     pub fn animating(&self) -> bool {
+        self.working() || self.blinks()
+    }
+
+    /// Whether something moves at every step.
+    fn working(&self) -> bool {
         let streams = self
             .panes
             .values()
@@ -274,9 +280,10 @@ impl App {
 
     /// An animation step: the frame advances and the screen is redrawn, but
     /// only while a stream runs (a late tick after the last one ended is
-    /// dropped).
+    /// dropped). What blinks is redrawn twice a second.
     pub(super) fn on_anim_tick(&mut self) -> Vec<Effect> {
-        if self.animating() {
+        self.dirty |= self.step_blink();
+        if self.working() {
             self.anim_frame = self.anim_frame.wrapping_add(1);
             self.dirty = true;
         }
@@ -311,6 +318,12 @@ impl App {
         if self.has_approval(id) {
             return self.on_approval_key(id, key, repeat);
         }
+        // A key typed for another agent may still be on its way.
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.just_opened() && self.offers_something(id) && !ctrl {
+            self.ignored_key(&key, super::run::JUST_OPENED);
+            return Vec::new();
+        }
         // The folder comes first: the picker takes every key, and a chat
         // still probing its folder takes none.
         if self.picker_open(id) {
@@ -324,11 +337,6 @@ impl App {
         // keys the offer, the notice and the alert would (they are hidden).
         if self.run_view_open(id) {
             return self.on_run_view_key(id, &key, repeat);
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.just_opened() && self.offers_something(id) && !ctrl {
-            self.ignored_key(&key, super::run::JUST_OPENED);
-            return Vec::new();
         }
         // The `engram serve` question, when it is on screen, takes the key. It
         // is drawn in the conversation view only, so a list does not give up

@@ -3,7 +3,7 @@ source: src/app/app_tests/board_layout.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-tas
-#1 Create the project · repo · running 1s ──────────────────────────────────────
+━━ #1 Create the project · repo · running 1s ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 • report of 1
 
 › start
@@ -24,5 +24,5 @@ waiting for the model…
 
 
 ! #2 · ! #5
-2 waiting · Ctrl+Space h board · keys go to #1 Create the project
+2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #1
  ◐ CHAT  /launch-task-1-a               ⠋ thinking 3m47s  ollama › llama3:8b

@@ -1,0 +1,28 @@
+---
+source: src/app/app_tests/board_attention.rs
+expression: "lines.join(\"\\n\")"
+---
+ 4 launch-task-3-c  5 launch-task-4-d  6 launch-task-5-e  7 launch-task-6-f
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 finished · 1 not started
+#1 ! doing ⎇ Create the p…
+  t2 p2 chat waiting 2s   ┏ #1 Create the project  ! waiting · no loadout ━━━━━┓
+#2 ● doing ⎇ Blog models  ┃Allow writes, commands and git in /repo? (y/n) ·    ┃
+  t3 p4 chat finished · 3…┃/repo                                               ┃
+#3 ○ doing ⎇ Page templat…┃                                                    ┃
+  t4 p6 chat not started  ┃                                                    ┃
+#4 doing ⎇ Contact form   ┃                                                    ┃
+  t5 p8 chat idle · 20s a…┃                                                    ┃
+#5 ! doing ⎇ Send the for…┃waiting 2s · answer in the chat                     ┃
+  t6 p10 chat waiting 2s  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+#6 doing ⎇ Legal texts    ┌ #2 Blog models  ● finished · no loadout ───────────┐
+  t7 p12 chat running 5s  │› start                                             │
+                          │• the model sent no answer                          │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │                                                    │
+                          │finished · 35s ago · your turn                      │
+                          └────────────────────────────────────────────────────┘
+                          ↓ 4 more · 1 waiting · 1 not started
+6 tasks · 2 waiting: p · Enter open · a agent · o chat · n new · Esc Esc close
+ ◐ TASKS  /launch-task-6-f              ⠹ thinking 5m16s  ollama › llama3:8b
