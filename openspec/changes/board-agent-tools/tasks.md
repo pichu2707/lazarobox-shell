@@ -8,4 +8,5 @@
 - [x] 6. Live check with fake engines and a fake MCP server
 - [x] 7. Count a command by how it ended, apart from its result
 - [x] 8. Say in the state the call that runs
-- [ ] 9. Check with a real claude, codex and gemini session that calls an MCP server
+- [x] 9. Count the time of a call from the answer of the user, and show what failed before the rest
+- [ ] 10. Check with a real claude, codex and gemini session that calls an MCP server

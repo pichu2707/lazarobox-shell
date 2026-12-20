@@ -29,7 +29,9 @@ The event of the call carries the server and the tool, so the qualified name `se
 
 ## In use
 
-The calls are short and a colour is easy to miss, so the state says the newest one in words and the row marks it with `▸`. Its time needs no timer: the board draws on each animation step while an agent works. A call has no event for the moment the user answers it, so its time starts at the later of the call and the last time the agent went on working. With two calls at once, one of which waited, the time of the other may come out short, never long.
+The calls are short and a colour is easy to miss, so the state says the newest one in words and the row marks it with `▸`. Its time needs no timer: the board draws on each animation step while an agent works. A call that waited for the user starts again when the app takes the answer, so the time of the question is never time in use.
+
+The transcript of a worker tells its call before the chat asks for it. It says that the call asks, and the call is held, in no figure, until the event of the chat comes or the call ends.
 
 ## Available
 
@@ -38,5 +40,7 @@ Only what the runtime said it has running for the turn, in the event that alread
 ## The room
 
 The question and its keys take their rows first and the tools row takes one of the rest, so the question is drawn the same with or without it. What `y` compares (the summary, whether it is whole, the terminal) does not hold the tools.
+
+A tool that failed goes right after what runs: behind `+N` nobody would see it.
 
 A server nobody called gives way to a tool that was called: at 38 columns two idle servers hid every tool of the agent.
