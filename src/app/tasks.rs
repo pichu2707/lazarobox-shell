@@ -68,6 +68,8 @@ const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
 const PASTE_DROPPED: &str =
     "tasks: no field is open for that paste; pause a moment, then + or r opens one";
+const PASTE_IN_QUESTION: &str =
+    "tasks: no field is open for that paste; pause a moment, then answer, or press Esc";
 /// The footer while the effective-set view is open.
 const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key closes it";
 
@@ -1952,9 +1954,13 @@ impl App {
         let (field, fresh, title) = match &mut board.mode {
             Mode::Field(_, field, fresh) => (field, fresh, true),
             Mode::Input(_, field, fresh) => (field, fresh, false),
-            _ => {
+            mode => {
+                let said = match mode {
+                    Mode::Nav => PASTE_DROPPED,
+                    _ => PASTE_IN_QUESTION,
+                };
                 self.cut(reach::TITLE_KEYS, Some(true));
-                self.notice = Some(PASTE_DROPPED.to_owned());
+                self.notice = Some(said.to_owned());
                 return Vec::new();
             }
         };

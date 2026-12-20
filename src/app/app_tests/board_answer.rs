@@ -1423,3 +1423,35 @@ fn the_chat_beside_the_board_types_nothing_in_a_busy_shell() {
     let effects = a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
     assert_eq!(writes(&effects), 1, "{effects:?}");
 }
+
+/// In a question of the board `+` and `r` open nothing.
+#[test]
+fn a_title_in_a_question_is_told_what_that_question_takes() {
+    let (mut a, _, _) = two_ask();
+    for c in ['m', 'd', 'a'] {
+        a.gone_trees.insert(tree_of(3).to_owned());
+        select(&mut a, 3);
+        wait(1_000);
+        tap_char(&mut a, c);
+        let asked = prompt(&a);
+        assert!(asked.is_some(), "{c}");
+        paste(&mut a, "Fix login", 50);
+        for _ in 0..2 {
+            let said = notice(&a);
+            assert!(
+                said.ends_with("pause a moment, then answer, or press Esc"),
+                "{said}"
+            );
+            assert!(!said.contains('+'), "{said}");
+            assert_eq!(type_fast(&mut a, "2", 200), []);
+        }
+        wait(200);
+        a.update(AppEvent::Key(KeyEvent::new(
+            KeyCode::Esc,
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(prompt(&a), None, "{c}");
+        paste(&mut a, "Fix login", 50);
+        assert!(notice(&a).contains("+ or r"), "{}", notice(&a));
+    }
+}
