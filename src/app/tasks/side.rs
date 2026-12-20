@@ -380,10 +380,11 @@ impl App {
     }
 
     /// The end of every update: a command that could not run and now can is
-    /// another question, so its delay starts again, and what `y` said of a
-    /// reason goes with that reason.
+    /// another question, so `y` waits again (the keys that end it do not), and
+    /// what `y` said of a reason goes with that reason.
     fn settle_held(&mut self) {
         let held = self.held_runs();
+        let (asked, now): (Vec<_>, _) = (self.asked_runs().collect(), self.now());
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
@@ -393,13 +394,23 @@ impl App {
         if over.is_some_and(|(.., line)| self.notice.take_if(|said| *said == line).is_some()) {
             self.dirty = true;
         }
-        let asked: Vec<_> = self.asked_runs().collect();
+        board.y_waits.retain(|(.., until)| *until > now);
         for (chat, ask, _) in was {
             if asked.contains(&(chat, ask)) && held.iter().all(|now| now.0 != chat) {
-                self.rearm_question(chat);
+                board.y_waits.push((chat, ask, now + ASK_ARM_DELAY));
                 self.dirty = true;
             }
         }
+    }
+
+    /// Whether the command of `chat` could not run until a moment ago.
+    pub(crate) fn y_waits(&self, chat: PaneId) -> bool {
+        let state = self.panes.get(&chat).and_then(PaneState::chat_state);
+        let ask = state
+            .and_then(|chat| chat.approvals().pending())
+            .map(|ask| ask.id());
+        let mut waits = self.tasks.iter().flat_map(|board| &board.y_waits);
+        waits.any(|(id, asked, until)| (*id, Some(*asked)) == (chat, ask) && *until > self.now())
     }
 
     /// The board chat takes no text until its folder is checked: it says so.

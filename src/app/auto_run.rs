@@ -336,6 +336,8 @@ impl App {
                 }
                 Some(reason.to_owned())
             }
+            // With the board open the pane itself says so while it lasts.
+            RunEvent::NotRun { reason: BUSY, .. } if self.tasks.is_some() => slot.why,
             RunEvent::NotRun { reason, .. } => Some(match slot.why {
                 Some(why) if why.contains(reason) => why,
                 Some(why) => format!("{reason}; {why}"),

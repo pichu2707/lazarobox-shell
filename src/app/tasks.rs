@@ -304,6 +304,8 @@ pub struct Board {
     /// [`App::held_runs`]), and what `y` said of one of them.
     held_runs: Vec<Held>,
     held_said: Option<(PaneId, &'static str, String)>,
+    /// Until when `y` waits on the commands that can run again.
+    y_waits: Vec<(PaneId, u64, Instant)>,
     /// The number that is being typed, and when its last digit was.
     number: Option<(String, Instant)>,
     /// What the notice says of the turns that ended, and whose they were.
@@ -368,6 +370,7 @@ impl Board {
             sending: None,
             held_runs: Vec::new(),
             held_said: None,
+            y_waits: Vec::new(),
             number: None,
             turns_said: None,
         }

@@ -177,7 +177,8 @@ impl App {
                 KeyModifiers::NONE
             )
         );
-        if answers && !self.approval_armed_at(id) {
+        let early = key.code == KeyCode::Char('y') && self.y_waits(id);
+        if answers && (early || !self.approval_armed_at(id)) {
             self.ignored_key(&key, JUST_OPENED);
             return Vec::new();
         }
@@ -718,6 +719,7 @@ impl App {
                     // The risk reason stays; the blocker says why `y` types,
                     // or does nothing.
                     why = Some(match why {
+                        Some(risk) if risk.contains(blocker) => risk,
                         Some(risk) => format!("{blocker}; {risk}"),
                         None => blocker.to_owned(),
                     });
@@ -733,7 +735,7 @@ impl App {
                     target: target.unwrap_or_else(|| "target pane is gone".to_owned()),
                     command: command.clone(),
                     keys,
-                    armed,
+                    armed: armed && !self.y_waits(id),
                     why,
                     notice: None,
                 })

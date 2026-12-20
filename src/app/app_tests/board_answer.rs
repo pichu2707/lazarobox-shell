@@ -1617,13 +1617,13 @@ fn a_program_in_the_hidden_shell_holds_the_question_until_it_ends() {
         assert_eq!((prompt.why, prompt.keys), (None, RUN_KEYS));
         // It is another question now: what it said is over and it waits.
         assert_eq!(a.notice(), None);
-        let armed = Some(a.now() + ASK_ARM_DELAY);
-        assert_eq!(chat(&a, panes[0]).armed_at(), armed);
+        assert!(!prompt.armed);
         assert_eq!(tap_char(&mut a, 'y'), []);
-        wait(400);
+        wait(200);
         a.update(AppEvent::Run(shell, owner(true)));
-        assert_eq!(chat(&a, panes[0]).armed_at(), armed, "once");
-        wait(500);
+        assert!(!a.approval_prompt(panes[0]).unwrap().armed);
+        wait(200);
+        assert!(a.approval_prompt(panes[0]).unwrap().armed, "once");
         assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], shell)]);
     }
     // With the board closed the shell is in sight and nothing is read.
@@ -1816,6 +1816,102 @@ fn the_notice_of_a_held_command_goes_with_its_reason_and_no_other_does() {
     a.notice = Some("another line".to_owned());
     a.update(AppEvent::Run(shell, owner(true)));
     assert_eq!(notice(&a), "another line");
+}
+
+/// In its own tab the reason that made the command ask is also why `y` only
+/// types it: it is one reason.
+#[test]
+fn the_reason_of_a_prompt_in_its_own_tab_is_said_once() {
+    use crate::core::ai::chat::approval::{HALF_TYPED, NO_CWD, NON_UTF8, RUNNING};
+    for why in [HALF_TYPED, NO_CWD, RUNNING, NON_UTF8] {
+        for on_board in [true, false] {
+            let (mut a, panes, _) = two_ask();
+            let shell = shell_of(&mut a, 1);
+            a.close_approval(panes[0], Reply::Decline);
+            if !on_board {
+                close_board(&mut a);
+                a.show_pane(panes[0]);
+            }
+            let stored = Some(why.to_owned());
+            let ask = run("echo \u{f1}");
+            a.open_prompt(panes[0], (1, CallId(1)), Some(shell), ask, stored);
+            if why == RUNNING {
+                a.run_approved(panes[0], (9, CallId(9)), shell, ("sleep 9", None));
+            }
+            a.utf8_locale = why != NON_UTF8;
+            let pty = a.panes.get_mut(&shell).and_then(PaneState::pty_mut);
+            let pty = pty.unwrap();
+            pty.user_dirty = why == HALF_TYPED;
+            if why == NO_CWD {
+                pty.proc_cwd = None;
+            }
+            let told = a.approval_prompt(panes[0]).unwrap().why;
+            assert_eq!(told.as_deref(), Some(why), "board: {on_board}");
+        }
+    }
+}
+
+/// A shell that is busy and free again and again holds `y`, never the keys
+/// that end the question or pick another pane.
+#[test]
+fn a_shell_that_flips_holds_y_and_no_other_key() {
+    let flips = |fresh: bool| {
+        let (mut a, panes, _) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        open(&mut a, 1);
+        if !fresh {
+            wait(1_000);
+        }
+        for _ in 0..3 {
+            a.update(AppEvent::Run(shell, owner(false)));
+            wait(50);
+            a.update(AppEvent::Run(shell, owner(true)));
+            wait(50);
+        }
+        (a, panes[0])
+    };
+    let press =
+        |a: &mut App, code| a.update(AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    let (n, p, y) = (KeyCode::Char('n'), KeyCode::Char('p'), KeyCode::Char('y'));
+    let (mut a, chat) = flips(false);
+    assert_eq!(press(&mut a, y), []);
+    assert_eq!(notice(&a), super::run::JUST_OPENED);
+    press(&mut a, p);
+    assert_eq!(notice(&a), "No other shell pane in this tab");
+    wait(1_000);
+    assert_eq!(runs(&press(&mut a, y)).len(), 1);
+    assert!(!asks(&a, chat));
+    for code in [n, KeyCode::Esc] {
+        let (mut a, chat) = flips(false);
+        press(&mut a, code);
+        assert!(!asks(&a, chat), "{code:?} ends it");
+        // One that has just opened still takes no key at all.
+        let (mut a, chat) = flips(true);
+        assert_eq!(press(&mut a, code), []);
+        assert!(asks(&a, chat), "{code:?}");
+    }
+}
+
+/// The pane itself says a program has it: the question does not keep it.
+#[test]
+fn the_program_that_stopped_a_run_is_not_kept_in_the_question() {
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    look(&mut a, 1, BIG);
+    assert_eq!(runs(&tap_char(&mut a, 'y')).len(), 1);
+    let (call, reason) = (CallId(1), "the pane is running a program");
+    a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+    let full = |a: &App| {
+        let mut asks = a.agent_rows().into_iter();
+        let row = asks.find(|row| row.snap.key.pane() == panes[0]);
+        row.unwrap().snap.ask.unwrap().full_view
+    };
+    assert!(full(&a), "read in the chat while it lasts");
+    a.update(AppEvent::Run(shell, owner(true)));
+    assert!(!full(&a));
+    close_board(&mut a);
+    assert_eq!(a.approval_prompt(panes[0]).unwrap().why, None);
+    assert!(!full(&a));
 }
 
 /// In a question of the board `+` and `r` open nothing.
