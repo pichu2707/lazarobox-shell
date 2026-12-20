@@ -99,6 +99,21 @@ A local engine MUST NEVER produce `cost_usd`, even if a stream carried a cost-li
 - WHEN a turn runs
 - THEN they are byte-identical
 
+### Requirement: Usage while a turn runs
+When a request of a turn ends and another one follows, an adapter whose engine told the usage of that request MUST tell at once what the turn used so far: Ollama, llama.cpp, LM Studio and vLLM after each round of tools, claude at each `message_delta` of the main agent that ends in a tool call. Each figure replaces the one before, and the figure at the end of the turn replaces them all, so nothing is counted twice. codex, gemini and opencode tell nothing before the end. The figure so far MUST be for display only, except when the turn is cancelled, cut or fails before its final figure: then it is the partial record of the turn.
+
+#### Scenario: Two requests with a tool [auto]
+- GIVEN an Ollama turn of two requests of 900 in and 60 out
+- THEN 960 is told before the tool runs and the stored record holds 1,920
+
+#### Scenario: A single request [auto]
+- GIVEN a turn of one request
+- THEN only its final usage is told
+
+#### Scenario: Sub-agent requests [auto]
+- GIVEN a `message_delta` of a claude sub-agent
+- THEN nothing is told before the `result`
+
 ### Requirement: Lenient usage parsing
 Usage decoding MUST be separate from, and never able to fail, the text decoding of a turn. A usage value that is missing, of the wrong type, negative, fractional where a whole number is expected, larger than `u64`, `NaN` or infinite MUST become `None` for that field only; the other fields of the same record are kept. A whole usage object that is malformed, truncated, too large to read or of an unknown shape MUST yield no record. These parse cases stay visible as `no data` (see Usage text formats), not as notices; only the storage path has a notice (`Usage not saved: <reason>`, see chat-history). None of these cases may produce an error event, drop or alter a text delta, delay or prevent the final event, panic, or write a log line containing the offending value.
 
