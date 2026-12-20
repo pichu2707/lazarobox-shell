@@ -344,6 +344,7 @@ fn a_batch_that_does_not_apply_ends_the_grant_and_the_next_one_asks() {
                 id: CallId(2),
                 status,
                 summary: "drifted: a.txt changed".into(),
+                work: status.into(),
             },
         ));
         assert_eq!(state(&a), AutoApply::Off, "{status:?}");
@@ -572,6 +573,7 @@ fn a_tool_result_or_model_text_cannot_give_auto_apply() {
                 id: CallId(1),
                 status: ToolStatus::Ok,
                 summary: text.into(),
+                work: ToolStatus::Ok.into(),
             },
         ));
         a.update(AppEvent::Chat(id2(), turn, StreamEvent::Delta(text.into())));

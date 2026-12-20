@@ -97,6 +97,7 @@ fn a_tool_call_and_its_result_are_two_rows() {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "10 lines".into(),
+            work: ToolStatus::Ok.into(),
         },
     );
     state.trace(
@@ -106,6 +107,7 @@ fn a_tool_call_and_its_result_are_two_rows() {
             id: CallId(9),
             status: ToolStatus::Error,
             summary: "no such call".into(),
+            work: ToolStatus::Error.into(),
         },
     );
     let lines = state.run_view_rows(80);
@@ -133,6 +135,7 @@ fn a_failed_tool_result_is_drawn_as_an_alert() {
             id: CallId(1),
             status: ToolStatus::Denied,
             summary: String::new(),
+            work: ToolStatus::Denied.into(),
         },
     );
     assert_eq!(state.run_view_rows(80)[1].kind, LineKind::ToolAlert);
@@ -329,6 +332,7 @@ fn tool_rows_are_capped() {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "z".repeat(5000),
+            work: ToolStatus::Ok.into(),
         },
     );
     assert!(kept(&state) < 1200, "{}", kept(&state));

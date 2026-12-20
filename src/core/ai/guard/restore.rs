@@ -176,21 +176,25 @@ impl Ingress {
                         summary,
                         approval,
                         restored,
+                        server,
                     } => StreamEvent::ToolCall {
                         id,
                         name,
                         summary: whole(&summary),
                         approval,
                         restored,
+                        server,
                     },
                     StreamEvent::ToolResult {
                         id,
                         status,
                         summary,
+                        work,
                     } => StreamEvent::ToolResult {
                         id,
                         status,
                         summary: whole(&summary),
+                        work,
                     },
                     other => other,
                 }
@@ -336,6 +340,7 @@ mod tests {
             summary: "mail [EMAIL_1] and [EMAIL_9]".into(),
             approval: None,
             restored: vec!["[EMAIL_1]".into()],
+            server: None,
         };
         let want = StreamEvent::ToolCall {
             id: CallId(1),
@@ -343,17 +348,20 @@ mod tests {
             summary: "mail ana@example.com and [EMAIL_9]".into(),
             approval: None,
             restored: vec!["[EMAIL_1]".into()],
+            server: None,
         };
         assert_eq!(i.event(&v, call), vec![want]);
         let result = StreamEvent::ToolResult {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "sent to [EMAIL_1]".into(),
+            work: ToolStatus::Ok.into(),
         };
         let want = StreamEvent::ToolResult {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "sent to ana@example.com".into(),
+            work: ToolStatus::Ok.into(),
         };
         assert_eq!(i.event(&v, result), vec![want]);
     }

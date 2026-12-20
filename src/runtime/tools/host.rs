@@ -48,7 +48,9 @@ use crate::{
     core::ai::{
         chat::{
             approval::{ApprovalAsk, Reach, UNSHOWABLE, ask_for},
-            engine::{Answer, CallId, Decision, NoteAnswer, ScreenText, StreamEvent, ToolStatus},
+            engine::{
+                Answer, CallId, Decision, NoteAnswer, ScreenText, StreamEvent, ToolStatus, Work,
+            },
         },
         config::McpApproval,
         guard::{self, SessionGuard},
@@ -490,6 +492,8 @@ const NO_SERVER: &str = "that tool is not available";
 struct Owed {
     id: CallId,
     slot: Option<mpsc::OwnedPermit<StreamEvent>>,
+    /// What an ok result says of the work, when it is not that it was done.
+    work: Option<Work>,
 }
 
 impl Owed {
@@ -504,6 +508,10 @@ impl Owed {
                 id: self.id,
                 status,
                 summary,
+                work: self
+                    .work
+                    .filter(|_| status == ToolStatus::Ok)
+                    .unwrap_or(status.into()),
             });
         }
     }
@@ -1232,15 +1240,20 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
         },
         approval: ask.map(Box::new),
         restored,
+        server: match &call {
+            Call::External { server, tool, .. } => Some(Box::new((server.clone(), tool.clone()))),
+            _ => None,
+        },
     };
     if scope.events.send(announce).await.is_err() {
         unseen(&mut sealed);
         return gone();
     }
     // Only an announced call owes a result.
-    let owed = Owed {
+    let mut owed = Owed {
         id,
         slot: Some(slot),
+        work: None,
     };
 
     // A worker's command the user did not approve, whatever the answer, is
@@ -1257,6 +1270,11 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
             ended(ToolStatus::Denied, format!("denied: {reason}"), reason)
         }
         Ok(call) => {
+            // The shell of the user runs it, or only has it typed: an ok result
+            // tells that, never an exit status.
+            if matches!(call, Call::RunInPane { .. }) {
+                owed.work = Some(Work::Unknown);
+            }
             let answer = match pending {
                 Some(pending) => pending.await,
                 None => Decision::Sent.into(),
@@ -1500,7 +1518,9 @@ async fn execute(host: Arc<ToolHost>, scope: Arc<TurnScope>, call: Call) -> Outc
                 // Only after `y`: the sandbox starts here and nowhere else.
                 (Decision::Sent, call @ Call::RunCommand { .. }) => {
                     denied_command = None;
-                    exec::run(&host, &scope, &call, pinned.take()).await
+                    let (done, work) = exec::run(&host, &scope, &call, pinned.take()).await;
+                    owed.work = work;
+                    done
                 }
                 // Only after `y` on a cloud engine, at once on a local one.
                 (Decision::Sent, call) if call.uses_git() => {

@@ -85,6 +85,7 @@ impl WorkerTrace {
                 id,
                 status,
                 summary,
+                ..
             } => {
                 let summary = clip(&one_line(&summary));
                 let open = self.parts.iter_mut().rev().find_map(|part| match part {

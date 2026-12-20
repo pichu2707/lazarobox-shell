@@ -52,6 +52,7 @@ fn announce(a: &mut App, pane: PaneId, (turn, call): (u64, u64), ask: ApprovalAs
         summary: "args".into(),
         approval: Some(Box::new(ask)),
         restored: Vec::new(),
+        server: None,
     };
     a.update(AppEvent::Chat(pane, turn, call));
     assert!(asks(a, pane));
@@ -503,6 +504,7 @@ fn the_tools_of_the_agent_do_not_start_the_delay_again() {
             summary: "README.md".into(),
             approval: None,
             restored: Vec::new(),
+            server: None,
         };
         a.update(AppEvent::Chat(panes[0], turns[1], free));
         drawn.push(screen(&a, BIG).concat());
@@ -511,6 +513,7 @@ fn the_tools_of_the_agent_do_not_start_the_delay_again() {
             id: CallId(id),
             status: ToolStatus::Ok,
             summary: String::new(),
+            work: ToolStatus::Ok.into(),
         };
         a.update(AppEvent::Chat(panes[0], turns[1], over));
     }

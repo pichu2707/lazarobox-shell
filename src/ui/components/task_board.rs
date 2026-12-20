@@ -2215,6 +2215,7 @@ mod tests {
             done,
             failed: 0,
             running,
+            ..ToolUse::default()
         };
         tile.tools = Some(vec![
             tool("read_file", false, 6, false),

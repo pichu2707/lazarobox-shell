@@ -216,6 +216,7 @@ fn call(id: u64, name: &str) -> StreamEvent {
         summary: String::new(),
         approval: None,
         restored: Vec::new(),
+        server: None,
     }
 }
 
@@ -224,6 +225,7 @@ fn over(id: u64) -> StreamEvent {
         id: CallId(id),
         status: ToolStatus::Ok,
         summary: String::new(),
+        work: ToolStatus::Ok.into(),
     }
 }
 

@@ -19,6 +19,7 @@ fn call(id: u64, name: &str, summary: &str) -> StreamEvent {
         summary: summary.into(),
         approval: None,
         restored: Vec::new(),
+        server: None,
     }
 }
 
@@ -27,6 +28,7 @@ fn result(id: u64, status: ToolStatus, summary: &str) -> StreamEvent {
         id: CallId(id),
         status,
         summary: summary.into(),
+        work: status.into(),
     }
 }
 

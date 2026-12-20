@@ -278,6 +278,7 @@ impl App {
                 id: call,
                 status,
                 summary,
+                ..
             } => {
                 trail.result(*call, *status, summary);
                 return run.map_or_else(Vec::new, |run| self.save_trail(id, run));
@@ -329,6 +330,7 @@ impl App {
                 id: call,
                 status,
                 summary,
+                ..
             } => {
                 trail.worker_result(worker.0, *call, *status, summary);
                 if *status == ToolStatus::Ok {

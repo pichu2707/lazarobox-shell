@@ -71,6 +71,7 @@ fn a_worker_that_ends_with_a_decision_writes_nothing_to_the_memory() {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: RESULT.into(),
+            work: ToolStatus::Ok.into(),
         }),
         event(row(RUN, 1, WorkerStatus::Running)),
         event(row(RUN, 1, WorkerStatus::Done)),

@@ -2529,10 +2529,10 @@ impl ChatState {
                 id,
                 name,
                 summary,
-                approval,
+                server,
                 ..
             } => {
-                self.note_call(id, &name, approval.as_deref());
+                self.note_call(id, &name, server.map(|of| *of), now);
                 self.tool_call(id, name, summary);
                 Follow::Nothing
             }
@@ -2540,8 +2540,9 @@ impl ChatState {
                 id,
                 status,
                 summary,
+                work,
             } => {
-                self.note_result(id, status);
+                self.note_result(id, work);
                 self.tool_result(id, status, summary);
                 Follow::Nothing
             }

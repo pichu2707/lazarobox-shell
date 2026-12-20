@@ -13,6 +13,7 @@ fn call(id: u64) -> StreamEvent {
         summary: "secret-command --flag".into(),
         approval: None,
         restored: Vec::new(),
+        server: None,
     }
 }
 
@@ -25,6 +26,7 @@ fn result_with(id: u64, status: ToolStatus) -> StreamEvent {
         id: CallId(id),
         status,
         summary: "typed, not run".into(),
+        work: status.into(),
     }
 }
 

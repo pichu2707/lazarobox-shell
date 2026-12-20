@@ -1,7 +1,9 @@
 //! What a chat and its workers called, as the host tells it.
 
+use std::time::{Duration, Instant};
+
 use super::approval::ApprovalAsk;
-use super::engine::{CallId, ChatError, Finish, StreamEvent, ToolStatus};
+use super::engine::{CallId, ChatError, Finish, StreamEvent, ToolStatus, Work};
 use super::state_tests::{chat, sent};
 use super::tool_use::ToolUse;
 use super::{ChatState, Entry, Msg};
@@ -14,6 +16,7 @@ fn call(id: u64, name: &str, approval: Option<ApprovalAsk>) -> StreamEvent {
         summary: "x".into(),
         approval: approval.map(Box::new),
         restored: Vec::new(),
+        server: None,
     }
 }
 
@@ -22,16 +25,45 @@ fn over(id: u64, status: ToolStatus) -> StreamEvent {
         id: CallId(id),
         status,
         summary: String::new(),
+        work: status.into(),
     }
 }
 
-fn github() -> Option<ApprovalAsk> {
-    Some(ApprovalAsk::External {
-        server: "github".into(),
-        tool: "search".into(),
-        args: String::new(),
-        unasked: None,
-    })
+/// A call to a tool of the server `github`, which asks or is refused.
+fn github(id: u64, name: &str) -> StreamEvent {
+    let StreamEvent::ToolCall {
+        id,
+        name,
+        summary,
+        approval,
+        restored,
+        ..
+    } = call(id, name, None)
+    else {
+        unreachable!()
+    };
+    StreamEvent::ToolCall {
+        id,
+        name,
+        summary,
+        approval,
+        restored,
+        server: Some(Box::new(("github".into(), "search".into()))),
+    }
+}
+
+/// An ok result whose command did `work`.
+fn ended(id: u64, work: Work) -> StreamEvent {
+    StreamEvent::ToolResult {
+        id: CallId(id),
+        status: ToolStatus::Ok,
+        summary: String::new(),
+        work,
+    }
+}
+
+fn now() -> Instant {
+    Instant::now()
 }
 
 /// `name done/failed`, with `*` for one that runs and `MCP` for a server.
@@ -41,7 +73,11 @@ fn said(uses: &[ToolUse]) -> Vec<String> {
             ["", "MCP "][usize::from(u.server)],
             ["", "*"][usize::from(u.running)],
         );
-        format!("{kind}{} {}/{}{runs}", u.name, u.done, u.failed)
+        let unknown = match u.unknown {
+            0 => String::new(),
+            n => format!("?{n}"),
+        };
+        format!("{kind}{} {}/{}{unknown}{runs}", u.name, u.done, u.failed)
     };
     uses.iter().map(one).collect()
 }
@@ -99,7 +135,7 @@ fn a_server_is_one_entry_and_is_there_before_it_is_called() {
     state.apply(turn, up(&["github", "docs"]));
     assert_eq!(all(&state), ["MCP github 0/0", "MCP docs 0/0"]);
     for (id, name) in [(1, "github__search"), (2, "github__issue")] {
-        state.apply(turn, call(id, name, github()));
+        state.apply(turn, github(id, name));
         state.apply(turn, over(id, ToolStatus::Ok));
     }
     assert_eq!(all(&state), ["MCP github 2/0", "MCP docs 0/0"]);
@@ -141,7 +177,7 @@ fn a_call_of_a_worker_counts_once_in_its_chat_and_in_its_own() {
     };
     // The host tells it in the chat and in the transcript, in any order.
     state.apply(turn, call(7, "grep", None));
-    assert!(state.note_worker_step(key(1, 1), &step));
+    assert!(state.note_worker_step(key(1, 1), &step, now()));
     state.apply(turn, call(8, "read_file", None));
     state.apply(turn, over(8, ToolStatus::Ok));
     // It outlives the turn of the coordinator.
@@ -154,10 +190,23 @@ fn a_call_of_a_worker_counts_once_in_its_chat_and_in_its_own() {
         id: CallId(7),
         status: ToolStatus::Ok,
         summary: String::new(),
+        work: ToolStatus::Ok.into(),
     };
-    assert!(state.note_worker_step(key(1, 1), &result));
-    assert!(!state.note_worker_step(key(1, 1), &TraceItem::Text("x".into())));
-    assert!(!state.note_worker_step(key(9, 1), &step), "another run");
+    assert!(state.note_worker_step(key(1, 1), &result, now()));
+    // What the chat told already changes no figure.
+    assert!(!state.note_worker_step(key(1, 1), &result, now()));
+    assert!(!state.note_worker_step(key(1, 1), &step, now()));
+    let review = TraceItem::Call {
+        id: CallId(9),
+        name: "review".into(),
+        summary: String::new(),
+    };
+    assert!(!state.note_worker_step(key(1, 1), &review, now()));
+    assert!(!state.note_worker_step(key(1, 1), &TraceItem::Text("x".into()), now()));
+    assert!(
+        !state.note_worker_step(key(9, 1), &step, now()),
+        "another run"
+    );
     assert_eq!(all(&state), ["grep 1/0", "read_file 1/0"]);
 }
 
@@ -174,7 +223,7 @@ fn the_run_that_ends_leaves_no_call_running() {
         name: "grep".into(),
         summary: String::new(),
     };
-    state.note_worker_step(key, &step);
+    state.note_worker_step(key, &step, now());
     assert_eq!(all(&state), ["grep 0/0*"]);
     state.set_orch_run(None);
     assert_eq!(all(&state), ["grep 0/1"]);
@@ -192,4 +241,58 @@ fn a_conversation_resumed_in_the_pane_keeps_what_the_chat_called() {
     let rows = state.entries().iter();
     assert_eq!(rows.filter(|e| matches!(e, Entry::Tool(_))).count(), 0);
     assert_eq!(all(&state), ["read_file 1/0"]);
+}
+
+#[test]
+fn a_command_counts_by_its_end_and_not_by_its_answer() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "hi");
+    let ends = [
+        ("run_command", Work::Done),
+        ("run_command", Work::Failed),
+        ("run_in_pane", Work::Unknown),
+        ("run_in_pane", Work::Unknown),
+    ];
+    for (id, (name, work)) in (1..).zip(ends) {
+        state.apply(turn, call(id, name, None));
+        state.apply(turn, ended(id, work));
+    }
+    assert_eq!(all(&state), ["run_command 1/1", "run_in_pane 0/0?2"]);
+}
+
+#[test]
+fn a_refused_call_to_a_server_counts_in_its_entry() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "hi");
+    state.apply(turn, github(1, "github__search"));
+    state.apply(turn, over(1, ToolStatus::Error));
+    assert_eq!(all(&state), ["MCP github 0/1"]);
+}
+
+#[test]
+fn the_call_that_runs_is_told_with_its_start() {
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "hi");
+    let at = now();
+    let later = at + Duration::from_secs(3);
+    assert_eq!(state.in_use(None), None);
+    state.apply_at(turn, call(1, "read_file", None), at);
+    let read = Some(("read_file".to_owned(), None, at));
+    assert_eq!(state.in_use(None), read);
+    // Of two at once, the last one.
+    state.apply_at(turn, github(2, "github__search"), later);
+    let search = Some(("github".to_owned(), Some("search".to_owned()), later));
+    assert_eq!(state.in_use(None), search);
+    state.apply(turn, over(2, ToolStatus::Ok));
+    assert_eq!(state.in_use(None), read);
+    // One that waits for the user is not in use.
+    let ask = ApprovalAsk::Run {
+        command: "ls".into(),
+    };
+    state.apply(turn, call(3, "run_in_pane", Some(ask.clone())));
+    let asked = (state.approvals_mut()).request_call(ask, turn, CallId(3), None);
+    assert!(asked.is_ok());
+    assert_eq!(state.in_use(None), read);
+    state.apply(turn, over(1, ToolStatus::Ok));
+    assert_eq!(state.in_use(None), None);
 }

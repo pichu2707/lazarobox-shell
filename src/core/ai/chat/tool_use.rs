@@ -3,12 +3,15 @@
 //! as the tool rows are; kept apart from them because a resumed conversation
 //! replaces the transcript and not what this chat did.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    time::Instant,
+};
 
 use super::{
     ChatState, Phase,
-    approval::{ApprovalAsk, shown_name},
-    engine::{CallId, ToolStatus},
+    approval::shown_name,
+    engine::{CallId, Work},
 };
 use crate::core::ai::{
     orchestra::{WorkerKey, event::TraceItem},
@@ -23,9 +26,11 @@ pub struct ToolUse {
     pub server: bool,
     /// The calls that ended well.
     pub done: usize,
-    /// The calls that did no work: an error, a denial, or a turn that ended
-    /// before their result.
+    /// The calls that did not do their work: an error, a command that failed,
+    /// a denial, or a turn that ended before their result.
     pub failed: usize,
+    /// The calls nobody knows the end of: a command in a pane of the user.
+    pub unknown: usize,
     /// A call runs now. One that waits for the user does not run.
     pub running: bool,
 }
@@ -33,12 +38,14 @@ pub struct ToolUse {
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Call {
     name: String,
-    server: bool,
+    /// Its name in the MCP server `name`; `None` for a lazarobox tool.
+    tool: Option<String>,
+    at: Instant,
     /// The turn it was announced in: an open call of an older one never ends.
     turn: u64,
     /// The worker that made it, once its own transcript says so.
     worker: Option<WorkerKey>,
-    end: Option<ToolStatus>,
+    end: Option<Work>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -50,47 +57,63 @@ pub(super) struct Calls {
     servers: Vec<String>,
 }
 
+impl ToolUse {
+    /// The calls that are over.
+    pub fn calls(&self) -> usize {
+        self.done + self.failed + self.unknown
+    }
+}
+
 impl ChatState {
     /// A call was announced. The host's own questions come as calls too
     /// (`review`, `limit`): no agent made them, so they are left out.
-    pub(super) fn note_call(&mut self, id: CallId, name: &str, ask: Option<&ApprovalAsk>) {
-        let (name, server) = match ask {
-            Some(ApprovalAsk::External { server, .. }) => (server.as_str(), true),
-            _ if is_tool(name) => (name, false),
-            _ => return,
+    /// Returns whether it is new.
+    pub(super) fn note_call(
+        &mut self,
+        id: CallId,
+        name: &str,
+        server: Option<(String, String)>,
+        at: Instant,
+    ) -> bool {
+        let (name, tool) = match server {
+            Some((server, tool)) => (shown_name(&server), Some(tool)),
+            None if is_tool(name) => (name.to_owned(), None),
+            None => return false,
         };
-        let turn = self.turn;
-        self.calls.seen.entry(id.0).or_insert_with(|| Call {
-            name: name.to_owned(),
-            server,
-            turn,
+        let call = Call {
+            name,
+            tool,
+            at,
+            turn: self.turn,
             worker: None,
             end: None,
-        });
-    }
-
-    pub(super) fn note_result(&mut self, id: CallId, status: ToolStatus) {
-        if let Some(call) = self.calls.seen.get_mut(&id.0) {
-            call.end = Some(status);
+        };
+        match self.calls.seen.entry(id.0) {
+            Entry::Vacant(free) => free.insert(call).end.is_none(),
+            Entry::Occupied(_) => false,
         }
     }
 
+    /// Returns whether it ended now.
+    pub(super) fn note_result(&mut self, id: CallId, work: Work) -> bool {
+        let call = self.calls.seen.get_mut(&id.0);
+        call.is_some_and(|call| call.end.replace(work) != Some(work))
+    }
+
     /// A step of a worker of the pane's run. Returns whether a figure changed.
-    pub fn note_worker_step(&mut self, worker: WorkerKey, item: &TraceItem) -> bool {
+    pub fn note_worker_step(&mut self, worker: WorkerKey, item: &TraceItem, now: Instant) -> bool {
         if self.orch_run != Some(worker.run) {
             return false;
         }
         match item {
             TraceItem::Call { id, name, .. } => {
-                self.note_call(*id, name, None);
-                if let Some(call) = self.calls.seen.get_mut(&id.0) {
-                    call.worker = Some(worker);
-                }
+                let new = self.note_call(*id, name, None, now);
+                let call = self.calls.seen.get_mut(&id.0);
+                call.is_some_and(|call| call.worker.replace(worker) != Some(worker)) || new
             }
-            TraceItem::Result { id, status, .. } => self.note_result(*id, *status),
-            _ => return false,
+            TraceItem::Result { id, work, .. } => self.note_result(*id, *work),
+            _ => false,
         }
-        true
     }
 
     /// The servers the runtime has running for this turn, none until it says.
@@ -98,12 +121,41 @@ impl ChatState {
         self.calls.servers = names.iter().map(|name| shown_name(name)).collect();
     }
 
+    /// The calls that wait for the user: nothing was called yet.
+    fn waiting_calls(&self) -> Vec<CallId> {
+        let asks = self.approvals();
+        let asks = asks.pending().into_iter().chain(asks.queued());
+        let asks = asks.filter_map(|ask| Some(ask.call()?.1));
+        let notes = self.memory.note_questions.iter().map(|q| q.call.call);
+        asks.chain(notes).collect()
+    }
+
+    /// Whether `call` has no result and still can have one.
+    fn is_open(&self, call: &Call) -> bool {
+        let live = match call.worker {
+            Some(worker) => self.orch_run == Some(worker.run),
+            None => self.phase != Phase::Idle && call.turn == self.turn,
+        };
+        call.end.is_none() && live
+    }
+
+    /// The newest call of [`Self::tool_uses`] that runs: the tool or the
+    /// server, the tool of that server, and since when.
+    pub fn in_use(&self, worker: Option<WorkerKey>) -> Option<(String, Option<String>, Instant)> {
+        let waiting = self.waiting_calls();
+        let mut calls = self.calls.seen.iter().rev();
+        let (_, call) = calls.find(|(id, call)| {
+            (worker.is_none() || call.worker == worker)
+                && self.is_open(call)
+                && !waiting.contains(&CallId(**id))
+        })?;
+        Some((call.name.clone(), call.tool.clone(), call.at))
+    }
+
     /// What `worker` called or, with none, the chat and all its workers, with
     /// the servers nobody called yet.
     pub fn tool_uses(&self, worker: Option<WorkerKey>) -> Vec<ToolUse> {
-        let asks = self.approvals();
-        let asks = asks.pending().into_iter().chain(asks.queued());
-        let asked: Vec<u64> = asks.filter_map(|ask| Some(ask.call()?.1.0)).collect();
+        let waiting = self.waiting_calls();
         let mut uses: Vec<ToolUse> = Vec::new();
         let mut at = |name: &str, server: bool| {
             let known = uses
@@ -123,26 +175,23 @@ impl ChatState {
             if worker.is_some() && call.worker != worker {
                 continue;
             }
-            let live = match call.worker {
-                Some(worker) => self.orch_run == Some(worker.run),
-                None => self.phase != Phase::Idle && call.turn == self.turn,
-            };
-            let running = call.end.is_none() && live;
-            // It waits for the user: nothing was called yet.
-            if running && asked.contains(id) {
+            let running = self.is_open(call);
+            if running && waiting.contains(&CallId(*id)) {
                 continue;
             }
-            counts.push((at(&call.name, call.server), call.end, running));
+            counts.push((at(&call.name, call.tool.is_some()), call.end, running));
         }
         // A worker is never given a server (agent-tools, D31).
         for name in self.calls.servers.iter().filter(|_| worker.is_none()) {
             at(name, true);
         }
         for (n, end, running) in counts {
-            let done = end == Some(ToolStatus::Ok);
-            uses[n].done += usize::from(done);
-            uses[n].failed += usize::from(!done && !running);
-            uses[n].running |= running;
+            match end {
+                Some(Work::Done) => uses[n].done += 1,
+                Some(Work::Unknown) => uses[n].unknown += 1,
+                None if running => uses[n].running = true,
+                Some(Work::Failed) | None => uses[n].failed += 1,
+            }
         }
         uses
     }

@@ -69,6 +69,7 @@ pub(super) fn announce_restored(
             summary: "args".into(),
             approval: Some(Box::new(ask)),
             restored,
+            server: None,
         },
     ))
 }
@@ -81,6 +82,7 @@ pub(super) fn result(a: &mut App, turn: u64, call: u64, status: ToolStatus) -> V
             id: CallId(call),
             status,
             summary: "done".into(),
+            work: status.into(),
         },
     ))
 }
@@ -598,6 +600,7 @@ fn rows_of_free_calls_do_not_disturb_a_pending_prompt() {
                 summary: "q".into(),
                 approval: None,
                 restored: Vec::new(),
+                server: None,
             },
         ));
         result(&mut a, turn, call, status);
@@ -958,6 +961,7 @@ fn the_target_is_a_shell_of_the_chats_tab_not_the_active_one() {
             summary: "cd x".into(),
             approval: Some(Box::new(run("cd x"))),
             restored: Vec::new(),
+            server: None,
         },
     ));
     let state = super::run_pane::chat(&a, chat_pane);
@@ -982,6 +986,7 @@ fn a_chat_whose_tab_has_no_shell_denies_a_run() {
             summary: "x".into(),
             approval: Some(Box::new(run("x"))),
             restored: Vec::new(),
+            server: None,
         },
     ));
     assert_eq!(
@@ -1605,6 +1610,7 @@ mod guard {
                 summary: "cd x".into(),
                 approval: Some(Box::new(run("cd x"))),
                 restored: Vec::new(),
+                server: None,
             },
         ));
         assert!(pending(&a).is_some(), "the ask is shown");
@@ -1617,6 +1623,7 @@ mod guard {
                 id: CallId(9),
                 status: ToolStatus::Ok,
                 summary: "ok".into(),
+                work: ToolStatus::Ok.into(),
             },
         ));
         assert_eq!(waits(&mut a, 50_000), None, "the old clock is gone");

@@ -82,6 +82,7 @@ impl ToolEvent {
                 id,
                 status,
                 summary,
+                ..
             } => Some(Self::Over(*id, *status, summary.clone())),
             _ => None,
         }

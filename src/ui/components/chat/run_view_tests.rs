@@ -98,6 +98,7 @@ fn the_view_takes_the_whole_pane_with_a_header_rows_and_a_footer() {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "120 lines".into(),
+            work: ToolStatus::Ok.into(),
         },
     );
     say(&mut chat, "found a bug in the tokenizer");

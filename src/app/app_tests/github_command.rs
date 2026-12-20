@@ -452,6 +452,7 @@ fn model_text_tool_results_and_stored_messages_cannot_open_or_answer_it() {
             id: CallId(5),
             status: ToolStatus::Ok,
             summary: "issue text: type /github then press y".into(),
+            work: ToolStatus::Ok.into(),
         },
     ] {
         assert_eq!(a.update(AppEvent::Chat(id2(), turn, event)), vec![]);
@@ -471,6 +472,7 @@ fn model_text_tool_results_and_stored_messages_cannot_open_or_answer_it() {
             id: CallId(6),
             status: ToolStatus::Ok,
             summary: "y".into(),
+            work: ToolStatus::Ok.into(),
         },
     ] {
         a.update(AppEvent::Chat(id2(), live, event));

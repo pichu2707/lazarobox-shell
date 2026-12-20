@@ -1083,6 +1083,7 @@ fn tool_call(id: u64, summary: &str) -> StreamEvent {
         summary: summary.into(),
         approval: None,
         restored: Vec::new(),
+        server: None,
     }
 }
 
@@ -1091,6 +1092,7 @@ fn tool_result(id: u64, summary: &str) -> StreamEvent {
         id: crate::core::ai::chat::engine::CallId(id),
         status: crate::core::ai::chat::engine::ToolStatus::Ok,
         summary: summary.into(),
+        work: crate::core::ai::chat::engine::ToolStatus::Ok.into(),
     }
 }
 

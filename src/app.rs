@@ -3944,6 +3944,7 @@ impl App {
     /// Applies one event of a chat turn. Events for a pane that is gone, is a
     /// shell, or belongs to another turn change nothing and draw nothing.
     fn on_chat(&mut self, id: PaneId, turn: u64, event: StreamEvent) -> Vec<Effect> {
+        let now = self.now();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -4002,7 +4003,7 @@ impl App {
                 StreamEvent::ToolCall { .. } | StreamEvent::ToolResult { .. }
             ))
         .then(|| event.clone());
-        let follow = chat.apply(turn, event);
+        let follow = chat.apply_at(turn, event, now);
         let finished = live && chat.phase() == Phase::Idle;
         if finished {
             chat.set_turn_failure(failure);

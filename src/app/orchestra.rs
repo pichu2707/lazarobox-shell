@@ -222,11 +222,12 @@ impl App {
         // when it changes what its tile on the board counts.
         if let OrchestraEvent::Trace { run, worker, item } = event {
             let kept = self.keep_worker_step(id, run, worker, &item);
+            let now = self.now();
             if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                 let shown = chat
                     .run_view()
                     .is_some_and(|v| (v.run, v.worker) == (run, worker));
-                let counted = chat.note_worker_step(WorkerKey { run, worker }, &item);
+                let counted = chat.note_worker_step(WorkerKey { run, worker }, &item, now);
                 chat.trace(run, worker, item);
                 self.dirty |= shown || counted && self.tasks.is_some();
             }

@@ -4429,6 +4429,7 @@ fn ask_call(id: u64, key: WorkerKey) -> StreamEvent {
             cloud: false,
         })),
         restored: Vec::new(),
+        server: None,
     }
 }
 
@@ -5992,11 +5993,13 @@ async fn a_routes_tool_rows_reach_the_app_as_trace() {
         summary: "a.rs".into(),
         approval: None,
         restored: Vec::new(),
+        server: None,
     };
     let result = StreamEvent::ToolResult {
         id: CallId(4),
         status: ToolStatus::Ok,
         summary: "3 lines".into(),
+        work: ToolStatus::Ok.into(),
     };
     tx.send(call).await.unwrap();
     tx.send(result).await.unwrap();
@@ -6032,7 +6035,8 @@ async fn a_routes_tool_rows_reach_the_app_as_trace() {
             TraceItem::Result {
                 id: CallId(4),
                 status: ToolStatus::Ok,
-                summary: "3 lines".into()
+                summary: "3 lines".into(),
+                work: ToolStatus::Ok.into(),
             },
         ]
     );
@@ -6161,6 +6165,7 @@ async fn text_said_before_a_tool_row_comes_before_it() {
         summary: String::new(),
         approval: None,
         restored: Vec::new(),
+        server: None,
     });
     let items: Vec<_> = std::iter::from_fn(|| app.try_recv().ok())
         .filter_map(|(_, event)| match event {

@@ -17,7 +17,7 @@ use std::{
 use serde_json::Value;
 
 use super::{
-    Outcome, ToolHost, ToolStatus, TurnScope, ended,
+    Outcome, ToolHost, ToolStatus, TurnScope, Work, ended,
     files::lock,
     gate::{CHAT_BUSY, RunGate},
 };
@@ -484,14 +484,16 @@ fn pin(request: &RunRequest, package: &Package) -> Option<Pin> {
 }
 
 /// Runs an approved command: judged again, then one run per chat and two in
-/// the app, then the jail. A non-zero exit is an ok result.
+/// the app, then the jail. A non-zero exit is an ok result: what the command
+/// did is told apart, when it ran.
 pub(super) async fn run(
     host: &ToolHost,
     scope: &TurnScope,
     call: &Call,
     asked: Option<Pin>,
-) -> (Outcome, ToolStatus, String) {
-    let (done, end) = attempt(host, scope, call, asked).await;
+) -> ((Outcome, ToolStatus, String), Option<Work>) {
+    let (done, ran) = attempt(host, scope, call, asked).await;
+    let (end, work) = ran.unzip();
     // A worker's command reaches the coordinator through `collect` (W6).
     if let Some(worker) = &scope.read_scope {
         let end = end.unwrap_or_else(|| RanEnd::Error(done.2.clone()));
@@ -503,7 +505,7 @@ pub(super) async fn run(
         };
         (worker.handle).ran(worker.run, worker.worker, ran);
     }
-    done
+    (done, work)
 }
 
 /// The program of a command and its whole line, for a worker's record.
@@ -513,12 +515,7 @@ pub(super) fn shown(call: &Call) -> (String, String) {
 }
 
 /// [`run`], with how the command ended when it ran.
-async fn attempt(
-    host: &ToolHost,
-    scope: &TurnScope,
-    call: &Call,
-    asked: Option<Pin>,
-) -> ((Outcome, ToolStatus, String), Option<RanEnd>) {
+async fn attempt(host: &ToolHost, scope: &TurnScope, call: &Call, asked: Option<Pin>) -> Done {
     let fail = |why: &str| (ended(ToolStatus::Error, why.to_owned(), why), None);
     // Without a nonce the output cannot be wrapped, so nothing may start.
     let Some(nonce) = new_nonce() else {
@@ -541,7 +538,7 @@ async fn attempt(
     done.unwrap_or_else(|why| fail(&why))
 }
 
-type Done = ((Outcome, ToolStatus, String), Option<RanEnd>);
+type Done = ((Outcome, ToolStatus, String), Option<(RanEnd, Work)>);
 
 async fn go(host: &ToolHost, plan: Plan, nonce: &str) -> Result<Done, String> {
     let Some(helper) = host.exec.helper.clone() else {
@@ -587,11 +584,12 @@ async fn go(host: &ToolHost, plan: Plan, nonce: &str) -> Result<Done, String> {
     if !ran.leftovers.is_empty() {
         text.push_str("\nsome private temporary files could not be removed");
     }
+    let work = outcome.work();
     let end = RanEnd::Ended {
         facts: outcome.facts(),
         tail: outcome.digest,
     };
-    Ok((ended(ToolStatus::Ok, text, &summary), Some(end)))
+    Ok((ended(ToolStatus::Ok, text, &summary), Some((end, work))))
 }
 
 /// An error result that still says what the run changed.

@@ -100,6 +100,26 @@ fn a_contradicting_note_waits_for_the_user_and_the_model_waits_too() {
 }
 
 #[test]
+fn a_note_that_waits_for_the_user_does_not_run() {
+    let (mut a, turn) = holding(false);
+    let call = StreamEvent::ToolCall {
+        id: CallId(1),
+        name: "memory_note".into(),
+        summary: String::new(),
+        approval: Some(Box::new(ApprovalAsk::MemoryNote(contradiction()))),
+        restored: Vec::new(),
+        server: None,
+    };
+    a.update(AppEvent::Chat(id2(), turn, call));
+    assert!(prompt(&a).contains("y replaces"));
+    assert_eq!(chat(&a, id2()).tool_uses(None), []);
+    // Once answered the note is being written.
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    a.update(key('y'));
+    assert!(chat(&a, id2()).tool_uses(None)[0].running);
+}
+
+#[test]
 fn yes_saves_the_new_note_as_a_replacement_and_says_so() {
     let (mut a, turn) = holding(false);
     ask(&mut a, turn, 1, contradiction());

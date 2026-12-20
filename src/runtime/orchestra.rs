@@ -539,10 +539,12 @@ impl Tracer {
                 id,
                 status,
                 summary,
+                work,
             } => self.send(TraceItem::Result {
                 id: *id,
                 status: *status,
                 summary: summary.clone(),
+                work: *work,
             }),
             // A failed `gh` read's stderr, for the worker view only (#811):
             // third-party text, so it never feeds a model. Only the host's

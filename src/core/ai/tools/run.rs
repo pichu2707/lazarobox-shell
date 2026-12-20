@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use super::label;
+use crate::core::ai::chat::engine::Work;
 use crate::core::ai::memory::redact::{self, redact};
 use crate::core::ai::sanitize::clean;
 
@@ -249,6 +250,18 @@ impl RunOutcome {
             &text
         };
         format!("{}\n{}", self.facts(), label::wrap(nonce, body))
+    }
+
+    /// Whether the command did its work: only exit code 0 says so.
+    pub fn work(&self) -> Work {
+        if self.timed_out || self.cancelled || self.signal.is_some() {
+            return Work::Failed;
+        }
+        match self.exit {
+            Some(0) => Work::Done,
+            Some(_) => Work::Failed,
+            None => Work::Unknown,
+        }
     }
 
     /// One line of facts: how it ended, after how long, and whether the

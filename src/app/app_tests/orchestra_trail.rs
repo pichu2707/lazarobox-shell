@@ -50,6 +50,7 @@ fn call(a: &mut App, turn: u64, id: u64, name: &str, summary: &str) -> Vec<Effec
             summary: summary.into(),
             approval: None,
             restored: Vec::new(),
+            server: None,
         },
     ))
 }
@@ -62,6 +63,7 @@ fn result(a: &mut App, turn: u64, id: u64, status: ToolStatus, summary: &str) ->
             id: CallId(id),
             status,
             summary: summary.into(),
+            work: status.into(),
         },
     ))
 }
@@ -968,6 +970,7 @@ fn worker_result(
             id: CallId(id),
             status,
             summary: summary.into(),
+            work: status.into(),
         },
     ))
 }
