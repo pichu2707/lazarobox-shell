@@ -71,9 +71,10 @@ fn size(row: &[Piece]) -> usize {
 }
 
 /// `⚙ read_file ×6 · run_in_pane ×2 ✗1 · MCP github ×3` in at most `width`
-/// columns: what runs comes first, then the tools and then the servers, the
-/// most used first. With no room the servers it called stay the longest, then
-/// the tools, and the servers nobody called go first; `+N` is how many entries
+/// columns: what runs comes first, then what failed, then the tools and then
+/// the servers, the most used first. With no room what runs and what failed
+/// stay the longest, then the servers it called, then the tools, and the
+/// servers nobody called go first; `+N` is how many entries
 /// are out. `None` is an agent that tells nothing.
 pub fn row(tools: Option<&[ToolUse]>, width: usize) -> Vec<Piece> {
     let said = |text: &str| vec![(format!("{MARK}{text}"), Ink::Plain)];
@@ -85,7 +86,15 @@ pub fn row(tools: Option<&[ToolUse]>, width: usize) -> Vec<Piece> {
     // The last keys keep the order the same from one draw to the next.
     let sorted = |rank: fn(&ToolUse) -> usize| {
         let mut all: Vec<&ToolUse> = tools.iter().collect();
-        all.sort_by_key(|t| (!t.running, rank(t), Reverse(t.calls()), &t.name));
+        all.sort_by_key(|t| {
+            (
+                !t.running,
+                t.failed == 0,
+                rank(t),
+                Reverse(t.calls()),
+                &t.name,
+            )
+        });
         all
     };
     let shown = sorted(|t| usize::from(t.server));
@@ -206,6 +215,30 @@ mod tests {
         assert_eq!(line(&tools, 80), "⚙ run_in_pane ×2 ✗1 · grep ✗2");
         let row = row(Some(&tools), 80);
         assert_eq!(row[2], (" ✗1".to_owned(), Ink::Failed));
+    }
+
+    #[test]
+    fn a_tool_that_failed_goes_after_what_runs_and_before_the_rest() {
+        let broken = ToolUse {
+            failed: 1,
+            ..used("run_command", 0)
+        };
+        let tools = [
+            used("read_file", 6),
+            server("github", 3),
+            running(used("grep", 1)),
+            broken,
+        ];
+        for (width, want) in [
+            (
+                80,
+                "⚙ ▸ grep ×1 · run_command ✗1 · read_file ×6 · MCP github ×3",
+            ),
+            (36, "⚙ ▸ grep ×1 · run_command ✗1 · +2"),
+        ] {
+            assert_eq!(line(&tools, width), want, "{width}");
+        }
+        assert_eq!(line(&tools[..2], 80), "⚙ read_file ×6 · MCP github ×3");
     }
 
     #[test]

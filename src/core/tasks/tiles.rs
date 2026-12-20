@@ -480,13 +480,13 @@ pub struct TileAsk {
     pub summary: Option<String>,
 }
 
-/// What a waiting tile says when its ask is not shown whole.
 /// Before the name of the call a tile runs, the fewest columns that name is
 /// cut to, and the seconds from which its time shows.
 const USING: &str = " · using ";
 const USING_MIN: usize = 8;
 const USING_SECS: u64 = 2;
 
+/// What a waiting tile says when its ask is not shown whole.
 pub const ANSWER: &str = " · answer in the chat";
 
 /// What the agent of a waiting tile asks, in at most `max` rows of `width`
