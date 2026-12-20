@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **The task board says which tools and MCP servers each agent uses (#1085).** Each tile has a row such as `⚙ read_file ×6 · run_in_pane ×2 ✗1 · MCP github ×3`, with the calls since the chat was opened and what runs now first and highlighted. `×` counts only what ended well; `✗` is what failed or was denied. A server that runs for the chat and that nobody called is dim. What does not fit is `+N`, and on a low tile, or under a long question, the row gives way. A terminal agent, and a chat on an engine that gets no lazarobox tools (opencode, LM Studio, vLLM), read `no data`.
+
 ## [1.63.0] - 2026-12-20
 
 ### Added
