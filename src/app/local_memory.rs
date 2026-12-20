@@ -250,6 +250,7 @@ impl App {
         }
         let asked = chat.take_note_question()?;
         let call = asked.call;
+        chat.start_call(call.call, now);
         if yes {
             let replace = Replace {
                 id: asked.old,

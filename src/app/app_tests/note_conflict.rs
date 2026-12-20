@@ -113,10 +113,14 @@ fn a_note_that_waits_for_the_user_does_not_run() {
     a.update(AppEvent::Chat(id2(), turn, call));
     assert!(prompt(&a).contains("y replaces"));
     assert_eq!(chat(&a, id2()).tool_uses(None), []);
-    // Once answered the note is being written.
-    NOW_MS.with(|n| n.set(n.get() + 1_000));
+    // Once answered the note is being written, and only from then on.
+    NOW_MS.with(|n| n.set(n.get() + 60_000));
     a.update(key('y'));
     assert!(chat(&a, id2()).tool_uses(None)[0].running);
+    NOW_MS.with(|n| n.set(n.get() + 3_000));
+    let tile = a.board_tiles().remove(0);
+    let using = Some(("memory_note".to_owned(), Duration::from_secs(3)));
+    assert_eq!(tile.using, using);
 }
 
 #[test]

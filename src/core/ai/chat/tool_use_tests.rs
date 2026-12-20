@@ -174,6 +174,7 @@ fn a_call_of_a_worker_counts_once_in_its_chat_and_in_its_own() {
         id: CallId(7),
         name: "grep".into(),
         summary: String::new(),
+        asks: false,
     };
     // The host tells it in the chat and in the transcript, in any order.
     state.apply(turn, call(7, "grep", None));
@@ -200,6 +201,7 @@ fn a_call_of_a_worker_counts_once_in_its_chat_and_in_its_own() {
         id: CallId(9),
         name: "review".into(),
         summary: String::new(),
+        asks: false,
     };
     assert!(!state.note_worker_step(key(1, 1), &review, now()));
     assert!(!state.note_worker_step(key(1, 1), &TraceItem::Text("x".into()), now()));
@@ -222,6 +224,7 @@ fn the_run_that_ends_leaves_no_call_running() {
         id: CallId(1),
         name: "grep".into(),
         summary: String::new(),
+        asks: false,
     };
     state.note_worker_step(key, &step, now());
     assert_eq!(all(&state), ["grep 0/0*"]);
@@ -295,4 +298,38 @@ fn the_call_that_runs_is_told_with_its_start() {
     assert_eq!(state.in_use(None), read);
     state.apply(turn, over(1, ToolStatus::Ok));
     assert_eq!(state.in_use(None), None);
+}
+
+#[test]
+fn a_call_of_a_worker_that_asks_waits_for_the_event_of_the_chat() {
+    let key = WorkerKey {
+        run: RunId(1),
+        worker: WorkerId(1),
+    };
+    let step = |id| TraceItem::Call {
+        id: CallId(id),
+        name: "grep".into(),
+        summary: String::new(),
+        asks: true,
+    };
+    let mut state = chat();
+    let (turn, _) = sent(&mut state, "hi");
+    state.set_orch_run(Some(key.run));
+    assert!(
+        !state.note_worker_step(key, &step(1), now()),
+        "no figure yet"
+    );
+    assert_eq!((all(&state), state.in_use(None)), (Vec::new(), None));
+    state.apply(turn, call(1, "grep", None));
+    assert_eq!(all(&state), ["grep 0/0*"]);
+    // One nobody could be asked about ends with no event in the chat.
+    state.note_worker_step(key, &step(2), now());
+    let denied = TraceItem::Result {
+        id: CallId(2),
+        status: ToolStatus::Denied,
+        summary: String::new(),
+        work: ToolStatus::Denied.into(),
+    };
+    assert!(state.note_worker_step(key, &denied, now()));
+    assert_eq!(all(&state), ["grep 0/1*"]);
 }

@@ -529,11 +529,16 @@ impl Tracer {
     fn row(&self, event: &StreamEvent) {
         match event {
             StreamEvent::ToolCall {
-                id, name, summary, ..
+                id,
+                name,
+                summary,
+                approval,
+                ..
             } => self.send(TraceItem::Call {
                 id: *id,
                 name: name.clone(),
                 summary: summary.clone(),
+                asks: approval.is_some(),
             }),
             StreamEvent::ToolResult {
                 id,

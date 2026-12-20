@@ -40,7 +40,11 @@ struct Call {
     name: String,
     /// Its name in the MCP server `name`; `None` for a lazarobox tool.
     tool: Option<String>,
+    /// When it was announced or, if it waited for the user, answered.
     at: Instant,
+    /// The transcript of its worker says that it asks, and the chat has not
+    /// asked yet.
+    held: bool,
     /// The turn it was announced in: an open call of an older one never ends.
     turn: u64,
     /// The worker that made it, once its own transcript says so.
@@ -84,6 +88,7 @@ impl ChatState {
             name,
             tool,
             at,
+            held: false,
             turn: self.turn,
             worker: None,
             end: None,
@@ -91,6 +96,13 @@ impl ChatState {
         match self.calls.seen.entry(id.0) {
             Entry::Vacant(free) => free.insert(call).end.is_none(),
             Entry::Occupied(_) => false,
+        }
+    }
+
+    /// `id` goes on at `now`: the chat heard of it, or the user answered it.
+    pub fn start_call(&mut self, id: CallId, now: Instant) {
+        if let Some(call) = self.calls.seen.get_mut(&id.0) {
+            (call.at, call.held) = (now, false);
         }
     }
 
@@ -106,10 +118,13 @@ impl ChatState {
             return false;
         }
         match item {
-            TraceItem::Call { id, name, .. } => {
+            TraceItem::Call { id, name, asks, .. } => {
                 let new = self.note_call(*id, name, None, now);
-                let call = self.calls.seen.get_mut(&id.0);
-                call.is_some_and(|call| call.worker.replace(worker) != Some(worker)) || new
+                let Some(call) = self.calls.seen.get_mut(&id.0) else {
+                    return false;
+                };
+                call.held |= new && *asks;
+                call.worker.replace(worker) != Some(worker) && !call.held
             }
             TraceItem::Result { id, work, .. } => self.note_result(*id, *work),
             _ => false,
@@ -147,6 +162,7 @@ impl ChatState {
         let (_, call) = calls.find(|(id, call)| {
             (worker.is_none() || call.worker == worker)
                 && self.is_open(call)
+                && !call.held
                 && !waiting.contains(&CallId(**id))
         })?;
         Some((call.name.clone(), call.tool.clone(), call.at))
@@ -176,7 +192,7 @@ impl ChatState {
                 continue;
             }
             let running = self.is_open(call);
-            if running && waiting.contains(&CallId(*id)) {
+            if running && (call.held || waiting.contains(&CallId(*id))) {
                 continue;
             }
             counts.push((at(&call.name, call.tool.is_some()), call.end, running));

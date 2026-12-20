@@ -89,6 +89,7 @@ fn the_view_takes_the_whole_pane_with_a_header_rows_and_a_footer() {
             id: CallId(1),
             name: "read_file".into(),
             summary: "src/parser.rs".into(),
+            asks: false,
         },
     );
     chat.trace(

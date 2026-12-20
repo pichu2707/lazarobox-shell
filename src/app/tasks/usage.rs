@@ -40,18 +40,11 @@ impl App {
         (told || !uses.is_empty()).then_some(uses)
     }
 
-    /// The call agent `key` runs and for how long. It may have waited for the
-    /// user first: its time starts no sooner than `since`, when the agent went
-    /// on working.
-    pub(in crate::app) fn agent_using(
-        &self,
-        key: AgentKey,
-        since: Option<Instant>,
-    ) -> Option<(String, Duration)> {
+    /// The call agent `key` runs and for how long.
+    pub(in crate::app) fn agent_using(&self, key: AgentKey) -> Option<(String, Duration)> {
         let chat = (self.panes.get(&key.pane())).and_then(PaneState::chat_state)?;
         let (name, tool, at) = chat.in_use(worker_of(key))?;
-        let from = since.map_or(at, |since| since.max(at));
-        let time = self.now().saturating_duration_since(from);
+        let time = self.now().saturating_duration_since(at);
         Some((tools::in_use(&name, tool.as_deref()), time))
     }
 }

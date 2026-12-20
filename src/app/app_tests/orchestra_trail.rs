@@ -951,6 +951,7 @@ fn worker_call(a: &mut App, run: RunId, worker: u32, id: u64, summary: &str) -> 
             id: CallId(id),
             name: "exec".into(),
             summary: summary.into(),
+            asks: false,
         },
     ))
 }

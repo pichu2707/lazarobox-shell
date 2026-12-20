@@ -302,6 +302,7 @@ fn a_call_of_a_worker_is_drawn_only_with_the_board_open() {
             id: CallId(id),
             name: "grep".into(),
             summary: String::new(),
+            asks: false,
         })
     };
     a.take_dirty();
@@ -340,14 +341,52 @@ fn the_state_says_the_call_in_use_and_its_seconds() {
     assert!(!says(&a, "using"), "nothing runs");
 }
 
+/// A call of a worker is told first in its transcript: until the chat asks for
+/// it nobody can have said yes, and the time of the answer is not its time.
 #[test]
-fn the_time_the_user_took_to_answer_is_not_time_in_use() {
-    let (mut a, panes) = team(BIG);
-    let turn = work(&mut a, 1);
-    a.update(AppEvent::Chat(panes[0], turn, call(1, "grep")));
-    NOW_MS.with(|n| n.set(n.get() + 60_000));
-    let key = AgentKey::Chat(panes[0]);
-    let secs = |since| a.agent_using(key, since).unwrap().1.as_secs();
-    assert_eq!(secs(None), 60);
-    assert_eq!(secs(Some(a.now() - Duration::from_secs(5))), 5);
+fn a_call_of_a_worker_is_in_use_from_the_answer_of_the_user() {
+    use super::orchestra_run::{RUN, event, row, running};
+    use crate::core::ai::{
+        chat::approval::{ApprovalAsk, Reach},
+        orchestra::worker::WorkerStatus,
+    };
+    let (mut a, turn) = running();
+    a.update(event(row(RUN, 1, WorkerStatus::Running)));
+    let pane = a.agent_rows()[0].snap.key.pane();
+    let worker = WorkerKey {
+        run: RUN,
+        worker: WorkerId(1),
+    };
+    let both = [AgentKey::Chat(pane), AgentKey::Worker(pane, worker)];
+    let using = |a: &App| both.map(|key| tile(a, key).using);
+    let wait = |ms| NOW_MS.with(|n| n.set(n.get() + ms));
+    a.update(event(OrchestraEvent::Trace {
+        run: RUN,
+        worker: worker.worker,
+        item: TraceItem::Call {
+            id: CallId(1),
+            name: "read_file".into(),
+            summary: String::new(),
+            asks: true,
+        },
+    }));
+    assert_eq!(using(&a), [None, None], "its question is still to come");
+    let ask = ApprovalAsk::WorkerRead {
+        path: "b.txt".into(),
+        label: "worker".into(),
+        worker,
+        reach: Reach::Other,
+        cloud: true,
+    };
+    let mut asked = call(1, "read_file");
+    if let StreamEvent::ToolCall { approval, .. } = &mut asked {
+        *approval = Some(Box::new(ask));
+    }
+    a.update(AppEvent::Chat(pane, turn, asked));
+    assert_eq!(using(&a), [None, None], "it waits");
+    wait(60_000);
+    a.update(key('y'));
+    wait(3_000);
+    let read = Some(("read_file".to_owned(), Duration::from_secs(3)));
+    assert_eq!(using(&a), [read.clone(), read]);
 }

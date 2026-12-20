@@ -105,6 +105,8 @@ pub enum TraceItem {
         id: CallId,
         name: String,
         summary: String,
+        /// Its event in the chat, which comes after this one, asks the user.
+        asks: bool,
     },
     /// The end of the call `id`.
     Result {

@@ -74,6 +74,7 @@ fn control_characters_of_a_worker_are_stripped() {
             id: CallId(1),
             name: "run\u{1b}[2J".into(),
             summary: "ls \u{1b}]0;title\u{7}-la".into(),
+            asks: false,
         },
     );
     let shown = rows(&state);
@@ -88,6 +89,7 @@ fn a_tool_call_and_its_result_are_two_rows() {
         id: CallId(1),
         name: "read_file".into(),
         summary: "a.rs".into(),
+        asks: false,
     };
     state.trace(RUN, WorkerId(1), call);
     state.trace(
@@ -126,6 +128,7 @@ fn a_failed_tool_result_is_drawn_as_an_alert() {
             id: CallId(1),
             name: "run".into(),
             summary: String::new(),
+            asks: false,
         },
     );
     state.trace(
@@ -277,6 +280,7 @@ fn a_call_after_a_full_text_drops_only_the_excess() {
             id: CallId(1),
             name: "run".into(),
             summary: "y".repeat(400),
+            asks: false,
         },
     );
     state.trace(RUN, WorkerId(1), text(&line.repeat(3)));
@@ -323,6 +327,7 @@ fn tool_rows_are_capped() {
             id: CallId(1),
             name: "run".into(),
             summary: "y".repeat(5000),
+            asks: false,
         },
     );
     state.trace(

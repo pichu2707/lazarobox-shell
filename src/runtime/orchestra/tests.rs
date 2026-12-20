@@ -6006,8 +6006,17 @@ async fn a_routes_tool_rows_reach_the_app_as_trace() {
     tx.send(StreamEvent::Delta("not a row".into()))
         .await
         .unwrap();
+    let asked = StreamEvent::ToolCall {
+        id: CallId(5),
+        name: "read_file".into(),
+        summary: "b.rs".into(),
+        approval: Some(Box::new(ApprovalAsk::read("b.rs"))),
+        restored: Vec::new(),
+        server: None,
+    };
+    tx.send(asked).await.unwrap();
     // The orchestrator turn still hears them.
-    for _ in 0..3 {
+    for _ in 0..4 {
         timeout(Duration::from_secs(5), seen.recv()).await.unwrap();
     }
     let mut got = Vec::new();
@@ -6030,13 +6039,20 @@ async fn a_routes_tool_rows_reach_the_app_as_trace() {
             TraceItem::Call {
                 id: CallId(4),
                 name: "read_file".into(),
-                summary: "a.rs".into()
+                summary: "a.rs".into(),
+                asks: false,
             },
             TraceItem::Result {
                 id: CallId(4),
                 status: ToolStatus::Ok,
                 summary: "3 lines".into(),
                 work: ToolStatus::Ok.into(),
+            },
+            TraceItem::Call {
+                id: CallId(5),
+                name: "read_file".into(),
+                summary: "b.rs".into(),
+                asks: true,
             },
         ]
     );

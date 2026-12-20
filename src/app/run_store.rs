@@ -322,7 +322,9 @@ impl App {
         }
         let trail = self.run_keep.trails.entry(run).or_default();
         match item {
-            TraceItem::Call { id, name, summary } => {
+            TraceItem::Call {
+                id, name, summary, ..
+            } => {
                 trail.worker_call(worker.0, *id, name, summary);
                 Vec::new()
             }

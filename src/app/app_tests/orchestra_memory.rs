@@ -66,6 +66,7 @@ fn a_worker_that_ends_with_a_decision_writes_nothing_to_the_memory() {
             id: CallId(1),
             name: "read_file".into(),
             summary: RESULT.into(),
+            asks: false,
         }),
         trace(TraceItem::Result {
             id: CallId(1),

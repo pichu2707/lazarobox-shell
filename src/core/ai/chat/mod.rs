@@ -2533,6 +2533,7 @@ impl ChatState {
                 ..
             } => {
                 self.note_call(id, &name, server.map(|of| *of), now);
+                self.start_call(id, now);
                 self.tool_call(id, name, summary);
                 Follow::Nothing
             }

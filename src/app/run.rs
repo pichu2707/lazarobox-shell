@@ -221,11 +221,15 @@ impl App {
 
     /// Ends the pending approval of chat `id` with `reply`, writing nothing.
     pub(super) fn close_approval(&mut self, id: PaneId, reply: Reply) -> Option<Approval> {
+        let now = self.now();
         let chat = self.panes.get_mut(&id)?.chat_mut()?;
         let approval_id = chat.approvals().pending()?.id();
         let (approval, _) = chat
             .approvals_mut()
             .answer(approval_id, reply, Press::Press)?;
+        if let Some((_, call)) = approval.call() {
+            chat.start_call(call, now);
+        }
         chat.set_run_target(None);
         chat.set_orphan(None);
         chat.set_armed_at(None);
