@@ -55,7 +55,7 @@ A task worktree MUST be created on the first agent launch for the task, or by an
 - GIVEN a task with no worktree
 - WHEN a row of the picker is chosen, or `s` is pressed
 - THEN git is asked off the UI thread whether `HEAD` exists, the notice reads `tasks: checking the repo for a first commit` meanwhile, and the worktree question opens only when the answer says there is a commit or cannot tell (no repo, git missing or late)
-- AND with no commit the notice reads `tasks: the repo has no commits yet; make a first commit`, no question opens and nothing is created
+- AND with no commit, on a board in navigation, the question `the repo has no commits yet; make an empty first commit? y makes it, other keys cancel` opens instead of the worktree question and takes no key for a moment, as it opened by itself; on a board in another question the notice reads `tasks: the repo has no commits yet; make a first commit` and nothing opens (see task-board, Starting from zero)
 - AND only the answer of the last ask of that board counts: an older one, or one of another board, is dropped; an answer that finds the user in another question says `try again` and opens nothing
 - AND the check of the creation still runs, since the repo can change in between
 

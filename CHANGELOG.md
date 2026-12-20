@@ -10,6 +10,10 @@ baseline.
 
 ## [Unreleased]
 
+### Added
+
+- **Start a project from zero on the task board.** In a folder with no git repo the board stays open and `+` asks to run `git init` with an empty first commit (`chore: start`); in a repo with no commit, launching a task asks to make that commit before its worktree. Nothing runs without `y`, every outcome is a notice (a missing git identity says how to set it), and `git init` is refused in your home folder, `/`, `/tmp` and any folder the chat's jail does not take as a project.
+
 ## [1.64.0] - 2026-12-20
 
 ### Added

@@ -96,10 +96,54 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 - WHEN the board is opened
 - THEN one line says there are no tasks and names `+`, the key that creates one, the grid area says no agents, and `Esc` twice closes it
 
-#### Scenario: Not a git repo [auto]
+#### Scenario: Not a git repo [auto, TestBackend + insta]
 - GIVEN a folder that is not in a git repo
 - WHEN the board is opened
-- THEN a notice says `git init first: tasks need a local repo` (a local repo is enough, no GitHub) and the board does not open
+- THEN the board stays open and empty, its column reads `no git repo in <folder> · + runs git init and an empty first commit` and the notice reads `no git repo here: + makes one with git init` (see Starting from zero)
+- AND a board that had shown tasks and then finds no repo closes with `git init first: tasks need a local repo`, as does `Ctrl+Space B` with no folder to open on
+
+### Requirement: Starting from zero
+A folder with no git repo, and a repo with no commit, MUST be made ready from the board, and only after the user's `y`. In a folder with no repo, `+` MUST ask `git init <folder> with an empty first commit? y runs it, other keys cancel`; the other task keys MUST repeat the notice of the board. In a repo with no commit, a launch that needs a worktree MUST ask `the repo has no commits yet; make an empty first commit? y makes it, other keys cancel` (see task-worktrees). Only a fresh unmodified `y` MUST run git; a held key MUST keep the question and never answer it; a question that opened by itself MUST take no key for a moment; any other key MUST cancel with `tasks: nothing was made`. While git runs the notice MUST read `tasks: preparing the repo…`, and a second ask MUST say git is still preparing and send nothing.
+
+Git MUST run off the UI thread, as the other task commands do: no shell, the git variables of the environment removed, no terminal prompt, the user's own git config, and never a remote. `git init` MUST run only in a folder that is in no repo (by lazarobox's own look and by git's) and that the chat's jail takes as a project folder: never HOME, `/`, `/tmp`, a folder above HOME, outside HOME or holding secrets (`tasks: <folder> is too broad for a git repo; start lazarobox in a project folder`). A folder inside a repo at HOME MUST be refused (`tasks: this folder is inside the git repo of your home folder; tasks need a project repo`). The first commit MUST be `git commit --allow-empty --only -q -m "chore: start"`, so that what the user staged stays staged and out of it, and MUST NOT be made when the repo already has a commit (`tasks: the repo already has a commit`).
+
+Every outcome MUST be a notice, the answer of an older board's preparation included: `tasks: made a git repo in <folder> with an empty first commit`, `tasks: empty first commit made`, or what git said after `tasks: git could not make the first commit:` (after `tasks: made a git repo in <folder>;` when `git init` ran). A missing git identity MUST add how to set it (`git config --global user.name` and `user.email`), found with `git var GIT_AUTHOR_IDENT` so that it holds in any language. After a preparation in a folder with no repo the board MUST read its tasks again, keeping that notice; when it succeeded it MUST then open the new-task field, when the board is still in navigation. After a first commit for a launch, the worktree question of that launch MUST open, when the board is still in navigation.
+
+#### Scenario: `+` asks before anything runs [auto, TestBackend + insta]
+- GIVEN a board open in `my-project`, a folder with no repo
+- WHEN `+` is pressed
+- THEN the question `git init my-project with an empty first commit? y runs it, other keys cancel` shows and nothing is sent
+- AND `y` sends one preparation for the board's folder and the notice reads `tasks: preparing the repo…`
+
+#### Scenario: Cancelled or held [auto]
+- GIVEN that question
+- WHEN a held `+` arrives, then another key
+- THEN the held key keeps the question, the other cancels with `tasks: nothing was made`, and nothing runs
+
+#### Scenario: Ready, then a new task [auto]
+- GIVEN a preparation that made the repo
+- WHEN its answer arrives
+- THEN the notice says so, the tasks are read again and, once read, `new task:` is open
+
+#### Scenario: Git fails [auto]
+- GIVEN a preparation in a folder with no repo
+- WHEN git answers that it could not make the first commit
+- THEN the notice is git's line, the tasks are read again and no field opens
+
+#### Scenario: First commit for a launch [auto]
+- GIVEN a launch whose check found a repo with no commit
+- WHEN `y` is pressed after the moment the question takes no key, and the commit is made
+- THEN the notice reads `tasks: empty first commit made` and the worktree question of that launch opens
+
+#### Scenario: Refused folders [auto]
+- GIVEN HOME, `/`, `/tmp`, a folder outside HOME, a folder inside a repo, a folder inside a repo at HOME
+- WHEN a preparation runs there
+- THEN no repo is made: the broad folders are too broad, the folder inside a repo gets only the first commit of that repo, and the repo at HOME is refused
+
+#### Scenario: No git identity [auto]
+- GIVEN a git with no user name or email
+- WHEN a preparation runs in a project folder
+- THEN the notice says the repo was made, quotes git and says how to set the identity
 
 ### Requirement: The chat beside the board
 `o` in navigation mode, from the column or the tiles, MUST give the keys to the board chat: a lazarobox chat for the whole board, linked to no task. There MUST be at most one per repository. When there is none, `o` MUST open it through the normal chat open path, in a tab of its own, with the repository of the board as its folder, no loadout, no shell and an empty conversation, so that the next key typed is text. A chat opened by hand or for a task MUST NOT be used as the board chat, and one whose folder was changed with `/cd` MUST stop being it, and stays beside while it is there. Until the board knows its repository, `o` MUST be refused with a notice. While the folder of a new board chat is being checked, a key or a paste MUST show a notice and not be dropped in silence.
