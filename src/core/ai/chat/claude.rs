@@ -37,7 +37,7 @@ use super::stream::{
     CLI_LINE_CAP, ERROR_CAP, JsonlDecoder, Lines, StreamDecoder, error_message, finish_with,
     json_object,
 };
-use super::usage::{CostSource, TurnUsage, count, micros, model_id};
+use super::usage::{CostSource, TurnUsage, UsageFold, count, micros, model_id};
 use crate::core::ai::tools::wiring::CLAUDE_TOOL_PREFIX;
 
 /// The failure of a turn in which claude started a tool that is not ours.
@@ -254,6 +254,8 @@ pub struct ClaudeDecoder {
     /// The ids of this chat's tool calls started and not answered yet: while
     /// there is one, claude is at a pause where it takes queued input.
     calls: Vec<String>,
+    /// What the requests of the turn that ended used.
+    so_far: UsageFold,
 }
 
 impl ClaudeDecoder {
@@ -266,6 +268,7 @@ impl ClaudeDecoder {
             wired: false,
             limit: None,
             calls: Vec::new(),
+            so_far: UsageFold::default(),
         }
     }
 
@@ -311,6 +314,9 @@ impl ClaudeDecoder {
             return vec![];
         }
         let event = &value["event"];
+        if event["type"].as_str() == Some("message_delta") {
+            return self.request_over(event);
+        }
         if event["type"].as_str() != Some("content_block_delta") {
             return vec![];
         }
@@ -331,6 +337,18 @@ impl ClaudeDecoder {
                 .collect(),
             _ => vec![],
         }
+    }
+
+    /// A request of the turn ended. With a tool call another one follows:
+    /// what they used so far is told. After the last one `result` says it all.
+    fn request_over(&mut self, event: &Value) -> Vec<StreamEvent> {
+        let Some(usage) = top_level_usage(event) else {
+            return vec![];
+        };
+        self.so_far.add(Some(usage));
+        let more = event["delta"]["stop_reason"].as_str() == Some("tool_use");
+        let told = more.then(|| self.so_far.so_far()).flatten();
+        told.into_iter().collect()
     }
 
     fn result(&self, value: &Value) -> Vec<StreamEvent> {

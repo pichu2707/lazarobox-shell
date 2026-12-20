@@ -180,10 +180,7 @@ impl Session {
     /// side run: the session view has no `of which workers` figures.
     pub fn add(&mut self, engine: &str, run: Run, usage: &TurnUsage) {
         let model = usage.model.clone();
-        let total = usage
-            .input
-            .zip(usage.output)
-            .map(|(i, o)| i.saturating_add(o));
+        let total = usage.total();
         let partial = usage.partial || usage.input.is_none() || usage.output.is_none();
         let at = self
             .rows
@@ -226,6 +223,16 @@ impl Session {
         row.partial |= partial;
     }
 
+    /// Everything the session used.
+    pub fn spent(&self) -> Spent {
+        self.rows.iter().fold(Spent::default(), |sum, r| {
+            sum.plus(Spent {
+                tokens: r.total,
+                cost_micros: r.cost_micros,
+            })
+        })
+    }
+
     pub fn rows(&self) -> &[UsageRow] {
         &self.rows
     }
@@ -233,6 +240,22 @@ impl Session {
     /// The session held more pairs than it keeps.
     pub fn full(&self) -> bool {
         self.full
+    }
+}
+
+/// Tokens and the dollars an engine gave for them; `None` is no data.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Spent {
+    pub tokens: Option<u64>,
+    pub cost_micros: Option<u64>,
+}
+
+impl Spent {
+    pub fn plus(self, other: Spent) -> Spent {
+        Spent {
+            tokens: add(self.tokens, other.tokens),
+            cost_micros: add(self.cost_micros, other.cost_micros),
+        }
     }
 }
 

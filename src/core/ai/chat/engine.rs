@@ -429,6 +429,10 @@ pub enum StreamEvent {
     /// user queued while the turn ran (chat-turn-input): it went as a user
     /// message after the round's tool results. It is the user's own text.
     NoteTaken(String),
+    /// What the requests of the turn that ended so far used, all together:
+    /// each one replaces the last and [`Self::Usage`] replaces them all. Only
+    /// to show while the turn runs; a turn that is cut keeps the last one.
+    UsageSoFar(Box<TurnUsage>),
     /// What the turn used, as the engine reported it. Sent before the final
     /// event: nothing after `Done` or `Error` is delivered.
     Usage(Box<TurnUsage>),

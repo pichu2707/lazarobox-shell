@@ -562,6 +562,73 @@ mod usage_tests {
         );
     }
 
+    fn so_far(input: u64, output: u64) -> StreamEvent {
+        StreamEvent::UsageSoFar(Box::new(TurnUsage {
+            input: Some(input),
+            output: Some(output),
+            ..TurnUsage::default()
+        }))
+    }
+
+    #[test]
+    fn what_a_running_turn_used_so_far_counts_once() {
+        let mut state = chat();
+        assert_eq!(state.spent().tokens, None, "no data, never 0");
+        let (turn, _) = sent(&mut state, "hi");
+        assert_eq!(state.spent().tokens, None);
+        // Each report replaces the last: it is the sum up to then.
+        for (report, total) in [(so_far(100, 20), 120), (so_far(250, 50), 300)] {
+            state.apply(turn, report);
+            assert_eq!(state.spent().tokens, Some(total));
+            assert_eq!(state.turn_usage(), None, "nothing to store yet");
+        }
+        // The report of the whole turn takes their place.
+        state.apply(turn, usage(260, 60));
+        assert_eq!(state.spent().tokens, Some(320));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+        assert_eq!(state.spent().tokens, Some(320));
+        assert_eq!(state.turn_usage().and_then(|u| u.input), Some(260));
+        // The next turn adds to it.
+        let (turn, _) = sent(&mut state, "again");
+        assert_eq!(state.spent().tokens, Some(320));
+        state.apply(turn, so_far(5, 5));
+        assert_eq!(state.spent().tokens, Some(330));
+    }
+
+    #[test]
+    fn a_turn_cut_after_a_request_keeps_what_that_request_used() {
+        let ends: [fn(&mut ChatState, u64); 2] = [
+            |s, t| {
+                s.apply(t, StreamEvent::Error(ChatError::Failed("boom".into())));
+            },
+            |s, _| {
+                s.cancel();
+            },
+        ];
+        for end in ends {
+            let mut state = chat();
+            let (turn, _) = sent(&mut state, "hi");
+            state.apply(turn, so_far(100, 20));
+            end(&mut state, turn);
+            let got = state.turn_usage().expect("the record of the turn");
+            assert_eq!((got.input, got.partial), (Some(100), true));
+            assert_eq!(got.model.as_deref(), Some("llama3:8b"));
+            assert_eq!(state.spent().tokens, Some(120), "it does not fall");
+        }
+    }
+
+    #[test]
+    fn a_figure_with_only_one_side_is_no_total() {
+        let mut state = chat();
+        let (turn, _) = sent(&mut state, "hi");
+        let half = TurnUsage {
+            output: Some(9),
+            ..TurnUsage::default()
+        };
+        state.apply(turn, StreamEvent::UsageSoFar(Box::new(half)));
+        assert_eq!(state.spent().tokens, None);
+    }
+
     #[test]
     fn usage_survives_the_end_of_the_turn_and_is_cleared_by_the_next_send() {
         let mut state = chat();
