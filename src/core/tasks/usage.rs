@@ -6,6 +6,7 @@ use crate::core::ai::{
     agents::AgentKey,
     chat::{
         provider::{Provider, classify},
+        usage::model_id,
         usage_fmt::tok,
         usage_view::{Billing, Spent, dollar_part},
         wrap::text_width,
@@ -35,9 +36,15 @@ fn name(provider: Provider) -> &'static str {
     }
 }
 
+/// What `/cost` puts before a figure that lacks some of it.
+fn floor(lacks: bool) -> &'static str {
+    ["", "~"][usize::from(lacks)]
+}
+
 /// The figure as `/cost` writes it: never 0 for one nobody gave.
 fn tokens(spent: Spent) -> String {
-    spent.tokens.map_or_else(|| "no data".to_owned(), tok)
+    let known = |n| format!("{}{}", floor(spent.partial), tok(n));
+    spent.tokens.map_or_else(|| "no data".to_owned(), known)
 }
 
 impl Usage {
@@ -52,7 +59,7 @@ impl Usage {
         };
         Usage {
             provider: (!engine.is_empty()).then_some(provider),
-            model,
+            model: model_id(&model).unwrap_or_default(),
             spent: Spent::default(),
         }
     }
@@ -127,14 +134,18 @@ impl Fleet {
         };
         let mut whole = owners(true);
         let least = whole.len();
-        if least > 0 {
+        if least > 0 || self.spent.tokens.is_some() {
             whole.push((format!(" · these agents: {}", tokens(self.spent)), None));
         }
         if self.silent > 0 && self.spent.tokens.is_some() {
             whole.push((format!(" · {} no data", self.silent), None));
         }
         if let (Some(micros), Some(mode)) = (self.spent.cost_micros, billing) {
-            whole.push((format!(" · Claude {}", dollar_part(micros, mode)), None));
+            let usd = dollar_part(micros, mode);
+            whole.push((
+                format!(" · Claude {}{usd}", floor(self.spent.unpriced)),
+                None,
+            ));
         }
         let cuts = (least..=whole.len()).rev().map(|n| whole[..n].to_vec());
         let fits = |row: &Vec<Piece>| row.iter().map(|p| text_width(&p.0)).sum::<usize>() <= width;
@@ -201,6 +212,52 @@ mod tests {
             assert_eq!(whose("ollama", model), Some(Provider::Other), "{model}");
         }
         assert_eq!(whose("claude", "opus"), Some(Provider::Anthropic));
+    }
+
+    #[test]
+    fn a_figure_that_lacks_something_has_the_mark_of_cost() {
+        let mut usage = used("ollama", "qwen3:14b", Some(12_400));
+        usage.spent.partial = true;
+        assert_eq!(line(&usage, 32), "⬡ Local · qwen3:14b · ~12.4k tok");
+        assert_eq!(line(&usage, 12), "⬡ ~12.4k tok");
+        assert_eq!(line(&usage, 11), "⬡");
+        usage.spent.tokens = None;
+        assert_eq!(line(&usage, 32), "⬡ Local · qwen3:14b · no data");
+        usage = used("claude", "opus", Some(500));
+        usage.spent.cost_micros = Some(5_000);
+        usage.spent.unpriced = true;
+        assert_eq!(line(&usage, 32), "✻ Claude · opus · 500 tok");
+        let whole = tile(
+            AgentKey::Chat(PaneId::for_test(2)),
+            used("ollama", "", Some(1)),
+        );
+        let total = |usage: &Usage| {
+            let tiles = [
+                tile(AgentKey::Chat(PaneId::for_test(1)), usage.clone()),
+                whole.clone(),
+            ];
+            let row = Fleet::of(&tiles).row(Some(Billing::PerToken), 200);
+            row.into_iter().map(|p| p.0).collect::<String>()
+        };
+        let want = "these agents: 501 tok · Claude ~$0.0050";
+        assert!(total(&usage).ends_with(want), "{}", total(&usage));
+        usage.spent = Spent {
+            partial: true,
+            unpriced: false,
+            ..usage.spent
+        };
+        let want = "these agents: ~501 tok · Claude $0.0050";
+        assert!(total(&usage).ends_with(want), "{}", total(&usage));
+    }
+
+    #[test]
+    fn a_model_file_is_named_without_its_path() {
+        for path in ["/home/me/models/Qwen3-14B-Q4.gguf", "Qwen3-14B-Q4.gguf"] {
+            let usage = Usage::of("llamacpp", path);
+            assert_eq!(usage.model, "Qwen3-14B-Q4");
+            assert_eq!(usage.provider, Some(Provider::Local));
+        }
+        assert_eq!(Usage::of("ollama", "hf.co/a/b:Q4").model, "hf.co/a/b:Q4");
     }
 
     #[test]

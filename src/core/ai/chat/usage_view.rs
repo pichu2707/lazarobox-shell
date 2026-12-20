@@ -22,6 +22,9 @@ pub const SESSION_FULL_LINE: &str =
 /// The days a window of "last 7 days" covers, today included.
 const WINDOW_DAYS: u32 = 7;
 
+/// The one engine that gives dollars.
+pub const PRICED: &str = "claude";
+
 /// How a CLI engine is billed. It labels a reported dollar figure and
 /// nothing else.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -223,12 +226,19 @@ impl Session {
         row.partial |= partial;
     }
 
-    /// Everything the session used.
+    /// Everything the session used. What did not fit in the list is missing.
     pub fn spent(&self) -> Spent {
-        self.rows.iter().fold(Spent::default(), |sum, r| {
+        let full = Spent {
+            partial: self.full,
+            unpriced: self.full,
+            ..Spent::default()
+        };
+        self.rows.iter().fold(full, |sum, r| {
             sum.plus(Spent {
-                tokens: r.total,
+                tokens: add(r.input, r.output),
                 cost_micros: r.cost_micros,
+                partial: incomplete(r),
+                unpriced: r.engine == PRICED && r.costed < r.records,
             })
         })
     }
@@ -248,13 +258,19 @@ impl Session {
 pub struct Spent {
     pub tokens: Option<u64>,
     pub cost_micros: Option<u64>,
+    /// Some of the tokens are not known: the figure is a floor.
+    pub partial: bool,
+    /// The engine gave no dollars for some of them: that one is too.
+    pub unpriced: bool,
 }
 
 impl Spent {
-    pub fn of(usage: &TurnUsage) -> Spent {
+    pub fn of(engine: &str, usage: &TurnUsage) -> Spent {
         Spent {
-            tokens: usage.total(),
+            tokens: add(usage.input, usage.output),
             cost_micros: usage.cost_micros,
+            partial: usage.partial || usage.input.is_none() || usage.output.is_none(),
+            unpriced: engine == PRICED && usage.cost_micros.is_none(),
         }
     }
 
@@ -262,6 +278,8 @@ impl Spent {
         Spent {
             tokens: add(self.tokens, other.tokens),
             cost_micros: add(self.cost_micros, other.cost_micros),
+            partial: self.partial || other.partial,
+            unpriced: self.unpriced || other.unpriced,
         }
     }
 }

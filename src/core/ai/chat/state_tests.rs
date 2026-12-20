@@ -618,15 +618,96 @@ mod usage_tests {
     }
 
     #[test]
-    fn a_figure_with_only_one_side_is_no_total() {
+    fn a_figure_with_only_one_side_is_a_floor() {
+        let (one, none) = (Some(9), None);
+        for (input, output) in [(one, none), (none, one)] {
+            let mut state = chat();
+            let (turn, _) = sent(&mut state, "hi");
+            let half = Box::new(TurnUsage {
+                input,
+                output,
+                ..TurnUsage::default()
+            });
+            state.apply(turn, StreamEvent::UsageSoFar(half.clone()));
+            let got = state.spent();
+            assert_eq!((got.tokens, got.partial), (Some(9), true), "running");
+            state.apply(turn, StreamEvent::Usage(half));
+            state.apply(turn, StreamEvent::Done(Finish::Stop));
+            let got = state.spent();
+            assert_eq!((got.tokens, got.partial), (Some(9), true), "ended");
+            // A whole turn after it does not make the sum whole.
+            let (turn, _) = sent(&mut state, "again");
+            state.apply(turn, usage(10, 10));
+            state.apply(turn, StreamEvent::Done(Finish::Stop));
+            let got = state.spent();
+            assert_eq!((got.tokens, got.partial), (Some(29), true));
+        }
+    }
+
+    #[test]
+    fn a_cut_turn_is_a_floor_and_a_whole_one_is_not() {
         let mut state = chat();
         let (turn, _) = sent(&mut state, "hi");
-        let half = TurnUsage {
-            output: Some(9),
+        state.apply(turn, so_far(100, 20));
+        assert!(!state.spent().partial, "what ended so far is known");
+        state.apply(turn, usage(200, 20));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+        assert!(!state.spent().partial);
+        let (turn, _) = sent(&mut state, "again");
+        state.apply(turn, so_far(5, 5));
+        state.cancel();
+        let got = state.spent();
+        assert_eq!((got.tokens, got.partial), (Some(230), true));
+    }
+
+    #[test]
+    fn a_turn_that_ends_well_without_its_last_report_is_partial() {
+        let mut state = chat();
+        let (turn, _) = sent(&mut state, "hi");
+        state.apply(turn, so_far(100, 20));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+        let got = state.turn_usage().expect("the record of the turn");
+        assert_eq!((got.input, got.partial), (Some(100), true));
+        assert!(state.spent().partial);
+    }
+
+    #[test]
+    fn what_came_after_a_report_is_not_lost_when_the_turn_is_cut() {
+        let mut state = chat();
+        let (turn, _) = sent(&mut state, "hi");
+        state.apply(turn, usage(100, 20));
+        state.apply(turn, so_far(5, 5));
+        assert_eq!(state.spent().tokens, Some(130));
+        state.cancel();
+        assert_eq!(state.spent().tokens, Some(130), "it does not fall");
+    }
+
+    #[test]
+    fn the_dollars_of_claude_are_a_floor_when_a_turn_gave_none() {
+        let priced = || TurnUsage {
+            input: Some(10),
+            output: Some(10),
+            cost_micros: Some(5_000),
             ..TurnUsage::default()
         };
-        state.apply(turn, StreamEvent::UsageSoFar(Box::new(half)));
-        assert_eq!(state.spent().tokens, None);
+        let bare = || TurnUsage {
+            cost_micros: None,
+            ..priced()
+        };
+        let key = |n| WorkerKey {
+            run: RunId(1),
+            worker: WorkerId(n),
+        };
+        let mut state = chat();
+        state.record_worker_usage(key(1), "claude", priced());
+        state.record_worker_usage(key(2), "codex", bare());
+        assert!(!state.spent().unpriced, "codex never gives any");
+        state.record_worker_usage(key(1), "claude", bare());
+        let all = state.spent();
+        assert_eq!((all.cost_micros, all.unpriced), (Some(5_000), true));
+        assert!(!all.partial, "its tokens are whole");
+        assert!(state.worker_spent(key(1)).unpriced);
+        assert!(!state.worker_spent(key(2)).unpriced);
     }
 
     #[test]

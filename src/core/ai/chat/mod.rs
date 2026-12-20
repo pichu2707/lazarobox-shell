@@ -2057,7 +2057,8 @@ impl ChatState {
         // Only a turn in flight has an engine: an ended one is in the session.
         let turn = (self.turn_usage.iter()).chain(&self.usage_so_far);
         let turn = turn.filter(|_| !self.request_engine.is_empty());
-        (turn.map(usage_view::Spent::of)).fold(self.session_usage.spent(), usage_view::Spent::plus)
+        (turn.map(|usage| usage_view::Spent::of(&self.request_engine, usage)))
+            .fold(self.session_usage.spent(), usage_view::Spent::plus)
     }
 
     /// What a worker of the run used: it is in [`Self::spent`] too.
@@ -2711,8 +2712,14 @@ impl ChatState {
             lines.append(&mut self.told);
             self.told = lines;
         }
-        let so_far = self.usage_so_far.take();
-        self.turn_usage = self.turn_usage.take().or(so_far);
+        // The engine never told the whole of what this is a part of.
+        if let Some(mut so_far) = self.usage_so_far.take() {
+            so_far.partial = true;
+            match self.turn_usage.as_mut() {
+                Some(sum) => sum.merge(&so_far),
+                None => self.turn_usage = Some(so_far),
+            }
+        }
         // A turn that did not end well used more than the engine reported.
         if status != MsgStatus::Complete
             && let Some(usage) = self.turn_usage.as_mut()
@@ -2789,7 +2796,7 @@ impl ChatState {
         self.session_usage
             .add(engine, usage_view::Run::Side, &usage);
         let spent = self.worker_spent.entry(key).or_default();
-        *spent = spent.plus(usage_view::Spent::of(&usage));
+        *spent = spent.plus(usage_view::Spent::of(engine, &usage));
         self.usage_outbox.push(usage::Pending {
             role: "worker",
             worker: Some(format!("{}.{}", key.run.0, key.worker.0)),

@@ -21,6 +21,7 @@ use crate::{
             agents::AgentKey,
             chat::{
                 transcript::{LineKind, TOOL_PREFIX},
+                usage_view::PRICED,
                 wrap::text_width,
             },
             loadout::view::{self, fit},
@@ -411,8 +412,7 @@ impl<'a> TaskBoard<'a> {
             put(used, &text, bold(self.chip_color(chip)));
             used += text_width(&text);
         }
-        // Only the Claude CLI gives dollars.
-        let billing = self.app.ai().usage().billing("claude");
+        let billing = self.app.ai().usage().billing(PRICED);
         for (text, provider) in Fleet::of(tiles).row(billing, width.saturating_sub(used)) {
             let color = provider.map_or(muted, |p| base.fg(self.theme.provider_color(p)));
             put(used, &text, color);

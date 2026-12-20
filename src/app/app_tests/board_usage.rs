@@ -176,3 +176,29 @@ fn the_usage_of_four_agents_at_every_size() {
         insta::assert_snapshot!(name, lines.join("\n"));
     }
 }
+
+#[test]
+fn a_cut_turn_marks_the_tile_the_total_and_the_dollars() {
+    let (mut a, panes) = team(BIG);
+    let key = |n| WorkerKey {
+        run: RunId(1),
+        worker: WorkerId(n),
+    };
+    let mut priced = report(450, 50);
+    priced.cost_micros = Some(5_000);
+    chat_mut(&mut a, panes[0]).record_worker_usage(key(1), "claude", *priced);
+    let header = |a: &App| screen(a, BIG)[0..3].concat();
+    assert!(
+        header(&a).contains("these agents: 500 tok · "),
+        "{}",
+        header(&a)
+    );
+    assert!(header(&a).contains("Claude $0.0050"), "{}", header(&a));
+    let mut cut = report(90, 10);
+    cut.partial = true;
+    chat_mut(&mut a, panes[0]).record_worker_usage(key(2), "claude", *cut);
+    let rows = screen(&a, BIG);
+    assert!(rows.iter().any(|r| r.contains("│~600 tok")), "{rows:#?}");
+    assert!(header(&a).contains("these agents: ~600 tok · "));
+    assert!(header(&a).contains("Claude ~$0.0050"), "{}", header(&a));
+}
