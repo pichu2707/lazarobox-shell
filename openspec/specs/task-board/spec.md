@@ -701,9 +701,9 @@ The board SHALL look like a supervisor, with the colours of the theme only. A he
 
 A tile SHALL say whose its agent is, its model and the tokens it used: `⬡ Local · qwen3:14b · 12.4k tok`. With 6 rows or more inside its border this has a row of its own over the status; in a lower tile it goes after the status. It SHALL never cut the status, the number, the state or the question of a waiting tile. When it does not fit the model SHALL go first (cut with `…` down to 6 columns), then the name, then the tokens, then all of it. The glyph and the name SHALL have the colour of the provider; the glyph alone is only for a width where the name has no room.
 
-The names are `Claude`, `Google`, `OpenAI`, `Local` and `Other`. The engine and the model SHALL be those of the last request, also when it has ended. An Ollama model that runs on a remote host SHALL be `Other`, never `Local`. A chat that has asked nothing yet has no owner: it reads `no data` and counts for nobody.
+The names are `Claude`, `Google`, `OpenAI`, `Local` and `Other`. The engine and the model SHALL be those of the last request, also when it has ended. An Ollama model that runs on a remote host SHALL be `Other`, never `Local`. A chat that has asked nothing yet has no owner: it reads `no data` and counts for nobody. A chat that changed engine counts whole for the last one. An Ollama cloud model copied to a name that does not say it reads `Local`.
 
-The tokens are input plus output, as in `/cost`, of that chat since it was opened, with the turn in flight, its side runs and its workers. The tile of a worker shows its own. A figure nobody gave SHALL read `no data`, never 0, and nothing SHALL be estimated. A terminal agent reads `✻ Claude · terminal · no data`.
+The tokens are input plus output, as in `/cost`, of that chat since it was opened, with the turn in flight, its side runs and its workers. The tile of a worker shows its own. A figure nobody gave SHALL read `no data`, never 0, and nothing SHALL be estimated. A figure that lacks some of it (a turn that was cut or ended without its final report, a request that told nothing, only the input or only the output, which is then added alone) SHALL start with `~`, on the tile and in the total. The dollars SHALL start with `~` when claude told tokens without their dollars. A model given as the path of a file SHALL be named by the file, never by its path. A terminal agent reads `✻ Claude · terminal · no data`.
 
 After the counts of who needs the user, the header SHALL show the agents of each provider, the total and its gaps: ` · ✻ Claude 2 · ⬡ Local 3 · these agents: 48.2k tok · 1 no data`. The total covers the chats on the board since each was opened, and adds the workers once, with their chat. Dollars SHALL be in the header only, last, only when an engine gave them, in the words of `/cost` (` · Claude $0.1200 list-price equivalent`). When narrow the pieces go from the right, then the names, then the glyphs; the counts of who needs the user SHALL never give way to them.
 
@@ -719,6 +719,11 @@ The board SHALL draw a figure when the engine tells it (see ai-usage) and SHALL 
 
 - GIVEN a chat whose engine told nothing and a terminal agent
 - THEN both tiles read `no data` and the header counts them apart from the total
+
+#### Scenario: A cut turn [auto]
+
+- GIVEN a claude chat with a turn of 500 tokens and $0.0050, and another cancelled after a request of 100 tokens
+- THEN its tile reads `~600 tok` and the header `~$0.0050`
 
 #### Scenario: Workers once [auto]
 

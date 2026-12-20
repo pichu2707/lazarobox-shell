@@ -100,7 +100,7 @@ A local engine MUST NEVER produce `cost_usd`, even if a stream carried a cost-li
 - THEN they are byte-identical
 
 ### Requirement: Usage while a turn runs
-When a request of a turn ends and another one follows, an adapter whose engine told the usage of that request MUST tell at once what the turn used so far: Ollama, llama.cpp, LM Studio and vLLM after each round of tools, claude at each `message_delta` of the main agent that ends in a tool call. Each figure replaces the one before, and the figure at the end of the turn replaces them all, so nothing is counted twice. codex, gemini and opencode tell nothing before the end. The figure so far MUST be for display only, except when the turn is cancelled, cut or fails before its final figure: then it is the partial record of the turn.
+When a request of a turn ends and another one follows, an adapter whose engine told the usage of that request MUST tell at once what the turn used so far: Ollama, llama.cpp, LM Studio and vLLM after each round of tools, claude at each `message_delta` of the main agent that ends in a tool call. Each figure replaces the one before, and the figure at the end of the turn replaces them all, so nothing is counted twice. codex, gemini and opencode tell nothing before the end. The figure so far MUST be for display only, except when the turn ends, in any way, without its final figure: then it is the partial record of the turn.
 
 #### Scenario: Two requests with a tool [auto]
 - GIVEN an Ollama turn of two requests of 900 in and 60 out

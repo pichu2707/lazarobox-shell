@@ -8,3 +8,5 @@
 - [x] 6. Snapshots at 194x35, 120x40 and 80x24
 - [x] 7. README, README.es, CHANGELOG and specs
 - [x] 8. Live check with fake engines
+- [x] 9. `~` on a figure that lacks some of it
+- [ ] 10. Check the usage of claude in the middle of a turn with a real session

@@ -12,7 +12,7 @@ baseline.
 
 ### Added
 
-- **The task board says whose each agent is and what it used (#1085).** Each tile has a row such as `⬡ Local · qwen3:14b · 12.4k tok`: Claude, OpenAI, Google or local, the model and the tokens since the chat was opened. The header counts the agents of each one and adds them up (`✻ Claude 2 · ⬡ Local 3 · these agents: 48.2k tok`), with the dollars claude tells, in the words of `/cost`. The figures move as soon as an engine tells them: after each request of a turn for the local engines and for claude when it calls a tool, at the end of the turn for codex and gemini. `no data` is never a 0.
+- **The task board says whose each agent is and what it used (#1085).** Each tile has a row such as `⬡ Local · qwen3:14b · 12.4k tok`: Claude, OpenAI, Google or local, the model and the tokens since the chat was opened. The header counts the agents of each one and adds them up (`✻ Claude 2 · ⬡ Local 3 · these agents: 48.2k tok`), with the dollars claude tells, in the words of `/cost`. The figures move as soon as an engine tells them: after each request of a turn for the local engines and for claude when it calls a tool, at the end of the turn for codex and gemini. `no data` is never a 0, and a figure that lacks some of it starts with `~`.
 
 - **A chat beside the task board (#1085).** `o` on the board opens a lazarobox chat next to it, ready to type, with the board still on screen (one at a time below 102 columns). There is one for each repository, in a tab of its own; `Ctrl+Space` `h` goes back to the board, and the chat stays open when the board closes, with a notice that names its tab. Keys typed in the chat never reach the board or an agent, also when a launch ends meanwhile. The chat cannot read or change the tasks yet, and says so.
 
