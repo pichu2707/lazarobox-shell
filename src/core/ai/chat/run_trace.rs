@@ -71,7 +71,9 @@ impl WorkerTrace {
                     _ => self.parts.push_back(Part::Text(piece)),
                 }
             }
-            TraceItem::Call { id, name, summary } => {
+            TraceItem::Call {
+                id, name, summary, ..
+            } => {
                 let call = format!("{} {}", one_line(&name), one_line(&summary));
                 let call = clip(call.trim());
                 self.bytes += call.len();
@@ -85,6 +87,7 @@ impl WorkerTrace {
                 id,
                 status,
                 summary,
+                ..
             } => {
                 let summary = clip(&one_line(&summary));
                 let open = self.parts.iter_mut().rev().find_map(|part| match part {

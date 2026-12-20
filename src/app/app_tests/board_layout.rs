@@ -386,6 +386,17 @@ fn a_chat_with_no_task_has_its_title_and_no_number() {
 
 // ---- how it looks ------------------------------------------------------------
 
+/// The time a turn shows is the app's, not the machine's: on a slow one the
+/// snapshots below would be a second behind.
+#[test]
+fn a_turn_starts_on_the_clock_of_the_app() {
+    let (mut a, panes) = six(165, 42);
+    let started = chat_mut(&mut a, panes[0]).stream_started().unwrap();
+    // The test clock moves by whole milliseconds; the machine's does not.
+    let gone = super::mock_now().duration_since(started);
+    assert_eq!(gone.subsec_nanos() % 1_000_000, 0, "{gone:?}");
+}
+
 #[test]
 fn six_agents_and_a_chat_at_every_size() {
     for (cols, rows) in [(194, 35), (165, 42), (120, 40), (80, 24), (40, 12)] {

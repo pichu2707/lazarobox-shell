@@ -972,6 +972,7 @@ pub(super) fn asking(command: &str) -> (App, PaneId, PaneId) {
                 command: command.to_owned(),
             })),
             restored: Vec::new(),
+            server: None,
         },
     ));
     assert!(asks(&a, one));

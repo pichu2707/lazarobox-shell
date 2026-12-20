@@ -198,6 +198,25 @@ pub enum ToolStatus {
     Denied,
 }
 
+/// Whether a call did its work, apart from [`ToolStatus`]: a command that
+/// failed, or that was only typed, still has a result to tell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Work {
+    Done,
+    Failed,
+    /// Nobody knows: a command in the user's pane tells no exit status.
+    Unknown,
+}
+
+impl From<ToolStatus> for Work {
+    fn from(status: ToolStatus) -> Self {
+        match status {
+            ToolStatus::Ok => Self::Done,
+            ToolStatus::Error | ToolStatus::Denied => Self::Failed,
+        }
+    }
+}
+
 impl ToolStatus {
     /// The word a result row shows.
     pub fn as_str(self) -> &'static str {
@@ -391,8 +410,9 @@ pub enum StreamEvent {
     /// What the external MCP tools the runtime handed this turn weigh, in
     /// estimated tokens (#556); 0 when none apply any more. Sent once the
     /// runtime resolved them, before the engine runs, so the app can count
-    /// them in the fill and reserve them for the next turn.
-    ExternalTools(usize),
+    /// them in the fill and reserve them for the next turn. With them, the
+    /// servers that run and offer them, by name.
+    ExternalTools(usize, Vec<String>),
     /// What the guard masked in what this turn sends to a cloud engine: new
     /// secrets (one-way `[REDACTED]`) and new personal data items. Sent once,
     /// before the engine runs, only when a count is not zero. Unlike `Notice`
@@ -414,12 +434,17 @@ pub enum StreamEvent {
         /// values in a call that can reach the network: no mode answers such
         /// an ask by itself. Empty for any other call.
         restored: Vec<String>,
+        /// The MCP server of the user the tool belongs to and its own name
+        /// there, also when the call is refused and asks nothing. Boxed as
+        /// `approval` is.
+        server: Option<Box<(String, String)>>,
     },
     /// The end of the call `id`, exactly one per `ToolCall`.
     ToolResult {
         id: CallId,
         status: ToolStatus,
         summary: String,
+        work: Work,
     },
     /// `gh` is about to be started for a GitHub tool call. Produced by the
     /// host just before the spawn, so it comes before any result of the call

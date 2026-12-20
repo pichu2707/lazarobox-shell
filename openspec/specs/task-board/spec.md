@@ -755,6 +755,83 @@ The board SHALL draw a figure when the engine tells it (see ai-usage) and SHALL 
 - GIVEN agents of several engines at 194x35, 120x40 and 80x24
 - THEN nothing is wider than its tile and no size panics
 
+### Requirement: Which tools and MCP servers an agent called
+
+A tile SHALL have a row over its usage with what its agent called: `⚙ ▸ read_file ×6 · run_command ×2 ✗1 · run_in_pane ?2 · MCP github ×3`. An MCP server is one entry, with the calls of all its tools, also the ones that local only refuses. `×N` SHALL count only the calls that ended well. A call that gave an error, was refused or denied, whose turn ended first, or whose command ended with another code than 0, by a signal or by its time limit SHALL count apart, as `✗N` in the error colour, and never in `×N`. A command given to a pane of the user SHALL count as `?N`, in neither of them: it may be only typed, and a pane tells no exit status. What the host says of the work is a value of its own, never read from the text of the result, and the model gets the same result as before. A call that waits for the user, a note that contradicts a saved one included, SHALL count nowhere until it is answered; nor SHALL one of a worker that its transcript tells before the chat asks for it.
+
+What runs now SHALL come first, highlighted and after `▸`, then the entries with a `✗`, then the tools and then the servers, the most used first. When they do not fit SHALL stay, in this order: what runs, what has a `✗`, the servers it called, the tools by use, the servers it did not call; the rest is `+N`. A server it did not call SHALL be dim and with no count, and SHALL show only when the runtime said that it runs for the last turn of that chat and offers a tool: a server that did not start, or that the loadout or local only leaves out, SHALL NOT show. Names SHALL be drawn with no control characters, in 24 columns at most.
+
+The calls are those lazarobox ran, as its host tells them, since the chat was opened: the span of the usage row, with the workers in their chat and each one on its own tile, once. A conversation resumed in that chat and a compaction SHALL keep them; a closed chat takes them away. A call that cannot be read (a tool that does not exist or that the turn does not have, malformed arguments) and the questions of the host (`review`, `limit`) do not count. A call that is read and refused by a check is `✗`. An agent nobody sees the calls of SHALL read `⚙ no data`: one in a terminal, and a chat whose engine is given no lazarobox tools and called none before. `⚙ no calls yet` is a chat that called none.
+
+The row SHALL show only when the tile has a row for the usage and three free rows between its question (with its keys) and that usage. It SHALL change neither how the question is drawn nor whether it is whole, and a change in it SHALL NOT start the delay of the question again. The board SHALL draw when a figure changes and SHALL NOT when none did.
+
+#### Scenario: A call from start to end [auto]
+
+- GIVEN the board open and a chat that called `read_file` once
+- WHEN it calls `grep`
+- THEN its tile reads `⚙ ▸ grep · read_file ×1` with `grep` highlighted, and `⚙ grep ×1 · read_file ×1` once it ended
+
+#### Scenario: A failed call [auto]
+
+- GIVEN a chat with two `run_command` that ended with code 0 and one that ended with code 101
+- THEN its tile reads `run_command ×2 ✗1`
+
+#### Scenario: A failed call with little room [auto]
+
+- GIVEN a chat that runs `grep`, called `read_file` six times and `github` three, and whose one `run_command` failed
+- THEN at 36 columns its row reads `⚙ ▸ grep ×1 · run_command ✗1 · +2`
+
+#### Scenario: A command in a pane [auto]
+
+- GIVEN a chat whose two commands went to a pane, one typed and one that settled
+- THEN its tile reads `run_in_pane ?2`
+
+#### Scenario: A server nobody called [auto]
+
+- GIVEN a chat whose last turn runs the servers `github` and `docs`, and that called `github` twice
+- THEN its tile reads `MCP github ×2` and `MCP docs`, which is dim, and `docs` goes first when there is no room
+
+#### Scenario: No data [auto]
+
+- GIVEN a terminal agent and a chat on `opencode`
+- THEN both tiles read `⚙ no data`
+
+#### Scenario: The tools change under a question [auto]
+
+- GIVEN the question of the selected card on screen
+- WHEN the agent ends other calls during the next 0.8 s
+- THEN `y` answers once 0.8 s passed since the question showed
+
+#### Scenario: Workers [auto]
+
+- GIVEN a chat with a worker that called `grep`
+- THEN the tile of each one counts it once, and it goes on as running when the turn of the coordinator ends before it
+
+### Requirement: The state says the call in use
+
+While an agent is `running` and a call of it runs, the state on its tile SHALL say it: `running 44s · using read_file`, or `using MCP github search_issues` for a tool of a server. Of several calls, the newest. From 2 s on it SHALL add for how long, counted from the call or, if it waited for the user, from the answer, also when the question of a worker is answered while its chat works. The names SHALL be cleaned as in the tools row and cut to the room left; with less than 8 columns for them the state is alone, and it is never cut for them. The row of the agent in the list SHALL say the same in the room it has, with no line more.
+
+It SHALL go when the call ends. A tile with no row for the usage, and one in any other state, a question included, SHALL NOT have it, so it never counts in what a question draws. The time SHALL bring no draw of its own: the board already draws while an agent works.
+
+#### Scenario: A call to a server [auto]
+
+- GIVEN an agent running for 44 s whose call to `search_issues` of `github` runs for 3 s
+- THEN its state reads `running 44s · using MCP github search_issues 3s`
+- AND it reads `running 44s` once the call ended
+
+#### Scenario: A call the user answered late [auto]
+
+- GIVEN a worker whose `read_file` waited 60 s for the user, on a chat that works
+- WHEN 3 s passed since the user pressed `y`
+- THEN the state of both tiles ends with `using read_file 3s`
+- AND nothing said `using` before the answer
+
+#### Scenario: A question [auto]
+
+- GIVEN the question of the selected card on screen
+- WHEN another call of that agent starts
+- THEN the state reads `waiting` and its time, and the delay of the question goes on
+
 ### Requirement: Managing agents from tiles and the column (S3)
 On a selected agent (tile or column row) the board MUST offer: open it beside, jump to its pane, answer its pending approval, stop it, mark its task done and launch a new agent for its task. `Enter` in navigation mode MUST open the agent beside the board (see The agent beside the board). `g` MUST jump (activate the tab, focus the pane, close the board, as in agent-overview). A held `Enter` or `g` MUST act once. Stop MUST ask for a confirmation, MUST cancel a running chat stream or end a terminal agent's process (the process is killed and its pane stays, marked as stopped, see agent-launch), and MUST be refused with a notice on an agent already ended. Mark done MUST move the task to `done` (a manual move) and, if it has a worktree, offer the cleanup (see task-worktrees). Opening or jumping to a target that no longer exists MUST NOT panic: it shows a notice and leaves the board open.
 

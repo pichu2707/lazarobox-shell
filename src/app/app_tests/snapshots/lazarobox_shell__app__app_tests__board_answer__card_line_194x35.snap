@@ -14,8 +14,8 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2 · these 
 ▸ t5 p8 chat idle · 1m ago                                              ┃                                      ┃┃                                       ┃│                                       │
 #5 doing ⎇ Send the form by mail                                        ┃                                      ┃┃                                       ┃│                                       │
   t6 p10 chat idle · 57s ago                                            ┃                                      ┃┃                                       ┃│                                       │
-#6 doing ⎇ Legal texts                                                  ┃                                      ┃┃                                       ┃│                                       │
-  t7 p12 chat idle · 47s ago                                            ┃⬡ Local · llama3:8b · no data         ┃┃                                       ┃│                                       │
+#6 doing ⎇ Legal texts                                                  ┃⚙ no calls yet                        ┃┃                                       ┃│                                       │
+  t7 p12 chat idle · 47s ago                                            ┃⬡ Local · llama3:8b · no data         ┃┃⚙ no calls yet                         ┃│⚙ no calls yet                         │
 ━━ #4 Contact form · repo · idle · 1m ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ┃waiting 16s                           ┃┃⬡ Local · llama3:8b · no data          ┃│no data                                │
                                                                         ┃to #1: use the other branch           ┃┃waiting 16s                            ┃│idle · 1m ago                          │
                                                                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
@@ -31,9 +31,9 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2 · these 
                                                                         │                                      ││                                       ││                                       │
                                                                         │                                      ││                                       ││                                       │
                                                                         │                                      ││                                       ││                                       │
-                                                                        │                                      ││                                       ││                                       │
+                                                                        │⚙ no calls yet                        ││⚙ no calls yet                         ││⚙ no calls yet                         │
                                                                         │no data                               ││no data                                ││no data                                │
                                                                         │idle · 1m ago                         ││idle · 57s ago                         ││idle · 47s ago                         │
                                                                         └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
 keys go to #1 Create the project · Enter sends · Esc cancels
- ◐ TASKS  /launch-task-4-d                                                                                                          ▰▰▰━━━━━ ⠋ thinking llama3:8b 1m35s +1  ollama › llama3:8b
+ ◐ TASKS  /launch-task-4-d                                                                                                            ▰▰▰━━━━━ ⠋ thinking llama3:8b 28s +1  ollama › llama3:8b

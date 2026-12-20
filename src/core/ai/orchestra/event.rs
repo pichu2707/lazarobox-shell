@@ -14,7 +14,7 @@ use super::{
 };
 use crate::core::ai::{
     chat::{
-        engine::{CallId, ToolStatus, Usage},
+        engine::{CallId, ToolStatus, Usage, Work},
         usage::TurnUsage,
     },
     config::Task,
@@ -105,12 +105,15 @@ pub enum TraceItem {
         id: CallId,
         name: String,
         summary: String,
+        /// Its event in the chat, which comes after this one, asks the user.
+        asks: bool,
     },
     /// The end of the call `id`.
     Result {
         id: CallId,
         status: ToolStatus,
         summary: String,
+        work: Work,
     },
 }
 

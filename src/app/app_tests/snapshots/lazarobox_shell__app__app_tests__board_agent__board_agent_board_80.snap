@@ -10,7 +10,7 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
   t3 p3 chat idle · 2s ago┃                                                    ┃
 #3 todo Feed              ┃                                                    ┃
   no live agent           ┃                                                    ┃
-                          ┃                                                    ┃
+                          ┃⚙ no calls yet                                      ┃
                           ┃no data                                             ┃
                           ┃waiting 10s · answer in the chat                    ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
@@ -20,7 +20,7 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
                           │                                                    │
                           │                                                    │
                           │                                                    │
-                          │                                                    │
+                          │⚙ no calls yet                                      │
                           │no data                                             │
                           │idle · 2s ago                                       │
                           └────────────────────────────────────────────────────┘

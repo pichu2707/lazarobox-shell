@@ -32,7 +32,8 @@ use crate::{
             groups::Groups,
             store::Store,
             tail::TailLine,
-            tiles::{self, Chip, Tile, Totals, ask_rows, status_row},
+            tiles::{self, Chip, Tile, Totals, ask_rows, status_row, with_using},
+            tools::{self, Ink},
             usage::Fleet,
         },
     },
@@ -155,6 +156,10 @@ fn blink(cell: Rect, buf: &mut Buffer) {
 /// The rows inside a tile from which its usage has one of its own.
 const USAGE_H: u16 = 6;
 
+/// The rows between the question of a tile and its usage from which one of them
+/// is for its tools: what the agent says keeps two.
+const TOOLS_H: u16 = 3;
+
 /// The rows the question of a waiting tile takes at most.
 const ASK_MAX: u16 = 4;
 
@@ -259,6 +264,24 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
+    /// The tools and the MCP servers the agent called, in `row`.
+    fn tools(&self, row: Rect, tile: &Tile, buf: &mut Buffer, base: Style) {
+        let mut x = row.x;
+        for (text, ink) in tools::row(tile.tools.as_deref(), usize::from(row.width)) {
+            let style = match ink {
+                Ink::Plain => base.fg(self.theme.text_muted),
+                Ink::Running => base
+                    .fg(self.theme.primary_cyan)
+                    .add_modifier(Modifier::BOLD),
+                Ink::Used => base.fg(self.theme.neutral),
+                Ink::Unused => base.fg(self.theme.text_muted).add_modifier(Modifier::DIM),
+                Ink::Failed => base.fg(self.theme.error_red),
+            };
+            let left = usize::from(row.right().saturating_sub(x));
+            x = buf.set_stringn(x, row.y, text, left, style).0;
+        }
+    }
+
     /// One tile in its cell: the head on the border, the tail inside and the
     /// status on the last row. An ended tile with nothing to tail says its
     /// status in the middle instead.
@@ -295,6 +318,10 @@ impl<'a> TaskBoard<'a> {
             let (x, y) = (inner.x + pad, inner.y + body / 2);
             buf.set_stringn(x, y, &text, width, base.fg(self.chip_color(tile.chip)));
             self.usage(last, 0, tile, buf, base);
+            if own > 0 && body >= TOOLS_H {
+                let over = Rect::new(last.x, last.y - 1, last.width, 1);
+                self.tools(over, tile, buf, base);
+            }
             return;
         }
         // The card of the keys ends with the line typed to its agent or, when
@@ -310,6 +337,18 @@ impl<'a> TaskBoard<'a> {
         let under = last;
         let added = line.is_some() && usize::from(body) > asks.len();
         (body, last.y) = (body - u16::from(added), last.y - u16::from(added));
+        // After the question and its keys took their rows: what changes here
+        // never changes how the question is drawn.
+        let free = usize::from(body).saturating_sub(asks.len());
+        if own > 0 && free >= usize::from(TOOLS_H) {
+            body -= 1;
+            self.tools(
+                Rect::new(inner.x, inner.y + body, inner.width, 1),
+                tile,
+                buf,
+                base,
+            );
+        }
         // A live terminal agent shows the cells of its own screen, the rows
         // that end where its text ends, clipped to the tile.
         let live = tile.term.is_some() && !ended;
@@ -355,7 +394,11 @@ impl<'a> TaskBoard<'a> {
                 return;
             }
         }
-        let text = cut_graphemes(&status_row(tile, whole), width);
+        let mut text = cut_graphemes(&status_row(tile, whole), width);
+        // In a low tile the usage has the rest of the row.
+        if own > 0 {
+            text = with_using(text, tile, width);
+        }
         let style = match tile.chip {
             Chip::Waiting => warn,
             _ => base.fg(self.theme.text_muted),
@@ -590,6 +633,7 @@ impl<'a> TaskBoard<'a> {
                     let kind = tile.term.unwrap_or("chat");
                     let mark = ["  ", "\u{25b8} "][usize::from(self.app.drawn_beside(tile))];
                     let text = format!("{mark}{} {kind} {}", tile.place, tile.status);
+                    let text = with_using(text, tile, width);
                     let mut style = base.fg(self.theme.text_muted);
                     if lit && self.board.marks(tile.key) {
                         style = style.add_modifier(Modifier::REVERSED);
@@ -1026,7 +1070,10 @@ mod tests {
     use crate::{
         app::{App, AppEvent},
         core::{
-            ai::memory::local::port::{LocalReply, TasksReply},
+            ai::{
+                chat::tool_use::ToolUse,
+                memory::local::port::{LocalReply, TasksReply},
+            },
             layout::PaneId,
             tasks::{Task, TaskId, store::Store, usage::Usage},
         },
@@ -1275,6 +1322,8 @@ mod tests {
             },
             place: format!("t1 p{n}"),
             usage: Usage::of("claude", "opus"),
+            tools: None,
+            using: None,
             status: status.into(),
             task: None,
             term: None,
@@ -2116,7 +2165,7 @@ mod tests {
         let tail = lines(&[(LineKind::Assistant, "word"); 5]);
         let buf = alone(&tile, (40, 8), &tail);
         let rows = rows_of(&buf);
-        assert!(rows[4].starts_with("│word "), "{rows:#?}");
+        assert!(rows[3].starts_with("│word "), "{rows:#?}");
         assert!(rows[5].starts_with("│⬡ Local · qwen3:14b · 12.4k tok "));
         assert!(rows[6].starts_with("│running 1m12s "), "{rows:#?}");
         // The name in the colour of the provider, the rest dim.
@@ -2163,6 +2212,111 @@ mod tests {
             let status = rows.iter().filter(|r| r.contains("failed · 23m"));
             assert_eq!(status.count(), 1, "{rows:#?}");
         }
+    }
+
+    fn called(mut tile: Tile) -> Tile {
+        let tool = |name: &str, server, done, running| ToolUse {
+            name: name.to_owned(),
+            server,
+            done,
+            failed: 0,
+            running,
+            ..ToolUse::default()
+        };
+        tile.tools = Some(vec![
+            tool("read_file", false, 6, false),
+            tool("grep", false, 1, true),
+            tool("github", true, 0, false),
+        ]);
+        tile
+    }
+
+    #[test]
+    fn a_tile_says_what_it_called_over_its_usage() {
+        let tile = called(spent(mk(1, Chip::Running, "running 1m12s"), 12_400));
+        let tail = lines(&[(LineKind::Assistant, "word"); 9]);
+        let buf = alone(&tile, (60, 9), &tail);
+        let rows = rows_of(&buf);
+        assert!(rows[4].starts_with("│word "), "{rows:#?}");
+        assert!(rows[5].starts_with("│⚙ ▸ grep ×1 · read_file ×6 · MCP github "));
+        assert!(rows[6].starts_with("│⬡ Local "), "{rows:#?}");
+        let theme = LazaroboxTheme::default();
+        let (runs, unused) = (at(&buf, 5, "g"), at(&buf, 5, "M"));
+        assert_eq!(runs.fg, theme.primary_cyan);
+        assert!(runs.modifier.contains(Modifier::BOLD));
+        assert!(unused.modifier.contains(Modifier::DIM));
+        assert_eq!(at(&buf, 5, "f").modifier, Modifier::empty());
+    }
+
+    #[test]
+    fn a_tile_and_its_row_in_the_list_say_the_call_that_runs() {
+        let mut tile = agent(1, 1, Chip::Running, "running 44s");
+        tile.using = Some(("grep".to_owned(), std::time::Duration::from_secs(3)));
+        let rows = rows_of(&alone(&tile, (60, 9), &[]));
+        assert!(rows[7].starts_with("│running 44s · using grep 3s "));
+        let low = rows_of(&alone(&tile, (60, 4), &[]));
+        assert!(!low.concat().contains("using"), "{low:#?}");
+        let list = column_rows(&[tile]);
+        let mine = list.iter().filter(|r| r.contains("running 44s"));
+        let mine: Vec<_> = mine.collect();
+        assert_eq!(mine.len(), 1, "no line more");
+        assert!(mine[0].contains("running 44s · using g"), "{mine:?}");
+    }
+
+    #[test]
+    fn the_tools_give_way_on_a_low_tile_and_to_the_question() {
+        let has = |tile: &Tile, height| {
+            let rows = rows_of(&alone(tile, (40, height), &[]));
+            rows.iter().any(|r| r.contains('⚙'))
+        };
+        let tile = called(spent(mk(1, Chip::Running, "running 5s"), 9));
+        assert!(has(&tile, 8));
+        assert!(!has(&tile, 7), "its usage has no row of its own either");
+        let mut asks = called(spent(mk(1, Chip::Waiting, "waiting 5s"), 9));
+        asks.ask = Some(tiles::TileAsk {
+            id: 1,
+            full_view: false,
+            summary: Some("git status · run in pane 3 (/srv/app/one/two)".to_owned()),
+        });
+        assert!(!has(&asks, 8), "two rows of question");
+        assert!(has(&asks, 10));
+    }
+
+    #[test]
+    fn the_tools_never_change_how_a_question_is_drawn() {
+        let mut bare = spent(mk(1, Chip::Waiting, "waiting 5s"), 9);
+        bare.ask = Some(tiles::TileAsk {
+            id: 1,
+            full_view: false,
+            summary: Some("git log --oneline --all · run in pane 3 (/srv/app)".to_owned()),
+        });
+        let full = called(bare.clone());
+        let asked = |tile: &Tile, size| {
+            let buf = alone(tile, size, &[]);
+            let orange = LazaroboxTheme::default().warning_orange;
+            let mut cells = buf.area.positions().filter(|p| buf[*p].fg == orange);
+            let first = cells.next();
+            (
+                first,
+                cells
+                    .map(|p| buf[p].symbol().to_owned())
+                    .collect::<String>(),
+            )
+        };
+        for width in 20..70 {
+            for height in 3..16 {
+                let size = (width, height);
+                assert_eq!(asked(&bare, size), asked(&full, size), "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_ended_tile_keeps_what_it_called() {
+        let tile = called(spent(mk(3, Chip::Failed, "failed · 23m"), 900));
+        let rows = rows_of(&alone(&tile, (60, 9), &[]));
+        assert!(rows[6].starts_with("│⚙ ▸ grep "), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("failed · 23m")), "{rows:#?}");
     }
 
     #[test]

@@ -196,6 +196,7 @@ fn worker_text_is_shown_sanitized() {
             id: CallId(1),
             name: "read_file\u{1b}[31m".into(),
             summary: "a.rs".into(),
+            asks: false,
         },
     }));
     let shown = screen(&a);

@@ -529,20 +529,27 @@ impl Tracer {
     fn row(&self, event: &StreamEvent) {
         match event {
             StreamEvent::ToolCall {
-                id, name, summary, ..
+                id,
+                name,
+                summary,
+                approval,
+                ..
             } => self.send(TraceItem::Call {
                 id: *id,
                 name: name.clone(),
                 summary: summary.clone(),
+                asks: approval.is_some(),
             }),
             StreamEvent::ToolResult {
                 id,
                 status,
                 summary,
+                work,
             } => self.send(TraceItem::Result {
                 id: *id,
                 status: *status,
                 summary: summary.clone(),
+                work: *work,
             }),
             // A failed `gh` read's stderr, for the worker view only (#811):
             // third-party text, so it never feeds a model. Only the host's

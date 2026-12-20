@@ -1588,6 +1588,12 @@ pub fn parse_call_in(
     })
 }
 
+/// Whether `name` is a tool a model can call: a built-in or, by its `__`, one
+/// of a server of the user (see [`servers::qualified_name`]).
+pub fn is_tool(name: &str) -> bool {
+    name.contains("__") || BUILT_INS.iter().any(|def| def.name == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

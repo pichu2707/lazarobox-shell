@@ -76,6 +76,7 @@ fn the_block_survives_an_error_result_and_the_next_turn() {
             summary: "#9999".into(),
             approval: None,
             restored: Vec::new(),
+            server: None,
         },
     );
     state.note_github_read();
@@ -85,6 +86,7 @@ fn the_block_survives_an_error_result_and_the_next_turn() {
             id: CallId(1),
             status: ToolStatus::Error,
             summary: "not found".into(),
+            work: ToolStatus::Error.into(),
         },
     );
     state.apply(turn, StreamEvent::Done(Finish::Stop));
@@ -105,6 +107,7 @@ fn other_tool_events_do_not_block() {
             summary: "a.rs".into(),
             approval: None,
             restored: Vec::new(),
+            server: None,
         },
     );
     state.apply(
@@ -113,6 +116,7 @@ fn other_tool_events_do_not_block() {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "done".into(),
+            work: ToolStatus::Ok.into(),
         },
     );
     assert!(!state.github_read());

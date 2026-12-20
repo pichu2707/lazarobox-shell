@@ -714,7 +714,7 @@ pub fn script_line(name: &str, body: &str) -> String {
 }
 
 /// A name from a server, as one sanitized line, cut with an ellipsis.
-fn shown_name(name: &str) -> String {
+pub(super) fn shown_name(name: &str) -> String {
     flat(name, SHOWN_NAME).0
 }
 

@@ -15,6 +15,7 @@ use crate::core::{
         agents::AgentKey,
         chat::{
             approval::{ApprovalAsk, Origin},
+            engine::MCP_VERIFIED,
             folder::{Probed, Purpose, Verdict},
         },
         memory::local::port::{LocalCmd, LocalReply, TasksReply},
@@ -32,6 +33,8 @@ const QUIET: &str = "This chat cannot read or change the tasks yet";
 
 /// The board of `store` open over the first pane.
 pub(super) fn board_on(mut a: App, store: Store) -> App {
+    // The engines that get tools in the real app.
+    a.tool_engines = MCP_VERIFIED;
     press(&mut a, "B");
     let seq = own(&a);
     a.update(answer(seq, PaneId::FIRST, TasksReply::Loaded(store)));

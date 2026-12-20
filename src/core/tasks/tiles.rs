@@ -11,7 +11,10 @@ use super::{
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
-        chat::wrap::{text_width, wrap_words},
+        chat::{
+            tool_use::ToolUse,
+            wrap::{text_width, wrap_words},
+        },
     },
     layout::{Axis, PaneId, Rect, Separator},
     width::cut_graphemes,
@@ -435,6 +438,10 @@ pub struct Tile {
     pub place: String,
     /// Whose it is, on what model, and what it used.
     pub usage: Usage,
+    /// What it called; `None` for an agent that tells nothing of it.
+    pub tools: Option<Vec<ToolUse>>,
+    /// The call it runs now, cleaned for the screen, and for how long.
+    pub using: Option<(String, Duration)>,
     /// The state and its time: `running 1m12s`, `idle · 3m ago`, `failed · 2m`.
     pub status: String,
     /// The task the agent was launched for.
@@ -472,6 +479,12 @@ pub struct TileAsk {
     pub full_view: bool,
     pub summary: Option<String>,
 }
+
+/// Before the name of the call a tile runs, the fewest columns that name is
+/// cut to, and the seconds from which its time shows.
+const USING: &str = " · using ";
+const USING_MIN: usize = 8;
+const USING_SECS: u64 = 2;
 
 /// What a waiting tile says when its ask is not shown whole.
 pub const ANSWER: &str = " · answer in the chat";
@@ -518,6 +531,25 @@ pub fn status_row(tile: &Tile, whole: bool) -> String {
     format!("{}{}", tile.status, if away { ANSWER } else { "" })
 }
 
+/// `row`, which ends with the state of `tile`, and the call it runs when that
+/// fits in `width`: `running 44s · using MCP github search_issues 3s`. Only
+/// the name is cut.
+pub fn with_using(row: String, tile: &Tile, width: usize) -> String {
+    let runs = tile.using.as_ref().filter(|_| tile.chip == Chip::Running);
+    let Some((name, time)) = runs else {
+        return row;
+    };
+    let time = match time.as_secs() {
+        0..USING_SECS => String::new(),
+        _ => format!(" {}", elapsed_text(*time)),
+    };
+    let room = width.saturating_sub(text_width(&row) + text_width(USING) + text_width(&time));
+    if room < text_width(name).min(USING_MIN) {
+        return row;
+    }
+    format!("{row}{USING}{}{time}", cut_graphemes(name, room))
+}
+
 /// Where a pane is: `t2 p4`, or `p4` when no tab holds it.
 fn place_of(tab: Option<usize>, pane: PaneId) -> String {
     match tab {
@@ -541,6 +573,8 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         name: Name::default(),
         place,
         usage: Usage::of(&row.snap.engine, model),
+        tools: None,
+        using: None,
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
         term: None,
@@ -571,6 +605,8 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         name: Name::default(),
         place: place_of(tab, term.pane),
         usage: Usage::of(term.program, "terminal"),
+        tools: None,
+        using: None,
         status: status_text(chip, to.saturating_duration_since(from)),
         task: Some(task),
         term: Some(term.program),
@@ -1183,6 +1219,33 @@ mod tests {
         let low = cells.iter().map(|c| c.y + c.height).max().unwrap_or(0);
         let (x, y) = (cells[0].x, cells[0].y);
         (right - x, low - y)
+    }
+
+    #[test]
+    fn the_state_names_the_call_that_runs_and_stays_whole() {
+        let now = Instant::now();
+        let mut tile = tile_of(&row(1, AgentState::Working), now);
+        tile.set_chip(Chip::Running, Duration::from_secs(44));
+        let said = |tile: &Tile, width| with_using(status_row(tile, true), tile, width);
+        assert_eq!(said(&tile, 80), "running 44s");
+        let name = "MCP github search_issues".to_owned();
+        for (secs, width, want) in [
+            (3, 80, "running 44s · using MCP github search_issues 3s"),
+            (3, 47, "running 44s · using MCP github search_issues 3s"),
+            (3, 38, "running 44s · using MCP github sea… 3s"),
+            (3, 31, "running 44s · using MCP git… 3s"),
+            (3, 30, "running 44s"),
+            (3, 5, "running 44s"),
+            (1, 80, "running 44s · using MCP github search_issues"),
+            (2, 80, "running 44s · using MCP github search_issues 2s"),
+            (75, 80, "running 44s · using MCP github search_issues 1m15s"),
+        ] {
+            tile.using = Some((name.clone(), Duration::from_secs(secs)));
+            assert_eq!(said(&tile, width), want, "{secs} {width}");
+        }
+        // While the user is waited for, only that is said.
+        tile.set_chip(Chip::Waiting, Duration::from_secs(1));
+        assert_eq!(said(&tile, 80), "waiting 1s");
     }
 
     #[test]

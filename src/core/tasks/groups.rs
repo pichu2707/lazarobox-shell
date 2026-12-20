@@ -128,6 +128,8 @@ mod tests {
             name: Default::default(),
             place: String::new(),
             usage: Default::default(),
+            tools: None,
+            using: None,
             status: String::new(),
             task: task.map(TaskId),
             term: None,

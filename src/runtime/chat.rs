@@ -224,21 +224,25 @@ impl Pipe {
                 summary,
                 approval,
                 restored,
+                server,
             } => vec![StreamEvent::ToolCall {
                 id,
                 name: clip(&name),
                 summary: clip(&summary),
                 approval,
                 restored,
+                server: server.map(|of| Box::new((clip(&of.0), clip(&of.1)))),
             }],
             StreamEvent::ToolResult {
                 id,
                 status,
                 summary,
+                work,
             } => vec![StreamEvent::ToolResult {
                 id,
                 status,
                 summary: clip_result(&summary),
+                work,
             }],
             // A fixed event of the host, with no text.
             StreamEvent::GithubStarted => vec![StreamEvent::GithubStarted],
@@ -249,8 +253,9 @@ impl Pipe {
             StreamEvent::ThinkingDelta(text) => self.reasoning(&text),
             // The engine's own report: counts and ids, no text to filter.
             StreamEvent::Usage(_) | StreamEvent::UsageSoFar(_) => vec![event],
-            // A count the runtime made, no text to filter.
-            StreamEvent::ExternalTools(tokens) => vec![StreamEvent::ExternalTools(tokens)],
+            // A count the runtime made, and the names of the user's own config,
+            // which the app sanitizes as it does those of an ask.
+            StreamEvent::ExternalTools(..) => vec![event],
             // Counts of the guard, no text to filter.
             StreamEvent::Masked { secrets, personal } => {
                 vec![StreamEvent::Masked { secrets, personal }]

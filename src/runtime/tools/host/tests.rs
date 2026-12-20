@@ -109,11 +109,13 @@ pub(super) fn pair(events: &[StreamEvent]) -> (CallId, Option<ApprovalAsk>, Tool
             summary: _,
             name: _,
             restored: _,
+            ..
         },
         StreamEvent::ToolResult {
             id: done,
             status,
             summary,
+            ..
         },
     ] = events[..]
     else {
@@ -461,6 +463,65 @@ async fn an_auto_typed_run_names_the_pane_in_its_result_row() {
         (status, summary.as_str()),
         (ToolStatus::Ok, "typed into pane 3 \u{2014} not run")
     );
+}
+
+/// What the one result of `events` says of the work.
+pub(super) fn work(events: &[StreamEvent]) -> Work {
+    let mut all = events.iter().filter_map(|e| match e {
+        StreamEvent::ToolResult { work, .. } => Some(*work),
+        _ => None,
+    });
+    let one = all.next().expect("a result");
+    assert_eq!(all.next(), None);
+    one
+}
+
+// Typed is not run, and a pane tells no exit status however its run ended:
+// the model gets an ok result, and nobody may count it as work done.
+#[tokio::test]
+async fn a_command_in_a_pane_never_says_that_it_did_its_work() {
+    use crate::core::ai::tools::settle::End;
+    let ran = |end| -> Arc<dyn Approver> {
+        Arc::new(Ran(RunReport {
+            number: 3,
+            end,
+            cwd: None,
+            cd_target: None,
+            output: Some("x".into()),
+            withheld: false,
+            limits: crate::core::ai::tools::settle::Limits::Run,
+        }))
+    };
+    let typed = [
+        Decision::Sent,
+        Decision::SentNotRun("busy"),
+        Decision::Typed(3),
+    ];
+    let ends = [
+        End::Settled,
+        End::TimedOut,
+        End::Unconfirmed,
+        End::StillRunning,
+        End::NoInput,
+        End::FullScreen,
+        End::UserTyped,
+        End::PaneGone,
+    ];
+    let typed = typed.map(|d| -> Arc<dyn Approver> { Scripted::new(d) });
+    for approver in typed.into_iter().chain(ends.map(ran)) {
+        let (_dir, home, host) = fixture();
+        let (mut scope, mut rx) = scope(Locality::Cloud, &home);
+        scope.approver = approver;
+        host.dispatch(scope).call(run_cmd("ls")).await;
+        let events = events(&mut rx);
+        assert_eq!(pair(&events).2, ToolStatus::Ok);
+        assert_eq!(work(&events), Work::Unknown, "{events:?}");
+    }
+    let (_dir, home, host) = fixture();
+    let (mut scope, mut rx) = scope(Locality::Cloud, &home);
+    scope.approver = Scripted::new(Decision::Denied("no"));
+    host.dispatch(scope).call(run_cmd("ls")).await;
+    assert_eq!(work(&events(&mut rx)), Work::Failed);
 }
 
 /// Answers with the report of a run the app made.

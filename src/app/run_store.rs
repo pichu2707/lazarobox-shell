@@ -278,6 +278,7 @@ impl App {
                 id: call,
                 status,
                 summary,
+                ..
             } => {
                 trail.result(*call, *status, summary);
                 return run.map_or_else(Vec::new, |run| self.save_trail(id, run));
@@ -321,7 +322,9 @@ impl App {
         }
         let trail = self.run_keep.trails.entry(run).or_default();
         match item {
-            TraceItem::Call { id, name, summary } => {
+            TraceItem::Call {
+                id, name, summary, ..
+            } => {
                 trail.worker_call(worker.0, *id, name, summary);
                 Vec::new()
             }
@@ -329,6 +332,7 @@ impl App {
                 id: call,
                 status,
                 summary,
+                ..
             } => {
                 trail.worker_result(worker.0, *call, *status, summary);
                 if *status == ToolStatus::Ok {

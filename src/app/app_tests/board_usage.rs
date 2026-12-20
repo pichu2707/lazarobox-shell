@@ -10,11 +10,14 @@ use crate::core::{
     ai::{
         agents::AgentKey,
         chat::{
-            engine::{Finish, StreamEvent},
+            engine::{CallId, Finish, MCP_VERIFIED, StreamEvent, ToolStatus},
             provider::Provider,
             usage::TurnUsage,
         },
-        orchestra::{RunId, WorkerId, WorkerKey},
+        orchestra::{
+            RunId, WorkerId, WorkerKey,
+            event::{OrchestraEvent, TraceItem},
+        },
     },
     tasks::tiles::Tile,
 };
@@ -36,6 +39,7 @@ fn team((cols, rows): (u16, u16)) -> (App, Vec<PaneId>) {
         task.worktree = Some(tree_of(n).to_owned());
     }
     let mut a = board_on(ready(cols, rows), store);
+    a.tool_engines = MCP_VERIFIED;
     let panes: Vec<PaneId> = (1..=4).map(|id| launch(&mut a, id)).collect();
     for pane in &panes {
         chat_mut(&mut a, *pane).composer_mut().clear();
@@ -201,4 +205,188 @@ fn a_cut_turn_marks_the_tile_the_total_and_the_dollars() {
     assert!(rows.iter().any(|r| r.contains("│~600 tok")), "{rows:#?}");
     assert!(header(&a).contains("these agents: ~600 tok · "));
     assert!(header(&a).contains("Claude ~$0.0050"), "{}", header(&a));
+}
+
+// ---- the tools ------------------------------------------------------------------
+
+fn call(id: u64, name: &str) -> StreamEvent {
+    StreamEvent::ToolCall {
+        id: CallId(id),
+        name: name.into(),
+        summary: String::new(),
+        approval: None,
+        restored: Vec::new(),
+        server: None,
+    }
+}
+
+fn over(id: u64) -> StreamEvent {
+    StreamEvent::ToolResult {
+        id: CallId(id),
+        status: ToolStatus::Ok,
+        summary: String::new(),
+        work: ToolStatus::Ok.into(),
+    }
+}
+
+/// The tools rows of the tiles on screen.
+fn tools(a: &App) -> Vec<String> {
+    let rows = screen(a, BIG).into_iter();
+    rows.filter(|r| r.contains('⚙')).collect()
+}
+
+#[test]
+fn a_tile_shows_its_tools_as_they_are_called_and_draws_only_then() {
+    let (mut a, panes) = team(BIG);
+    let none = tile(&a, AgentKey::Chat(panes[0])).tools;
+    assert_eq!(none, Some(Vec::new()), "it asked nobody, so it called none");
+    let turn = work(&mut a, 1);
+    assert!(tools(&a).concat().contains("⚙ no calls yet"));
+    for (event, want) in [
+        (call(1, "read_file"), "⚙ ▸ read_file "),
+        (over(1), "⚙ read_file ×1 "),
+        (call(2, "grep"), "⚙ ▸ grep · read_file ×1 "),
+        (over(2), "⚙ grep ×1 · read_file ×1 "),
+    ] {
+        a.take_dirty();
+        a.update(AppEvent::Chat(panes[0], turn, event));
+        assert!(a.take_dirty(), "the screen is drawn again");
+        assert!(
+            tools(&a).concat().contains(want),
+            "{want}: {:#?}",
+            tools(&a)
+        );
+    }
+    a.update(AppEvent::Chat(
+        panes[0],
+        turn,
+        StreamEvent::Done(Finish::Stop),
+    ));
+    a.take_dirty();
+    a.update(AppEvent::Chat(panes[0], turn, call(3, "grep")));
+    assert!(!a.take_dirty(), "a late call changes and draws nothing");
+    assert!(tools(&a).concat().contains("⚙ grep ×1 · read_file ×1 "));
+}
+
+#[test]
+fn an_engine_that_is_given_no_tools_reads_no_data_until_one_was_called() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 1);
+    let key = AgentKey::Chat(panes[0]);
+    let said = |a: &App, engine| a.agent_tools(key, engine).map(|t| t.len());
+    for engine in ["", "ollama", "llamacpp", "claude", "codex", "gemini"] {
+        assert_eq!(said(&a, engine), Some(0), "{engine}");
+    }
+    for engine in ["opencode", "lmstudio", "vllm"] {
+        assert_eq!(said(&a, engine), None, "{engine}");
+    }
+    // A chat that changed engine keeps what the one before called.
+    a.update(AppEvent::Chat(panes[0], turn, call(1, "grep")));
+    assert_eq!(said(&a, "opencode"), Some(1));
+}
+
+#[test]
+fn a_call_of_a_worker_is_drawn_only_with_the_board_open() {
+    let (mut a, panes) = team(BIG);
+    let key = WorkerKey {
+        run: RunId(1),
+        worker: WorkerId(1),
+    };
+    chat_mut(&mut a, panes[0]).set_orch_run(Some(key.run));
+    let step = |item| {
+        let (run, worker) = (key.run, key.worker);
+        AppEvent::Orchestra(panes[0], OrchestraEvent::Trace { run, worker, item })
+    };
+    let grep = |id| {
+        step(TraceItem::Call {
+            id: CallId(id),
+            name: "grep".into(),
+            summary: String::new(),
+            asks: false,
+        })
+    };
+    a.take_dirty();
+    a.update(step(TraceItem::Text("thinking".into())));
+    assert!(!a.take_dirty());
+    a.update(grep(1));
+    assert!(a.take_dirty());
+    let uses = |a: &App, key| a.agent_tools(key, "ollama").unwrap();
+    assert_eq!(uses(&a, AgentKey::Worker(panes[0], key)).len(), 1);
+    assert_eq!(uses(&a, AgentKey::Chat(panes[0])).len(), 1);
+    super::tasks::close_board(&mut a);
+    a.take_dirty();
+    a.update(grep(2));
+    assert!(!a.take_dirty(), "nothing on screen shows it");
+}
+
+#[test]
+fn the_state_says_the_call_in_use_and_its_seconds() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 1);
+    let wait = |ms| NOW_MS.with(|n| n.set(n.get() + ms));
+    let says = |a: &App, text: &str| screen(a, BIG).concat().contains(text);
+    a.update(AppEvent::Chat(panes[0], turn, call(1, "read_file")));
+    assert!(says(&a, "· using read_file "), "{:#?}", screen(&a, BIG));
+    assert!(!says(&a, "using read_file 0s"));
+    wait(3_000);
+    a.take_dirty();
+    a.update(AppEvent::AnimTick);
+    assert!(a.take_dirty(), "the time goes on");
+    assert!(says(&a, "· using read_file 3s"));
+    a.update(AppEvent::Chat(panes[0], turn, over(1)));
+    assert!(!says(&a, "using"));
+    a.update(AppEvent::Chat(panes[0], turn, call(2, "grep")));
+    let end = StreamEvent::Done(Finish::Stop);
+    a.update(AppEvent::Chat(panes[0], turn, end));
+    assert!(!says(&a, "using"), "nothing runs");
+}
+
+/// A call of a worker is told first in its transcript: until the chat asks for
+/// it nobody can have said yes, and the time of the answer is not its time.
+#[test]
+fn a_call_of_a_worker_is_in_use_from_the_answer_of_the_user() {
+    use super::orchestra_run::{RUN, event, row, running};
+    use crate::core::ai::{
+        chat::approval::{ApprovalAsk, Reach},
+        orchestra::worker::WorkerStatus,
+    };
+    let (mut a, turn) = running();
+    a.update(event(row(RUN, 1, WorkerStatus::Running)));
+    let pane = a.agent_rows()[0].snap.key.pane();
+    let worker = WorkerKey {
+        run: RUN,
+        worker: WorkerId(1),
+    };
+    let both = [AgentKey::Chat(pane), AgentKey::Worker(pane, worker)];
+    let using = |a: &App| both.map(|key| tile(a, key).using);
+    let wait = |ms| NOW_MS.with(|n| n.set(n.get() + ms));
+    a.update(event(OrchestraEvent::Trace {
+        run: RUN,
+        worker: worker.worker,
+        item: TraceItem::Call {
+            id: CallId(1),
+            name: "read_file".into(),
+            summary: String::new(),
+            asks: true,
+        },
+    }));
+    assert_eq!(using(&a), [None, None], "its question is still to come");
+    let ask = ApprovalAsk::WorkerRead {
+        path: "b.txt".into(),
+        label: "worker".into(),
+        worker,
+        reach: Reach::Other,
+        cloud: true,
+    };
+    let mut asked = call(1, "read_file");
+    if let StreamEvent::ToolCall { approval, .. } = &mut asked {
+        *approval = Some(Box::new(ask));
+    }
+    a.update(AppEvent::Chat(pane, turn, asked));
+    assert_eq!(using(&a), [None, None], "it waits");
+    wait(60_000);
+    a.update(key('y'));
+    wait(3_000);
+    let read = Some(("read_file".to_owned(), Duration::from_secs(3)));
+    assert_eq!(using(&a), [read.clone(), read]);
 }

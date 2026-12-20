@@ -25,4 +25,4 @@ expression: "lines.join(\"\\n\")"
 
 ! #1 · ! #5 · ○ #3
 2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #2 Blog models
- ◐ CHAT  /launch-task-2-b               ⠹ thinking 5m24s  ollama › llama3:8b
+ ◐ CHAT  /launch-task-2-b                 ⠹ thinking 13s  ollama › llama3:8b

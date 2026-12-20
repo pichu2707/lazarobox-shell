@@ -18,7 +18,7 @@ use crate::core::{
         agents::AgentKey,
         chat::{
             approval::{ASK_ARM_DELAY, ApprovalAsk, Origin, Reply},
-            engine::{CallId, Decision, Finish, StreamEvent},
+            engine::{CallId, Decision, Finish, StreamEvent, ToolStatus},
         },
         memory::local::port::{LocalReply, TasksReply},
     },
@@ -52,6 +52,7 @@ fn announce(a: &mut App, pane: PaneId, (turn, call): (u64, u64), ask: ApprovalAs
         summary: "args".into(),
         approval: Some(Box::new(ask)),
         restored: Vec::new(),
+        server: None,
     };
     a.update(AppEvent::Chat(pane, turn, call));
     assert!(asks(a, pane));
@@ -488,6 +489,42 @@ fn the_y_meant_for_a_question_that_did_not_open_answers_nobody() {
             assert!(asks(&a, panes[0]), "{keys} {gap}: {}", notice(&a));
         }
     }
+}
+
+/// A tools row that changes under the question is not a new question.
+#[test]
+fn the_tools_of_the_agent_do_not_start_the_delay_again() {
+    let (mut a, panes, turns) = two_ask();
+    select(&mut a, 1);
+    let mut drawn = Vec::new();
+    for id in [10, 11, 12, 13] {
+        let free = StreamEvent::ToolCall {
+            id: CallId(id),
+            name: "read_file".into(),
+            summary: "README.md".into(),
+            approval: None,
+            restored: Vec::new(),
+            server: None,
+        };
+        a.update(AppEvent::Chat(panes[0], turns[1], free));
+        drawn.push(screen(&a, BIG).concat());
+        wait(250);
+        let over = StreamEvent::ToolResult {
+            id: CallId(id),
+            status: ToolStatus::Ok,
+            summary: String::new(),
+            work: ToolStatus::Ok.into(),
+        };
+        a.update(AppEvent::Chat(panes[0], turns[1], over));
+    }
+    assert!(drawn[3].contains("⚙ ▸ read_file ×3"), "{}", drawn[3]);
+    assert!(drawn.iter().all(|rows| rows.contains("git status")));
+    assert!(
+        !drawn.concat().contains("using"),
+        "only the question counts"
+    );
+    let effects = tap_char(&mut a, 'y');
+    assert_eq!(runs(&effects).len(), 1, "{}", notice(&a));
 }
 
 // ---- when nothing is answered --------------------------------------------------

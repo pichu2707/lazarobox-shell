@@ -847,9 +847,19 @@ async fn a_call_to_a_cloud_server_is_refused_while_local_only_is_on() {
                 "{}",
                 out.text
             );
-            let (_, _, status, summary) = pair(&events(&mut rx));
+            let events = events(&mut rx);
+            let (_, _, status, summary) = pair(&events);
             assert_eq!(status, ToolStatus::Error);
             assert!(summary.contains("local only"), "{summary}");
+            // It asks nothing, and still says whose tool it is.
+            let StreamEvent::ToolCall {
+                server, approval, ..
+            } = &events[0]
+            else {
+                panic!("{events:?}");
+            };
+            let of = Some(Box::new(("fake".to_owned(), "echo".to_owned())));
+            assert_eq!((server, approval), (&of, &None));
         }
     }
 }

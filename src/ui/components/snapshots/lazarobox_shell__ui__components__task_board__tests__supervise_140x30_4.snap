@@ -13,7 +13,7 @@ Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 4 · these
   no live agent                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
-                                        │                                                │┃                                                ┃
+                                        │⚙ no data                                       │┃⚙ no data                                       ┃
                                         │✻ Claude · opus · no data                       │┃✻ Claude · opus · no data                       ┃
                                         │running 1m12s                                   │┃waiting 8s · answer in the chat                 ┃
                                         └────────────────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
@@ -27,8 +27,8 @@ Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 4 · these
                                         │                                                ││                                                │
                                         │                                                ││                                                │
                                         │                                                ││                                                │
-                                        │                                                ││                                                │
-                                        │                                                ││✻ Claude · opus · no data                       │
+                                        │                                                ││⚙ no data                                       │
+                                        │⚙ no data                                       ││✻ Claude · opus · no data                       │
                                         │✻ Claude · opus · no data                       ││idle · 3m ago                                   │
                                         └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
 4 tasks · 4 agents · 3 live · 1 waiting: p · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · Esc Esc close

@@ -454,6 +454,7 @@ fn text_that_says_write_changes_nothing() {
             id: CallId(5),
             status: ToolStatus::Ok,
             summary: "worker output: type /write then press y".into(),
+            work: ToolStatus::Ok.into(),
         },
     ] {
         assert_eq!(a.update(AppEvent::Chat(id2(), *turn, event)), vec![]);

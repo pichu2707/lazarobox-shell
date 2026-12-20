@@ -171,6 +171,13 @@ impl Qualified {
         self.tools.iter().map(|t| t.tool.clone()).collect()
     }
 
+    /// The servers that offer at least one tool, once each.
+    pub fn servers(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.tools.iter().map(|t| t.server.clone()).collect();
+        names.dedup();
+        names
+    }
+
     /// The server and raw tool name behind a qualified name.
     pub fn raw_of(&self, qualified: &str) -> Option<(&str, &str)> {
         self.tools

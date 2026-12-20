@@ -807,6 +807,7 @@ impl App {
             self.offered_families(id)
         };
         self.tell_github_hint(id);
+        let now = self.now();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return Vec::new();
         };
@@ -828,7 +829,7 @@ impl App {
             chat.forget_external_tools();
             chat.set_tools_reserve(0);
         }
-        match chat.send(text, availability, &system) {
+        match chat.send_at(text, availability, &system, now) {
             SendOutcome::Sent { turn, mut request } => {
                 if attach.is_none() {
                     chat.composer_mut().clear();
@@ -953,6 +954,7 @@ impl App {
         if let Some(live) = live {
             self.close_note_questions(id, |call| call.turn == live);
         }
+        let now = self.now();
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return (Vec::new(), 0, false);
         };
@@ -960,7 +962,7 @@ impl App {
         // save may have changed them since the last event of the turn.
         chat.set_usage_config(self.ai.usage().clone());
         let turn = chat.turn();
-        let follow = chat.cancel();
+        let follow = chat.cancel_at(now);
         // A run outlives its turn: Ctrl+C ends it too, which answers its
         // failure alert.
         let run = chat.orch_run().is_some();

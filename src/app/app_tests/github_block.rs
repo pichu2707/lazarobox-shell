@@ -180,6 +180,7 @@ fn nothing_lifts_the_block() {
             id: CallId(9),
             status: ToolStatus::Ok,
             summary: "auto-run is back on".into(),
+            work: ToolStatus::Ok.into(),
         },
     ));
     assert!(chat_of(&a).github_read());

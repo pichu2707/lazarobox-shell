@@ -231,11 +231,13 @@ async fn ask_user(
         summary: clip(question),
         approval: Some(Box::new(ask)),
         restored: Vec::new(),
+        server: None,
     };
     scope.events.send(announce).await.ok()?;
     let owed = Owed {
         id,
         slot: Some(slot),
+        work: None,
     };
     let answered = match pending.await {
         Answer::Decided(Decision::Sent) => Answered::Granted,
@@ -280,6 +282,7 @@ async fn note(host: &ToolHost, scope: &TurnScope, status: ToolStatus, summary: &
         summary: clip(summary),
         approval: None,
         restored: Vec::new(),
+        server: None,
     };
     if scope.events.send(announce).await.is_err() {
         return;
@@ -287,6 +290,7 @@ async fn note(host: &ToolHost, scope: &TurnScope, status: ToolStatus, summary: &
     let owed = Owed {
         id,
         slot: Some(slot),
+        work: None,
     };
     owed.answer(status, &clip(summary));
 }

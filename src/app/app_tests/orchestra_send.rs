@@ -489,6 +489,7 @@ fn a_draft_in_an_orchestrator_turn_opens_the_filled_form_at_its_end() {
             summary: "args".into(),
             approval: Some(Box::new(ask_)),
             restored: Vec::new(),
+            server: None,
         },
     ));
     NOW_MS.with(|n| n.set(n.get() + 1_000));
@@ -510,6 +511,7 @@ fn a_draft_in_an_orchestrator_turn_opens_the_filled_form_at_its_end() {
             id: CallId(1),
             status: ToolStatus::Ok,
             summary: "done".into(),
+            work: ToolStatus::Ok.into(),
         },
     ));
     a.update(finish(turn));

@@ -10,7 +10,7 @@ Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
 #8 doing ⎇ a task                                                       │                                      ││                                       ││                                       │
   t9 p16 chat idle · 1m ago                                             │                                      ││                                       ││                                       │
 #9 doing ⎇ a task                                                       │                                      ││                                       ││                                       │
-  t10 p18 chat idle · 1m ago                                            │                                      ││                                       ││                                       │
+  t10 p18 chat idle · 1m ago                                            │⚙ no calls yet                        ││⚙ no calls yet                         ││⚙ no calls yet                         │
 #10 doing ⎇ a task                                                      │no data                               ││no data                                ││no data                                │
   t11 p20 chat idle · 1m ago                                            │idle · 2m ago                         ││idle · 2m ago                          ││idle · 1m ago                          │
 #11 ! doing ⎇ a task                                                    └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
@@ -20,7 +20,7 @@ Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
 #13 doing ⎇ a task                                                      │                                      ││                                       ││                                       │
 ↓ 1 more                                                                │                                      ││                                       ││                                       │
 ━━ #12 a task · repo · idle · 36s ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │                                      ││                                       ││                                       │
-                                                                        │                                      ││                                       ││                                       │
+                                                                        │⚙ no calls yet                        ││⚙ no calls yet                         ││⚙ no calls yet                         │
                                                                         │no data                               ││no data                                ││no data                                │
                                                                         │idle · 1m ago                         ││idle · 1m ago                          ││idle · 1m ago                          │
                                                                         └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
@@ -30,7 +30,7 @@ Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
-                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │⚙ no calls yet                        │┃⚙ no calls yet                         ┃│⚙ no calls yet                         │
                                                                         │no data                               │┃no data                                ┃│no data                                │
                                                                         │idle · 1m ago                         │┃waiting 7s · answer in the chat        ┃│idle · 36s ago                         │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘

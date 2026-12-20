@@ -9,7 +9,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2
 #2 ! doing ⎇ Blog models  ┃git status · run in pane 3 (/launch-task-1-a)       ┃
   t3 p4 chat waiting 16s  ┃› start                                             ┃
 #3 doing ⎇ Page templates…┃⎿ tool args                                         ┃
-  t4 p6 chat idle · 1m ago┃                                                    ┃
+  t4 p6 chat idle · 1m ago┃⚙ no calls yet                                      ┃
 #4 doing ⎇ Contact form   ┃⬡ Local · llama3:8b · no data                       ┃
   t5 p8 chat idle · 1m ago┃waiting 16s                                         ┃
 #5 doing ⎇ Send the form …┃to #1: use the other branch                         ┃
@@ -19,10 +19,10 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2
                           ┃› start                                             ┃
                           ┃⎿ tool args                                         ┃
                           ┃                                                    ┃
-                          ┃                                                    ┃
+                          ┃⚙ no calls yet                                      ┃
                           ┃⬡ Local · llama3:8b · no data                       ┃
                           ┃waiting 16s                                         ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
                           ↓ 4 more
 keys go to #1 Create the project · Enter sends · Esc cancels
- ◐ TASKS  /launch-task-4-d           ⠋ thinking 4m46s +1  ollama › llama3:8b
+ ◐ TASKS  /launch-task-4-d             ⠋ thinking 28s +1  ollama › llama3:8b

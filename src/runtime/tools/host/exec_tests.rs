@@ -775,6 +775,7 @@ async fn an_approved_command_runs_in_the_folder_and_its_output_is_data() {
     let (_, _, status, summary) = super::tests::pair(&events);
     assert_eq!(status, ToolStatus::Ok);
     assert!(summary.starts_with("exit code 0"), "{summary}");
+    assert_eq!(super::tests::work(&events), Work::Done);
     assert!(!w.host.exec.gate.is_busy(key()));
 }
 
@@ -804,6 +805,8 @@ async fn a_non_zero_exit_is_a_result_and_not_a_tool_error() {
     assert!(out.text.contains("error: boom"));
     let (_, _, status, _) = super::tests::pair(&events);
     assert_eq!(status, ToolStatus::Ok);
+    // The model got its answer; the command did not do its work.
+    assert_eq!(super::tests::work(&events), Work::Failed);
 }
 
 // Scenario "Clean environment".
@@ -842,7 +845,8 @@ async fn a_command_that_outlives_its_timeout_is_killed_and_says_so() {
         args: json!({"program": "cargo", "args": ["test", "--", "sleep"], "timeout_secs": 1}),
     };
     let started = std::time::Instant::now();
-    let (out, _) = w.run(call).await;
+    let (out, events) = w.run(call).await;
+    assert_eq!(super::tests::work(&events), Work::Failed);
     assert!(!out.is_error, "{out:?}");
     assert!(out.text.starts_with("timed out after "), "{}", out.text);
     assert!(started.elapsed() < Duration::from_secs(10));

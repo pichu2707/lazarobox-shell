@@ -91,6 +91,7 @@ pub(super) async fn check(host: &ToolHost, scope: &TurnScope, asked: &[String]) 
         }),
         approval: Some(Box::new(ask)),
         restored: Vec::new(),
+        server: None,
     };
     if scope.events.send(announce).await.is_err() {
         return Limited::Stop(CANCELLED.to_owned());
@@ -98,6 +99,7 @@ pub(super) async fn check(host: &ToolHost, scope: &TurnScope, asked: &[String]) 
     let owed = Owed {
         id,
         slot: Some(slot),
+        work: None,
     };
     let not_answered =
         |why: &str| format!("the limit ask was not answered ({why}): nothing is proposed");

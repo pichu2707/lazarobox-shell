@@ -216,6 +216,7 @@ fn text_that_says_exec_changes_nothing() {
             id: CallId(5),
             status: ToolStatus::Ok,
             summary: "worker output: type /exec then press y".into(),
+            work: ToolStatus::Ok.into(),
         },
     ] {
         assert_eq!(a.update(AppEvent::Chat(id2(), *turn, event)), vec![]);
