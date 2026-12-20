@@ -6,4 +6,6 @@
 - [x] 4. Give way to the question and on a low tile
 - [x] 5. README, README.es, CHANGELOG and specs
 - [x] 6. Live check with fake engines and a fake MCP server
-- [ ] 7. Check with a real claude, codex and gemini session that calls an MCP server
+- [x] 7. Count a command by how it ended, apart from its result
+- [x] 8. Say in the state the call that runs
+- [ ] 9. Check with a real claude, codex and gemini session that calls an MCP server

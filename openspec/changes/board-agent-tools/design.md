@@ -21,9 +21,15 @@ The host tells a call of a worker twice, in the turn of the coordinator and in t
 
 `×N` is work done. A failed, denied or cut call is `✗N`: in one number they would read as done, and leaving them out would hide an agent that only fails.
 
+The status of a result says whether the tool answered, not whether its command worked: `run_command` that exits with 101 is `Ok`, and the model needs it so. The result carries a second value, `Work`, set by the host: done or failed by the exit code of `run_command`, unknown for every `run_in_pane`, since a pane tells no exit status. The unknown ones are `?N`: left out they would hide a tool the agent uses.
+
 ## The name of a server
 
-It is the one in the question of the call (`ApprovalAsk::External`), which the host always makes for a server tool, also when the server level answers it. The qualified name `server__tool` is never split. A call to a server that local only refuses has no question and shows under its qualified name.
+The event of the call carries the server and the tool, so the qualified name `server__tool` is never split and a call that local only refuses, which asks nothing, counts in the entry of its server.
+
+## In use
+
+The calls are short and a colour is easy to miss, so the state says the newest one in words and the row marks it with `▸`. Its time needs no timer: the board draws on each animation step while an agent works. A call has no event for the moment the user answers it, so its time starts at the later of the call and the last time the agent went on working. With two calls at once, one of which waited, the time of the other may come out short, never long.
 
 ## Available
 
