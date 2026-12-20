@@ -119,7 +119,7 @@ git -C "$R" config user.name "Neon Demo"
 git -C "$R" config user.email "demo@neon-arcade.example"
 git -C "$R" add -A
 git -C "$R" commit -q -m "feat: neon arcade skeleton"
-# Five tasks already on the board; the tape creates the sixth with `n`.
+# Five tasks already on the board; the tape creates the sixth with `+`.
 NOW=$(date +%s)
 mkdir -p "$R/.lzr"
 task() { printf '    {"created": %s, "id": %s, "launches": [], "note": "", "state": "todo",\n     "title": "%s", "updated": %s}' "$NOW" "$1" "$2" "$NOW"; }
