@@ -786,6 +786,9 @@ pub const HALF_TYPED: &str = "the pane has a half-typed line";
 /// Why `y` in `run` mode types a command instead of running it: one Enter
 /// cannot end a multi-line paste, and its output has no single echo row.
 pub const MULTI_LINE: &str = "a multi-line command is typed, not run";
+pub const FULL_SCREEN: &str = "the pane runs a full-screen app";
+/// Why `y` does nothing on a command of the user's while its pane is hidden.
+pub const YOURS: &str = "a command you opened is typed, not run";
 pub const FOCUSED: &str = "the pane has the focus";
 pub const HIDDEN: &str = "the chat's tab is not shown";
 pub const TOO_MANY: &str = "too many commands this turn";
@@ -1259,6 +1262,8 @@ pub struct ApprovalPrompt {
 pub const RUN_KEYS: &str = "y run it · n cancel · p next pane";
 /// The keys of a run prompt where `y` only types the command.
 pub const TYPE_KEYS: &str = "y type it (no Enter) · n cancel · p next pane";
+/// The keys of a run prompt that can do neither in a pane out of sight.
+pub const HELD_KEYS: &str = "n cancel · p next pane";
 /// The keys of a read prompt.
 pub const READ_KEYS: &str = "y read it · n deny";
 /// The keys of the prompt that sends what the panes run.

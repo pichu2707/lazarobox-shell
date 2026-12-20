@@ -136,9 +136,9 @@ The board MUST stay open while the board chat has the keys. `Ctrl+Space h`, `Ctr
 
 For a task, `Enter` MUST choose the chat beside if it works for that task, else the one that has waited longest, else the last one launched, and with more than one it MUST say how many there are. A task whose only open agent is a terminal agent, and the tile of one, MUST open its own tab and close the board, with a notice that says why. A task with no agent MUST open the picker that `a` opens (see agent-launch), except a `done` one, which shows a notice that names `a`. The `Enter` that opened the picker MUST NOT choose in it, held or pressed twice. A worker's tile MUST open the chat it works for. A chat that ended its turn, failed or was cancelled, one on its conversation list and one whose folder is being checked MUST open as they are.
 
-`g` MUST go to the agent's own tab and close the board. `Enter` on a tile MUST leave the focus of the board on the task column. `y` and `i` with the column focused MUST answer and type nothing, and their notice MUST name `Enter`.
+`g` MUST go to the agent's own tab and close the board. `Enter` on a tile MUST leave the focus of the board on the task column. `y`, `n` and `i` with the column focused act on the card of the selected task (see Input to an agent and approvals), and MUST do nothing but say that the chat is open when it is that one.
 
-While a chat is beside, its tab MUST keep its tree and its zoom, and no other pane of it may change size. A command approved in the panel MUST run in the chat's shell even though that shell is not on screen; when it is typed and not run, or waits for input there, a notice MUST say how to reach it.
+While a chat is beside, its tab MUST keep its tree and its zoom, and no other pane of it may change size. A command approved in the panel MUST run in the chat's shell even though that shell is not on screen; when it waits for input there, a notice MUST say how to reach it. With the board open nothing MUST be typed in that shell without its Enter. When `y` cannot run the command, for any reason for which it would type it (see pane-execution, Run routing), because the user opened it, or because the pane is on the alternate screen, `y` MUST write nothing, answer nothing and leave the question pending, and a notice MUST say the reason, the pane and the tab, the way there (`g` from the list when the chat is of the selected task) and that `n` cancels. The prompt MUST then read `cannot run in pane N` with the reason, and its keys `n cancel · p next pane`. When the reason is over it MUST offer `y run it` again. In its own tab, with the board closed, the chat behaves as pane-execution says.
 
 #### Scenario: Open, answer, go back [auto]
 - GIVEN tasks #1 and #4 with a chat each in tabs 2 and 3, #1 waiting for a command and #1 selected
@@ -165,10 +165,16 @@ While a chat is beside, its tab MUST keep its tree and its zoom, and no other pa
 - WHEN `y` is pressed in the panel
 - THEN the command runs in that shell only and its result shows in the panel
 
-#### Scenario: y in the column [auto]
-- GIVEN the column focused and a waiting agent on the selected task
+#### Scenario: A hidden shell that cannot run it [auto]
+- GIVEN a chat beside that asks to run a command, and its shell with a command running, a half-typed line, an unknown directory or a program on the alternate screen
+- WHEN `y` is pressed twice
+- THEN nothing is written, the model is told nothing, the question is still pending and the notice says the reason, the pane, the tab and the way there
+- AND after `g` the same `y` behaves as in any chat in its own tab
+
+#### Scenario: y in the column with the chat open [auto]
+- GIVEN the column focused and the chat of the selected task open beside, with a question
 - WHEN `y` is pressed
-- THEN nothing is answered and the notice says that `Enter` opens the agent
+- THEN nothing is answered and the notice says that the chat is open and `Enter` goes to it
 
 ### Requirement: The header of the panel
 The first row of the panel MUST name the chat: the number and title of its task, its project and its state with its time, on a heavy line that fills the width (`━━ #1 Blog models · my-site · ! waiting 12s ━━━`) in every layout, so that where the list ends and the chat starts shows without colour; the line MUST be in the colour of the mode, and bold, while the panel has the keys, and in another colour that neither the list nor the muted text has while the board has them; `board chat` and the project for the board chat; the chat's title, or `new chat`, for a chat with no task. When it does not fit, the title MUST be cut first with `…` and the project MUST go next; then the state loses its time, and only then the line goes; the number and the state MUST NOT be cut from 17 columns. The title of a chat whose first message is a task block MUST be the title in that block, in the header and on the tile.

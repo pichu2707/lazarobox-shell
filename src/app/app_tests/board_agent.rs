@@ -996,16 +996,14 @@ fn y_in_the_panel_runs_the_command_in_the_hidden_shell_of_that_chat() {
 }
 
 #[test]
-fn a_command_typed_and_not_run_says_the_way_to_its_pane() {
+fn a_command_that_would_be_typed_says_the_way_to_its_pane() {
     let (mut a, one, shell) = asking("cargo build");
     a.run_policy.y_runs = false;
     let effects = tap_char(&mut a, 'y');
-    assert!(
-        (effects.iter()).all(|e| !matches!(e, Effect::WritePty(p, _) if *p != shell)),
-        "{effects:?}"
-    );
+    assert_eq!(effects, [], "nothing is typed in a pane out of sight");
+    assert!(asks(&a, one));
     let said = format!(
-        "tasks: pane {} needs you; Ctrl+Space h, then g goes to its tab",
+        "Ctrl+Space h, then g goes to pane {}, in tab ",
         a.pane_number(shell)
     );
     assert!(notice(&a).contains(&said), "{}", notice(&a));

@@ -10,11 +10,11 @@ use crate::core::ai::{
     chat::{
         approval::{
             Approval, ApprovalAsk, ApprovalPrompt, CONSENT_KEYS, EXTERNAL_KEYS,
-            FOLDER_CHECKING_KEYS, FOLDER_KEYS, HALF_TYPED, ISSUE_DRAFT_KEYS, JUDGE_KEYS,
-            LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8, OUTSIDE_KEYS, Origin, PANES_KEYS,
-            Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING, Reply, SEARCH_KEYS, TYPE_KEYS,
-            drive_grant_prompt, exec_notice, grant_prompt, may_run_on_y, run_sent_line,
-            tool_grant_prompt,
+            FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_KEYS,
+            ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
+            OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
+            Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
+            may_run_on_y, run_sent_line, tool_grant_prompt,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
@@ -304,28 +304,47 @@ impl App {
     /// `y` on a run. A model's command is run, with one Enter, in every mode,
     /// unless [`may_run_on_y`] or [`y_run_blocker`](Self::y_run_blocker) says
     /// why not; then, and for a command the user opened, it is typed into the
-    /// target pane.
+    /// target pane when that pane is in sight, and stays asked when it is not.
     fn approve_run(&mut self, id: PaneId) -> Vec<Effect> {
         let Some(target) = self.own_target(id) else {
             // The target is gone: the confirm stays so `p` can pick another.
             self.notice = Some(TARGET_GONE.to_owned());
             return Vec::new();
         };
+        let blocker = self.run_blocker(id, target);
+        if let (Some(why), true) = (blocker, self.tasks.is_some()) {
+            self.say_held(id, target, why);
+            return Vec::new();
+        }
         let Some(approval) = self.close_approval(id, Reply::Approve) else {
             return Vec::new();
         };
         let ApprovalAsk::Run { command } = approval.ask() else {
             return Vec::new();
         };
-        let call = approval.call();
-        let mut not_run = None;
-        if let Some(call) = call {
-            match self.y_run_blocker(id, target, approval.ask(), command) {
-                None => return self.run_approved(id, call, target, (command, approval.why())),
-                Some(why) => not_run = Some(why),
-            }
+        match (approval.call(), blocker) {
+            (Some(call), None) => self.run_approved(id, call, target, (command, approval.why())),
+            (call, why) => self.type_run(id, call, target, command, why),
         }
-        self.type_run(id, call, target, command, not_run)
+    }
+
+    /// Why `y` does not run the command chat `chat` asks for. With the board
+    /// open its pane is out of sight, so there a command that `y` would type,
+    /// or that a full-screen program would refuse, stays asked.
+    fn run_blocker(&self, chat: PaneId, target: PaneId) -> Option<&'static str> {
+        let approval = self.panes.get(&chat)?.chat_state()?.approvals().pending()?;
+        let ApprovalAsk::Run { command } = approval.ask() else {
+            return None;
+        };
+        let pty = self.panes.get(&target).and_then(PaneState::pty);
+        let hidden = self.tasks.is_some();
+        if hidden && pty.is_some_and(|pty| pty.emu.mouse_facts().alt_screen) {
+            return Some(FULL_SCREEN);
+        }
+        match approval.call() {
+            Some(_) => self.y_run_blocker(chat, target, approval.ask(), command),
+            None => hidden.then_some(YOURS),
+        }
     }
 
     /// Why `y` cannot run `command` in `target` and types it instead: the
@@ -453,7 +472,7 @@ impl App {
         if pty.emu.mouse_facts().alt_screen {
             return Err(Refused {
                 notice: format!("Pane {number} runs a full-screen app"),
-                reason: "the pane runs a full-screen app",
+                reason: FULL_SCREEN,
             });
         }
         let modes = pty.emu.modes();
@@ -626,10 +645,7 @@ impl App {
                 // before the key. A prompt opened before the GitHub read
                 // follows the block, which comes before any other reason.
                 let live_target = self.own_target(id);
-                let blocker = approval.call().and_then(|_| {
-                    let pane = live_target?;
-                    self.y_run_blocker(id, pane, approval.ask(), command)
-                });
+                let blocker = live_target.and_then(|pane| self.run_blocker(id, pane));
                 // `y` only shows TARGET_GONE when the target is gone: no run.
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
                 if let Some(block) = chat.block_why().filter(|_| approval.call().is_some()) {
@@ -642,18 +658,23 @@ impl App {
                         None => block.reason().to_owned(),
                     });
                 } else if let Some(blocker) = blocker {
-                    // The risk reason stays; the blocker says why `y` types.
+                    // The risk reason stays; the blocker says why `y` types,
+                    // or does nothing.
                     why = Some(match why {
                         Some(risk) => format!("{blocker}; {risk}"),
                         None => blocker.to_owned(),
                     });
                 }
-                let verb = if runs { "run" } else { "type" };
+                let (verb, keys) = match (runs, self.tasks.is_some()) {
+                    (true, _) => ("run", RUN_KEYS),
+                    (_, true) => ("cannot run", HELD_KEYS),
+                    _ => ("type", TYPE_KEYS),
+                };
                 let target = live_target.and_then(|pane| self.pane_label(pane, verb));
                 Some(ApprovalPrompt {
                     target: target.unwrap_or_else(|| "target pane is gone".to_owned()),
                     command: command.clone(),
-                    keys: if runs { RUN_KEYS } else { TYPE_KEYS },
+                    keys,
                     armed,
                     why,
                     notice: None,
@@ -974,8 +995,8 @@ impl App {
         }
     }
 
-    /// `<verb> in pane N (<cwd>)` for a shell pane, with
-    /// `run` when `y` presses Enter and `type` when it only types; `None`
+    /// `<verb> in pane N (<cwd>)` for a shell pane, with `run` when `y`
+    /// presses Enter, `type` when it only types and else `cannot run`; `None`
     /// when it is not one. The cwd is cleaned: it is text from the shell.
     fn pane_label(&self, pane: PaneId, verb: &str) -> Option<String> {
         let number = self.pane_number(pane);

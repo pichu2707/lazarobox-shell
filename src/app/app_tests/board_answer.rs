@@ -1424,6 +1424,117 @@ fn the_chat_beside_the_board_types_nothing_in_a_busy_shell() {
     assert_eq!(writes(&effects), 1, "{effects:?}");
 }
 
+/// With the board open nobody sees the shell of the chat beside it: what `y`
+/// would only type stays asked, with its reason and the way to the pane.
+#[test]
+fn the_chat_beside_the_board_never_types_in_a_shell_out_of_sight() {
+    use crate::core::ai::chat::approval::{HALF_TYPED, NO_CWD, RUN_KEYS, RUNNING, TYPE_KEYS};
+    type Set = fn(&mut App, PaneId, PaneId);
+    const FULL: &str = "the pane runs a full-screen app";
+    fn pty(a: &mut App, shell: PaneId) -> &mut PtyPane {
+        a.panes
+            .get_mut(&shell)
+            .and_then(PaneState::pty_mut)
+            .unwrap()
+    }
+    let cases: [(&str, Set); 5] = [
+        (RUNNING, |a, chat, shell| {
+            let slot = a.run_approved(chat, (9, CallId(9)), shell, ("sleep 9", None));
+            assert_eq!(runs(&slot).len(), 1);
+        }),
+        (HALF_TYPED, |a, _, shell| pty(a, shell).user_dirty = true),
+        (NO_CWD, |a, _, shell| pty(a, shell).proc_cwd = None),
+        (FULL, |a, _, shell| {
+            let output = PtyEvent::Output(b"\x1b[?1049h".to_vec());
+            a.update(AppEvent::Pty(shell, output));
+        }),
+        (
+            "a command you opened is typed, not run",
+            |a, chat, shell| {
+                a.close_approval(chat, Reply::Decline);
+                let state = chat_mut(a, chat);
+                (state
+                    .approvals_mut()
+                    .request(run("git status"), Origin::Block))
+                .unwrap();
+                state.set_run_target(Some(shell));
+            },
+        ),
+    ];
+    for (why, set) in cases {
+        let (mut a, panes, _) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        open(&mut a, 1);
+        wait(1_000);
+        assert_eq!(a.approval_prompt(panes[0]).unwrap().keys, RUN_KEYS);
+        set(&mut a, panes[0], shell);
+        let prompt = a.approval_prompt(panes[0]).unwrap();
+        assert_eq!(prompt.why.as_deref(), Some(why));
+        assert!(
+            prompt.target.starts_with("cannot run in pane 3"),
+            "{}",
+            prompt.target
+        );
+        assert_eq!(prompt.keys, "n cancel \u{b7} p next pane");
+        for _ in 0..2 {
+            let effects = tap_char(&mut a, 'y');
+            assert_eq!(effects, [], "{why}: nothing written, nobody told");
+            assert!(asks(&a, panes[0]), "{why}");
+            let way = "Ctrl+Space h, then g goes to pane 3, in tab 2; n cancels";
+            assert_eq!(notice(&a), format!("tasks: not run: {why}; {way}"));
+        }
+        // The way it names is true, and there the shell is in sight.
+        prefixed(&mut a, "h");
+        tap_char(&mut a, 'g');
+        assert!(a.board().is_none(), "{why}");
+        assert!(a.tiling().panes.iter().any(|(id, _)| *id == shell), "{why}");
+        let prompt = a.approval_prompt(panes[0]).unwrap();
+        let keys = [TYPE_KEYS, RUN_KEYS][usize::from(why == FULL)];
+        assert_eq!(prompt.keys, keys, "{why}: as before");
+        wait(1_000);
+        let written = writes(&tap_char(&mut a, 'y'));
+        assert_eq!(written, usize::from(why != FULL), "{why}");
+        assert!(!asks(&a, panes[0]), "{why}");
+    }
+}
+
+#[test]
+fn a_question_free_again_runs_and_another_chat_says_where_its_shell_is() {
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    open(&mut a, 1);
+    wait(1_000);
+    let dirty = |a: &mut App, on| {
+        let pty = a.panes.get_mut(&shell).and_then(PaneState::pty_mut);
+        pty.unwrap().user_dirty = on;
+    };
+    dirty(&mut a, true);
+    assert_eq!(tap_char(&mut a, 'y'), []);
+    // `g` would go to the agent of the task that is selected.
+    a.tasks.as_mut().unwrap().select(TaskId(2));
+    assert_eq!(tap_char(&mut a, 'y'), []);
+    assert!(
+        notice(&a).ends_with("; see pane 3, in tab 2; n cancels"),
+        "{}",
+        notice(&a)
+    );
+    dirty(&mut a, false);
+    assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], shell)]);
+}
+
+#[test]
+fn a_question_whose_shell_is_gone_offers_no_y_beside_the_board() {
+    use crate::core::ai::chat::approval::HELD_KEYS;
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    open(&mut a, 1);
+    wait(1_000);
+    a.update(AppEvent::Pty(shell, PtyEvent::Exited));
+    let prompt = a.approval_prompt(panes[0]).unwrap();
+    assert_eq!(prompt.target, "target pane is gone");
+    assert_eq!(prompt.keys, HELD_KEYS);
+}
+
 /// In a question of the board `+` and `r` open nothing.
 #[test]
 fn a_title_in_a_question_is_told_what_that_question_takes() {

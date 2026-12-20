@@ -349,14 +349,28 @@ impl App {
             }
             return;
         };
-        let selected = self.tasks.as_ref().and_then(Board::selected_id);
-        let links = selected.and_then(|id| self.links_of(id));
-        let way = match links.is_some_and(|links| links.iter().any(|l| l.pane() == chat)) {
+        let way = match self.g_goes_to(chat) {
             true if split.has_keys => "Ctrl+Space h, then g goes to its tab".to_owned(),
             true => "g goes to its tab".to_owned(),
             false => format!("it is in tab {}", self.active + 1),
         };
         self.say_too(format!("tasks: pane {number} needs you; {way}"));
+    }
+
+    /// Whether `chat` is of the selected task, so `g` goes to its tab.
+    fn g_goes_to(&self, chat: PaneId) -> bool {
+        let selected = self.tasks.as_ref().and_then(Board::selected_id);
+        let links = selected.and_then(|id| self.links_of(id));
+        links.is_some_and(|links| links.iter().any(|l| l.pane() == chat))
+    }
+
+    /// `y` did nothing: why the command of `chat` cannot run in `shell`, which
+    /// is out of sight, the way there and the key that drops it.
+    pub(crate) fn say_held(&mut self, chat: PaneId, shell: PaneId, why: &str) {
+        let way = ["see", "Ctrl+Space h, then g goes to"][usize::from(self.g_goes_to(chat))];
+        let place = self.place_of(shell);
+        self.notice = Some(format!("tasks: not run: {why}; {way} {place}; n cancels"));
+        self.dirty = true;
     }
 
     /// The board chat takes no text until its folder is checked: it says so.
