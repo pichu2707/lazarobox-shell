@@ -3,8 +3,8 @@ source: src/app/app_tests/board_layout.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-task-4-d  6 launch-task-5-e  7 launch-task-6-f
-Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
-#1 doing ⎇ Create the project                                ┌▸ #1 Create the…  ⠋ running · … ┐┏ #2 Blog models  ! waiting · no… ┓┌ #3 Page templates …  · idle · … ┐
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1 · these agents: no data
+#1 doing ⎇ Create the project                                ┌▸ #1 Create the pro…  ⠋ running ┐┏ #2 Blog models  ! waiting ━━━━━━┓┌ #3 Page templates with…  · idle ┐
 ▸ t2 p2 chat running 2s                                      │• report of 1                   │┃Allow writes, commands and git in┃│• report of 3                    │
 #2 ! doing ⎇ Blog models                                     │› start                         │┃/repo? (y/n) · /repo             ┃│                                 │
   t3 p4 chat waiting 2s                                      │                                │┃• report of 2                    ┃│                                 │
@@ -20,10 +20,10 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
 • report of 1                                                │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
 › start                                                      │                                │┃                                 ┃│                                 │
-                                                             │                                │┃                                 ┃│                                 │
+                                                             │⬡ Local · llama3:8b · no data   │┃no data                          ┃│no data                          │
 waiting for the model…                                       │running 2s                      │┃waiting 2s · answer in the chat  ┃│idle · 38s ago                   │
                                                              └────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
-                                                             ┌ #4 Contact form  · idle · no … ┐┏ #5 Send the for…  ! waiting · … ┓┌ #6 Legal texts  · idle · no lo… ┐
+                                                             ┌ #4 Contact form  · idle ───────┐┏ #5 Send the form by…  ! waiting ┓┌ #6 Legal texts  · idle ─────────┐
                                                              │• report of 4                   │┃Allow writes, commands and git in┃│• report of 6                    │
                                                              │                                │┃/repo? (y/n) · /repo             ┃│                                 │
                                                              │                                │┃• report of 5                    ┃│                                 │
@@ -39,7 +39,7 @@ waiting for the model…                                       │running 2s    
                                                              │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
-                                                             │                                │┃                                 ┃│                                 │
+                                                             │no data                         │┃no data                          ┃│no data                          │
                                                              │idle · 29s ago                  │┃waiting 2s · answer in the chat  ┃│idle · 8s ago                    │
                                                              └────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
 6 tasks · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · Esc Esc close

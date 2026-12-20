@@ -18,6 +18,7 @@ pub mod stack;
 pub mod store;
 pub mod tail;
 pub mod tiles;
+pub mod usage;
 
 /// The longest title, in characters.
 pub const TITLE_MAX: usize = 80;

@@ -3,8 +3,8 @@ source: src/app/app_tests/board_attention.rs
 expression: "lines.join(\"\\n\")"
 ---
  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-task-4-d  6 launch-task-5-e  7 launch-task-6-f
-Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 finished · 1 not started
-#1 ! doing ⎇ Create the project                   ┏ #1 Create the p…  ! waiting · … ┓┌ #2 Blog models  ● finished · n… ┐
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 finished · 1 not started · ⬡ Local 3 · these agents: no data
+#1 ! doing ⎇ Create the project                   ┏ #1 Create the proje…  ! waiting ┓┌ #2 Blog models  ● finished ─────┐
   t2 p2 chat waiting 2s                           ┃Allow writes, commands and git in┃│› start                          │
 #2 ● doing ⎇ Blog models                          ┃/repo? (y/n) · /repo             ┃│• the model sent no answer       │
   t3 p4 chat finished · 35s ago · your turn       ┃                                 ┃│                                 │
@@ -13,10 +13,10 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 finished · 1 not s
 #4 doing ⎇ Contact form                           ┃                                 ┃│                                 │
   t5 p8 chat idle · 20s ago                       ┃                                 ┃│                                 │
 #5 ! doing ⎇ Send the form by mail                ┃                                 ┃│                                 │
-  t6 p10 chat waiting 2s                          ┃                                 ┃│                                 │
+  t6 p10 chat waiting 2s                          ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
 #6 doing ⎇ Legal texts                            ┃waiting 2s · answer in the chat  ┃│finished · 35s ago · your turn   │
 ▸ t7 p12 chat running 5s                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
-━━ #6 Legal texts · repo · running 5s ━━━━━━━━━━━ ┌ #3 Page tem…  ○ not started · … ┐┌ #4 Contact form  · idle · no l… ┐
+━━ #6 Legal texts · repo · running 5s ━━━━━━━━━━━ ┌ #3 Page templat…  ○ not started ┐┌ #4 Contact form  · idle ────────┐
 › start                                           │                                 ││› start                          │
                                                   │                                 ││• the model sent no answer       │
 waiting for the model…                            │                                 ││                                 │
@@ -25,10 +25,10 @@ waiting for the model…                            │                         
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
-                                                  │                                 ││                                 │
+                                                  │no data                          ││⬡ Local · llama3:8b · no data    │
                                                   │not started                      ││idle · 20s ago                   │
                                                   └─────────────────────────────────┘└─────────────────────────────────┘
-                                                  ┏ #5 Send the for…  ! waiting · … ┓┌▸ #6 Legal texts  ⠹ running · n… ┐
+                                                  ┏ #5 Send the form by…  ! waiting ┓┌▸ #6 Legal texts  ⠹ running ─────┐
                                                   ┃Allow writes, commands and git in┃│› start                          │
                                                   ┃/repo? (y/n) · /repo             ┃│                                 │
                                                   ┃                                 ┃│                                 │
@@ -37,7 +37,7 @@ waiting for the model…                            │                         
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
-                                                  ┃                                 ┃│                                 │
+                                                  ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
                                                   ┃waiting 2s · answer in the chat  ┃│running 5s                       │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
 6 tasks · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · Esc Esc close

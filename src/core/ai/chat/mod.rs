@@ -473,6 +473,8 @@ pub struct ChatState {
     idle_from: Option<Instant>,
     /// The model of the request in flight, as sent.
     request_model: String,
+    /// The engine and the model of the last request, also once it ended.
+    asked: Option<(String, Option<String>)>,
     /// Moves with every change of the transcript.
     generation: u64,
     scroll: Scroll,
@@ -554,6 +556,8 @@ pub struct ChatState {
     memory_panel: Option<memory_view::MemoryView>,
     /// What this pane used, kept in memory for the `this session` line of `/cost`.
     session_usage: usage_view::Session,
+    /// What each worker of the live run used, for its own tile.
+    worker_spent: std::collections::HashMap<WorkerKey, usage_view::Spent>,
     /// Usage of ended runs the store has not been told about yet.
     usage_outbox: Vec<usage::Pending>,
     /// The compaction or summary run in flight, for its own usage.
@@ -726,6 +730,7 @@ impl ChatState {
             wait_since: None,
             idle_from: None,
             request_model: String::new(),
+            asked: None,
             generation: 0,
             scroll: Scroll::Follow,
             cache: LineCache::default(),
@@ -762,6 +767,7 @@ impl ChatState {
             cost: None,
             memory_panel: None,
             session_usage: usage_view::Session::default(),
+            worker_spent: std::collections::HashMap::new(),
             usage_outbox: Vec::new(),
             side_run: None,
             closing: false,
@@ -1120,6 +1126,7 @@ impl ChatState {
             self.orch_continue = None;
         }
         self.ended_workers.retain(|key| key.run != run);
+        self.worker_spent.retain(|key, _| key.run != run);
         if self.orch_run == Some(run) {
             self.forget_collapsed();
             self.selected = None;
@@ -1206,17 +1213,10 @@ impl ChatState {
         } else {
             AgentState::Idle
         };
-        // One source for the pair, never a mix: the request in flight when it
-        // names engine and model; else the last request's fill (it can be one
-        // turn stale once idle, the request is cleared when a turn ends);
-        // else the engine alone, with no model.
-        let (engine, model) = match (self.request_engine.as_str(), &self.fill) {
-            (engine, _) if !engine.is_empty() && !self.request_model.is_empty() => {
-                (engine, Some(self.request_model.as_str()))
-            }
-            (_, Some(fill)) => (fill.engine.as_str(), fill.model.as_deref()),
-            (engine, None) => (engine, None),
-        };
+        // One source for the pair, never a mix: the request in flight, else the
+        // last one (the engine chosen since then has not been asked).
+        let (engine, model) =
+            (self.asked.as_ref()).map_or(("", None), |(engine, model)| (engine, model.as_deref()));
         let ask_ref = |a: &approval::Approval| AskRef {
             id: a.id(),
             full_view: a.full_view(),
@@ -2057,12 +2057,12 @@ impl ChatState {
         // Only a turn in flight has an engine: an ended one is in the session.
         let turn = (self.turn_usage.iter()).chain(&self.usage_so_far);
         let turn = turn.filter(|_| !self.request_engine.is_empty());
-        turn.fold(self.session_usage.spent(), |sum, usage| {
-            sum.plus(usage_view::Spent {
-                tokens: usage.total(),
-                cost_micros: usage.cost_micros,
-            })
-        })
+        (turn.map(usage_view::Spent::of)).fold(self.session_usage.spent(), usage_view::Spent::plus)
+    }
+
+    /// What a worker of the run used: it is in [`Self::spent`] too.
+    pub fn worker_spent(&self, key: WorkerKey) -> usage_view::Spent {
+        self.worker_spent.get(&key).copied().unwrap_or_default()
     }
 
     /// Moves with every change of the transcript; the line cache keys on it.
@@ -2353,6 +2353,7 @@ impl ChatState {
         self.clock_reset();
         self.request_model = model.clone().unwrap_or_default();
         self.request_engine = engine.clone();
+        self.asked = Some((engine.clone(), model.clone()));
         self.turn_failure = None;
         self.generation += 1;
         self.scroll = Scroll::Follow;
@@ -2787,6 +2788,8 @@ impl ChatState {
     pub fn record_worker_usage(&mut self, key: WorkerKey, engine: &str, usage: usage::TurnUsage) {
         self.session_usage
             .add(engine, usage_view::Run::Side, &usage);
+        let spent = self.worker_spent.entry(key).or_default();
+        *spent = spent.plus(usage_view::Spent::of(&usage));
         self.usage_outbox.push(usage::Pending {
             role: "worker",
             worker: Some(format!("{}.{}", key.run.0, key.worker.0)),

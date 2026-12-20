@@ -163,7 +163,12 @@ fn a_tile_names_a_task_only_on_the_board_of_its_repository() {
 
 #[test]
 fn a_chat_tile_names_a_task_only_on_the_board_of_its_repository() {
-    let mut a = first_board();
+    let mut a = launched(120, 30);
+    let mut held = with_tree(&["a", "b"], TREE);
+    let caps = super::loadout::caps(serde_json::json!({"families": ["read"]}));
+    held.tasks[0].loadout = Some(crate::core::ai::loadout::Saved::Ref(caps));
+    board_on(&mut a, LAUNCH, REPO, held);
+    let mut a = found(a, &["claude", "codex"]);
     choose_chat(&mut a);
     let chat = a.focused();
     let effects = probed(&mut a, chat, Verdict::Concrete);

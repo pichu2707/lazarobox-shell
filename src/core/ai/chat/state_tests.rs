@@ -1603,23 +1603,18 @@ mod agent_snapshot {
     }
 
     #[test]
-    fn snapshot_idle_engine_and_model_come_from_one_place() {
+    fn snapshot_idle_engine_and_model_are_the_ones_of_the_last_request() {
         let mut c = chat();
-        c.request_engine = "ollama".into();
-        c.request_model = String::new();
-        c.fill = Some(ContextFill {
-            fill: budget::Fill {
-                used: 1,
-                capacity: 10,
-            },
-            engine: "gemini".into(),
-            model: Some("flash".into()),
-        });
-        let snap = c.agent_snapshot(PANE);
-        assert_eq!(
-            (snap[0].engine.as_str(), snap[0].model.as_deref()),
-            ("gemini", Some("flash"))
-        );
+        let pair = |c: &ChatState| {
+            let snap = c.agent_snapshot(PANE).remove(0);
+            (snap.engine, snap.model)
+        };
+        assert_eq!(pair(&c), (String::new(), None), "nothing was asked");
+        let (turn, _) = sent(&mut c, "hi");
+        let asked = ("ollama".to_owned(), Some("llama3:8b".to_owned()));
+        assert_eq!(pair(&c), asked);
+        c.apply(turn, StreamEvent::Done(Finish::Stop));
+        assert_eq!((pair(&c), c.fill.is_none()), (asked, true));
     }
 
     #[test]

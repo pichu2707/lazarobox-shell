@@ -6,13 +6,12 @@ use std::time::{Duration, Instant};
 use super::{
     Task, TaskId,
     launch::{End, Term},
+    usage::Usage,
 };
-use crate::core::ai::loadout::view::TILE_NOT_APPLIED;
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
         chat::wrap::{text_width, wrap_words},
-        sanitize,
     },
     layout::{Axis, PaneId, Rect, Separator},
     width::cut_graphemes,
@@ -434,8 +433,8 @@ pub struct Tile {
     /// Where the agent is: `t1 p2`, `t1 p2 w3`; `p2` for a pane no tab holds.
     /// The task column shows it under the task.
     pub place: String,
-    /// `engine · model`, as the agents panel has them.
-    pub meta: String,
+    /// Whose it is, on what model, and what it used.
+    pub usage: Usage,
     /// The state and its time: `running 1m12s`, `idle · 3m ago`, `failed · 2m`.
     pub status: String,
     /// The task the agent was launched for.
@@ -444,8 +443,7 @@ pub struct Tile {
     pub term: Option<&'static str>,
     /// The approval the agent waits on, as the agents panel knows it.
     pub ask: Option<TileAsk>,
-    /// The loadout chip of a task's agent: `ro · +1 mcp`, `no loadout`, or the
-    /// terminal notice; `None` for an agent of no task.
+    /// The loadout chip of a task's agent: `ro · +1 mcp`; `None` with none.
     pub loadout: Option<String>,
     /// Its turn ended and the user has not opened it since.
     pub unseen: bool,
@@ -517,20 +515,14 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         AgentKey::Chat(_) => place,
         AgentKey::Worker(_, key) => format!("{place} w{}", key.worker.0),
     };
-    let engine = sanitize::clean(&row.snap.engine);
-    let model = sanitize::clean(row.snap.model.as_deref().unwrap_or_default());
-    let meta = [engine, model]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let model = row.snap.model.as_deref().unwrap_or_default();
     let chip = Chip::of(row.snap.state);
     Tile {
         key: row.snap.key,
         chip,
         name: Name::default(),
         place,
-        meta: meta.replace(|c: char| c.is_control(), " "),
+        usage: Usage::of(&row.snap.engine, model),
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
         term: None,
@@ -560,12 +552,12 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         chip,
         name: Name::default(),
         place: place_of(tab, term.pane),
-        meta: format!("{} · terminal agent", term.program),
+        usage: Usage::of(term.program, "terminal"),
         status: status_text(chip, to.saturating_duration_since(from)),
         task: Some(task),
         term: Some(term.program),
         ask: None,
-        loadout: Some(TILE_NOT_APPLIED.to_owned()),
+        loadout: None,
         lit: false,
         unseen: false,
     }
@@ -696,7 +688,7 @@ pub fn ordered(tasks: &[Task]) -> Vec<&Task> {
 mod tests {
     use super::*;
     use crate::core::{
-        ai::chat::wrap::text_width,
+        ai::chat::{provider::Provider, wrap::text_width},
         tasks::{Task, TaskState},
     };
 
@@ -1128,13 +1120,11 @@ mod tests {
         r.snap.model = Some("opus".into());
         let tile = tile_of(&r, Instant::now());
         assert_eq!(
-            (tile.place.as_str(), tile.meta.as_str()),
-            ("t1 p1", "claude · opus")
+            (tile.place.as_str(), tile.usage),
+            ("t1 p1", Usage::of("claude", "opus"))
         );
-        assert_eq!(
-            tile_of(&row(1, AgentState::Idle), Instant::now()).meta,
-            "claude"
-        );
+        let tile = tile_of(&row(1, AgentState::Idle), Instant::now());
+        assert_eq!(tile.usage, Usage::of("claude", ""));
     }
 
     #[test]
@@ -1143,7 +1133,7 @@ mod tests {
         dirty.snap.engine = "claude\u{1b}[2J\u{7}".into();
         dirty.folder = Some("/srv/secret-token".into());
         let tile = tile_of(&dirty, Instant::now());
-        assert!(!tile.meta.chars().any(char::is_control), "{tile:?}");
+        assert_eq!(tile.usage.provider, Some(Provider::Anthropic));
         assert!(!format!("{tile:?}").contains("secret-token"));
     }
 

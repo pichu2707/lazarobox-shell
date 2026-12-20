@@ -991,15 +991,15 @@ fn the_tile_carries_the_loadout_chip() {
     choose_chat(&mut a);
     let pane = a.focused();
     probed(&mut a, pane, Verdict::Concrete);
-    assert_eq!(chip_of(&a, pane).as_deref(), Some("no loadout"));
+    assert_eq!(chip_of(&a, pane), None);
 }
 
 #[test]
-fn the_tile_of_a_terminal_agent_says_the_loadout_is_not_applicable() {
+fn the_tile_of_a_terminal_agent_shows_no_loadout() {
     let mut a = board(task_store("a", Some(Saved::Ref(read_only()))));
     let effects = launch_row(&mut a, &['a', 'j']);
     let pane = super::tasks::spawns(&effects)[0].0;
-    assert_eq!(chip_of(&a, pane).as_deref(), Some("n/a"));
+    assert_eq!(chip_of(&a, pane), None);
 }
 
 // Review S2: a loadout that names no connectors leaves the user's active MCP
@@ -3054,7 +3054,7 @@ mod context {
             "context - 3 files on 2 files given, 1 not given: #3 missing"
         );
         let mut mcp = Default::default();
-        assert!(a.loadout_chip(pane, &mut mcp).ends_with(" ctx 2"));
+        assert!(a.loadout_chip(pane, &mut mcp).unwrap().ends_with(" ctx 2"));
         assert!(!row(&a).contains("not applied"));
     }
 
@@ -3337,6 +3337,10 @@ fn the_chip_counts_only_the_servers_a_project_rule_lets_start() {
         );
         a.loadout_chip(id2(), &mut Default::default())
     };
-    assert_eq!(chip(false), "ro +2 mcp", "control: both start");
-    assert_eq!(chip(true), "ro", "none starts under the project rule");
+    assert_eq!(chip(false).unwrap(), "ro +2 mcp", "control: both start");
+    assert_eq!(
+        chip(true).unwrap(),
+        "ro",
+        "none starts under the project rule"
+    );
 }

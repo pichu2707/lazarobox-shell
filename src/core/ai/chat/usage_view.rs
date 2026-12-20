@@ -251,6 +251,13 @@ pub struct Spent {
 }
 
 impl Spent {
+    pub fn of(usage: &TurnUsage) -> Spent {
+        Spent {
+            tokens: usage.total(),
+            cost_micros: usage.cost_micros,
+        }
+    }
+
     pub fn plus(self, other: Spent) -> Spent {
         Spent {
             tokens: add(self.tokens, other.tokens),

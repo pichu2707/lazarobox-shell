@@ -35,6 +35,7 @@ pub(in crate::app) mod needs;
 mod reach;
 mod result;
 mod side;
+mod usage;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
@@ -765,7 +766,8 @@ impl App {
                     tile.set_chip(self.idle_chip(tile.key.pane()), row.elapsed(now));
                 }
                 tile.loadout = (tile.task.is_some() && matches!(tile.key, AgentKey::Chat(_)))
-                    .then(|| self.loadout_chip(tile.key.pane(), &mut mcp));
+                    .then(|| self.loadout_chip(tile.key.pane(), &mut mcp))
+                    .flatten();
                 tile.task = self.task_key_of(tile.key.pane()).and_then(own);
                 tile.name = self.agent_name(tile.key);
                 tile
@@ -790,6 +792,7 @@ impl App {
         let lit = self.lit();
         for tile in &mut tiles {
             tile.lit = lit.contains(&tile.key);
+            tile.usage.spent = self.agent_spent(tile.key);
             tile.unseen = tile.term.is_none() && self.unseen(tile.key);
         }
         // By task, then by launch, so that nothing an agent does moves a tile:

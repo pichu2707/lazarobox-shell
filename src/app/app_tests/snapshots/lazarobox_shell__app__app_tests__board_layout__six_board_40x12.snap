@@ -3,7 +3,7 @@ source: src/app/app_tests/board_layout.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-t
-Supervise · 6 tasks · 2 waiting
+Supervise · 6 tasks · 2 waiting · ⬡ 1
 #1 doing ⎇ Create the project
   t2 p2 chat running 2s
 #2 ! doing ⎇ Blog models

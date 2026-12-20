@@ -2,26 +2,26 @@
 source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
-Supervise · 4 tasks · 4 agents · 3 live · 1 waiting
+Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 4
 #1 todo Fix login redirec…
-  no live agent           ┌ Fix login redirect loop  ⠋ running ─ claude · opus ┐
+  no live agent           ┌ Fix login redirect loop  ⠋ running ────────────────┐
 #2 doing ⎇ Move the cache…│› fix the redirect loop in auth                     │
   no live agent           │I will read auth.rs first.                          │
 #3 done Write the release…│⎿ read_file src/auth.rs                             │
   no live agent           │  ok: 212 lines                                     │
 #4 review ⎇ Review the pa…│Found it: the cookie is set twice.                  │
   no live agent           │                                                    │
-                          │                                                    │
+                          │✻ Claude · opus · no data                           │
                           │running 1m12s                                       │
                           └────────────────────────────────────────────────────┘
-                          ┏ Add retry to the sync job  ! waiting ━━━━━━ claude ┓
+                          ┏ Add retry to the sync job  ! waiting ━━━━━━━━━━━━━━┓
                           ┃› add a retry with backoff                          ┃
                           ┃⎿ run_shell cargo test                              ┃
                           ┃                                                    ┃
                           ┃                                                    ┃
                           ┃                                                    ┃
                           ┃                                                    ┃
-                          ┃                                                    ┃
+                          ┃✻ Claude · opus · no data                           ┃
                           ┃waiting 8s · answer in the chat                     ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
                           ↓ 2 more · 1 failed

@@ -3,7 +3,7 @@ source: src/app/app_tests/tile_input.rs
 expression: "screen(&a, (80, 25)).join(\"\\n\")"
 ---
 Supervise · 0 tasks · 1 agents · 1 live
-no tasks · n creates one  ┌ #900 new chat  · idle · no loadout ────────────────┐
+no tasks · n creates one  ┌ #900 new chat  · idle ─────────────────────────────┐
                           │                                                    │
                           │                                                    │
                           │                                                    │
@@ -22,7 +22,7 @@ no tasks · n creates one  ┌ #900 new chat  · idle · no loadout ────
                           │                                                    │
                           │                                                    │
                           │                                                    │
-                          │                                                    │
+                          │no data                                             │
                           │idle · 11s ago                                      │
                           └────────────────────────────────────────────────────┘
 to #900: fix the failing test
