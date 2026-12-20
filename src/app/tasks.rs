@@ -250,6 +250,10 @@ pub struct Board {
     preparing: Option<prepare::Resume>,
     /// The read after a preparation: whether it opens the new-task field.
     after_prep: Option<bool>,
+    /// Why the folder with no repo cannot be readied, once checked.
+    refused: Option<String>,
+    /// Until when the worktree question that opened by itself takes no key.
+    start_armed: Option<Instant>,
     /// The task a chat is being opened for once its worktree exists.
     after: Option<(TaskId, Choice)>,
     /// A launch that waits for the tasks file to be read again: its task, its
@@ -354,6 +358,8 @@ impl Board {
             kits: Vec::new(),
             preparing: None,
             after_prep: None,
+            refused: None,
+            start_armed: None,
             after: None,
             relaunch: None,
             handed: None,
@@ -1080,6 +1086,10 @@ impl App {
             .then(|| self.marking.take_if(|m| m.seq == seq))
             .flatten();
         let mut effects = Vec::new();
+        // Any answer of the read after a preparation ends what it waited for.
+        let after_prep = (mine && !own)
+            .then(|| self.tasks.as_mut().and_then(|b| b.after_prep.take()))
+            .flatten();
         // A mark that met a changed file is tried once more on what is there.
         let (unmarked, retry) = match (unmarked, reply) {
             (Some(mark), TasksReply::Conflict(disk)) if !mark.retried => (
@@ -1099,14 +1109,16 @@ impl App {
             .then(|| self.tasks.as_mut().and_then(Board::land))
             .flatten();
         let line = match reply {
-            // A board that never had tasks stays open: `+` readies the folder.
+            // A board that never had tasks stays open: `+` readies the folder,
+            // once the runtime says it may.
             TasksReply::NoRepo if mine && !own && self.tasks.as_ref().is_some_and(Board::bare) => {
                 let board = self.tasks.as_mut().expect("checked above");
-                board.view = View::NoRepo(prepare::no_repo_line(&board.cwd));
+                let refused = board.refused.as_deref();
+                board.view = View::NoRepo(prepare::no_repo_line(&board.cwd, refused));
+                let (seq, cwd) = (board.seq, board.cwd.clone());
+                effects.push(Effect::TaskGit(TaskGitCmd::CheckFolder { seq, cwd }));
                 // After a preparation its own notice stays.
-                board
-                    .after_prep
-                    .take()
+                after_prep
                     .is_none()
                     .then(|| prepare::NO_REPO_HERE.to_owned())
             }
@@ -1121,7 +1133,7 @@ impl App {
                     return Vec::new();
                 };
                 board.show(store, None);
-                if board.after_prep.take() == Some(true) && matches!(board.mode, Mode::Nav) {
+                if after_prep == Some(true) && matches!(board.mode, Mode::Nav) {
                     board.mode = Mode::Field(Edit::Create, Field::new(""), true);
                 }
                 // Only the read a launch asked for decides that launch.
@@ -1393,6 +1405,10 @@ impl App {
                 Vec::new()
             }
             TaskGitReply::Prepared { seq, made } => self.on_prepared(*seq, made),
+            TaskGitReply::FolderChecked { seq, refused } => {
+                self.on_folder_checked(*seq, refused.as_deref());
+                Vec::new()
+            }
             TaskGitReply::Merged { seq, found } => self.on_merged(*seq, found),
             TaskGitReply::Facts { seq, found } => self.on_facts(*seq, found),
             TaskGitReply::Context {
@@ -1615,7 +1631,7 @@ impl App {
         };
         if matches!(board.view, View::NoRepo(_)) {
             match key {
-                '+' => self.ask_prepare(None, false),
+                '+' => self.plus_without_repo(),
                 _ => self.notice = Some(prepare::NO_REPO_HERE.to_owned()),
             }
             return Vec::new();
@@ -1882,8 +1898,15 @@ impl App {
 
     /// Only an unmodified `y` that is not a held key asks git for the worktree.
     fn on_start_key(&mut self, id: TaskId, key: &KeyEvent, held: bool) -> Vec<Effect> {
-        if held {
+        let armed = self.tasks.as_ref().and_then(|b| b.start_armed);
+        if prepare::too_soon(self.now(), armed, key, held) {
+            if !held {
+                self.notice = Some(crate::app::run::JUST_OPENED.to_owned());
+            }
             return self.keep(Mode::Start(id));
+        }
+        if let Some(board) = self.tasks.as_mut() {
+            board.start_armed = None;
         }
         let launch = self.tasks.as_mut().and_then(|b| b.after.take());
         let task = self.tasks.as_ref().and_then(|b| {

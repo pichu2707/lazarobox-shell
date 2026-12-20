@@ -3,7 +3,7 @@
 //! worktree of a task needs one. Git runs as every other task command does:
 //! no shell, cut off from the git variables, never a remote.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Fail, Git, folder, repo_of, workspace};
 use crate::{core::ai::chat::folder::Verdict, runtime::tools::ToolEnv};
@@ -26,24 +26,53 @@ const COMMITTED: &str = "tasks: empty first commit made";
 const HAD_ONE: &str = "tasks: the repo already has a commit";
 const IDENTITY: &str = "set it with git config --global user.name \"Your Name\" and git config --global user.email you@example.com";
 
+/// Where a preparation would act: the repo that gets the first commit, or
+/// the project folder that gets `git init`, with its name.
+enum Place {
+    Repo(PathBuf),
+    Bare(PathBuf, String),
+}
+
+/// Why `cwd` cannot be readied, asked when a board opens there with no repo:
+/// the same answer [`prepare`] would give before running git.
+pub(super) fn check(git: &Git, env: &ToolEnv, cwd: &Path) -> Option<String> {
+    place(git, env, cwd).err()
+}
+
 /// Readies `cwd`: the line that says what was made, or why nothing was. A
 /// folder in a repo gets only the first commit; a folder with none gets `git
 /// init` only when the jail takes it as a project folder (never HOME, `/`,
 /// `/tmp` or another broad or secret folder).
 pub(super) fn prepare(git: &Git, env: &ToolEnv, cwd: &Path) -> Result<String, String> {
+    let (dir, name) = match place(git, env, cwd)? {
+        Place::Repo(repo) => {
+            let made = first_commit(git, &repo)?;
+            return Ok([HAD_ONE, COMMITTED][usize::from(made)].to_owned());
+        }
+        Place::Bare(dir, name) => (dir, name),
+    };
+    git.ask(&dir, &["init", "-q"], "git init failed")?;
+    let made = format!("tasks: made a git repo in {name}");
+    first_commit(git, &dir).map_err(|e| e.replacen("tasks:", &format!("{made};"), 1))?;
+    Ok(format!("{made} with an empty first commit"))
+}
+
+/// Where `cwd` would be readied, or why it cannot be. Runs no git that
+/// changes anything.
+fn place(git: &Git, env: &ToolEnv, cwd: &Path) -> Result<Place, String> {
+    let home = env.home.as_deref().map(Path::new);
     if workspace::git_root(cwd).is_some() {
-        let home = env.home.as_deref().map(Path::new);
         if workspace::memory_root(cwd, home).is_none() {
             return Err(HOME_REPO.to_owned());
         }
-        let repo = repo_of(cwd)?;
-        let made = first_commit(git, &repo)?;
-        return Ok([HAD_ONE, COMMITTED][usize::from(made)].to_owned());
+        return repo_of(cwd).map(Place::Repo);
     }
-    let name = cwd.file_name().map_or_else(
-        || cwd.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let at_home = home.is_some_and(|h| h.canonicalize().ok() == cwd.canonicalize().ok());
+    let name = match cwd.file_name() {
+        _ if at_home => "~".to_owned(),
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => cwd.display().to_string(),
+    };
     let dir = match folder::probe(env, cwd) {
         Ok(p) if p.verdict == Verdict::Concrete => p.path,
         _ => {
@@ -56,10 +85,7 @@ pub(super) fn prepare(git: &Git, env: &ToolEnv, cwd: &Path) -> Result<String, St
     if git.run(&dir, &["rev-parse", "--git-dir"]).is_ok() {
         return Err(INSIDE_REPO.to_owned());
     }
-    git.ask(&dir, &["init", "-q"], "git init failed")?;
-    let made = format!("tasks: made a git repo in {name}");
-    first_commit(git, &dir).map_err(|e| e.replacen("tasks:", &format!("{made};"), 1))?;
-    Ok(format!("{made} with an empty first commit"))
+    Ok(Place::Bare(dir, name))
 }
 
 /// Makes the empty first commit of `repo`: `false` when it already has one.
@@ -202,6 +228,32 @@ mod tests {
         fs::create_dir(&sub).unwrap();
         prepare(&named(dir.path()), &env, &sub).unwrap();
         assert!(!sub.join(".git").exists());
+    }
+
+    #[test]
+    fn the_check_says_what_the_preparation_would_and_runs_nothing() {
+        let (dir, env, home) = home_rig();
+        let git = named(dir.path());
+        assert_eq!(check(&git, &env, &home.join("proj")), None);
+        assert_eq!(
+            check(&git, &env, &home).as_deref(),
+            Some("tasks: ~ is too broad for a git repo; start lazarobox in a project folder")
+        );
+        let tmp = check(&git, &env, Path::new("/tmp")).unwrap();
+        assert_eq!(Some(tmp), prepare(&git, &env, Path::new("/tmp")).err());
+        assert!(!home.join("proj/.git").exists());
+        git_out(&home, &["init", "-q"]);
+        assert_eq!(
+            check(&git, &env, &home.join("proj")).as_deref(),
+            Some(HOME_REPO)
+        );
+    }
+
+    #[test]
+    fn the_first_commit_has_the_time_of_a_write_not_of_a_query() {
+        let git = Git::default();
+        assert_eq!(git.limit(&FIRST_COMMIT), git.add);
+        assert_eq!(git.limit(&["rev-parse", "HEAD"]), git.query);
     }
 
     #[test]

@@ -89,6 +89,9 @@ pub enum TaskGitCmd {
     /// init` when it has no repo, then an empty first commit when the repo
     /// has none.
     Prepare { seq: u64, cwd: String },
+    /// Why the folder of `cwd` could not be readied, asked when a board opens
+    /// there with no repo; runs nothing that changes it.
+    CheckFolder { seq: u64, cwd: String },
     /// What each of these branches says about its merge, in the repo of `cwd`.
     Merge {
         seq: u64,
@@ -176,6 +179,11 @@ pub enum TaskGitReply {
     Prepared {
         seq: u64,
         made: Result<String, String>,
+    },
+    /// What a `CheckFolder` found: why a preparation would be refused.
+    FolderChecked {
+        seq: u64,
+        refused: Option<String>,
     },
     Merged {
         seq: u64,

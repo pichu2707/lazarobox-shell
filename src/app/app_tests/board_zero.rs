@@ -180,7 +180,7 @@ fn a_repo_with_no_commit_asks_for_one_before_the_worktree() {
     assert_eq!(a.notice(), Some(made));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
     // And y there creates the worktree, as for any launch.
-    let_go();
+    NOW_MS.with(|n| n.set(n.get() + 2_000));
     let effects = a.update(key('y'));
     assert!(
         effects
@@ -206,4 +206,120 @@ fn a_failed_first_commit_is_said_and_the_launch_stops() {
     let effects = a.update(prepared(asked[0].0, Err(why)));
     assert!(commit_checks(&effects).is_empty());
     assert_eq!((prompt(&a), a.notice()), (None, Some(why)));
+}
+
+const TOO_BROAD: &str = "tasks: ~ is too broad for a git repo; start lazarobox in a project folder";
+
+#[test]
+fn a_bare_board_asks_the_runtime_once_whether_the_folder_can_be_readied() {
+    let mut a = launched(80, 25).with_env(Some("/bin/zsh"), None, FOLDER.into());
+    press(&mut a, "B");
+    let seq = own(&a);
+    let effects = a.update(answer(seq, PaneId::FIRST, TasksReply::NoRepo));
+    let checks: Vec<_> = (effects.iter())
+        .filter(|e| matches!(e, Effect::TaskGit(TaskGitCmd::CheckFolder { seq: s, cwd }) if *s == seq && cwd == FOLDER))
+        .collect();
+    assert_eq!(checks.len(), 1, "{effects:?}");
+}
+
+#[test]
+fn a_too_broad_folder_says_why_up_front_and_plus_only_repeats_it() {
+    let mut a = bare();
+    let refused = Some(TOO_BROAD.to_owned());
+    a.update(AppEvent::TaskGit(TaskGitReply::FolderChecked {
+        seq: own(&a),
+        refused,
+    }));
+    assert_eq!(a.notice(), Some(TOO_BROAD));
+    insta::assert_snapshot!("board_zero_too_broad", board_text(&a));
+    let_go();
+    assert!(prepares(&a.update(key('+'))).is_empty());
+    assert_eq!((prompt(&a), a.notice()), (None, Some(TOO_BROAD)));
+}
+
+#[test]
+fn a_folder_that_can_be_readied_keeps_the_question() {
+    let mut a = bare();
+    let seq = own(&a);
+    a.update(AppEvent::TaskGit(TaskGitReply::FolderChecked {
+        seq,
+        refused: None,
+    }));
+    assert_eq!(a.notice(), Some(NO_REPO_HERE));
+    a.update(key('+'));
+    assert_eq!(prompt(&a).as_deref(), Some(ASK_INIT));
+}
+
+#[test]
+fn the_column_fits_at_165_columns() {
+    let a = bare();
+    let text = super::orchestra_toggle::screen_at(&a, 165, 40);
+    assert!(text.contains("no git repo in my-project"), "{text}");
+    assert!(text.contains("+ runs git init"), "{text}");
+}
+
+#[test]
+fn a_reload_that_fails_ends_the_wait_for_the_new_task_field() {
+    use crate::core::ai::memory::local::port::Failure;
+    let mut a = bare();
+    a.update(key('+'));
+    a.update(key('y'));
+    let seq = own(&a);
+    a.update(prepared(
+        seq,
+        Ok("tasks: made a git repo in my-project with an empty first commit"),
+    ));
+    let failed = TasksReply::Failed(Failure::Io("disk gone".to_owned()));
+    a.update(answer(seq, PaneId::FIRST, failed));
+    a.update(answer(
+        seq,
+        PaneId::FIRST,
+        TasksReply::Loaded(Store::empty()),
+    ));
+    assert_eq!(prompt(&a), None, "a later read opens nothing");
+}
+
+#[test]
+fn esc_cancels_the_first_commit_question_at_once() {
+    let mut a = asked_first_commit();
+    assert!(prepares(&a.update(esc())).is_empty());
+    assert_eq!((prompt(&a), a.notice()), (None, Some(NOTHING_MADE)));
+}
+
+/// The first commit asked for #2's launch and `y` pressed: git runs.
+fn committing() -> (App, u64) {
+    let mut a = asked_first_commit();
+    NOW_MS.with(|n| n.set(n.get() + 2_000));
+    let asked = prepares(&a.update(key('y')));
+    (a, asked[0].0)
+}
+
+#[test]
+fn a_commit_made_while_the_user_is_elsewhere_says_to_launch_again() {
+    let (mut a, seq) = committing();
+    let_go();
+    a.update(key('+'));
+    a.update(prepared(seq, Ok("tasks: empty first commit made")));
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
+    assert_eq!(
+        a.notice(),
+        Some("tasks: #2: the first commit is made; launch it again")
+    );
+}
+
+#[test]
+fn the_worktree_question_after_the_commit_takes_no_key_for_a_moment() {
+    let (mut a, seq) = committing();
+    a.update(prepared(seq, Ok("tasks: empty first commit made")));
+    // A second `y` typed while git was slow does not answer it.
+    let_go();
+    let adds = |effects: &[Effect]| {
+        (effects.iter())
+            .filter(|e| matches!(e, Effect::TaskGit(TaskGitCmd::Add { .. })))
+            .count()
+    };
+    assert_eq!(adds(&a.update(key('y'))), 0);
+    assert!(prompt(&a).is_some_and(|p| p.starts_with("worktree for #2?")));
+    NOW_MS.with(|n| n.set(n.get() + 2_000));
+    assert_eq!(adds(&a.update(key('y'))), 1);
 }

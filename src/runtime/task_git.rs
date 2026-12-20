@@ -278,6 +278,7 @@ fn seq_of(cmd: &TaskGitCmd) -> u64 {
         TaskGitCmd::Facts { seq, .. } => *seq,
         TaskGitCmd::Agents { .. } | TaskGitCmd::Context { .. } => 0,
         TaskGitCmd::Commits { seq, .. } | TaskGitCmd::Prepare { seq, .. } => *seq,
+        TaskGitCmd::CheckFolder { seq, .. } => *seq,
     }
 }
 
@@ -389,6 +390,10 @@ fn handle(git: &Git, cmd: TaskGitCmd) -> TaskGitReply {
             seq,
             token,
             unborn: unborn(git, &cwd),
+        },
+        TaskGitCmd::CheckFolder { seq, cwd } => TaskGitReply::FolderChecked {
+            seq,
+            refused: prepare::check(git, &run_check::process_env(), Path::new(&cwd)),
         },
         TaskGitCmd::Prepare { seq, cwd } => TaskGitReply::Prepared {
             seq,
@@ -529,11 +534,16 @@ impl Git {
 
     /// Runs git in `dir`: its output, or why it failed.
     fn run(&self, dir: &Path, args: &[&str]) -> Result<String, Fail> {
-        // Adding or removing a worktree of 20 GB takes longer than a query.
-        let slow =
-            args.starts_with(&["worktree", "add"]) || args.starts_with(&["worktree", "remove"]);
-        let limit = [self.query, self.add][usize::from(slow)];
-        finish(self.command(dir, args), limit, None).map(|out| out.text)
+        finish(self.command(dir, args), self.limit(args), None).map(|out| out.text)
+    }
+
+    /// How long a call may run: adding or removing a worktree of 20 GB, or a
+    /// commit with the user's hooks and signing, takes longer than a query.
+    fn limit(&self, args: &[&str]) -> Duration {
+        let slow = args.starts_with(&["worktree", "add"])
+            || args.starts_with(&["worktree", "remove"])
+            || args.first() == Some(&"commit");
+        [self.query, self.add][usize::from(slow)]
     }
 
     /// The command of a fact read: also cut off from the settings the

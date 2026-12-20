@@ -25,12 +25,25 @@ fn folder_name(cwd: &str) -> &str {
         .unwrap_or(cwd)
 }
 
-/// The column of a board in a folder with no repo.
-pub(super) fn no_repo_line(cwd: &str) -> String {
-    format!(
-        "no git repo in {} · + runs git init and an empty first commit",
-        folder_name(cwd)
-    )
+/// The column of a board in a folder with no repo, one line per row: what
+/// `+` does, or why it cannot be done here.
+pub(super) fn no_repo_line(cwd: &str, refused: Option<&str>) -> String {
+    match refused {
+        Some(why) => why.trim_start_matches("tasks: ").replace("; ", "\n"),
+        None => format!("no git repo in {}\n+ runs git init", folder_name(cwd)),
+    }
+}
+
+/// Whether a key cancels a question even while it takes no other key.
+fn cancels(key: &KeyEvent) -> bool {
+    let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
+    ctrl_c || key.code == KeyCode::Esc
+}
+
+/// Whether a question armed until `armed` keeps its key: held, or too soon
+/// for any key but one that cancels.
+pub(super) fn too_soon(now: Instant, armed: Option<Instant>, key: &KeyEvent, held: bool) -> bool {
+    held || (armed.is_some_and(|at| now < at) && !cancels(key))
 }
 
 impl Board {
@@ -62,6 +75,28 @@ impl App {
         }
     }
 
+    /// The answer of the check of a folder with no repo: a refusal is said
+    /// up front, in the column and the notice, and `+` only repeats it.
+    pub(super) fn on_folder_checked(&mut self, seq: u64, refused: Option<&str>) {
+        let board = self.tasks.as_mut().filter(|b| b.seq == seq);
+        let Some(board) = board.filter(|b| matches!(b.view, View::NoRepo(_))) else {
+            return;
+        };
+        board.refused = refused.map(str::to_owned);
+        board.view = View::NoRepo(no_repo_line(&board.cwd, refused));
+        if let Some(why) = refused {
+            self.notice = Some(why.to_owned());
+        }
+    }
+
+    /// `+` on a board with no repo: the question, or why it cannot be.
+    pub(super) fn plus_without_repo(&mut self) {
+        match self.tasks.as_ref().and_then(|b| b.refused.clone()) {
+            Some(why) => self.notice = Some(why),
+            None => self.ask_prepare(None, false),
+        }
+    }
+
     /// Only a fresh `y` runs git; a held key keeps the question, any other
     /// key cancels it.
     pub(super) fn on_prepare_key(
@@ -70,7 +105,7 @@ impl App {
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
-        if held || armed.is_some_and(|at| self.now() < at) {
+        if too_soon(self.now(), armed, key, held) {
             self.notice = (!held).then(|| crate::app::run::JUST_OPENED.to_owned());
             return self.keep(Mode::Prepare(resume, armed));
         }
@@ -97,10 +132,22 @@ impl App {
             return Vec::new();
         };
         match (resume, made.is_ok()) {
-            // The commit is there: the worktree question the check would open.
+            // The commit is there: the worktree question the check would
+            // open, which takes no key for a moment, as it opens by itself.
             (Some((id, after)), true) => {
-                if let Some(board) = self.tasks.as_mut().filter(|b| matches!(b.mode, Mode::Nav)) {
-                    (board.after, board.mode) = (after, Mode::Start(id));
+                let armed = self.now() + ASK_ARM_DELAY;
+                match self.tasks.as_mut().filter(|b| matches!(b.mode, Mode::Nav)) {
+                    Some(board) => {
+                        (board.after, board.mode) = (after, Mode::Start(id));
+                        board.start_armed = Some(armed);
+                    }
+                    None => {
+                        let line = format!(
+                            "tasks: #{}: the first commit is made; launch it again",
+                            id.0
+                        );
+                        self.notice = Some(line);
+                    }
                 }
                 Vec::new()
             }
