@@ -752,6 +752,7 @@ impl App {
         };
         let batch = match approval.ask() {
             ApprovalAsk::Batch(review) => Some(review.clone()),
+            ApprovalAsk::Commit(commit) => Some(commit.review().clone()),
             _ => None,
         };
         chat.set_armed_at(Some(clock + approval.ask().arm_delay()));

@@ -25,7 +25,7 @@ const CLOSE_HINT: &str = "Esc closes the agents panel";
 const GONE: &str = "That agent is gone";
 /// Said by `y` and `n` on an agent that waits for something the panel cannot
 /// show in full or does not answer: its ask needs the chat.
-pub(super) const ANSWER_IN_CHAT: &str = "Answer it in its chat: Enter goes there";
+const ANSWER_IN_CHAT: &str = "Answer it in its chat: Enter goes there";
 /// Said by `y` and `n` on an agent that has no ask to answer.
 pub(super) const NOT_WAITING: &str = "That agent is not waiting for you";
 /// Said by `y` and `n` on an ask that waits behind another one.
@@ -182,6 +182,13 @@ impl App {
                             chat.approvals().pending().map(Approval::ask),
                             Some(ApprovalAsk::Run { .. })
                         );
+                        // With the board open nobody sees that shell: one that
+                        // `y` would only type there is answered in the chat.
+                        let call = chat.approvals().pending().and_then(Approval::call);
+                        let shell = self.own_target(pane).and_then(|id| self.panes.get(&id));
+                        let full = |pty: &super::PtyPane| pty.emu.mouse_facts().alt_screen;
+                        let types =
+                            call.is_none() || shell.and_then(PaneState::pty).is_some_and(full);
                         let (target, what) = (&prompt.target, &prompt.command);
                         let raw = match run {
                             true => format!("{what} \u{b7} {target}"),
@@ -191,7 +198,7 @@ impl App {
                         ask.full_view |= prompt.notice.is_some()
                             || prompt.why.is_some()
                             || !same
-                            || run && self.own_target(pane).is_none();
+                            || run && (shell.is_none() || types && self.tasks.is_some());
                         summary = Some(line);
                     }
                     rows.push(AgentRow {

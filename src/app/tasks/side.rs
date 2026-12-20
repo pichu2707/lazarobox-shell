@@ -409,6 +409,7 @@ impl App {
             effects = self.board_takes_keys();
         }
         self.count_list_rows();
+        self.settle_sending();
         // With the list in sight the chat has few rows: its context takes one,
         // but for COPY, which gives the text it shows.
         let copies = matches!(self.input, InputMode::ChatCopy(_));

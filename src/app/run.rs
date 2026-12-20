@@ -251,16 +251,15 @@ impl App {
     }
 
     /// Whether the prompt of chat `id` shows all of what `y` would approve in
-    /// the pane as it is now: the same rows the renderer draws.
+    /// the pane as it is now: the same rows the renderer draws. With the keys on
+    /// the board it is its card that showed it, whatever the size of the chat.
     pub(super) fn prompt_fits(&self, id: PaneId) -> bool {
-        let Some(prompt) = self
-            .approval_prompt(id)
-            .filter(|_| !self.answered_on_card(id))
-        else {
+        let Some(prompt) = self.approval_prompt(id) else {
             return true;
         };
         let size = self.panes.get(&id).map(|state| state.size);
-        size.is_none_or(|size| fits(&prompt, usize::from(size.cols), usize::from(size.rows)))
+        self.input == InputMode::Tasks
+            || size.is_none_or(|size| fits(&prompt, usize::from(size.cols), usize::from(size.rows)))
     }
 
     /// `y`: a run types the command; a read (or another tool) is allowed. Only
@@ -322,7 +321,7 @@ impl App {
         let mut not_run = None;
         if let Some(call) = call {
             match self.y_run_blocker(id, target, approval.ask(), command) {
-                None => return self.run_approved(id, call, target, command),
+                None => return self.run_approved(id, call, target, (command, approval.why())),
                 Some(why) => not_run = Some(why),
             }
         }

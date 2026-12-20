@@ -2,7 +2,7 @@
 //! the number of a task typed on the board and the size of its chat.
 
 use super::{super::scroll::rect_has, *};
-use crate::core::ai::chat::approval::{ASK_ARM_DELAY, ApprovalAsk};
+use crate::core::ai::chat::approval::ASK_ARM_DELAY;
 
 /// A number typed on the board is over this long after its last digit.
 const NUMBER_WAIT: Duration = Duration::from_secs(1);
@@ -10,15 +10,15 @@ const NUMBER_WAIT: Duration = Duration::from_secs(1);
 const STAYS: &str = "tasks: the tile you write to stays in view";
 const NO_CHAT: &str = "tasks: no chat is open here; Enter opens one";
 
-const AFTER_N: &str =
-    "tasks: keys typed right after n do nothing; pause a moment, or + creates a task";
+pub(super) const TITLE_KEYS: &str =
+    "tasks: keys of a title do nothing here; pause a moment, then + creates a task";
 
 /// A text whose keys are no commands of the board until a pause.
 pub(super) struct Cut {
     /// When it was cut, or its last key came.
     at: Instant,
     line: String,
-    /// For a title typed after `n`: whether it has begun.
+    /// For a title typed after `n`, or pasted: whether it has begun.
     title: Option<bool>,
 }
 
@@ -145,16 +145,10 @@ impl App {
         }
         let lost = ["; the text was not sent", ""][usize::from(field.char_count() == 0)];
         let line = format!("tasks: {} ended and its line closed{lost}", aim.title);
-        let now = self.now();
         if let Some(board) = self.tasks.as_mut() {
-            let (at, title) = (now, None);
-            let cut = Cut {
-                at,
-                line: line.clone(),
-                title,
-            };
-            (board.mode, board.cut_off) = (Mode::Nav, Some(cut));
+            board.mode = Mode::Nav;
         }
+        self.cut(&line, None);
         self.say_too(line);
         self.dirty = true;
     }
@@ -175,14 +169,17 @@ impl App {
         let mut takes = true;
         if let Some(begun) = cut.title {
             let plain = matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+            let ctrl_c = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('c');
             match key.code {
                 // Shift on its own, and the rest of the hold of `n`.
                 KeyCode::Modifier(_) | KeyCode::CapsLock => {}
                 KeyCode::Char('n') if held && !begun => {}
-                KeyCode::Char('+') | KeyCode::Esc => return false,
-                KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => return false,
+                KeyCode::Esc | KeyCode::Up | KeyCode::Down => return false,
                 KeyCode::PageUp | KeyCode::PageDown => return false,
-                _ if !plain => return false,
+                _ if ctrl_c || prefix::is_prefix(key) => return false,
+                // Once it has begun these write in it, or edit it.
+                KeyCode::Char('+') | KeyCode::Left | KeyCode::Right if !begun => return false,
+                _ if !plain && !begun => return false,
                 // With no letter yet they go on to the next agent.
                 KeyCode::Char('0'..='9') | KeyCode::Tab if list && !begun => takes = false,
                 KeyCode::Enter if list && !begun => (takes, cut.title) = (false, Some(true)),
@@ -200,13 +197,12 @@ impl App {
         takes
     }
 
-    /// `n` was the key of a new task: a title typed after it, out of habit, is
-    /// no command, whatever `n` did.
-    pub(super) fn cut_after_n(&mut self) {
-        let at = self.now();
+    /// The keys that come next are of a text, not of the board, and `line`
+    /// says it. `n` was the key of a new task: a `title` typed after it, out of
+    /// habit, is no command, whatever `n` did. One that is pasted has begun.
+    pub(super) fn cut(&mut self, line: &str, title: Option<bool>) {
+        let (at, line) = (self.now(), line.to_owned());
         if let Some(board) = self.tasks.as_mut() {
-            let line = AFTER_N.to_owned();
-            let title = Some(false);
             board.cut_off = Some(Cut { at, line, title });
         }
     }
@@ -219,61 +215,66 @@ impl App {
         shown.any(|tile| tile.key == key)
     }
 
-    /// Whether `y` on the command chat `pane` asks for would only type it: from
-    /// a card nobody sees that shell.
-    pub(super) fn would_type_unseen(&self, pane: PaneId) -> bool {
-        let chat = self.panes.get(&pane).and_then(PaneState::chat_state);
-        let ask = chat.and_then(|chat| chat.approvals().pending());
-        let Some(ask) = ask.filter(|ask| matches!(ask.ask(), ApprovalAsk::Run { .. })) else {
-            return false;
-        };
-        let shell = (self.own_target(pane)).and_then(|shell| self.panes.get(&shell));
-        let pty = shell.and_then(PaneState::pty);
-        ask.call().is_none() || pty.is_some_and(|pty| pty.emu.mouse_facts().alt_screen)
-    }
-
-    /// While it is set, the question of that chat is answered from its card.
-    pub(super) fn answer_from_card(&mut self, chat: Option<PaneId>) {
-        if let Some(board) = self.tasks.as_mut() {
-            board.answering = chat;
-        }
-    }
-
-    /// Whether the question of `chat` is being answered from its card, where
-    /// it was whole: the size of the hidden chat says nothing about it.
-    pub(crate) fn answered_on_card(&self, chat: PaneId) -> bool {
-        self.tasks.as_ref().and_then(|b| b.answering) == Some(chat)
-    }
-
     /// `pane N, in tab M`.
     fn place_of(&self, shell: PaneId) -> String {
         let tab = self.tab_index(shell).map_or(0, |tab| tab + 1);
         format!("pane {}, in tab {tab}", self.pane_number(shell))
     }
 
-    /// What `y` on a card says before the command is written.
-    pub(super) fn sending_line(&self, chat: PaneId, shell: PaneId) -> String {
-        let who = self.agent_name(AgentKey::Chat(chat)).short();
-        format!(
+    /// What `y` on the card of `who` says before the command is written.
+    pub(super) fn sending_line(&mut self, who: &str, shell: PaneId) -> String {
+        let line = format!(
             "tasks: {who}: sending its command to {}",
             self.place_of(shell)
-        )
+        );
+        if let Some(board) = self.tasks.as_mut() {
+            board.sending = Some((shell, line.clone()));
+        }
+        line
     }
 
-    /// The command of a card was written, or was not and why: the line takes
-    /// the place of the one that said it was being sent.
+    /// `line` takes the place of the one that said a command was being sent.
+    fn say_sent(&mut self, line: &str) {
+        let sent = self.tasks.as_mut().and_then(|b| b.sending.take());
+        self.dirty = true;
+        match (self.notice.as_mut(), sent) {
+            (Some(said), Some((_, old))) if said.contains(&old) => *said = said.replace(&old, line),
+            _ => self.say_too(line.to_owned()),
+        }
+    }
+
+    /// The command approved on the board was written, or was not and why. That
+    /// it runs is said for a card only: the chat that is open shows its own.
     pub(crate) fn say_card_run(&mut self, chat: PaneId, shell: PaneId, not: Option<&str>) {
-        if self.tasks.is_none() {
+        let silent = |b: &Board| not.is_none() && b.sending.is_none();
+        if self.tasks.as_ref().is_none_or(silent) {
             return;
         }
         let who = self.agent_name(AgentKey::Chat(chat)).short();
-        let sending = self.sending_line(chat, shell);
-        self.notice.take_if(|said| *said == sending);
-        self.say_too(match not {
+        let place = self.place_of(shell);
+        self.say_sent(&match not {
+            Some(why) if self.chat_has_keys() => {
+                format!("tasks: {who}'s command did not run: {why}; see {place}")
+            }
             Some(why) => format!("tasks: {who}'s command did not run: {why}; Enter opens its chat"),
-            None => format!("tasks: {who}'s command runs in {}", self.place_of(shell)),
+            None => format!("tasks: {who}'s command runs in {place}"),
         });
-        self.dirty = true;
+    }
+
+    /// The end of every update: a command nobody waits for any more (its turn,
+    /// its chat or its pane ended) is not said to be on its way. A refusal
+    /// comes before any of them, so this one was written.
+    pub(super) fn settle_sending(&mut self) {
+        let Some((shell, line)) = self.tasks.as_ref().and_then(|b| b.sending.clone()) else {
+            return;
+        };
+        let pty = self.panes.get(&shell).and_then(PaneState::pty);
+        let waits = pty.is_some_and(|pty| pty.run.as_ref().is_some_and(|run| run.unseen));
+        let said = (self.notice.as_ref()).is_some_and(|said| said.contains(&line));
+        if said && !waits {
+            let ended = "'s call ended; its command went";
+            self.say_sent(&line.replace(": sending its command", ended));
+        }
     }
 
     /// The end of every update: the tile to keep is in view, unless the user

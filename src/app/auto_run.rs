@@ -55,9 +55,11 @@ pub(super) struct RunSlot {
     /// The user approved it with `y`: a write step that refuses it types the
     /// command instead of asking again.
     by_user: bool,
-    /// Approved from a card of the board, where nobody sees the pane: until it
-    /// is written, and a refusal types nothing.
-    on_card: bool,
+    /// Approved with the board open, where nobody sees the pane: until it is
+    /// written, and a refusal types nothing.
+    pub(super) unseen: bool,
+    /// What its question said of why it was asked, for one that comes back.
+    why: Option<String>,
     /// Not a run of the model's: the user pressed Enter on a command the model
     /// typed, and the end of it resumes the chat (#819). It has no call to
     /// answer, so no turn event or closing pane finishes it.
@@ -103,7 +105,8 @@ impl RunSlot {
                 interrupted: false,
             }),
             by_user: false,
-            on_card: false,
+            unseen: false,
+            why: None,
             resume: true,
         }
     }
@@ -250,7 +253,8 @@ impl App {
                 command: command.to_owned(),
                 stage: Stage::Checking,
                 by_user: false,
-                on_card: false,
+                unseen: false,
+                why: None,
                 resume: false,
             });
         }
@@ -291,7 +295,7 @@ impl App {
         let Some(slot) = pty.run.take_if(|slot| slot.call == call && waiting(slot)) else {
             return Vec::new();
         };
-        if let (true, RunEvent::NotRun { reason, .. }) = (slot.on_card, &event) {
+        if let (true, RunEvent::NotRun { reason, .. }) = (slot.unseen, &event) {
             self.say_card_run(slot.chat, target, Some(reason));
         }
         // The write step found no process: nothing to ask the user about.
@@ -305,7 +309,7 @@ impl App {
             return Self::deny(slot.chat, slot.turn, call, PANE_GONE);
         }
         // The user already said `y`: typing is what `y` did before `run`.
-        let types = slot.by_user && !slot.on_card;
+        let types = slot.by_user && !slot.unseen;
         if let (true, RunEvent::NotRun { reason, .. }) = (types, &event) {
             let command = slot.command.clone();
             return self.type_run(
@@ -319,6 +323,11 @@ impl App {
         let ask = ApprovalAsk::Run {
             command: slot.command.clone(),
         };
+        if slot.unseen
+            && let Some(chat) = self.panes.get_mut(&slot.chat).and_then(PaneState::chat_mut)
+        {
+            chat.approvals_mut().step_back();
+        }
         let why = match event {
             RunEvent::Refused { reason, .. } => {
                 if reason == NOT_ALLOWED {
@@ -326,7 +335,11 @@ impl App {
                 }
                 Some(reason.to_owned())
             }
-            RunEvent::NotRun { reason, .. } => Some(reason.to_owned()),
+            RunEvent::NotRun { reason, .. } => Some(match slot.why {
+                Some(why) if why.contains(reason) => why,
+                Some(why) => format!("{reason}; {why}"),
+                None => reason.to_owned(),
+            }),
             RunEvent::Probe { .. } | RunEvent::Resume { .. } => return Vec::new(),
             RunEvent::Checked { cwd, cd_target, .. } => {
                 match self.auto_route(slot.chat, target, &ask, true) {
@@ -356,7 +369,7 @@ impl App {
         chat: PaneId,
         (turn, call): (u64, CallId),
         target: PaneId,
-        command: &str,
+        (command, why): (&str, Option<&str>),
     ) -> Vec<Effect> {
         let bytes = match self.typed_bytes(target, command) {
             Ok(bytes) => bytes,
@@ -378,7 +391,8 @@ impl App {
             command: command.to_owned(),
             stage: Stage::Checking,
             by_user: true,
-            on_card: self.answered_on_card(chat),
+            unseen: self.tasks.is_some(),
+            why: why.map(str::to_owned),
             resume: false,
         };
         self.auto_run(slot, target, bytes, (cwd, None))
@@ -500,7 +514,7 @@ impl App {
             return Vec::new();
         };
         // A run that was refused has no slot by now: this one was written.
-        if std::mem::take(&mut slot.on_card) {
+        if std::mem::take(&mut slot.unseen) {
             let chat = slot.chat;
             self.say_card_run(chat, target, None);
             return self.on_probe(target, foreground, cwd, echo_off);
@@ -597,7 +611,8 @@ impl App {
                     interrupted: false,
                 }),
                 by_user: false,
-                on_card: false,
+                unseen: false,
+                why: None,
                 resume: true,
             });
         }

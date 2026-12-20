@@ -18,7 +18,7 @@ use crate::core::{
         agents::AgentKey,
         chat::{
             approval::{ASK_ARM_DELAY, ApprovalAsk, Origin, Reply},
-            engine::{CallId, Decision, StreamEvent},
+            engine::{CallId, Decision, Finish, StreamEvent},
         },
         memory::local::port::{LocalReply, TasksReply},
     },
@@ -291,7 +291,9 @@ fn a_command_that_would_only_be_typed_is_answered_in_the_chat() {
 fn the_size_of_the_hidden_chat_does_not_stop_the_card() {
     let (mut a, panes, _) = two_ask();
     a.panes.get_mut(&panes[0]).unwrap().size = PaneSize { cols: 12, rows: 2 };
+    let keys = std::mem::replace(&mut a.input, InputMode::Terminal);
     assert!(!a.prompt_fits(panes[0]));
+    a.input = keys;
     look(&mut a, 1, BIG);
     let effects = tap_char(&mut a, 'y');
     assert_eq!(runs(&effects).len(), 1, "{}", notice(&a));
@@ -1147,6 +1149,7 @@ fn a_forced_delete_and_a_command_of_two_lines_are_read_in_the_chat() {
     // A command the user opened, with a shell to type it in.
     let (mut a, panes, _) = two_ask();
     let shell = shell_of(&mut a, 1);
+    close_board(&mut a);
     for (command, whole) in [("ls", true), ("ls\nrm -r x", false)] {
         a.close_approval(panes[0], Reply::Decline);
         let chat = chat_mut(&mut a, panes[0]);
@@ -1185,4 +1188,238 @@ fn the_chat_of_a_worker_that_asks_says_so() {
     tap_char(&mut a, 'y');
     let said = "tasks: a worker of that chat asks; its own card has the question";
     assert_eq!(notice(&a), said);
+}
+
+// ---- a paste is typing too -----------------------------------------------------
+
+fn paste(a: &mut App, text: &str, gap: u64) {
+    wait(gap);
+    assert_eq!(a.update(AppEvent::Paste(text.into())), []);
+    assert!(notice(a).contains("for that paste"), "{}", notice(a));
+    assert!(notice(a).contains("pause a moment"), "{}", notice(a));
+    screen(a, BIG);
+}
+
+#[test]
+fn a_paste_after_n_is_part_of_the_title() {
+    let (mut a, panes, _) = two_ask();
+    select(&mut a, 1);
+    screen(&a, BIG);
+    type_fast(&mut a, "n", 100);
+    paste(&mut a, "Fix login ", 650);
+    let effects = type_fast(&mut a, "y", 200);
+    nobody(&a, &effects, &panes[..2], "approved");
+    at_rest(&a, 1, "y");
+    for text in ["dy\n", "\n", "2\n"] {
+        let (mut a, _, _) = two_ask();
+        a.task_links.remove(&task_key(2));
+        a.gone_trees.insert(tree_of(2).to_owned());
+        select(&mut a, 2);
+        type_fast(&mut a, "n", 100);
+        paste(&mut a, "Fix login ", 650);
+        assert_eq!(type_fast(&mut a, text, 200), [], "{text:?}");
+        at_rest(&a, 2, text);
+        // Each paste starts the pause again.
+        paste(&mut a, "more", 700);
+        assert_eq!(type_fast(&mut a, "d", 700), []);
+        at_rest(&a, 2, "again");
+    }
+}
+
+#[test]
+fn a_paste_with_no_field_begins_the_pause_by_itself() {
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 1, BIG);
+    type_fast(&mut a, "1", 10);
+    paste(&mut a, "2 Fix login ", 50);
+    let effects = type_fast(&mut a, "y\n", 200);
+    nobody(&a, &effects, &panes[..2], "pasted");
+    at_rest(&a, 1, "pasted");
+    // Nor does one in a question, whose keys it would answer.
+    wait(1_000);
+    tap_char(&mut a, 'm');
+    let asked = prompt(&a);
+    paste(&mut a, "Fix", 50);
+    assert_eq!(type_fast(&mut a, "2\n", 200), []);
+    assert_eq!(prompt(&a), asked);
+    // What is not typing leaves the pause as it is.
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 1, BIG);
+    paste(&mut a, "Fix ", 50);
+    wait(300);
+    a.update(AppEvent::WindowFocus(false));
+    a.update(AppEvent::WindowFocus(true));
+    a.update(AppEvent::Resize {
+        cols: 190,
+        rows: 35,
+    });
+    screen(&a, BIG);
+    let wheel = crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::ScrollDown,
+        column: 100,
+        row: 8,
+        modifiers: KeyModifiers::NONE,
+    };
+    a.update(AppEvent::Mouse(wheel));
+    let effects = type_fast(&mut a, "dy", 200);
+    nobody(&a, &effects, &panes[..2], "still typing");
+    assert_eq!(prompt(&a), None);
+}
+
+/// The keys that edit a title are part of it, and so is a `+`.
+#[test]
+fn the_keys_that_edit_a_title_do_not_end_the_pause() {
+    let press = |a: &mut App, code, modifiers| {
+        wait(200);
+        a.update(AppEvent::Key(KeyEvent::new(code, modifiers)))
+    };
+    let (ctrl, alt, none) = (KeyModifiers::CONTROL, KeyModifiers::ALT, KeyModifiers::NONE);
+    for (code, modifiers) in [
+        (KeyCode::Left, none),
+        (KeyCode::Right, none),
+        (KeyCode::Left, ctrl),
+        (KeyCode::Char('w'), ctrl),
+        (KeyCode::Char('h'), ctrl),
+        (KeyCode::Char('u'), ctrl),
+        (KeyCode::Backspace, alt),
+        (KeyCode::Backspace, none),
+        (KeyCode::Char('+'), none),
+    ] {
+        let (mut a, panes, _) = two_ask();
+        select(&mut a, 1);
+        screen(&a, BIG);
+        type_fast(&mut a, "nSt", 100);
+        assert_eq!(press(&mut a, code, modifiers), []);
+        let effects = type_fast(&mut a, "dy", 700);
+        nobody(&a, &effects, &panes[..2], "a title that is edited");
+        at_rest(&a, 1, &format!("{code:?}"));
+    }
+    for (code, modifiers) in [
+        (KeyCode::Up, none),
+        (KeyCode::Down, none),
+        (KeyCode::PageUp, none),
+        (KeyCode::Esc, none),
+        (KeyCode::Char('c'), ctrl),
+        (KeyCode::Char(' '), ctrl),
+    ] {
+        let (mut a, _, _) = two_ask();
+        look(&mut a, 2, BIG);
+        type_fast(&mut a, "nSt", 100);
+        press(&mut a, code, modifiers);
+        press(&mut a, KeyCode::Char('m'), none);
+        assert!(prompt(&a).is_some(), "{code:?}");
+    }
+}
+
+// ---- a question that comes back, and a command nobody waits for ----------------
+
+fn of_worker(call: u64) -> ApprovalAsk {
+    ApprovalAsk::WorkerRead {
+        path: format!("b{call}.txt"),
+        label: "worker".into(),
+        worker: crate::core::ai::orchestra::WorkerKey::for_test(1, 1),
+        reach: crate::core::ai::chat::approval::Reach::Other,
+        cloud: true,
+    }
+}
+
+#[test]
+fn a_command_that_comes_back_goes_before_the_question_that_took_its_place() {
+    let reason = "the pane is running a program";
+    let mut asked = super::agents::worker_git_asks();
+    for (n, worker) in [of_worker(8), asked.swap_remove(1)].into_iter().enumerate() {
+        let (mut a, panes, turns) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        announce(&mut a, panes[0], (turns[1], 8), worker.clone());
+        announce(&mut a, panes[0], (turns[1], 9), of_worker(9));
+        look(&mut a, 1, BIG);
+        assert_eq!(runs(&tap_char(&mut a, 'y')).len(), 1, "{}", notice(&a));
+        let shown = |a: &App| chat(a, panes[0]).approvals().pending().cloned().unwrap();
+        assert_eq!(shown(&a).ask(), &worker, "its turn came");
+        // The review of a commit opens with it, also the second time.
+        assert_eq!(a.batch_pending(panes[0]), n == 1);
+        let call = CallId(1);
+        let effects = a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+        assert_eq!(effects, [], "nothing typed and no call denied");
+        assert_eq!(shown(&a).ask(), &run("git status"));
+        assert_eq!(shown(&a).call(), Some((turns[1], call)));
+        assert!(!a.batch_pending(panes[0]));
+        let state = chat(&a, panes[0]);
+        assert_eq!(state.run_target(), Some(shell));
+        assert_eq!(state.armed_at(), Some(a.now() + ASK_ARM_DELAY));
+        let behind: Vec<_> = state
+            .approvals()
+            .queued()
+            .map(|q| q.ask().clone())
+            .collect();
+        assert_eq!(behind, [worker.clone(), of_worker(9)]);
+        assert_eq!(
+            notice(&a),
+            format!("tasks: #1's command did not run: {reason}; Enter opens its chat")
+        );
+        // It is answered, and the other one starts its delay again.
+        wait(1_000);
+        a.close_approval(panes[0], Reply::Decline).unwrap();
+        assert_eq!(shown(&a).ask(), &worker);
+        assert_eq!(a.batch_pending(panes[0]), n == 1);
+        let armed = chat(&a, panes[0]).armed_at();
+        assert_eq!(armed, Some(a.now() + worker.arm_delay()));
+    }
+}
+
+#[test]
+fn a_command_whose_call_ends_first_is_no_longer_said_to_be_sent() {
+    let sent = || {
+        let (mut a, panes, turns) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        look(&mut a, 1, BIG);
+        tap_char(&mut a, 'y');
+        assert!(notice(&a).contains("sending"), "{}", notice(&a));
+        (a, panes[0], turns[1], shell)
+    };
+    let (mut a, chat, turn, shell) = sent();
+    a.update(AppEvent::Chat(chat, turn, StreamEvent::Done(Finish::Stop)));
+    let number = a.pane_number(shell);
+    let ended = format!("tasks: #1's call ended; its command went to pane {number}, in tab 2");
+    assert!(notice(&a).starts_with(&ended), "{}", notice(&a));
+    let (mut a, _, _, shell) = sent();
+    a.update(AppEvent::Pty(shell, PtyEvent::Exited));
+    a.update(AppEvent::AnimTick);
+    assert!(notice(&a).starts_with(&ended), "{}", notice(&a));
+    let (mut a, chat, _, _) = sent();
+    a.cancel_chat(chat);
+    a.update(AppEvent::AnimTick);
+    assert!(notice(&a).starts_with(&ended), "{}", notice(&a));
+}
+
+/// From the chat beside the board nobody sees its shell either.
+#[test]
+fn the_chat_beside_the_board_types_nothing_in_a_busy_shell() {
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    open(&mut a, 1);
+    wait(1_000);
+    let reason = "the pane is running a program";
+    for _ in 0..2 {
+        assert_eq!(runs(&tap_char(&mut a, 'y')).len(), 1, "{}", notice(&a));
+        let call = CallId(1);
+        let effects = a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+        assert_eq!(effects, []);
+        let ask = chat(&a, panes[0]).approvals().pending().unwrap();
+        assert_eq!(ask.why(), Some(reason), "said once");
+        let number = a.pane_number(shell);
+        let said = format!("#1's command did not run: {reason}; see pane {number}, in tab 2");
+        assert!(notice(&a).contains(&said), "{}", notice(&a));
+        wait(1_000);
+    }
+    // In its own tab the shell is in sight, and `y` types it as before.
+    prefixed(&mut a, "h");
+    close_board(&mut a);
+    a.show_pane(panes[0]);
+    wait(1_000);
+    let effects = tap_char(&mut a, 'y');
+    assert_eq!(runs(&effects).len(), 1, "{}", notice(&a));
+    let call = CallId(1);
+    let effects = a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+    assert_eq!(writes(&effects), 1, "{effects:?}");
 }

@@ -66,7 +66,8 @@ const UNCHANGED: &str = "tasks: title unchanged";
 const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
 const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
-const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with + or r";
+const PASTE_DROPPED: &str =
+    "tasks: no field is open for that paste; pause a moment, then + or r opens one";
 /// The footer while the effective-set view is open.
 const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key closes it";
 
@@ -295,8 +296,8 @@ pub struct Board {
     opened: Option<Instant>,
     /// The text the user may still be typing, whose keys are none of the board.
     cut_off: Option<reach::Cut>,
-    /// The chat whose question is being answered from its card.
-    answering: Option<PaneId>,
+    /// The pane of the command a card sent, and the notice of it.
+    sending: Option<(PaneId, String)>,
     /// The number that is being typed, and when its last digit was.
     number: Option<(String, Instant)>,
     /// What the notice says of the turns that ended, and whose they were.
@@ -358,7 +359,7 @@ impl Board {
             zoom: false,
             opened: None,
             cut_off: None,
-            answering: None,
+            sending: None,
             number: None,
             turns_said: None,
         }
@@ -803,9 +804,6 @@ impl App {
                     .flatten();
                 tile.task = self.task_key_of(tile.key.pane()).and_then(own);
                 tile.name = self.agent_name(tile.key);
-                if let Some(ask) = tile.ask.as_mut() {
-                    ask.full_view |= self.would_type_unseen(tile.key.pane());
-                }
                 tile
             })
             .collect();
@@ -1491,7 +1489,7 @@ impl App {
             Mode::Kit(id, kit, left) => self.on_kit_key((id, kit, left), key, held),
         };
         if after_n {
-            self.cut_after_n();
+            self.cut(reach::TITLE_KEYS, Some(false));
         }
         effects.extend(self.offer_next());
         effects
@@ -1955,6 +1953,7 @@ impl App {
             Mode::Field(_, field, fresh) => (field, fresh, true),
             Mode::Input(_, field, fresh) => (field, fresh, false),
             _ => {
+                self.cut(reach::TITLE_KEYS, Some(true));
                 self.notice = Some(PASTE_DROPPED.to_owned());
                 return Vec::new();
             }
@@ -2280,19 +2279,15 @@ impl App {
         let (pane, who) = (tile.key.pane(), tile.name.short());
         let code = KeyCode::Char(if approve { 'y' } else { 'n' });
         let key = KeyEvent::new(code, KeyModifiers::NONE);
-        self.answer_from_card(Some(pane));
         let (effects, said) = self.noting(|app| app.on_approval_key(pane, key, false));
-        self.answer_from_card(None);
         let ran = effects.iter().find_map(|effect| match effect {
             Effect::AutoRun { target, .. } => Some(*target),
             _ => None,
         });
         let done = match ran {
-            Some(shell) => self.sending_line(pane, shell),
-            None => format!(
-                "tasks: {who}: {}",
-                ["denied", "approved"][usize::from(approve)]
-            ),
+            Some(shell) => self.sending_line(&who, shell),
+            None if approve => format!("tasks: {who}: approved"),
+            None => format!("tasks: {who}: denied"),
         };
         self.notice = said.or(Some(done));
         effects
@@ -2319,9 +2314,6 @@ impl App {
         };
         match refusal {
             Some(super::agents::CHANGED) if !self.in_view(tile.key) => Some(OUT_OF_VIEW),
-            None if tile.ask.as_ref().is_some_and(|ask| ask.full_view) => {
-                Some(super::agents::ANSWER_IN_CHAT)
-            }
             Some(super::agents::NOT_WAITING) if rows.iter().any(asks) => Some(WORKER_ASKS),
             refusal => refusal,
         }

@@ -278,7 +278,7 @@ fn paste_dropped_with_a_notice_outside_the_field() {
         a.notice()
     );
     for c in ['m', 'd'] {
-        let_go();
+        super::board_attention::wait(1_000);
         a.update(key(c));
         a.update(AppEvent::Paste("x".into()));
         assert!(a.notice().is_some_and(|n| n.contains("paste")), "{c}");
