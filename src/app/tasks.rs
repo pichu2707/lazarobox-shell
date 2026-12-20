@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::{agents::DrawnAsk, *};
+use super::{agents::DrawnAsk, run::Held, *};
 use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
@@ -68,6 +68,8 @@ const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
 const PASTE_DROPPED: &str =
     "tasks: no field is open for that paste; pause a moment, then + or r opens one";
+const PASTE_IN_QUESTION: &str =
+    "tasks: no field is open for that paste; pause a moment, then answer, or press Esc";
 /// The footer while the effective-set view is open.
 const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key closes it";
 
@@ -298,6 +300,12 @@ pub struct Board {
     cut_off: Option<reach::Cut>,
     /// The pane of the command a card sent, and the notice of it.
     sending: Option<(PaneId, String)>,
+    /// The commands that could not run at the last update (see
+    /// [`App::held_runs`]), and what `y` said of one of them.
+    held_runs: Vec<Held>,
+    held_said: Option<(PaneId, &'static str, String)>,
+    /// Until when `y` waits on the commands that can run again.
+    y_waits: Vec<(PaneId, u64, Instant)>,
     /// The number that is being typed, and when its last digit was.
     number: Option<(String, Instant)>,
     /// What the notice says of the turns that ended, and whose they were.
@@ -360,6 +368,9 @@ impl Board {
             opened: None,
             cut_off: None,
             sending: None,
+            held_runs: Vec::new(),
+            held_said: None,
+            y_waits: Vec::new(),
             number: None,
             turns_said: None,
         }
@@ -1952,9 +1963,13 @@ impl App {
         let (field, fresh, title) = match &mut board.mode {
             Mode::Field(_, field, fresh) => (field, fresh, true),
             Mode::Input(_, field, fresh) => (field, fresh, false),
-            _ => {
+            mode => {
+                let said = match mode {
+                    Mode::Nav => PASTE_DROPPED,
+                    _ => PASTE_IN_QUESTION,
+                };
                 self.cut(reach::TITLE_KEYS, Some(true));
-                self.notice = Some(PASTE_DROPPED.to_owned());
+                self.notice = Some(said.to_owned());
                 return Vec::new();
             }
         };

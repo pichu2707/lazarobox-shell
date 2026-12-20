@@ -988,6 +988,9 @@ struct PtyPane {
     /// The user wrote to this pane since its last Enter or Ctrl+C: its line
     /// may hold text a run would join (design D21).
     user_dirty: bool,
+    /// A program had the terminal at the last reading. Read only while a run
+    /// settles or a command waits for this pane behind the task board.
+    busy: bool,
     /// The command a chat typed here and the user may press Enter on (#819).
     typed: Option<typed_run::Typed>,
     /// The last key forwarded here was Tab, BackTab or an arrow: a completion
@@ -1084,6 +1087,7 @@ impl PaneState {
                 line_pending: None,
                 run: None,
                 user_dirty: false,
+                busy: false,
                 typed: None,
                 after_menu: false,
                 agent: None,

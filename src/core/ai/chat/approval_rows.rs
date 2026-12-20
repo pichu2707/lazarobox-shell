@@ -7,7 +7,11 @@
 //! and `y` does nothing until the pane is enlarged; `n`, Esc and Ctrl+C still
 //! deny.
 
-use super::{BlockWhy, ChatState, approval::ApprovalPrompt, wrap::wrap_ranges};
+use super::{
+    BlockWhy, ChatState,
+    approval::{ApprovalPrompt, HELD_ALONE_KEYS, HELD_KEYS},
+    wrap::wrap_ranges,
+};
 use crate::core::width::cut;
 
 /// The most rows of the command drawn.
@@ -18,7 +22,7 @@ const NOTICE_ROOM: usize = 12;
 pub const TOO_SMALL: &str = "pane too small to show it all: enlarge it or press n";
 /// What it says when the prompt is over the row cap: height does not help.
 pub const TOO_WIDE_TEXT: &str = "prompt too long for this pane: widen the pane or press n";
-/// The keys line while the prompt does not answer yet.
+/// What leads the keys line while the prompt does not answer yet.
 pub const NOT_ARMED: &str = "…";
 /// How a tab is drawn.
 const TAB: char = '→';
@@ -87,9 +91,12 @@ fn full_rows(prompt: &ApprovalPrompt, width: usize, height: usize) -> Option<Vec
         _ if height - 2 < notes.len() || rows.len() > room(height) => None,
         _ => {
             let spare = rows.len() < room(height);
-            // The reason of the GitHub block must not vanish in a short pane:
-            // with no spare row it leads the head row, ahead of the target.
-            let head = match prompt.why.as_deref().filter(|why| !spare && is_block(why)) {
+            // The reason of the GitHub block, or of a command that cannot run,
+            // must not vanish in a short pane: with no spare row it leads the
+            // head row, ahead of the target.
+            let held = [HELD_KEYS, HELD_ALONE_KEYS].contains(&prompt.keys);
+            let stays = |why: &&str| !spare && (is_block(why) || held);
+            let head = match prompt.why.as_deref().filter(stays) {
                 Some(why) => Part::Head(cut(&format!("{why} - {}", prompt.target), width)),
                 None => head,
             };
@@ -99,8 +106,11 @@ fn full_rows(prompt: &ApprovalPrompt, width: usize, height: usize) -> Option<Vec
             if let Some(why) = prompt.why.as_deref().filter(|_| spare) {
                 out.push(Part::Why(cut(why, width)));
             }
-            let keys = if prompt.armed { prompt.keys } else { NOT_ARMED };
-            out.push(Part::Keys(keys.to_owned()));
+            let keys = match prompt.armed {
+                true => prompt.keys.to_owned(),
+                false => format!("{NOT_ARMED} {}", prompt.keys),
+            };
+            out.push(Part::Keys(keys));
             Some(out)
         }
     }
@@ -156,7 +166,7 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
-    use crate::core::ai::chat::approval::{READ_KEYS, RUN_KEYS};
+    use crate::core::ai::chat::approval::{HELD_KEYS, READ_KEYS, RUN_KEYS};
 
     fn run(command: &str) -> ApprovalPrompt {
         ApprovalPrompt {
@@ -185,6 +195,22 @@ mod tests {
             why: None,
             notice: None,
         }
+    }
+
+    // A pane that cannot run the command offers no `y`: the reason leads the
+    // head row when it has no row of its own, and the keys keep theirs.
+    #[test]
+    fn a_held_command_keeps_its_reason_and_its_keys_in_a_short_pane() {
+        let p = ApprovalPrompt {
+            target: "cannot run in pane 3".into(),
+            keys: HELD_KEYS,
+            ..explained("git status")
+        };
+        let rows = parts(&p, 80, 3);
+        let head = "shell metacharacter: `&&` - cannot run in pane 3";
+        assert_eq!(rows[0], Part::Head(head.into()));
+        assert_eq!(rows[1], Part::Command("git status".into()));
+        assert_eq!(rows[2], Part::Keys(HELD_KEYS.to_owned()));
     }
 
     fn noticed(command: &str, notice: &str) -> ApprovalPrompt {
@@ -244,12 +270,12 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_that_is_not_armed_shows_dots_instead_of_the_keys() {
+    fn a_prompt_that_is_not_armed_shows_dots_before_the_keys() {
         let mut p = run("ls");
         p.armed = false;
         assert_eq!(
             parts(&p, 40, 8).last(),
-            Some(&Part::Keys(NOT_ARMED.to_owned()))
+            Some(&Part::Keys(format!("\u{2026} {RUN_KEYS}")))
         );
         p.armed = true;
         assert_eq!(

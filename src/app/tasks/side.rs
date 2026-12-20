@@ -349,14 +349,68 @@ impl App {
             }
             return;
         };
-        let selected = self.tasks.as_ref().and_then(Board::selected_id);
-        let links = selected.and_then(|id| self.links_of(id));
-        let way = match links.is_some_and(|links| links.iter().any(|l| l.pane() == chat)) {
+        let way = match self.g_goes_to(chat) {
             true if split.has_keys => "Ctrl+Space h, then g goes to its tab".to_owned(),
             true => "g goes to its tab".to_owned(),
             false => format!("it is in tab {}", self.active + 1),
         };
         self.say_too(format!("tasks: pane {number} needs you; {way}"));
+    }
+
+    /// Whether `chat` is of the selected task, so `g` goes to its tab.
+    fn g_goes_to(&self, chat: PaneId) -> bool {
+        let selected = self.tasks.as_ref().and_then(Board::selected_id);
+        let links = selected.and_then(|id| self.links_of(id));
+        links.is_some_and(|links| links.iter().any(|l| l.pane() == chat))
+    }
+
+    /// `y` did nothing: why the command of `chat` cannot run in `shell`, which
+    /// is out of sight. The way there comes first: a narrow status line cuts
+    /// the end, and the prompt shows the reason.
+    pub(crate) fn say_held(&mut self, chat: PaneId, shell: PaneId, why: &'static str) {
+        let way = ["go to", "Ctrl+Space h, g:"][usize::from(self.g_goes_to(chat))];
+        let tab = self.tab_index(shell).map_or(0, |tab| tab + 1);
+        let pane = self.pane_number(shell);
+        let line = format!("{way} pane {pane}, tab {tab}; n cancels; not run: {why}");
+        if let Some(board) = self.tasks.as_mut() {
+            board.held_said = Some((chat, why, line.clone()));
+        }
+        self.notice = Some(line);
+        self.dirty = true;
+    }
+
+    /// The end of every update: a command that could not run and now can is
+    /// another question, so `y` waits again (the keys that end it do not), and
+    /// what `y` said of a reason goes with that reason.
+    fn settle_held(&mut self) {
+        let held = self.held_runs();
+        let (asked, now): (Vec<_>, _) = (self.asked_runs().collect(), self.now());
+        let Some(board) = self.tasks.as_mut() else {
+            return;
+        };
+        let was = std::mem::replace(&mut board.held_runs, held.clone());
+        let stays = |(chat, why, _): &_| held.iter().any(|h| (h.0, h.2) == (*chat, *why));
+        let over = board.held_said.take_if(|said| !stays(said));
+        if over.is_some_and(|(.., line)| self.notice.take_if(|said| *said == line).is_some()) {
+            self.dirty = true;
+        }
+        board.y_waits.retain(|(.., until)| *until > now);
+        for (chat, ask, _) in was {
+            if asked.contains(&(chat, ask)) && held.iter().all(|now| now.0 != chat) {
+                board.y_waits.push((chat, ask, now + ASK_ARM_DELAY));
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Whether the command of `chat` could not run until a moment ago.
+    pub(crate) fn y_waits(&self, chat: PaneId) -> bool {
+        let state = self.panes.get(&chat).and_then(PaneState::chat_state);
+        let ask = state
+            .and_then(|chat| chat.approvals().pending())
+            .map(|ask| ask.id());
+        let mut waits = self.tasks.iter().flat_map(|board| &board.y_waits);
+        waits.any(|(id, asked, until)| (*id, Some(*asked)) == (chat, ask) && *until > self.now())
     }
 
     /// The board chat takes no text until its folder is checked: it says so.
@@ -428,6 +482,7 @@ impl App {
             effects.extend(self.relayout());
             self.dirty = true;
         }
+        self.settle_held();
         self.settle_attention();
         self.settle_card();
         self.settle_tiles();

@@ -182,13 +182,6 @@ impl App {
                             chat.approvals().pending().map(Approval::ask),
                             Some(ApprovalAsk::Run { .. })
                         );
-                        // With the board open nobody sees that shell: one that
-                        // `y` would only type there is answered in the chat.
-                        let call = chat.approvals().pending().and_then(Approval::call);
-                        let shell = self.own_target(pane).and_then(|id| self.panes.get(&id));
-                        let full = |pty: &super::PtyPane| pty.emu.mouse_facts().alt_screen;
-                        let types =
-                            call.is_none() || shell.and_then(PaneState::pty).is_some_and(full);
                         let (target, what) = (&prompt.target, &prompt.command);
                         let raw = match run {
                             true => format!("{what} \u{b7} {target}"),
@@ -198,7 +191,7 @@ impl App {
                         ask.full_view |= prompt.notice.is_some()
                             || prompt.why.is_some()
                             || !same
-                            || run && (shell.is_none() || types && self.tasks.is_some());
+                            || run && self.own_target(pane).is_none();
                         summary = Some(line);
                     }
                     rows.push(AgentRow {

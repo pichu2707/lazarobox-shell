@@ -786,6 +786,22 @@ pub const HALF_TYPED: &str = "the pane has a half-typed line";
 /// Why `y` in `run` mode types a command instead of running it: one Enter
 /// cannot end a multi-line paste, and its output has no single echo row.
 pub const MULTI_LINE: &str = "a multi-line command is typed, not run";
+/// Why a run was not written: a program owns the terminal.
+pub const BUSY: &str = "the pane is running a program";
+/// The reasons that are the state of the pane, true only while it lasts.
+const PANE_STATE: [&str; 4] = [BUSY, RUNNING, HALF_TYPED, NO_CWD];
+
+/// What is left of the stored reason `why` without the state the pane had.
+pub fn without_pane_state(why: &str) -> Option<String> {
+    let kept: Vec<&str> = (why.split("; "))
+        .filter(|part| !PANE_STATE.contains(part))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("; "))
+}
+
+pub const FULL_SCREEN: &str = "the pane runs a full-screen app";
+/// Why `y` does nothing on a command of the user's while its pane is hidden.
+pub const YOURS: &str = "a command you opened is typed, not run";
 pub const FOCUSED: &str = "the pane has the focus";
 pub const HIDDEN: &str = "the chat's tab is not shown";
 pub const TOO_MANY: &str = "too many commands this turn";
@@ -1259,6 +1275,10 @@ pub struct ApprovalPrompt {
 pub const RUN_KEYS: &str = "y run it · n cancel · p next pane";
 /// The keys of a run prompt where `y` only types the command.
 pub const TYPE_KEYS: &str = "y type it (no Enter) · n cancel · p next pane";
+/// The keys of a run prompt that can do neither in a pane out of sight.
+pub const HELD_KEYS: &str = "n cancel · p next pane";
+/// The same with no other pane to pick.
+pub const HELD_ALONE_KEYS: &str = "n cancel";
 /// The keys of a read prompt.
 pub const READ_KEYS: &str = "y read it · n deny";
 /// The keys of the prompt that sends what the panes run.

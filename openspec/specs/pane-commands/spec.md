@@ -37,7 +37,7 @@ A chat pane with the conversation view shown MUST offer an action that opens a p
 - THEN no confirm opens and the notice says tools are off
 
 ### Requirement: Target pane
-The target pane MUST be the last focused shell pane of the chat's tab. When the chat was opened from a shell pane and no other shell pane was focused since, that pane is the target. The prompt MUST name it as `run in pane N (<cwd>)` where N is the pane's app-wide number (the one `list_panes` and `read_pane` give: stable, never reused, not its position in the tab) and `<cwd>` is its effective cwd (see terminal-session), abbreviated with `~` inside `$HOME` and sanitized. The cycle key, plain `p` while the confirm is pending, MUST move the target to the next shell pane of the tab, with wrap, before the user accepts; the prompt updates. A chat pane, and any pane of another tab, MUST NEVER be a target. With no shell pane in the tab the action MUST be refused with a notice and no confirm opens.
+The target pane MUST be the last focused shell pane of the chat's tab. When the chat was opened from a shell pane and no other shell pane was focused since, that pane is the target. The prompt MUST name it as `run in pane N (<cwd>)` where N is the pane's app-wide number (the one `list_panes` and `read_pane` give: stable, never reused, not its position in the tab) and `<cwd>` is its effective cwd (see terminal-session), abbreviated with `~` inside `$HOME` and sanitized. The cycle key, plain `p` while the confirm is pending, MUST move the target to the next shell pane of the tab, with wrap, before the user accepts; the prompt updates. With no other shell pane a notice MUST say so. A chat pane, and any pane of another tab, MUST NEVER be a target. With no shell pane in the tab the action MUST be refused with a notice and no confirm opens.
 
 #### Scenario: Last focused shell pane [auto]
 - GIVEN shell panes 1 and 2 and a chat, with focus order 2, then the chat
@@ -156,7 +156,7 @@ The write MUST be one atomic paste of the validated command. With bracketed past
 #### Scenario: Multi-line without bracketed paste [auto]
 - GIVEN the command `a\nb` and bracketed paste off in pane 2
 - WHEN `y` is pressed
-- THEN nothing is written and the notice says the shell cannot take a multi-line command safely
+- THEN nothing is written and the notice says the shell cannot take a multi-line command safely (`a command with a tab` for `a\tb`)
 
 #### Scenario: Single line without bracketed paste [auto]
 - GIVEN `cd /tmp` and bracketed paste off
@@ -174,7 +174,7 @@ The write MUST be one atomic paste of the validated command. With bracketed past
 - THEN it appears as an editable two-line buffer in each and none of it runs until Enter
 
 ### Requirement: Accept-time rechecks
-At accept time, before any byte is written, the target MUST be rechecked: the pane MUST still exist, MUST still be a shell pane of the same tab, and MUST NOT be on the alternate screen (a full-screen app such as nvim, htop or a pager). When a recheck fails the write MUST be refused with a notice naming the reason, and the confirm MUST close; no byte is written to any other pane. When the target pane was closed while the confirm was pending, `y` MUST be refused and the cycle key MAY select another shell pane; a command is never redirected to another pane without the prompt naming it.
+At accept time, before any byte is written, the target MUST be rechecked: the pane MUST still exist, MUST still be a shell pane of the same tab, and MUST NOT be on the alternate screen (a full-screen app such as nvim, htop or a pager). When a recheck fails the write MUST be refused with a notice naming the reason, and the confirm MUST close (with the task board open, where the pane is out of sight, an alternate screen is checked first and the confirm MUST stay: see task-board); no byte is written to any other pane. When the target pane was closed while the confirm was pending, `y` MUST be refused and the cycle key MAY select another shell pane; a command is never redirected to another pane without the prompt naming it.
 
 #### Scenario: Full-screen app refused [auto]
 - GIVEN a pending confirm on pane 2 and pane 2 enters the alternate screen

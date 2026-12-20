@@ -12,6 +12,9 @@ const NO_CHAT: &str = "tasks: no chat is open here; Enter opens one";
 
 pub(super) const TITLE_KEYS: &str =
     "tasks: keys of a title do nothing here; pause a moment, then + creates a task";
+/// The same in a question of the board, where `+` creates nothing.
+const TITLE_IN_QUESTION: &str =
+    "tasks: keys of a title do nothing here; pause a moment, then answer, or press Esc";
 
 /// A text whose keys are no commands of the board until a pause.
 pub(super) struct Cut {
@@ -187,7 +190,8 @@ impl App {
             }
         }
         if takes && cut.title != Some(false) {
-            self.notice = Some(cut.line.clone());
+            let asked = !list && cut.title.is_some();
+            self.notice = Some([&*cut.line, TITLE_IN_QUESTION][usize::from(asked)].to_owned());
         }
         if let Some(board) = self.tasks.as_mut() {
             // A number the title began with is no number.
