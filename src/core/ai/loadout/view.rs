@@ -8,8 +8,6 @@ use crate::core::ai::tools::registry::{Family, FamilySet};
 
 /// What the picker says while a terminal agent is highlighted.
 pub const NOT_APPLIED: &str = "loadout not applied to terminal agents";
-/// What a terminal agent's tile says.
-pub const TILE_NOT_APPLIED: &str = "n/a";
 
 /// `read, search · 1 connector`: the caps of `loadout`.
 pub fn summary(loadout: &Loadout) -> String {
@@ -40,12 +38,10 @@ pub fn summary(loadout: &Loadout) -> String {
 /// turn offers (`+pane` when it may drive the other panes), then `+N mcp` for
 /// the `servers` the next turn starts (the effective ones, not the names the
 /// loadout holds), or `+mcp` when it names none and a user server is active;
-/// `no loadout` when it holds none. The files given are added by the caller
+/// `None` when it holds none. The files given are added by the caller
 /// (`ctx N`): only the chat knows what became of them.
-pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, servers: usize) -> String {
-    let Some(loadout) = loadout else {
-        return "no loadout".to_owned();
-    };
+pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, servers: usize) -> Option<String> {
+    let loadout = loadout?;
     let writes = [Family::Write, Family::Exec, Family::GitWrite];
     let mode = if writes.iter().any(|f| offered.contains(*f)) {
         "rw"
@@ -63,7 +59,7 @@ pub fn chip(offered: FamilySet, loadout: Option<&Loadout>, servers: usize) -> St
         (Some(_), n) => parts.push(format!("+{n} mcp")),
         (None, _) => parts.push("+mcp".to_owned()),
     }
-    parts.join(" ")
+    Some(parts.join(" "))
 }
 
 /// `text` cut to `max` columns, the last one `…` when it was cut. Nothing is

@@ -441,6 +441,7 @@ async fn rounds(
                     // Also when the text is empty (the budget went on
                     // thinking): still one continuation, never more.
                     continued += 1;
+                    tell(tx, &usage).await;
                     let _ = tx.send(StreamEvent::Notice(CONTINUE_NOTICE.into())).await;
                     // No `gap`: the cut may fall mid-sentence, so the
                     // continuation joins the text as it is.
@@ -499,6 +500,7 @@ async fn rounds(
                 let _ = tx.send(StreamEvent::Done(finish)).await;
                 return;
             };
+            tell(tx, &usage).await;
             let _ = tx.send(StreamEvent::Notice(notice.into())).await;
             if !reply.text.is_empty() {
                 gap = !reply.text.ends_with('\n');
@@ -514,6 +516,8 @@ async fn rounds(
         if requests == limit {
             break;
         }
+        // Before the tools, which can wait for the user.
+        tell(tx, &usage).await;
         let mut exchanges = Vec::new();
         for (n, call) in reply.calls.into_iter().enumerate() {
             let (done, failed) = exchange(call, &*dispatch, &mut used).await;
@@ -582,6 +586,13 @@ fn take_note(
 async fn report(tx: &mpsc::Sender<StreamEvent>, usage: UsageFold, cut: bool) {
     if let Some(total) = usage.finish(cut) {
         let _ = tx.send(StreamEvent::usage(total)).await;
+    }
+}
+
+/// Says what the requests of the turn used so far: another one follows.
+async fn tell(tx: &mpsc::Sender<StreamEvent>, usage: &UsageFold) {
+    if let Some(event) = usage.so_far() {
+        let _ = tx.send(event).await;
     }
 }
 

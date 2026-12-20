@@ -21,7 +21,7 @@ Allow writes, commands and git in /repo? (y/n)    ┃                           
 /repo                                             ┃                                                  ┃
 the model may write files, run commands and use g ┃                                                  ┃
 it in this folder until you quit                  ┃                                                  ┃
-you still review each change and command as in yo ┃                                                  ┃
+you still review each change and command as in yo ┃no data                                           ┃
 ur home                                           ┃waiting 2s · answer in the chat                   ┃
 y allow | n or Esc decline                        ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 the chat asks: o · 1 agents · 1 live · Enter open · a agent · o chat · n new · Esc Esc close

@@ -4,24 +4,24 @@ expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-task-2-b
 Supervise · 3 tasks · 2 agents · 2 live
-#1 doing ⎇ Blog models                            ┌▸ #1 Blog models  · idle · no loadout ────────────┐
+#1 doing ⎇ Blog models                            ┌▸ #1 Blog models  · idle ─────────────────────────┐
 ▸ t2 p2 chat idle · 9s ago                        │                                                  │
 #2 doing ⎇ Page templates                         │                                                  │
   t3 p4 chat idle · 1s ago                        │                                                  │
 ↓ 1 more                                          │                                                  │
 ━━ #1 Blog models · repo · idle · 9s ago ━━━━━━━━ │                                                  │
                                                   │                                                  │
-                                                  │                                                  │
+                                                  │no data                                           │
                                                   │idle · 9s ago                                     │
                                                   └──────────────────────────────────────────────────┘
-                                                  ┌ #2 Page templates  · idle · no loadout ──────────┐
+                                                  ┌ #2 Page templates  · idle ───────────────────────┐
                                                   │                                                  │
                                                   │                                                  │
                                                   │                                                  │
                                                   │                                                  │
                                                   │                                                  │
                                                   │                                                  │
-                                                  │                                                  │
+                                                  │no data                                           │
                                                   │idle · 1s ago                                     │
                                                   └──────────────────────────────────────────────────┘
 Ctrl+Space h board · keys go to #1 Blog models · Ctrl+Space z chat size

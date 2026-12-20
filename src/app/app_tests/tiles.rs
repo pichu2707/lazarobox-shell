@@ -418,13 +418,10 @@ fn term_tiles_cells_clipped() {
     let text = rows.join("\n");
     assert!(rows.iter().all(|r| r.chars().count() <= 80), "{text}");
     assert!(
-        text.contains("red line") && text.contains("terminal agent"),
+        text.contains("red line") && text.contains("✻ Claude · terminal · no data"),
         "{text}"
     );
-    assert!(
-        text.contains("claude") && !text.contains("END"),
-        "clipped\n{text}"
-    );
+    assert!(!text.contains("END"), "clipped\n{text}");
     insta::assert_snapshot!(text);
 }
 

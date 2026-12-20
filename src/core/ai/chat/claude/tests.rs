@@ -99,6 +99,62 @@ fn usages(events: &[StreamEvent]) -> Vec<TurnUsage> {
         .collect()
 }
 
+/// The end of one request of a turn, as the API reports it.
+fn request_end(stop: &str, parent: &str, usage: &str) -> String {
+    format!(
+        "{{\"type\":\"stream_event\",\"event\":{{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{stop}\"}},\"usage\":{usage}}},\"parent_tool_use_id\":{parent}}}\n"
+    )
+}
+
+#[test]
+fn each_request_before_the_last_says_what_the_turn_used_so_far() {
+    let stream = [
+        request_end(
+            "tool_use",
+            "null",
+            r#"{"input_tokens":10,"output_tokens":5}"#,
+        ),
+        // A sub-agent's request: only the result counts it.
+        request_end(
+            "tool_use",
+            "\"toolu_1\"",
+            r#"{"input_tokens":900,"output_tokens":9}"#,
+        ),
+        // A bad figure is no data and stops nothing.
+        request_end(
+            "tool_use",
+            "null",
+            r#"{"input_tokens":"many","output_tokens":-1}"#,
+        ),
+        request_end(
+            "tool_use",
+            "null",
+            r#"{"input_tokens":20,"output_tokens":7}"#,
+        ),
+        request_end(
+            "end_turn",
+            "null",
+            r#"{"input_tokens":1,"output_tokens":1}"#,
+        ),
+        result_line("ok", r#","usage":{"input_tokens":31,"output_tokens":13}"#),
+    ]
+    .concat();
+    let events = whole_as(ClaudeDecoder::wired, &stream);
+    let told: Vec<_> = (events.iter())
+        .filter_map(|e| match e {
+            StreamEvent::UsageSoFar(u) => Some((u.input, u.output)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [(Some(10), Some(5)), (Some(30), Some(12))],
+        "{events:?}"
+    );
+    let end = usages(&events);
+    assert_eq!((end.len(), end[0].input), (1, Some(31)));
+}
+
 #[test]
 fn usage_comes_before_the_final_event() {
     let events = whole(PLAIN);

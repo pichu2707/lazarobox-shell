@@ -5,33 +5,33 @@ expression: "lines.join(\"\\n\")"
  5 launch-task-4-d  6 launch-task-5-e  7 launch-task-6-f  8 launch-task-7-x  9 launch-task-8-x  10 launch-task-9-x  11 launch-task-10-x  12 launch-task-11-x  13 launch-task-12-x  14 launch-task-
 Supervise · 14 tasks · 14 agents · 14 live · 1 waiting
 ↑ 6 more                                                                ↑ 3 more
-#7 doing ⎇ a task                                                       ┌ #4 a task  · idle · no loadout ──────┐┌ #5 a task  · idle · no loadout ───────┐┌ #6 a task  · idle · no loadout ───────┐
+#7 doing ⎇ a task                                                       ┌ #4 a task  · idle ───────────────────┐┌ #5 a task  · idle ────────────────────┐┌ #6 a task  · idle ────────────────────┐
   t8 p14 chat idle · 1m ago                                             │                                      ││                                       ││                                       │
 #8 doing ⎇ a task                                                       │                                      ││                                       ││                                       │
   t9 p16 chat idle · 1m ago                                             │                                      ││                                       ││                                       │
 #9 doing ⎇ a task                                                       │                                      ││                                       ││                                       │
   t10 p18 chat idle · 1m ago                                            │                                      ││                                       ││                                       │
-#10 doing ⎇ a task                                                      │                                      ││                                       ││                                       │
+#10 doing ⎇ a task                                                      │no data                               ││no data                                ││no data                                │
   t11 p20 chat idle · 1m ago                                            │idle · 2m ago                         ││idle · 2m ago                          ││idle · 1m ago                          │
 #11 ! doing ⎇ a task                                                    └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
-  t12 p22 chat waiting 7s                                               ┌ #7 a task  · idle · no loadout ──────┐┌ #8 a task  · idle · no loadout ───────┐┌ #9 a task  · idle · no loadout ───────┐
+  t12 p22 chat waiting 7s                                               ┌ #7 a task  · idle ───────────────────┐┌ #8 a task  · idle ────────────────────┐┌ #9 a task  · idle ────────────────────┐
 #12 doing ⎇ a task                                                      │                                      ││                                       ││                                       │
 ▸ t13 p24 chat idle · 36s ago                                           │                                      ││                                       ││                                       │
 #13 doing ⎇ a task                                                      │                                      ││                                       ││                                       │
 ↓ 1 more                                                                │                                      ││                                       ││                                       │
 ━━ #12 a task · repo · idle · 36s ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │                                      ││                                       ││                                       │
                                                                         │                                      ││                                       ││                                       │
-                                                                        │                                      ││                                       ││                                       │
+                                                                        │no data                               ││no data                                ││no data                                │
                                                                         │idle · 1m ago                         ││idle · 1m ago                          ││idle · 1m ago                          │
                                                                         └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
-                                                                        ┌ #10 a task  · idle · no loadout ─────┐┏ #11 a task  ! waiting · no loadout ━━━┓┌▸ #12 a task  · idle · no loadout ─────┐
+                                                                        ┌ #10 a task  · idle ──────────────────┐┏ #11 a task  ! waiting ━━━━━━━━━━━━━━━━┓┌▸ #12 a task  · idle ──────────────────┐
                                                                         │                                      │┃Allow writes, commands and git in      ┃│                                       │
                                                                         │                                      │┃/repo? (y/n) · /repo                   ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
-                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │no data                               │┃no data                                ┃│no data                                │
                                                                         │idle · 1m ago                         │┃waiting 7s · answer in the chat        ┃│idle · 36s ago                         │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
                                                                         ↓ 2 more

@@ -2,8 +2,8 @@
 source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
-Supervise · 4 tasks · 4 agents · 3 live · 1 waiting
-#1 todo Fix login redirect loop on the …┌ Fix login redirect loop  ⠋ running ──── claude ┐┏ Add retry to the sync job  ! waiting ━━ claude ┓
+Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 4 · these agents: no data
+#1 todo Fix login redirect loop on the …┌ Fix login redirect loop  ⠋ running ────────────┐┏ Add retry to the sync job  ! waiting ━━━━━━━━━━┓
   no live agent                         │› fix the redirect loop in auth                 │┃› add a retry with backoff                      ┃
 #2 doing ⎇ Move the cache behind a trait│I will read auth.rs first.                      │┃⎿ run_shell cargo test                          ┃
   no live agent                         │⎿ read_file src/auth.rs                         │┃                                                ┃
@@ -14,10 +14,10 @@ Supervise · 4 tasks · 4 agents · 3 live · 1 waiting
                                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
-                                        │                                                │┃                                                ┃
+                                        │✻ Claude · opus · no data                       │┃✻ Claude · opus · no data                       ┃
                                         │running 1m12s                                   │┃waiting 8s · answer in the chat                 ┃
                                         └────────────────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-                                        ┌ new chat  ✗ failed ───────────── claude · opus ┐┌ new chat  · idle ─────────────── claude · opus ┐
+                                        ┌ new chat  ✗ failed ────────────────────────────┐┌ new chat  · idle ──────────────────────────────┐
                                         │                                                ││• 3 files changed, tests green                  │
                                         │                                                ││                                                │
                                         │                                                ││                                                │
@@ -28,7 +28,7 @@ Supervise · 4 tasks · 4 agents · 3 live · 1 waiting
                                         │                                                ││                                                │
                                         │                                                ││                                                │
                                         │                                                ││                                                │
-                                        │                                                ││                                                │
-                                        │                                                ││idle · 3m ago                                   │
+                                        │                                                ││✻ Claude · opus · no data                       │
+                                        │✻ Claude · opus · no data                       ││idle · 3m ago                                   │
                                         └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
 4 tasks · 4 agents · 3 live · 1 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · Esc Esc close

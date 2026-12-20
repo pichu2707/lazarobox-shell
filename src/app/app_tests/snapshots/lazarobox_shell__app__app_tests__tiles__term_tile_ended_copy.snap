@@ -2,8 +2,8 @@
 source: src/app/app_tests/tiles.rs
 expression: text
 ---
-Supervise · 0 tasks · 1 agents · 0 live
-no tasks · n creates one  ┌ #900 terminal agent  ✓ done · n/a ───────── claude ┐
+Supervise · 0 tasks · 1 agents · 0 live · ✻ Claude 1 · these agents: no data
+no tasks · n creates one  ┌ #900 terminal agent  ✓ done ───────────────────────┐
                           │building                                            │
                           │all tests passed                                    │
                           │                                                    │
@@ -22,7 +22,7 @@ no tasks · n creates one  ┌ #900 terminal agent  ✓ done · n/a ────
                           │                                                    │
                           │                                                    │
                           │                                                    │
-                          │                                                    │
+                          │✻ Claude · terminal · no data                       │
                           │done · 0s                                           │
                           └────────────────────────────────────────────────────┘
 0 tasks · 1 agents · Enter open · a agent · o chat · n new · Esc Esc close

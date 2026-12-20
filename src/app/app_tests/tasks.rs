@@ -2463,7 +2463,8 @@ fn terminal_tiles_say_what_they_are() {
     };
     assert_eq!(tile.chip.label(), "running");
     assert_eq!(tile.term, Some("claude"));
-    assert!(tile.meta.contains("terminal agent"), "{}", tile.meta);
+    let mine = crate::core::tasks::usage::Usage::of("claude", "terminal");
+    assert_eq!((&tile.usage, &tile.loadout), (&mine, &None), "no data");
     a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
     a.update(AppEvent::Pty(pane, PtyEvent::Exited));
     let tiles = a.board_tiles();

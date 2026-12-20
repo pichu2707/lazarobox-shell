@@ -2,8 +2,8 @@
 source: src/ui/components/task_board.rs
 expression: "rows.join(\"\\n\")"
 ---
-Supervise · 4 tasks · 1 agents · 1 live
-#1 todo Fix login redirec…┌ Fix login redirect loop  ⠋ running ─ claude · opus ┐
+Supervise · 4 tasks · 1 agents · 1 live · ✻ Claude 1 · these agents: no data
+#1 todo Fix login redirec…┌ Fix login redirect loop  ⠋ running ────────────────┐
   no live agent           │› fix the redirect loop in auth                     │
 #2 doing ⎇ Move the cache…│I will read auth.rs first.                          │
   no live agent           │⎿ read_file src/auth.rs                             │
@@ -22,7 +22,7 @@ Supervise · 4 tasks · 1 agents · 1 live
                           │                                                    │
                           │                                                    │
                           │                                                    │
-                          │                                                    │
+                          │✻ Claude · opus · no data                           │
                           │running 1m12s                                       │
                           └────────────────────────────────────────────────────┘
 4 tasks · 1 agents · Enter open · a agent · o chat · n new · Esc Esc close

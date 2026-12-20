@@ -373,3 +373,20 @@ fn merge_keeps_the_longest_wall_time() {
     none.merge(&wall(None));
     assert_eq!(none.wall_ms, None);
 }
+
+#[test]
+fn the_figure_so_far_says_when_a_request_told_nothing() {
+    let partial = |fold: &UsageFold| match fold.so_far() {
+        Some(crate::core::ai::chat::engine::StreamEvent::UsageSoFar(usage)) => usage.partial,
+        other => panic!("{other:?}"),
+    };
+    let mut fold = UsageFold::default();
+    fold.add(Some(TurnUsage {
+        input: Some(1),
+        output: Some(1),
+        ..TurnUsage::default()
+    }));
+    assert!(!partial(&fold));
+    fold.add(None);
+    assert!(partial(&fold));
+}

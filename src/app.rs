@@ -10155,6 +10155,7 @@ mod app_tests {
     mod board_close;
     mod board_layout;
     mod board_scroll;
+    mod board_usage;
     /// The GitHub star prompt (goal #744).
     mod star;
     mod task_brief;

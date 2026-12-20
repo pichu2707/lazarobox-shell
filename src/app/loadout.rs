@@ -129,7 +129,7 @@ impl App {
     }
 
     /// The chip of chat `id`'s tile: what its next turn is offered.
-    pub(super) fn loadout_chip(&self, id: PaneId, mcp: &mut McpCache) -> String {
+    pub(super) fn loadout_chip(&self, id: PaneId, mcp: &mut McpCache) -> Option<String> {
         match self.chat_loadout(id) {
             Ok(held) => {
                 let origin = self.chat_origin(id);
@@ -137,16 +137,16 @@ impl App {
                     self.server_facts_at(origin.as_deref())
                 });
                 let servers = self.start_servers(id, facts, held.as_ref()).len();
-                let chip = chip(self.offered_families(id), held.as_ref(), servers);
+                let chip = chip(self.offered_families(id), held.as_ref(), servers)?;
                 let given = (self.panes.get(&id).and_then(PaneState::chat_state))
                     .and_then(ChatState::context)
                     .map_or(0, |r| if r.draft || r.overflow { 0 } else { r.given });
-                match given {
+                Some(match given {
                     0 => chip,
                     n => format!("{chip} ctx {n}"),
-                }
+                })
             }
-            Err(_) => "loadout missing".to_owned(),
+            Err(_) => Some("loadout missing".to_owned()),
         }
     }
 

@@ -562,6 +562,154 @@ mod usage_tests {
         );
     }
 
+    fn so_far(input: u64, output: u64) -> StreamEvent {
+        StreamEvent::UsageSoFar(Box::new(TurnUsage {
+            input: Some(input),
+            output: Some(output),
+            ..TurnUsage::default()
+        }))
+    }
+
+    #[test]
+    fn what_a_running_turn_used_so_far_counts_once() {
+        let mut state = chat();
+        assert_eq!(state.spent().tokens, None, "no data, never 0");
+        let (turn, _) = sent(&mut state, "hi");
+        assert_eq!(state.spent().tokens, None);
+        // Each report replaces the last: it is the sum up to then.
+        for (report, total) in [(so_far(100, 20), 120), (so_far(250, 50), 300)] {
+            state.apply(turn, report);
+            assert_eq!(state.spent().tokens, Some(total));
+            assert_eq!(state.turn_usage(), None, "nothing to store yet");
+        }
+        // The report of the whole turn takes their place.
+        state.apply(turn, usage(260, 60));
+        assert_eq!(state.spent().tokens, Some(320));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+        assert_eq!(state.spent().tokens, Some(320));
+        assert_eq!(state.turn_usage().and_then(|u| u.input), Some(260));
+        // The next turn adds to it.
+        let (turn, _) = sent(&mut state, "again");
+        assert_eq!(state.spent().tokens, Some(320));
+        state.apply(turn, so_far(5, 5));
+        assert_eq!(state.spent().tokens, Some(330));
+    }
+
+    #[test]
+    fn a_turn_cut_after_a_request_keeps_what_that_request_used() {
+        let ends: [fn(&mut ChatState, u64); 2] = [
+            |s, t| {
+                s.apply(t, StreamEvent::Error(ChatError::Failed("boom".into())));
+            },
+            |s, _| {
+                s.cancel();
+            },
+        ];
+        for end in ends {
+            let mut state = chat();
+            let (turn, _) = sent(&mut state, "hi");
+            state.apply(turn, so_far(100, 20));
+            end(&mut state, turn);
+            let got = state.turn_usage().expect("the record of the turn");
+            assert_eq!((got.input, got.partial), (Some(100), true));
+            assert_eq!(got.model.as_deref(), Some("llama3:8b"));
+            assert_eq!(state.spent().tokens, Some(120), "it does not fall");
+        }
+    }
+
+    #[test]
+    fn a_figure_with_only_one_side_is_a_floor() {
+        let (one, none) = (Some(9), None);
+        for (input, output) in [(one, none), (none, one)] {
+            let mut state = chat();
+            let (turn, _) = sent(&mut state, "hi");
+            let half = Box::new(TurnUsage {
+                input,
+                output,
+                ..TurnUsage::default()
+            });
+            state.apply(turn, StreamEvent::UsageSoFar(half.clone()));
+            let got = state.spent();
+            assert_eq!((got.tokens, got.partial), (Some(9), true), "running");
+            state.apply(turn, StreamEvent::Usage(half));
+            state.apply(turn, StreamEvent::Done(Finish::Stop));
+            let got = state.spent();
+            assert_eq!((got.tokens, got.partial), (Some(9), true), "ended");
+            // A whole turn after it does not make the sum whole.
+            let (turn, _) = sent(&mut state, "again");
+            state.apply(turn, usage(10, 10));
+            state.apply(turn, StreamEvent::Done(Finish::Stop));
+            let got = state.spent();
+            assert_eq!((got.tokens, got.partial), (Some(29), true));
+        }
+    }
+
+    #[test]
+    fn a_cut_turn_is_a_floor_and_a_whole_one_is_not() {
+        let mut state = chat();
+        let (turn, _) = sent(&mut state, "hi");
+        state.apply(turn, so_far(100, 20));
+        assert!(!state.spent().partial, "what ended so far is known");
+        state.apply(turn, usage(200, 20));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+        assert!(!state.spent().partial);
+        let (turn, _) = sent(&mut state, "again");
+        state.apply(turn, so_far(5, 5));
+        state.cancel();
+        let got = state.spent();
+        assert_eq!((got.tokens, got.partial), (Some(230), true));
+    }
+
+    #[test]
+    fn a_turn_that_ends_well_without_its_last_report_is_partial() {
+        let mut state = chat();
+        let (turn, _) = sent(&mut state, "hi");
+        state.apply(turn, so_far(100, 20));
+        state.apply(turn, StreamEvent::Done(Finish::Stop));
+        let got = state.turn_usage().expect("the record of the turn");
+        assert_eq!((got.input, got.partial), (Some(100), true));
+        assert!(state.spent().partial);
+    }
+
+    #[test]
+    fn what_came_after_a_report_is_not_lost_when_the_turn_is_cut() {
+        let mut state = chat();
+        let (turn, _) = sent(&mut state, "hi");
+        state.apply(turn, usage(100, 20));
+        state.apply(turn, so_far(5, 5));
+        assert_eq!(state.spent().tokens, Some(130));
+        state.cancel();
+        assert_eq!(state.spent().tokens, Some(130), "it does not fall");
+    }
+
+    #[test]
+    fn the_dollars_of_claude_are_a_floor_when_a_turn_gave_none() {
+        let priced = || TurnUsage {
+            input: Some(10),
+            output: Some(10),
+            cost_micros: Some(5_000),
+            ..TurnUsage::default()
+        };
+        let bare = || TurnUsage {
+            cost_micros: None,
+            ..priced()
+        };
+        let key = |n| WorkerKey {
+            run: RunId(1),
+            worker: WorkerId(n),
+        };
+        let mut state = chat();
+        state.record_worker_usage(key(1), "claude", priced());
+        state.record_worker_usage(key(2), "codex", bare());
+        assert!(!state.spent().unpriced, "codex never gives any");
+        state.record_worker_usage(key(1), "claude", bare());
+        let all = state.spent();
+        assert_eq!((all.cost_micros, all.unpriced), (Some(5_000), true));
+        assert!(!all.partial, "its tokens are whole");
+        assert!(state.worker_spent(key(1)).unpriced);
+        assert!(!state.worker_spent(key(2)).unpriced);
+    }
+
     #[test]
     fn usage_survives_the_end_of_the_turn_and_is_cleared_by_the_next_send() {
         let mut state = chat();
@@ -1536,23 +1684,18 @@ mod agent_snapshot {
     }
 
     #[test]
-    fn snapshot_idle_engine_and_model_come_from_one_place() {
+    fn snapshot_idle_engine_and_model_are_the_ones_of_the_last_request() {
         let mut c = chat();
-        c.request_engine = "ollama".into();
-        c.request_model = String::new();
-        c.fill = Some(ContextFill {
-            fill: budget::Fill {
-                used: 1,
-                capacity: 10,
-            },
-            engine: "gemini".into(),
-            model: Some("flash".into()),
-        });
-        let snap = c.agent_snapshot(PANE);
-        assert_eq!(
-            (snap[0].engine.as_str(), snap[0].model.as_deref()),
-            ("gemini", Some("flash"))
-        );
+        let pair = |c: &ChatState| {
+            let snap = c.agent_snapshot(PANE).remove(0);
+            (snap.engine, snap.model)
+        };
+        assert_eq!(pair(&c), (String::new(), None), "nothing was asked");
+        let (turn, _) = sent(&mut c, "hi");
+        let asked = ("ollama".to_owned(), Some("llama3:8b".to_owned()));
+        assert_eq!(pair(&c), asked);
+        c.apply(turn, StreamEvent::Done(Finish::Stop));
+        assert_eq!((pair(&c), c.fill.is_none()), (asked, true));
     }
 
     #[test]

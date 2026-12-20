@@ -473,6 +473,8 @@ pub struct ChatState {
     idle_from: Option<Instant>,
     /// The model of the request in flight, as sent.
     request_model: String,
+    /// The engine and the model of the last request, also once it ended.
+    asked: Option<(String, Option<String>)>,
     /// Moves with every change of the transcript.
     generation: u64,
     scroll: Scroll,
@@ -543,6 +545,9 @@ pub struct ChatState {
     /// What the last turn used, summed over its `Usage` events. Cleared by
     /// the next send, so it outlives the turn for whoever stores it.
     turn_usage: Option<usage::TurnUsage>,
+    /// What the engine said of the turn in flight before its end: shown, and
+    /// the record of a turn that is cut before it reports the whole.
+    usage_so_far: Option<usage::TurnUsage>,
     /// The usage settings, handed in by the app before each event.
     usage_config: crate::core::ai::config::UsageConfig,
     /// The `/cost` overlay, while it is shown over the conversation.
@@ -551,6 +556,8 @@ pub struct ChatState {
     memory_panel: Option<memory_view::MemoryView>,
     /// What this pane used, kept in memory for the `this session` line of `/cost`.
     session_usage: usage_view::Session,
+    /// What each worker of the live run used, for its own tile.
+    worker_spent: std::collections::HashMap<WorkerKey, usage_view::Spent>,
     /// Usage of ended runs the store has not been told about yet.
     usage_outbox: Vec<usage::Pending>,
     /// The compaction or summary run in flight, for its own usage.
@@ -723,6 +730,7 @@ impl ChatState {
             wait_since: None,
             idle_from: None,
             request_model: String::new(),
+            asked: None,
             generation: 0,
             scroll: Scroll::Follow,
             cache: LineCache::default(),
@@ -754,10 +762,12 @@ impl ChatState {
             masked: (0, None),
             request_engine: String::new(),
             turn_usage: None,
+            usage_so_far: None,
             usage_config: crate::core::ai::config::UsageConfig::default(),
             cost: None,
             memory_panel: None,
             session_usage: usage_view::Session::default(),
+            worker_spent: std::collections::HashMap::new(),
             usage_outbox: Vec::new(),
             side_run: None,
             closing: false,
@@ -1116,6 +1126,7 @@ impl ChatState {
             self.orch_continue = None;
         }
         self.ended_workers.retain(|key| key.run != run);
+        self.worker_spent.retain(|key, _| key.run != run);
         if self.orch_run == Some(run) {
             self.forget_collapsed();
             self.selected = None;
@@ -1202,17 +1213,10 @@ impl ChatState {
         } else {
             AgentState::Idle
         };
-        // One source for the pair, never a mix: the request in flight when it
-        // names engine and model; else the last request's fill (it can be one
-        // turn stale once idle, the request is cleared when a turn ends);
-        // else the engine alone, with no model.
-        let (engine, model) = match (self.request_engine.as_str(), &self.fill) {
-            (engine, _) if !engine.is_empty() && !self.request_model.is_empty() => {
-                (engine, Some(self.request_model.as_str()))
-            }
-            (_, Some(fill)) => (fill.engine.as_str(), fill.model.as_deref()),
-            (engine, None) => (engine, None),
-        };
+        // One source for the pair, never a mix: the request in flight, else the
+        // last one (the engine chosen since then has not been asked).
+        let (engine, model) =
+            (self.asked.as_ref()).map_or(("", None), |(engine, model)| (engine, model.as_deref()));
         let ask_ref = |a: &approval::Approval| AskRef {
             id: a.id(),
             full_view: a.full_view(),
@@ -2047,6 +2051,21 @@ impl ChatState {
         &self.session_usage
     }
 
+    /// What this pane used since it opened, with what the engine reported of
+    /// the turn in flight: each figure once.
+    pub fn spent(&self) -> usage_view::Spent {
+        // Only a turn in flight has an engine: an ended one is in the session.
+        let turn = (self.turn_usage.iter()).chain(&self.usage_so_far);
+        let turn = turn.filter(|_| !self.request_engine.is_empty());
+        (turn.map(|usage| usage_view::Spent::of(&self.request_engine, usage)))
+            .fold(self.session_usage.spent(), usage_view::Spent::plus)
+    }
+
+    /// What a worker of the run used: it is in [`Self::spent`] too.
+    pub fn worker_spent(&self, key: WorkerKey) -> usage_view::Spent {
+        self.worker_spent.get(&key).copied().unwrap_or_default()
+    }
+
     /// Moves with every change of the transcript; the line cache keys on it.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -2320,7 +2339,7 @@ impl ChatState {
         self.turn += 1;
         // The key acts on the reply it was offered for, not on a later one.
         self.delegate = None;
-        self.turn_usage = None;
+        (self.turn_usage, self.usage_so_far) = (None, None);
         self.clean_end = false;
         self.auto_typed = 0;
         self.typed_not_run = None;
@@ -2335,6 +2354,7 @@ impl ChatState {
         self.clock_reset();
         self.request_model = model.clone().unwrap_or_default();
         self.request_engine = engine.clone();
+        self.asked = Some((engine.clone(), model.clone()));
         self.turn_failure = None;
         self.generation += 1;
         self.scroll = Scroll::Follow;
@@ -2404,6 +2424,7 @@ impl ChatState {
             event,
             StreamEvent::ThinkingDelta(_)
                 | StreamEvent::Usage(_)
+                | StreamEvent::UsageSoFar(_)
                 | StreamEvent::Reading
                 | StreamEvent::ExternalTools(_)
                 | StreamEvent::Masked { .. }
@@ -2418,6 +2439,7 @@ impl ChatState {
                 | StreamEvent::Notice(_)
                 | StreamEvent::Error(_)
                 | StreamEvent::Usage(_)
+                | StreamEvent::UsageSoFar(_)
                 | StreamEvent::ExternalTools(_)
                 | StreamEvent::Masked { .. }
         ) {
@@ -2450,11 +2472,13 @@ impl ChatState {
                 }
                 Follow::Nothing
             }
+            StreamEvent::UsageSoFar(usage) => {
+                self.usage_so_far = Some(self.named(*usage));
+                Follow::Nothing
+            }
             StreamEvent::Usage(usage) => {
-                let mut usage = *usage;
-                if usage.model.is_none() && !usage.multi_model && !self.request_model.is_empty() {
-                    usage.model = usage::model_id(&self.request_model);
-                }
+                let usage = self.named(*usage);
+                self.usage_so_far = None;
                 match self.turn_usage.as_mut() {
                     Some(sum) => sum.merge(&usage),
                     None => self.turn_usage = Some(usage),
@@ -2670,6 +2694,14 @@ impl ChatState {
         })
     }
 
+    /// `usage` with the model of the request when the engine named none.
+    fn named(&self, mut usage: usage::TurnUsage) -> usage::TurnUsage {
+        if usage.model.is_none() && !usage.multi_model && !self.request_model.is_empty() {
+            usage.model = usage::model_id(&self.request_model);
+        }
+        usage
+    }
+
     /// Ends the turn: the partial answer, if any, gets `status`, and an
     /// optional system line is added.
     fn finish(&mut self, status: MsgStatus, line: Option<String>, now: Instant) {
@@ -2679,6 +2711,14 @@ impl ChatState {
             let mut lines = std::mem::take(&mut self.told_sent);
             lines.append(&mut self.told);
             self.told = lines;
+        }
+        // The engine never told the whole of what this is a part of.
+        if let Some(mut so_far) = self.usage_so_far.take() {
+            so_far.partial = true;
+            match self.turn_usage.as_mut() {
+                Some(sum) => sum.merge(&so_far),
+                None => self.turn_usage = Some(so_far),
+            }
         }
         // A turn that did not end well used more than the engine reported.
         if status != MsgStatus::Complete
@@ -2755,6 +2795,8 @@ impl ChatState {
     pub fn record_worker_usage(&mut self, key: WorkerKey, engine: &str, usage: usage::TurnUsage) {
         self.session_usage
             .add(engine, usage_view::Run::Side, &usage);
+        let spent = self.worker_spent.entry(key).or_default();
+        *spent = spent.plus(usage_view::Spent::of(engine, &usage));
         self.usage_outbox.push(usage::Pending {
             role: "worker",
             worker: Some(format!("{}.{}", key.run.0, key.worker.0)),

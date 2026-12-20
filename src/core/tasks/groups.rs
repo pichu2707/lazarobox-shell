@@ -127,7 +127,7 @@ mod tests {
             chip: Chip::Running,
             name: Default::default(),
             place: String::new(),
-            meta: String::new(),
+            usage: Default::default(),
             status: String::new(),
             task: task.map(TaskId),
             term: None,

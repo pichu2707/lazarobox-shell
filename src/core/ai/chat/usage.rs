@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::usage_fmt::grouped;
+use super::{engine::StreamEvent, usage_fmt::grouped};
 use crate::core::ai::sanitize::clean;
 
 /// Longest model id kept, in characters.
@@ -225,6 +225,13 @@ impl UsageFold {
             Some(sum) => sum.merge(&usage),
             None => self.sum = Some(usage),
         }
+    }
+
+    /// The event that says what the requests up to now used, if any did.
+    pub fn so_far(&self) -> Option<StreamEvent> {
+        let mut sum = self.sum.clone()?;
+        sum.partial |= self.reported < self.requests;
+        Some(StreamEvent::UsageSoFar(Box::new(sum)))
     }
 
     /// The turn's usage: `None` when no request reported any. It is partial

@@ -248,7 +248,7 @@ impl Pipe {
             StreamEvent::Delta(text) => self.bytes(text.as_bytes()),
             StreamEvent::ThinkingDelta(text) => self.reasoning(&text),
             // The engine's own report: counts and ids, no text to filter.
-            StreamEvent::Usage(usage) => vec![StreamEvent::Usage(usage)],
+            StreamEvent::Usage(_) | StreamEvent::UsageSoFar(_) => vec![event],
             // A count the runtime made, no text to filter.
             StreamEvent::ExternalTools(tokens) => vec![StreamEvent::ExternalTools(tokens)],
             // Counts of the guard, no text to filter.

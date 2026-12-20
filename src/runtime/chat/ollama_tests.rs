@@ -1760,6 +1760,35 @@ async fn two_rounds_give_one_summed_usage_before_the_final_event() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn each_round_before_the_last_says_what_the_turn_used_so_far() {
+    let fake = fake(vec![
+        calls_with(json!({"prompt_eval_count": 100, "eval_count": 20})),
+        calls_with(json!({"prompt_eval_count": 110, "eval_count": 5})),
+        text_with(
+            "Found it",
+            json!({"prompt_eval_count": 150, "eval_count": 30}),
+        ),
+    ])
+    .await;
+    let mut lab = lab(fake.port);
+    lab.chats.send(pane(1), 1, ask(&lab, true));
+    let events = finish(&mut lab.rx).await;
+    let told: Vec<_> = (events.iter().enumerate())
+        .filter_map(|(n, e)| match e {
+            StreamEvent::UsageSoFar(u) => Some((n, u.total().unwrap())),
+            _ => None,
+        })
+        .collect();
+    let totals: Vec<u64> = told.iter().map(|(_, total)| *total).collect();
+    assert_eq!(totals, [120, 235], "{events:?}");
+    // The first is out before the tool of that round gives its result.
+    let result = |e: &StreamEvent| matches!(e, StreamEvent::ToolResult { .. });
+    assert!(told[0].0 < events.iter().position(result).unwrap());
+    assert_eq!(usages(&events).len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_round_without_usage_makes_the_turn_partial() {
     let fake = fake(vec![
         calls_with(json!({"prompt_eval_count": 100, "eval_count": 20})),

@@ -468,3 +468,25 @@ fn a_digest_on_an_adoptable_llamacpp_never_adopts_nor_runs() {
     );
     assert!(a.ai.managed().is_none());
 }
+
+// The run is a row of its own, and the board shows what the chat used.
+#[test]
+fn the_end_of_a_digest_draws_the_open_board_again() {
+    let mut a = with_root(app("claude", true));
+    let (turn, _) = until_digest(&mut a);
+    let chat = AgentKey::Chat(chat_id());
+    a.open_board();
+    let before = a.agent_spent(chat).tokens;
+    a.take_dirty();
+    let usage = StreamEvent::usage(TurnUsage {
+        input: Some(700),
+        output: Some(7),
+        ..TurnUsage::default()
+    });
+    a.update(AppEvent::Chat(chat_id(), turn, usage));
+    assert!(!a.take_dirty(), "nothing changed on the screen");
+    let end = StreamEvent::Done(Finish::Stop);
+    a.update(AppEvent::Chat(chat_id(), turn, end));
+    assert_eq!((before, a.agent_spent(chat).tokens), (None, Some(707)));
+    assert!(a.take_dirty());
+}

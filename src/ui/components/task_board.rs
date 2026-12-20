@@ -21,6 +21,7 @@ use crate::{
             agents::AgentKey,
             chat::{
                 transcript::{LineKind, TOOL_PREFIX},
+                usage_view::PRICED,
                 wrap::text_width,
             },
             loadout::view::{self, fit},
@@ -32,6 +33,7 @@ use crate::{
             store::Store,
             tail::TailLine,
             tiles::{self, Chip, Tile, Totals, ask_rows, status_row},
+            usage::Fleet,
         },
     },
     ui::{
@@ -146,6 +148,9 @@ fn blink(cell: Rect, buf: &mut Buffer) {
     }
 }
 
+/// The rows inside a tile from which its usage has one of its own.
+const USAGE_H: u16 = 6;
+
 /// The rows the question of a waiting tile takes at most.
 const ASK_MAX: u16 = 4;
 
@@ -170,9 +175,9 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    /// The name, the state, the loadout and, at the right, the engine on the
-    /// top border. What has no room goes in this order: the engine, the loadout
-    /// down to `…`, the title and the project. The number and the state stay.
+    /// The name, the state and the loadout, if there is one, on the top
+    /// border. What has no room goes in this order: the loadout down to `…`,
+    /// the title and the project. The number and the state stay.
     fn tile_head(&self, area: Rect, tile: &Tile, picked: bool, buf: &mut Buffer, base: Style) {
         let room = usize::from(area.width.saturating_sub(2));
         let open = self.app.drawn_beside(tile);
@@ -218,22 +223,32 @@ impl<'a> TaskBoard<'a> {
             chip = chip.add_modifier(Modifier::BOLD);
         }
         let mut used = 0;
-        let muted = base.fg(self.theme.text_muted);
         let mut put = |text: &str, style| {
             let x = area.x + 1 + u16::try_from(used).unwrap_or(0);
             buf.set_stringn(x, area.y, text, room - used, style);
             used = (used + text_width(text)).min(room);
-            used
         };
         put(&format!("{lead}{name}"), style);
-        let used = put(&format!("{state} "), chip);
-        // The engine and its model, or the engine alone.
-        let engine = tile.meta.split(" \u{b7} ").next().unwrap_or_default();
-        let metas = [tile.meta.as_str(), engine].map(|meta| format!(" {meta} "));
-        let meta = metas.iter().find(|m| used + text_width(m) < room);
-        if let Some(meta) = meta.filter(|_| !tile.meta.is_empty()) {
-            let x = area.x + 1 + u16::try_from(room - text_width(meta)).unwrap_or(0);
-            buf.set_stringn(x, area.y, meta, room, muted);
+        put(&format!("{state} "), chip);
+    }
+
+    /// Whose the agent is and what it used, in one row from column `from`:
+    /// after a text there, only when some of it fits.
+    fn usage(&self, row: Rect, from: usize, tile: &Tile, buf: &mut Buffer, base: Style) {
+        let width = usize::from(row.width);
+        let lead = ["", " \u{b7} "][usize::from(from > 0)];
+        let (who, rest) = tile
+            .usage
+            .row(width.saturating_sub(from + text_width(lead)));
+        if who.is_empty() && rest.is_empty() {
+            return;
+        }
+        let muted = base.fg(self.theme.text_muted);
+        let color = (tile.usage.provider).map_or(muted, |p| base.fg(self.theme.provider_color(p)));
+        let mut x = row.x + u16::try_from(from).unwrap_or(0);
+        for (text, style) in [(lead, muted), (who.as_str(), color), (rest.as_str(), muted)] {
+            let left = usize::from(row.right().saturating_sub(x));
+            x = buf.set_stringn(x, row.y, text, left, style).0;
         }
     }
 
@@ -261,13 +276,17 @@ impl<'a> TaskBoard<'a> {
             return;
         }
         let width = usize::from(inner.width);
-        let body = inner.height - 1;
+        // Whose it is has the row over the status; in a low tile, its end.
+        let own = u16::from(inner.height >= USAGE_H);
+        let body = inner.height - 1 - own;
+        let last = Rect::new(inner.x, inner.y + body + own, inner.width, 1);
         let ended = matches!(tile.chip, Chip::Failed | Chip::Done | Chip::Cancelled);
         if ended && tail.is_empty() && body > 0 {
             let text = cut_graphemes(&tile.status, width);
             let pad = u16::try_from(width.saturating_sub(text_width(&text)) / 2).unwrap_or(0);
             let (x, y) = (inner.x + pad, inner.y + body / 2);
             buf.set_stringn(x, y, &text, width, base.fg(self.chip_color(tile.chip)));
+            self.usage(last, 0, tile, buf, base);
             return;
         }
         // A live terminal agent shows the cells of its own screen, the rows
@@ -307,7 +326,7 @@ impl<'a> TaskBoard<'a> {
             }
             buf.set_stringn(inner.x, y, &text, width, style);
         }
-        let text = status_row(tile, whole);
+        let text = cut_graphemes(&status_row(tile, whole), width);
         if picked {
             self.app.note_ask(tile, whole);
         }
@@ -315,13 +334,10 @@ impl<'a> TaskBoard<'a> {
             Chip::Waiting => warn,
             _ => base.fg(self.theme.text_muted),
         };
-        buf.set_stringn(
-            inner.x,
-            inner.y + body,
-            cut_graphemes(&text, width),
-            width,
-            style,
-        );
+        buf.set_stringn(last.x, last.y, &text, width, style);
+        let over = Rect::new(last.x, last.y - own, last.width, 1);
+        let from = [text_width(&text), 0][usize::from(own)];
+        self.usage(over, from, tile, buf, base);
     }
 
     /// The tiles in view, each in its cell.
@@ -343,9 +359,11 @@ impl<'a> TaskBoard<'a> {
     }
 
     /// `Supervise · N tasks · A agents · L live · W waiting · F finished · S not
-    /// started`. When it is narrow the first counts go from the right, then the
+    /// started`, then whose the agents are and what they used. When it is
+    /// narrow those go first, then the first counts from the right, then the
     /// last ones; the waiting count stays.
-    fn header(&self, area: Rect, buf: &mut Buffer, base: Style, totals: Totals) {
+    fn header(&self, area: Rect, buf: &mut Buffer, base: Style, tiles: &[Tile]) {
+        let totals = Totals::of(tiles);
         // No row of its own: the row there is the footer's.
         let width = usize::from(area.width * area.height.min(1));
         let tasks = self.board.tasks().len();
@@ -392,6 +410,12 @@ impl<'a> TaskBoard<'a> {
         }
         for (text, chip) in needs {
             put(used, &text, bold(self.chip_color(chip)));
+            used += text_width(&text);
+        }
+        let billing = self.app.ai().usage().billing(PRICED);
+        for (text, provider) in Fleet::of(tiles).row(billing, width.saturating_sub(used)) {
+            let color = provider.map_or(muted, |p| base.fg(self.theme.provider_color(p)));
+            put(used, &text, color);
             used += text_width(&text);
         }
     }
@@ -790,7 +814,7 @@ impl<'a> TaskBoard<'a> {
         let totals = Totals::of(tiles);
         let asks = |t: &&Tile| t.chip == Chip::Waiting && self.app.drawn_beside(t);
         let others = totals.waiting - tiles.iter().filter(asks).count();
-        self.header(header, buf, base, totals);
+        self.header(header, buf, base, tiles);
         self.footer(footer, buf, base, (totals, others));
     }
 }
@@ -942,7 +966,7 @@ mod tests {
         core::{
             ai::memory::local::port::{LocalReply, TasksReply},
             layout::PaneId,
-            tasks::{Task, TaskId, store::Store},
+            tasks::{Task, TaskId, store::Store, usage::Usage},
         },
         ui::render,
     };
@@ -1188,7 +1212,7 @@ mod tests {
                 ..Default::default()
             },
             place: format!("t1 p{n}"),
-            meta: "claude · opus".into(),
+            usage: Usage::of("claude", "opus"),
             status: status.into(),
             task: None,
             term: None,
@@ -1572,13 +1596,11 @@ mod tests {
     }
 
     #[test]
-    fn tile_header_has_title_and_engine_model_right() {
+    fn tile_header_has_title_and_state() {
         let rows = rows_of(&paint((140, 30), &four()));
-        let head = "┌ Fix login redirect loop  ⠋ running ";
+        let head = "┌ Fix login redirect loop  ⠋ running ─";
         assert!(rows[1].contains(head), "{:?}", rows[1]);
-        assert!(rows[1].contains("─ claude ┐"), "{:?}", rows[1]);
-        let one = rows_of(&paint((140, 30), &four()[..1]));
-        assert!(one[1].ends_with("─ claude · opus ┐"), "{:?}", one[1]);
+        assert!(!rows[1].contains("claude"), "{:?}", rows[1]);
         let narrow = rows_of(&paint((80, 24), &four()[..1]));
         assert!(narrow[1].contains("running"), "{:?}", narrow[1]);
         assert!(narrow[1].chars().count() <= 80);
@@ -1602,7 +1624,7 @@ mod tests {
     }
 
     // Review S3: a chip that does not fit is cut with an ellipsis, never
-    // dropped; the terminal chip is `n/a`.
+    // dropped.
     #[test]
     fn a_loadout_chip_that_does_not_fit_is_cut_not_dropped() {
         let long = "rw+pane +2 mcp ctx 3";
@@ -1634,13 +1656,6 @@ mod tests {
                     .all(|r| r.chars().count() <= usize::from(size.0))
             );
         }
-        let mut tile = mk(1, Chip::Running, "running 1m12s");
-        tile.loadout = Some("n/a".to_owned());
-        let rows = rows_of(&paint((80, 24), std::slice::from_ref(&tile)));
-        assert!(
-            rows.iter().any(|r| r.contains("running \u{b7} n/a")),
-            "{rows:?}"
-        );
     }
 
     #[test]
@@ -2012,30 +2027,126 @@ mod tests {
 
     /// The top border of `tile` at `width` columns.
     fn border(tile: &Tile, width: u16) -> String {
-        let area = Rect::new(0, 0, width, 6);
+        rows_of(&alone(tile, (width, 6), &[]))[0].clone()
+    }
+
+    /// `tile` by itself.
+    fn alone(tile: &Tile, (width, height): (u16, u16), tail: &[TailLine]) -> Buffer {
+        let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
         let app = App::new(80, 24);
         let board = Board::loading(1, "/srv/app".into());
         let theme = LazaroboxTheme::default();
         let look = (Style::default(), &Shades::new(&theme, None, &[]));
-        TaskBoard::new(&app, &board, &theme).tile(area, tile, &[], &mut buf, look);
-        rows_of(&buf)[0].clone()
+        TaskBoard::new(&app, &board, &theme).tile(area, tile, tail, &mut buf, look);
+        buf
+    }
+
+    fn spent(mut tile: Tile, tokens: u64) -> Tile {
+        tile.usage = Usage::of("ollama", "qwen3:14b");
+        tile.usage.spent.tokens = Some(tokens);
+        tile
     }
 
     #[test]
-    fn the_border_gives_up_the_engine_then_the_loadout_then_the_title() {
+    fn a_tile_says_whose_it_is_and_what_it_used_over_its_status() {
+        let tile = spent(mk(1, Chip::Running, "running 1m12s"), 12_400);
+        let tail = lines(&[(LineKind::Assistant, "word"); 5]);
+        let buf = alone(&tile, (40, 8), &tail);
+        let rows = rows_of(&buf);
+        assert!(rows[4].starts_with("│word "), "{rows:#?}");
+        assert!(rows[5].starts_with("│⬡ Local · qwen3:14b · 12.4k tok "));
+        assert!(rows[6].starts_with("│running 1m12s "), "{rows:#?}");
+        // The name in the colour of the provider, the rest dim.
+        let theme = LazaroboxTheme::default();
+        assert_eq!(at(&buf, 5, "L").fg, theme.ai_purple);
+        assert_eq!(at(&buf, 5, "q").fg, theme.text_muted);
+    }
+
+    #[test]
+    fn in_a_low_tile_it_goes_after_the_status_which_is_never_cut_for_it() {
+        let tile = spent(mk(1, Chip::Running, "running 1m12s"), 12_400);
+        let last = |tile: &Tile, width| rows_of(&alone(tile, (width, 6), &[]))[4].clone();
+        for (width, want) in [
+            (60, "│running 1m12s · ⬡ Local · qwen3:14b · 12.4k tok"),
+            (38, "│running 1m12s · ⬡ Local · 12.4k tok "),
+            (30, "│running 1m12s · ⬡ 12.4k tok "),
+            (28, "│running 1m12s · ⬡ "),
+        ] {
+            let row = last(&tile, width);
+            assert!(row.starts_with(want), "{width}: {row}");
+            assert_eq!(text_width(&row), usize::from(width), "{row}");
+        }
+        let mut asks = spent(mk(1, Chip::Waiting, "waiting 8s"), 9);
+        asks.ask = None;
+        let row = last(&asks, 34);
+        assert!(row.contains("waiting 8s · answer in the chat"), "{row}");
+        for width in 0..40 {
+            for height in 1..12 {
+                alone(&tile, (width, height), &[]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_ended_tile_with_nothing_to_tail_says_it_on_its_last_row() {
+        let tile = spent(mk(3, Chip::Failed, "failed · 23m"), 900);
+        for height in [6, 9] {
+            let rows = rows_of(&alone(&tile, (44, height), &[]));
+            let last = &rows[usize::from(height) - 2];
+            assert!(
+                last.starts_with("│⬡ Local · qwen3:14b · 900 tok "),
+                "{last}"
+            );
+            let status = rows.iter().filter(|r| r.contains("failed · 23m"));
+            assert_eq!(status.count(), 1, "{rows:#?}");
+        }
+    }
+
+    #[test]
+    fn each_mark_of_a_provider_takes_one_cell_and_pushes_nothing() {
+        use crate::core::ai::chat::provider::Provider;
+        for provider in Provider::ALL {
+            let mut tile = mk(1, Chip::Running, "running 5s");
+            tile.usage.provider = Some(provider);
+            let buf = alone(&tile, (40, 8), &[]);
+            assert_eq!(buf[(1, 5)].symbol(), provider.glyph().to_string());
+            assert_eq!(buf[(2, 5)].symbol(), " ", "{provider:?}");
+            assert_ne!(buf[(3, 5)].symbol(), " ", "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn the_header_says_whose_the_agents_are_after_who_needs_the_user() {
+        let mut tiles = four();
+        tiles[0] = spent(tiles[0].clone(), 12_400);
+        let head = |width| rows_of(&paint((width, 24), &tiles))[0].clone();
+        assert_eq!(
+            head(140).trim_end(),
+            "Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 3 · ⬡ Local 1 \
+             · these agents: 12.4k tok · 3 no data"
+        );
+        let mid = head(80);
+        assert!(
+            mid.trim_end()
+                .ends_with(" · 1 waiting · ✻ Claude 3 · ⬡ Local 1")
+        );
+        assert_eq!(
+            head(66).trim_end(),
+            "Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ 3 · ⬡ 1"
+        );
+    }
+
+    #[test]
+    fn the_border_gives_up_the_loadout_then_the_title() {
         let mut tile = agent(1, 12, Chip::Waiting, "waiting 8s");
-        tile.loadout = Some("no loadout".to_owned());
+        tile.loadout = Some("ro +1 mcp".to_owned());
         let at = |width| border(&tile, width);
         assert_eq!(
-            at(71),
-            "┏ #12 Fix login redirect loop  ! waiting · no loadout ━ claude · opus ┓"
-        );
-        assert_eq!(
             at(56),
-            "┏ #12 Fix login redirect loop  ! waiting · no loadout ━┓"
+            "┏ #12 Fix login redirect loop  ! waiting · ro +1 mcp ━━┓"
         );
-        assert_eq!(at(48), "┏ #12 Fix login redirect loop  ! waiting · no… ┓");
+        assert_eq!(at(48), "┏ #12 Fix login redirect loop  ! waiting · ro… ┓");
         assert_eq!(at(40), "┏ #12 Fix login redire…  ! waiting · … ┓");
         for width in 28..80 {
             let row = at(width);

@@ -3,24 +3,24 @@ source: src/app/app_tests/board_layout.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-tas
-Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
+Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1
 #1 doing ⎇ Create the pro…
-  t2 p2 chat running 2s   ┌ #1 Create the project  ⠋ running · no loadout ─────┐
+  t2 p2 chat running 2s   ┌ #1 Create the project  ⠋ running ──────────────────┐
 #2 ! doing ⎇ Blog models  │• report of 1                                       │
   t3 p4 chat waiting 2s   │› start                                             │
 #3 doing ⎇ Page templates…│                                                    │
   t4 p6 chat idle · 38s a…│                                                    │
 #4 doing ⎇ Contact form   │                                                    │
-  t5 p8 chat idle · 29s a…│                                                    │
+  t5 p8 chat idle · 29s a…│⬡ Local · llama3:8b · no data                       │
 #5 ! doing ⎇ Send the for…│running 2s                                          │
   t6 p10 chat waiting 2s  └────────────────────────────────────────────────────┘
-#6 doing ⎇ Legal texts    ┏ #2 Blog models  ! waiting · no loadout ━━━━━━━━━━━━┓
+#6 doing ⎇ Legal texts    ┏ #2 Blog models  ! waiting ━━━━━━━━━━━━━━━━━━━━━━━━━┓
   t7 p12 chat idle · 8s a…┃Allow writes, commands and git in /repo? (y/n) ·    ┃
                           ┃/repo                                               ┃
                           ┃• report of 2                                       ┃
                           ┃                                                    ┃
                           ┃                                                    ┃
-                          ┃                                                    ┃
+                          ┃no data                                             ┃
                           ┃waiting 2s · answer in the chat                     ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
                           ↓ 4 more · 1 waiting

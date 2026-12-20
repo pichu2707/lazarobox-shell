@@ -515,10 +515,13 @@ fn summary_lists_caps_in_the_order_families_connectors_files() {
     assert_eq!(summary(&inline(json!({}))), "no limits");
 }
 
+fn chip(offered: FamilySet, loadout: Option<&Loadout>, servers: usize) -> String {
+    super::view::chip(offered, loadout, servers).expect("a loadout")
+}
+
 // P4: the tile chip comes from what the turn offers, not from the saved caps.
 #[test]
 fn chip_follows_the_offered_families() {
-    use super::view::chip;
     let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
     let rw = ro.with(Family::Write);
     let l = inline(json!({"families": ["read", "write"]}));
@@ -526,7 +529,7 @@ fn chip_follows_the_offered_families() {
     assert_eq!(chip(rw, Some(&l), 0), "rw");
     assert_eq!(chip(ro.with(Family::Exec), Some(&l), 0), "rw");
     assert_eq!(chip(ro.with(Family::GitWrite), Some(&l), 0), "rw");
-    assert_eq!(chip(rw, None, 0), "no loadout");
+    assert_eq!(super::view::chip(rw, None, 0), None);
     let combined = inline(json!({"connectors": ["a", "b"], "context": ["x", "y", "z"]}));
     assert_eq!(chip(rw, Some(&combined), 2), "rw +2 mcp");
     assert_eq!(chip(ro, Some(&combined), 2), "ro +2 mcp");
@@ -542,7 +545,6 @@ fn chip_follows_the_offered_families() {
 // Review S2: a chat that may drive the other panes is not plain `ro`.
 #[test]
 fn chip_says_when_the_pane_family_is_offered() {
-    use super::view::chip;
     let ro = FamilySet::EMPTY.with(Family::Read).with(Family::Search);
     let l = inline(json!({"families": ["read", "pane"]}));
     assert_eq!(chip(ro.with(Family::Pane), Some(&l), 0), "ro+pane");
@@ -558,7 +560,6 @@ fn chip_says_when_the_pane_family_is_offered() {
 // servers on: the chip says so. One that names connectors counts them.
 #[test]
 fn chip_says_mcp_when_a_user_server_is_active_and_none_is_named() {
-    use super::view::chip;
     let ro = FamilySet::EMPTY.with(Family::Read);
     let none_named = inline(json!({"families": ["read"]}));
     assert_eq!(chip(ro, Some(&none_named), 3), "ro +mcp");
@@ -568,7 +569,7 @@ fn chip_says_mcp_when_a_user_server_is_active_and_none_is_named() {
     // An empty list names none: no server starts.
     let empty = inline(json!({"connectors": []}));
     assert_eq!(chip(ro, Some(&empty), 0), "ro");
-    assert_eq!(chip(ro, None, 3), "no loadout");
+    assert_eq!(super::view::chip(ro, None, 3), None);
 }
 
 // Review S3: a chip that does not fit is cut with `…`, never dropped.
@@ -735,7 +736,6 @@ fn a_global_server_removed_by_a_project_entry_is_enabled_but_not_active() {
 // P3 task 3.2a: the chip counts the servers the next turn starts.
 #[test]
 fn the_chip_counts_the_effective_servers_not_the_names() {
-    use super::view::chip;
     let ro = FamilySet::EMPTY.with(Family::Read);
     let named = inline(json!({"connectors": ["a", "b", "ghost"]}));
     assert_eq!(chip(ro, Some(&named), 2), "ro +2 mcp");

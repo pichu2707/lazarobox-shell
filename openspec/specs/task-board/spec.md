@@ -661,7 +661,7 @@ From the board, the keys MUST create a task (prompting for a title), rename the 
 
 ### Requirement: Supervise screen look (S3c)
 
-The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting · E failed · F finished · S not started` (the failed ones not seen; each in the colour of its state, bold, and left out at zero; the not started, then the finished, the failed and last the waiting count are dropped when narrow). The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running) after the name of the agent (see The header of the panel), then its loadout, and `engine · model` on the right. What does not fit SHALL go in this order: the model, the engine, the loadout (cut with `…`), the title, the project; the number and the state SHALL stay whole at the smallest tile; the border SHALL show the group of the agent, not its state, which the chip already shows (a waiting tile stays heavy; see What blinks for the lit half of a cycle). Ended agents count while their tiles stay on the board. Two agents are in one group when they work on the same task or on tasks joined by pending dependencies, directly or through other tasks; a done task joins nothing, and tasks that are missing or in another repository join nothing. The tiles of a group SHALL share one colour, and the `#id` of its tasks in the column SHALL have it. A tile in no group (a lone agent, a chat with no task, an agent of another repository) SHALL keep the dim border. The group colours SHALL be a small fixed set, clearly apart (CIE Lab distance of 45 or more) from the warning, primary, error, success and muted colours and from each other, with a contrast of 4.5 or more on the background, and a configured theme SHALL drop those that fail this. A group SHALL keep its colour while the board is redrawn, its agents change state or its tiles change order: the colour comes from the lowest task id of the group, moved on to the next free one only when another group shown has it, so it may change when a group appears, goes or splits; with more groups than colours they repeat, and the task number stays the reference. The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The first rows of a waiting tile SHALL be what it asks, a command before the place it runs in (`git log · run in pane 6`) and alone when its shell is in a tab that is not shown, in bold in the warning colour, before the last thing the agent said: at most 4 rows and half of the tile, cut with `…`, never more of the ask than the agents panel shows. The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile whose ask cannot be answered from it, `waiting 1m05s · answer in the chat`. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting: p`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
+The board SHALL look like a supervisor, with the colours of the theme only. A header bar SHALL read `Supervise · N tasks · A agents · L live · W waiting · E failed · F finished · S not started` (the failed ones not seen; each in the colour of its state, bold, and left out at zero; the not started, then the finished, the failed and last the waiting count are dropped when narrow), and then whose the agents are and what they used (see Whose an agent is and what it used). The spinner SHALL keep turning while the board is open and an agent runs. A tile SHALL show on its top border a chip (glyph and state, in the colour of the state, bold when waiting, a spinner frame while running) after the name of the agent (see The header of the panel), then its loadout when it has one. What does not fit SHALL go in this order: the loadout (cut with `…`), the title, the project; the number and the state SHALL stay whole at the smallest tile; the border SHALL show the group of the agent, not its state, which the chip already shows (a waiting tile stays heavy; see What blinks for the lit half of a cycle). Ended agents count while their tiles stay on the board. Two agents are in one group when they work on the same task or on tasks joined by pending dependencies, directly or through other tasks; a done task joins nothing, and tasks that are missing or in another repository join nothing. The tiles of a group SHALL share one colour, and the `#id` of its tasks in the column SHALL have it. A tile in no group (a lone agent, a chat with no task, an agent of another repository) SHALL keep the dim border. The group colours SHALL be a small fixed set, clearly apart (CIE Lab distance of 45 or more) from the warning, primary, error, success and muted colours and from each other, with a contrast of 4.5 or more on the background, and a configured theme SHALL drop those that fail this. A group SHALL keep its colour while the board is redrawn, its agents change state or its tiles change order: the colour comes from the lowest task id of the group, moved on to the next free one only when another group shown has it, so it may change when a group appears, goes or splits; with more groups than colours they repeat, and the task number stays the reference. The tail SHALL use the chat's line styles (user `›` dim, tool rows `⎿`, system rows in the notice colour). The first rows of a waiting tile SHALL be what it asks, a command before the place it runs in (`git log · run in pane 6`) and alone when its shell is in a tab that is not shown, in bold in the warning colour, before the last thing the agent said: at most 4 rows and half of the tile, cut with `…`, never more of the ask than the agents panel shows. The last row of a tile SHALL be its status (`running 1m12s`, `idle · 3m ago`, `failed · 2m`) and, for a waiting tile whose ask cannot be answered from it, `waiting 1m05s · answer in the chat`. An ended tile with no tail SHALL show its status centred. The footer SHALL read `N tasks · A agents · L live · W waiting: p`, then the keys, then `supervise` at the right, and drop them from the right when narrow. Drawing SHALL read state only and never panic, down to a 1x1 area.
 
 #### Scenario: Who needs the user out of view [auto]
 
@@ -696,6 +696,49 @@ The board SHALL look like a supervisor, with the colours of the theme only. A he
 #### Scenario: Narrow footer [auto]
 
 - THEN `supervise` goes first, then the keys, then `waiting`, `live`, `agents`
+
+### Requirement: Whose an agent is and what it used
+
+A tile SHALL say whose its agent is, its model and the tokens it used: `⬡ Local · qwen3:14b · 12.4k tok`. With 6 rows or more inside its border this has a row of its own over the status; in a lower tile it goes after the status. It SHALL never cut the status, the number, the state or the question of a waiting tile. When it does not fit the model SHALL go first (cut with `…` down to 6 columns), then the name, then the tokens, then all of it. The glyph and the name SHALL have the colour of the provider; the glyph alone is only for a width where the name has no room.
+
+The names are `Claude`, `Google`, `OpenAI`, `Local` and `Other`. The engine and the model SHALL be those of the last request, also when it has ended. An Ollama model that runs on a remote host SHALL be `Other`, never `Local`. A chat that has asked nothing yet has no owner: it reads `no data` and counts for nobody. A chat that changed engine counts whole for the last one. An Ollama cloud model copied to a name that does not say it reads `Local`.
+
+The tokens are input plus output, as in `/cost`, of that chat since it was opened, with the turn in flight, its side runs and its workers. The tile of a worker shows its own. A figure nobody gave SHALL read `no data`, never 0, and nothing SHALL be estimated. A figure that lacks some of it (a turn that was cut or ended without its final report, a request that told nothing, only the input or only the output, which is then added alone) SHALL start with `~`, on the tile and in the total. The dollars SHALL start with `~` when claude told tokens without their dollars. A model given as the path of a file SHALL be named by the file, never by its path. A terminal agent reads `✻ Claude · terminal · no data`.
+
+After the counts of who needs the user, the header SHALL show the agents of each provider, the total and its gaps: ` · ✻ Claude 2 · ⬡ Local 3 · these agents: 48.2k tok · 1 no data`. The total covers the chats on the board since each was opened, and adds the workers once, with their chat. Dollars SHALL be in the header only, last, only when an engine gave them, in the words of `/cost` (` · Claude $0.1200 list-price equivalent`). When narrow the pieces go from the right, then the names, then the glyphs; the counts of who needs the user SHALL never give way to them.
+
+The board SHALL draw a figure when the engine tells it (see ai-usage) and SHALL NOT draw again when nothing changed. The figures SHALL NOT reach a model, a transcript or a log.
+
+#### Scenario: A figure in the middle of a turn [auto]
+
+- GIVEN the board open and a chat whose turn uses a tool
+- WHEN its engine ends the first request, with 900 in and 60 out
+- THEN its tile reads `960 tok` while the turn goes on, and the final figure of the turn replaces it
+
+#### Scenario: No figure [auto]
+
+- GIVEN a chat whose engine told nothing and a terminal agent
+- THEN both tiles read `no data` and the header counts them apart from the total
+
+#### Scenario: A cut turn [auto]
+
+- GIVEN a claude chat with a turn of 500 tokens and $0.0050, and another cancelled after a request of 100 tokens
+- THEN its tile reads `~600 tok` and the header `~$0.0050`
+
+#### Scenario: Workers once [auto]
+
+- GIVEN a chat with a worker that used 500 tokens
+- THEN the tile of the worker reads them, the tile of the chat includes them and the total counts them once
+
+#### Scenario: Cloud model of a local daemon [auto]
+
+- GIVEN a chat on `ollama` with a `-cloud` model
+- THEN its tile reads `⬦ Other`
+
+#### Scenario: Every size [auto, TestBackend + insta]
+
+- GIVEN agents of several engines at 194x35, 120x40 and 80x24
+- THEN nothing is wider than its tile and no size panics
 
 ### Requirement: Managing agents from tiles and the column (S3)
 On a selected agent (tile or column row) the board MUST offer: open it beside, jump to its pane, answer its pending approval, stop it, mark its task done and launch a new agent for its task. `Enter` in navigation mode MUST open the agent beside the board (see The agent beside the board). `g` MUST jump (activate the tab, focus the pane, close the board, as in agent-overview). A held `Enter` or `g` MUST act once. Stop MUST ask for a confirmation, MUST cancel a running chat stream or end a terminal agent's process (the process is killed and its pane stays, marked as stopped, see agent-launch), and MUST be refused with a notice on an agent already ended. Mark done MUST move the task to `done` (a manual move) and, if it has a worktree, offer the cleanup (see task-worktrees). Opening or jumping to a target that no longer exists MUST NOT panic: it shows a notice and leaves the board open.
@@ -847,7 +890,7 @@ The board MUST NOT write to GitHub: no issue, project or PR is created, edited o
 - THEN no `git push`, `gh pr create`, `gh issue` write or `gh api` with a write method is among them
 
 ### Requirement: Loadout chip on the tile (P4)
-A chat agent tile of a task with a loadout MUST show a short chip: `ro` (no write, exec or git-write family), `rw` (write family in), `+N mcp` (N connectors named), `ctx N` (N context files) and `no loadout` when none; chips combine and are cut with `…` before the state chip, title or status row. A terminal agent tile MUST show `loadout not applied` instead. The chip MUST be derived from the effective set of the current turn, not from the saved loadout, so a menu change shows. The chip MUST NOT hold task text, paths or secrets. An effective-set view (see agent-loadouts) MUST open from the board with the key `l` on the selected chat tile or agent row. `l` MUST NOT collide with another board key (task-deps owns `b`, `v`, `h`, `u`, `e`).
+A chat agent tile of a task with a loadout MUST show a short chip: `ro` (no write, exec or git-write family), `rw` (write family in), `+N mcp` (N connectors named), `ctx N` (N context files) and nothing when none; chips combine and are cut with `…` before the state chip, title or status row. A terminal agent tile MUST show none. The chip MUST be derived from the effective set of the current turn, not from the saved loadout, so a menu change shows. The chip MUST NOT hold task text, paths or secrets. An effective-set view (see agent-loadouts) MUST open from the board with the key `l` on the selected chat tile or agent row. `l` MUST NOT collide with another board key (task-deps owns `b`, `v`, `h`, `u`, `e`).
 
 #### Scenario: Read-only chip [P4, snap]
 - GIVEN a chat tile whose effective set holds no write family
@@ -862,7 +905,7 @@ A chat agent tile of a task with a loadout MUST show a short chip: `ro` (no writ
 #### Scenario: No loadout [P4, snap]
 - GIVEN a chat tile of a task with no loadout
 - WHEN rendered
-- THEN the chip reads `no loadout`
+- THEN its border holds the name and the state only
 
 #### Scenario: Chip follows the menu [P4, unit]
 - GIVEN a tile showing `rw` and the menu `write` turned off
@@ -872,7 +915,7 @@ A chat agent tile of a task with a loadout MUST show a short chip: `ro` (no writ
 #### Scenario: Terminal tile [P4, snap]
 - GIVEN a terminal agent tile
 - WHEN rendered
-- THEN it shows `loadout not applied` and no other chip
+- THEN it shows no loadout chip
 
 #### Scenario: 80 columns [P4, snap]
 - GIVEN a tile with a long chip in an 80x24 terminal

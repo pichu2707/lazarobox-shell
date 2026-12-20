@@ -1,0 +1,39 @@
+---
+source: src/app/app_tests/board_usage.rs
+expression: "lines.join(\"\\n\")"
+---
+ 1 launch  2 launch-task-1-a  3 launch-task-2-b  4 launch-task-3-c  5 launch-task-4-d
+Supervise · 4 tasks · 4 agents · 4 live · 1 waiting · 1 finished · ⬡ Local 2 · these agents: 13.4k tok · 2 no data
+#1 ● doing ⎇ Create the project                                         ┌ #1 Create the project  ● finished ────────────────────────┐┌▸ #2 Blog models  ⠙ running ───────────────────────────────┐
+  t2 p2 chat finished · 12s ago · your turn                             │› start                                                    ││› start                                                    │
+#2 doing ⎇ Blog models                                                  │• the model sent no answer                                 ││                                                           │
+▸ t3 p4 chat running 1s                                                 │                                                           ││                                                           │
+#3 ! doing ⎇ Contact form                                               │                                                           ││                                                           │
+  t4 p6 chat waiting 0s                                                 │                                                           ││                                                           │
+#4 doing ⎇ Feed                                                         │                                                           ││                                                           │
+  t5 p8 chat idle · 19s ago                                             │                                                           ││                                                           │
+━━ #2 Blog models · repo · running 1s ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │                                                           ││                                                           │
+› start                                                                 │                                                           ││                                                           │
+                                                                        │                                                           ││                                                           │
+waiting for the model…                                                  │                                                           ││                                                           │
+                                                                        │⬡ Local · llama3:8b · 12.4k tok                            ││⬡ Local · llama3:8b · 960 tok                              │
+                                                                        │finished · 12s ago · your turn                             ││running 1s                                                 │
+                                                                        └───────────────────────────────────────────────────────────┘└───────────────────────────────────────────────────────────┘
+                                                                        ┏ #3 Contact form  ! waiting ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ #4 Feed  · idle ──────────────────────────────────────────┐
+                                                                        ┃Allow writes, commands and git in /repo? (y/n) · /repo     ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃                                                           ┃│                                                           │
+                                                                        ┃no data                                                    ┃│no data                                                    │
+                                                                        ┃waiting 0s · answer in the chat                            ┃│idle · 19s ago                                             │
+                                                                        ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────────────────────────┘
+4 tasks · 4 agents · 4 live · 1 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · x stop · g its tab · Esc Esc close
+ ◐ TASKS  /launch-task-2-b                                                                                                               ━▰▰▰━━━━ ⠙ thinking llama3:8b 47s  ollama › llama3:8b

@@ -4,30 +4,30 @@ expression: "screen(&sized(5, (140, 30)), (140, 30)).join(\"\\n\")"
 ---
  1 launch  2  3  4  5
 Supervise · 0 tasks · 5 agents · 5 live
-no tasks · n creates one                ┌ #900 new chat  · idle · no loadout ────────────┐┌ #900 new chat  · idle · no loadout ────────────┐
-                                        │• working on pane 2                             ││• memory: no git repository here; nothing is    │
-                                        │• tests are green                               ││  remembered for this folder (after git init,   │
-                                        │                                                ││  your next message picks it up)                │
+no tasks · n creates one                ┌ #900 new chat  · idle ─────────────────────────┐┌ #900 new chat  · idle ─────────────────────────┐
+                                        │• working on pane 2                             ││  remembered for this folder (after git init,   │
+                                        │• tests are green                               ││  your next message picks it up)                │
                                         │                                                ││• working on pane 4                             │
                                         │                                                ││• tests are green                               │
+                                        │no data                                         ││no data                                         │
                                         │idle · 0s ago                                   ││idle · 0s ago                                   │
                                         └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
-                                        ┌ #900 new chat  · idle · no loadout ────────────┐┌ #900 new chat  · idle · no loadout ────────────┐
+                                        ┌ #900 new chat  · idle ─────────────────────────┐┌ #900 new chat  · idle ─────────────────────────┐
                                         │• memory: no git repository here; nothing is    ││• memory: no git repository here; nothing is    │
                                         │  remembered for this folder (after git init,   ││  remembered for this folder (after git init,   │
                                         │  your next message picks it up)                ││  your next message picks it up)                │
                                         │• working on pane 6                             ││• working on pane 8                             │
                                         │• tests are green                               ││• tests are green                               │
-                                        │                                                ││                                                │
+                                        │no data                                         ││no data                                         │
                                         │idle · 0s ago                                   ││idle · 0s ago                                   │
                                         └────────────────────────────────────────────────┘└────────────────────────────────────────────────┘
-                                        ┌ #900 new chat  · idle · no loadout ────────────┐
+                                        ┌ #900 new chat  · idle ─────────────────────────┐
                                         │• memory: no git repository here; nothing is    │
                                         │  remembered for this folder (after git init,   │
                                         │  your next message picks it up)                │
                                         │• working on pane 10                            │
                                         │• tests are green                               │
-                                        │                                                │
+                                        │no data                                         │
                                         │idle · 0s ago                                   │
                                         └────────────────────────────────────────────────┘
 0 tasks · 5 agents · 5 live · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · b waits on · Esc Esc close
