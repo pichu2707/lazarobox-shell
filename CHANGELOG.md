@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.64.0] - 2026-12-20
+
 ### Added
 
 - **The task board says which tools and MCP servers each agent uses (#1085).** Each tile has a row such as `⚙ ▸ read_file ×6 · run_command ×2 ✗1 · run_in_pane ?2 · MCP github ×3`, with the calls since the chat was opened, what runs now first, with `▸`, and then what failed; while it runs the state says it too, as in `running 44s · using MCP github search_issues 3s`. `×` counts only what ended well; `✗` is what failed, a command that ended with an error included, or was refused; `?` is a command in a pane, whose end nobody knows. A server that runs for the chat and that nobody called is dim. What does not fit is `+N`, and on a low tile, or under a long question, the row gives way. A terminal agent, and a chat on an engine that gets no lazarobox tools (opencode, LM Studio, vLLM), read `no data`.
@@ -3648,7 +3650,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.64.0...HEAD
+[1.64.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...v1.64.0
 [1.63.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.5...v1.63.0
 [1.62.5]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.4...v1.62.5
 [1.62.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.3...v1.62.4
