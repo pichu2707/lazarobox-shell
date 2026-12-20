@@ -517,8 +517,12 @@ fn the_tools_of_the_agent_do_not_start_the_delay_again() {
         };
         a.update(AppEvent::Chat(panes[0], turns[1], over));
     }
-    assert!(drawn[3].contains("⚙ read_file ×3"), "{}", drawn[3]);
+    assert!(drawn[3].contains("⚙ ▸ read_file ×3"), "{}", drawn[3]);
     assert!(drawn.iter().all(|rows| rows.contains("git status")));
+    assert!(
+        !drawn.concat().contains("using"),
+        "only the question counts"
+    );
     let effects = tap_char(&mut a, 'y');
     assert_eq!(runs(&effects).len(), 1, "{}", notice(&a));
 }

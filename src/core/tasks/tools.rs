@@ -12,7 +12,8 @@ use crate::core::width::cut_graphemes;
 /// How a piece of the row is drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ink {
-    /// The frame of the row: the mark, the dots, `+3`, `no data`.
+    /// The frame of the row (the mark, the dots, `+3`, `no data`) and the
+    /// calls with no known end.
     Plain,
     Running,
     Used,
@@ -29,21 +30,40 @@ const MARK: &str = "\u{2699} ";
 const NAME_MAX: usize = 24;
 const NAME_MIN: usize = 6;
 
-/// `MCP github ×3 ✗1`, its name in at most `name` columns.
+/// A name from outside as one line of at most `width` columns.
+fn named(name: &str, width: usize) -> String {
+    let clean = sanitize::clean(name).replace(char::is_control, " ");
+    cut_graphemes(&clean, width)
+}
+
+/// The call an agent runs: `read_file`, or `MCP github search_issues` with
+/// `tool`, the tool of that server.
+pub fn in_use(name: &str, tool: Option<&str>) -> String {
+    let name = named(name, NAME_MAX);
+    match tool {
+        Some(tool) => format!("MCP {name} {}", named(tool, NAME_MAX)),
+        None => name,
+    }
+}
+
+/// `run_in_pane ×3 ✗1 ?2`, its name in at most `name` columns, after `▸` when
+/// it runs: the colour is not the only sign.
 fn entry(tool: &ToolUse, name: usize) -> Vec<Piece> {
-    let clean = sanitize::clean(&tool.name).replace(char::is_control, " ");
+    let runs = ["", "\u{25b8} "][usize::from(tool.running)];
     let kind = ["", "MCP "][usize::from(tool.server)];
-    let mut text = format!("{kind}{}", cut_graphemes(&clean, name));
+    let mut text = format!("{runs}{kind}{}", named(&tool.name, name));
     if tool.done > 0 {
         text.push_str(&format!(" \u{d7}{}", tool.done));
     }
-    let ink = match (tool.running, tool.done + tool.failed) {
+    let ink = match (tool.running, tool.calls()) {
         (true, _) => Ink::Running,
         (false, 0) => Ink::Unused,
         _ => Ink::Used,
     };
     let failed = (tool.failed > 0).then(|| (format!(" \u{2717}{}", tool.failed), Ink::Failed));
-    [(text, ink)].into_iter().chain(failed).collect()
+    let unknown = (tool.unknown > 0).then(|| (format!(" ?{}", tool.unknown), Ink::Plain));
+    let counts = failed.into_iter().chain(unknown);
+    [(text, ink)].into_iter().chain(counts).collect()
 }
 
 fn size(row: &[Piece]) -> usize {
@@ -65,11 +85,11 @@ pub fn row(tools: Option<&[ToolUse]>, width: usize) -> Vec<Piece> {
     // The last keys keep the order the same from one draw to the next.
     let sorted = |rank: fn(&ToolUse) -> usize| {
         let mut all: Vec<&ToolUse> = tools.iter().collect();
-        all.sort_by_key(|t| (!t.running, rank(t), Reverse((t.done, t.failed)), &t.name));
+        all.sort_by_key(|t| (!t.running, rank(t), Reverse(t.calls()), &t.name));
         all
     };
     let shown = sorted(|t| usize::from(t.server));
-    let kept = sorted(|t| match (t.server, t.done + t.failed) {
+    let kept = sorted(|t| match (t.server, t.calls()) {
         (true, 0) => 2,
         (true, _) => 0,
         (false, _) => 1,
@@ -149,17 +169,17 @@ mod tests {
             used("glob", 2),
         ];
         for (width, want) in [
-            (80, "⚙ grep ×1 · read_file ×6 · glob ×2 · MCP github ×3"),
-            (46, "⚙ grep ×1 · read_file ×6 · MCP github ×3 · +1"),
-            (35, "⚙ grep ×1 · MCP github ×3 · +2"),
-            (28, "⚙ grep ×1 · +3"),
+            (80, "⚙ ▸ grep ×1 · read_file ×6 · glob ×2 · MCP github ×3"),
+            (48, "⚙ ▸ grep ×1 · read_file ×6 · MCP github ×3 · +1"),
+            (37, "⚙ ▸ grep ×1 · MCP github ×3 · +2"),
+            (30, "⚙ ▸ grep ×1 · +3"),
             (13, "⚙ +4"),
             (3, ""),
         ] {
             assert_eq!(line(&tools, width), want, "{width}");
         }
         let row = row(Some(&tools), 80);
-        assert_eq!(row[1], ("grep ×1".to_owned(), Ink::Running));
+        assert_eq!(row[1], ("▸ grep ×1".to_owned(), Ink::Running));
         assert_eq!(row[3], ("read_file ×6".to_owned(), Ink::Used));
     }
 
@@ -179,13 +199,36 @@ mod tests {
             ..used("run_in_pane", 2)
         };
         let none = ToolUse {
-            failed: 3,
+            failed: 2,
             ..used("grep", 0)
         };
         let tools = [some, none];
-        assert_eq!(line(&tools, 80), "⚙ run_in_pane ×2 ✗1 · grep ✗3");
+        assert_eq!(line(&tools, 80), "⚙ run_in_pane ×2 ✗1 · grep ✗2");
         let row = row(Some(&tools), 80);
         assert_eq!(row[2], (" ✗1".to_owned(), Ink::Failed));
+    }
+
+    #[test]
+    fn a_call_with_no_known_end_says_so_and_is_a_call() {
+        let pane = ToolUse {
+            unknown: 3,
+            ..used("run_in_pane", 0)
+        };
+        let some = ToolUse {
+            failed: 1,
+            unknown: 1,
+            ..used("grep", 1)
+        };
+        let tools = [some, pane, server("docs", 0)];
+        assert_eq!(
+            line(&tools, 80),
+            "⚙ grep ×1 ✗1 ?1 · run_in_pane ?3 · MCP docs"
+        );
+        // It was called, so it stays before a server nobody called.
+        assert_eq!(line(&tools[1..], 24), "⚙ run_in_pane ?3 · +1");
+        let row = row(Some(&tools[1..2]), 80);
+        assert_eq!(row[1], ("run_in_pane".to_owned(), Ink::Used));
+        assert_eq!(row[2], (" ?3".to_owned(), Ink::Plain));
     }
 
     #[test]
@@ -200,10 +243,20 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_the_call_that_runs_is_clean_and_cut() {
+        assert_eq!(in_use("read_file", None), "read_file");
+        assert_eq!(in_use("github", Some("search")), "MCP github search");
+        let bad = "a\u{1b}[2Jb\nc\u{202e}".to_owned() + &"x".repeat(90);
+        let text = in_use(&bad, Some(&bad));
+        assert!(text_width(&text) <= 5 + 2 * NAME_MAX, "{text:?}");
+        assert!(!text.contains(|c: char| c.is_control() || c == '\u{202e}'));
+    }
+
+    #[test]
     fn a_long_or_hostile_name_stays_in_its_columns() {
         let long = [running(used("needs_specification_long_name", 12))];
-        assert_eq!(line(&long, 80), "⚙ needs_specification_lon… ×12");
-        assert_eq!(line(&long, 20), "⚙ needs_specifi… ×12");
+        assert_eq!(line(&long, 80), "⚙ ▸ needs_specification_lon… ×12");
+        assert_eq!(line(&long, 20), "⚙ ▸ needs_speci… ×12");
         assert_eq!(line(&long, 11), "⚙ +1");
         let bad = "a\u{1b}[2Jb\nc\u{202e}\u{7}検索検索検索検索検索検索検索";
         for tool in [used(bad, 1), server(bad, 0), running(server(bad, 2))] {

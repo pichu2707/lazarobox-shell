@@ -808,6 +808,7 @@ impl App {
             .map(|row| {
                 let mut tile = tiles::tile_of(row, now);
                 tile.tools = self.agent_tools(tile.key, &row.snap.engine);
+                tile.using = self.agent_using(tile.key, row.since);
                 if tile.chip == Chip::Idle {
                     tile.set_chip(self.idle_chip(tile.key.pane()), row.elapsed(now));
                 }

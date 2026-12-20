@@ -12,7 +12,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started · ⬡ 
   t4 p6 chat not started                          ┃                                 ┃│                                 │
 #4 doing ⎇ Contact form                           ┃                                 ┃│                                 │
   t5 p8 chat idle · 28s ago                       ┃                                 ┃│                                 │
-#5 ! doing ⎇ Send the form by mail                ┃⚙ no calls yet                   ┃│⚙ no data                        │
+#5 ! doing ⎇ Send the form by mail                ┃⚙ no calls yet                   ┃│⚙ no calls yet                   │
   t6 p10 chat waiting 10s                         ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
 #6 doing ⎇ Legal texts                            ┃waiting 10s · answer in the chat ┃│idle · 43s ago                   │
   t7 p12 chat running 13s                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
@@ -24,7 +24,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started · ⬡ 
 • usage: no data                                  │                                 ││                                 │
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
-                                                  │⚙ no calls yet                   ││⚙ no data                        │
+                                                  │⚙ no calls yet                   ││⚙ no calls yet                   │
                                                   │no data                          ││⬡ Local · llama3:8b · no data    │
                                                   │not started                      ││idle · 28s ago                   │
                                                   └─────────────────────────────────┘└─────────────────────────────────┘
@@ -36,7 +36,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started · ⬡ 
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
-                                                  ┃⚙ no calls yet                   ┃│⚙ no data                        │
+                                                  ┃⚙ no calls yet                   ┃│⚙ no calls yet                   │
                                                   ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
                                                   ┃waiting 10s · answer in the chat ┃│running 13s                      │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘

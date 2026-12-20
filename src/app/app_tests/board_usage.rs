@@ -243,9 +243,9 @@ fn a_tile_shows_its_tools_as_they_are_called_and_draws_only_then() {
     let turn = work(&mut a, 1);
     assert!(tools(&a).concat().contains("⚙ no calls yet"));
     for (event, want) in [
-        (call(1, "read_file"), "⚙ read_file "),
+        (call(1, "read_file"), "⚙ ▸ read_file "),
         (over(1), "⚙ read_file ×1 "),
-        (call(2, "grep"), "⚙ grep · read_file ×1 "),
+        (call(2, "grep"), "⚙ ▸ grep · read_file ×1 "),
         (over(2), "⚙ grep ×1 · read_file ×1 "),
     ] {
         a.take_dirty();
@@ -316,4 +316,38 @@ fn a_call_of_a_worker_is_drawn_only_with_the_board_open() {
     a.take_dirty();
     a.update(grep(2));
     assert!(!a.take_dirty(), "nothing on screen shows it");
+}
+
+#[test]
+fn the_state_says_the_call_in_use_and_its_seconds() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 1);
+    let wait = |ms| NOW_MS.with(|n| n.set(n.get() + ms));
+    let says = |a: &App, text: &str| screen(a, BIG).concat().contains(text);
+    a.update(AppEvent::Chat(panes[0], turn, call(1, "read_file")));
+    assert!(says(&a, "· using read_file "), "{:#?}", screen(&a, BIG));
+    assert!(!says(&a, "using read_file 0s"));
+    wait(3_000);
+    a.take_dirty();
+    a.update(AppEvent::AnimTick);
+    assert!(a.take_dirty(), "the time goes on");
+    assert!(says(&a, "· using read_file 3s"));
+    a.update(AppEvent::Chat(panes[0], turn, over(1)));
+    assert!(!says(&a, "using"));
+    a.update(AppEvent::Chat(panes[0], turn, call(2, "grep")));
+    let end = StreamEvent::Done(Finish::Stop);
+    a.update(AppEvent::Chat(panes[0], turn, end));
+    assert!(!says(&a, "using"), "nothing runs");
+}
+
+#[test]
+fn the_time_the_user_took_to_answer_is_not_time_in_use() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 1);
+    a.update(AppEvent::Chat(panes[0], turn, call(1, "grep")));
+    NOW_MS.with(|n| n.set(n.get() + 60_000));
+    let key = AgentKey::Chat(panes[0]);
+    let secs = |since| a.agent_using(key, since).unwrap().1.as_secs();
+    assert_eq!(secs(None), 60);
+    assert_eq!(secs(Some(a.now() - Duration::from_secs(5))), 5);
 }

@@ -11,8 +11,8 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2 · these 
 #3 doing ⎇ Page templates with a header, a menu … ┃⎿ tool args                      ┃┃⎿ tool args                      ┃
   t4 p6 chat idle · 1m ago                        ┃                                 ┃┃                                 ┃
 #4 doing ⎇ Contact form                           ┃                                 ┃┃                                 ┃
-▸ t5 p8 chat idle · 1m ago                        ┃⚙ no data                        ┃┃                                 ┃
-#5 doing ⎇ Send the form by mail                  ┃⬡ Local · llama3:8b · no data    ┃┃⚙ no data                        ┃
+▸ t5 p8 chat idle · 1m ago                        ┃⚙ no calls yet                   ┃┃                                 ┃
+#5 doing ⎇ Send the form by mail                  ┃⬡ Local · llama3:8b · no data    ┃┃⚙ no calls yet                   ┃
   t6 p10 chat idle · 57s ago                      ┃waiting 16s                      ┃┃⬡ Local · llama3:8b · no data    ┃
 #6 doing ⎇ Legal texts                            ┃to #1: use the other branch      ┃┃waiting 16s                      ┃
   t7 p12 chat idle · 47s ago                      ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

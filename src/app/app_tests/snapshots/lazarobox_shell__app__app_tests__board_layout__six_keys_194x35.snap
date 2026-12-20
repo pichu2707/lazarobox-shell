@@ -15,7 +15,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1 · these 
 #5 ! doing ⎇ Send the form by mail                                      │                                      │┃                                       ┃│                                       │
   t6 p10 chat waiting 1s                                                │                                      │┃                                       ┃│                                       │
 #6 doing ⎇ Legal texts                                                  │                                      │┃                                       ┃│                                       │
-  t7 p12 chat idle · 7s ago                                             │⚙ no data                             │┃⚙ no calls yet                         ┃│⚙ no calls yet                         │
+  t7 p12 chat idle · 7s ago                                             │⚙ no calls yet                        │┃⚙ no calls yet                         ┃│⚙ no calls yet                         │
 ━━ #1 Create the project · repo · running 1s ━━━━━━━━━━━━━━━━━━━━━━━━━━ │⬡ Local · llama3:8b · no data         │┃no data                                ┃│no data                                │
 • report of 1                                                           │running 1s                            │┃waiting 1s · answer in the chat        ┃│idle · 37s ago                         │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘

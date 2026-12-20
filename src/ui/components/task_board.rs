@@ -32,7 +32,7 @@ use crate::{
             groups::Groups,
             store::Store,
             tail::TailLine,
-            tiles::{self, Chip, Tile, Totals, ask_rows, status_row},
+            tiles::{self, Chip, Tile, Totals, ask_rows, status_row, with_using},
             tools::{self, Ink},
             usage::Fleet,
         },
@@ -394,7 +394,11 @@ impl<'a> TaskBoard<'a> {
                 return;
             }
         }
-        let text = cut_graphemes(&status_row(tile, whole), width);
+        let mut text = cut_graphemes(&status_row(tile, whole), width);
+        // In a low tile the usage has the rest of the row.
+        if own > 0 {
+            text = with_using(text, tile, width);
+        }
         let style = match tile.chip {
             Chip::Waiting => warn,
             _ => base.fg(self.theme.text_muted),
@@ -629,6 +633,7 @@ impl<'a> TaskBoard<'a> {
                     let kind = tile.term.unwrap_or("chat");
                     let mark = ["  ", "\u{25b8} "][usize::from(self.app.drawn_beside(tile))];
                     let text = format!("{mark}{} {kind} {}", tile.place, tile.status);
+                    let text = with_using(text, tile, width);
                     let mut style = base.fg(self.theme.text_muted);
                     if lit && self.board.marks(tile.key) {
                         style = style.add_modifier(Modifier::REVERSED);
@@ -1318,6 +1323,7 @@ mod tests {
             place: format!("t1 p{n}"),
             usage: Usage::of("claude", "opus"),
             tools: None,
+            using: None,
             status: status.into(),
             task: None,
             term: None,
@@ -2232,7 +2238,7 @@ mod tests {
         let buf = alone(&tile, (60, 9), &tail);
         let rows = rows_of(&buf);
         assert!(rows[4].starts_with("│word "), "{rows:#?}");
-        assert!(rows[5].starts_with("│⚙ grep ×1 · read_file ×6 · MCP github "));
+        assert!(rows[5].starts_with("│⚙ ▸ grep ×1 · read_file ×6 · MCP github "));
         assert!(rows[6].starts_with("│⬡ Local "), "{rows:#?}");
         let theme = LazaroboxTheme::default();
         let (runs, unused) = (at(&buf, 5, "g"), at(&buf, 5, "M"));
@@ -2240,6 +2246,21 @@ mod tests {
         assert!(runs.modifier.contains(Modifier::BOLD));
         assert!(unused.modifier.contains(Modifier::DIM));
         assert_eq!(at(&buf, 5, "f").modifier, Modifier::empty());
+    }
+
+    #[test]
+    fn a_tile_and_its_row_in_the_list_say_the_call_that_runs() {
+        let mut tile = agent(1, 1, Chip::Running, "running 44s");
+        tile.using = Some(("grep".to_owned(), std::time::Duration::from_secs(3)));
+        let rows = rows_of(&alone(&tile, (60, 9), &[]));
+        assert!(rows[7].starts_with("│running 44s · using grep 3s "));
+        let low = rows_of(&alone(&tile, (60, 4), &[]));
+        assert!(!low.concat().contains("using"), "{low:#?}");
+        let list = column_rows(&[tile]);
+        let mine = list.iter().filter(|r| r.contains("running 44s"));
+        let mine: Vec<_> = mine.collect();
+        assert_eq!(mine.len(), 1, "no line more");
+        assert!(mine[0].contains("running 44s · using g"), "{mine:?}");
     }
 
     #[test]
@@ -2294,7 +2315,7 @@ mod tests {
     fn an_ended_tile_keeps_what_it_called() {
         let tile = called(spent(mk(3, Chip::Failed, "failed · 23m"), 900));
         let rows = rows_of(&alone(&tile, (60, 9), &[]));
-        assert!(rows[6].starts_with("│⚙ grep "), "{rows:#?}");
+        assert!(rows[6].starts_with("│⚙ ▸ grep "), "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("failed · 23m")), "{rows:#?}");
     }
 
