@@ -253,7 +253,10 @@ impl App {
     /// Whether the prompt of chat `id` shows all of what `y` would approve in
     /// the pane as it is now: the same rows the renderer draws.
     pub(super) fn prompt_fits(&self, id: PaneId) -> bool {
-        let Some(prompt) = self.approval_prompt(id) else {
+        let Some(prompt) = self
+            .approval_prompt(id)
+            .filter(|_| !self.answered_on_card(id))
+        else {
             return true;
         };
         let size = self.panes.get(&id).map(|state| state.size);

@@ -2,6 +2,7 @@
 //! on that agent, `y`, `n` and `i` act on the card of the selected task, and
 //! only on the question that is whole on it.
 
+use super::auto_run::RunEvent;
 use super::board_agent::{joined, launch, open, select, tree_of};
 use super::board_attention::{ends, team, tile, wait, work};
 use super::board_chat::{asks, board_on, chat_mut, composer, prefixed, resizes, typed};
@@ -134,12 +135,17 @@ fn y_runs_the_command_in_the_shell_of_its_own_chat_in_a_hidden_tab() {
         assert_eq!((writes(&effects), resizes(&effects)), (0, 0));
         assert!(!asks(&a, own) && asks(&a, panes[2 - id as usize]));
         let at = a.tabs.iter().position(|t| t.tree.leaves().contains(&shell));
-        let said = format!(
-            "tasks: #{id}'s command runs in pane {}, in tab {}",
-            shell.number(),
-            at.unwrap() + 1
+        let place = format!("pane {}, in tab {}", shell.number(), at.unwrap() + 1);
+        assert_eq!(
+            notice(&a),
+            format!("tasks: #{id}: sending its command to {place}")
         );
+        // It is said to run only once it was written.
+        a.update(AppEvent::Run(shell, probe()));
+        let said = format!("tasks: #{id}'s command runs in {place}");
         assert_eq!(notice(&a), said);
+        a.update(AppEvent::Run(shell, probe()));
+        assert_eq!(notice(&a), said, "once");
         assert_eq!((a.active, a.input()), (tab, InputMode::Tasks));
     }
 }
@@ -190,6 +196,298 @@ fn a_command_typed_and_not_run_says_where_it_waits() {
     assert_eq!(notice(&a), said);
 }
 
+fn probe() -> RunEvent {
+    RunEvent::Probe {
+        foreground: Some(false),
+        cwd: None,
+        echo_off: None,
+    }
+}
+
+/// The runtime wrote nothing: a program has the hidden shell. The chat would
+/// type the command there, and nobody would see where it went.
+#[test]
+fn a_busy_hidden_shell_gets_nothing_and_the_question_stays() {
+    for reason in [
+        "the pane is running a program",
+        "the pane's directory changed before the command could run",
+    ] {
+        let (mut a, panes, _) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        look(&mut a, 1, BIG);
+        assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], shell)]);
+        let call = CallId(1);
+        let effects = a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+        assert_eq!(effects, [], "nothing is typed");
+        assert!(asks(&a, panes[0]), "the question is back");
+        let said = format!("tasks: #1's command did not run: {reason}; Enter opens its chat");
+        assert_eq!(notice(&a), said);
+        a.update(AppEvent::Run(shell, probe()));
+        assert_eq!(notice(&a), said, "no success is said");
+        // Its card does not answer it again: the reason is read in the chat.
+        look(&mut a, 1, BIG);
+        assert_eq!(tap_char(&mut a, 'y'), []);
+        assert_eq!(notice(&a), IN_CHAT);
+    }
+    // A pane that closed has nothing to ask about, and it is said too.
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    look(&mut a, 1, BIG);
+    tap_char(&mut a, 'y');
+    let (call, reason) = (CallId(1), PANE_GONE);
+    let effects = a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+    assert_eq!(writes(&effects), 0);
+    assert!(!asks(&a, panes[0]));
+    assert!(
+        notice(&a).contains("did not run: the pane is gone"),
+        "{}",
+        notice(&a)
+    );
+}
+
+/// What `y` would only type, unseen, is not offered on the card.
+#[test]
+fn a_command_that_would_only_be_typed_is_answered_in_the_chat() {
+    type Set = fn(&mut App, PaneId, PaneId);
+    let cases: [(&str, Set); 3] = [
+        ("opened by the user", |a, chat, _| {
+            a.close_approval(chat, Reply::Decline);
+            let asks = chat_mut(a, chat).approvals_mut();
+            asks.request(run("ls"), Origin::Block).unwrap();
+        }),
+        ("a half-typed line", |a, _, shell| {
+            let pty = a.panes.get_mut(&shell).and_then(PaneState::pty_mut);
+            pty.unwrap().user_dirty = true;
+        }),
+        ("a full-screen program", |a, _, shell| {
+            let output = PtyEvent::Output(b"\x1b[?1049h".to_vec());
+            a.update(AppEvent::Pty(shell, output));
+        }),
+    ];
+    for (what, set) in cases {
+        for before in [true, false] {
+            let (mut a, panes, _) = two_ask();
+            let shell = shell_of(&mut a, 1);
+            if before {
+                set(&mut a, panes[0], shell);
+                chat_mut(&mut a, panes[0]).set_run_target(Some(shell));
+            }
+            look(&mut a, 1, BIG);
+            if before {
+                let text = joined(&a, BIG.0, BIG.1);
+                assert!(text.contains("answer in the chat"), "{what}: {text}");
+                assert!(!text.contains("n deny"), "{what}: {text}");
+            } else {
+                set(&mut a, panes[0], shell);
+                chat_mut(&mut a, panes[0]).set_run_target(Some(shell));
+            }
+            let effects = tap_char(&mut a, 'y');
+            nobody(&a, &effects, &panes[..2], what);
+        }
+    }
+}
+
+#[test]
+fn the_size_of_the_hidden_chat_does_not_stop_the_card() {
+    let (mut a, panes, _) = two_ask();
+    a.panes.get_mut(&panes[0]).unwrap().size = PaneSize { cols: 12, rows: 2 };
+    assert!(!a.prompt_fits(panes[0]));
+    look(&mut a, 1, BIG);
+    let effects = tap_char(&mut a, 'y');
+    assert_eq!(runs(&effects).len(), 1, "{}", notice(&a));
+}
+
+// ---- what is typed after `n` ----------------------------------------------------
+
+/// Types `text` with `gap` ms between keys and a frame after each one, as a
+/// person does: `tap` lets half a second pass and hides fast typing.
+fn type_fast(a: &mut App, text: &str, gap: u64) -> Vec<Effect> {
+    let mut all = Vec::new();
+    for c in text.chars() {
+        wait(gap);
+        let code = match c {
+            '\n' => KeyCode::Enter,
+            c => KeyCode::Char(c),
+        };
+        let shift = match c.is_uppercase() {
+            true => KeyModifiers::SHIFT,
+            false => KeyModifiers::NONE,
+        };
+        all.extend(a.update(AppEvent::Key(KeyEvent::new(code, shift))));
+        screen(a, BIG);
+    }
+    all
+}
+
+fn at_rest(a: &App, id: u32, what: &str) {
+    assert_eq!(prompt(a), None, "{what}");
+    assert_eq!(selected(a), Some(TaskId(id)), "{what}");
+    assert_eq!(a.input(), InputMode::Tasks, "{what}");
+    assert!(a.board().is_some_and(|b| !b.tiles_focused()), "{what}");
+    assert!(
+        notice(a).contains("+ creates a task"),
+        "{what}: {}",
+        notice(a)
+    );
+}
+
+#[test]
+fn a_title_typed_after_n_is_no_command_of_the_board() {
+    for gap in [120, 200, 400, 700] {
+        // The `y` of the title comes past the delay of the question.
+        let (mut a, panes, _) = two_ask();
+        select(&mut a, 1);
+        screen(&a, BIG);
+        wait(100);
+        // `n` itself comes too early to deny, whatever the speed of the rest.
+        type_fast(&mut a, "n", 100);
+        let effects = type_fast(&mut a, "Style", gap);
+        nobody(&a, &effects, &panes[..2], "nStyle");
+        at_rest(&a, 1, "nStyle");
+
+        // `d` and `y` delete, `x` and `y` stop, `a` and Enter launch.
+        for title in [
+            "nStudy",
+            "nFix y\n",
+            "nmake a\n\n",
+            "n2FA days\n",
+            "nC 2 d y\n",
+        ] {
+            let (mut a, panes, _) = two_ask();
+            a.task_links.remove(&task_key(2));
+            select(&mut a, 2);
+            screen(&a, BIG);
+            let effects = type_fast(&mut a, title, gap);
+            assert_eq!(effects, [], "{title} {gap}");
+            at_rest(&a, 2, title);
+            assert_eq!(a.board().unwrap().tasks().len(), 6);
+            assert!(asks(&a, panes[0]));
+        }
+
+        // `i` opens the line of an idle agent and Enter sends the rest.
+        let (mut a, panes, _) = two_ask();
+        look(&mut a, 5, BIG);
+        assert_eq!(type_fast(&mut a, "nFix login\n", gap), []);
+        at_rest(&a, 5, "nFix login");
+        assert!(panes.iter().all(|p| composer(&a, *p).is_empty()));
+
+        // The same after one that did deny.
+        let (mut a, panes, _) = two_ask();
+        look(&mut a, 1, BIG);
+        let effects = type_fast(&mut a, "nFix daily login\n", gap);
+        assert!(
+            matches!(effects[..], [Effect::ToolDecision { pane, .. }] if pane == panes[0]),
+            "{effects:?}"
+        );
+        at_rest(&a, 1, "after a denial");
+        assert!(asks(&a, panes[1]));
+    }
+}
+
+#[test]
+fn after_n_the_tiles_and_a_question_are_no_different() {
+    // With the tiles in focus.
+    let (mut a, _, _) = two_ask();
+    look(&mut a, 5, BIG);
+    tap(&mut a, KeyCode::Tab);
+    assert_eq!(type_fast(&mut a, "nFix login\n", 200), []);
+    assert_eq!(prompt(&a), None);
+    assert!(a.board().unwrap().tiles_focused());
+    // `n` says no to a question, and the title goes on.
+    let (mut a, _, _) = two_ask();
+    a.task_links.remove(&task_key(1));
+    a.gone_trees.insert(tree_of(1).to_owned());
+    select(&mut a, 1);
+    tap_char(&mut a, 'd');
+    assert!(prompt(&a).is_some());
+    assert_eq!(type_fast(&mut a, "nStudy\n", 200), []);
+    at_rest(&a, 1, "after a question");
+    // One that `n` does not close keeps its digits and its `Enter` too.
+    for c in ['m', 'a'] {
+        wait(1_000);
+        tap_char(&mut a, c);
+        let asked = prompt(&a);
+        assert!(asked.is_some());
+        assert_eq!(type_fast(&mut a, "n2 d\n", 200), []);
+        assert_eq!(prompt(&a), asked);
+        wait(1_000);
+        tap(&mut a, KeyCode::Esc);
+    }
+}
+
+/// Who denies one and goes on does not wait: these keys begin no title.
+#[test]
+fn after_n_the_keys_that_go_on_act_at_once() {
+    let fast = |a: &mut App, code: KeyCode| {
+        wait(150);
+        a.update(AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    };
+    let denied = || {
+        let (mut a, _, _) = two_ask();
+        look(&mut a, 1, BIG);
+        assert_eq!(type_fast(&mut a, "n", 1).len(), 1);
+        a
+    };
+    let mut a = denied();
+    fast(&mut a, KeyCode::Char('2'));
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    fast(&mut a, KeyCode::Enter);
+    wait(1_000);
+    let mut a = denied();
+    fast(&mut a, KeyCode::Down);
+    assert_eq!(selected(&a), Some(TaskId(2)));
+    // It ended the pause: the next letter is a key again.
+    fast(&mut a, KeyCode::Char('m'));
+    assert!(prompt(&a).is_some());
+    let mut a = denied();
+    fast(&mut a, KeyCode::Enter);
+    assert_eq!(a.input(), InputMode::Terminal, "its chat is open");
+    let mut a = denied();
+    fast(&mut a, KeyCode::Tab);
+    assert!(a.board().unwrap().tiles_focused());
+    let mut a = denied();
+    fast(&mut a, KeyCode::Char('+'));
+    assert_eq!(type_fast(&mut a, "Fix login", 120), []);
+    assert_eq!(prompt(&a).as_deref(), Some("new task: Fix login"));
+    let mut a = denied();
+    fast(&mut a, KeyCode::Esc);
+    assert_eq!(notice(&a), "Esc again closes the board");
+    let mut a = denied();
+    wait(150);
+    a.update(ctrl_space());
+    fast(&mut a, KeyCode::Char('m'));
+    assert!(prompt(&a).is_some());
+    // Shift on its own ends nothing.
+    let mut a = denied();
+    let shift = crossterm::event::ModifierKeyCode::LeftShift;
+    fast(&mut a, KeyCode::Modifier(shift));
+    fast(&mut a, KeyCode::Char('m'));
+    assert_eq!(prompt(&a), None);
+    let mut a = denied();
+    fast(&mut a, KeyCode::Modifier(shift));
+    fast(&mut a, KeyCode::Char('2'));
+    assert_eq!(selected(&a), Some(TaskId(2)), "nor is it a letter");
+    // After a pause every key is of the board.
+    let mut a = denied();
+    wait(800);
+    a.update(key('m'));
+    assert!(prompt(&a).is_some());
+}
+
+/// `d` then `y` deleted and `s` then `y` made a worktree: when the first one
+/// asks nothing, the `y` that follows it is not for the card.
+#[test]
+fn the_y_meant_for_a_question_that_did_not_open_answers_nobody() {
+    for keys in ["dy", "xy", "cy", "sy", "Ry", "vy", "hy"] {
+        for gap in [120, 400] {
+            let (mut a, panes, _) = two_ask();
+            look(&mut a, 1, BIG);
+            type_fast(&mut a, keys, gap);
+            assert!(asks(&a, panes[0]), "{keys} {gap}: {}", notice(&a));
+        }
+    }
+}
+
 // ---- when nothing is answered --------------------------------------------------
 
 #[test]
@@ -203,6 +501,8 @@ fn the_delay_counts_from_the_frame_that_shows_the_selected_card() {
         select(&mut a, 1);
         let effects = tap_char(&mut a, c);
         nobody(&a, &effects, &panes[..2], "no frame since");
+        // Past the pause after `n`, whose next letters are no command.
+        wait(late);
         screen(&a, BIG);
         wait(late - 600);
         let effects = tap_char(&mut a, c);
@@ -314,6 +614,8 @@ fn a_card_scrolled_out_of_view_is_not_answered() {
     wait(1_000);
     let effects = tap_char(&mut a, 'y');
     nobody(&a, &effects, &panes[..2], "out of view");
+    let said = "tasks: that card is out of view; PageUp and PageDown move the cards";
+    assert_eq!(notice(&a), said);
     tap(&mut a, KeyCode::PageUp);
     look(&mut a, 1, size);
     tap_char(&mut a, 'y');
@@ -340,6 +642,7 @@ fn an_agent_that_starts_to_wait_does_not_take_the_card() {
     assert_eq!(a.board_target(), Some(AgentKey::Chat(last)));
     let effects = tap_char(&mut a, 'n');
     nobody(&a, &effects, &[first], "the other one");
+    wait(1_000);
     // `Enter` opens the one that is marked; the selection moves to change it.
     tap_char(&mut a, 'k');
     tap_char(&mut a, 'j');
@@ -448,6 +751,7 @@ fn the_agent_of_the_open_chat_is_answered_there() {
         nobody(&a, &effects, &panes[..2], "open");
         assert_eq!(notice(&a), "tasks: that chat is open; Enter goes to it");
         assert_eq!(prompt(&a), None, "{c}");
+        wait(1_000);
     }
     // The card of another task answers with that chat open.
     look(&mut a, 2, BIG);
@@ -483,6 +787,7 @@ fn n_with_nothing_to_deny_names_the_key_that_creates_a_task() {
             "That agent is not waiting for you · + creates a task"
         );
         assert_eq!(prompt(&a), None);
+        wait(1_000);
         tap_char(&mut a, 'y');
         assert_eq!(notice(&a), "That agent is not waiting for you");
         tap_char(&mut a, '+');
@@ -784,6 +1089,7 @@ fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
         assert!(said.contains("no approvals"), "{said}");
         assert!(said.ends_with(more), "{said}");
     }
+    wait(1_000);
     tap_char(&mut a, 'i');
     typed(&mut a, "ls");
     let effects = tap(&mut a, KeyCode::Enter);
@@ -794,4 +1100,89 @@ fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
         })
         .collect();
     assert_eq!(to, [(pane, b"ls".to_vec()), (pane, b"\r".to_vec())]);
+}
+
+/// Several agents of one task ask: `Enter` opens the one whose question is on
+/// the card, not the one that has waited longest.
+#[test]
+fn enter_opens_the_question_that_is_on_the_card() {
+    let (mut a, panes, _) = two_ask();
+    let first = panes[5];
+    let last = launch(&mut a, 6);
+    let store = a.board().unwrap().store().unwrap().clone();
+    close_board(&mut a);
+    let mut a = board_on(a, store);
+    look(&mut a, 6, BIG);
+    assert_eq!(a.board_target(), Some(AgentKey::Chat(last)));
+    for pane in [first, last] {
+        super::board_chat::ask_drive(&mut a, pane);
+        a.update(AppEvent::MemoryTick);
+        wait(5_000);
+    }
+    tap(&mut a, KeyCode::Enter);
+    assert_eq!(a.drawn_chat().map(|(chat, _)| chat), Some(last));
+}
+
+/// Two reasons that need the chat and that no other rule covers.
+#[test]
+fn a_forced_delete_and_a_command_of_two_lines_are_read_in_the_chat() {
+    let delete = |unmerged| ApprovalAsk::GitBranchDelete {
+        branch: "fix/login".into(),
+        commit: "0000000".into(),
+        unmerged,
+        worker: None,
+    };
+    let (mut a, panes, _) = cards(BIG, &[(1, delete(Some(3))), (2, delete(None))]);
+    look(&mut a, 1, BIG);
+    for c in ['y', 'n'] {
+        let effects = tap_char(&mut a, c);
+        nobody(&a, &effects, &panes[..2], "its notice is in the chat");
+        assert!(notice(&a).starts_with(IN_CHAT), "{}", notice(&a));
+        wait(1_000);
+    }
+    look(&mut a, 2, BIG);
+    tap_char(&mut a, 'y');
+    assert!(!asks(&a, panes[1]), "{}", notice(&a));
+
+    // A command the user opened, with a shell to type it in.
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    for (command, whole) in [("ls", true), ("ls\nrm -r x", false)] {
+        a.close_approval(panes[0], Reply::Decline);
+        let chat = chat_mut(&mut a, panes[0]);
+        (chat.approvals_mut().request(run(command), Origin::Block)).unwrap();
+        chat.set_run_target(Some(shell));
+        let rows = a.agent_rows();
+        let row = rows.iter().find(|row| row.snap.key.pane() == panes[0]);
+        let ask = row.unwrap().snap.ask.unwrap();
+        assert_eq!(ask.full_view, !whole, "{command:?}");
+    }
+}
+
+/// The chat of a worker that asks does not wait itself: it says who does.
+#[test]
+fn the_chat_of_a_worker_that_asks_says_so() {
+    use super::orchestra_run::{RUN, event, row, running};
+    let (mut a, turn) = running();
+    let status = crate::core::ai::orchestra::worker::WorkerStatus::Running;
+    a.update(event(row(RUN, 1, status)));
+    let ask = super::agents::worker_git_asks().remove(0);
+    let pane = a.agent_rows()[0].snap.key.pane();
+    announce(&mut a, pane, (turn, 1), ask);
+    let chat = (a.agent_rows().iter())
+        .find(|row| matches!(row.snap.key, AgentKey::Chat(_)))
+        .map(|row| row.snap.key)
+        .unwrap();
+    let mut a = super::tile_input::on_chat_sized(a, (240, 30));
+    for _ in 0..4 {
+        if a.board().unwrap().selected_tile() != Some(chat) {
+            let on = usize::from(a.board().unwrap().tiles_focused());
+            tap(&mut a, [KeyCode::Tab, KeyCode::Up][on]);
+        }
+    }
+    screen(&a, (240, 30));
+    wait(1_000);
+    tap_char(&mut a, 'y');
+    let said = "tasks: a worker of that chat asks; its own card has the question";
+    assert_eq!(notice(&a), said);
 }

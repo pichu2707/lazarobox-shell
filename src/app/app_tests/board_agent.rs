@@ -529,6 +529,8 @@ fn y_and_n_on_the_board_never_answer_the_agent_beside() {
         let said = notice(&a);
         assert!(said.contains("Enter goes to it"), "{c}: {said}");
         assert!(said.chars().count() <= 80);
+        // Past the pause after `n`.
+        super::board_attention::wait(1_000);
     }
 }
 

@@ -2,13 +2,25 @@
 //! the number of a task typed on the board and the size of its chat.
 
 use super::{super::scroll::rect_has, *};
-use crate::core::ai::chat::approval::ASK_ARM_DELAY;
+use crate::core::ai::chat::approval::{ASK_ARM_DELAY, ApprovalAsk};
 
 /// A number typed on the board is over this long after its last digit.
 const NUMBER_WAIT: Duration = Duration::from_secs(1);
 
 const STAYS: &str = "tasks: the tile you write to stays in view";
 const NO_CHAT: &str = "tasks: no chat is open here; Enter opens one";
+
+const AFTER_N: &str =
+    "tasks: keys typed right after n do nothing; pause a moment, or + creates a task";
+
+/// A text whose keys are no commands of the board until a pause.
+pub(super) struct Cut {
+    /// When it was cut, or its last key came.
+    at: Instant,
+    line: String,
+    /// For a title typed after `n`: whether it has begun.
+    title: Option<bool>,
+}
 
 /// The card of a task: the agent `Enter` opens.
 #[derive(Clone, Copy)]
@@ -135,26 +147,133 @@ impl App {
         let line = format!("tasks: {} ended and its line closed{lost}", aim.title);
         let now = self.now();
         if let Some(board) = self.tasks.as_mut() {
-            (board.mode, board.cut_off) = (Mode::Nav, Some((now, line.clone())));
+            let (at, title) = (now, None);
+            let cut = Cut {
+                at,
+                line: line.clone(),
+                title,
+            };
+            (board.mode, board.cut_off) = (Mode::Nav, Some(cut));
         }
         self.say_too(line);
         self.dirty = true;
     }
 
-    /// Whether a key is still of the text whose line closed: it is no key of
-    /// the board until the user stops for a moment.
-    pub(super) fn typed_for_cut_line(&mut self) -> bool {
+    /// Whether a key is still of the text whose line closed, or of a title
+    /// typed after `n`: it is no key of the board until the user stops for a
+    /// moment.
+    pub(super) fn typed_for_cut_line(&mut self, key: &KeyEvent, held: bool) -> bool {
         let now = self.now();
         let cut = self.tasks.as_mut().and_then(|b| b.cut_off.take());
-        let typing = |(at, _): &(Instant, String)| now.duration_since(*at) < ASK_ARM_DELAY;
-        let Some((_, line)) = cut.filter(typing) else {
+        let typing = |cut: &Cut| now.duration_since(cut.at) < ASK_ARM_DELAY;
+        let Some(mut cut) = cut.filter(typing) else {
             return false;
         };
-        self.notice = Some(line.clone());
-        if let Some(board) = self.tasks.as_mut() {
-            board.cut_off = Some((now, line));
+        cut.at = now;
+        // A question takes none of them: its digits and its Enter act.
+        let list = (self.tasks.as_ref()).is_some_and(|b| matches!(b.mode, Mode::Nav));
+        let mut takes = true;
+        if let Some(begun) = cut.title {
+            let plain = matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT);
+            match key.code {
+                // Shift on its own, and the rest of the hold of `n`.
+                KeyCode::Modifier(_) | KeyCode::CapsLock => {}
+                KeyCode::Char('n') if held && !begun => {}
+                KeyCode::Char('+') | KeyCode::Esc => return false,
+                KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => return false,
+                KeyCode::PageUp | KeyCode::PageDown => return false,
+                _ if !plain => return false,
+                // With no letter yet they go on to the next agent.
+                KeyCode::Char('0'..='9') | KeyCode::Tab if list && !begun => takes = false,
+                KeyCode::Enter if list && !begun => (takes, cut.title) = (false, Some(true)),
+                _ => cut.title = Some(true),
+            }
         }
-        true
+        if takes && cut.title != Some(false) {
+            self.notice = Some(cut.line.clone());
+        }
+        if let Some(board) = self.tasks.as_mut() {
+            // A number the title began with is no number.
+            board.number.take_if(|_| cut.title == Some(true) && takes);
+            board.cut_off = Some(cut);
+        }
+        takes
+    }
+
+    /// `n` was the key of a new task: a title typed after it, out of habit, is
+    /// no command, whatever `n` did.
+    pub(super) fn cut_after_n(&mut self) {
+        let at = self.now();
+        if let Some(board) = self.tasks.as_mut() {
+            let line = AFTER_N.to_owned();
+            let title = Some(false);
+            board.cut_off = Some(Cut { at, line, title });
+        }
+    }
+
+    /// Whether the card of `key` is in the rows of the grid on screen.
+    pub(super) fn in_view(&self, key: AgentKey) -> bool {
+        let tiles = self.board_tiles();
+        let view = self.tiles_view(tiles.len());
+        let mut shown = tiles.iter().skip(view.first).take(view.cells.len());
+        shown.any(|tile| tile.key == key)
+    }
+
+    /// Whether `y` on the command chat `pane` asks for would only type it: from
+    /// a card nobody sees that shell.
+    pub(super) fn would_type_unseen(&self, pane: PaneId) -> bool {
+        let chat = self.panes.get(&pane).and_then(PaneState::chat_state);
+        let ask = chat.and_then(|chat| chat.approvals().pending());
+        let Some(ask) = ask.filter(|ask| matches!(ask.ask(), ApprovalAsk::Run { .. })) else {
+            return false;
+        };
+        let shell = (self.own_target(pane)).and_then(|shell| self.panes.get(&shell));
+        let pty = shell.and_then(PaneState::pty);
+        ask.call().is_none() || pty.is_some_and(|pty| pty.emu.mouse_facts().alt_screen)
+    }
+
+    /// While it is set, the question of that chat is answered from its card.
+    pub(super) fn answer_from_card(&mut self, chat: Option<PaneId>) {
+        if let Some(board) = self.tasks.as_mut() {
+            board.answering = chat;
+        }
+    }
+
+    /// Whether the question of `chat` is being answered from its card, where
+    /// it was whole: the size of the hidden chat says nothing about it.
+    pub(crate) fn answered_on_card(&self, chat: PaneId) -> bool {
+        self.tasks.as_ref().and_then(|b| b.answering) == Some(chat)
+    }
+
+    /// `pane N, in tab M`.
+    fn place_of(&self, shell: PaneId) -> String {
+        let tab = self.tab_index(shell).map_or(0, |tab| tab + 1);
+        format!("pane {}, in tab {tab}", self.pane_number(shell))
+    }
+
+    /// What `y` on a card says before the command is written.
+    pub(super) fn sending_line(&self, chat: PaneId, shell: PaneId) -> String {
+        let who = self.agent_name(AgentKey::Chat(chat)).short();
+        format!(
+            "tasks: {who}: sending its command to {}",
+            self.place_of(shell)
+        )
+    }
+
+    /// The command of a card was written, or was not and why: the line takes
+    /// the place of the one that said it was being sent.
+    pub(crate) fn say_card_run(&mut self, chat: PaneId, shell: PaneId, not: Option<&str>) {
+        if self.tasks.is_none() {
+            return;
+        }
+        let who = self.agent_name(AgentKey::Chat(chat)).short();
+        let sending = self.sending_line(chat, shell);
+        self.notice.take_if(|said| *said == sending);
+        self.say_too(match not {
+            Some(why) => format!("tasks: {who}'s command did not run: {why}; Enter opens its chat"),
+            None => format!("tasks: {who}'s command runs in {}", self.place_of(shell)),
+        });
+        self.dirty = true;
     }
 
     /// The end of every update: the tile to keep is in view, unless the user

@@ -2029,6 +2029,7 @@ fn a_gone_worktree_can_be_forgotten_with_y_only() {
         a.update_settled(key('n')).is_empty(),
         "any other key keeps it"
     );
+    super::board_attention::wait(1_000);
     a.update_settled(key('s'));
     let sent = the_save(&a.update_settled(key('y')));
     let task = &sent.tasks[0];

@@ -25,13 +25,13 @@ const CLOSE_HINT: &str = "Esc closes the agents panel";
 const GONE: &str = "That agent is gone";
 /// Said by `y` and `n` on an agent that waits for something the panel cannot
 /// show in full or does not answer: its ask needs the chat.
-const ANSWER_IN_CHAT: &str = "Answer it in its chat: Enter goes there";
+pub(super) const ANSWER_IN_CHAT: &str = "Answer it in its chat: Enter goes there";
 /// Said by `y` and `n` on an agent that has no ask to answer.
-const NOT_WAITING: &str = "That agent is not waiting for you";
+pub(super) const NOT_WAITING: &str = "That agent is not waiting for you";
 /// Said by `y` and `n` on an ask that waits behind another one.
 const QUEUED: &str = "That ask waits behind another one: answer it in its chat";
 /// Said by `y` and `n` when the ask is not the one that was on screen.
-const CHANGED: &str = "That ask changed: check it and answer again";
+pub(super) const CHANGED: &str = "That ask changed: check it and answer again";
 /// Said once, when the desktop did not show an agent alert.
 const DESKTOP_LOST: &str = "Desktop notices unavailable: agent alerts show here only";
 /// The system line of `/agents` followed by text.
@@ -618,5 +618,30 @@ mod tests {
         note(900);
         assert_eq!(drawn.shown((pane, 1), "run", term), Some(true));
         assert!(!settled(1_699) && settled(1_700));
+    }
+
+    /// A frame that drew other words, part of them or another terminal in
+    /// between starts the delay again, also when it was one frame.
+    #[test]
+    fn each_thing_that_changes_in_a_frame_starts_the_delay_again() {
+        type Frame = (&'static str, (u16, u16), bool);
+        const SAME: Frame = ("run", (80, 25), true);
+        let others: [Frame; 3] = [
+            ("walk", (80, 25), true),
+            ("run", (100, 25), true),
+            ("run", (80, 25), false),
+        ];
+        for other in others {
+            let drawn = DrawnAsk::default();
+            let (pane, t0) = (PaneId::for_test(2), Instant::now());
+            let ms = std::time::Duration::from_millis;
+            for (at, (line, term, fits)) in [(0, SAME), (300, other), (600, SAME)] {
+                drawn.age();
+                drawn.note((pane, 1), Some(line), false, (term, t0 + ms(at)), |_| fits);
+            }
+            assert_eq!(drawn.shown((pane, 1), "run", (80, 25)), Some(true));
+            let settled = |at| drawn.settled(t0 + ms(at));
+            assert!(!settled(1_399) && settled(1_400), "{other:?}");
+        }
     }
 }
