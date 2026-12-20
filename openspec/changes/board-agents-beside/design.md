@@ -123,7 +123,7 @@ Rejected: moving the pane out of its tab into a panel (tabs, saved layouts and c
 
 ### D4. The header of the panel
 
-One row over the chat: `#1 Blog models · my-site · ! waiting 12s`. The board chat reads `board chat · my-site`; a chat with no task, its title or its place. The title is cut first with `…`, then the project goes; number and state stay whole at 49 columns. The row is in the accent colour while the panel has the keys, and the footer says it in words. `tiles::beside` returns it as `head`, so the chat, its question and `prompt_fits` all use one row less.
+One row over the chat: `━━ #1 Blog models · my-site · ! waiting 12s ━━━━`, a heavy line from edge to edge. Owner, 2026-12-20: as a muted text with a thin line after it, it was not clear where the list ended. One row is enough because the line starts at the left edge, before the title, where the rows of the list have their text; a second one would be taken from the chat, which has 14 at the least. The board chat reads `board chat · my-site`; a chat with no task, its title or its place. The title is cut first with `…`, then the project goes, then the time of the state; number and state are never cut. The row is bold and in the accent colour while the panel has the keys, blue while the board has them, and the footer says it in words. `tiles::beside` returns it as `head`, so the chat, its question and `prompt_fits` all use one row less.
 
 The sent text begins with `<task-context`, and `first_user_title` would make that the title of the tile. It takes the `title:` line of the block instead.
 
@@ -285,6 +285,10 @@ Owner, 2026-12-19, after a demo with six agents: three different states read `id
 - **Seen** is set by the user's key that opens the agent, beside or in its tab. A turn that ends in the chat that has the keys is seen at once; in a chat that is beside with the keys on the board it is not. It lives in memory only.
 - When it happens with the board open, a notice names the task, beside the desktop alert there is today. It moves nothing (D11).
 - `p` goes to the agents that wait first, then to the finished ones not seen, longest first; the notice of D9 only with neither. One that failed and was not seen goes with the finished ones. One not started is marked and counted, but `p` does not stop there: it has nothing to say yet, and the user knows they did not send it.
+- **Order of `p`.** Strictly the longest first would go back and forth between the first two when the user leaves them unanswered. One that was looked at since it began to wait goes after the rest, the one looked at longest ago first; one that begins to wait anew is new again.
+- `p` twice: the second, past the time of a held key, reaches the chat that just opened. For 0.8 s no key acts on its question, its list, its notes or its folder picker, `p` (the pane of a command, the provider of a failed worker, a pin) included.
+- The header and the footer also count the agents that failed and were not seen, since `p` goes to them.
+- A conversation never loses the messages of the user while its chat is open (a compaction keeps them, and there is no command that clears it), so a draft in a chat that worked is never `not started`.
 - The waiting mark and count win over the finished ones when there is no room.
 - Not a turn that ended: one the user cancelled, and one that goes on with a queued message or a worker.
 - The layout changed since (board-stacked-layout: the chat under the list, rows in place of pages). The states also go in the rows that count who is out of view and in the row that names who needs attention with the chat alone.
@@ -294,7 +298,7 @@ Owner, 2026-12-19, after a demo with six agents: three different states read `id
 From board-stacked-layout (S9 and its proposal), built with PR 2.
 
 - Only the border of the tile, the mark of the task row and the mark that starts a row of agents out of view. Lit: the border heavy in the colour of the state, the mark reversed. Dark: the board as it is when nothing blinks. Text never changes.
-- One cycle a second, all in step. An agent that waits, until it is answered; one that finished or failed, for three seconds, or until it is opened.
+- One cycle a second, all in step, that starts with the lit half. An agent that waits, until it is answered; one that finished or failed, for three seconds, or until it is opened.
 - It uses the animation clock that turns the spinner (100 ms). With nobody running, a tick draws only when a half of the cycle ends: twice a second. With nobody blinking the clock stops. With the list and the tiles hidden (the chat alone) nothing blinks.
 - `[notices] blink = false` turns it off.
 

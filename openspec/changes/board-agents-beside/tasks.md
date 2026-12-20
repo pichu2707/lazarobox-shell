@@ -65,6 +65,8 @@ Who has finished (owner, 2026-12-19; D12)
 - [x] 2.12 RED/GREEN: `p` and `Ctrl+Space p` go to the agents that wait first, then to the finished ones not seen, longest first. Notice only when there is neither.
 - [x] 2.15 RED/GREEN: the states in the rows that count who is out of view and in the row of who needs attention (board-stacked-layout).
 - [x] 2.16 RED/GREEN: the blinking (D13): only the border and the marks, two draws a second, three seconds for one that finished or failed, still with nobody to blink for, hidden or turned off.
+- [x] 2.17 RED/GREEN: after the owner tried it: the header of the panel as a heavy line from edge to edge (D4).
+- [x] 2.18 RED/GREEN: after the review: a second `p` acts on nothing in the chat that just opened; failed agents not seen are counted; a cycle starts lit.
 - [x] 2.13 READMEs (keys of the board, prefix table, the states) and CHANGELOG.
 - [x] 2.14 Live check, wide and narrow: two agents that wait, one that finished and one not started; one key from one to the next.
 

@@ -21,7 +21,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
 | Left column | 3/8 of the body, at least 49 for the chat, and 1 empty column after it |
 | Tiles | The rest, from the header to the footer: 122 of 194, 104 of 165, 70 of 120, 52 of 102. All of one size: a last row with fewer tiles leaves its room empty |
 | List | The rows its tasks need, at most half of the column |
-| Header of the chat | 1 row, filled with a line: it is what separates list and chat |
+| Header of the chat | 1 row, a heavy line from edge to edge with the name on it: it is what separates list and chat |
 | Chat | The rest, never less than 14 rows |
 | Header and footer of the board | The whole width |
 
