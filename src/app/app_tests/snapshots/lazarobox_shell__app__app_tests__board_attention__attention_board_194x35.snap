@@ -36,4 +36,4 @@ waiting for the model…                                                  ┌ #4
                                                                         │idle · 20s ago                        │┃waiting 2s · answer in the chat        ┃│running 5s                             │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
 keys go to #1 · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · x stop · Esc Esc close
- ◐ TASKS  /launch-task-6-f                                                                                                             ━━▰▰▰━━━ ⠹ thinking llama3:8b 1m39s  ollama › llama3:8b
+ ◐ TASKS  /launch-task-6-f                                                                                                                ━━▰▰▰━━━ ⠹ thinking llama3:8b 5s  ollama › llama3:8b

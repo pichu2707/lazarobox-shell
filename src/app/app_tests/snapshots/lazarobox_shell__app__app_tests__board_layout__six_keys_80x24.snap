@@ -25,4 +25,4 @@ waiting for the model…
 
 ! #2 · ! #5
 2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #1
- ◐ CHAT  /launch-task-1-a               ⠋ thinking 3m47s  ollama › llama3:8b
+ ◐ CHAT  /launch-task-1-a        ⠋ thinking llama3:8b 1s  ollama › llama3:8b

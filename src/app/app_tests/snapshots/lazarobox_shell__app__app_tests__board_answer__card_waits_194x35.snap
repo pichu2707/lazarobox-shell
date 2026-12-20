@@ -36,4 +36,4 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2 · these 
                                                                         │idle · 57s ago                        ││idle · 47s ago                         ││idle · 36s ago                         │
                                                                         └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘
 keys go to #1 · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · z chat size · b waits on · s worktree · x stop · Esc Esc close
- ◐ TASKS  /launch-task-4-d                                                                                                          ▰▰▰━━━━━ ⠋ thinking llama3:8b 1m25s +1  ollama › llama3:8b
+ ◐ TASKS  /launch-task-4-d                                                                                                            ▰▰▰━━━━━ ⠋ thinking llama3:8b 17s +1  ollama › llama3:8b

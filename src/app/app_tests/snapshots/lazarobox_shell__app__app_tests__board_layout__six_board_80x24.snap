@@ -25,4 +25,4 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
                           ↓ 4 more · 1 waiting
 keys: #1 · 2 waiting: p · Enter open · a agent · o chat · + new · Esc Esc close
- ◐ TASKS  /launch-task-1-a              ⠋ thinking 3m48s  ollama › llama3:8b
+ ◐ TASKS  /launch-task-1-a                 ⠋ thinking 2s  ollama › llama3:8b

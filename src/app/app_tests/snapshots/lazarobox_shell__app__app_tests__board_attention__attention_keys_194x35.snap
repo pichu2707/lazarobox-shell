@@ -36,4 +36,4 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started · ⬡ 
                                                                         │idle · 28s ago                        │┃waiting 10s · answer in the chat       ┃│running 13s                            │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
 2 waiting · Ctrl+Space p next · Ctrl+Space h board · keys go to #2 Blog models · Ctrl+Space z chat size
- ◐ CHAT  /launch-task-2-b                                                                                                              ━━▰▰▰━━━ ⠹ thinking llama3:8b 1m47s  ollama › llama3:8b
+ ◐ CHAT  /launch-task-2-b                                                                                                                ━━▰▰▰━━━ ⠹ thinking llama3:8b 13s  ollama › llama3:8b

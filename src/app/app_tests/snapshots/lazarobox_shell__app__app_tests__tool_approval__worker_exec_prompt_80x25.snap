@@ -26,4 +26,4 @@ expression: screen
                                        │runs project code: build.rs, tests, Carg
                                        │o.toml and .cargo/config
                                        │y call it · n deny
- ◐ CHAT  /launch                 ⠋ thinking llama3:8b 0s  ollama › llama3:8b
+ ◐ CHAT  /launch                 ⠋ thinking llama3:8b 1s  ollama › llama3:8b
