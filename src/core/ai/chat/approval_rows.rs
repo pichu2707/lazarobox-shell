@@ -9,7 +9,7 @@
 
 use super::{
     BlockWhy, ChatState,
-    approval::{ApprovalPrompt, HELD_KEYS},
+    approval::{ApprovalPrompt, HELD_ALONE_KEYS, HELD_KEYS},
     wrap::wrap_ranges,
 };
 use crate::core::width::cut;
@@ -94,7 +94,8 @@ fn full_rows(prompt: &ApprovalPrompt, width: usize, height: usize) -> Option<Vec
             // The reason of the GitHub block, or of a command that cannot run,
             // must not vanish in a short pane: with no spare row it leads the
             // head row, ahead of the target.
-            let stays = |why: &&str| !spare && (is_block(why) || prompt.keys == HELD_KEYS);
+            let held = [HELD_KEYS, HELD_ALONE_KEYS].contains(&prompt.keys);
+            let stays = |why: &&str| !spare && (is_block(why) || held);
             let head = match prompt.why.as_deref().filter(stays) {
                 Some(why) => Part::Head(cut(&format!("{why} - {}", prompt.target), width)),
                 None => head,

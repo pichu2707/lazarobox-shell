@@ -1431,13 +1431,21 @@ fn the_chat_beside_the_board_never_types_in_a_shell_out_of_sight() {
     use crate::core::ai::chat::approval::{HALF_TYPED, NO_CWD, RUN_KEYS, RUNNING, TYPE_KEYS};
     type Set = fn(&mut App, PaneId, PaneId);
     const FULL: &str = "the pane runs a full-screen app";
+    const TAB: &str = "the shell cannot take a command with a tab safely";
+    const LINES: &str = "the shell cannot take a multi-line command safely";
+    // A shell with no bracketed paste, as these are.
+    fn asks_for(a: &mut App, chat: PaneId, shell: PaneId, command: &str) {
+        a.close_approval(chat, Reply::Decline);
+        a.open_prompt(chat, (1, CallId(9)), Some(shell), run(command), None);
+        wait(1_000);
+    }
     fn pty(a: &mut App, shell: PaneId) -> &mut PtyPane {
         a.panes
             .get_mut(&shell)
             .and_then(PaneState::pty_mut)
             .unwrap()
     }
-    let cases: [(&str, Set); 5] = [
+    let cases: [(&str, Set); 7] = [
         (RUNNING, |a, chat, shell| {
             let slot = a.run_approved(chat, (9, CallId(9)), shell, ("sleep 9", None));
             assert_eq!(runs(&slot).len(), 1);
@@ -1460,6 +1468,10 @@ fn the_chat_beside_the_board_never_types_in_a_shell_out_of_sight() {
                 state.set_run_target(Some(shell));
             },
         ),
+        (TAB, |a, chat, shell| {
+            asks_for(a, chat, shell, "printf 'a\tb'")
+        }),
+        (LINES, |a, chat, shell| asks_for(a, chat, shell, "ls\npwd")),
     ];
     for (why, set) in cases {
         let (mut a, panes, _) = two_ask();
@@ -1475,7 +1487,7 @@ fn the_chat_beside_the_board_never_types_in_a_shell_out_of_sight() {
             "{}",
             prompt.target
         );
-        assert_eq!(prompt.keys, "n cancel \u{b7} p next pane");
+        assert_eq!(prompt.keys, "n cancel", "no other pane to pick");
         for _ in 0..2 {
             let effects = tap_char(&mut a, 'y');
             assert_eq!(effects, [], "{why}: nothing written, nobody told");
@@ -1489,11 +1501,15 @@ fn the_chat_beside_the_board_never_types_in_a_shell_out_of_sight() {
         assert!(a.board().is_none(), "{why}");
         assert!(a.tiling().panes.iter().any(|(id, _)| *id == shell), "{why}");
         let prompt = a.approval_prompt(panes[0]).unwrap();
-        let keys = [TYPE_KEYS, RUN_KEYS][usize::from(why == FULL)];
+        let (keys, count) = match why {
+            FULL | TAB => (RUN_KEYS, 0),
+            LINES => (TYPE_KEYS, 0),
+            _ => (TYPE_KEYS, 1),
+        };
         assert_eq!(prompt.keys, keys, "{why}: as before");
         wait(1_000);
         let written = writes(&tap_char(&mut a, 'y'));
-        assert_eq!(written, usize::from(why != FULL), "{why}");
+        assert_eq!(written, count, "{why}");
         assert!(!asks(&a, panes[0]), "{why}");
     }
 }
@@ -1519,12 +1535,13 @@ fn a_question_free_again_runs_and_another_chat_says_where_its_shell_is() {
         notice(&a)
     );
     dirty(&mut a, false);
+    a.update(AppEvent::AnimTick);
+    wait(1_000);
     assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], shell)]);
 }
 
 #[test]
 fn a_question_whose_shell_is_gone_offers_no_y_beside_the_board() {
-    use crate::core::ai::chat::approval::HELD_KEYS;
     let (mut a, panes, _) = two_ask();
     let shell = shell_of(&mut a, 1);
     open(&mut a, 1);
@@ -1532,7 +1549,13 @@ fn a_question_whose_shell_is_gone_offers_no_y_beside_the_board() {
     a.update(AppEvent::Pty(shell, PtyEvent::Exited));
     let prompt = a.approval_prompt(panes[0]).unwrap();
     assert_eq!(prompt.target, "target pane is gone");
-    assert_eq!(prompt.keys, HELD_KEYS);
+    assert_eq!(prompt.keys, "n cancel", "no shell is left");
+    assert_eq!(tap_char(&mut a, 'y'), []);
+    assert_eq!(
+        notice(&a),
+        "No shell pane in this tab",
+        "and no `p` is told"
+    );
 }
 
 fn owner(foreground: bool) -> RunEvent {
@@ -1547,7 +1570,7 @@ fn owner(foreground: bool) -> RunEvent {
 /// pane while a command waits for it, so the question never offers to run.
 #[test]
 fn a_program_in_the_hidden_shell_holds_the_question_until_it_ends() {
-    use crate::core::ai::chat::approval::{HELD_KEYS, RUN_KEYS};
+    use crate::core::ai::chat::approval::RUN_KEYS;
     const BUSY: &str = "the pane is running a program";
     for by_probe in [true, false] {
         let (mut a, panes, _) = two_ask();
@@ -1557,7 +1580,7 @@ fn a_program_in_the_hidden_shell_holds_the_question_until_it_ends() {
             assert!(prompt.target.starts_with("cannot run in pane 3"));
             assert_eq!(
                 (prompt.why.as_deref(), prompt.keys),
-                (Some(BUSY), HELD_KEYS)
+                (Some(BUSY), "n cancel")
             );
         };
         assert!(a.run_probes().contains(&shell), "a question waits for it");
@@ -1587,9 +1610,20 @@ fn a_program_in_the_hidden_shell_holds_the_question_until_it_ends() {
         // A reading that tells nothing changes nothing.
         a.update(AppEvent::Run(shell, probe_unknown()));
         held(&a);
+        let armed = chat(&a, panes[0]).armed_at();
+        assert!(armed.is_some_and(|at| at < a.now()), "its delay goes on");
         a.update(AppEvent::Run(shell, owner(true)));
         let prompt = a.approval_prompt(panes[0]).unwrap();
         assert_eq!((prompt.why, prompt.keys), (None, RUN_KEYS));
+        // It is another question now: what it said is over and it waits.
+        assert_eq!(a.notice(), None);
+        let armed = Some(a.now() + ASK_ARM_DELAY);
+        assert_eq!(chat(&a, panes[0]).armed_at(), armed);
+        assert_eq!(tap_char(&mut a, 'y'), []);
+        wait(400);
+        a.update(AppEvent::Run(shell, owner(true)));
+        assert_eq!(chat(&a, panes[0]).armed_at(), armed, "once");
+        wait(500);
         assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], shell)]);
     }
     // With the board closed the shell is in sight and nothing is read.
@@ -1669,7 +1703,7 @@ fn the_keys_of_a_question_show_in_the_chat_beside_the_board() {
                     "run in pane 3",
                     "y run it \u{b7} n cancel \u{b7} p next pane",
                 ),
-                _ => ("cannot run in pane 3", "n cancel \u{b7} p next pane"),
+                _ => ("cannot run in pane 3", "n cancel"),
             };
             for lead in ["\u{2026} ", ""] {
                 let (rows, _) = drawn(&a, size);
@@ -1693,6 +1727,95 @@ fn the_keys_of_a_question_show_in_the_chat_beside_the_board() {
             }
         }
     }
+}
+
+/// A reason of the pane that was true when the question opened is not told
+/// once it is over: with the board open the pane itself says how it is.
+#[test]
+fn a_stored_reason_of_the_pane_does_not_outlive_it() {
+    use crate::core::ai::chat::approval::{BUSY, HALF_TYPED, NO_CWD, RUNNING};
+    const RISK: &str = "shell metacharacter: `&&`";
+    for why in [BUSY, RUNNING, HALF_TYPED, NO_CWD] {
+        for (stored, shown) in [
+            (why.to_owned(), None),
+            (format!("{why}; {RISK}"), Some(RISK)),
+        ] {
+            let (mut a, panes, _) = two_ask();
+            let shell = shell_of(&mut a, 1);
+            a.close_approval(panes[0], Reply::Decline);
+            let (call, kept) = ((1, CallId(1)), Some(stored.clone()));
+            a.open_prompt(panes[0], call, Some(shell), run("ls"), kept.clone());
+            let told = a.approval_prompt(panes[0]).unwrap().why;
+            assert_eq!(told.as_deref(), shown, "{stored}");
+            look(&mut a, 1, BIG);
+            let sent = runs(&tap_char(&mut a, 'y')).len();
+            assert_eq!(sent, usize::from(shown.is_none()), "{stored}: the card");
+            if sent == 0 {
+                close_board(&mut a);
+                let told = a.approval_prompt(panes[0]).unwrap().why;
+                assert_eq!(told, kept, "in its own tab, as before");
+            }
+        }
+    }
+}
+
+#[test]
+fn p_says_when_there_is_no_other_shell_and_goes_to_one_that_is_free() {
+    use crate::core::ai::chat::approval::{HELD_KEYS, RUN_KEYS};
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    let dirty = |a: &mut App, pane| {
+        let pty = a.panes.get_mut(&pane).and_then(PaneState::pty_mut).unwrap();
+        pty.user_dirty = true;
+    };
+    dirty(&mut a, shell);
+    open(&mut a, 1);
+    wait(1_000);
+    assert_eq!(tap_char(&mut a, 'p'), []);
+    assert_eq!(notice(&a), "No other shell pane in this tab");
+    // A second shell in that tab, made while the board is put aside.
+    prefixed(&mut a, "h");
+    let was = (a.tasks.take(), a.active, a.input);
+    a.input = InputMode::Terminal;
+    a.show_pane(shell);
+    prefixed(&mut a, "wv");
+    let other = a.focused();
+    assert_ne!(other, shell);
+    a.update(AppEvent::Cwd(other, "/launch-task-1-a".into()));
+    (a.tasks, a.active, a.input) = was;
+    open(&mut a, 1);
+    wait(1_000);
+    assert_eq!(a.approval_prompt(panes[0]).unwrap().keys, HELD_KEYS);
+    tap_char(&mut a, 'y');
+    assert!(notice(&a).contains("not run"), "{}", notice(&a));
+    tap_char(&mut a, 'p');
+    assert_eq!(a.notice(), None);
+    assert_eq!(a.approval_prompt(panes[0]).unwrap().keys, RUN_KEYS);
+    assert_eq!(tap_char(&mut a, 'y'), [], "it waits its delay");
+    wait(1_000);
+    assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], other)]);
+}
+
+/// Only its own notice goes with the reason (the busy test sees it go).
+#[test]
+fn the_notice_of_a_held_command_goes_with_its_reason_and_no_other_does() {
+    let held = || {
+        let (mut a, _, _) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        a.update(AppEvent::Run(shell, owner(false)));
+        open(&mut a, 1);
+        wait(1_000);
+        tap_char(&mut a, 'y');
+        (a, shell)
+    };
+    let (mut a, shell) = held();
+    let said = notice(&a).to_owned();
+    assert!(said.contains("not run"), "{said}");
+    a.update(AppEvent::Run(shell, owner(false)));
+    assert_eq!(notice(&a), said, "it is still so");
+    a.notice = Some("another line".to_owned());
+    a.update(AppEvent::Run(shell, owner(true)));
+    assert_eq!(notice(&a), "another line");
 }
 
 /// In a question of the board `+` and `r` open nothing.

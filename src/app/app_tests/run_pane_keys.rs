@@ -190,13 +190,16 @@ fn a_multiline_command_is_one_bracketed_paste_when_the_shell_asked_for_it() {
 
 #[test]
 fn without_bracketed_paste_multiline_and_tabs_are_refused_and_one_line_is_raw() {
-    for text in ["```bash\na\nb\n```", "```bash\na\tb\n```"] {
+    for (text, what) in [
+        ("```bash\na\nb\n```", "multi-line command"),
+        ("```bash\na\tb\n```", "command with a tab"),
+    ] {
         let mut a = opened(text);
         let effects = a.update(key('y'));
         assert!(writes(&effects).is_empty(), "{text:?}");
         assert_eq!(
             a.notice(),
-            Some("The shell cannot take a multi-line command safely"),
+            Some(&*format!("The shell cannot take a {what} safely")),
             "{text:?}"
         );
         assert_eq!(pending_id(&a, id2()), None, "{text:?}");

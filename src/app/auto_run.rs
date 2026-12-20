@@ -295,10 +295,7 @@ impl App {
         let Some(slot) = pty.run.take_if(|slot| slot.call == call && waiting(slot)) else {
             return Vec::new();
         };
-        // With the board open the pane itself says so, for as long as it is.
-        let busy = matches!(event, RunEvent::NotRun { reason: BUSY, .. });
-        let told = busy && slot.unseen && self.tasks.is_some();
-        pty.busy |= busy;
+        pty.busy |= matches!(event, RunEvent::NotRun { reason: BUSY, .. });
         if let (true, RunEvent::NotRun { reason, .. }) = (slot.unseen, &event) {
             self.say_card_run(slot.chat, target, Some(reason));
         }
@@ -339,7 +336,6 @@ impl App {
                 }
                 Some(reason.to_owned())
             }
-            RunEvent::NotRun { .. } if told => slot.why,
             RunEvent::NotRun { reason, .. } => Some(match slot.why {
                 Some(why) if why.contains(reason) => why,
                 Some(why) => format!("{reason}; {why}"),
@@ -470,14 +466,8 @@ impl App {
     /// those a command waits for: the runtime probes them on its tick, and no
     /// other pane.
     pub fn run_probes(&self) -> Vec<PaneId> {
-        let asked: Vec<PaneId> = (self.panes.iter())
-            .filter(|_| self.tasks.is_some())
-            .filter(|(_, state)| {
-                let chat = state.chat_state();
-                let asks = chat.and_then(|chat| chat.approvals().pending());
-                asks.is_some_and(|asks| matches!(asks.ask(), ApprovalAsk::Run { .. }))
-            })
-            .filter_map(|(id, _)| self.own_target(*id))
+        let asked: Vec<PaneId> = (self.asked_runs())
+            .filter_map(|(id, _)| self.own_target(id))
             .collect();
         (self.panes.iter())
             .filter(|(id, state)| {

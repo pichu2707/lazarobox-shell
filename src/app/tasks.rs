@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::{agents::DrawnAsk, *};
+use super::{agents::DrawnAsk, run::Held, *};
 use crate::core::ai::chat::{Phase, composer::COMPOSER_CAP};
 use crate::core::ai::{
     config::AgentKit,
@@ -300,6 +300,10 @@ pub struct Board {
     cut_off: Option<reach::Cut>,
     /// The pane of the command a card sent, and the notice of it.
     sending: Option<(PaneId, String)>,
+    /// The commands that could not run at the last update (see
+    /// [`App::held_runs`]), and what `y` said of one of them.
+    held_runs: Vec<Held>,
+    held_said: Option<(PaneId, &'static str, String)>,
     /// The number that is being typed, and when its last digit was.
     number: Option<(String, Instant)>,
     /// What the notice says of the turns that ended, and whose they were.
@@ -362,6 +366,8 @@ impl Board {
             opened: None,
             cut_off: None,
             sending: None,
+            held_runs: Vec::new(),
+            held_said: None,
             number: None,
             turns_said: None,
         }

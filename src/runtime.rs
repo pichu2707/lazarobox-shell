@@ -1444,7 +1444,7 @@ async fn run_loop(
             _ = tick.tick() => {
                 // `select!` picks a ready branch at random, so output that is
                 // queued could lose to this tick and be probed around: while
-                // a written run settles, the queued pty output is fed first
+                // a pane is probed, the queued pty output is fed first
                 // (within the budget; the rest is fed before the next probe
                 // of a later tick, and a settle needs 250 ms of quiet anyway).
                 if !app.run_probes().is_empty() {
@@ -1455,7 +1455,8 @@ async fn run_loop(
                         }
                     }
                 }
-                // Only while a written run settles: an idle app reads nothing.
+                // Only while a written run settles, or a command waits for its
+                // pane behind the task board: an idle app reads nothing.
                 for event in panes.probes(&app.run_probes()) {
                     if step(&mut app, event, panes) {
                         return Ok(());
@@ -2809,7 +2810,7 @@ impl Panes {
     }
 
     /// One reading of each pane in `ids`, whose run is being settled (design
-    /// D22): the foreground check and the directory are one syscall and one
+    /// D22) or that a command waits for behind the task board: the foreground check and the directory are one syscall and one
     /// link read, with no thread or timer of their own. A pane that is gone
     /// yields none.
     fn probes(&self, ids: &[PaneId]) -> Vec<AppEvent> {

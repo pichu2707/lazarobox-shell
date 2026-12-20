@@ -10,19 +10,20 @@ use crate::core::ai::{
     chat::{
         approval::{
             Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXTERNAL_KEYS,
-            FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_KEYS,
+            FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_ALONE_KEYS, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
             OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
             Reply, SEARCH_KEYS, TYPE_KEYS, YOURS, drive_grant_prompt, exec_notice, grant_prompt,
-            may_run_on_y, run_sent_line, tool_grant_prompt,
+            may_run_on_y, run_sent_line, tool_grant_prompt, without_pane_state,
         },
         approval_rows::fits,
         engine::{CallId, Decision},
         yank,
     },
     sanitize,
-    tools::command::{CONTINUATION, validate},
+    tools::command::{CONTINUATION, Command, validate},
 };
+use crate::core::pane::TermModes;
 
 /// Notices for the refusals of `Prefix e`.
 const CHAT_ONLY: &str = "Run in pane works from a chat";
@@ -31,7 +32,12 @@ const TOOLS_OFF: &str = "Tools are off: nothing can run from the chat";
 const NO_COMMAND: &str = "No runnable command in the last answer";
 const NO_SHELL: &str = "No shell pane in this tab";
 const TARGET_GONE: &str = "That pane is gone: press p to pick another";
-const NO_PASTE_MODE: &str = "The shell cannot take a multi-line command safely";
+const ONLY_SHELL: &str = "No other shell pane in this tab";
+/// What a shell with no bracketed paste cannot take, and why.
+const NO_PASTE: [(char, &str); 2] = [
+    ('\n', "the shell cannot take a multi-line command safely"),
+    ('\t', "the shell cannot take a command with a tab safely"),
+];
 pub(super) const ANSWER_FIRST: &str = "Answer the pending confirm first";
 /// An answer key that came before the prompt could take it.
 pub(super) const JUST_OPENED: &str = "Prompt just opened: answer again in a moment";
@@ -48,6 +54,9 @@ pub(super) struct Refused {
     pub(super) notice: String,
     pub(super) reason: &'static str,
 }
+
+/// A chat, the question of its command and why that cannot run.
+pub(super) type Held = (PaneId, u64, &'static str);
 
 impl App {
     /// Brings the chats in line with `[ai.tools]`: tools off ends every
@@ -308,7 +317,8 @@ impl App {
     fn approve_run(&mut self, id: PaneId) -> Vec<Effect> {
         let Some(target) = self.own_target(id) else {
             // The target is gone: the confirm stays so `p` can pick another.
-            self.notice = Some(TARGET_GONE.to_owned());
+            let gone = [TARGET_GONE, NO_SHELL][usize::from(self.own_shells(id).is_empty())];
+            self.notice = Some(gone.to_owned());
             return Vec::new();
         };
         let blocker = self.run_blocker(id, target);
@@ -330,7 +340,7 @@ impl App {
 
     /// Why `y` does not run the command chat `chat` asks for. With the board
     /// open its pane is out of sight, so there a command that `y` would type,
-    /// or that a full-screen program would refuse, stays asked.
+    /// or that the checks of the write would refuse, stays asked.
     fn run_blocker(&self, chat: PaneId, target: PaneId) -> Option<&'static str> {
         let approval = self.panes.get(&chat)?.chat_state()?.approvals().pending()?;
         let ApprovalAsk::Run { command } = approval.ask() else {
@@ -338,8 +348,8 @@ impl App {
         };
         let pty = self.panes.get(&target).and_then(PaneState::pty);
         let hidden = self.tasks.is_some();
-        if hidden && pty.is_some_and(|pty| pty.emu.mouse_facts().alt_screen) {
-            return Some(FULL_SCREEN);
+        if let (true, Err(refused)) = (hidden, self.writable(target, command)) {
+            return Some(refused.reason);
         }
         let busy = hidden && pty.is_some_and(|pty| pty.busy);
         match approval.call() {
@@ -444,6 +454,13 @@ impl App {
         target: PaneId,
         command: &str,
     ) -> Result<Vec<u8>, Refused> {
+        let command = self.writable(target, command)?;
+        self.frame_bytes(target, command.as_str())
+    }
+
+    /// Every check of [`typed_bytes`](Self::typed_bytes), which writes nothing:
+    /// a prompt asks it too, so what it offers is never refused after `y`.
+    fn writable(&self, target: PaneId, command: &str) -> Result<Command, Refused> {
         let command = validate(command).map_err(|refusal| Refused {
             notice: format!("Command refused: {}", refusal.reason()),
             reason: if CONTINUATION.contains(&refusal.reason()) {
@@ -452,15 +469,28 @@ impl App {
                 "the command was refused"
             },
         })?;
-        self.frame_bytes(target, command.as_str())
+        self.check_pane(target, command.as_str())?;
+        Ok(command)
     }
 
     /// The post-validation half of [`typed_bytes`](Self::typed_bytes): the
     /// pane checks and the bytes for `text`, already validated, framed by the
     /// state of the pane now. A run appends its `\r` to these.
     pub(super) fn frame_bytes(&mut self, target: PaneId, text: &str) -> Result<Vec<u8>, Refused> {
+        let modes = self.check_pane(target, text)?;
+        if let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) {
+            pty.emu.set_scrollback(0);
+        }
+        Ok(match modes.bracketed_paste {
+            true => encode_paste(text, modes),
+            false => text.as_bytes().to_vec(),
+        })
+    }
+
+    /// The pane checks of [`frame_bytes`](Self::frame_bytes).
+    fn check_pane(&self, target: PaneId, text: &str) -> Result<TermModes, Refused> {
         let number = self.pane_number(target);
-        let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
+        let Some(pty) = self.panes.get(&target).and_then(PaneState::pty) else {
             return Err(Refused {
                 notice: TARGET_GONE.to_owned(),
                 reason: "the pane is gone",
@@ -479,18 +509,14 @@ impl App {
             });
         }
         let modes = pty.emu.modes();
-        let bytes = if modes.bracketed_paste {
-            encode_paste(text, modes)
-        } else if text.contains(['\n', '\t']) {
-            return Err(Refused {
-                notice: NO_PASTE_MODE.to_owned(),
-                reason: "the shell cannot take a multi-line command safely",
-            });
-        } else {
-            text.as_bytes().to_vec()
-        };
-        pty.emu.set_scrollback(0);
-        Ok(bytes)
+        let unsafe_raw = NO_PASTE.iter().find(|(c, _)| text.contains(*c));
+        match unsafe_raw.filter(|_| !modes.bracketed_paste) {
+            Some((_, reason)) => Err(Refused {
+                notice: reason.replacen('t', "T", 1),
+                reason,
+            }),
+            None => Ok(modes),
+        }
     }
 
     /// `p`: the next shell pane of the tab becomes the target, with wrap.
@@ -514,6 +540,9 @@ impl App {
             None => shells.first(),
         };
         match next {
+            Some(_) if shells.len() == 1 && chat.run_target() == next.copied() => {
+                self.notice = Some(ONLY_SHELL.to_owned());
+            }
             Some(next) => chat.set_run_target(Some(*next)),
             None => self.notice = Some(NO_SHELL.to_owned()),
         }
@@ -576,6 +605,26 @@ impl App {
             Err(_) => self.notice = Some(ALREADY_OPEN.to_owned()),
         }
         Vec::new()
+    }
+
+    /// With the board open, the chats that ask to run a command, and the
+    /// question of each.
+    pub(super) fn asked_runs(&self) -> impl Iterator<Item = (PaneId, u64)> + '_ {
+        let panes = self.panes.iter().filter(|_| self.tasks.is_some());
+        panes.filter_map(|(id, state)| {
+            let asks = state.chat_state()?.approvals().pending()?;
+            matches!(asks.ask(), ApprovalAsk::Run { .. }).then(|| (*id, asks.id()))
+        })
+    }
+
+    /// Those that cannot run now.
+    pub(super) fn held_runs(&self) -> Vec<Held> {
+        let held = |(id, ask)| {
+            let blocker = |target| self.run_blocker(id, target);
+            let why = (self.own_target(id)).map_or(Some(TARGET_GONE), blocker)?;
+            Some((id, ask, why))
+        };
+        self.asked_runs().filter_map(held).collect()
     }
 
     /// The shell panes of the tab of chat `id`, in layout order.
@@ -648,6 +697,11 @@ impl App {
                 // before the key. A prompt opened before the GitHub read
                 // follows the block, which comes before any other reason.
                 let live_target = self.own_target(id);
+                // With the board open the pane is read as it is now.
+                if self.tasks.is_some() {
+                    why = why.as_deref().and_then(without_pane_state);
+                }
+                let others = (self.own_shells(id).iter()).any(|pane| Some(*pane) != live_target);
                 let blocker = live_target.and_then(|pane| self.run_blocker(id, pane));
                 // `y` only shows TARGET_GONE when the target is gone: no run.
                 let runs = approval.call().is_some() && blocker.is_none() && live_target.is_some();
@@ -664,14 +718,14 @@ impl App {
                     // The risk reason stays; the blocker says why `y` types,
                     // or does nothing.
                     why = Some(match why {
-                        Some(risk) if risk.contains(blocker) => risk,
                         Some(risk) => format!("{blocker}; {risk}"),
                         None => blocker.to_owned(),
                     });
                 }
                 let (verb, keys) = match (runs, self.tasks.is_some()) {
                     (true, _) => ("run", RUN_KEYS),
-                    (_, true) => ("cannot run", HELD_KEYS),
+                    (_, true) if others => ("cannot run", HELD_KEYS),
+                    (_, true) => ("cannot run", HELD_ALONE_KEYS),
                     _ => ("type", TYPE_KEYS),
                 };
                 let target = live_target.and_then(|pane| self.pane_label(pane, verb));
