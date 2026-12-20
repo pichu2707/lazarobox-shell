@@ -76,7 +76,7 @@ fn the_chat_goes_under_the_list_and_the_tiles_take_the_rest() {
     assert_eq!(chat.y + chat.height, end, "down to the footer");
     let head = &rows[usize::from(chat.y) - 1];
     assert!(
-        head.starts_with("#2 Blog models · repo · ! waiting"),
+        head.starts_with("━━ #2 Blog models · repo · ! waiting"),
         "{head}"
     );
     let last = &rows[usize::from(chat.y) - 2];
@@ -341,7 +341,7 @@ fn an_agent_has_the_name_of_its_task_everywhere() {
     assert!(text.contains("┌▸ #2 Page templates  · idle"), "{text}");
     open(&mut a, 1);
     let text = joined(&a, 165, 42);
-    assert!(text.contains("\n#1 Blog models · repo · idle"), "{text}");
+    assert!(text.contains("\n━━ #1 Blog models · repo · idle"), "{text}");
     assert!(text.contains("keys go to #1 Blog models"), "{text}");
     prefixed(&mut a, "h");
     pick(&mut a, two);

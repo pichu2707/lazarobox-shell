@@ -3,7 +3,7 @@ source: src/app/app_tests/board_scroll.rs
 expression: "lines.join(\"\\n\")"
 ---
  11 launch-task-10-x  12 launch-task-11-x  13 launch-task-12-x  14 launch-task-1
-#12 a task · repo · idle · 37s ago ─────────────────────────────────────────────
+━━ #12 a task · repo · idle · 37s ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 
 

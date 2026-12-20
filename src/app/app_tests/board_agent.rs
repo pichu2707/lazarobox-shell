@@ -898,7 +898,7 @@ fn an_agent_of_another_repository_is_named_after_its_project() {
     tap(&mut a, KeyCode::Enter);
     assert_beside(&a, one);
     let text = joined(&a, 140, 30);
-    assert!(text.contains("\nmy-api #1 new chat · idle"), "{text}");
+    assert!(text.contains("\n━━ my-api #1 new chat · idle"), "{text}");
     assert!(text.contains("┌▸ my-api #1 new chat  · idle"), "{text}");
     assert!(text.contains("keys go to my-api #1"), "{text}");
     let tab = tab_of(&a, one) + 1;
@@ -1162,27 +1162,87 @@ fn the_panel_is_one_row_shorter_for_its_header() {
     assert_eq!((rect.y, rect.height), (body.y + 1, body.height - 1));
     assert_eq!(a.panes[&one].size.rows, rect.height);
     let row = screen(&a, (140, 20))[usize::from(body.y)].clone();
-    assert!(row.contains("#1 Blog models · repo · idle"), "{row}");
+    assert!(row.contains("━━ #1 Blog models · repo · idle"), "{row}");
 }
 
 #[test]
 fn the_header_gives_up_the_title_before_the_project_and_keeps_the_rest() {
-    use crate::core::tasks::tiles::panel_head;
-    let long = "Blog models with every field the old site had";
-    let head = |width| panel_head(["#1 ", long, "my-site", "! waiting 12s"], width);
+    use crate::core::tasks::tiles::{Name, panel_head};
+    let name = Name {
+        number: "#12".into(),
+        title: "Blog models with every field the old site had".into(),
+        ..Name::default()
+    };
+    let said = |width| {
+        let state = ["● finished · 12m ago · your turn", "● finished"];
+        panel_head(&name, "my-site", state, width)
+    };
+    let waits = |width| panel_head(&name, "my-site", ["! waiting 12s", "! waiting"], width);
     assert_eq!(
-        head(80),
-        "#1 Blog models with every field the old site had · my-site · ! waiting 12s"
+        waits(84),
+        "━━ #12 Blog models with every field the old site had · my-site · ! waiting 12s ━━━━━"
     );
     assert_eq!(
-        head(49),
-        "#1 Blog models with ev… · my-site · ! waiting 12s"
+        waits(49),
+        "━━ #12 Blog models wit… · my-site · ! waiting 12s"
     );
-    assert_eq!(head(30), "#1 Blog model… · ! waiting 12s");
-    for width in 22..100 {
-        let text = head(width);
-        assert!(text.chars().count() <= width, "{width}: {text}");
-        assert!(text.starts_with("#1 ") && text.ends_with("! waiting 12s"));
+    assert_eq!(waits(30), "━━ #12 Blog m… · ! waiting 12s");
+    let text = "━━ #12 Blog m… · ● finished · 12m ago · your turn";
+    assert_eq!(said(49), text);
+    for width in 17..120 {
+        for text in [said(width), waits(width)] {
+            assert_eq!(text.chars().count(), width, "{text}");
+            assert!(text.contains("#12"), "{width}: {text}");
+            assert!(text.contains("● finished") || text.contains("! waiting"));
+            assert!(width < 20 || text.starts_with("━━ #12"), "{width}: {text}");
+        }
+    }
+    // The project of another repository goes before its number does.
+    let other = Name {
+        project: "a-long-project-name".into(),
+        ..name.clone()
+    };
+    for width in 16..60 {
+        let text = panel_head(&other, "", ["! waiting 12s", "! waiting"], width);
+        assert!(text.contains("#12") && text.contains("! waiting"), "{text}");
+    }
+    for width in 0..17 {
+        assert!(said(width).chars().count() <= width);
+    }
+}
+
+#[test]
+fn the_header_is_a_heavy_line_that_says_where_the_keys_go() {
+    use crate::ui::theme::LazaroboxTheme;
+    use ratatui::style::Modifier;
+    let theme = LazaroboxTheme::default();
+    // Under the list, at the right of the board and alone.
+    for size in [(194, 35), (140, 20), (80, 24)] {
+        let (mut a, one, _) = beside_one(size.0, size.1);
+        let (_, rect) = a.tiling().panes[0];
+        let end = rect.x + rect.width;
+        let row = |a: &App| {
+            let buf = super::board_attention::painted(a, size);
+            let cells = (rect.x..end).map(|x| buf[(x, rect.y - 1)].clone());
+            cells.collect::<Vec<_>>()
+        };
+        let cells = row(&a);
+        let text: String = cells.iter().map(|c| c.symbol()).collect();
+        assert!(text.starts_with("━━ #1 Blog models"), "{size:?}: {text}");
+        assert!(text.ends_with("━━"), "{size:?}: {text}");
+        let keys = theme.input_accent(a.input());
+        assert!(cells.iter().all(|c| c.fg == keys), "{size:?}");
+        assert!(cells.iter().all(|c| c.modifier.contains(Modifier::BOLD)));
+        prefixed(&mut a, "h");
+        if size.0 < 102 {
+            continue;
+        }
+        assert!(a.tiling().panes.iter().any(|(id, _)| *id == one));
+        let cells = row(&a);
+        let quiet = cells[0].fg;
+        assert!(![keys, theme.text_muted, theme.neutral].contains(&quiet));
+        assert!(cells.iter().all(|c| c.fg == quiet));
+        assert!(!cells[0].modifier.contains(Modifier::BOLD));
     }
 }
 
@@ -1224,7 +1284,7 @@ fn the_board_chat_and_a_chat_of_no_task_have_a_header_too() {
     tap(&mut a, KeyCode::Enter);
     assert_beside(&a, by_hand);
     let text = joined(&a, 140, 30);
-    assert!(text.contains("\nnew chat · launch · idle"), "{text}");
+    assert!(text.contains("\n━━ new chat · launch · idle"), "{text}");
 }
 
 #[test]

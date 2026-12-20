@@ -498,7 +498,7 @@ fn no_size_panics_with_every_state() {
 use crate::ui::theme::LazaroboxTheme;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Modifier};
 
-fn painted(a: &App, (cols, rows): (u16, u16)) -> Buffer {
+pub(super) fn painted(a: &App, (cols, rows): (u16, u16)) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
     let theme = LazaroboxTheme::default();
     terminal.draw(|f| crate::ui::render(f, a, &theme)).unwrap();

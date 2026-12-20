@@ -3,7 +3,7 @@ source: src/app/app_tests/board_layout.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 launch-task-1-a  3 launch-t
-#1 Create the proje… · repo · running 1s
+━━ #1 Create the pr… · repo · running 1s
 • report of 1
 
 › start

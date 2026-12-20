@@ -3,7 +3,7 @@ source: src/app/app_tests/board_chat.rs
 expression: "lines.join(\"\\n\")"
 ---
  1 launch  2 repo
-board chat · repo · idle · 1s ago ──────────────────────────────────────────────
+━━ board chat · repo · idle · 1s ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 
 

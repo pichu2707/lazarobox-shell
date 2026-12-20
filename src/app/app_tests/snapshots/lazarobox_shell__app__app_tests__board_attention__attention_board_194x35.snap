@@ -16,7 +16,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 finished · 1 not s
   t6 p10 chat waiting 2s                                                ┃                                      ┃│                                       ││                                       │
 #6 doing ⎇ Legal texts                                                  ┃                                      ┃│                                       ││                                       │
 ▸ t7 p12 chat running 5s                                                ┃                                      ┃│                                       ││                                       │
-#6 Legal texts · repo · running 5s ──────────────────────────────────── ┃                                      ┃│                                       ││                                       │
+━━ #6 Legal texts · repo · running 5s ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ┃                                      ┃│                                       ││                                       │
 › start                                                                 ┃waiting 2s · answer in the chat       ┃│finished · 35s ago · your turn         ││not started                            │
                                                                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘└───────────────────────────────────────┘
 waiting for the model…                                                  ┌ #4 Contact form  · idle · no loadout ┐┏ #5 Send the form by m…  ! waiting · … ┓┌▸ #6 Legal texts  ⠹ running · no load… ┐

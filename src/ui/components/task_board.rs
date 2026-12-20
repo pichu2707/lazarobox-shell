@@ -622,32 +622,25 @@ impl<'a> TaskBoard<'a> {
             return;
         };
         let pane = tile.key.pane();
-        let who = match tile.name.who() {
-            who if who.is_empty() => who,
-            who => format!("{who} "),
-        };
         // A task of another repository has its project in its name.
         let project = match tile.name.project.is_empty() {
             true => self.app.agent_project(pane),
             false => String::new(),
         };
         let mark = (tile.chip.mark()).map_or(String::new(), |mark| format!("{mark} "));
-        let state = format!("{mark}{}", tile.status);
-        let parts = [&who, &tile.name.title, &project, &state];
+        let state = [&tile.status, tile.chip.label()].map(|text| format!("{mark}{text}"));
         let width = usize::from(area.width);
-        let mut text = tiles::panel_head(parts.map(String::as_str), width);
-        // The line parts the chat from the list over it.
-        if self
-            .app
-            .board_split()
-            .is_some_and(|s| s.at.separator.is_none())
-        {
-            let room = width.saturating_sub(text_width(&text) + 1);
-            text = format!("{text} {}", "─".repeat(room));
-        }
-        let accent = self.theme.input_accent(self.app.input());
-        let color = [self.theme.text_muted, accent][usize::from(self.app.chat_has_keys())];
-        buf.set_stringn(area.x, area.y, text, width, base.fg(color));
+        let state = [state[0].as_str(), state[1].as_str()];
+        let text = tiles::panel_head(&tile.name, &project, state, width);
+        // In the colour of the mode while the keys go to it.
+        let style = match self.app.chat_has_keys() {
+            true => {
+                let accent = self.theme.input_accent(self.app.input());
+                base.fg(accent).add_modifier(Modifier::BOLD)
+            }
+            false => base.fg(self.theme.info_blue),
+        };
+        buf.set_stringn(area.x, area.y, text, width, style);
     }
 
     /// The row under a chat in the whole body: who else needs the user.

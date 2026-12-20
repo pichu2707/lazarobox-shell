@@ -181,17 +181,35 @@ fn headed(panel: Rect) -> (Rect, Rect) {
     )
 }
 
-/// The header of the panel, `#1 Blog models · my-site · ! waiting 12s`, from
-/// `who` (`#1 ` or nothing), the title, the project and the state. The title
-/// is cut to 12 columns, then the project goes; the rest stays whole. With no
-/// project there is none to name.
-pub fn panel_head([who, title, project, state]: [&str; 4], width: usize) -> String {
-    let room = |tail: &str| width.saturating_sub(text_width(who) + text_width(tail));
-    let mut tail = format!(" · {project} · {state}");
-    if project.is_empty() || room(&tail) < text_width(title).min(12) {
-        tail = format!(" · {state}");
+/// The header of the panel, `━━ #1 Blog models · my-site · ! waiting 12s ━━━`,
+/// as wide as the panel: the line parts the chat from the list over it. The
+/// title is cut to 12 columns, then the project goes (an empty one is not
+/// named), then the title. The state loses its time and the number the project
+/// of another repository before the line goes; they are never cut themselves.
+pub fn panel_head(name: &Name, project: &str, states: [&str; 2], width: usize) -> String {
+    let (who, number, [state, short]) = (name.who(), name.number.clone(), states);
+    let kept = [(&who, state), (&who, short), (&number, short)];
+    let mut found = ["━━ ", ""]
+        .into_iter()
+        .flat_map(|lead| kept.map(|(who, state)| (lead, format!("{who} "), format!(" · {state}"))));
+    let size = |(lead, who, tail): &(&str, String, String)| {
+        text_width(lead) + text_width(who.trim_start()) + text_width(tail)
+    };
+    let Some((lead, who, mut tail)) = found.find(|row| size(row) <= width) else {
+        return cut_graphemes(&format!("{number} {short}"), width);
+    };
+    let spare = width - size(&(lead, who.clone(), tail.clone()));
+    let wide = text_width(project) + 3;
+    let mut title = cut_graphemes(&name.title, spare);
+    if !project.is_empty() && spare >= wide + text_width(&name.title).min(12) {
+        tail = format!(" · {project}{tail}");
+        title = cut_graphemes(&name.title, spare - wide);
     }
-    format!("{who}{}{tail}", cut_graphemes(title, room(&tail)))
+    let text = format!("{lead}{}{title}", who.trim_start());
+    let text = format!("{}{tail}", text.trim_end());
+    let spare = width.saturating_sub(text_width(&text));
+    let line = "━".repeat(spare.saturating_sub(1));
+    format!("{text}{}{line}", " ".repeat(spare.min(1)))
 }
 
 /// The tiles in view and where each one goes.

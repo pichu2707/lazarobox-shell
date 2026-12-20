@@ -16,7 +16,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting
   t6 p10 chat waiting 1s                          │                                 │┃                                 ┃
 #6 doing ⎇ Legal texts                            │running 1s                       │┃waiting 1s · answer in the chat  ┃
   t7 p12 chat idle · 7s ago                       └─────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-#1 Create the project · repo · running 1s ─────── ┌ #3 Page templates …  · idle · … ┐┌ #4 Contact form  · idle · no l… ┐
+━━ #1 Create the project · repo · running 1s ━━━━ ┌ #3 Page templates …  · idle · … ┐┌ #4 Contact form  · idle · no l… ┐
 • report of 1                                     │• report of 3                    ││• report of 4                    │
                                                   │                                 ││                                 │
 › start                                           │                                 ││                                 │
