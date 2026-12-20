@@ -9,7 +9,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2
 #2 ! doing ⎇ Blog models  ┃git status · run in pane 3 (/launch-task-1-a)       ┃
   t3 p4 chat waiting 6s   ┃› start                                             ┃
 #3 doing ⎇ Page templates…┃⎿ tool args                                         ┃
-  t4 p6 chat idle · 1m ago┃                                                    ┃
+  t4 p6 chat idle · 1m ago┃⚙ no data                                           ┃
 #4 doing ⎇ Contact form   ┃⬡ Local · llama3:8b · no data                       ┃
   t5 p8 chat idle · 57s a…┃waiting 6s                                          ┃
 #5 doing ⎇ Send the form …┃y run · n deny · i type · Enter chat                ┃
@@ -19,7 +19,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2
                           ┃› start                                             ┃
                           ┃⎿ tool args                                         ┃
                           ┃                                                    ┃
-                          ┃                                                    ┃
+                          ┃⚙ no data                                           ┃
                           ┃⬡ Local · llama3:8b · no data                       ┃
                           ┃waiting 6s                                          ┃
                           ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

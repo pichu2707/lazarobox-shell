@@ -18,7 +18,7 @@ Supervise · 4 tasks · 4 agents · 4 live · 1 waiting · 1 finished · ⬡ Loc
 waiting for the model…                            │                                 ││                                 │
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
-                                                  │                                 ││                                 │
+                                                  │⚙ no calls yet                   ││⚙ no calls yet                   │
                                                   │⬡ Local · llama3:8b · 12.4k tok  ││⬡ Local · llama3:8b · 960 tok    │
                                                   │finished · 12s ago · your turn   ││running 1s                       │
                                                   └─────────────────────────────────┘└─────────────────────────────────┘
@@ -36,7 +36,7 @@ waiting for the model…                            │                         
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
-                                                  ┃                                 ┃│                                 │
+                                                  ┃⚙ no calls yet                   ┃│⚙ no calls yet                   │
                                                   ┃no data                          ┃│no data                          │
                                                   ┃waiting 0s · answer in the chat  ┃│idle · 19s ago                   │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘

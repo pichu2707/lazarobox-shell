@@ -15,7 +15,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started · ⬡ 
 #5 ! doing ⎇ Send the form by mail                                      ┃                                      ┃│                                       ││                                       │
   t6 p10 chat waiting 10s                                               ┃                                      ┃│                                       ││                                       │
 #6 doing ⎇ Legal texts                                                  ┃                                      ┃│                                       ││                                       │
-  t7 p12 chat running 13s                                               ┃                                      ┃│                                       ││                                       │
+  t7 p12 chat running 13s                                               ┃⚙ no calls yet                        ┃│⚙ no data                              ││⚙ no calls yet                         │
 ━━ #2 Blog models · repo · idle · 43s ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ┃no data                               ┃│⬡ Local · llama3:8b · no data          ││no data                                │
 › start                                                                 ┃waiting 10s · answer in the chat      ┃│idle · 43s ago                         ││not started                            │
                                                                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘└───────────────────────────────────────┘
@@ -31,7 +31,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 not started · ⬡ 
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
                                                                         │                                      │┃                                       ┃│                                       │
-                                                                        │                                      │┃                                       ┃│                                       │
+                                                                        │⚙ no data                             │┃⚙ no calls yet                         ┃│⚙ no data                              │
                                                                         │⬡ Local · llama3:8b · no data         │┃no data                                ┃│⬡ Local · llama3:8b · no data          │
                                                                         │idle · 28s ago                        │┃waiting 10s · answer in the chat       ┃│running 13s                            │
                                                                         └──────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘

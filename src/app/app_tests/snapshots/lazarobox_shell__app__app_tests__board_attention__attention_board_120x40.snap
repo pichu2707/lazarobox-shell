@@ -12,7 +12,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · 1 finished · 1 not s
   t4 p6 chat not started                          ┃                                 ┃│                                 │
 #4 doing ⎇ Contact form                           ┃                                 ┃│                                 │
   t5 p8 chat idle · 20s ago                       ┃                                 ┃│                                 │
-#5 ! doing ⎇ Send the form by mail                ┃                                 ┃│                                 │
+#5 ! doing ⎇ Send the form by mail                ┃⚙ no calls yet                   ┃│⚙ no data                        │
   t6 p10 chat waiting 2s                          ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
 #6 doing ⎇ Legal texts                            ┃waiting 2s · answer in the chat  ┃│finished · 35s ago · your turn   │
 ▸ t7 p12 chat running 5s                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
@@ -24,7 +24,7 @@ waiting for the model…                            │                         
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
-                                                  │                                 ││                                 │
+                                                  │⚙ no calls yet                   ││⚙ no data                        │
                                                   │no data                          ││⬡ Local · llama3:8b · no data    │
                                                   │not started                      ││idle · 20s ago                   │
                                                   └─────────────────────────────────┘└─────────────────────────────────┘
@@ -36,7 +36,7 @@ waiting for the model…                            │                         
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
-                                                  ┃                                 ┃│                                 │
+                                                  ┃⚙ no calls yet                   ┃│⚙ no data                        │
                                                   ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
                                                   ┃waiting 2s · answer in the chat  ┃│running 5s                       │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘

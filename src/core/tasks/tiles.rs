@@ -11,7 +11,10 @@ use super::{
 use crate::core::{
     ai::{
         agents::{AgentKey, AgentRow, AgentState, elapsed_text, fits_in},
-        chat::wrap::{text_width, wrap_words},
+        chat::{
+            tool_use::ToolUse,
+            wrap::{text_width, wrap_words},
+        },
     },
     layout::{Axis, PaneId, Rect, Separator},
     width::cut_graphemes,
@@ -435,6 +438,8 @@ pub struct Tile {
     pub place: String,
     /// Whose it is, on what model, and what it used.
     pub usage: Usage,
+    /// What it called; `None` for an agent that tells nothing of it.
+    pub tools: Option<Vec<ToolUse>>,
     /// The state and its time: `running 1m12s`, `idle · 3m ago`, `failed · 2m`.
     pub status: String,
     /// The task the agent was launched for.
@@ -541,6 +546,7 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         name: Name::default(),
         place,
         usage: Usage::of(&row.snap.engine, model),
+        tools: None,
         status: status_text(chip, row.elapsed(now)),
         task: row.task,
         term: None,
@@ -571,6 +577,7 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         name: Name::default(),
         place: place_of(tab, term.pane),
         usage: Usage::of(term.program, "terminal"),
+        tools: None,
         status: status_text(chip, to.saturating_duration_since(from)),
         task: Some(task),
         term: Some(term.program),

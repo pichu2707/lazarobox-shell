@@ -274,6 +274,7 @@ mod tests {
             name: Default::default(),
             place: String::new(),
             usage,
+            tools: None,
             status: String::new(),
             task: None,
             term: None,

@@ -218,15 +218,17 @@ impl App {
             OrchestraEvent::Undelegated { run } => return self.on_undelegated(id, run),
             event => event,
         };
-        // A worker's step is a redraw only when its transcript is on view.
+        // A worker's step is a redraw only when its transcript is on view, or
+        // when it changes what its tile on the board counts.
         if let OrchestraEvent::Trace { run, worker, item } = event {
             let kept = self.keep_worker_step(id, run, worker, &item);
             if let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) {
                 let shown = chat
                     .run_view()
                     .is_some_and(|v| (v.run, v.worker) == (run, worker));
+                let counted = chat.note_worker_step(WorkerKey { run, worker }, &item);
                 chat.trace(run, worker, item);
-                self.dirty |= shown;
+                self.dirty |= shown || counted && self.tasks.is_some();
             }
             return kept;
         }

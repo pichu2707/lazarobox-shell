@@ -14,8 +14,8 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2 · these 
 ▸ t5 p8 chat idle · 57s ago                                             ┃                                      ┃┃                                       ┃│                                       │
 #5 doing ⎇ Send the form by mail                                        ┃                                      ┃┃                                       ┃│                                       │
   t6 p10 chat idle · 47s ago                                            ┃                                      ┃┃                                       ┃│                                       │
-#6 doing ⎇ Legal texts                                                  ┃                                      ┃┃                                       ┃│                                       │
-  t7 p12 chat idle · 36s ago                                            ┃⬡ Local · llama3:8b · no data         ┃┃                                       ┃│                                       │
+#6 doing ⎇ Legal texts                                                  ┃⚙ no data                             ┃┃                                       ┃│                                       │
+  t7 p12 chat idle · 36s ago                                            ┃⬡ Local · llama3:8b · no data         ┃┃⚙ no data                              ┃│⚙ no calls yet                         │
 ━━ #4 Contact form · repo · idle · 57s ago ━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ┃waiting 6s                            ┃┃⬡ Local · llama3:8b · no data          ┃│no data                                │
                                                                         ┃y run · n deny · i type · Enter chat  ┃┃waiting 6s                             ┃│idle · 1m ago                          │
                                                                         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└───────────────────────────────────────┘
@@ -31,7 +31,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 2 · these 
                                                                         │                                      ││                                       ││                                       │
                                                                         │                                      ││                                       ││                                       │
                                                                         │                                      ││                                       ││                                       │
-                                                                        │                                      ││                                       ││                                       │
+                                                                        │⚙ no calls yet                        ││⚙ no calls yet                         ││⚙ no calls yet                         │
                                                                         │no data                               ││no data                                ││no data                                │
                                                                         │idle · 57s ago                        ││idle · 47s ago                         ││idle · 36s ago                         │
                                                                         └──────────────────────────────────────┘└───────────────────────────────────────┘└───────────────────────────────────────┘

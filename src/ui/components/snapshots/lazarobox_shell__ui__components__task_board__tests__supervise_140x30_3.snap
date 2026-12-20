@@ -13,7 +13,7 @@ Supervise · 4 tasks · 3 agents · 2 live · 1 waiting · ✻ Claude 3 · these
   no live agent                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
                                         │                                                │┃                                                ┃
-                                        │                                                │┃                                                ┃
+                                        │⚙ no data                                       │┃⚙ no data                                       ┃
                                         │✻ Claude · opus · no data                       │┃✻ Claude · opus · no data                       ┃
                                         │running 1m12s                                   │┃waiting 8s · answer in the chat                 ┃
                                         └────────────────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
@@ -28,7 +28,7 @@ Supervise · 4 tasks · 3 agents · 2 live · 1 waiting · ✻ Claude 3 · these
                                         │                                                │
                                         │                                                │
                                         │                                                │
-                                        │                                                │
+                                        │⚙ no data                                       │
                                         │✻ Claude · opus · no data                       │
                                         └────────────────────────────────────────────────┘
 4 tasks · 3 agents · 2 live · 1 waiting: p · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · Esc Esc close

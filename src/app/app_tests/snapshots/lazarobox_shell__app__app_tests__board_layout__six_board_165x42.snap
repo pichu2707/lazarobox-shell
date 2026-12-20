@@ -19,7 +19,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1 · these 
 ━━ #1 Create the project · repo · running 2s ━━━━━━━━━━━━━━━ │                                │┃                                 ┃│                                 │
 • report of 1                                                │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
-› start                                                      │                                │┃                                 ┃│                                 │
+› start                                                      │⚙ no data                       │┃⚙ no calls yet                   ┃│⚙ no calls yet                   │
                                                              │⬡ Local · llama3:8b · no data   │┃no data                          ┃│no data                          │
 waiting for the model…                                       │running 2s                      │┃waiting 2s · answer in the chat  ┃│idle · 38s ago                   │
                                                              └────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
@@ -38,7 +38,7 @@ waiting for the model…                                       │running 2s    
                                                              │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
                                                              │                                │┃                                 ┃│                                 │
-                                                             │                                │┃                                 ┃│                                 │
+                                                             │⚙ no calls yet                  │┃⚙ no calls yet                   ┃│⚙ no calls yet                   │
                                                              │no data                         │┃no data                          ┃│no data                          │
                                                              │idle · 29s ago                  │┃waiting 2s · answer in the chat  ┃│idle · 8s ago                    │
                                                              └────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘

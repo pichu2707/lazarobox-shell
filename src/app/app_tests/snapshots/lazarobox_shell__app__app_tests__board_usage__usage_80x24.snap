@@ -10,7 +10,7 @@ Supervise · 4 tasks · 4 agents · 4 live · 1 waiting · 1 finished · ⬡ Loc
   t3 p4 chat running 1s   │• the model sent no answer                          │
 #3 ! doing ⎇ Contact form │                                                    │
   t4 p6 chat waiting 0s   │                                                    │
-#4 doing ⎇ Feed           │                                                    │
+#4 doing ⎇ Feed           │⚙ no calls yet                                      │
   t5 p8 chat idle · 19s a…│⬡ Local · llama3:8b · 12.4k tok                     │
                           │finished · 12s ago · your turn                      │
                           └────────────────────────────────────────────────────┘
@@ -19,7 +19,7 @@ Supervise · 4 tasks · 4 agents · 4 live · 1 waiting · 1 finished · ⬡ Loc
                           │                                                    │
                           │                                                    │
                           │                                                    │
-                          │                                                    │
+                          │⚙ no calls yet                                      │
                           │⬡ Local · llama3:8b · 960 tok                       │
                           │running 1s                                          │
                           └────────────────────────────────────────────────────┘

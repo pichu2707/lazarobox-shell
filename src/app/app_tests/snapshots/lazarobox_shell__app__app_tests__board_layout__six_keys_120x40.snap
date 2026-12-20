@@ -12,7 +12,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1 · these 
   t4 p6 chat idle · 37s ago                       │                                 │┃                                 ┃
 #4 doing ⎇ Contact form                           │                                 │┃                                 ┃
   t5 p8 chat idle · 28s ago                       │                                 │┃                                 ┃
-#5 ! doing ⎇ Send the form by mail                │                                 │┃                                 ┃
+#5 ! doing ⎇ Send the form by mail                │⚙ no data                        │┃⚙ no calls yet                   ┃
   t6 p10 chat waiting 1s                          │⬡ Local · llama3:8b · no data    │┃no data                          ┃
 #6 doing ⎇ Legal texts                            │running 1s                       │┃waiting 1s · answer in the chat  ┃
   t7 p12 chat idle · 7s ago                       └─────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
@@ -24,7 +24,7 @@ Supervise · 6 tasks · 6 agents · 6 live · 2 waiting · ⬡ Local 1 · these 
 waiting for the model…                            │                                 ││                                 │
                                                   │                                 ││                                 │
                                                   │                                 ││                                 │
-                                                  │                                 ││                                 │
+                                                  │⚙ no calls yet                   ││⚙ no calls yet                   │
                                                   │no data                          ││no data                          │
                                                   │idle · 37s ago                   ││idle · 28s ago                   │
                                                   └─────────────────────────────────┘└─────────────────────────────────┘
@@ -36,7 +36,7 @@ waiting for the model…                            │                         
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
                                                   ┃                                 ┃│                                 │
-                                                  ┃                                 ┃│                                 │
+                                                  ┃⚙ no calls yet                   ┃│⚙ no calls yet                   │
                                                   ┃no data                          ┃│no data                          │
                                                   ┃waiting 1s · answer in the chat  ┃│idle · 7s ago                    │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘

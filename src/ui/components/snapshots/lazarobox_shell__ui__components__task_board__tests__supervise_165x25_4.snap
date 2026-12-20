@@ -10,7 +10,7 @@ Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 4 · these
 #3 done Write the release notes         │  ok: 212 lines                                             │┃                                                             ┃
   no live agent                         │Found it: the cookie is set twice.                          │┃                                                             ┃
 #4 review ⎇ Review the parser change    │                                                            │┃                                                             ┃
-  no live agent                         │                                                            │┃                                                             ┃
+  no live agent                         │⚙ no data                                                   │┃⚙ no data                                                    ┃
                                         │✻ Claude · opus · no data                                   │┃✻ Claude · opus · no data                                    ┃
                                         │running 1m12s                                               │┃waiting 8s · answer in the chat                              ┃
                                         └────────────────────────────────────────────────────────────┘┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
@@ -22,8 +22,8 @@ Supervise · 4 tasks · 4 agents · 3 live · 1 waiting · ✻ Claude 4 · these
                                         │                        failed · 23m                        ││                                                             │
                                         │                                                            ││                                                             │
                                         │                                                            ││                                                             │
-                                        │                                                            ││                                                             │
-                                        │                                                            ││✻ Claude · opus · no data                                    │
+                                        │                                                            ││⚙ no data                                                    │
+                                        │⚙ no data                                                   ││✻ Claude · opus · no data                                    │
                                         │✻ Claude · opus · no data                                   ││idle · 3m ago                                                │
                                         └────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────────────────────┘
 4 tasks · 4 agents · 3 live · 1 waiting: p · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · z chat size · b waits on · Esc Esc close

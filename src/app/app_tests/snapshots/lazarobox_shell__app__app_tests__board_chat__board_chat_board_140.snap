@@ -26,7 +26,7 @@ Ctrl+Space h goes to the board                      ┃                         
 Allow writes, commands and git in /repo? (y/n)      ┃                                                                                      ┃
 /repo                                               ┃                                                                                      ┃
 the model may write files, run commands and use git ┃                                                                                      ┃
- in this folder until you quit                      ┃                                                                                      ┃
+ in this folder until you quit                      ┃⚙ no calls yet                                                                        ┃
 you still review each change and command as in your ┃no data                                                                               ┃
  home                                               ┃waiting 2s · answer in the chat                                                       ┃
 y allow | n or Esc decline                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛

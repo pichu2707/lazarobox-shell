@@ -10,7 +10,7 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
   t3 p4 chat idle · 2s ago                        ┃                                                  ┃
 ↓ 1 more                                          ┃                                                  ┃
 ━━ #1 Blog models · repo · ! waiting 10s ━━━━━━━━ ┃                                                  ┃
-                                                  ┃                                                  ┃
+                                                  ┃⚙ no calls yet                                    ┃
                                                   ┃no data                                           ┃
                                                   ┃waiting 10s · answer in the chat                  ┃
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
@@ -20,7 +20,7 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
 Allow writes, commands and git in /repo? (y/n)    │                                                  │
 /repo                                             │                                                  │
 the model may write files, run commands and use g │                                                  │
-it in this folder until you quit                  │                                                  │
+it in this folder until you quit                  │⚙ no calls yet                                    │
 you still review each change and command as in yo │no data                                           │
 ur home                                           │idle · 2s ago                                     │
 y allow | n or Esc decline                        └──────────────────────────────────────────────────┘

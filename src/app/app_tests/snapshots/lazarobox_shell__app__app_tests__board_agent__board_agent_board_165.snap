@@ -21,7 +21,7 @@ Supervise · 3 tasks · 2 agents · 2 live · 1 waiting
                                                              ┃                                                  ┃│                                                  │
 Allow writes, commands and git in /repo? (y/n)               ┃                                                  ┃│                                                  │
 /repo                                                        ┃                                                  ┃│                                                  │
-the model may write files, run commands and use git in this  ┃                                                  ┃│                                                  │
+the model may write files, run commands and use git in this  ┃⚙ no calls yet                                    ┃│⚙ no calls yet                                    │
 folder until you quit                                        ┃no data                                           ┃│no data                                           │
 you still review each change and command as in your home     ┃waiting 10s · answer in the chat                  ┃│idle · 2s ago                                     │
 y allow | n or Esc decline                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└──────────────────────────────────────────────────┘
