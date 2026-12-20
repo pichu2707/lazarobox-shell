@@ -10,6 +10,8 @@ baseline.
 
 ## [Unreleased]
 
+## [1.63.0] - 2026-12-20
+
 ### Added
 
 - **Answer an agent in its card of the task board (#1085).** With the keys on the list, and no `Tab` nor chat to open, `y` approves and `n` denies the question of the selected task's agent and `i` opens a line inside its card. A question may take up to four rows and shows where its command runs, which is the shell of that agent also when its tab is not in sight. The card ends with its keys and the footer says whose they are. The 0.8 s in which a question takes no answer count from when it shows on the selected card, and start again when anything moves it. When that shell runs another program the command is not typed into it: the question stays, before any other of that chat, and the chat says why. What needs the whole view is still answered in the chat.
@@ -3642,7 +3644,8 @@ First release published to crates.io.
 - `s` saves the choice to the `[ai]` and `[ai.tasks.*]` tables of
   `config.toml`; `Esc` discards it. `Enter` never saves.
 
-[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.5...HEAD
+[Unreleased]: https://github.com/pichu2707/lazarobox-shell/compare/v1.63.0...HEAD
+[1.63.0]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.5...v1.63.0
 [1.62.5]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.4...v1.62.5
 [1.62.4]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.3...v1.62.4
 [1.62.3]: https://github.com/pichu2707/lazarobox-shell/compare/v1.62.2...v1.62.3
