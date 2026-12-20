@@ -35,7 +35,8 @@ pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter opens it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
 const ASKING: &str = "tasks: checking the repo for a first commit";
-const NO_AGENT: &str = "tasks: no live agent for this task; a launches one, Esc Esc closes";
+pub(super) const NO_AGENT: &str =
+    "tasks: no live agent for this task; a launches one, Esc Esc closes";
 /// How long a launch waits for the first sign of life of its process.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
 /// The high bit of the token of a launch's read: board numbers never reach it,
@@ -1177,6 +1178,10 @@ impl App {
             self.opens_now();
             return effects;
         };
+        // The question on its card is the one to open, with several.
+        let card = self.tasks.as_ref().and_then(|b| b.card);
+        let card = card.filter(|c| c.task == id && self.approval_pending(c.key.pane()));
+        let pane = card.map_or(pane, |c| c.key.pane());
         self.go_to_agent(pane, tab);
         if agents > 1 && self.chat_has_keys() {
             self.say_too(format!(

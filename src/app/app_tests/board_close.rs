@@ -140,7 +140,7 @@ fn ctrl_c_on_the_tiles_acts_like_esc() {
 #[test]
 fn the_hold_that_cancelled_a_dialog_does_not_arm_or_close() {
     let mut a = open(&["a"]);
-    tap_char(&mut a, 'n');
+    tap_char(&mut a, '+');
     assert!(a.board().is_some_and(|b| b.prompt(1000).is_some()));
     // One Esc cancels the field; its repeats come as fast Presses.
     at(&mut a, 5_000, esc());
@@ -152,7 +152,7 @@ fn the_hold_that_cancelled_a_dialog_does_not_arm_or_close() {
     }
     // The same hold as repeat events.
     let mut a = open(&["a"]);
-    tap_char(&mut a, 'n');
+    tap_char(&mut a, '+');
     at(&mut a, 5_000, esc());
     for ms in [5_500, 5_530, 5_560] {
         at(&mut a, ms, kind(KeyCode::Esc, KeyEventKind::Repeat));

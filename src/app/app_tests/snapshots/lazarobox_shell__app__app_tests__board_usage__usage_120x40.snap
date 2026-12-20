@@ -40,5 +40,5 @@ waiting for the model…                            │                         
                                                   ┃no data                          ┃│no data                          │
                                                   ┃waiting 0s · answer in the chat  ┃│idle · 19s ago                   │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
-4 tasks · 4 agents · 4 live · 1 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · Esc Esc close
+4 tasks · 4 agents · 4 live · 1 waiting: p · Enter open · a agent · o chat · + new · i type · Tab tiles · Esc Esc close
  ◐ TASKS  /launch-task-2-b                                   ━▰▰▰━━━━ ⠙ thinking llama3:8b 1m34s  ollama › llama3:8b

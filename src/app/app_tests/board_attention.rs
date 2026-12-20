@@ -37,7 +37,7 @@ const TITLES: [&str; 6] = [
 
 /// Six tasks with an agent each, all idle with nothing to send, and the keys
 /// on the list.
-fn team((cols, rows): (u16, u16)) -> (App, Vec<PaneId>) {
+pub(super) fn team((cols, rows): (u16, u16)) -> (App, Vec<PaneId>) {
     let mut store = store(&TITLES);
     for (n, task) in (1..).zip(&mut store.tasks) {
         task.worktree = Some(tree_of(n).to_owned());
@@ -52,7 +52,7 @@ fn team((cols, rows): (u16, u16)) -> (App, Vec<PaneId>) {
 }
 
 /// The agent of task `id` gets a message and works; the keys go back.
-fn work(a: &mut App, id: u32) -> u64 {
+pub(super) fn work(a: &mut App, id: u32) -> u64 {
     open(a, id);
     let chat = a.focused();
     typed(a, "start");
@@ -63,12 +63,12 @@ fn work(a: &mut App, id: u32) -> u64 {
     turn
 }
 
-fn ends(a: &mut App, pane: PaneId, turn: u64) -> Vec<Effect> {
+pub(super) fn ends(a: &mut App, pane: PaneId, turn: u64) -> Vec<Effect> {
     wait(1000);
     a.update(AppEvent::Chat(pane, turn, StreamEvent::Done(Finish::Stop)))
 }
 
-fn fails(a: &mut App, pane: PaneId, turn: u64) {
+pub(super) fn fails(a: &mut App, pane: PaneId, turn: u64) {
     wait(1000);
     let why = ChatError::Failed("no".to_owned());
     a.update(AppEvent::Chat(pane, turn, StreamEvent::Error(why)));
@@ -99,11 +99,11 @@ fn mixed(size: (u16, u16)) -> (App, Vec<PaneId>) {
     (a, panes)
 }
 
-fn wait(ms: u64) {
+pub(super) fn wait(ms: u64) {
     NOW_MS.with(|n| n.set(n.get() + ms));
 }
 
-fn tile(a: &App, pane: PaneId) -> Tile {
+pub(super) fn tile(a: &App, pane: PaneId) -> Tile {
     let mut tiles = a.board_tiles().into_iter();
     (tiles.find(|t| t.key == AgentKey::Chat(pane))).expect("a tile")
 }

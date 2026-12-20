@@ -1,5 +1,5 @@
 # Demo of the task board (`Ctrl+Space B`): six tasks of the fictional repo
-# ~/neon (five seeded by setup.sh, one created with `n`), nine lazarobox chats
+# ~/neon (five seeded by setup.sh, one created with `+`), nine lazarobox chats
 # launched from the board (one per task, each in its own worktree and tab, and
 # a second one on three of them, as a split of that tab), the nine agents
 # working side by side in their tiles, an approval picked on the board and answered
@@ -52,7 +52,7 @@ Show
 
 # a sixth task, with one key
 Sleep 1200ms
-Type "n"
+Type "+"
 Sleep 500ms
 Type "Run tests"
 Sleep 400ms
@@ -67,7 +67,7 @@ Sleep 1200ms
 Enter
 Sleep 1000ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 400ms
 Type "n"
 Sleep 700ms
@@ -89,7 +89,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -111,7 +111,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -133,7 +133,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -155,7 +155,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -175,7 +175,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -197,7 +197,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -219,7 +219,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms
@@ -242,7 +242,7 @@ Sleep 500ms
 Enter
 Sleep 600ms
 Type "y"
-Wait+Screen /n new · Del delete/
+Wait+Screen /\+ new/
 Sleep 300ms
 Type "n"
 Sleep 500ms

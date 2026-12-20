@@ -338,7 +338,15 @@ impl App {
     /// Pane `target` needs the user for `chat`. Beside the board that pane is
     /// hidden: the notice says the way to it.
     pub(crate) fn say_needs_you(&mut self, chat: PaneId, target: PaneId) {
+        let number = self.pane_number(target);
         let Some(split) = self.board_split().filter(|s| s.chat == chat) else {
+            if let (true, Some(tab)) = (self.tasks.is_some(), self.tab_index(target)) {
+                let who = self.agent_name(AgentKey::Chat(chat)).short();
+                self.say_too(format!(
+                    "tasks: pane {number} needs you for {who}; it is in tab {}",
+                    tab + 1
+                ));
+            }
             return;
         };
         let selected = self.tasks.as_ref().and_then(Board::selected_id);
@@ -348,7 +356,6 @@ impl App {
             true => "g goes to its tab".to_owned(),
             false => format!("it is in tab {}", self.active + 1),
         };
-        let number = self.pane_number(target);
         self.say_too(format!("tasks: pane {number} needs you; {way}"));
     }
 
@@ -359,7 +366,7 @@ impl App {
         }
     }
 
-    fn tab_index(&self, pane: PaneId) -> Option<usize> {
+    pub(super) fn tab_index(&self, pane: PaneId) -> Option<usize> {
         (self.tabs.iter()).position(|t| t.tree.leaves().contains(&pane))
     }
 
@@ -402,6 +409,7 @@ impl App {
             effects = self.board_takes_keys();
         }
         self.count_list_rows();
+        self.settle_sending();
         // With the list in sight the chat has few rows: its context takes one,
         // but for COPY, which gives the text it shows.
         let copies = matches!(self.input, InputMode::ChatCopy(_));
@@ -421,6 +429,7 @@ impl App {
             self.dirty = true;
         }
         self.settle_attention();
+        self.settle_card();
         self.settle_tiles();
         effects
     }

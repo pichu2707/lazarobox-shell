@@ -1053,7 +1053,7 @@ fn a_tab_in_the_summary_is_a_space() {
         .unwrap();
     a.open_agents();
     let summary = a.agent_rows()[0].summary.clone().expect("a summary");
-    assert!(summary.ends_with("a b"), "{summary:?}");
+    assert!(summary.starts_with("a b · "), "{summary:?}");
 }
 
 #[test]

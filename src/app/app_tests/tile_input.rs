@@ -93,7 +93,13 @@ pub(super) fn on_chat_sized(mut a: App, (cols, rows): (u16, u16)) -> App {
     open_board(&mut a);
     tap(&mut a, KeyCode::Tab);
     screen(&a, (cols, rows));
+    seen_for_a_while();
     a
+}
+
+/// The user looks at the tile for longer than the delay of a question.
+fn seen_for_a_while() {
+    NOW_MS.with(|n| n.set(n.get() + 1_000));
 }
 
 /// A waiting chat tile, drawn and picked.
@@ -117,7 +123,7 @@ fn exec_cargo() -> ApprovalAsk {
 }
 
 fn long_read() -> ApprovalAsk {
-    read(&format!("{}/note.txt", "a-long-folder/".repeat(4)))
+    read(&format!("{}/note.txt", "a-long-folder/".repeat(24)))
 }
 
 /// How many cells of the screen are reversed: the picked tile's title.
@@ -208,22 +214,17 @@ fn g_on_a_picked_tile_jumps_to_its_chat() {
 }
 
 #[test]
-fn i_and_y_need_a_picked_tile_and_n_still_creates_a_task() {
+fn with_no_task_i_y_and_n_do_nothing_and_plus_creates_one() {
     let mut a = ready_app();
     a.task_links
         .insert(task_key(900), vec![Link::Chat(chat_id())]);
     open_board(&mut a);
-    for c in ['i', 'y'] {
+    for c in ['i', 'y', 'n'] {
         assert_eq!(tap_char(&mut a, c), vec![], "{c}");
-        assert!(
-            notice(&a).contains("Enter opens the agent"),
-            "{c}: {}",
-            notice(&a)
-        );
+        assert!(notice(&a).contains("+ creates"), "{c}: {}", notice(&a));
         assert_eq!(prompt(&a), None, "{c}");
     }
-    // With the column in focus `n` is still the key that creates a task.
-    tap_char(&mut a, 'n');
+    tap_char(&mut a, '+');
     assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
 }
 
@@ -275,9 +276,9 @@ fn enter_chat_sets_composer_then_chat_submit() {
 #[test]
 fn enter_refused_composer_nonempty() {
     let mut a = on_chat(ready_app());
-    chat_mut(&mut a).composer_mut().paste("my draft");
     tap_char(&mut a, 'i');
     type_in(&mut a, "hello");
+    chat_mut(&mut a).composer_mut().paste("my draft");
     let effects = tap(&mut a, KeyCode::Enter);
     assert_eq!(effects, vec![]);
     assert_eq!(composer(&a), "my draft", "the draft is untouched");
@@ -540,11 +541,11 @@ fn input_mode_keeps_text_off_other_chats() {
     let (first, second) = (chat_id(), a.focused());
     a.task_links
         .insert(task_key(900), vec![Link::Chat(first), Link::Chat(second)]);
-    chat_mut(&mut a).composer_mut().paste("draft");
-    let kept = chat_of(&a).composer().text();
     open_board(&mut a);
     tap(&mut a, KeyCode::Tab);
     tap_char(&mut a, 'i');
+    chat_mut(&mut a).composer_mut().paste("draft");
+    let kept = chat_of(&a).composer().text();
     type_in(&mut a, "hello");
     assert_eq!(chat_of(&a).composer().text(), kept);
     assert!(prompt(&a).is_some_and(|p| p.ends_with("hello")));
@@ -615,6 +616,7 @@ fn an_ask_wider_than_the_tile_is_refused_until_it_fits() {
         rows: 25,
     });
     screen(&a, (200, 25));
+    seen_for_a_while();
     tap_char(&mut a, 'n');
     assert_eq!(pending(&a), None);
 }
@@ -682,6 +684,7 @@ fn stale_ask_notice() {
     assert_eq!(chat_mut(&mut a).approvals().pending().unwrap().id(), fresh);
     // Drawn again, the new ask can be answered.
     screen(&a, (140, 30));
+    seen_for_a_while();
     assert_eq!(
         tap_char(&mut a, 'y'),
         vec![decision(turn, 2, Decision::Sent)]
@@ -693,7 +696,7 @@ fn not_armed_notice() {
     for c in ['y', 'n'] {
         let (mut a, turn) = live();
         announce_now(&mut a, turn, 1, read("note.txt"));
-        // No pause before the key: the prompt is less than 400 ms old.
+        // No pause before the key: the prompt is just open.
         a.update(AppEvent::Resize {
             cols: 140,
             rows: 30,

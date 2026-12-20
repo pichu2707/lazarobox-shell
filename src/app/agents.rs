@@ -7,7 +7,7 @@ use super::{run_view::VIEW_OPEN, *};
 use crate::core::ai::{
     agents::{self, AgentRow, AgentState, Transition},
     chat::{
-        approval::Approval,
+        approval::{ASK_ARM_DELAY, Approval, ApprovalAsk},
         notify::{Alert, AlertKind, alert_body, alert_for, plays_sound},
     },
     config::NotifyMode,
@@ -27,11 +27,11 @@ const GONE: &str = "That agent is gone";
 /// show in full or does not answer: its ask needs the chat.
 const ANSWER_IN_CHAT: &str = "Answer it in its chat: Enter goes there";
 /// Said by `y` and `n` on an agent that has no ask to answer.
-const NOT_WAITING: &str = "That agent is not waiting for you";
+pub(super) const NOT_WAITING: &str = "That agent is not waiting for you";
 /// Said by `y` and `n` on an ask that waits behind another one.
 const QUEUED: &str = "That ask waits behind another one: answer it in its chat";
 /// Said by `y` and `n` when the ask is not the one that was on screen.
-const CHANGED: &str = "That ask changed: check it and answer again";
+pub(super) const CHANGED: &str = "That ask changed: check it and answer again";
 /// Said once, when the desktop did not show an agent alert.
 const DESKTOP_LOST: &str = "Desktop notices unavailable: agent alerts show here only";
 /// The system line of `/agents` followed by text.
@@ -62,6 +62,9 @@ struct Drawn {
     whole: bool,
     /// The terminal it was drawn for: a resize since makes it stale.
     term: (u16, u16),
+    /// Since when every frame drew it so, and whether the last one did.
+    since: Instant,
+    live: bool,
 }
 
 impl DrawnAsk {
@@ -72,25 +75,42 @@ impl DrawnAsk {
         (pane, id): (PaneId, u64),
         summary: Option<&str>,
         full_view: bool,
-        term: (u16, u16),
+        (term, now): ((u16, u16), Instant),
         fits: impl FnOnce(&str) -> bool,
     ) -> bool {
         let line = summary.unwrap_or_default();
         let whole = !full_view && summary.is_some() && fits(line);
-        let summary = line.to_owned();
-        *self.0.borrow_mut() = Some(Drawn {
+        let mut drawn = self.0.borrow_mut();
+        let same = drawn.take().filter(|d| {
+            (d.pane, d.id, d.term, d.whole) == (pane, id, term, whole) && d.summary == line
+        });
+        *drawn = Some(Drawn {
             pane,
             id,
-            summary,
+            summary: line.to_owned(),
             whole,
             term,
+            since: same.map_or(now, |d| d.since),
+            live: true,
         });
         whole
     }
 
-    /// A frame that drew no ask.
-    pub(super) fn clear(&self) {
-        *self.0.borrow_mut() = None;
+    /// A frame that drew no ask: whether there was one.
+    pub(super) fn clear(&self) -> bool {
+        self.0.take().is_some()
+    }
+
+    /// A frame begins: what the last one drew is kept for its time only.
+    pub(super) fn age(&self) {
+        let last = self.0.take().filter(|d| d.live);
+        *self.0.borrow_mut() = last.map(|d| Drawn { live: false, ..d });
+    }
+
+    /// Whether the ask is on screen for as long as a key needs.
+    pub(super) fn settled(&self, now: Instant) -> bool {
+        let drawn = self.0.borrow();
+        (drawn.as_ref()).is_some_and(|d| now.duration_since(d.since) >= ASK_ARM_DELAY)
     }
 
     /// Whether the last frame drew this very ask whole: `None` when it drew
@@ -104,7 +124,8 @@ impl DrawnAsk {
         let drawn = self.0.borrow();
         let drawn = drawn
             .as_ref()
-            .filter(|d| d.pane == pane && d.id == id && d.summary == summary && d.term == term);
+            .filter(|d| d.live && d.pane == pane && d.id == id)
+            .filter(|d| d.summary == summary && d.term == term);
         drawn.map(|d| d.whole)
     }
 }
@@ -156,20 +177,28 @@ impl App {
                     if let (Some(ask), Some(prompt)) = (snap.ask.as_mut(), &prompt)
                         && Some(ask.id) == pending
                     {
-                        // A command comes first, then where it runs; a shell
-                        // of another tab has no place to name here.
-                        let hidden = self.run_leaves_the_tab(pane, chat);
+                        // A command comes first, then where it runs.
+                        let run = matches!(
+                            chat.approvals().pending().map(Approval::ask),
+                            Some(ApprovalAsk::Run { .. })
+                        );
+                        // With the board open nobody sees that shell: one that
+                        // `y` would only type there is answered in the chat.
+                        let call = chat.approvals().pending().and_then(Approval::call);
+                        let shell = self.own_target(pane).and_then(|id| self.panes.get(&id));
+                        let full = |pty: &super::PtyPane| pty.emu.mouse_facts().alt_screen;
+                        let types =
+                            call.is_none() || shell.and_then(PaneState::pty).is_some_and(full);
                         let (target, what) = (&prompt.target, &prompt.command);
-                        let raw = match hidden {
-                            Some(true) => what.clone(),
-                            Some(false) => format!("{what} \u{b7} {target}"),
-                            None => format!("{target} \u{b7} {what}"),
+                        let raw = match run {
+                            true => format!("{what} \u{b7} {target}"),
+                            false => format!("{target} \u{b7} {what}"),
                         };
                         let (line, same) = agents::summary_line(&raw);
                         ask.full_view |= prompt.notice.is_some()
                             || prompt.why.is_some()
                             || !same
-                            || hidden == Some(true);
+                            || run && (shell.is_none() || types && self.tasks.is_some());
                         summary = Some(line);
                     }
                     rows.push(AgentRow {
@@ -185,23 +214,6 @@ impl App {
         }
         agents::order(&mut rows);
         rows
-    }
-
-    /// Whether the pending command of `chat` has a target that is not a shell
-    /// of the shown tab: `y` would say the target is gone. `None` when what
-    /// it asks is not a command.
-    fn run_leaves_the_tab(&self, pane: PaneId, chat: &ChatState) -> Option<bool> {
-        let is_run = (chat.approvals().pending()).is_some_and(|approval| {
-            matches!(
-                approval.ask(),
-                crate::core::ai::chat::approval::ApprovalAsk::Run { .. }
-            )
-        });
-        let in_tab = (self.tab().tree.leaves().contains(&pane))
-            && chat
-                .run_target()
-                .is_some_and(|target| self.shell_panes_in(self.tab()).contains(&target));
-        is_run.then_some(!in_tab)
     }
 
     /// The state of every agent and nothing else: the lean read of the clock.
@@ -305,7 +317,9 @@ impl App {
         let drawn = at.and_then(|at| {
             let row = &mut rows[at];
             let ask = row.snap.ask.as_mut()?;
-            let (pane, term) = (row.snap.key.pane(), self.term);
+            let (pane, term) = (row.snap.key.pane(), (self.term, self.now()));
+            // A command of a tab that is not shown is answered in its chat.
+            ask.full_view |= row.tab != self.active && self.own_target(pane).is_some();
             let fits = |line: &str| agents::ask_fits(area.width, area.height, count, line);
             let whole = panel.drawn.note(
                 (pane, ask.id),
@@ -570,8 +584,9 @@ mod tests {
     fn drawn_ask_shared_by_panel_and_board() {
         let drawn = DrawnAsk::default();
         let (pane, term) = (PaneId::for_test(2), (80, 25));
+        let at = (term, Instant::now());
         assert_eq!(drawn.shown((pane, 1), "run", term), None, "nothing drawn");
-        assert!(drawn.note((pane, 1), Some("run"), false, term, |_| true));
+        assert!(drawn.note((pane, 1), Some("run"), false, at, |_| true));
         assert_eq!(drawn.shown((pane, 1), "run", term), Some(true));
         // Another ask, another text or another terminal is not what was drawn.
         assert_eq!(drawn.shown((pane, 2), "run", term), None);
@@ -579,13 +594,61 @@ mod tests {
         assert_eq!(drawn.shown((PaneId::for_test(3), 1), "run", term), None);
         assert_eq!(drawn.shown((pane, 1), "run", (100, 25)), None);
         // A line that did not fit, a flagged ask and a missing line are never whole.
-        assert!(!drawn.note((pane, 1), Some("run"), false, term, |_| false));
+        assert!(!drawn.note((pane, 1), Some("run"), false, at, |_| false));
         assert_eq!(drawn.shown((pane, 1), "run", term), Some(false));
-        assert!(!drawn.note((pane, 1), Some("run"), true, term, |_| true));
+        assert!(!drawn.note((pane, 1), Some("run"), true, at, |_| true));
         assert_eq!(drawn.shown((pane, 1), "run", term), Some(false));
-        assert!(!drawn.note((pane, 1), None, false, term, |_| true));
+        assert!(!drawn.note((pane, 1), None, false, at, |_| true));
         assert_eq!(drawn.shown((pane, 1), "", term), Some(false));
         drawn.clear();
         assert_eq!(drawn.shown((pane, 1), "", term), None);
+    }
+
+    #[test]
+    fn a_drawn_ask_is_settled_only_after_frames_that_all_show_it() {
+        let drawn = DrawnAsk::default();
+        let (pane, term, t0) = (PaneId::for_test(2), (80, 25), Instant::now());
+        let note = |ms: u64| {
+            let at = t0 + std::time::Duration::from_millis(ms);
+            drawn.note((pane, 1), Some("run"), false, (term, at), |_| true);
+        };
+        let settled = |ms: u64| drawn.settled(t0 + std::time::Duration::from_millis(ms));
+        note(0);
+        assert!(!settled(799) && settled(800));
+        drawn.age();
+        assert_eq!(drawn.shown((pane, 1), "run", term), None, "not yet drawn");
+        note(500);
+        assert!(settled(800), "the next frame goes on from the first");
+        // A frame without it starts again.
+        drawn.age();
+        drawn.age();
+        note(900);
+        assert_eq!(drawn.shown((pane, 1), "run", term), Some(true));
+        assert!(!settled(1_699) && settled(1_700));
+    }
+
+    /// A frame that drew other words, part of them or another terminal in
+    /// between starts the delay again, also when it was one frame.
+    #[test]
+    fn each_thing_that_changes_in_a_frame_starts_the_delay_again() {
+        type Frame = (&'static str, (u16, u16), bool);
+        const SAME: Frame = ("run", (80, 25), true);
+        let others: [Frame; 3] = [
+            ("walk", (80, 25), true),
+            ("run", (100, 25), true),
+            ("run", (80, 25), false),
+        ];
+        for other in others {
+            let drawn = DrawnAsk::default();
+            let (pane, t0) = (PaneId::for_test(2), Instant::now());
+            let ms = std::time::Duration::from_millis;
+            for (at, (line, term, fits)) in [(0, SAME), (300, other), (600, SAME)] {
+                drawn.age();
+                drawn.note((pane, 1), Some(line), false, (term, t0 + ms(at)), |_| fits);
+            }
+            assert_eq!(drawn.shown((pane, 1), "run", (80, 25)), Some(true));
+            let settled = |at| drawn.settled(t0 + ms(at));
+            assert!(!settled(1_399) && settled(1_400), "{other:?}");
+        }
     }
 }

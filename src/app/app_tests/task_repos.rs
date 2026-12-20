@@ -265,7 +265,7 @@ fn marking_a_task_of_one_repository_never_shows_its_tasks_on_the_board_of_anothe
     saved(&mut a, seq, REPO, store);
     assert_eq!(titles(&a), ["x"]);
     // The board waits for nothing: its next edit goes out, with its own tasks.
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     for c in "fix".chars() {
         a.update_settled(key(c));
     }

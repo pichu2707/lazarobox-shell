@@ -1476,6 +1476,14 @@ impl Approvals {
         Ok(id)
     }
 
+    /// Makes room for an ask that was answered and comes back: the one that
+    /// took its place waits first again, to be promoted afresh.
+    pub fn step_back(&mut self) {
+        if let Some(shown) = self.pending.take() {
+            self.queue.push_front(shown);
+        }
+    }
+
     /// The pending approval ended: the oldest queued ask takes its place.
     fn promote(&mut self) {
         self.review = None;

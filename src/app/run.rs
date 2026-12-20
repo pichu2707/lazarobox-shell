@@ -251,13 +251,15 @@ impl App {
     }
 
     /// Whether the prompt of chat `id` shows all of what `y` would approve in
-    /// the pane as it is now: the same rows the renderer draws.
+    /// the pane as it is now: the same rows the renderer draws. With the keys on
+    /// the board it is its card that showed it, whatever the size of the chat.
     pub(super) fn prompt_fits(&self, id: PaneId) -> bool {
         let Some(prompt) = self.approval_prompt(id) else {
             return true;
         };
         let size = self.panes.get(&id).map(|state| state.size);
-        size.is_none_or(|size| fits(&prompt, usize::from(size.cols), usize::from(size.rows)))
+        self.input == InputMode::Tasks
+            || size.is_none_or(|size| fits(&prompt, usize::from(size.cols), usize::from(size.rows)))
     }
 
     /// `y`: a run types the command; a read (or another tool) is allowed. Only
@@ -304,13 +306,7 @@ impl App {
     /// why not; then, and for a command the user opened, it is typed into the
     /// target pane.
     fn approve_run(&mut self, id: PaneId) -> Vec<Effect> {
-        let Some(target) = self
-            .panes
-            .get(&id)
-            .and_then(PaneState::chat_state)
-            .and_then(ChatState::run_target)
-            .filter(|target| self.shell_panes().contains(target))
-        else {
+        let Some(target) = self.own_target(id) else {
             // The target is gone: the confirm stays so `p` can pick another.
             self.notice = Some(TARGET_GONE.to_owned());
             return Vec::new();
@@ -325,7 +321,7 @@ impl App {
         let mut not_run = None;
         if let Some(call) = call {
             match self.y_run_blocker(id, target, approval.ask(), command) {
-                None => return self.run_approved(id, call, target, command),
+                None => return self.run_approved(id, call, target, (command, approval.why())),
                 Some(why) => not_run = Some(why),
             }
         }
@@ -477,7 +473,7 @@ impl App {
 
     /// `p`: the next shell pane of the tab becomes the target, with wrap.
     fn cycle_run_target(&mut self, id: PaneId) {
-        let shells = self.shell_panes();
+        let shells = self.own_shells(id);
         let Some(chat) = self.panes.get_mut(&id).and_then(PaneState::chat_mut) else {
             return;
         };
@@ -560,9 +556,16 @@ impl App {
         Vec::new()
     }
 
-    /// The shell panes of the active tab, in layout order.
-    fn shell_panes(&self) -> Vec<PaneId> {
-        self.shell_panes_in(self.tab())
+    /// The shell panes of the tab of chat `id`, in layout order.
+    fn own_shells(&self, id: PaneId) -> Vec<PaneId> {
+        (self.tab_of(id)).map_or_else(Vec::new, |tab| self.shell_panes_in(tab))
+    }
+
+    /// Where the pending command of chat `id` runs: a shell of its own tab,
+    /// shown or not, and no other.
+    pub(super) fn own_target(&self, id: PaneId) -> Option<PaneId> {
+        let target = self.panes.get(&id)?.chat_state()?.run_target()?;
+        self.own_shells(id).contains(&target).then_some(target)
     }
 
     /// Whether the program of `pane` is gone and the pane only stays.
@@ -622,9 +625,7 @@ impl App {
                 // would make `y` type it instead; the reason is on screen
                 // before the key. A prompt opened before the GitHub read
                 // follows the block, which comes before any other reason.
-                let live_target = chat
-                    .run_target()
-                    .filter(|target| self.shell_panes().contains(target));
+                let live_target = self.own_target(id);
                 let blocker = approval.call().and_then(|_| {
                     let pane = live_target?;
                     self.y_run_blocker(id, pane, approval.ask(), command)
@@ -648,9 +649,7 @@ impl App {
                     });
                 }
                 let verb = if runs { "run" } else { "type" };
-                let target = chat
-                    .run_target()
-                    .and_then(|pane| self.pane_label(pane, verb));
+                let target = live_target.and_then(|pane| self.pane_label(pane, verb));
                 Some(ApprovalPrompt {
                     target: target.unwrap_or_else(|| "target pane is gone".to_owned()),
                     command: command.clone(),
@@ -975,13 +974,10 @@ impl App {
         }
     }
 
-    /// `<verb> in pane N (<cwd>)` for a shell pane of the active tab, with
+    /// `<verb> in pane N (<cwd>)` for a shell pane, with
     /// `run` when `y` presses Enter and `type` when it only types; `None`
     /// when it is not one. The cwd is cleaned: it is text from the shell.
     fn pane_label(&self, pane: PaneId, verb: &str) -> Option<String> {
-        if !self.tab().tree.leaves().contains(&pane) {
-            return None;
-        }
         let number = self.pane_number(pane);
         let state = self.panes.get(&pane).filter(|s| s.pty().is_some())?;
         Some(match state.effective_cwd() {

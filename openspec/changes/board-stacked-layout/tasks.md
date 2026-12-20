@@ -31,16 +31,16 @@ Strict TDD: a failing test first for each item. At most about 400 production lin
 
 ## PR C: Answering in the card — about 250 lines
 
-After PR B, which decides which card is in view. `+` in the place of `n` needs the owner's yes before C.2.
+After PR B, which decides which card is in view. The owner agreed to `+` in the place of `n` on 2026-12-20.
 
-- [ ] C.1 The card of the selected task is picked from the list, and does not change while the task is selected (S10).
-- [ ] C.2 `+` creates a task; `n` never does and names `+` (S10).
-- [ ] C.3 `y` and `n` on the list answer that card when its question is whole and past the delay, which starts again when the selection moves; every other case says why (S10).
-- [ ] C.4 A question may take up to 4 rows and still be whole (S10).
-- [ ] C.5 A command approved from the card runs in the shell of its chat, in its own tab (S10).
-- [ ] C.6 The input line inside the card, closed with a notice when its agent ends (S10).
-- [ ] C.7 `i` says so before typing when the composer holds a draft or a task text not sent (S10).
-- [ ] C.8 Spec, READMEs, CHANGELOG, snapshots, and a live check that answers six agents with no chat open.
+- [x] C.1 The card of the selected task is picked from the list, and does not change while the task is selected (S10).
+- [x] C.2 `+` creates a task; `n` never does and names `+` (S10).
+- [x] C.3 `y` and `n` on the list answer that card when its question is whole and past the delay, which starts again when the selection moves; every other case says why (S10).
+- [x] C.4 A question may take up to 4 rows and still be whole (S10).
+- [x] C.5 A command approved from the card runs in the shell of its chat, in its own tab (S10).
+- [x] C.6 The input line inside the card, closed with a notice when its agent ends (S10).
+- [x] C.7 `i` says so before typing when the composer holds a draft or a task text not sent (S10).
+- [x] C.8 Spec, READMEs, CHANGELOG, snapshots, and a live check that answers six agents with no chat open.
 
 The blinking and its config (S9) are built with PR 2 of board-agents-beside (its D13).
 

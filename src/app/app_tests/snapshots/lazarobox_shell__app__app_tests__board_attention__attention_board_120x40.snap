@@ -40,5 +40,5 @@ waiting for the model…                            │                         
                                                   ┃no data                          ┃│⬡ Local · llama3:8b · no data    │
                                                   ┃waiting 2s · answer in the chat  ┃│running 5s                       │
                                                   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└─────────────────────────────────┘
-6 tasks · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · n new · Tab tiles · Esc Esc close
+keys go to #1 · 6 agents · 6 live · 2 waiting: p · Enter open · a agent · o chat · + new · i type · Esc Esc close
  ◐ TASKS  /launch-task-6-f                                   ━━▰▰▰━━━ ⠹ thinking llama3:8b 3m28s  ollama › llama3:8b

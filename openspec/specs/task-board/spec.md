@@ -94,7 +94,7 @@ The board MUST open covering the tab like `/cost`, from two entries: the chat co
 #### Scenario: Empty board [auto, TestBackend + insta]
 - GIVEN a repo with no tasks
 - WHEN the board is opened
-- THEN one line says there are no tasks and names the key that creates one, the grid area says no agents, and `Esc` twice closes it
+- THEN one line says there are no tasks and names `+`, the key that creates one, the grid area says no agents, and `Esc` twice closes it
 
 #### Scenario: Not a git repo [auto]
 - GIVEN a folder that is not in a git repo
@@ -324,7 +324,7 @@ While the board chat or an agent beside has the keys, a launch, a worktree, a re
 - THEN the cleanup question shows only after the board gets the keys
 
 ### Requirement: A question in the board chat
-A pending approval of the chat beside, the board chat or an agent, MUST NOT be answered by `y` or `n` on the board while the chat is drawn. It MUST count among the agents that wait, and `Enter` on its task, or `o` for the board chat, goes to it. Its tile MUST show it as waiting meanwhile, and `y` and `n` on that tile MUST answer nothing and say that the chat is open. While the chat is not drawn, its tile answers under the same rules as any chat tile.
+A pending approval of the chat beside, the board chat or an agent, MUST NOT be answered by `y` or `n` on the board while the chat is drawn. It MUST count among the agents that wait, and `Enter` on its task, or `o` for the board chat, goes to it. Its tile MUST show it as waiting meanwhile, and `y` and `n` on that tile, and `y`, `n` and `i` on its card from the list, MUST do nothing and say that the chat is open. While the chat is not drawn, its tile answers under the same rules as any chat tile.
 
 #### Scenario: y on the board [auto]
 - GIVEN both sides drawn, a pending question in the board chat and the board with the keys
@@ -518,7 +518,7 @@ The grid MUST hold one tile per chat agent of any tab, linked to a task or not, 
 - THEN #1 shows its agent row with `▸`, not `no live agent`, and the header counts it
 
 ### Requirement: Scroll and small terminals (S1)
-The grid MUST show up to 10 tiles at once, each of 34x8 or more, or as many of that size as fit; when not even one does, a tile of 28x6 MUST be enough; when that does not fit either, the grid MUST show one line saying the terminal is too small and the footer MUST stay. All tiles MUST have the same size wherever the grid is. With more tiles the grid MUST move by whole rows, and a row at each end MUST count those out of view with how many wait, failed, finished and were not started (`↓ 4 more · 1 waiting · 1 failed`), when the grid has 8 rows or more; an end with nothing out of view says nothing. `Tab` from the list MUST pick a tile of the selected task: the one picked before if it is of that task, else its first; only with no agent there, the one picked before or the first in view. The picked tile, the one of the chat that opens and the one of the selected task MUST be in view whole, with the least movement, also after a resize or when an agent goes. `PageDown`/`PageUp` (and `]`/`[`) MUST move the grid by the rows in view and the mouse wheel over the tiles by one, whoever has the keys, without changing the selection; the wheel MUST do nothing with `mouse = false`; nothing but a change of selection, of the open chat or of the size, or an agent that goes, takes it back. At both ends they MUST stop and say so. The tile a text goes to (`i`, or `h`) MUST be in view when its line opens and for as long as it is open, whatever is resized, starts or ends: the wheel then moves nothing and says why. With no room to draw a tile no line MUST open, and one already open MUST keep its text and send nothing until there is room. The board MUST be readable at 80 columns. Rendering MUST NOT panic at any size down to 1x1, with any number of tasks and tiles, including none.
+The grid MUST show up to 10 tiles at once, each of 34x8 or more, or as many of that size as fit; when not even one does, a tile of 28x6 MUST be enough; when that does not fit either, the grid MUST show one line saying the terminal is too small and the footer MUST stay. All tiles MUST have the same size wherever the grid is. With more tiles the grid MUST move by whole rows, and a row at each end MUST count those out of view with how many wait, failed, finished and were not started (`↓ 4 more · 1 waiting · 1 failed`), when the grid has 8 rows or more; an end with nothing out of view says nothing. `Tab` from the list MUST pick a tile of the selected task: the one picked before if it is of that task, else its card; only with no agent there, the one picked before or the first in view. The picked tile, the one of the chat that opens and the one of the selected task MUST be in view whole, with the least movement, also after a resize or when an agent goes. `PageDown`/`PageUp` (and `]`/`[`) MUST move the grid by the rows in view and the mouse wheel over the tiles by one, whoever has the keys, without changing the selection; the wheel MUST do nothing with `mouse = false`; nothing but a change of selection, of the open chat or of the size, or an agent that goes, takes it back. At both ends they MUST stop and say so. The tile a text goes to (`i`, or `h`) MUST be in view when its line opens and for as long as it is open, whatever is resized, starts or ends: the wheel then moves nothing and says why. With no room to draw a tile no line MUST open, and one already open MUST keep its text and send nothing until there is room. The board MUST be readable at 80 columns. Rendering MUST NOT panic at any size down to 1x1, with any number of tasks and tiles, including none.
 
 #### Scenario: Agents out of view [auto, snapshot]
 - GIVEN 14 agents, #11 waiting, in a terminal of 194x35 with a chat open
@@ -582,7 +582,7 @@ The footer of the tiles MUST name `h hand off` after `g its tab`, cut like the o
 - THEN nothing is sent and the notice says they were already sent; a third `h` sends them again
 
 ### Requirement: Footer totals (S1, S3)
-The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), then who `p` goes to first (`1 waiting: p`, or `1 failed · 1 finished: p` when nobody waits, without the key below 15 columns), and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `n new`, and with the tiles focused before `Enter open`: at 80 columns the waiting count, `Enter open`, `a agent`, `o chat`, `n new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
+The footer MUST show the totals: tasks, agents and live agents (for example `3 tasks · 5 agents · 2 live`), with the agent that takes the keys of the board in the place of the tasks when there is one and its chat is not the one drawn (`keys go to #1`, or `keys: #1` below 100 columns), then who `p` goes to first (`1 waiting: p`, or `1 failed · 1 finished: p` when nobody waits, without the key below 15 columns), and the keys of the current mode. The last key shown MUST be `Esc Esc close` with the task column focused and `Esc back` with the tiles focused. At narrow widths the keys MUST be cut before the totals, except that with the task column focused the live count and then the agent count, which the header has too, MUST go before `+ new`, and with the tiles focused before `Enter open`: at 80 columns the waiting count, `Enter open`, `a agent`, `o chat`, `+ new` and `Esc Esc close` all show. Totals MUST be recomputed on every redraw.
 
 #### Scenario: Totals [auto]
 - GIVEN three tasks, five agents of which two are live
@@ -597,14 +597,14 @@ The footer MUST show the totals: tasks, agents and live agents (for example `3 t
 #### Scenario: Footer at 80 columns [auto, TestBackend + insta]
 - GIVEN totals and the keys of navigation mode
 - WHEN rendered at 80 columns
-- THEN the line is at most 80 columns, the task and waiting counts are intact and `Enter open`, `o chat`, `n new` and `Esc Esc close` show
+- THEN the line is at most 80 columns, the task and waiting counts are intact and `Enter open`, `o chat`, `+ new` and `Esc Esc close` show
 
 ### Requirement: Create, rename, move and delete (S1)
-From the board, the keys MUST create a task (prompting for a title), rename the selected task, move it to a state (a small chooser of the four states) and delete it, and, with `b`, open the dependency picker (see task-dependencies). Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. When tasks wait on the task being deleted, the confirmation MUST say how many (`2 tasks wait on it and stay blocked`); they stay blocked and show `waiting on #N (deleted)` until the edge is removed with `b`. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.
+From the board, the keys MUST create a task (`+`, prompting for a title; `n` MUST NOT create one in any case), rename the selected task, move it to a state (a small chooser of the four states) and delete it, and, with `b`, open the dependency picker (see task-dependencies). Each MUST act on the selected task only. Delete MUST ask for a confirmation and MUST be refused with a notice while the task still has a worktree (see task-worktrees); it MUST NOT touch a task's agents' panes. When tasks wait on the task being deleted, the confirmation MUST say how many (`2 tasks wait on it and stay blocked`); they stay blocked and show `waiting on #N (deleted)` until the edge is removed with `b`. Deleting a task with live agents MUST say so in the confirmation and leave the panes running; they stop being linked. Text for a title or a rename is entered in a prompt line, not in a tile's input line. Every refusal (empty title, over-long title, nothing selected, rename or move on an agent row without a task) MUST show a notice.
 
 #### Scenario: Create [auto]
 - GIVEN the board in navigation mode
-- WHEN the create key is pressed, `Fix login` typed and Enter pressed
+- WHEN `+` is pressed, `Fix login` typed and Enter pressed
 - THEN a `todo` task titled `Fix login` shows in the column and is saved
 
 #### Scenario: Rename [auto]
@@ -784,9 +784,11 @@ On a selected agent (tile or column row) the board MUST offer: open it beside, j
 - THEN nothing is chosen: only an `Enter` pressed anew after 0.8 s chooses
 
 ### Requirement: The tile input line and answering (S5)
-Each tile MUST have an input line. `i` MUST enter input mode on the selected tile; `Esc` MUST leave input mode and keep the board open. In input mode, typed text MUST go only to the selected tile's agent and nothing else: for a chat agent it MUST behave as typing in that chat's composer and Enter as its send, under the same rules and refusals as the composer (for example, sending while a stream runs follows the chat's wait-or-cancel line; the refusal shows as a notice); for a terminal agent it MUST be written to its PTY as typing in its pane. Free text MUST NOT be interpreted as an answer to an approval, and a chat's slash commands typed there MUST follow the composer's rules. The input line MUST NOT hold text across a close of the board for another agent, and unsent text MUST NOT be stored.
+The keys `y`, `n` and `i` MUST act on one agent: the picked tile with the tiles focused, and with the list focused the card of the selected task. That card is the agent `Enter` opens: the one whose chat is open, else the one that has waited longest, else the last launched. It MUST be marked as a picked tile is, and MUST NOT change while the task stays selected, unless the open chat or the agents of the task do; an agent that starts to wait MUST NOT take its place. With a question pending on the card `Enter` MUST open that agent.
 
-Answering approvals from a tile MUST follow layer 1's "approve only what was shown whole" rule. In navigation mode on a `waiting` chat tile, `y` approves and `n` denies that agent's pending approval through the same path as the chat's own approval keys, so the arming delay and the held-key rule apply; only an unmodified lowercase `y` approves. The tile MUST show the pending ask (tool and argument summary, sanitized and literal) and `y` MUST approve only when that ask is shown whole in the tile, on one row and uncut. An ask that does not fit whole, or that is flagged as needing full view, MUST stay pending when `y` or `n` is pressed, nothing is written, and a notice says it needs the full view and that `Enter` opens the chat. `y`/`n` on a tile that is not waiting, on a terminal agent tile (it has no approvals the board can answer) and in input mode (where they are text) MUST NOT answer, and outside input mode MUST show a notice.
+Each tile MUST have an input line, the last row inside it; in a tile too low for it and the state it takes the row of the state, and with the tile out of view it is in the footer. The footer MUST say who the keys go to. `i` MUST enter input mode on that agent; `Esc` MUST leave input mode and keep the board open. In input mode, typed text MUST go only to the selected tile's agent and nothing else: for a chat agent it MUST behave as typing in that chat's composer and Enter as its send, under the same rules and refusals as the composer (for example, sending while a stream runs follows the chat's wait-or-cancel line; the refusal shows as a notice); for a terminal agent it MUST be written to its PTY as typing in its pane. Free text MUST NOT be interpreted as an answer to an approval, and a chat's slash commands typed there MUST follow the composer's rules. The input line MUST NOT hold text across a close of the board for another agent, and unsent text MUST NOT be stored. With a draft in the composer of the chat `i` MUST open no line and say so; a draft that arrives while the line is open MUST stop the send. In no case is the draft sent, joined or cleared. Text sent to a chat whose turn waits for an answer MUST be queued and answer nothing. A chat whose turn failed takes text. When the agent of the line ends, the line MUST close with a notice that says the text was not sent, and the keys typed until a pause of 0.8 s MUST do nothing on the board.
+
+Answering approvals from a tile MUST follow layer 1's "approve only what was shown whole" rule. In navigation mode on a `waiting` chat card, `y` approves and `n` denies that agent's pending approval through the same path as the chat's own approval keys, so the arming delay and the held-key rule apply; only an unmodified lowercase `y` approves. The tile MUST show the pending ask (tool and argument summary, sanitized and literal) and `y` MUST approve only when that ask is shown whole in the tile: in four rows or fewer, uncut, with no word broken but the last one (the folder) and no space lost. The last frame MUST have drawn that same ask, with the same text, on that card, and it MUST have been there for 0.8 s; that time MUST start again when the selection, the tiles, the size, the place of the card or who has the keys change, and after any other letter key of the board, so that the `y` of a confirmation that did not open approves nothing. The size of the chat that is not shown MUST NOT matter. A command MUST run in the shell of its own chat and no other, also in a tab that is not shown: the card MUST say the pane and the folder, and the notice after it the pane and the tab, as running only once it was written. When it cannot be written (the shell runs another program, or is in another folder) nothing MUST be written to that pane, the question MUST come back with the reason, to be answered in the chat, and a notice MUST say why. It MUST come back with its pane and its delay started again, before a question of that chat that took its place, which waits first behind it and starts its own delay when it returns. The same MUST hold for the chat beside the board, whose shell is out of sight, and not for a chat in its own tab. If the call ends before it is known that the command was written, the notice MUST stop saying that it is being sent. One that `y` would only type MUST be answered in the chat. A command whose shell is gone MUST be answered in the chat, and so MUST the questions of a worker. A card that can be answered MUST end with a row of its keys (`y run · n deny · i type · Enter chat`), the last ones out first when it is narrow. `n` with nothing to deny MUST name `+`. After any `n` on the board, whatever it did, a key that writes MUST do nothing but say so until 0.8 s pass with no key, so that a title typed after it approves, denies, deletes, stops, launches and sends nothing. `Up`, `Down`, `PageUp`, `PageDown`, `Esc`, `Ctrl+C` and `Ctrl+Space` MUST act and end it, and so MUST `+`, `Left`, `Right` and the other `Ctrl` and `Alt` keys before the first letter; after it they write or edit the title and do nothing. On the list a digit, `Enter` and `Tab` MUST act before the first letter, and not after it nor in a question. A paste that no field takes MUST start it as a title that has begun, with or without an `n` before. The mouse, the focus of the window and a resize MUST NOT end it. An ask that is out of view MUST be said to be so, and on a chat whose worker asks the notice MUST say that it is the worker. An ask that does not fit whole, or that is flagged as needing full view, MUST stay pending when `y` or `n` is pressed, nothing is written, and a notice says it needs the full view and that `Enter` opens the chat. `y`/`n` on a tile that is not waiting, on a terminal agent tile (it has no approvals the board can answer) and in input mode (where they are text) MUST NOT answer, and outside input mode MUST show a notice.
 
 #### Scenario: Enter input mode [auto]
 - GIVEN a selected running tile
@@ -834,9 +836,49 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 - THEN the ask stays pending both times and the notice shows
 
 #### Scenario: Not armed yet [auto]
-- GIVEN a model-opened ask less than 400 ms old
+- GIVEN a model-opened ask less than 0.8 s old, or one that has been on the selected card for less than that
 - WHEN `y` is pressed
 - THEN the ask stays pending and a notice says the prompt is not ready yet
+
+#### Scenario: Answer from the list [auto]
+- GIVEN six agents, no chat open, two of them waiting to run a command and the keys on the list
+- WHEN the first is selected and `y` pressed after the delay, and then the second and `n`
+- THEN the first command runs in the shell of its own chat, in a tab that is not shown, the second is denied, and each notice names its agent
+
+#### Scenario: n as an agent begins to wait [auto]
+- GIVEN the card of a running agent
+- WHEN it asks and `n` is pressed before the delay, with a frame drawn or not
+- THEN nothing is denied, no task is created and a notice shows
+
+#### Scenario: A title typed after n [auto]
+- GIVEN an agent that has just begun to wait, a task with no agent or an agent with nothing to ask
+- WHEN `nStyle`, `nStudy` or `nFix login` and Enter are typed with 0.2 s between keys
+- THEN nothing is approved, deleted or sent, no line opens and a notice names `+`
+
+#### Scenario: A title pasted after n [auto]
+- GIVEN `n` pressed and a title pasted 0.65 s later
+- WHEN `y`, `d` or Enter is pressed 0.2 s after the paste
+- THEN nothing is approved, asked or opened, and the notice says to pause
+
+#### Scenario: The command comes back behind a worker's question [auto]
+- GIVEN a command on the card, a worker's question queued behind it and a busy shell
+- WHEN `y` is pressed
+- THEN the command is asked again with its pane, its reason and its delay, and the worker's question waits first behind it
+
+#### Scenario: A busy shell out of sight [auto]
+- GIVEN a command on the card and a program running in its shell, in a tab that is not shown
+- WHEN `y` is pressed
+- THEN nothing is written there, the question is still pending and the notice says that the command did not run
+
+#### Scenario: A card that moves [auto]
+- GIVEN an ask on the card for longer than the delay
+- WHEN the selection goes and comes back, a number is typed, the terminal is resized, the tiles scroll, an agent goes or a menu opens, and `y` is pressed
+- THEN nothing is approved until the delay passes again
+
+#### Scenario: The agent of the line ends [auto]
+- GIVEN `hello` typed in the line of a card
+- WHEN its agent ends and more keys arrive at once
+- THEN the line closes, a notice says the text was not sent, and those keys do nothing on the board
 
 #### Scenario: Held y answers once [auto]
 - GIVEN `y` held as Presses every 50 ms on an armed ordinary ask shown whole

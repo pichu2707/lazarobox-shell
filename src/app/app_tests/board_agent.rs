@@ -522,13 +522,15 @@ fn y_and_n_on_the_board_never_answer_the_agent_beside() {
     let (mut a, one, _) = beside_one(140, 30);
     ask_drive(&mut a, one);
     prefixed(&mut a, "h");
-    for c in ['y', 'i'] {
+    for c in ['y', 'n', 'i'] {
         assert_eq!(tap_char(&mut a, c), vec![]);
         assert!(asks(&a, one));
         assert_eq!(prompt(&a), None, "{c}");
         let said = notice(&a);
-        assert!(said.contains("Enter opens the agent"), "{c}: {said}");
+        assert!(said.contains("Enter goes to it"), "{c}: {said}");
         assert!(said.chars().count() <= 80);
+        // Past the pause after `n`.
+        super::board_attention::wait(1_000);
     }
 }
 
@@ -872,15 +874,16 @@ fn the_agent_beside_keeps_its_row_and_its_place_in_the_counts() {
     assert!(text.contains("1 waiting"), "{text}");
     assert!(text.contains(&row), "{text}");
     // The board has the keys and the question is in sight: the footer says
-    // whose it is, whatever task is selected.
-    for id in [1, 2] {
+    // whose it is, or who has the keys when that is another agent.
+    for (id, says) in [(1, "#1 asks: open it · "), (2, "keys go to #2 · ")] {
         select(&mut a, id);
         let footer = screen(&a, (140, 30))[28].clone();
-        assert!(footer.starts_with("#1 asks: open it · "), "{footer}");
+        assert!(footer.starts_with(says), "{footer}");
         assert!(footer.contains("Enter open"), "{footer}");
     }
     let asked = chat(&a, one).approvals().pending().unwrap().id();
     chat_mut(&mut a, one).approvals_mut().withdraw(asked);
+    select(&mut a, 1);
     let footer = screen(&a, (140, 30))[28].clone();
     assert!(footer.starts_with("3 tasks"), "{footer}");
 }

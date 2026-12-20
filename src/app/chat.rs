@@ -293,13 +293,12 @@ impl App {
         }
     }
 
-    /// Whether chat `id` gives its keys, Enter included, to a prompt, the
-    /// folder or a worker's transcript instead of the composer: the cases
-    /// `on_chat_key` answers before it reaches the composer. A send from the
-    /// task board must wait for them too, so it asks this.
+    /// Whether chat `id` gives its keys, Enter included, to the folder or a
+    /// worker's transcript instead of the composer: the cases `on_chat_key`
+    /// answers before it reaches the composer, but for an approval. A send
+    /// from the task board must wait for them too, so it asks this.
     pub(super) fn chat_enter_taken(&self, id: PaneId) -> bool {
-        self.approval_pending(id)
-            || self.picker_open(id)
+        self.picker_open(id)
             || self.folder_pending(id)
             || self.run_view_open(id)
             || (self.panes.get(&id).and_then(PaneState::chat_state))

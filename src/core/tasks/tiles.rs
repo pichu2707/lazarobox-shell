@@ -477,14 +477,16 @@ pub struct TileAsk {
 pub const ANSWER: &str = " · answer in the chat";
 
 /// What the agent of a waiting tile asks, in at most `max` rows of `width`
-/// columns, and whether one row shows it whole: `y` and `n` answer only then.
+/// columns, and whether they show it whole: `y` and `n` answer only then. A
+/// worker is answered in its chat.
 pub fn ask_rows(tile: &Tile, width: usize, max: usize) -> (Vec<String>, bool) {
     let ask = tile.ask.as_ref().filter(|_| tile.chip == Chip::Waiting);
     let Some((ask, text)) = ask.and_then(|ask| Some((ask, ask.summary.as_deref()?))) else {
         return (Vec::new(), false);
     };
     let mut rows = wrap_words(text, width);
-    let whole = !ask.full_view && rows.len() <= max.min(1) && fits_in(width, 0, text);
+    let own = matches!(tile.key, AgentKey::Chat(_)) && !ask.full_view;
+    let whole = own && rows.len() <= max && fits_in(usize::MAX, 0, text) && unbroken(text, &rows);
     if rows.len() > max {
         rows.truncate(max);
         if let Some(last) = rows.last_mut() {
@@ -492,6 +494,22 @@ pub fn ask_rows(tile: &Tile, width: usize, max: usize) -> (Vec<String>, bool) {
         }
     }
     (rows, whole)
+}
+
+/// Whether `rows` read as `text` and as nothing else: a new row takes the place
+/// of one space, and only the last word, a path, goes on in the next one.
+fn unbroken(text: &str, rows: &[String]) -> bool {
+    let mut rest = text;
+    for row in rows {
+        let Some(after) = rest.strip_prefix(row.as_str()) else {
+            return false;
+        };
+        rest = after.strip_prefix(' ').unwrap_or(after);
+        if rest.len() == after.len() && rest.contains(' ') {
+            return false;
+        }
+    }
+    rest.is_empty()
 }
 
 /// The bottom row of a tile; `whole` is what [`ask_rows`] said of its ask.
@@ -1206,19 +1224,47 @@ mod tests {
     }
 
     #[test]
-    fn an_ask_is_whole_only_on_one_row() {
+    fn an_ask_is_whole_in_the_rows_that_show_all_of_it() {
         let text = "run in pane 1 \u{b7} cargo test";
         let tile = waiting_tile(Some(text), false);
         let width = text_width(text);
         assert_eq!(ask_rows(&tile, width, 3), (vec![text.to_owned()], true));
         assert_eq!(status_row(&tile, true), "waiting 0s");
-        // One column short it takes two rows: it is not whole.
         let (rows, whole) = ask_rows(&tile, width - 1, 3);
-        assert_eq!((rows.len(), whole), (2, false));
+        assert_eq!((rows.len(), whole), (2, true));
         assert_eq!(status_row(&tile, false), format!("waiting 0s{ANSWER}"));
         assert_eq!(ask_rows(&tile, width, 0), (Vec::new(), false));
         let (rows, whole) = ask_rows(&tile, 10, 1);
         assert_eq!((rows, whole), (vec!["run in …".to_owned()], false));
+    }
+
+    #[test]
+    fn rows_that_hide_a_space_or_break_a_word_are_not_whole() {
+        let whole = |text: &str, width: usize| {
+            let (rows, whole) = ask_rows(&waiting_tile(Some(text), false), width, 4);
+            assert!(rows.len() > 1, "{rows:?}");
+            whole
+        };
+        assert!(whole("git status \u{b7} run in pane 3 (/a/b)", 12));
+        // The folder is the last word and goes on in the next row.
+        assert!(whole(
+            "ls \u{b7} run in pane 3 (/a/very/long/folder/of/a/task)",
+            16
+        ));
+        // Two spaces at the end of a row would look like one.
+        assert!(!whole("rm a  b \u{b7} run in pane 3", 4));
+        // A name cut in two reads as two names.
+        assert!(!whole("rm averylongnameofafile b", 12));
+    }
+
+    #[test]
+    fn a_worker_is_answered_in_its_chat() {
+        use crate::core::ai::orchestra::{RunId, WorkerId, WorkerKey};
+        let mut tile = waiting_tile(Some("ls"), false);
+        assert!(ask_rows(&tile, 80, 4).1);
+        let (run, worker) = (RunId(1), WorkerId(1));
+        tile.key = AgentKey::Worker(tile.key.pane(), WorkerKey { run, worker });
+        assert!(!ask_rows(&tile, 80, 4).1);
     }
 
     #[test]
