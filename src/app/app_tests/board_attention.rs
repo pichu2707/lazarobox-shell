@@ -1,7 +1,9 @@
 //! Who needs the user on the board: the states an idle chat can be in, the
 //! notice when a turn ends and the key that goes from one agent to the next.
 
-use super::board_agent::{assert_beside, joined, launch, open, prompt_ready, select, tree_of};
+use super::board_agent::{
+    asking, assert_beside, joined, launch, open, prompt_ready, select, tree_of,
+};
 use super::board_chat::{
     ask_drive, asks, board_on, chat_mut, composer, drawn, prefixed, ready, typed,
 };
@@ -14,6 +16,7 @@ use crate::core::{
     ai::{
         agents::AgentKey,
         chat::engine::{ChatError, Finish, StreamEvent},
+        orchestra::{RunId, WorkerId, worker::WorkerStatus},
     },
     tasks::{
         TaskId,
@@ -334,6 +337,83 @@ fn with_the_board_closed_the_turn_is_kept_and_nothing_is_said() {
     assert_eq!(tile(&a, panes[1]).chip, Chip::Finished);
 }
 
+#[test]
+fn a_turn_the_user_cancelled_is_not_finished() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    open(&mut a, 2);
+    wait(1000);
+    tap(&mut a, KeyCode::Esc);
+    prefixed(&mut a, "h");
+    a.notice = None;
+    a.update(AppEvent::Chat(
+        panes[1],
+        turn,
+        StreamEvent::Error(ChatError::Interrupted),
+    ));
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Idle);
+    assert_eq!(notice(&a), "");
+    tap_char(&mut a, 'p');
+    assert_eq!(notice(&a), "tasks: no agent waits or has finished");
+}
+
+#[test]
+fn a_turn_that_goes_on_is_not_finished() {
+    // With a message that was queued behind it.
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    open(&mut a, 2);
+    typed(&mut a, "more");
+    wait(1000);
+    tap(&mut a, KeyCode::Enter);
+    prefixed(&mut a, "h");
+    a.notice = None;
+    ends(&mut a, panes[1], turn);
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Running);
+    assert_eq!(notice(&a), "");
+    // With a worker at work.
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    let chat = chat_mut(&mut a, panes[1]);
+    chat.set_orch_run(Some(RunId(7)));
+    let worker = super::orchestra_run::row(RunId(7), 1, WorkerStatus::Running);
+    a.update(AppEvent::Orchestra(panes[1], worker));
+    a.notice = None;
+    ends(&mut a, panes[1], turn);
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Idle);
+    assert_eq!(notice(&a), "");
+}
+
+#[test]
+fn a_draft_in_a_chat_that_already_worked_is_not_a_task_not_started() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    ends(&mut a, panes[1], turn);
+    open(&mut a, 2);
+    typed(&mut a, "a draft");
+    prefixed(&mut a, "h");
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Idle);
+}
+
+#[test]
+fn a_failed_agent_not_seen_is_counted_and_p_goes_to_it() {
+    let (mut a, panes) = team(BIG);
+    let turn = work(&mut a, 2);
+    fails(&mut a, panes[1], turn);
+    let text = |a: &App| joined(a, BIG.0, BIG.1);
+    assert!(text(&a).contains(" live · 1 failed"), "{}", text(&a));
+    assert!(text(&a).contains(" · 1 failed: p · "), "{}", text(&a));
+    let turn = work(&mut a, 3);
+    ends(&mut a, panes[2], turn);
+    assert!(text(&a).contains(" live · 1 failed · 1 finished"));
+    assert!(text(&a).contains(" · 1 failed · 1 finished: p · "));
+    tap_char(&mut a, 'p');
+    assert_beside(&a, panes[1]);
+    prefixed(&mut a, "h");
+    assert!(!text(&a).contains("1 failed"), "{}", text(&a));
+    assert_eq!(tile(&a, panes[1]).chip, Chip::Failed, "it is still marked");
+}
+
 // ---- the next one ------------------------------------------------------------
 
 #[test]
@@ -431,6 +511,87 @@ fn a_held_p_types_nothing_and_an_early_y_answers_nobody() {
         assert!(!asks(&a, to), "{from_chat}");
         assert!(asks(&a, panes[if from_chat { 0 } else { 4 }]));
     }
+}
+
+#[test]
+fn a_held_p_is_not_typed_where_nothing_is_asked() {
+    for from_chat in [false, true] {
+        let (mut a, panes) = team(BIG);
+        let turn = work(&mut a, 2);
+        ends(&mut a, panes[1], turn);
+        if from_chat {
+            open(&mut a, 4);
+            wait(1000);
+            a.update(ctrl_space());
+        }
+        let_go();
+        for _ in 0..6 {
+            a.update(key('p'));
+            wait(30);
+        }
+        assert_beside(&a, panes[1]);
+        assert_eq!(composer(&a, panes[1]), "", "{from_chat}");
+        // Once it is let go, it is text as any other.
+        tap_char(&mut a, 'p');
+        assert_eq!(composer(&a, panes[1]), "p", "{from_chat}");
+    }
+}
+
+#[test]
+fn a_second_p_does_nothing_in_the_chat_that_just_opened() {
+    type Ask = fn(&mut App, PaneId);
+    let asks: [(&str, char, Ask); 5] = [
+        ("a command", 'p', |_, _| {}),
+        ("a failed worker", 'p', |a, pane| {
+            withdraw(a, pane);
+            chat_mut(a, pane).set_orch_alert(Some(crate::core::ai::chat::OrchAlert {
+                run: RunId(7),
+                worker: WorkerId(1),
+                class: crate::core::ai::orchestra::worker::ErrorClass::Other,
+                text: "boom".into(),
+            }));
+        }),
+        ("the conversations", 'n', |a, pane| {
+            withdraw(a, pane);
+            chat_mut(a, pane).open_list();
+        }),
+        ("the notes", 'q', |a, pane| {
+            withdraw(a, pane);
+            chat_mut(a, pane).open_memory_panel(0);
+        }),
+        ("a command", 'y', |_, _| {}),
+    ];
+    for (what, code, ask) in asks {
+        let (mut a, one, _) = asking("git status");
+        prefixed(&mut a, "h");
+        ask(&mut a, one);
+        let_go();
+        tap(&mut a, KeyCode::Enter);
+        assert_beside(&a, one);
+        let state = |a: &App| {
+            let chat = super::run_pane::chat(a, one);
+            let shown = (chat.list().is_some(), chat.memory_panel().is_some());
+            (chat.run_target(), chat.orch_picker().is_some(), shown)
+        };
+        let before = state(&a);
+        // After the time a held key has, and before the delay is over.
+        wait(600);
+        let effects = a.update(key(code));
+        assert_eq!(effects, vec![], "{what} {code}");
+        assert_eq!(state(&a), before, "{what} {code}");
+        assert_eq!(composer(&a, one), "", "{what} {code}");
+        let said = notice(&a);
+        assert!(said.contains("just opened"), "{what} {code}: {said}");
+        wait(1000);
+        a.update(key(code));
+        assert!(!notice(&a).contains("just opened"), "{what} {code}");
+    }
+}
+
+fn withdraw(a: &mut App, pane: PaneId) {
+    let asks = chat_mut(a, pane).approvals_mut();
+    let id = asks.pending().unwrap().id();
+    asks.withdraw(id);
 }
 
 #[test]

@@ -1084,17 +1084,19 @@ impl App {
             && self.server_offer_prompt(id).is_none()
     }
 
-    /// Whether chat `id` shows a question that is not an approval: a plain key
-    /// answers it.
+    /// Whether a plain key in chat `id` does more than type, with no approval
+    /// pending: it answers a question or acts on a list in its place.
     pub(super) fn offers_something(&self, id: PaneId) -> bool {
         let chat = self.panes.get(&id).and_then(PaneState::chat_state);
-        !self.list_open(id)
-            && (chat.is_some_and(|c| c.orch_alert().is_some())
-                || self.server_offer_prompt(id).is_some()
-                || self.orch_notice(id)
-                || self.close_ready(id)
-                || self.gates_ready(id)
-                || self.delegate_ready(id))
+        chat.is_some_and(|c| c.orch_alert().is_some())
+            || self.list_open(id)
+            || self.memory_panel_open(id)
+            || self.picker_open(id)
+            || self.server_offer_prompt(id).is_some()
+            || self.orch_notice(id)
+            || self.close_ready(id)
+            || self.gates_ready(id)
+            || self.delegate_ready(id)
     }
 
     /// Whether the held close can be answered in pane `id` now: it is offered,

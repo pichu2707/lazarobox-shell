@@ -318,6 +318,12 @@ impl App {
         if self.has_approval(id) {
             return self.on_approval_key(id, key, repeat);
         }
+        // A key typed for another agent may still be on its way.
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.just_opened() && self.offers_something(id) && !ctrl {
+            self.ignored_key(&key, super::run::JUST_OPENED);
+            return Vec::new();
+        }
         // The folder comes first: the picker takes every key, and a chat
         // still probing its folder takes none.
         if self.picker_open(id) {
@@ -331,11 +337,6 @@ impl App {
         // keys the offer, the notice and the alert would (they are hidden).
         if self.run_view_open(id) {
             return self.on_run_view_key(id, &key, repeat);
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.just_opened() && self.offers_something(id) && !ctrl {
-            self.ignored_key(&key, super::run::JUST_OPENED);
-            return Vec::new();
         }
         // The `engram serve` question, when it is on screen, takes the key. It
         // is drawn in the conversation view only, so a list does not give up
