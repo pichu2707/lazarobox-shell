@@ -1002,10 +1002,7 @@ fn a_command_that_would_be_typed_says_the_way_to_its_pane() {
     let effects = tap_char(&mut a, 'y');
     assert_eq!(effects, [], "nothing is typed in a pane out of sight");
     assert!(asks(&a, one));
-    let said = format!(
-        "Ctrl+Space h, then g goes to pane {}, in tab ",
-        a.pane_number(shell)
-    );
+    let said = format!("Ctrl+Space h, g: pane {}, tab ", a.pane_number(shell));
     assert!(notice(&a).contains(&said), "{}", notice(&a));
     assert_beside(&a, one);
     // The way it names is true.

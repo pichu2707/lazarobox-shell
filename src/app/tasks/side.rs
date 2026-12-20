@@ -365,11 +365,13 @@ impl App {
     }
 
     /// `y` did nothing: why the command of `chat` cannot run in `shell`, which
-    /// is out of sight, the way there and the key that drops it.
+    /// is out of sight. The way there comes first: a narrow status line cuts
+    /// the end, and the prompt shows the reason.
     pub(crate) fn say_held(&mut self, chat: PaneId, shell: PaneId, why: &str) {
-        let way = ["see", "Ctrl+Space h, then g goes to"][usize::from(self.g_goes_to(chat))];
-        let place = self.place_of(shell);
-        self.notice = Some(format!("tasks: not run: {why}; {way} {place}; n cancels"));
+        let way = ["go to", "Ctrl+Space h, g:"][usize::from(self.g_goes_to(chat))];
+        let tab = self.tab_index(shell).map_or(0, |tab| tab + 1);
+        let place = format!("pane {}, tab {tab}", self.pane_number(shell));
+        self.notice = Some(format!("{way} {place}; n cancels; not run: {why}"));
         self.dirty = true;
     }
 

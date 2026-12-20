@@ -21,7 +21,7 @@ use super::{
 };
 use crate::core::ai::{
     chat::{
-        approval::{ApprovalAsk, NO_CWD, NOT_ALLOWED, Route},
+        approval::{ApprovalAsk, BUSY, NO_CWD, NOT_ALLOWED, Route},
         engine::locality,
     },
     tools::{
@@ -295,6 +295,10 @@ impl App {
         let Some(slot) = pty.run.take_if(|slot| slot.call == call && waiting(slot)) else {
             return Vec::new();
         };
+        // With the board open the pane itself says so, for as long as it is.
+        let busy = matches!(event, RunEvent::NotRun { reason: BUSY, .. });
+        let told = busy && slot.unseen && self.tasks.is_some();
+        pty.busy |= busy;
         if let (true, RunEvent::NotRun { reason, .. }) = (slot.unseen, &event) {
             self.say_card_run(slot.chat, target, Some(reason));
         }
@@ -335,6 +339,7 @@ impl App {
                 }
                 Some(reason.to_owned())
             }
+            RunEvent::NotRun { .. } if told => slot.why,
             RunEvent::NotRun { reason, .. } => Some(match slot.why {
                 Some(why) if why.contains(reason) => why,
                 Some(why) => format!("{reason}; {why}"),
@@ -461,14 +466,26 @@ impl App {
         vec![effect]
     }
 
-    /// Pane ids whose run is written and not settled: the runtime probes them
-    /// on its tick, and no other pane.
+    /// Pane ids whose run is written and not settled, and with the board open
+    /// those a command waits for: the runtime probes them on its tick, and no
+    /// other pane.
     pub fn run_probes(&self) -> Vec<PaneId> {
-        (self.panes.iter())
+        let asked: Vec<PaneId> = (self.panes.iter())
+            .filter(|_| self.tasks.is_some())
             .filter(|(_, state)| {
-                (state.pty()).is_some_and(|pty| {
-                    (pty.run.as_ref()).is_some_and(|slot| matches!(slot.stage, Stage::Running(_)))
-                })
+                let chat = state.chat_state();
+                let asks = chat.and_then(|chat| chat.approvals().pending());
+                asks.is_some_and(|asks| matches!(asks.ask(), ApprovalAsk::Run { .. }))
+            })
+            .filter_map(|(id, _)| self.own_target(*id))
+            .collect();
+        (self.panes.iter())
+            .filter(|(id, state)| {
+                asked.contains(id)
+                    || (state.pty()).is_some_and(|pty| {
+                        (pty.run.as_ref())
+                            .is_some_and(|slot| matches!(slot.stage, Stage::Running(_)))
+                    })
             })
             .map(|(id, _)| *id)
             .collect()
@@ -510,6 +527,8 @@ impl App {
         let Some(pty) = self.panes.get_mut(&target).and_then(PaneState::pty_mut) else {
             return Vec::new();
         };
+        let busy = foreground.map_or(pty.busy, |shell| !shell);
+        self.dirty |= std::mem::replace(&mut pty.busy, busy) != busy;
         let Some(slot) = pty.run.as_mut() else {
             return Vec::new();
         };

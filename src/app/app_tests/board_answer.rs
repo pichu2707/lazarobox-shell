@@ -1399,7 +1399,7 @@ fn the_chat_beside_the_board_types_nothing_in_a_busy_shell() {
     let shell = shell_of(&mut a, 1);
     open(&mut a, 1);
     wait(1_000);
-    let reason = "the pane is running a program";
+    let reason = "the pane's directory changed before the command could run";
     for _ in 0..2 {
         assert_eq!(runs(&tap_char(&mut a, 'y')).len(), 1, "{}", notice(&a));
         let call = CallId(1);
@@ -1480,8 +1480,8 @@ fn the_chat_beside_the_board_never_types_in_a_shell_out_of_sight() {
             let effects = tap_char(&mut a, 'y');
             assert_eq!(effects, [], "{why}: nothing written, nobody told");
             assert!(asks(&a, panes[0]), "{why}");
-            let way = "Ctrl+Space h, then g goes to pane 3, in tab 2; n cancels";
-            assert_eq!(notice(&a), format!("tasks: not run: {why}; {way}"));
+            let way = "Ctrl+Space h, g: pane 3, tab 2; n cancels";
+            assert_eq!(notice(&a), format!("{way}; not run: {why}"));
         }
         // The way it names is true, and there the shell is in sight.
         prefixed(&mut a, "h");
@@ -1514,7 +1514,7 @@ fn a_question_free_again_runs_and_another_chat_says_where_its_shell_is() {
     a.tasks.as_mut().unwrap().select(TaskId(2));
     assert_eq!(tap_char(&mut a, 'y'), []);
     assert!(
-        notice(&a).ends_with("; see pane 3, in tab 2; n cancels"),
+        notice(&a).starts_with("go to pane 3, tab 2; n cancels; not run: "),
         "{}",
         notice(&a)
     );
@@ -1533,6 +1533,166 @@ fn a_question_whose_shell_is_gone_offers_no_y_beside_the_board() {
     let prompt = a.approval_prompt(panes[0]).unwrap();
     assert_eq!(prompt.target, "target pane is gone");
     assert_eq!(prompt.keys, HELD_KEYS);
+}
+
+fn owner(foreground: bool) -> RunEvent {
+    RunEvent::Probe {
+        foreground: Some(foreground),
+        cwd: None,
+        echo_off: None,
+    }
+}
+
+/// A program the user left in the hidden shell: the app reads who has the
+/// pane while a command waits for it, so the question never offers to run.
+#[test]
+fn a_program_in_the_hidden_shell_holds_the_question_until_it_ends() {
+    use crate::core::ai::chat::approval::{HELD_KEYS, RUN_KEYS};
+    const BUSY: &str = "the pane is running a program";
+    for by_probe in [true, false] {
+        let (mut a, panes, _) = two_ask();
+        let shell = shell_of(&mut a, 1);
+        let held = |a: &App| {
+            let prompt = a.approval_prompt(panes[0]).unwrap();
+            assert!(prompt.target.starts_with("cannot run in pane 3"));
+            assert_eq!(
+                (prompt.why.as_deref(), prompt.keys),
+                (Some(BUSY), HELD_KEYS)
+            );
+        };
+        assert!(a.run_probes().contains(&shell), "a question waits for it");
+        if by_probe {
+            a.take_dirty();
+            a.update(AppEvent::Run(shell, owner(false)));
+            assert!(a.take_dirty(), "it is drawn");
+            a.update(AppEvent::Run(shell, owner(false)));
+            assert!(!a.take_dirty(), "nothing changed");
+        } else {
+            look(&mut a, 1, BIG);
+            assert_eq!(runs(&tap_char(&mut a, 'y')).len(), 1);
+            let (call, reason) = (CallId(1), BUSY);
+            a.update(AppEvent::Run(shell, RunEvent::NotRun { call, reason }));
+        }
+        held(&a);
+        look(&mut a, 1, BIG);
+        assert_eq!(tap_char(&mut a, 'y'), [], "nor does its card");
+        assert_eq!(notice(&a), IN_CHAT);
+        open(&mut a, 1);
+        wait(1_000);
+        for _ in 0..2 {
+            assert_eq!(tap_char(&mut a, 'y'), []);
+            assert!(notice(&a).ends_with(BUSY), "{}", notice(&a));
+            held(&a);
+        }
+        // A reading that tells nothing changes nothing.
+        a.update(AppEvent::Run(shell, probe_unknown()));
+        held(&a);
+        a.update(AppEvent::Run(shell, owner(true)));
+        let prompt = a.approval_prompt(panes[0]).unwrap();
+        assert_eq!((prompt.why, prompt.keys), (None, RUN_KEYS));
+        assert_eq!(runs(&tap_char(&mut a, 'y')), [(panes[0], shell)]);
+    }
+    // With the board closed the shell is in sight and nothing is read.
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    a.update(AppEvent::Run(shell, owner(false)));
+    close_board(&mut a);
+    assert_eq!(a.run_probes(), []);
+    assert_eq!(a.approval_prompt(panes[0]).unwrap().keys, RUN_KEYS);
+}
+
+/// The prompt of a command that did not run on its own has that reason too.
+#[test]
+fn the_reason_of_a_busy_shell_is_said_once() {
+    let (mut a, panes, _) = two_ask();
+    let shell = shell_of(&mut a, 1);
+    a.close_approval(panes[0], Reply::Decline);
+    let why = Some("the pane is running a program".to_owned());
+    a.open_prompt(
+        panes[0],
+        (1, CallId(1)),
+        Some(shell),
+        run("ls"),
+        why.clone(),
+    );
+    a.update(AppEvent::Run(shell, owner(false)));
+    assert_eq!(a.approval_prompt(panes[0]).unwrap().why, why);
+}
+
+fn probe_unknown() -> RunEvent {
+    RunEvent::Probe {
+        foreground: None,
+        cwd: None,
+        echo_off: None,
+    }
+}
+
+/// The label, the command and the keys show in the small chat at every size,
+/// whatever the reason and also while the question takes no answer yet.
+#[test]
+fn the_keys_of_a_question_show_in_the_chat_beside_the_board() {
+    use super::board_chat::drawn;
+    type Set = fn(&mut App, PaneId, PaneId);
+    fn pty(a: &mut App, shell: PaneId) -> &mut PtyPane {
+        (a.panes.get_mut(&shell).and_then(PaneState::pty_mut)).unwrap()
+    }
+    let cases: [(&str, Set); 6] = [
+        ("", |_, _, _| {}),
+        ("the pane is running a program", |a, _, shell| {
+            a.update(AppEvent::Run(shell, owner(false)));
+        }),
+        (
+            "a command is still running in the pane",
+            |a, chat, shell| {
+                a.run_approved(chat, (9, CallId(9)), shell, ("sleep 9", None));
+            },
+        ),
+        ("the pane has a half-typed line", |a, _, shell| {
+            pty(a, shell).user_dirty = true;
+        }),
+        ("the pane's directory cannot be read", |a, _, shell| {
+            pty(a, shell).proc_cwd = None;
+        }),
+        ("the pane runs a full-screen app", |a, _, shell| {
+            let output = PtyEvent::Output(b"\x1b[?1049h".to_vec());
+            a.update(AppEvent::Pty(shell, output));
+        }),
+    ];
+    for size in [(194, 35), (120, 30), (80, 24)] {
+        for (why, set) in cases {
+            let (mut a, panes, _) = cards(size, &[(1, run("git status")), (2, run("git log"))]);
+            let shell = shell_of(&mut a, 1);
+            set(&mut a, panes[0], shell);
+            open(&mut a, 1);
+            let (verb, keys) = match why {
+                "" => (
+                    "run in pane 3",
+                    "y run it \u{b7} n cancel \u{b7} p next pane",
+                ),
+                _ => ("cannot run in pane 3", "n cancel \u{b7} p next pane"),
+            };
+            for lead in ["\u{2026} ", ""] {
+                let (rows, _) = drawn(&a, size);
+                let at = |text: &str| rows.iter().position(|row| row.starts_with(text));
+                let head = at(verb);
+                assert!(head.is_some(), "{size:?} {why}\n{}", rows.join("\n"));
+                assert_eq!(at("git status"), head.map(|y| y + 1), "{size:?} {why}");
+                assert!(
+                    rows.iter().any(|row| row.starts_with(why)),
+                    "{size:?} {why}"
+                );
+                let keys = format!("{lead}{keys}");
+                assert!(at(&keys) > head, "{size:?} {why}\n{}", rows.join("\n"));
+                wait(1_000);
+            }
+            tap_char(&mut a, 'y');
+            if !why.is_empty() {
+                let (rows, _) = drawn(&a, size);
+                let way = "Ctrl+Space h, g: pane 3";
+                assert!(rows.iter().any(|row| row.contains(way)), "{size:?} {why}");
+            }
+        }
+    }
 }
 
 /// In a question of the board `+` and `r` open nothing.

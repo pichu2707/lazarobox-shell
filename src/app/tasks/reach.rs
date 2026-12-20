@@ -220,7 +220,7 @@ impl App {
     }
 
     /// `pane N, in tab M`.
-    pub(super) fn place_of(&self, shell: PaneId) -> String {
+    fn place_of(&self, shell: PaneId) -> String {
         let tab = self.tab_index(shell).map_or(0, |tab| tab + 1);
         format!("pane {}, in tab {tab}", self.pane_number(shell))
     }

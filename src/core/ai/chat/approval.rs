@@ -786,6 +786,8 @@ pub const HALF_TYPED: &str = "the pane has a half-typed line";
 /// Why `y` in `run` mode types a command instead of running it: one Enter
 /// cannot end a multi-line paste, and its output has no single echo row.
 pub const MULTI_LINE: &str = "a multi-line command is typed, not run";
+/// Why a run was not written: a program owns the terminal.
+pub const BUSY: &str = "the pane is running a program";
 pub const FULL_SCREEN: &str = "the pane runs a full-screen app";
 /// Why `y` does nothing on a command of the user's while its pane is hidden.
 pub const YOURS: &str = "a command you opened is typed, not run";

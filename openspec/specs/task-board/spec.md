@@ -138,7 +138,7 @@ For a task, `Enter` MUST choose the chat beside if it works for that task, else 
 
 `g` MUST go to the agent's own tab and close the board. `Enter` on a tile MUST leave the focus of the board on the task column. `y`, `n` and `i` with the column focused act on the card of the selected task (see Input to an agent and approvals), and MUST do nothing but say that the chat is open when it is that one.
 
-While a chat is beside, its tab MUST keep its tree and its zoom, and no other pane of it may change size. A command approved in the panel MUST run in the chat's shell even though that shell is not on screen; when it waits for input there, a notice MUST say how to reach it. With the board open nothing MUST be typed in that shell without its Enter. When `y` cannot run the command, for any reason for which it would type it (see pane-execution, Run routing), because the user opened it, or because the pane is on the alternate screen, `y` MUST write nothing, answer nothing and leave the question pending, and a notice MUST say the reason, the pane and the tab, the way there (`g` from the list when the chat is of the selected task) and that `n` cancels. The prompt MUST then read `cannot run in pane N` with the reason, and its keys `n cancel · p next pane`. When the reason is over it MUST offer `y run it` again. In its own tab, with the board closed, the chat behaves as pane-execution says.
+While a chat is beside, its tab MUST keep its tree and its zoom, and no other pane of it may change size. A command approved in the panel MUST run in the chat's shell even though that shell is not on screen; when it waits for input there, a notice MUST say how to reach it. With the board open nothing MUST be typed in that shell without its Enter. When `y` cannot run the command, for any reason for which it would type it (see pane-execution, Run routing), because the user opened it, or because the pane is on the alternate screen, `y` MUST write nothing, answer nothing and leave the question pending, and a notice MUST say the reason, the pane and the tab, the way there (`g` from the list when the chat is of the selected task) and that `n` cancels. The prompt MUST then read `cannot run in pane N` with the reason, and its keys `n cancel · p next pane`. The way MUST come first in the notice and the reason last, because a narrow status line cuts the end. A program the user left running in that shell is such a reason too: while a command waits for a shell and the board is open, the app MUST read on its tick whether the shell owns its terminal. When the reason is over the prompt MUST offer `y run it` again. In its own tab, with the board closed, the chat behaves as pane-execution says.
 
 #### Scenario: Open, answer, go back [auto]
 - GIVEN tasks #1 and #4 with a chat each in tabs 2 and 3, #1 waiting for a command and #1 selected
@@ -170,6 +170,15 @@ While a chat is beside, its tab MUST keep its tree and its zoom, and no other pa
 - WHEN `y` is pressed twice
 - THEN nothing is written, the model is told nothing, the question is still pending and the notice says the reason, the pane, the tab and the way there
 - AND after `g` the same `y` behaves as in any chat in its own tab
+
+#### Scenario: A program in the hidden shell [auto]
+- GIVEN a chat beside that asks to run a command, and `cat` running in its shell
+- THEN the prompt reads `cannot run in pane N`, `the pane is running a program` and `n cancel · p next pane`, before and after `y`
+- AND when `cat` ends it reads `run in pane N` and `y run it · n cancel · p next pane`
+
+#### Scenario: The keys of the prompt in the small chat [auto]
+- GIVEN a command that waits in the chat beside, at 194x35, 120x30 and 80x24, with each reason and with none
+- THEN the label, the whole command and the keys are on screen, after `… ` during the delay
 
 #### Scenario: y in the column with the chat open [auto]
 - GIVEN the column focused and the chat of the selected task open beside, with a question
@@ -872,7 +881,7 @@ Answering approvals from a tile MUST follow layer 1's "approve only what was sho
 - THEN the command is asked again with its pane, its reason and its delay, and the worker's question waits first behind it
 
 #### Scenario: A busy shell out of sight [auto]
-- GIVEN a command on the card and a program running in its shell, in a tab that is not shown
+- GIVEN a command on the card and a program that has just started in its shell, in a tab that is not shown, after the last reading of it
 - WHEN `y` is pressed
 - THEN nothing is written there, the question is still pending and the notice says that the command did not run
 

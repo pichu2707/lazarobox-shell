@@ -6,7 +6,10 @@ use std::path::Path;
 
 use tokio::sync::oneshot;
 
-use crate::core::{ai::chat::engine::Answer, pty::PtyHandle};
+use crate::core::{
+    ai::chat::{approval, engine::Answer},
+    pty::PtyHandle,
+};
 
 /// Why nothing was typed into a pane that no longer exists.
 pub const GONE: &str = crate::app::PANE_GONE;
@@ -19,7 +22,7 @@ pub const MALFORMED: &str = "the run was not one command and one Enter";
 /// Why a run was not written: the call is over, or its chat is gone.
 pub const OVER: &str = crate::app::CALL_OVER;
 /// Why a run was not written: a program owns the terminal.
-pub const BUSY: &str = "the pane is running a program";
+pub const BUSY: &str = approval::BUSY;
 
 /// The one write of a run (design D21), with its Enter already in `bytes`.
 /// Only if the shell's real directory still is `checked` and the shell owns

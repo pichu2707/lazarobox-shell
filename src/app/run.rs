@@ -9,7 +9,7 @@ use super::{
 use crate::core::ai::{
     chat::{
         approval::{
-            Approval, ApprovalAsk, ApprovalPrompt, CONSENT_KEYS, EXTERNAL_KEYS,
+            Approval, ApprovalAsk, ApprovalPrompt, BUSY, CONSENT_KEYS, EXTERNAL_KEYS,
             FOLDER_CHECKING_KEYS, FOLDER_KEYS, FULL_SCREEN, HALF_TYPED, HELD_KEYS,
             ISSUE_DRAFT_KEYS, JUDGE_KEYS, LIMIT_KEYS, LimitFile, MULTI_LINE, NO_CWD, NON_UTF8,
             OUTSIDE_KEYS, Origin, PANES_KEYS, Press, READ_KEYS, RUN_CANCELLED, RUN_KEYS, RUNNING,
@@ -341,8 +341,11 @@ impl App {
         if hidden && pty.is_some_and(|pty| pty.emu.mouse_facts().alt_screen) {
             return Some(FULL_SCREEN);
         }
+        let busy = hidden && pty.is_some_and(|pty| pty.busy);
         match approval.call() {
-            Some(_) => self.y_run_blocker(chat, target, approval.ask(), command),
+            Some(_) => {
+                (self.y_run_blocker(chat, target, approval.ask(), command)).or(busy.then_some(BUSY))
+            }
             None => hidden.then_some(YOURS),
         }
     }
@@ -661,6 +664,7 @@ impl App {
                     // The risk reason stays; the blocker says why `y` types,
                     // or does nothing.
                     why = Some(match why {
+                        Some(risk) if risk.contains(blocker) => risk,
                         Some(risk) => format!("{blocker}; {risk}"),
                         None => blocker.to_owned(),
                     });
