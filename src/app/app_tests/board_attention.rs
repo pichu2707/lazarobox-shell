@@ -742,6 +742,36 @@ fn a_cycle_takes_a_second_and_draws_twice() {
 }
 
 #[test]
+fn a_cycle_starts_lit_whenever_the_first_agent_begins_to_blink() {
+    let (mut a, panes) = team(BIG);
+    for gap in [0, 300, 700, 1100] {
+        for _ in 0..3 {
+            tick(&mut a);
+        }
+        assert!(!a.animating());
+        wait(gap);
+        ask_drive(&mut a, panes[0]);
+        a.update(AppEvent::Resize {
+            cols: BIG.0,
+            rows: BIG.1,
+        });
+        a.take_dirty();
+        let lit: Vec<bool> = (0..5)
+            .map(|_| {
+                tick(&mut a);
+                tile(&a, panes[0]).lit
+            })
+            .collect();
+        assert_eq!(lit, [true; 5], "{gap}");
+        withdraw(&mut a, panes[0]);
+        // The clock goes on until what is lit on screen is dark again.
+        assert!(a.animating(), "{gap}");
+        assert!(tick(&mut a), "{gap}: drawn once more");
+        assert!(!a.animating(), "{gap}");
+    }
+}
+
+#[test]
 fn an_agent_that_finished_or_failed_blinks_for_a_moment_and_stays_marked() {
     for fail in [false, true] {
         let (mut a, panes) = team(BIG);

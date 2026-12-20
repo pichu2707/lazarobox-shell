@@ -364,6 +364,7 @@ impl<'a> TaskBoard<'a> {
         // What needs the user is reserved first and dropped last.
         let needs = [
             (totals.waiting, Chip::Waiting),
+            (totals.failed, Chip::Failed),
             (totals.finished, Chip::Finished),
             (totals.unsent, Chip::NotStarted),
         ];
@@ -1174,6 +1175,7 @@ mod tests {
         Tile {
             loadout: None,
             lit: false,
+            unseen: false,
             key: pane(n),
             chip,
             name: tiles::Name {

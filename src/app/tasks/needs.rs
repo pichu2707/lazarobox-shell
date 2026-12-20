@@ -4,7 +4,7 @@
 use super::*;
 use crate::core::ai::{
     agents::{AgentKey, AgentState},
-    chat::{Entry, engine::Role, notify::Ended},
+    chat::{Entry, engine::Role},
 };
 use crate::core::tasks::launch::End;
 
@@ -25,7 +25,8 @@ pub(in crate::app) struct Attention {
     ended: HashMap<PaneId, Instant>,
     /// When the keys were last in each chat.
     looked: HashMap<PaneId, Instant>,
-    /// When the first cycle began, and whether this half of one is lit.
+    /// When the cycle began, until a tick finds nobody to blink for, and
+    /// whether this half of it is lit.
     cycle: Option<Instant>,
     lit: bool,
 }
@@ -44,9 +45,14 @@ impl App {
         [Chip::Idle, Chip::NotStarted][usize::from(waits && self.task_key_of(pane).is_some())]
     }
 
-    /// A turn of chat `id` is over: it is the user's turn, unless the user
-    /// stopped it, is in that chat, or it goes on with a message or a worker.
-    pub(in crate::app) fn turn_ended(&mut self, id: PaneId, how: Ended) {
+    /// Whether the turn of this chat ended and the user has not opened it.
+    pub(super) fn unseen(&self, key: AgentKey) -> bool {
+        matches!(key, AgentKey::Chat(id) if self.attention.ended.contains_key(&id))
+    }
+
+    /// A turn of chat `id` ended by itself: it is the user's turn, unless the
+    /// user is in that chat, or it goes on with a message or a worker.
+    pub(in crate::app) fn turn_ended(&mut self, id: PaneId) {
         let Some(chat) = self.panes.get(&id).and_then(PaneState::chat_state) else {
             return;
         };
@@ -55,7 +61,7 @@ impl App {
         let goes_on = |(key, state): &(AgentKey, AgentState)| {
             key.pane() == id && matches!(state, AgentState::Working | AgentState::Waiting)
         };
-        if how == Ended::Cancelled || in_hand || self.agent_states().iter().any(goes_on) {
+        if in_hand || self.agent_states().iter().any(goes_on) {
             return;
         }
         self.attention.ended.insert(id, (self.clock)());
@@ -106,11 +112,12 @@ impl App {
     /// The agents that blink where the board shows its list or its tiles: one
     /// that waits, until it is answered, and one that just finished or failed.
     fn blinking(&self) -> Vec<AgentKey> {
+        if self.tasks.is_none() || !self.config.blink {
+            return Vec::new();
+        }
         let parts = self.board_parts(self.board_area());
-        let hidden = [parts.column, parts.grid]
-            .iter()
-            .all(|r| r.width.min(r.height) == 0);
-        if self.tasks.is_none() || !self.config.blink || hidden {
+        let empty = |r: &Rect| r.width.min(r.height) == 0;
+        if empty(&parts.column) && empty(&parts.grid) {
             return Vec::new();
         }
         let now = self.now();
@@ -136,7 +143,7 @@ impl App {
 
     /// Whether the clock of what blinks runs: also to put out the last one.
     pub(in crate::app) fn blinks(&self) -> bool {
-        self.attention.lit || !self.blinking().is_empty()
+        self.attention.cycle.is_some() || !self.blinking().is_empty()
     }
 
     /// The agents that are lit now.
@@ -150,9 +157,10 @@ impl App {
     /// Whether this step changes what is lit.
     pub(in crate::app) fn step_blink(&mut self) -> bool {
         let (now, any) = (self.now(), !self.blinking().is_empty());
-        let from = *self.attention.cycle.get_or_insert(now);
-        let half = now.saturating_duration_since(from).as_millis() / HALF;
-        let lit = any && half.is_multiple_of(2);
+        let from = self.attention.cycle.filter(|_| any).or(any.then_some(now));
+        let half = |from| now.saturating_duration_since(from).as_millis() / HALF;
+        let lit = from.is_some_and(|from| half(from).is_multiple_of(2));
+        self.attention.cycle = from;
         std::mem::replace(&mut self.attention.lit, lit) != lit
     }
 

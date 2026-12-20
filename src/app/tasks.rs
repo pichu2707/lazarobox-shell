@@ -790,6 +790,7 @@ impl App {
         let lit = self.lit();
         for tile in &mut tiles {
             tile.lit = lit.contains(&tile.key);
+            tile.unseen = tile.term.is_none() && self.unseen(tile.key);
         }
         // By task, then by launch, so that nothing an agent does moves a tile:
         // the tasks of this board, those of other projects, chats with no task.

@@ -4069,7 +4069,7 @@ impl App {
             self.flush_undelegated(id, how == Ended::Done);
         }
         if finished {
-            self.turn_ended(id, how);
+            self.turn_ended(id);
         }
         // A turn ends once: later events of it are dropped above, so a pane
         // rings at most once per answer.

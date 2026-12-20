@@ -447,6 +447,8 @@ pub struct Tile {
     /// The loadout chip of a task's agent: `ro · +1 mcp`, `no loadout`, or the
     /// terminal notice; `None` for an agent of no task.
     pub loadout: Option<String>,
+    /// Its turn ended and the user has not opened it since.
+    pub unseen: bool,
     /// It blinks, and this half of the cycle is the lit one.
     pub lit: bool,
 }
@@ -539,6 +541,7 @@ pub fn tile_of(row: &AgentRow, now: Instant) -> Tile {
         }),
         loadout: None,
         lit: false,
+        unseen: false,
     }
 }
 
@@ -564,6 +567,7 @@ pub fn term_tile(term: &Term, task: TaskId, tab: Option<usize>, now: Instant) ->
         ask: None,
         loadout: Some(TILE_NOT_APPLIED.to_owned()),
         lit: false,
+        unseen: false,
     }
 }
 
@@ -635,6 +639,8 @@ pub struct Totals {
     pub running: usize,
     /// With the ones that finished and were not seen, or not started.
     pub idle: usize,
+    /// The ones `p` goes to: failed, or finished, and not seen.
+    pub failed: usize,
     pub finished: usize,
     pub unsent: usize,
     pub ended: usize,
@@ -644,6 +650,7 @@ impl Totals {
     pub fn of(tiles: &[Tile]) -> Totals {
         let mut totals = Totals::default();
         for tile in tiles {
+            totals.failed += usize::from(tile.chip == Chip::Failed && tile.unseen);
             totals.finished += usize::from(tile.chip == Chip::Finished);
             totals.unsent += usize::from(tile.chip == Chip::NotStarted);
             match tile.chip.rank() {
@@ -660,14 +667,16 @@ impl Totals {
         self.live() + self.ended
     }
 
-    /// What `p` goes to first, and how many: `2 waiting`, else `1 finished`.
+    /// What `p` goes to first, and how many: `2 waiting`, else the ones that
+    /// ended and were not seen, `1 failed · 1 finished`.
     pub fn need(&self) -> Option<String> {
-        let all = [
-            (self.waiting, Chip::Waiting),
-            (self.finished, Chip::Finished),
-        ];
-        let (n, chip) = all.into_iter().find(|(n, _)| *n > 0)?;
-        Some(format!("{n} {}", chip.label()))
+        if self.waiting > 0 {
+            return Some(format!("{} waiting", self.waiting));
+        }
+        let ended = [(self.failed, "failed"), (self.finished, "finished")];
+        let ended = ended.into_iter().filter(|(n, _)| *n > 0);
+        let ended: Vec<String> = ended.map(|(n, what)| format!("{n} {what}")).collect();
+        (!ended.is_empty()).then(|| ended.join(" · "))
     }
 
     /// The agents that have not ended.

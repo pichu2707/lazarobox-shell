@@ -134,6 +134,7 @@ mod tests {
             ask: None,
             loadout: None,
             lit: false,
+            unseen: false,
         }
     }
 
