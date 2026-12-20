@@ -347,7 +347,7 @@ fn an_agent_has_the_name_of_its_task_everywhere() {
     pick(&mut a, two);
     tap_char(&mut a, 'i');
     let text = joined(&a, 165, 42);
-    assert!(text.contains("\nto #2:"), "{text}");
+    assert!(text.contains("│to #2:"), "{text}");
 }
 
 #[test]
@@ -427,10 +427,10 @@ fn a_command_of_another_tab_is_shown_first_and_not_as_a_gone_pane() {
     assert!(shown.starts_with(&beside), "{shown}");
     prefixed(&mut a, "h");
     open(&mut a, 2);
-    assert_eq!(ask(&a).summary.as_deref(), Some("git status"));
-    assert!(ask(&a).full_view, "answered in its chat only");
+    assert_eq!(ask(&a).summary.as_deref(), Some(shown.as_str()));
+    assert!(!ask(&a).full_view, "its card answers it");
     let text = joined(&a, 140, 30);
-    assert!(text.contains("┃git status  "), "{text}");
+    assert!(text.contains("┃git status · run in pane"), "{text}");
     assert!(!text.contains("target pane is gone"), "{text}");
 }
 

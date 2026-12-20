@@ -39,12 +39,12 @@ mod usage;
 pub(crate) use launch::{Mark, Opening};
 
 /// What a refused or unbound key says.
-const KEYS_LINE: &str = "tasks: n new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, p goes to the next agent that needs you, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
+const KEYS_LINE: &str = "tasks: + new, r rename, m move, d delete, b waits on, s worktree, a agent, x stop, c cleans up, v result, h hands a result over, R checks merges, Tab tiles, o chat, z its size, i type, y/n answer, p goes to the next agent that needs you, a number goes to its task, Enter opens the agent, g goes to its tab, Up/Down select, Esc Esc closes";
 const CYCLE_FOUND: &str = "dependency cycle found; remove an edge with b";
 const SAVING: &str = "tasks: saving; try again in a moment";
 const READING: &str = "tasks: still reading the tasks";
 const READ_ONLY: &str = "tasks: read-only, nothing can be changed";
-const NONE_SELECTED: &str = "tasks: no task selected; n creates one";
+const NONE_SELECTED: &str = "tasks: no task selected; + creates one";
 const HAS_WORKTREE: &str =
     "tasks: this task still has a worktree; clean it up first (press c on it when it is done)";
 const CREATING: &str = "tasks: a worktree is being created; wait for it";
@@ -66,16 +66,17 @@ const UNCHANGED: &str = "tasks: title unchanged";
 const FIELD_KEYS: &str = "tasks: Enter saves, Esc cancels";
 const FIELD_FULL: &str = "tasks: a title field holds at most 512 characters";
 const PASTE_CUT: &str = "tasks: the pasted text was cut at 512 characters";
-const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with n or r";
+const PASTE_DROPPED: &str = "tasks: paste goes into the title field; open one with + or r";
 /// The footer while the effective-set view is open.
 const LOADOUT_FOOTER: &str = "effective set of this chat; read-only, any key closes it";
 
 const NO_CHAT_FOR_VIEW: &str = "tasks: no chat to show; Tab picks a chat tile";
 const NO_TILES: &str = "tasks: no agent has a tile yet; a launches one";
-const OPEN_FIRST: &str = "tasks: Enter opens the agent; answer and type there";
 const PICK_A_TILE: &str = "tasks: Tab picks a tile first";
 const NO_TILE: &str = "tasks: that tile is gone; Tab picks another";
 const TILE_OPEN: &str = "tasks: that chat is open; Enter goes to it";
+/// What `n` adds when there is nothing to deny: it was the key of `+`.
+const PLUS_CREATES: &str = "+ creates a task";
 const ENDED: &str = "tasks: that agent has ended";
 const NO_ROOM: &str = "tasks: there is no room to show that agent; make the terminal larger";
 /// `b` on the tile of a chat opened by hand.
@@ -156,7 +157,8 @@ enum Mode {
 fn refuses_text(tile: &Tile) -> Option<&'static str> {
     match tile.chip {
         _ if matches!(tile.key, AgentKey::Worker(..)) => Some(WORKER),
-        Chip::Done | Chip::Failed | Chip::Cancelled => Some(ENDED),
+        // A chat whose turn failed goes on with another message.
+        Chip::Done | Chip::Failed | Chip::Cancelled if tile.term.is_some() => Some(ENDED),
         _ => None,
     }
 }
@@ -206,9 +208,9 @@ pub struct Board {
     pub(crate) top: usize,
     /// Whether the user scrolled away from the tile that is picked.
     pub(super) away: bool,
-    /// The grid, the tile to keep in view and how many there are, as they were
-    /// at the end of the last update.
-    pub(super) seen: (Rect, Option<AgentKey>, usize),
+    /// The grid, the tile to keep in view, how many there are, its place and
+    /// `top`, as they were at the end of the last update.
+    pub(super) seen: (Rect, Option<AgentKey>, usize, (Option<usize>, usize)),
     mode: Mode,
     /// A save is out: another edit would carry a `rev` that is about to pass.
     saving: bool,
@@ -247,7 +249,9 @@ pub struct Board {
     /// Whether the arrows pick tiles, and the tile picked.
     tiles_focus: bool,
     pub(super) tile: Option<AgentKey>,
-    /// The ask the last frame showed whole under the picked tile.
+    /// The card of the selected task.
+    card: Option<reach::Card>,
+    /// The ask the last frame showed on the card the keys act on.
     drawn: DrawnAsk,
     /// The merge check that runs: its request, and whether `R` asked for it.
     checking: Option<(u64, bool)>,
@@ -287,6 +291,8 @@ pub struct Board {
     /// When `Enter` opened a chat or the picker: for a moment the next key
     /// may be one typed before they were there.
     opened: Option<Instant>,
+    /// When a line closed under the user, or its last key came, and the notice.
+    cut_off: Option<(Instant, String)>,
     /// The number that is being typed, and when its last digit was.
     number: Option<(String, Instant)>,
     /// What the notice says of the turns that ended, and whose they were.
@@ -310,7 +316,7 @@ impl Board {
             selected: 0,
             top: 0,
             away: false,
-            seen: (Rect::default(), None, 0),
+            seen: (Rect::default(), None, 0, (None, 0)),
             mode: Mode::Nav,
             saving: false,
             focus: None,
@@ -329,6 +335,7 @@ impl Board {
             landing: None,
             tiles_focus: false,
             tile: None,
+            card: None,
             drawn: DrawnAsk::default(),
             checking: None,
             cleaning: None,
@@ -346,6 +353,7 @@ impl Board {
             list_rows: 0,
             zoom: false,
             opened: None,
+            cut_off: None,
             number: None,
             turns_said: None,
         }
@@ -452,9 +460,17 @@ impl Board {
         self.tiles_focus && self.tile == Some(key)
     }
 
+    /// The agent the line is typed to, while one is open.
+    pub fn typing_to(&self) -> Option<AgentKey> {
+        match &self.mode {
+            Mode::Input(aim, ..) => Some(aim.key),
+            _ => None,
+        }
+    }
+
     /// A frame is about to be drawn: no ask is on screen until it shows one.
     pub fn forget_ask(&self) {
-        self.drawn.clear();
+        self.drawn.age();
     }
 
     /// The last `rows` rows of the chat of `pane` at `width`, from the board's
@@ -667,7 +683,7 @@ impl Board {
         Some(self.tasks()[self.selected()?].id)
     }
 
-    fn select(&mut self, id: TaskId) {
+    pub(super) fn select(&mut self, id: TaskId) {
         if let Some(at) = self.tasks().iter().position(|t| t.id == id) {
             self.selected = at;
         }
@@ -741,6 +757,18 @@ impl App {
     /// The open board, for the renderer.
     pub fn board(&self) -> Option<&Board> {
         self.tasks.as_ref()
+    }
+
+    /// The agent whose card `y`, `n` and `i` act on while the board has the
+    /// keys: the one typed to, the tile picked with `Tab`, or the one of the
+    /// selected task.
+    pub fn board_target(&self) -> Option<AgentKey> {
+        let board = self.tasks.as_ref().filter(|_| !self.chat_has_keys())?;
+        let picked = match board.tiles_focus {
+            true => board.tile,
+            false => board.card.map(|card| card.key),
+        };
+        board.typing_to().or(picked)
     }
 
     /// Whether `tile` is of the chat drawn beside the board.
@@ -1423,6 +1451,9 @@ impl App {
     /// A key on the board. Nothing here reaches a pane; a key that does
     /// nothing says so, once for a held one.
     pub(super) fn on_board_key(&mut self, key: &KeyEvent, held: bool) -> Vec<Effect> {
+        if self.typed_for_cut_line() {
+            return Vec::new();
+        }
         if self.takes_number(key, held) {
             return self.offer_next();
         }
@@ -1466,13 +1497,9 @@ impl App {
             KeyCode::Char('o') if plain && !held => return self.open_beside(),
             KeyCode::Char('z') if plain && !held => self.enlarge_chat(),
             KeyCode::Char('p') if plain && !held => self.go_to_next(),
-            // `n` creates a task while the column has the focus.
-            KeyCode::Char('y' | 'n')
-                if key.modifiers.is_empty() && held && self.tiles_focused() => {}
-            KeyCode::Char(c @ ('y' | 'n'))
-                if key.modifiers.is_empty() && !held && (c == 'y' || self.tiles_focused()) =>
-            {
-                return self.answer_from_tile(c == 'y');
+            KeyCode::Char('y' | 'n') if key.modifiers.is_empty() && held => {}
+            KeyCode::Char(c @ ('y' | 'n')) if key.modifiers.is_empty() => {
+                return self.answer_on_card(c == 'y');
             }
             KeyCode::Char('R') if plain && !held => return self.check_merge(true),
             KeyCode::Char('v') if plain && !held => self.open_result(),
@@ -1480,7 +1507,7 @@ impl App {
             KeyCode::PageDown | KeyCode::Char(']') if plain => self.scroll_tiles(true, None),
             KeyCode::PageUp | KeyCode::Char('[') if plain => self.scroll_tiles(false, None),
             // A held key opens nothing: its repeats would be typed into it.
-            KeyCode::Char(c @ ('n' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
+            KeyCode::Char(c @ ('+' | 'r' | 'm' | 'd' | 'b' | 's' | 'a' | 'x' | 'c'))
                 if plain && !held =>
             {
                 return self.begin(c);
@@ -1493,7 +1520,7 @@ impl App {
         }
         Vec::new()
     }
-    /// `n`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
+    /// `+`, `r`, `m`, `d` or `s`: opens the field, chooser or confirmation, or says
     /// why it cannot.
     fn begin(&mut self, key: char) -> Vec<Effect> {
         // With a tile picked, `b` is about that agent's task.
@@ -1525,7 +1552,7 @@ impl App {
             _ if board.saving => Some(SAVING),
             (None, _) if board.blocked().is_some() => Some(READ_ONLY),
             (None, _) => Some(READING),
-            (_, None) if key != 'n' => Some(NONE_SELECTED),
+            (_, None) if key != '+' => Some(NONE_SELECTED),
             (Some(store), Some(t)) if key == 'b' && graph::items(store, t.id).len() < 2 => {
                 Some(deps::NO_OTHER)
             }
@@ -1947,7 +1974,7 @@ impl App {
     fn toggle_tiles(&mut self) {
         let tiles = self.board_tiles();
         let first = self.tiles_view(tiles.len()).first;
-        let mine = self.sought(&tiles);
+        let mine = self.sought();
         let Some(board) = self.tasks.as_mut() else {
             return;
         };
@@ -2005,9 +2032,13 @@ impl App {
 
     /// The tile `i`, `y` and `n` act on, or why there is none.
     fn picked_tile(&mut self) -> Option<Tile> {
-        let picked = self.tasks.as_ref().filter(|b| b.tiles_focus)?.tile;
-        let Some(key) = picked else {
-            self.notice = Some(PICK_A_TILE.to_owned());
+        let Some(key) = self.board_target() else {
+            let why = match self.tasks.as_ref()? {
+                board if board.tiles_focus => PICK_A_TILE,
+                board if board.selected().is_none() => NONE_SELECTED,
+                _ => launch::NO_AGENT,
+            };
+            self.notice = Some(why.to_owned());
             return None;
         };
         let tile = self.board_tiles().into_iter().find(|t| t.key == key);
@@ -2064,17 +2095,23 @@ impl App {
         Vec::new()
     }
 
-    /// `i`: opens the line of the picked tile.
+    /// `i`: opens the line of the card. A text that waits in the chat is said
+    /// before anything is typed.
     fn begin_input(&mut self) {
-        if !self.tiles_focused() {
-            self.notice = Some(OPEN_FIRST.to_owned());
-            return;
-        }
         let Some(tile) = self.tile_to_write() else {
             return;
         };
-        match (refuses_text(&tile), self.tasks.as_mut()) {
-            (Some(line), _) => self.notice = Some(line.to_owned()),
+        let chat = self.panes.get(&tile.key.pane());
+        let chat = chat.and_then(PaneState::chat_state);
+        let draft = chat.is_some_and(|chat| !chat.composer().is_empty());
+        let open = !self.tiles_focused() && self.drawn_beside(&tile);
+        let refused = refuses_text(&tile).or(open.then_some(TILE_OPEN));
+        let refused = refused.map(str::to_owned).or(draft.then(|| {
+            let who = tile.called();
+            format!("tasks: {who} has a draft in its chat; Enter opens it")
+        }));
+        match (refused, self.tasks.as_mut()) {
+            (Some(line), _) => self.notice = Some(line),
             (None, Some(board)) => {
                 let aim = Aim {
                     key: tile.key,
@@ -2140,11 +2177,14 @@ impl App {
         place: &str,
         text: &str,
     ) -> Result<Vec<Effect>, &'static str> {
-        if self.chat_enter_taken(pane) {
-            return Err(CHAT_BUSY);
-        }
+        // With a turn that asks, the text waits for its end and answers nothing.
+        let asks = self.approval_pending(pane);
+        let taken = self.chat_enter_taken(pane);
         let chat = self.panes.get_mut(&pane).and_then(PaneState::chat_mut);
         let chat = chat.ok_or(ENDED)?;
+        if taken || asks && chat.phase() == Phase::Idle {
+            return Err(CHAT_BUSY);
+        }
         if !chat.composer().is_empty() {
             return Err(DRAFT);
         }
@@ -2198,47 +2238,70 @@ impl App {
         ])
     }
 
-    /// `y` and `n` on the picked tile: the chat's own approval key, after the
-    /// checks that make sure the user saw this very ask whole.
-    fn answer_from_tile(&mut self, approve: bool) -> Vec<Effect> {
-        let Some(tile) = self.picked_tile() else {
-            if !self.tiles_focused() {
-                self.notice = Some(OPEN_FIRST.to_owned());
+    /// `y` and `n`: the chat's own approval key for the agent of the card,
+    /// after the checks that make sure the user saw this very ask whole. With
+    /// nothing to deny, `n` names the key that creates a task.
+    fn answer_on_card(&mut self, approve: bool) -> Vec<Effect> {
+        let tile = self.picked_tile();
+        let refusal = match &tile {
+            Some(tile) => self.card_refusal(tile).map(str::to_owned),
+            None => self.notice.take(),
+        };
+        let (Some(tile), None) = (&tile, &refusal) else {
+            self.notice = refusal;
+            let waits = tile.is_some_and(|tile| tile.chip == Chip::Waiting);
+            let named = (self.notice.as_ref()).is_some_and(|said| said.contains("+ creates"));
+            if !approve && !waits && !named {
+                self.say_too(PLUS_CREATES.to_owned());
             }
             return Vec::new();
         };
-        if tile.term.is_some() || self.drawn_beside(&tile) {
-            let why = [TILE_OPEN, TERM_NO_ASK][usize::from(tile.term.is_some())];
-            self.notice = Some(why.to_owned());
-            return Vec::new();
-        }
-        let row = (self.agent_rows().into_iter()).find(|row| row.snap.key == tile.key);
-        let refusal = row
-            .as_ref()
-            .zip(self.tasks.as_ref())
-            .map_or(Some(NO_TILE), |(row, board)| {
-                self.answer_refusal(row, &board.drawn)
-            });
-        if let Some(said) = refusal {
-            self.notice = Some(said.to_owned());
-            return Vec::new();
-        }
-        let answer = KeyCode::Char(if approve { 'y' } else { 'n' });
-        self.on_approval_key(
-            tile.key.pane(),
-            KeyEvent::new(answer, KeyModifiers::NONE),
-            false,
-        )
+        let (pane, who) = (tile.key.pane(), tile.name.short());
+        let code = KeyCode::Char(if approve { 'y' } else { 'n' });
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        let (effects, said) = self.noting(|app| app.on_approval_key(pane, key, false));
+        let ran = effects.iter().find_map(|effect| match effect {
+            Effect::AutoRun { target, .. } => Some(*target),
+            _ => None,
+        });
+        let done = match ran.and_then(|shell| Some((shell, self.tab_index(shell)? + 1))) {
+            Some((shell, tab)) => {
+                let shell = self.pane_number(shell);
+                format!("tasks: {who}'s command runs in pane {shell}, in tab {tab}")
+            }
+            None => format!(
+                "tasks: {who}: {}",
+                ["denied", "approved"][usize::from(approve)]
+            ),
+        };
+        self.notice = said.or(Some(done));
+        effects
     }
 
-    /// The ask the picked tile drew this frame, whole or not.
+    /// Why `y` and `n` do not answer the ask of `tile`, if they do not.
+    fn card_refusal(&self, tile: &Tile) -> Option<&'static str> {
+        if tile.term.is_some() {
+            return Some(TERM_NO_ASK);
+        }
+        if self.drawn_beside(tile) {
+            return Some(TILE_OPEN);
+        }
+        let rows = self.agent_rows();
+        let row = rows.iter().find(|row| row.snap.key == tile.key);
+        let (Some(row), Some(board)) = (row, self.tasks.as_ref()) else {
+            return Some(NO_TILE);
+        };
+        let early = || (!board.drawn.settled(self.now())).then_some(super::run::JUST_OPENED);
+        self.answer_refusal(row, &board.drawn).or_else(early)
+    }
+
+    /// The ask that the card of the keys drew this frame, whole or not.
     pub fn note_ask(&self, tile: &Tile, whole: bool) {
-        if let (Some(board), Some(ask)) = (self.tasks.as_ref(), tile.ask.as_ref()) {
-            let summary = ask.summary.as_deref();
-            let pane = (tile.key.pane(), ask.id);
-            board
-                .drawn
-                .note(pane, summary, ask.full_view, self.term, |_| whole);
+        let free = |board: &&Board| matches!(board.mode, Mode::Nav);
+        if let (Some(board), Some(ask)) = (self.tasks.as_ref().filter(free), tile.ask.as_ref()) {
+            let (summary, at) = (ask.summary.as_deref(), (tile.key.pane(), ask.id));
+            let now = (self.term, self.now());
+            (board.drawn).note(at, summary, ask.full_view, now, |_| whole);
         }
     }
 }

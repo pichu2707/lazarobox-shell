@@ -1,0 +1,797 @@
+//! Answering in the card: with the keys on the list, no `Tab` and no chat open
+//! on that agent, `y`, `n` and `i` act on the card of the selected task, and
+//! only on the question that is whole on it.
+
+use super::board_agent::{joined, launch, open, select, tree_of};
+use super::board_attention::{ends, team, tile, wait, work};
+use super::board_chat::{asks, board_on, chat_mut, composer, prefixed, resizes, typed};
+use super::chat_live::repeat;
+use super::run_pane::chat;
+use super::tasks::{close_board, selected};
+use super::tile_input::{notice, prompt, tap, tap_char, writes};
+use super::tiles::{screen, term_app};
+use super::tool_approval::read;
+use super::*;
+use crate::core::{
+    ai::{
+        agents::AgentKey,
+        chat::{
+            approval::{ASK_ARM_DELAY, ApprovalAsk, Origin, Reply},
+            engine::{CallId, Decision, StreamEvent},
+        },
+        memory::local::port::{LocalReply, TasksReply},
+    },
+    tasks::{TaskId, tiles::Chip},
+};
+
+const BIG: (u16, u16) = (194, 35);
+const JUST_OPENED: &str = "Prompt just opened: answer again in a moment";
+const IN_CHAT: &str = "Answer it in its chat: Enter goes there";
+const KEYS: &str = "y run · n deny · i type · Enter chat";
+
+fn run(command: &str) -> ApprovalAsk {
+    ApprovalAsk::Run {
+        command: command.to_owned(),
+    }
+}
+
+/// The shell in the tab of the agent of task `id`, at its prompt.
+fn shell_of(a: &mut App, id: u32) -> PaneId {
+    let shell = a.task_shells[&PathBuf::from(tree_of(id))];
+    let pty = a.panes.get_mut(&shell).and_then(PaneState::pty_mut);
+    pty.unwrap().proc_cwd = Some(tree_of(id).into());
+    shell
+}
+
+/// The turn `turn` of `pane` asks for `ask` as its call `call`.
+fn announce(a: &mut App, pane: PaneId, (turn, call): (u64, u64), ask: ApprovalAsk) {
+    let call = StreamEvent::ToolCall {
+        id: CallId(call),
+        name: "tool".into(),
+        summary: "args".into(),
+        approval: Some(Box::new(ask)),
+        restored: Vec::new(),
+    };
+    a.update(AppEvent::Chat(pane, turn, call));
+    assert!(asks(a, pane));
+}
+
+/// Six agents with no chat open and the keys on the list: those of `asks` wait
+/// for an answer. #6 is selected, and nothing was drawn.
+fn cards(size: (u16, u16), asks: &[(u32, ApprovalAsk)]) -> (App, Vec<PaneId>, Vec<u64>) {
+    let (mut a, panes) = team(BIG);
+    a.cwd_readable = true;
+    let mut turns = vec![0; 7];
+    for (id, _) in asks {
+        turns[*id as usize] = work(&mut a, *id);
+        shell_of(&mut a, *id);
+    }
+    let store = a.board().unwrap().store().unwrap().clone();
+    close_board(&mut a);
+    assert!(a.board().is_none());
+    let mut a = board_on(a, store);
+    select(&mut a, 6);
+    for (id, ask) in asks {
+        let pane = panes[*id as usize - 1];
+        if matches!(ask, ApprovalAsk::Run { .. } | ApprovalAsk::Read { .. }) {
+            announce(&mut a, pane, (turns[*id as usize], 1), ask.clone());
+        } else {
+            let asks = chat_mut(&mut a, pane).approvals_mut();
+            asks.request(ask.clone(), Origin::Block).unwrap();
+        }
+    }
+    a.update(AppEvent::Resize {
+        cols: size.0,
+        rows: size.1,
+    });
+    wait(1_000);
+    assert!(a.drawn_chat().is_none() && a.input() == InputMode::Tasks);
+    (a, panes, turns)
+}
+
+/// #1 and #2 ask to run a command each.
+fn two_ask() -> (App, Vec<PaneId>, Vec<u64>) {
+    let asks = [(1, run("git status")), (2, run("ls -la"))];
+    cards(BIG, &asks)
+}
+
+/// Selects task `id` and lets its card be on the screen past the delay.
+fn look(a: &mut App, id: u32, size: (u16, u16)) {
+    select(a, id);
+    screen(a, size);
+    wait(1_000);
+}
+
+fn runs(effects: &[Effect]) -> Vec<(PaneId, PaneId)> {
+    let runs = effects.iter().filter_map(|e| match e {
+        Effect::AutoRun { chat, target, .. } => Some((*chat, *target)),
+        _ => None,
+    });
+    runs.collect()
+}
+
+/// Nobody was answered: nothing left the app and every question is there.
+#[track_caller]
+fn nobody(a: &App, effects: &[Effect], panes: &[PaneId], said: &str) {
+    assert_eq!(effects, [], "{said}");
+    assert!(panes.iter().all(|p| asks(a, *p)), "{said}");
+    assert!(!notice(a).is_empty(), "{said}: never silent");
+}
+
+// ---- answering -----------------------------------------------------------------
+
+#[test]
+fn y_runs_the_command_in_the_shell_of_its_own_chat_in_a_hidden_tab() {
+    for id in [1, 2] {
+        let (mut a, panes, _) = two_ask();
+        let shell = shell_of(&mut a, id);
+        let tab = a.active;
+        look(&mut a, id, BIG);
+        assert!(!a.tab().tree.leaves().contains(&shell), "a hidden tab");
+        let effects = tap_char(&mut a, 'y');
+        let own = panes[id as usize - 1];
+        assert_eq!(runs(&effects), [(own, shell)], "{}", notice(&a));
+        assert_eq!((writes(&effects), resizes(&effects)), (0, 0));
+        assert!(!asks(&a, own) && asks(&a, panes[2 - id as usize]));
+        let at = a.tabs.iter().position(|t| t.tree.leaves().contains(&shell));
+        let said = format!(
+            "tasks: #{id}'s command runs in pane {}, in tab {}",
+            shell.number(),
+            at.unwrap() + 1
+        );
+        assert_eq!(notice(&a), said);
+        assert_eq!((a.active, a.input()), (tab, InputMode::Tasks));
+    }
+}
+
+#[test]
+fn n_denies_only_the_selected_agent() {
+    let (mut a, panes, turns) = two_ask();
+    look(&mut a, 2, BIG);
+    let effects = tap_char(&mut a, 'n');
+    let denied = Effect::ToolDecision {
+        pane: panes[1],
+        worker: None,
+        turn: turns[2],
+        call: CallId(1),
+        decision: Decision::Denied("the user declined"),
+    };
+    assert_eq!(effects, [denied]);
+    assert!(asks(&a, panes[0]) && !asks(&a, panes[1]));
+    assert_eq!(notice(&a), "tasks: #2: denied");
+}
+
+#[test]
+fn a_question_that_is_no_command_is_approved_too() {
+    let (mut a, panes, _) = cards(BIG, &[(1, read("notes/plan.txt"))]);
+    look(&mut a, 1, BIG);
+    let text = joined(&a, BIG.0, BIG.1);
+    assert!(
+        text.contains("y read · n deny · i type · Enter chat"),
+        "{text}"
+    );
+    let effects = tap_char(&mut a, 'y');
+    assert!(matches!(effects[..], [Effect::ToolDecision { pane, .. }] if pane == panes[0]));
+    assert_eq!(notice(&a), "tasks: #1: approved");
+}
+
+/// `y` may run a command that only the shell can tell it did not: the board
+/// says where it waits, with no chat open.
+#[test]
+fn a_command_typed_and_not_run_says_where_it_waits() {
+    let (mut a, _, _) = cards(BIG, &[]);
+    let shell = shell_of(&mut a, 1);
+    let one = a.task_links[&task_key(1)][0].pane();
+    a.say_needs_you(one, shell);
+    let said = format!(
+        "tasks: pane {} needs you for #1; it is in tab 2",
+        shell.number()
+    );
+    assert_eq!(notice(&a), said);
+}
+
+// ---- when nothing is answered --------------------------------------------------
+
+#[test]
+fn the_delay_counts_from_the_frame_that_shows_the_selected_card() {
+    let late = u64::try_from(ASK_ARM_DELAY.as_millis()).unwrap();
+    for c in ['y', 'n'] {
+        let (mut a, panes, _) = two_ask();
+        // It waits for long, and its tile was drawn, but it was not selected.
+        screen(&a, BIG);
+        wait(5_000);
+        select(&mut a, 1);
+        let effects = tap_char(&mut a, c);
+        nobody(&a, &effects, &panes[..2], "no frame since");
+        screen(&a, BIG);
+        wait(late - 600);
+        let effects = tap_char(&mut a, c);
+        nobody(&a, &effects, &panes[..2], "too soon");
+        assert_eq!(notice(&a), JUST_OPENED);
+        // Other frames do not start it again.
+        screen(&a, BIG);
+        wait(400);
+        tap_char(&mut a, c);
+        assert!(!asks(&a, panes[0]), "{c}: {}", notice(&a));
+    }
+}
+
+#[test]
+fn a_question_that_changed_since_the_frame_is_not_answered() {
+    let (mut a, panes, turns) = two_ask();
+    look(&mut a, 1, BIG);
+    // The same command asked again is another question.
+    a.close_approval(panes[0], Reply::Decline);
+    announce(&mut a, panes[0], (turns[1], 2), run("git status"));
+    wait(1_000);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "another question");
+    assert!(notice(&a).contains("changed"), "{}", notice(&a));
+    screen(&a, BIG);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "drawn just now");
+    // Its shell went to another folder: the place is part of the question.
+    wait(1_000);
+    let shell = shell_of(&mut a, 1);
+    a.update(AppEvent::Pty(
+        shell,
+        PtyEvent::Output(b"\x1b]7;file:///elsewhere\x07".to_vec()),
+    ));
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "another folder");
+}
+
+#[test]
+fn whatever_moves_a_card_starts_its_delay_again() {
+    type Move = fn(&mut App, &[PaneId]);
+    let moves: [(&str, Move); 8] = [
+        ("the list and back", |a, _| {
+            tap_char(a, 'j');
+            tap_char(a, 'k');
+        }),
+        ("a digit", |a, _| {
+            tap_char(a, '2');
+            tap_char(a, '1');
+            tap_char(a, '1');
+        }),
+        ("a resize", |a, _| {
+            for rows in [34, 35] {
+                a.update(AppEvent::Resize { cols: 194, rows });
+            }
+        }),
+        ("an agent that goes", |a, panes| {
+            a.remove_pane(panes[5]);
+            a.update(AppEvent::AnimTick);
+        }),
+        ("a new agent", |a, _| {
+            let links = a.task_links[&task_key(6)].clone();
+            a.task_links.insert(task_key(5), links);
+            launch(a, 6);
+            select(a, 1);
+        }),
+        ("a question of the board", |a, _| {
+            tap_char(a, 'm');
+            tap(a, KeyCode::Esc);
+        }),
+        ("the menu", |a, _| {
+            prefixed(a, "m");
+            screen(a, BIG);
+            tap(a, KeyCode::Esc);
+        }),
+        ("p and back", |a, _| {
+            tap_char(a, 'p');
+            prefixed(a, "h");
+        }),
+    ];
+    for (what, act) in moves {
+        for (drawn, c) in [(false, 'y'), (true, 'y'), (false, 'n'), (true, 'n')] {
+            let (mut a, panes, _) = two_ask();
+            look(&mut a, 1, BIG);
+            act(&mut a, &panes);
+            assert_eq!(selected(&a), Some(TaskId(1)), "{what}");
+            if drawn {
+                screen(&a, BIG);
+            }
+            let effects = tap_char(&mut a, c);
+            nobody(&a, &effects, &panes[..2], what);
+            // `p` leaves the chat of #1 open: it is answered there.
+            if drawn && what != "p and back" {
+                assert_eq!(notice(&a), JUST_OPENED, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_card_scrolled_out_of_view_is_not_answered() {
+    let size = (80, 24);
+    let (mut a, panes, _) = cards(size, &[(1, run("ls")), (2, run("pwd"))]);
+    look(&mut a, 1, size);
+    tap(&mut a, KeyCode::PageDown);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "scrolled");
+    screen(&a, size);
+    wait(1_000);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "out of view");
+    tap(&mut a, KeyCode::PageUp);
+    look(&mut a, 1, size);
+    tap_char(&mut a, 'y');
+    assert!(!asks(&a, panes[0]), "{}", notice(&a));
+}
+
+#[test]
+fn an_agent_that_starts_to_wait_does_not_take_the_card() {
+    let (mut a, panes, _) = two_ask();
+    // #6 has two agents: the last one is on the card when the other asks.
+    let first = panes[5];
+    let last = launch(&mut a, 6);
+    let turn = work(&mut a, 6);
+    let store = a.board().unwrap().store().unwrap().clone();
+    close_board(&mut a);
+    let mut a = board_on(a, store);
+    look(&mut a, 6, BIG);
+    assert_eq!(a.board_target(), Some(AgentKey::Chat(last)));
+    let _ = turn;
+    super::board_chat::ask_drive(&mut a, first);
+    a.update(AppEvent::AnimTick);
+    screen(&a, BIG);
+    wait(1_000);
+    assert_eq!(a.board_target(), Some(AgentKey::Chat(last)));
+    let effects = tap_char(&mut a, 'n');
+    nobody(&a, &effects, &[first], "the other one");
+    // `Enter` opens the one that is marked; the selection moves to change it.
+    tap_char(&mut a, 'k');
+    tap_char(&mut a, 'j');
+    assert_eq!(a.board_target(), Some(AgentKey::Chat(first)));
+    select(&mut a, 1);
+}
+
+#[test]
+fn n_pressed_as_an_agent_begins_to_wait_denies_nobody() {
+    let (mut a, panes, _) = cards(BIG, &[(2, run("ls"))]);
+    let turn = work(&mut a, 1);
+    open(&mut a, 4);
+    prefixed(&mut a, "h");
+    look(&mut a, 1, BIG);
+    announce(&mut a, panes[0], (turn, 1), run("git status"));
+    for frame in [false, true] {
+        if frame {
+            screen(&a, BIG);
+        }
+        let effects = tap_char(&mut a, 'n');
+        nobody(&a, &effects, &panes[..2], "just began");
+        assert_eq!(prompt(&a), None, "and creates nothing");
+    }
+}
+
+#[test]
+fn a_held_key_answers_nobody() {
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 1, BIG);
+    for c in ['y', 'n'] {
+        assert_eq!(a.update(repeat(KeyCode::Char(c), KeyModifiers::NONE)), []);
+        assert!(asks(&a, panes[0]), "{c}");
+    }
+    // The hold of the key that answered #1 does not reach #2.
+    tap_char(&mut a, 'y');
+    tap_char(&mut a, 'j');
+    screen(&a, BIG);
+    assert_eq!(a.update(repeat(KeyCode::Char('y'), KeyModifiers::NONE)), []);
+    assert!(asks(&a, panes[1]));
+}
+
+#[test]
+fn what_needs_the_chat_is_not_answered_in_the_card() {
+    let long = format!("cargo test {}", "--exclude a-crate ".repeat(20));
+    let exec = ApprovalAsk::Exec {
+        program: "cargo".into(),
+        args: vec!["test".into()],
+        cwd: ".".into(),
+        script: None,
+        timeout_secs: 120,
+        cloud: false,
+        earlier: None,
+        worker: None,
+    };
+    let folder = ApprovalAsk::DriveGrant {
+        folder: "/mnt/c/x".into(),
+    };
+    let panes_text = ApprovalAsk::Panes {
+        text: "pane 1: sh".into(),
+    };
+    let lines = run("cd a\nrm b");
+    for ask in [run(long.trim()), exec, folder, panes_text, lines] {
+        let (mut a, panes, _) = cards(BIG, &[(1, ask.clone())]);
+        look(&mut a, 1, BIG);
+        let text = joined(&a, BIG.0, BIG.1);
+        assert!(text.contains("answer in the chat"), "{ask:?} {text}");
+        assert!(!text.contains("n deny"), "{ask:?} {text}");
+        for c in ['y', 'n'] {
+            let effects = tap_char(&mut a, c);
+            nobody(&a, &effects, &panes[..1], &format!("{ask:?}"));
+            assert_eq!(notice(&a), IN_CHAT, "{ask:?}");
+        }
+        // The chat does answer.
+        tap(&mut a, KeyCode::Enter);
+        wait(1_000);
+        tap_char(&mut a, 'n');
+        assert!(!asks(&a, panes[0]), "{ask:?}: {}", notice(&a));
+    }
+}
+
+/// A command whose shell is gone, or is not one of the tab of its chat.
+#[test]
+fn a_command_with_no_shell_of_its_own_is_not_run() {
+    let (mut a, panes, _) = two_ask();
+    let other = shell_of(&mut a, 2);
+    chat_mut(&mut a, panes[0]).set_run_target(Some(other));
+    look(&mut a, 1, BIG);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "the shell of another chat");
+    let own = shell_of(&mut a, 1);
+    chat_mut(&mut a, panes[0]).set_run_target(Some(own));
+    look(&mut a, 1, BIG);
+    a.update(AppEvent::Pty(own, PtyEvent::Exited));
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..2], "it ended");
+}
+
+#[test]
+fn the_agent_of_the_open_chat_is_answered_there() {
+    let (mut a, panes, _) = two_ask();
+    open(&mut a, 1);
+    prefixed(&mut a, "h");
+    look(&mut a, 1, BIG);
+    for c in ['y', 'n', 'i'] {
+        let effects = tap_char(&mut a, c);
+        nobody(&a, &effects, &panes[..2], "open");
+        assert_eq!(notice(&a), "tasks: that chat is open; Enter goes to it");
+        assert_eq!(prompt(&a), None, "{c}");
+    }
+    // The card of another task answers with that chat open.
+    look(&mut a, 2, BIG);
+    tap_char(&mut a, 'y');
+    assert!(asks(&a, panes[0]) && !asks(&a, panes[1]));
+}
+
+#[test]
+fn the_agents_panel_still_sends_a_hidden_command_to_its_chat() {
+    let (mut a, panes, _) = cards(BIG, &[(1, run("git status"))]);
+    close_board(&mut a);
+    a.open_agents();
+    screen(&a, BIG);
+    wait(1_000);
+    let effects = tap_char(&mut a, 'y');
+    nobody(&a, &effects, &panes[..1], "the panel");
+    assert_eq!(notice(&a), IN_CHAT);
+}
+
+// ---- nothing to answer, and `+` ------------------------------------------------
+
+#[test]
+fn n_with_nothing_to_deny_names_the_key_that_creates_a_task() {
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 3, BIG);
+    for tiles in [false, true] {
+        if tiles {
+            tap(&mut a, KeyCode::Tab);
+        }
+        assert_eq!(tap_char(&mut a, 'n'), []);
+        assert_eq!(
+            notice(&a),
+            "That agent is not waiting for you · + creates a task"
+        );
+        assert_eq!(prompt(&a), None);
+        tap_char(&mut a, 'y');
+        assert_eq!(notice(&a), "That agent is not waiting for you");
+        tap_char(&mut a, '+');
+        assert_eq!(prompt(&a).as_deref(), Some("new task: "));
+        tap(&mut a, KeyCode::Esc);
+    }
+    assert!(panes[..2].iter().all(|p| asks(&a, *p)));
+}
+
+#[test]
+fn plus_creates_a_task_also_when_the_card_waits() {
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 1, BIG);
+    let plus = KeyEvent::new(KeyCode::Char('+'), KeyModifiers::SHIFT);
+    a.update(AppEvent::Key(plus));
+    assert_eq!(prompt(&a).as_deref(), Some("new task: "));
+    assert!(asks(&a, panes[0]));
+}
+
+#[test]
+fn a_task_with_no_agent_and_an_empty_board_say_so() {
+    let (mut a, panes, _) = two_ask();
+    a.task_links.remove(&task_key(1));
+    select(&mut a, 2);
+    select(&mut a, 1);
+    for (c, more) in [('y', ""), ('i', ""), ('n', " · + creates a task")] {
+        assert_eq!(tap_char(&mut a, c), []);
+        let said = notice(&a);
+        assert!(said.contains("a launches one"), "{c}: {said}");
+        assert!(said.ends_with(more), "{c}: {said}");
+    }
+    assert!(asks(&a, panes[0]));
+    let mut a = board_on(
+        super::board_chat::ready(80, 24),
+        crate::core::tasks::store::Store::empty(),
+    );
+    for c in ['y', 'n', 'i'] {
+        assert_eq!(tap_char(&mut a, c), []);
+        assert!(notice(&a).contains("+ creates"), "{c}: {}", notice(&a));
+    }
+}
+
+// ---- the input line ------------------------------------------------------------
+
+#[test]
+fn i_types_in_the_card_and_reaches_only_its_agent() {
+    let (mut a, panes, _) = two_ask();
+    let turn = work(&mut a, 5);
+    ends(&mut a, panes[4], turn);
+    open(&mut a, 4);
+    prefixed(&mut a, "h");
+    look(&mut a, 5, BIG);
+    assert_eq!(tap_char(&mut a, 'i'), []);
+    typed(&mut a, "use SMTP yn+1");
+    assert_eq!(prompt(&a).as_deref(), Some("to #5: use SMTP yn+1"));
+    let rows = screen(&a, BIG);
+    let at = rows.iter().position(|r| r.contains("to #5: use SMTP yn+1"));
+    let at = at.expect("the line");
+    assert!(
+        rows[at + 1].contains('┘'),
+        "the last row of the card: {rows:#?}"
+    );
+    let last = rows.iter().rfind(|r| r.contains("keys go to")).unwrap();
+    assert!(
+        last.starts_with("keys go to #5 Send the form by mail · Enter sends · Esc cancels"),
+        "{last}"
+    );
+    // Another task is selected by the app meanwhile: the line does not move.
+    a.tasks.as_mut().unwrap().select(TaskId(1));
+    a.update(AppEvent::AnimTick);
+    let effects = tap(&mut a, KeyCode::Enter);
+    let sent: Vec<_> = (effects.iter())
+        .filter_map(|e| match e {
+            Effect::ChatSend { pane, .. } => Some(*pane),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [panes[4]]);
+    assert_eq!((writes(&effects), prompt(&a)), (0, None));
+    assert!(panes.iter().all(|p| composer(&a, *p).is_empty()));
+    assert!(panes[..2].iter().all(|p| asks(&a, *p)));
+}
+
+#[test]
+fn a_text_to_an_agent_that_asks_waits_for_its_turn_and_answers_nothing() {
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 1, BIG);
+    tap_char(&mut a, 'i');
+    typed(&mut a, "y");
+    let effects = tap(&mut a, KeyCode::Enter);
+    let own = |e: &Effect| matches!(e, Effect::ChatNotes { pane, .. } if *pane == panes[0]);
+    assert!(effects.iter().all(own), "{effects:?}");
+    assert!(notice(&a).contains("queued for #1"), "{}", notice(&a));
+    assert_eq!(chat(&a, panes[0]).queued().len(), 1);
+    assert!(asks(&a, panes[0]) && asks(&a, panes[1]));
+}
+
+#[test]
+fn a_draft_or_a_task_text_not_sent_stops_i_before_typing() {
+    let (mut a, panes, _) = two_ask();
+    chat_mut(&mut a, panes[2]).composer_mut().paste("my draft");
+    for (id, tiles) in [(3, false), (3, true)] {
+        look(&mut a, id, BIG);
+        if tiles {
+            tap(&mut a, KeyCode::Tab);
+        }
+        assert_eq!(tap_char(&mut a, 'i'), []);
+        let said = format!("tasks: #{id} has a draft in its chat; Enter opens it");
+        assert_eq!((notice(&a), prompt(&a)), (said, None));
+    }
+    assert_eq!(composer(&a, panes[2]), "my draft");
+    // One that comes while the line is open is not joined nor cleared.
+    tap(&mut a, KeyCode::Tab);
+    look(&mut a, 6, BIG);
+    tap_char(&mut a, 'i');
+    typed(&mut a, "hello");
+    chat_mut(&mut a, panes[5]).composer_mut().paste("late");
+    assert_eq!(tap(&mut a, KeyCode::Enter), []);
+    assert!(notice(&a).contains("draft"), "{}", notice(&a));
+    assert_eq!(composer(&a, panes[5]), "late");
+    assert_eq!(prompt(&a).as_deref(), Some("to #6: hello"));
+}
+
+#[test]
+fn an_agent_that_ends_closes_its_line_and_says_so() {
+    for text in ["", "hello"] {
+        let (mut a, panes, _) = two_ask();
+        look(&mut a, 6, BIG);
+        tap_char(&mut a, 'i');
+        typed(&mut a, text);
+        a.remove_pane(panes[5]);
+        a.update(AppEvent::AnimTick);
+        assert_eq!(prompt(&a), None);
+        let lost = ["", "; the text was not sent"][usize::from(!text.is_empty())];
+        let said = format!("tasks: #6 ended and its line closed{lost}");
+        assert!(notice(&a).contains(&said), "{}", notice(&a));
+        assert!(!notice(&a).contains("hello"), "no text in a notice");
+        // The rest of the text is typed for it and not for the board.
+        for c in ['2', 'd', 'y', 'n', '+'] {
+            assert_eq!(tap_char(&mut a, c), []);
+            assert!(notice(&a).contains(&said), "{c}: {}", notice(&a));
+        }
+        assert_eq!(tap(&mut a, KeyCode::Enter), []);
+        assert_eq!((prompt(&a), selected(&a)), (None, Some(TaskId(6))));
+        wait(1_000);
+        tap_char(&mut a, 'k');
+        assert_eq!(selected(&a), Some(TaskId(5)));
+        assert!(panes[..5].iter().all(|p| composer(&a, *p).is_empty()));
+    }
+    // A terminal agent whose program ends.
+    let (mut a, pane) = term_app("$ ");
+    tap(&mut a, KeyCode::Tab);
+    tap_char(&mut a, 'i');
+    typed(&mut a, "ls");
+    a.update(AppEvent::Pty(pane, PtyEvent::Status(0)));
+    a.update(AppEvent::Pty(pane, PtyEvent::Exited));
+    assert_eq!(prompt(&a), None, "{}", notice(&a));
+    assert!(
+        notice(&a).contains("the text was not sent"),
+        "{}",
+        notice(&a)
+    );
+}
+
+#[test]
+fn a_chat_whose_turn_failed_still_takes_a_line() {
+    let (mut a, panes, _) = cards(BIG, &[]);
+    let turn = work(&mut a, 1);
+    open(&mut a, 4);
+    prefixed(&mut a, "h");
+    look(&mut a, 1, BIG);
+    tap_char(&mut a, 'i');
+    typed(&mut a, "go on");
+    super::board_attention::fails(&mut a, panes[0], turn);
+    assert_eq!(tile(&a, panes[0]).chip, Chip::Failed);
+    assert_eq!(prompt(&a).as_deref(), Some("to #1: go on"));
+    tap(&mut a, KeyCode::Esc);
+    tap_char(&mut a, 'i');
+    assert_eq!(prompt(&a).as_deref(), Some("to #1: "), "{}", notice(&a));
+    // Also when there is nothing above it on the card.
+    assert!(joined(&a, BIG.0, BIG.1).contains("to #1:"));
+}
+
+#[test]
+fn the_line_is_in_the_footer_where_its_card_has_no_room() {
+    let (mut a, panes, _) = two_ask();
+    look(&mut a, 6, BIG);
+    tap_char(&mut a, 'i');
+    typed(&mut a, "hello");
+    a.update(AppEvent::Resize { cols: 40, rows: 12 });
+    let rows = screen(&a, (40, 12));
+    assert!(
+        rows.iter().any(|r| r.starts_with("to #6: hello")),
+        "{rows:#?}"
+    );
+    assert_eq!(tap(&mut a, KeyCode::Enter), []);
+    assert!(composer(&a, panes[5]).is_empty());
+}
+
+// ---- how it looks --------------------------------------------------------------
+
+#[test]
+fn the_footer_and_the_card_say_who_the_keys_go_to() {
+    let (mut a, _, _) = two_ask();
+    look(&mut a, 1, BIG);
+    let text = joined(&a, BIG.0, BIG.1);
+    assert!(text.contains("\nkeys go to #1 · 6 agents"), "{text}");
+    assert_eq!(text.matches(KEYS).count(), 1, "only its card: {text}");
+    assert!(text.contains("git status · run in pane"), "{text}");
+    look(&mut a, 2, BIG);
+    assert!(joined(&a, BIG.0, BIG.1).contains("\nkeys go to #2 · "));
+    open(&mut a, 2);
+    prefixed(&mut a, "h");
+    let text = joined(&a, BIG.0, BIG.1);
+    assert!(
+        !text.contains("keys go to") && !text.contains(KEYS),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_waiting_card_and_its_line_at_every_size() {
+    for (cols, rows) in [BIG, (120, 40), (80, 24)] {
+        let size = (cols, rows);
+        let (mut a, _, _) = two_ask();
+        // The chat of #4 open, as in daily use: the smallest cards.
+        open(&mut a, 4);
+        prefixed(&mut a, "h");
+        a.update(AppEvent::Resize { cols, rows });
+        look(&mut a, 1, size);
+        let lines = screen(&a, size);
+        insta::assert_snapshot!(format!("card_waits_{cols}x{rows}"), lines.join("\n"));
+        // `Enter` is the first to go; the footer has it too.
+        let keys = KEYS.strip_suffix(" · Enter chat").unwrap();
+        assert!(lines.iter().any(|r| r.contains(keys)), "{lines:#?}");
+        tap_char(&mut a, 'i');
+        typed(&mut a, "use the other branch");
+        let lines = screen(&a, size);
+        insta::assert_snapshot!(format!("card_line_{cols}x{rows}"), lines.join("\n"));
+    }
+}
+
+#[test]
+fn no_size_panics_nor_changes_a_terminal() {
+    let (mut a, _, _) = two_ask();
+    let before: Vec<_> = sizes(&a);
+    for key in ['i', 'x'] {
+        look(&mut a, 1, BIG);
+        assert_eq!(resizes(&tap_char(&mut a, key)), 0);
+        assert_eq!(sizes(&a), before);
+    }
+    tap(&mut a, KeyCode::Esc);
+    for line in [false, true] {
+        for cols in [1, 2, 28, 49, 80, 102, 130, 200] {
+            for rows in [1, 2, 3, 5, 8, 12, 24, 40] {
+                a.update(AppEvent::Resize {
+                    cols: 194,
+                    rows: 35,
+                });
+                if line && prompt(&a).is_none() {
+                    tap_char(&mut a, 'i');
+                }
+                a.update(AppEvent::Resize { cols, rows });
+                screen(&a, (cols, rows));
+                screen(&a, (cols.div_ceil(2), rows.div_ceil(2)));
+                for c in ['y', 'n', '+'] {
+                    tap_char(&mut a, c);
+                    screen(&a, (cols, rows));
+                }
+                tap(&mut a, KeyCode::Esc);
+            }
+        }
+    }
+}
+
+fn sizes(a: &App) -> Vec<(PaneId, PaneSize)> {
+    let mut all: Vec<_> = a.panes.iter().map(|(id, p)| (*id, p.size)).collect();
+    all.sort_by_key(|(id, _)| id.number());
+    all
+}
+
+#[test]
+fn a_terminal_agent_on_the_card_takes_text_and_no_answer() {
+    let (mut a, pane) = term_app("$ ");
+    let mut store = crate::core::tasks::store::Store::empty();
+    let task = crate::core::tasks::Task::new(TaskId(900), "t", 10).unwrap();
+    (store.tasks, store.next_id) = (vec![task], 901);
+    let reply = TasksReply::Loaded(store);
+    a.update(AppEvent::LocalMemory(LocalReply::Tasks {
+        pane,
+        seq: 1,
+        repo: Some(REPO.into()),
+        reply,
+    }));
+    assert_eq!(a.board_target(), Some(AgentKey::Chat(pane)));
+    for (c, more) in [('y', ""), ('n', " · + creates a task")] {
+        assert_eq!(tap_char(&mut a, c), []);
+        let said = notice(&a);
+        assert!(said.contains("no approvals"), "{said}");
+        assert!(said.ends_with(more), "{said}");
+    }
+    tap_char(&mut a, 'i');
+    typed(&mut a, "ls");
+    let effects = tap(&mut a, KeyCode::Enter);
+    let to: Vec<_> = (effects.iter())
+        .filter_map(|e| match e {
+            Effect::WritePty(to, bytes) => Some((*to, bytes.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(to, [(pane, b"ls".to_vec()), (pane, b"\r".to_vec())]);
+}

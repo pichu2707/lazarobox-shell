@@ -149,7 +149,7 @@ The overlay MUST be readable at 80 columns. When a row does not fit, columns MUS
 - THEN nothing panics
 
 ### Requirement: Approve and deny from the panel (S2)
-On a selected row that is `waiting`, the row MUST show the pending ask first: the tool and its argument summary, as the chat shows it (sanitized, capped, literal). `y` MUST approve and `n` MUST deny that agent's pending approval through the same path as the chat's own approval keys, so the same rules apply (including the arming delay of a prompt the model opened, and the held-key rule). Only an unmodified lowercase `y` approves; `Y`, `n` and Esc never approve. After the answer the row MUST leave `waiting` on the next rebuild. `y`/`n` on a row that is not waiting MUST show a notice and change nothing. The panel and the task board's tiles MUST apply the same rule: an approval is answered from a place only when its ask is shown whole there, uncut, and not flagged as needing full view, through the one answering path of the chat, so the arming delay, the held-key rule and the lowercase-`y`-only rule are identical in both places.
+On a selected row that is `waiting`, the row MUST show the pending ask first: the tool and its argument summary, as the chat shows it (sanitized, capped, literal). `y` MUST approve and `n` MUST deny that agent's pending approval through the same path as the chat's own approval keys, so the same rules apply (including the arming delay of a prompt the model opened, and the held-key rule). Only an unmodified lowercase `y` approves; `Y`, `n` and Esc never approve. After the answer the row MUST leave `waiting` on the next rebuild. `y`/`n` on a row that is not waiting MUST show a notice and change nothing. The panel and the task board's tiles MUST apply the same rule: an approval is answered from a place only when its ask is shown whole there, uncut, and not flagged as needing full view, through the one answering path of the chat, so the arming delay, the held-key rule and the lowercase-`y`-only rule are identical in both places. A command whose chat is in a tab that is not shown is answered in its chat from the panel; the task board's card names its pane and answers it.
 
 #### Scenario: Ask shown before the answer [auto, TestBackend + insta]
 - GIVEN a selected waiting row whose ask is `run_command cargo test`
@@ -167,7 +167,7 @@ On a selected row that is `waiting`, the row MUST show the pending ask first: th
 - THEN the approval result is `denied` and the stream goes on as after a chat denial
 
 #### Scenario: Not armed yet [auto]
-- GIVEN a model-opened ask that is less than 400 ms old
+- GIVEN a model-opened ask that is less than 0.8 s old
 - WHEN `y` is pressed in the panel
 - THEN the ask stays pending and a notice says the prompt is not ready yet
 
@@ -182,7 +182,7 @@ On a selected row that is `waiting`, the row MUST show the pending ask first: th
 - THEN both refuse, leave the ask pending and show the full-view notice
 
 #### Scenario: Same arming in both places [auto]
-- GIVEN a model-opened ask less than 400 ms old
+- GIVEN a model-opened ask less than 0.8 s old
 - WHEN `y` is pressed in the panel and on a tile
 - THEN both leave it pending with the not-ready notice
 

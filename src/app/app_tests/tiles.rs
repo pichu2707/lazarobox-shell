@@ -218,6 +218,13 @@ fn down(a: &mut App) {
     )));
 }
 
+/// The first tile: `Tab` picks the one of the last launched agent.
+fn first(a: &mut App) {
+    for _ in 0..30 {
+        a.update_settled(key('k'));
+    }
+}
+
 /// The first 34 columns of every row, with whether the row is reversed.
 fn column_of(a: &App, size: (u16, u16)) -> Vec<(String, bool)> {
     let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
@@ -291,6 +298,7 @@ fn the_column_centers_its_window_on_the_picked_agent() {
     let size = (80, 24);
     let mut a = two_tasks(26, 0, size);
     tab(&mut a);
+    first(&mut a);
     for _ in 0..12 {
         down(&mut a);
     }
@@ -313,6 +321,7 @@ fn the_window_stops_at_the_ends_and_counts_only_what_is_hidden() {
     let size = (80, 24);
     let mut a = two_tasks(26, 0, size);
     tab(&mut a);
+    first(&mut a);
     let rows = column_of(&a, size);
     let (agents, up, more) = agent_rows_of(&rows);
     assert_eq!(agents.iter().position(|r| *r), Some(0));

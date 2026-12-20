@@ -10150,6 +10150,7 @@ mod app_tests {
 
     mod agent_kept;
     mod board_agent;
+    mod board_answer;
     mod board_attention;
     mod board_chat;
     mod board_close;

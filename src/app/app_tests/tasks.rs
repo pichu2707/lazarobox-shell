@@ -291,7 +291,7 @@ fn paste_dropped_with_a_notice_outside_the_field() {
 #[test]
 fn paste_in_the_field_is_text_sanitized() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     let effects = a.update(AppEvent::Paste(
         "one\r\ntwo\n\u{1b}[31mthree\u{202e}\tx".into(),
     ));
@@ -307,7 +307,7 @@ fn paste_in_the_field_is_text_sanitized() {
 #[test]
 fn paste_in_the_field_is_cut_at_the_cap_with_a_notice() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     a.update(AppEvent::Paste("x".repeat(600)));
     assert!(
         a.notice().is_some_and(|n| n.contains("512")),
@@ -333,7 +333,7 @@ fn field_keys_that_do_nothing_name_the_field_keys() {
     ];
     for event in events {
         let mut a = open(&["a"]);
-        a.update_settled(key('n'));
+        a.update_settled(key('+'));
         let_go();
         a.update(event.clone());
         assert!(
@@ -349,7 +349,7 @@ fn field_keys_that_do_nothing_name_the_field_keys() {
 #[test]
 fn typing_past_the_cap_says_so() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     a.update(AppEvent::Paste("x".repeat(512)));
     assert!(
         a.notice().is_none_or(|n| !n.contains("512")),
@@ -367,7 +367,7 @@ fn typing_past_the_cap_says_so() {
 #[test]
 fn crossing_80_characters_says_so_once() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, &"x".repeat(80));
     assert_eq!(a.notice(), None, "80 is allowed");
     a.update(key('y'));
@@ -383,9 +383,9 @@ fn crossing_80_characters_says_so_once() {
 #[test]
 fn a_deliberate_second_press_types_and_a_held_stream_does_not() {
     let mut a = open(&["a"]);
-    at(&mut a, 1_000, key('n'));
-    at(&mut a, 1_150, key('n'));
-    assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: n")));
+    at(&mut a, 1_000, key('+'));
+    at(&mut a, 1_150, key('+'));
+    assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: +")));
     // A held `r` opens the rename and types nothing.
     let mut a = open(&["a"]);
     at(&mut a, 1_000, key('r'));
@@ -400,9 +400,9 @@ fn a_deliberate_second_press_types_and_a_held_stream_does_not() {
     );
     // Auto-repeat reported as such is never typed either.
     let mut a = open(&["a"]);
-    at(&mut a, 1_000, key('n'));
+    at(&mut a, 1_000, key('+'));
     for ms in [1_600, 1_630] {
-        at(&mut a, ms, repeat('n'));
+        at(&mut a, ms, repeat('+'));
     }
     assert!(prompt(&a).is_some_and(|p| p.ends_with("new task: ")));
 }
@@ -585,7 +585,7 @@ pub(super) fn prompt(a: &App) -> Option<String> {
 #[test]
 fn create_saves_with_rev() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
     typed(&mut a, "Fix login");
     let effects = a.update_settled(enter());
@@ -691,7 +691,7 @@ fn delete_refused_with_a_worktree() {
 #[test]
 fn save_conflict_notice_reloads() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "b");
     a.update_settled(enter());
     let mut disk = store(&["z", "y", "x"]);
@@ -699,7 +699,7 @@ fn save_conflict_notice_reloads() {
     a.update(answer(own(&a), PaneId::FIRST, TasksReply::Conflict(disk)));
     assert_eq!(a.board().map(|b| b.tasks().len()), Some(3));
     assert!(a.notice().is_some_and(|n| n.contains("changed")));
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(
         prompt(&a).is_some(),
         "a new edit is possible after the reload"
@@ -709,7 +709,7 @@ fn save_conflict_notice_reloads() {
 #[test]
 fn a_failed_save_says_so_and_unblocks() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "b");
     a.update_settled(enter());
     let failed = TasksReply::Failed(Failure::Io("disk full".into()));
@@ -720,17 +720,17 @@ fn a_failed_save_says_so_and_unblocks() {
         Some(1),
         "nothing was applied"
     );
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some());
 }
 
 #[test]
 fn a_second_edit_waits_for_the_save() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "b");
     a.update_settled(enter());
-    assert!(a.update_settled(key('n')).is_empty());
+    assert!(a.update_settled(key('+')).is_empty());
     assert!(a.notice().is_some_and(|n| n.contains("saving")));
     assert_eq!(prompt(&a), None);
 }
@@ -740,12 +740,12 @@ fn readonly_refuses_with_notice() {
     let mut a = launched(80, 25);
     press(&mut a, "B");
     for _ in 0..2 {
-        assert!(a.update_settled(key('n')).is_empty());
+        assert!(a.update_settled(key('+')).is_empty());
         assert!(a.notice().is_some(), "still reading");
         let_go();
         a.update(reply(PaneId::FIRST, TasksReply::ReadOnly(ReadOnly::Newer)));
     }
-    let effects = a.update_settled(key('n'));
+    let effects = a.update_settled(key('+'));
     assert!(saves(&effects).is_empty());
     assert!(a.notice().is_some_and(|n| n.contains("read-only")));
     assert_eq!(prompt(&a), None);
@@ -754,7 +754,7 @@ fn readonly_refuses_with_notice() {
 #[test]
 fn empty_title_notice() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "   ");
     let effects = a.update_settled(enter());
     assert!(saves(&effects).is_empty());
@@ -777,14 +777,14 @@ fn edit_keys_on_an_empty_board_say_so() {
         assert!(a.notice().is_some_and(|n| n.contains("no task")), "{c}");
         assert_eq!(prompt(&a), None);
     }
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some(), "create works on an empty board");
 }
 
 #[test]
 fn the_field_takes_keys_and_the_closing_keys_only_close_it() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     // `j`, `d` and `q` are text here, not board keys.
     typed(&mut a, "jdq");
     assert!(prompt(&a).is_some_and(|p| p.contains("jdq")));
@@ -792,7 +792,7 @@ fn the_field_takes_keys_and_the_closing_keys_only_close_it() {
     assert!(a.update_settled(ctrl_c).is_empty());
     assert_eq!(prompt(&a), None);
     assert_eq!(a.input(), InputMode::Tasks, "the board stays open");
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(a.update_settled(esc()).is_empty());
     assert_eq!((prompt(&a), a.input()), (None, InputMode::Tasks));
 }
@@ -800,8 +800,8 @@ fn the_field_takes_keys_and_the_closing_keys_only_close_it() {
 #[test]
 fn held_create_key_opens_the_field_once_and_types_nothing() {
     let mut a = open(&["a"]);
-    at(&mut a, 1_000, key('n'));
-    at(&mut a, 1_010, key('n'));
+    at(&mut a, 1_000, key('+'));
+    at(&mut a, 1_010, key('+'));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
     assert_eq!(
         a.board().and_then(|b| b.prompt(80)).map(|p| p.1),
@@ -823,7 +823,7 @@ fn save_cwd(effects: &[Effect]) -> Vec<String> {
 fn a_save_goes_to_the_repo_the_board_was_opened_on() {
     let mut a = open(&["a"]);
     a.update(AppEvent::Cwd(PaneId::FIRST, "/elsewhere".into()));
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "b");
     let effects = a.update_settled(enter());
     assert_eq!(save_cwd(&effects), ["/launch"]);
@@ -832,7 +832,7 @@ fn a_save_goes_to_the_repo_the_board_was_opened_on() {
 #[test]
 fn a_conflict_after_the_board_closed_still_makes_sense() {
     let mut a = open(&["a"]);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "b");
     a.update_settled(enter());
     close_board(&mut a);
@@ -853,7 +853,7 @@ fn a_conflict_keeps_the_selected_task_by_id() {
     let mut a = open(&["a", "b", "c"]);
     a.update_settled(key('j'));
     assert_eq!(selected(&a), Some(TaskId(2)));
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     typed(&mut a, "d");
     a.update_settled(enter());
     let mut disk = store(&["a", "b", "c"]);
@@ -870,7 +870,7 @@ fn renaming_to_the_same_title_saves_nothing() {
     let effects = a.update_settled(enter());
     assert!(saves(&effects).is_empty());
     assert_eq!(a.notice(), Some("tasks: title unchanged"));
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some(), "not stuck waiting for a save");
 }
 
@@ -985,7 +985,7 @@ fn y_starts_the_creation_and_the_board_stays_live() {
     assert_eq!(prompt(&a), None);
     a.update_settled(key('k'));
     assert_eq!(selected(&a), Some(TaskId(2)), "keys still act");
-    for c in ['n', 'd', 's'] {
+    for c in ['+', 'd', 's'] {
         assert!(a.update_settled(key(c)).is_empty());
         assert!(
             a.notice().is_some_and(|n| n.contains("being created")),
@@ -1674,7 +1674,7 @@ fn a_closed_pane_drops_its_link() {
 fn edits_wait_while_a_launch_lands() {
     let mut a = launchable();
     choose_chat(&mut a);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert_eq!(prompt(&a), None);
     assert!(
         a.notice().is_some_and(|n| n.contains("launch")),
@@ -2073,7 +2073,7 @@ fn a_closed_pane_drops_its_link_and_a_pending_launch() {
     assert!(a.task_opening.is_empty());
     assert!(a.task_links.is_empty());
     // The probe never answers: the board is not stuck launching.
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
 }
 
@@ -2264,7 +2264,7 @@ fn a_failed_spawn_leaves_the_task() {
         a.notice()
     );
     assert_eq!(a.board().unwrap().tasks()[0].state, TaskState::Todo);
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some(), "the board is free again");
 }
 
@@ -2639,7 +2639,7 @@ fn x_stops_an_agent_that_has_not_spoken_yet() {
     at(&mut a, 5_000, key('y'));
     assert!(a.pane(pane).is_some(), "the pane stays, marked");
     assert_eq!(term_of(&a, 1).end.map(|e| e.0), Some(End::Cancelled));
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     assert!(prompt(&a).is_some(), "the board is free again");
 }
 
@@ -2648,7 +2648,7 @@ fn a_launch_that_prints_nothing_stops_waiting_after_a_while() {
     let (mut a, _) = launching_claude();
     assert!(a.memory_waiting(), "the timer must run while it waits");
     at(&mut a, 5_000, AppEvent::MemoryTick);
-    at(&mut a, 5_500, key('n'));
+    at(&mut a, 5_500, key('+'));
     assert!(
         a.notice().is_some_and(|n| n.contains("launching")),
         "not yet"
@@ -2659,7 +2659,7 @@ fn a_launch_that_prints_nothing_stops_waiting_after_a_while() {
         notice.contains("#1's agent has not printed anything yet"),
         "{notice}"
     );
-    at(&mut a, 41_000, key('n'));
+    at(&mut a, 41_000, key('+'));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
     assert!(!a.memory_waiting());
 }
@@ -2706,7 +2706,7 @@ fn the_mark_is_saved_at_the_rev_the_board_has_now_and_retried_once() {
 fn a_late_mark_never_pulls_the_user_out_of_an_edit() {
     let (mut a, pane) = launching_claude();
     at(&mut a, 40_000, AppEvent::MemoryTick);
-    at(&mut a, 40_500, key('n'));
+    at(&mut a, 40_500, key('+'));
     let effects = first_output(&mut a, pane);
     land(&mut a, &effects);
     assert_eq!(a.input(), InputMode::Tasks);
@@ -5298,7 +5298,7 @@ fn held_u_and_e_never_decide() {
 fn v_on_an_empty_board_and_while_saving_still_shows() {
     let (mut a, _) = opened(Store::empty());
     a.update_settled(key('v'));
-    assert_eq!(a.notice(), Some("tasks: no task selected; n creates one"));
+    assert_eq!(a.notice(), Some("tasks: no task selected; + creates one"));
     assert_eq!(prompt(&a), None);
 }
 
@@ -5907,7 +5907,7 @@ fn an_answer_for_another_board_is_dropped() {
 #[test]
 fn an_answer_that_finds_the_user_busy_does_not_open_a_question() {
     let (mut a, (seq, token)) = asked_to_launch_two();
-    a.update_settled(key('n'));
+    a.update_settled(key('+'));
     a.update(commits(seq, token, false));
     assert!(prompt(&a).is_some_and(|p| p.starts_with("new task")));
     assert!(

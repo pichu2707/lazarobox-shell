@@ -24,5 +24,5 @@ it in this folder until you quit                  │                           
 you still review each change and command as in yo │no data                                           │
 ur home                                           │idle · 2s ago                                     │
 y allow | n or Esc decline                        └──────────────────────────────────────────────────┘
-#1 asks: open it · 2 agents · 2 live · Enter open · a agent · o chat · n new · Esc Esc close
+#1 asks: open it · 2 agents · 2 live · Enter open · a agent · o chat · + new · i type · Esc Esc close
  ◐ TASKS  /launch-task-1-a                                                      ollama › llama3:8b

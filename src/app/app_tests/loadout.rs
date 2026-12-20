@@ -1280,10 +1280,10 @@ fn board_and_picker_keys_are_unique() {
         unbound
             .1
             .as_deref()
-            .is_some_and(|n| n.starts_with("tasks: n new,")),
+            .is_some_and(|n| n.starts_with("tasks: + new,")),
         "{unbound:?}"
     );
-    let bound = ['p', 'l', 'b', 's', 'a', 'n', 'r', 'm', 'd', 'i'];
+    let bound = ['p', 'l', 'b', 's', 'a', '+', 'n', 'r', 'm', 'd', 'i'];
     let outcomes: Vec<_> = bound.iter().map(|c| (*c, after_press(*c, false))).collect();
     for (i, (c, o)) in outcomes.iter().enumerate() {
         assert_ne!(*o, unbound, "board key {c} is bound");

@@ -45,11 +45,12 @@ use crate::{
 };
 
 /// The footer's keys while the task column has the focus, `Esc Esc close` apart.
-const KEYS_COLUMN: [&str; 14] = [
+const KEYS_COLUMN: [&str; 15] = [
     "Enter open",
     "a agent",
     "o chat",
-    "n new",
+    "+ new",
+    "i type",
     "Tab tiles",
     "0-9 go to #",
     "z chat size",
@@ -62,7 +63,7 @@ const KEYS_COLUMN: [&str; 14] = [
     "d delete",
 ];
 /// The same while the tiles have it.
-const KEYS_TILES: [&str; 10] = [
+const KEYS_TILES: [&str; 11] = [
     "i type",
     "y approve",
     "n deny",
@@ -73,7 +74,10 @@ const KEYS_TILES: [&str; 10] = [
     "o chat",
     "0-9 go to #",
     "z chat size",
+    "+ new",
 ];
+/// The same while a line is typed in the card.
+const KEYS_TYPING: &str = "Enter sends · Esc cancels";
 const KEY_BOARD: &str = "Ctrl+Space h board";
 /// Last on the footer of the chat, where there is room for both sides.
 const KEY_SIZE: &str = " · Ctrl+Space z chat size";
@@ -82,7 +86,7 @@ const KEY_CLOSE: &str = "Esc Esc close";
 const KEY_BACK: &str = "Esc back";
 /// The screen's name, last on the footer and the first piece to go.
 const MODE: &str = "supervise";
-const NO_TASKS: &str = "no tasks · n creates one";
+const NO_TASKS: &str = "no tasks · + creates one";
 const NOBODY: &str = "no other agent needs you";
 const NO_AGENTS: &str = "no chat or agent open · a launches one";
 const TOO_SMALL: &str = "too small for the tiles";
@@ -153,6 +157,9 @@ const USAGE_H: u16 = 6;
 
 /// The rows the question of a waiting tile takes at most.
 const ASK_MAX: u16 = 4;
+
+/// What follows `y` on the card the keys act on, the first to go last.
+const KEYS_CARD: [&str; 3] = ["n deny", "i type", "Enter chat"];
 
 /// The rows of a list that can give two to count what is out of view.
 const LIST_CUT: usize = 4;
@@ -257,7 +264,7 @@ impl<'a> TaskBoard<'a> {
     /// status in the middle instead.
     fn tile(&self, area: Rect, tile: &Tile, tail: &[TailLine], buf: &mut Buffer, shown: Look) {
         let (base, shades) = shown;
-        let picked = self.board.marks(tile.key) && !self.app.chat_has_keys();
+        let picked = self.app.board_target() == Some(tile.key);
         let color = match tile.lit {
             true => self.chip_color(tile.chip),
             false => shades.of(tile.task).unwrap_or(self.theme.text_muted),
@@ -278,10 +285,11 @@ impl<'a> TaskBoard<'a> {
         let width = usize::from(inner.width);
         // Whose it is has the row over the status; in a low tile, its end.
         let own = u16::from(inner.height >= USAGE_H);
-        let body = inner.height - 1 - own;
-        let last = Rect::new(inner.x, inner.y + body + own, inner.width, 1);
+        let mut body = inner.height - 1 - own;
+        let mut last = Rect::new(inner.x, inner.y + body + own, inner.width, 1);
         let ended = matches!(tile.chip, Chip::Failed | Chip::Done | Chip::Cancelled);
-        if ended && tail.is_empty() && body > 0 {
+        let typing = self.board.typing_to() == Some(tile.key);
+        if ended && tail.is_empty() && body > 0 && !typing {
             let text = cut_graphemes(&tile.status, width);
             let pad = u16::try_from(width.saturating_sub(text_width(&text)) / 2).unwrap_or(0);
             let (x, y) = (inner.x + pad, inner.y + body / 2);
@@ -289,6 +297,19 @@ impl<'a> TaskBoard<'a> {
             self.usage(last, 0, tile, buf, base);
             return;
         }
+        // The card of the keys ends with the line typed to its agent or, when
+        // its question is whole, with what answers it.
+        let (asks, whole) = ask_rows(tile, width, usize::from(body.div_ceil(2).min(ASK_MAX)));
+        let line = match self.board.typing_to() {
+            Some(key) => (key == tile.key)
+                .then(|| self.board.prompt(width))
+                .flatten(),
+            None => (picked && whole && !self.app.drawn_beside(tile))
+                .then(|| (self.answer_keys(tile, width), None)),
+        };
+        let under = last;
+        let added = line.is_some() && usize::from(body) > asks.len();
+        (body, last.y) = (body - u16::from(added), last.y - u16::from(added));
         // A live terminal agent shows the cells of its own screen, the rows
         // that end where its text ends, clipped to the tile.
         let live = tile.term.is_some() && !ended;
@@ -305,7 +326,6 @@ impl<'a> TaskBoard<'a> {
         // What a waiting agent asks comes before the last it said.
         let warn = base.fg(self.theme.warning_orange);
         let warn = warn.add_modifier(Modifier::BOLD);
-        let (asks, whole) = ask_rows(tile, width, usize::from(body.div_ceil(2).min(ASK_MAX)));
         for (y, row) in (inner.y..).zip(&asks) {
             buf.set_stringn(inner.x, y, row, width, warn);
         }
@@ -326,10 +346,16 @@ impl<'a> TaskBoard<'a> {
             }
             buf.set_stringn(inner.x, y, &text, width, style);
         }
-        let text = cut_graphemes(&status_row(tile, whole), width);
         if picked {
             self.app.note_ask(tile, whole);
         }
+        if let Some(line) = &line {
+            self.key_line(under, line, buf, base);
+            if !added {
+                return;
+            }
+        }
+        let text = cut_graphemes(&status_row(tile, whole), width);
         let style = match tile.chip {
             Chip::Waiting => warn,
             _ => base.fg(self.theme.text_muted),
@@ -338,6 +364,32 @@ impl<'a> TaskBoard<'a> {
         let over = Rect::new(last.x, last.y - own, last.width, 1);
         let from = [text_width(&text), 0][usize::from(own)];
         self.usage(over, from, tile, buf, base);
+    }
+
+    /// The keys of the question on `tile`, as many as fit: `y run · n deny`.
+    fn answer_keys(&self, tile: &Tile, width: usize) -> String {
+        let prompt = self.app.approval_prompt(tile.key.pane());
+        let yes = prompt.map_or("y", |prompt| prompt.keys);
+        // `y run it · n cancel` is `y run` here.
+        let yes = yes.split(['·', '|']).next().unwrap_or(yes).trim();
+        let mut text = yes.split(" it").next().unwrap_or(yes).to_owned();
+        for key in KEYS_CARD {
+            if text_width(&text) + 3 + text_width(key) <= width {
+                text.push_str(&format!(" · {key}"));
+            }
+        }
+        cut_graphemes(&text, width)
+    }
+
+    /// A line of the keys in `row`, with its cursor when it is typed in.
+    fn key_line(&self, row: Rect, line: &(String, Option<usize>), buf: &mut Buffer, base: Style) {
+        let (text, cursor) = line;
+        let style = base.fg(self.theme.primary_cyan);
+        buf.set_stringn(row.x, row.y, text, usize::from(row.width), style);
+        let cell = cursor.and_then(|c| u16::try_from(c).ok());
+        if let Some(c) = cell.filter(|c| *c < row.width) {
+            buf[(row.x + c, row.y)].set_style(base.add_modifier(Modifier::REVERSED));
+        }
     }
 
     /// The tiles in view, each in its cell.
@@ -697,7 +749,14 @@ impl<'a> TaskBoard<'a> {
         }
     }
 
-    fn footer(&self, area: Rect, buf: &mut Buffer, base: Style, (totals, others): (Totals, usize)) {
+    /// The footer; `typing` while the card in view has the line of the keys.
+    fn footer(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        base: Style,
+        (totals, others, typing): (Totals, usize, bool),
+    ) {
         let width = usize::from(area.width);
         let muted = base.fg(self.theme.text_muted);
         let name = self.app.agent_name(AgentKey::Chat(self.app.focused()));
@@ -720,27 +779,29 @@ impl<'a> TaskBoard<'a> {
             buf.set_stringn(area.x, area.y, text, width, muted);
             return;
         }
-        // A key that waits for more takes the whole row.
-        if let Some((line, cursor)) = self.board.prompt_with(width, &|id| self.app.task_runs(id)) {
-            buf.set_stringn(
-                area.x,
-                area.y,
-                &line,
-                width,
-                base.fg(self.theme.primary_cyan),
-            );
-            let cell = cursor
-                .and_then(|c| u16::try_from(c).ok())
-                .filter(|c| *c < area.width);
-            if let Some(c) = cell {
-                buf[(area.x + c, area.y)].set_style(base.add_modifier(Modifier::REVERSED));
-            }
+        let target = self.app.board_target();
+        let to = target.map(|key| self.app.agent_name(key));
+        if let (true, Some(to)) = (typing, &to) {
+            let line = |to: &str| format!("keys go to {to} · {KEYS_TYPING}");
+            let texts = [line(&to.full()), line(&to.short())];
+            let text = texts.iter().find(|text| text_width(text) <= width);
+            let text = cut_graphemes(text.unwrap_or(&texts[1]), width);
+            buf.set_stringn(area.x, area.y, text, width, muted);
             return;
+        }
+        // A key that waits for more takes the whole row.
+        if let Some(line) = self.board.prompt_with(width, &|id| self.app.task_runs(id)) {
+            return self.key_line(area, &line, buf, base);
         }
         let (tasks, tiles) = (self.board.tasks().len(), self.board.tiles_focused());
         // `y` and `n` here do not answer the chat in sight, whatever it asks:
         // that comes first, and the waiting count is of the others.
-        let text = if totals.waiting > others {
+        let drawn = self.app.drawn_chat().map(|(chat, _)| AgentKey::Chat(chat));
+        let text = if let Some(to) = to.filter(|_| target != drawn) {
+            // `+ new` still has room at 80 columns.
+            let lead = ["keys go to", "keys:"][usize::from(width < 100)];
+            footer_from(format!("{lead} {}", to.short()), totals, tiles, width)
+        } else if totals.waiting > others {
             let chat = self.app.drawn_chat().map(|(chat, _)| chat);
             let way = ["open it", "o"][usize::from(self.app.is_board_chat(chat))];
             let rest = Totals {
@@ -815,7 +876,8 @@ impl<'a> TaskBoard<'a> {
         let asks = |t: &&Tile| t.chip == Chip::Waiting && self.app.drawn_beside(t);
         let others = totals.waiting - tiles.iter().filter(asks).count();
         self.header(header, buf, base, tiles);
-        self.footer(footer, buf, base, (totals, others));
+        let typing = shown.iter().any(|t| Some(t.key) == self.board.typing_to());
+        self.footer(footer, buf, base, (totals, others, typing));
     }
 }
 
@@ -843,7 +905,7 @@ impl TaskBoard<'_> {
 /// The footer: the counts, then the keys the focus answers to, then the
 /// screen's name at the right. What does not fit goes from the right: the name,
 /// the keys but the last, `Esc Esc close` or `Esc back` (last to go among them), then the counts one by one.
-/// In the column `live` and `agents` go before the key `n new` does.
+/// In the column `live` and `agents` go before the key `+ new` does.
 fn footer_text(totals: Totals, tasks: usize, tiles: bool, width: usize) -> String {
     let s = if tasks == 1 { "" } else { "s" };
     footer_from(format!("{tasks} task{s}"), totals, tiles, width)
@@ -865,7 +927,7 @@ fn footer_from(first: String, totals: Totals, tiles: bool, width: usize) -> Stri
     let close_w = text_width(" · ") + text_width(last);
     let size = |(sep, part): &(&str, String)| text_width(sep) + text_width(part);
     // The header has the counts too: two of them go before this key does.
-    let must = if tiles { "Enter open" } else { "n new" };
+    let must = if tiles { "Enter open" } else { "+ new" };
     if let Some(at) = hints.iter().position(|h| *h == must) {
         let keys: usize = hints[..=at].iter().map(|h| text_width(h) + 3).sum();
         for n in [2, 1] {
@@ -1116,7 +1178,7 @@ mod tests {
 
     #[test]
     fn field_open() {
-        let rows = screen_after((80, 24), Some(sample()), "nFix it");
+        let rows = screen_after((80, 24), Some(sample()), "+Fix it");
         assert_eq!(rows[22].trim_end(), "new task: Fix it");
         insta::assert_snapshot!(rows.join("\n"));
     }
@@ -1140,7 +1202,7 @@ mod tests {
     fn empty_board_names_the_create_key() {
         let rows = screen((80, 24), Some(store(&[])));
         assert!(
-            rows[1].starts_with("no tasks · n creates one"),
+            rows[1].starts_with("no tasks · + creates one"),
             "{:?}",
             rows[1]
         );
@@ -1178,7 +1240,7 @@ mod tests {
             (60, 1),
             (80, 24),
         ] {
-            for keys in ["n", "nabc", "r", "m", "d", "nあいう"] {
+            for keys in ["+", "+abc", "r", "m", "d", "+あいう"] {
                 for tasks in [Some(store(&[])), Some(sample())] {
                     screen_after(size, tasks, keys);
                 }
@@ -1815,7 +1877,7 @@ mod tests {
     }
 
     #[test]
-    fn the_column_footer_keeps_n_new_at_80() {
+    fn the_column_footer_keeps_new_at_80() {
         let totals = |waiting| Totals {
             waiting,
             running: 2,
@@ -1823,7 +1885,7 @@ mod tests {
             ended: 0,
             ..Totals::default()
         };
-        let keys = "Enter open · a agent · o chat · n new · Esc Esc close";
+        let keys = "Enter open · a agent · o chat · + new · Esc Esc close";
         for (waiting, counts) in [(0, "12 tasks · 3 agents"), (1, "12 tasks · 1 waiting: p")] {
             assert_eq!(
                 footer_text(totals(waiting), 12, false, 80),

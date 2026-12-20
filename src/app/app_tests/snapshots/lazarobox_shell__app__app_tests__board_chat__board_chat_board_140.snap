@@ -30,5 +30,5 @@ the model may write files, run commands and use git ┃                         
 you still review each change and command as in your ┃no data                                                                               ┃
  home                                               ┃waiting 2s · answer in the chat                                                       ┃
 y allow | n or Esc decline                          ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
-the chat asks: o · 1 agents · 1 live · Enter open · a agent · o chat · n new · Tab tiles · 0-9 go to # · z chat size · Esc Esc close
+the chat asks: o · 1 agents · 1 live · Enter open · a agent · o chat · + new · i type · Tab tiles · 0-9 go to # · Esc Esc close
  ◐ TASKS  /repo                                                                                                       ollama › llama3:8b
