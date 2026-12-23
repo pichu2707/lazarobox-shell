@@ -706,43 +706,60 @@ mod tests {
         ]
     }
 
-    /// The best of a few runs, so a pause on a loaded machine does not count.
-    fn best_of_runs(input: &str) -> std::time::Duration {
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                let _ = screen(input, TEXT_CAP);
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
+    /// How many times longer the large inputs are than the small ones.
+    #[cfg(unix)]
+    const GROWTH: usize = 16;
+
+    /// CPU time of the calling thread: waiting for a core does not count, so
+    /// the other tests of a loaded machine add next to nothing.
+    #[cfg(unix)]
+    fn thread_cpu() -> std::time::Duration {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec that the call only writes to.
+        let done = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        assert_eq!(done, 0, "no thread CPU clock");
+        std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
     }
 
-    // The bound is on growth, not on a deadline: a slow runner takes longer at
-    // both sizes and the ratio stays. Four times the input costs about four
-    // times the time when linear and about sixteen when quadratic. Each input
-    // has its own ratio, so one quadratic shape is not diluted by the others.
+    #[cfg(unix)]
+    fn cpu_of_screening(input: &str, times: usize) -> std::time::Duration {
+        let start = thread_cpu();
+        for _ in 0..times {
+            let _ = screen(input, TEXT_CAP);
+        }
+        thread_cpu() - start
+    }
+
+    // The bound is on growth, not on a deadline. Screening the small input
+    // `GROWTH` times reads as many bytes as screening the large one once, so
+    // when linear both take about the same time and when quadratic the large
+    // one takes `GROWTH` times longer. The limit is halfway between, as a
+    // factor. Both sides last alike and take turns, so a slower core or a
+    // shared cache hits them alike, and the best turn of each is kept. Each
+    // input has its own ratio, so one quadratic shape is not diluted.
+    #[cfg(unix)]
     #[test]
     fn screening_hostile_input_takes_linear_time() {
-        let small = hostile(10_000);
-        let large = hostile(40_000);
-        let _ = best_of_runs(&small[0].1); // warm up the allocator and caches
-        let (worst, ratio, times) = small
-            .iter()
-            .zip(&large)
-            .map(|((name, little), (_, big))| {
-                let (t_small, t_large) = (best_of_runs(little), best_of_runs(big));
-                let floor = t_small.as_secs_f64().max(1e-3);
-                (*name, t_large.as_secs_f64() / floor, (t_small, t_large))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap();
-        assert!(
-            ratio < 8.0,
-            "{worst}: 4x the input took {ratio:.1}x the time ({:?} -> {:?})",
-            times.0,
-            times.1
-        );
+        let small = hostile(2_500);
+        let large = hostile(2_500 * GROWTH);
+        let _ = cpu_of_screening(&small[0].1, 1); // warm up the allocator
+        for ((name, little), (_, big)) in small.iter().zip(&large) {
+            let (mut many_small, mut one_large) =
+                (std::time::Duration::MAX, std::time::Duration::MAX);
+            for _ in 0..3 {
+                many_small = many_small.min(cpu_of_screening(little, GROWTH));
+                one_large = one_large.min(cpu_of_screening(big, 1));
+            }
+            let ratio = one_large.as_secs_f64() / many_small.as_secs_f64();
+            assert!(
+                ratio < 4.0,
+                "{name}: {GROWTH}x the input took {ratio:.1}x the time per byte \
+                 ({many_small:?} for {GROWTH} small, {one_large:?} for one large)"
+            );
+        }
     }
 
     #[test]
