@@ -13,6 +13,7 @@ baseline.
 ### Fixed
 
 - **A task board key on a tile no longer acts on another task.** With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x` and `c` acted on the task still selected in the list, so `d` on the tile of a chat opened by hand asked to delete a task you were not pointing at. They now act on the task of the picked tile, as `b` did, and when it has none a notice says so and nothing changes.
+- **`x` on the task board stops the agent you picked.** With two terminal agents on one task, `x` on the tile of the first one stopped the second. It now stops only the agent of the picked tile, the question says its tab and pane (`stop #1's claude at t2 p2?`), and a chat tile stops nothing. If that agent goes before your `y`, nothing is stopped and a notice says so. From the task list `x` still stops the last one launched, and names its tab and pane when the task has several.
 
 ## [1.65.0] - 2026-12-23
 

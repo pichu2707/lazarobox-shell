@@ -32,6 +32,8 @@ const SAVE_KIT_KEYS: &str =
     "tasks: s saves the task's own caps as a kit: choose the lazarobox chat row and p: saved first";
 const CANCELLED: &str = "tasks: launch cancelled; nothing was started";
 pub(super) const NO_LIVE: &str = "tasks: no live agent to stop";
+/// The agent `x` asked about went before the `y`.
+const STOP_GONE: &str = "tasks: that agent has gone; nothing was stopped";
 pub(super) const STOP_CHAT: &str = "tasks: stop a chat in its own pane; Enter opens it";
 const COULD_NOT_START: &str = "tasks: the agent could not start; the task is unchanged";
 const ASKING: &str = "tasks: checking the repo for a first commit";
@@ -1110,25 +1112,68 @@ impl App {
 
     /// Only `y` stops the agent: its link ends as cancelled and its pane
     /// closes as a user closing it would close it.
+    /// What `x` stops for task `id`: the agent of the picked tile and no other
+    /// one, else its newest terminal agent. The error is why nothing is.
+    pub(super) fn stop_target(&self, id: TaskId) -> Result<(PaneId, &'static str), &'static str> {
+        let board = self.tasks.as_ref().filter(|b| b.tiles_focus);
+        let Some(pane) = board.and_then(|b| b.tile).map(AgentKey::pane) else {
+            return self.live_term(id).ok_or(match self.running_pane(id) {
+                Some(_) => STOP_CHAT,
+                None => NO_LIVE,
+            });
+        };
+        let chat = |l: &Link| matches!(l, Link::Chat(p) if *p == pane);
+        match self.running_term(id, pane) {
+            Some(program) => Ok((pane, program)),
+            None if self.links_of(id).is_some_and(|l| l.iter().any(chat)) => Err(STOP_CHAT),
+            None => Err(NO_LIVE),
+        }
+    }
+
+    /// The program of the terminal agent of task `id` that runs in `pane`.
+    fn running_term(&self, id: TaskId, pane: PaneId) -> Option<&'static str> {
+        let links = self.links_of(id)?;
+        links.iter().find_map(|l| match l {
+            Link::Term(t) if t.pane == pane && t.end.is_none() => {
+                self.panes.contains_key(&pane).then_some(t.program)
+            }
+            _ => None,
+        })
+    }
+
+    /// Where the question of `x` says the agent is: always for a picked tile,
+    /// from the list only when the task has several agents at work.
+    pub(super) fn stop_place(&self, id: TaskId, pane: PaneId) -> String {
+        let picked = self.tasks.as_ref().is_some_and(|b| b.tiles_focus);
+        let works = |l: &&Link| match l {
+            Link::Term(t) => t.end.is_none() && self.panes.contains_key(&t.pane),
+            Link::Chat(p) => self.panes.contains_key(p),
+        };
+        let several = || (self.links_of(id)).is_some_and(|l| l.iter().filter(works).count() > 1);
+        let tiles = (picked || several()).then(|| self.board_tiles());
+        let tile = tiles.and_then(|t| t.into_iter().find(|t| t.key.pane() == pane));
+        tile.map_or_else(String::new, |t| format!(" at {}", t.place))
+    }
+
     pub(super) fn on_stop_key(
         &mut self,
-        (id, program, asked): (TaskId, &'static str, PaneId),
+        (id, program, asked, at): (TaskId, &'static str, PaneId, String),
         key: &KeyEvent,
         held: bool,
     ) -> Vec<Effect> {
         if held {
-            return self.keep(Mode::Stop(id, program, asked));
+            return self.keep(Mode::Stop(id, program, asked, at));
         }
         if (key.code, key.modifiers) != (KeyCode::Char('y'), KeyModifiers::NONE) {
             self.notice = Some("tasks: not stopped".to_owned());
             return Vec::new();
         }
         // The agent the question named, and no other one.
-        let Some((pane, _)) = self.live_term(id).filter(|(pane, _)| *pane == asked) else {
-            self.notice = Some(NO_LIVE.to_owned());
+        if self.running_term(id, asked) != Some(program) {
+            self.notice = Some(STOP_GONE.to_owned());
             return Vec::new();
-        };
-        // The process is killed; the pane stays, marked, for the user to close.
+        }
+        let pane = asked;
         let mut effects = self.stop_effect(pane);
         self.end_term(pane, true);
         // A launch that waited for this process waits no more.

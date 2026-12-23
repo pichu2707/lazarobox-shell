@@ -1054,6 +1054,23 @@ With the tiles in focus, `d`, `r`, `m`, `s`, `a`, `x`, `c`, `b`, `h` and `v` MUS
 - WHEN `d` is pressed
 - THEN #2 is selected and the question is about deleting #2
 
+With a tile picked, `x` MUST stop the agent of that tile and no other agent of its task: a chat tile shows the notice for stopping a chat, and an ended one the notice that there is no live agent. From the list `x` stops the last live terminal agent of the task. The question MUST name the tab and pane when a tile is picked or the task has several agents at work. The agent is fixed when the question opens: if it has gone at `y`, nothing MUST be stopped and a notice says so.
+
+#### Scenario: Two agents of one task [auto]
+- GIVEN two terminal agents running on #1 and the tile of the first one picked
+- WHEN `x` and then `y` are pressed
+- THEN the question names its tab and pane and only its pane is closed
+
+#### Scenario: Stop on a chat tile [auto]
+- GIVEN #1 with a chat and a running terminal agent, and the chat tile picked
+- WHEN `x` is pressed
+- THEN the notice reads `tasks: stop a chat in its own pane; Enter opens it` and the terminal agent keeps running
+
+#### Scenario: The agent goes while asked about [auto]
+- GIVEN the stop question open for one of two agents of #1
+- WHEN that agent ends and `y` is pressed
+- THEN nothing is stopped and the notice reads `tasks: that agent has gone; nothing was stopped`
+
 ### Requirement: Refused keys and actions never fail silently (S1-S7)
 Every key pressed while the board is open MUST either act or show a visible notice through the existing notice slot. This includes: keys with no binding in the current mode, selection keys on an empty board, `y`/`n` with nothing to answer, `Enter` on a vanished target, page keys at an end, an action on a row it does not apply to, a refused delete, a refused launch, and every refused worktree, cleanup or merge-check step. A notice MUST be a fixed text that never includes task titles or notes, message content, output tails, paths with user data beyond the repo-relative worktree name, or secrets. Alerts MUST NOT include task content. Repeat and Release follow modal-input.
 

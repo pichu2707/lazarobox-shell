@@ -138,9 +138,10 @@ enum Mode {
     Pick(TaskId, Choice),
     /// The confirmation of a second agent on this task, for picker row `usize`.
     Shared(TaskId, Choice),
-    /// The confirmation of stopping the live terminal agent of this task.
-    /// It names the pane it asked about: only that one is stopped.
-    Stop(TaskId, &'static str, PaneId),
+    /// The confirmation of stopping a live terminal agent of this task.
+    /// It names the pane it asked about, and where when that says which of
+    /// several: only that one is stopped.
+    Stop(TaskId, &'static str, PaneId, String),
     /// A line being typed to the agent of a tile; `fresh` as in `Field`.
     Input(Aim, Field, bool),
     /// The confirmation of removing the worktree of this done task.
@@ -635,8 +636,11 @@ impl Board {
                 );
                 return Some((line, None));
             }
-            Mode::Stop(id, program, _) => {
-                let line = format!("stop #{}'s {program}? y stops, any other key cancels", id.0);
+            Mode::Stop(id, program, _, at) => {
+                let line = format!(
+                    "stop #{}'s {program}{at}? y stops, any other key cancels",
+                    id.0
+                );
                 return Some((line, None));
             }
             Mode::Clean(id, _) => return Some((self.clean_prompt(*id), None)),
@@ -1544,7 +1548,9 @@ impl App {
             Mode::Forget(id) => self.on_forget_key(id, key, held),
             Mode::Pick(id, choice) => self.on_pick_key(id, choice, key, held),
             Mode::Shared(id, choice) => self.on_shared_key(id, choice, key, held),
-            Mode::Stop(id, program, pane) => self.on_stop_key((id, program, pane), key, held),
+            Mode::Stop(id, program, pane, at) => {
+                self.on_stop_key((id, program, pane, at), key, held)
+            }
             Mode::Input(aim, field, fresh) => self.on_input_key((aim, field, fresh), key, held),
             Mode::Clean(id, armed) => self.on_clean_key((id, armed), key, held),
             Mode::Deps(id, at, chosen) => self.on_deps_key((id, at, chosen), key, held),
@@ -1644,13 +1650,7 @@ impl App {
             }
             (_, Some(t)) if key == 'd' && t.worktree.is_some() && !gone(t) => Some(HAS_WORKTREE),
             (_, Some(t)) if key == 's' && t.worktree.is_some() && !gone(t) => Some(HAS_ONE),
-            (_, Some(t)) if key == 'x' && self.live_term(t.id).is_none() => {
-                Some(if self.running_pane(t.id).is_some() {
-                    launch::STOP_CHAT
-                } else {
-                    launch::NO_LIVE
-                })
-            }
+            (_, Some(t)) if key == 'x' => self.stop_target(t.id).err(),
             _ => None,
         };
         if key == 'c' && refusal.is_none() {
@@ -1674,8 +1674,8 @@ impl App {
             ('s', Some(t)) => Mode::Start(t.id),
             ('a', Some(t)) => Mode::Pick(t.id, Choice::first(Some(t))),
             ('x', Some(t)) => {
-                let (pane, program) = self.live_term(t.id).unwrap_or((PaneId::FIRST, "agent"));
-                Mode::Stop(t.id, program, pane)
+                let (pane, program) = self.stop_target(t.id).unwrap_or((PaneId::FIRST, "agent"));
+                Mode::Stop(t.id, program, pane, self.stop_place(t.id, pane))
             }
             _ => Mode::Field(Edit::Create, Field::new(""), true),
         };
